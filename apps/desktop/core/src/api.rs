@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use hub_core::{Bootstrap, Comment, Dashboard, Issue, IssuePatch, IssueRow, NewIssue, Notification, Project, SearchResult, Worklog};
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use ureq::tls::{RootCerts, TlsConfig};
 use ureq::Agent;
@@ -68,9 +68,31 @@ pub struct RunnerIdentity {
     /// True: the team's runner, which works with each person's own keys.
     pub shared: bool,
     /// The engines it has a helper for (docs/agent-runs.md): the server offers it only runs for
-    /// one of them, each with the engine's own provider (Claude Code with Anthropic, Codex with
-    /// OpenAI) until the helpers take others (TEAM-36).
-    pub engines: Vec<String>,
+    /// one of them, with one of the providers it names there (TEAM-36), or with the engine's own
+    /// (Claude Code with Anthropic, Codex with OpenAI) when it names none.
+    pub engines: Vec<AnnouncedEngine>,
+}
+
+/// An engine as a runner announces it: its id alone, which a server reads as the engine with its
+/// own provider, or with the providers it can key there. A server from before providers knows
+/// engines only by id, and one from before engines reads neither.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum AnnouncedEngine {
+    Id(String),
+    WithProviders { id: String, providers: Vec<String> },
+}
+
+impl AnnouncedEngine {
+    pub fn with_providers(id: impl Into<String>, providers: &[&str]) -> Self {
+        Self::WithProviders { id: id.into(), providers: providers.iter().map(|provider| (*provider).to_string()).collect() }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Id(id) | Self::WithProviders { id, .. } => id,
+        }
+    }
 }
 
 impl RunnerIdentity {
@@ -760,6 +782,28 @@ mod tests {
         let client = HubClient::new("http://127.0.0.1:1", Secret::new("th_very_secret"));
 
         assert!(!format!("{client:?}").contains("very_secret"));
+    }
+
+    #[test]
+    fn an_engine_is_announced_by_id_alone_or_with_the_providers_it_can_key() {
+        let identity = RunnerIdentity {
+            id: "r1".into(),
+            name: "Team runner".into(),
+            kinds: vec![],
+            projects: None,
+            version: "1".into(),
+            interactive: false,
+            pinned_only: false,
+            shared: true,
+            engines: vec![AnnouncedEngine::with_providers("claude-code", &["anthropic", "zai", "openrouter"]), AnnouncedEngine::Id("codex".into())],
+        };
+
+        // The shapes the server reads (`AnnouncedEngine` in modules/agents/src/runs.rs).
+        assert_eq!(
+            identity.announcement()["engines"],
+            json!([{ "id": "claude-code", "providers": ["anthropic", "zai", "openrouter"] }, "codex"])
+        );
+        assert_eq!(identity.engines[0].id(), "claude-code");
     }
 
     #[test]

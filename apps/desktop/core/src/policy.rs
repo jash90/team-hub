@@ -78,8 +78,9 @@ pub const WITHHELD_VARIABLES: [&str; 12] = [
 pub const MODEL_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
 
 /// What a headless runner hands on to the helper from its own environment, and nothing
-/// else: where programs are, how to reach the model provider, and the provider's key (which
-/// the runner adds itself). None of the runner's own tokens has a name on this list.
+/// else: where programs are, and how to reach Anthropic (a run for another provider gets that
+/// provider's address over it, `providers::claude_code_env`). The provider's key the runner adds
+/// itself. None of the runner's own tokens has a name on this list.
 pub const PASSED_TO_A_HEADLESS_HELPER: [&str; 15] = [
     "PATH",
     "LANG",

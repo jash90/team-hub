@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, watch, Notify};
 
-use crate::api::{HubClient, LiveEvent, PairingStarted, ProjectRepository, RunnerIdentity, WebSession};
+use crate::api::{AnnouncedEngine, HubClient, LiveEvent, PairingStarted, ProjectRepository, RunnerIdentity, WebSession};
 use crate::config::{self, Paths};
 use crate::error::{CoreError, CoreResult};
 use crate::git;
@@ -192,7 +192,7 @@ impl Host for Bridge {
         core.agent_tool(thread, tool, input).map_err(|error| error.to_string())
     }
 
-    fn model_key(&self, thread: &Thread) -> Result<Option<Secret>, String> {
+    fn model_key(&self, thread: &Thread) -> Result<Option<crate::runs::ModelKey>, String> {
         let core = self.0.upgrade().ok_or("The app is closing")?;
 
         core.model_key_of(thread).map_err(|error| error.to_string())
@@ -1778,12 +1778,22 @@ impl Core {
         // A headless runner clones what a run names, so it works for the projects it was
         // told to, or for all of them; the desktop app works for those it has a clone of.
         if let Some(headless) = &self.headless {
-            // A shared runner works with each requester's key for the run's provider, and gives
-            // its helper an Anthropic key alone so far (`model_key_of`): it announces only the
-            // engine whose provider that is, so that no run it cannot key is offered to it.
+            // A shared runner works with each requester's key for the run's provider, and hands
+            // one to the Claude Code helper alone so far (`model_key_of`, TEAM-36): it announces
+            // that engine, with every provider Claude Code works with, so that no run it cannot
+            // key is offered to it. Its own and the desktop app's work with an Anthropic key or
+            // sign-in, and announce the engines alone (each with its own provider).
             if headless.shared {
                 engines.retain(|engine| engine == crate::protocol::DEFAULT_ENGINE);
             }
+
+            let engines = engines
+                .into_iter()
+                .map(|engine| match headless.shared && engine == crate::protocol::DEFAULT_ENGINE {
+                    true => AnnouncedEngine::with_providers(engine, &crate::providers::CLAUDE_CODE_PROVIDERS),
+                    false => AnnouncedEngine::Id(engine),
+                })
+                .collect();
 
             return Ok(RunnerIdentity {
                 id: settings.runner_id,
@@ -1812,7 +1822,7 @@ impl Core {
             interactive: true,
             pinned_only: false,
             shared: false,
-            engines,
+            engines: engines.into_iter().map(AnnouncedEngine::Id).collect(),
         })
     }
 
@@ -2016,7 +2026,12 @@ impl Core {
             project_key,
             kind,
             instructions: run.instructions.clone(),
-            model: run.model.clone().filter(|model| !model.trim().is_empty()).unwrap_or_else(|| self.settings().default_model),
+            // A run that names no model: its provider's default, or for Anthropic this runner's.
+            model: run.model.clone().filter(|model| !model.trim().is_empty()).unwrap_or_else(|| {
+                let provider = crate::runs::run_provider(run.engine.as_deref(), run.provider.as_deref());
+
+                crate::providers::default_model(&provider).map(String::from).unwrap_or_else(|| self.settings().default_model)
+            }),
             repo,
             wanted_branch: run
                 .branch
@@ -2461,26 +2476,37 @@ impl Core {
     }
 
     /// The model key a thread's helper gets, on a shared runner: the one its run came with, for
-    /// the run's provider. The helper is given it as `ANTHROPIC_API_KEY`, so only an Anthropic
-    /// key: another provider's would go to Anthropic's address (TEAM-36 maps the others).
-    fn model_key_of(&self, thread: &Thread) -> CoreResult<Option<Secret>> {
-        let Some(headless) = self.headless.as_ref().filter(|headless| headless.shared) else { return Ok(None) };
+    /// the run's provider, with the address the server named for it (TEAM-36: the helper is
+    /// pointed at that provider, `providers::claude_code_env`). Elsewhere none: a runner of
+    /// somebody's own gives its helper its own Anthropic key, and the desktop app runs Claude
+    /// Code on the person's own Claude sign-in. Neither has a key for another provider, so a run
+    /// for one does not start there: with that sign-in, the run's address would be handed the
+    /// person's Claude credentials.
+    fn model_key_of(&self, thread: &Thread) -> CoreResult<Option<crate::runs::ModelKey>> {
         let asked = self.store.thread_private(thread.id)?;
         let provider = crate::runs::run_provider(asked.engine.as_deref(), asked.provider.as_deref());
+        let Some(headless) = self.headless.as_ref().filter(|headless| headless.shared) else {
+            // The engine's own provider is what its own sign-in or key is for (Codex: OpenAI).
+            if provider == crate::runs::run_provider(asked.engine.as_deref(), None) {
+                return Ok(None);
+            }
 
-        if provider != "anthropic" {
+            let here = if self.headless.is_some() { "This runner works with an Anthropic key of its own" } else { "This computer runs Claude Code with your own Claude sign-in" };
+
             return Err(CoreError::not_possible(format!(
-                "This runner gives its helper an Anthropic key only, and this run is for {provider}; it needs a runner that supports that provider."
+                "{here} and has no {} key; a run for {} needs the team's runner, which works with your own key.",
+                crate::providers::name(&provider),
+                crate::providers::name(&provider)
             )));
-        }
-
+        };
         let keys = lock(&headless.keys);
         let held = thread.run_id.and_then(|run_id| keys.get(&run_id)).ok_or_else(|| CoreError::not_possible(LOST_KEYS))?;
 
-        held.model_key_for(&provider).cloned().map(Some).ok_or_else(|| {
-            CoreError::not_possible(
-                "This run came without a model key. Store your Anthropic API key in TeamHub under Settings → My keys and start it again.",
-            )
+        held.run_key(&provider).map(Some).ok_or_else(|| {
+            CoreError::not_possible(format!(
+                "This run came without a model key. Store your {} API key in TeamHub under Settings → My keys and start it again.",
+                crate::providers::name(&provider)
+            ))
         })
     }
 

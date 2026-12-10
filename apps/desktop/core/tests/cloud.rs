@@ -522,6 +522,61 @@ async fn a_runner_with_a_person_at_it_announces_and_decides_as_before() {
     drop(TempDir::new("unused"));
 }
 
+/// Sets the provider of a run the hub holds, before any runner claims it.
+fn ask_provider(hub: &FakeHub, run_id: i64, provider: &str) {
+    let mut state = hub.state();
+    let index = state.runs.iter().position(|run| run["id"] == run_id).unwrap();
+
+    state.runs[index]["provider"] = json!(provider);
+}
+
+/// TEAM-36: only a shared runner is handed a provider's key. The desktop app runs Claude Code on
+/// the person's own Claude sign-in and a runner of somebody's own on its own Anthropic key, so a
+/// run for z.ai or OpenRouter starts no helper there: with that sign-in, the provider's address
+/// would be handed the person's Claude credentials. Both announce the engine alone, which the
+/// server reads as Claude Code with Anthropic.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_for_another_provider_never_starts_where_there_is_no_key_for_it() {
+    let hub = FakeHub::start().await;
+    let bench = support::open("desktop-zai");
+    let repo = support::repo("desktop-zai");
+
+    bench.connect(&hub).await;
+    bench.map(&repo).await;
+
+    let run_id = hub.delegate("WEB-1", "implement", "[fake:environment]");
+
+    ask_provider(&hub, run_id, "zai");
+
+    let thread = thread_of(&bench, run_id).await;
+    let thread = bench.until_state(thread.id, ThreadState::Failed).await;
+    let events = bench.desktop.run(move |core| core.thread(thread.id)).await.unwrap().events;
+
+    assert!(
+        events.iter().any(|event| event.kind == EventKind::Error && event.text.contains("your own Claude sign-in") && event.text.contains("Z.AI")),
+        "{events:?}"
+    );
+    assert_eq!(said(&events, "Variables: "), "", "no helper was started");
+    assert_eq!(hub.state().runners[0]["engines"], json!(["claude-code"]));
+
+    // A runner of somebody's own, with an Anthropic key of its own.
+    let (bench, hub, _host) = ready("own-openrouter").await;
+    let run_id = hub.delegate_in("WEB-1", "implement", "[fake:environment]", Some("Acme/Web"));
+
+    ask_provider(&hub, run_id, "openrouter");
+
+    let thread = thread_of(&bench, run_id).await;
+    let thread = bench.until_state(thread.id, ThreadState::Failed).await;
+    let events = bench.desktop.run(move |core| core.thread(thread.id)).await.unwrap().events;
+
+    assert!(
+        events.iter().any(|event| event.kind == EventKind::Error && event.text.contains("an Anthropic key of its own") && event.text.contains("OpenRouter")),
+        "{events:?}"
+    );
+    assert_eq!(said(&events, "Model key: "), "", "no helper was started, so its key went nowhere");
+    assert_eq!(hub.state().runners[0]["engines"], json!(["claude-code"]));
+}
+
 // ---------- a shared runner: the team's, working with each person's own keys ----------
 
 mod shared {
@@ -542,12 +597,60 @@ mod shared {
         json!({ "anthropicApiKey": PERSON_MODEL_KEY, "githubToken": PERSON_GITHUB_TOKEN })
     }
 
-    /// TEAM-34: the hub sends the key of the run's provider alone, as `modelKey`. The runner
-    /// gives its helper an Anthropic key and nothing else, so it announces only Claude Code, and
-    /// another provider's key never reaches a helper.
+    /// A run for `provider` (and `model`, if any), delegated now with the keys the hub holds,
+    /// carried out until it is done or failed; with its thread's events.
+    async fn provider_run(
+        bench: &Bench,
+        hub: &FakeHub,
+        issue: &str,
+        provider: &str,
+        model: Option<&str>,
+    ) -> (i64, hub_desktop_core::model::Thread, Vec<hub_desktop_core::model::ThreadEvent>) {
+        let run_id = hub.delegate_in(issue, "implement", "[fake:environment]", Some("acme/web"));
+
+        {
+            let mut state = hub.state();
+            let index = state.runs.iter().position(|run| run["id"] == run_id).unwrap();
+
+            state.runs[index]["provider"] = json!(provider);
+
+            if let Some(model) = model {
+                state.runs[index]["model"] = json!(model);
+            }
+        }
+
+        let thread = thread_of(bench, run_id).await;
+        let mut thread = bench.thread(thread.id).await;
+
+        for _ in 0..400 {
+            if matches!(thread.state, ThreadState::Done | ThreadState::Failed) {
+                break;
+            }
+
+            bench.desktop.tick(true).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            thread = bench.thread(thread.id).await;
+        }
+
+        let id = thread.id;
+        let events = bench.desktop.run(move |core| core.thread(id)).await.unwrap().events;
+
+        (run_id, thread, events)
+    }
+
+    fn ending_in(key: &str) -> String {
+        format!("{} characters, ending in {}", key.len(), &key[key.len() - 8..])
+    }
+
+    /// TEAM-34 and TEAM-36: the hub sends the key of the run's provider alone, as `modelKey`, with
+    /// the address of a provider that is not Anthropic. The runner announces Claude Code with every
+    /// provider it works with, and points the helper at the run's provider with the run's key and
+    /// model: z.ai and OpenRouter get the key as a bearer token, an empty Anthropic key, every model
+    /// alias set to the run's model and tool search off, and nothing else of theirs.
     #[tokio::test(flavor = "multi_thread")]
-    async fn it_works_with_the_key_of_the_runs_provider_alone_and_announces_only_the_engine_it_can_key() {
+    async fn it_points_the_helper_at_the_runs_provider_with_that_providers_key_alone() {
         const ZAI_KEY: &str = "zai-person-key-0000000000000000000000";
+        const OPENROUTER_KEY: &str = "sk-or-v1-person-key-000000000000000000";
         let hub = FakeHub::start().await;
         let host = github("shared-provider").await;
         let bench = open_headless("shared-provider", &hub, &host, &NO_KEYS, |options| {
@@ -563,38 +666,95 @@ mod shared {
         let events = bench.desktop.run(move |core| core.thread(id)).await.unwrap().events;
 
         assert_eq!(hub.run(run_id)["run"]["state"], "succeeded");
-        assert_eq!(
-            said(&events, "Model key: "),
-            format!("Model key: {} characters, ending in {}", PERSON_MODEL_KEY.len(), &PERSON_MODEL_KEY[PERSON_MODEL_KEY.len() - 8..])
-        );
-        // It has a Codex helper, but announces only the engine whose key it can give.
-        assert_eq!(hub.state().runners[0]["engines"], json!(["claude-code"]));
+        assert_eq!(said(&events, "Model key: "), format!("Model key: {}", ending_in(PERSON_MODEL_KEY)));
+        assert_eq!(said(&events, "Auth token: "), "Auth token: 0 characters, ending in ");
+        // It has a Codex helper, but announces only the engine it can key, with its providers.
+        assert_eq!(hub.state().runners[0]["engines"], json!([{ "id": "claude-code", "providers": ["anthropic", "zai", "openrouter"] }]));
 
-        // A run for Z.AI, with its key: refused before any helper starts, the key in no event and
-        // in no file.
+        // A run for Z.AI that names no model: z.ai's default model, its address, its key as a bearer token.
         hub.state().person_keys =
             json!({ "modelKey": { "provider": "zai", "apiKey": ZAI_KEY, "baseUrl": "https://api.z.ai/api/anthropic" }, "githubToken": PERSON_GITHUB_TOKEN });
 
-        let other = hub.delegate_in("WEB-2", "implement", "[fake:environment]", Some("acme/web"));
+        let (zai, thread, events) = provider_run(&bench, &hub, "WEB-2", "zai", None).await;
+        let names: Vec<String> = said(&events, "Variables: ").trim_start_matches("Variables: ").split(' ').map(String::from).collect();
+
+        assert_eq!(thread.state, ThreadState::Done, "{events:?}");
+        assert_eq!(said(&events, "Model key: "), "Model key: 0 characters, ending in ", "never sent as an Anthropic key");
+        assert_eq!(said(&events, "Auth token: "), format!("Auth token: {}", ending_in(ZAI_KEY)));
+        assert_eq!(
+            said(&events, "Provider: "),
+            "Provider: ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic ANTHROPIC_DEFAULT_FABLE_MODEL=glm-5.4 ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.4 \
+             ANTHROPIC_DEFAULT_SONNET_MODEL=glm-5.4 ANTHROPIC_DEFAULT_HAIKU_MODEL=glm-5.4 CLAUDE_CODE_SUBAGENT_MODEL=glm-5.4 ENABLE_TOOL_SEARCH=false; model glm-5.4"
+        );
+        assert!(
+            names.iter().all(|name| hub_desktop_core::policy::PASSED_TO_A_HEADLESS_HELPER.contains(&name.as_str())
+                || hub_desktop_core::providers::SET_FOR_A_RUN.contains(&name.as_str())
+                || name == "HOME"
+                || (cfg!(target_os = "macos") && name == "__CF_USER_TEXT_ENCODING")),
+            "{names:?}"
+        );
+        assert_eq!(hub.run(zai)["run"]["model"], "glm-5.4", "the server is told the model the run used");
+
+        // OpenRouter with an `anthropic/…` model: the run's model behind every alias.
+        hub.state().person_keys =
+            json!({ "modelKey": { "provider": "openrouter", "apiKey": OPENROUTER_KEY, "baseUrl": "https://openrouter.ai/api" }, "githubToken": PERSON_GITHUB_TOKEN });
+
+        let (_, thread, events) = provider_run(&bench, &hub, "WEB-1", "openrouter", Some("anthropic/claude-opus-5.5")).await;
+
+        assert_eq!(thread.state, ThreadState::Done, "{events:?}");
+        assert_eq!(said(&events, "Auth token: "), format!("Auth token: {}", ending_in(OPENROUTER_KEY)));
+        assert!(said(&events, "Provider: ").starts_with("Provider: ANTHROPIC_BASE_URL=https://openrouter.ai/api ANTHROPIC_DEFAULT_FABLE_MODEL=anthropic/claude-opus-5.5 "));
+
+        // A model of another vendor is refused before any helper starts.
+        let (_, thread, events) = provider_run(&bench, &hub, "WEB-2", "openrouter", Some("openai/gpt-6.2")).await;
+
+        assert_eq!(thread.state, ThreadState::Failed);
+        assert!(events.iter().any(|event| event.kind == EventKind::Error && event.text.contains("anthropic/")), "{events:?}");
+        assert_eq!(said(&events, "Variables: "), "", "no helper was started");
+
+        // A key for another provider than the run's is never used: the run fails asking for the right one.
+        let (_, thread, events) = provider_run(&bench, &hub, "WEB-1", "zai", None).await;
+
+        assert_eq!(thread.state, ThreadState::Failed);
+        assert!(
+            events.iter().any(|event| event.kind == EventKind::Error && event.text.contains("came without a model key") && event.text.contains("Z.AI")),
+            "{events:?}"
+        );
+        assert_eq!(said(&events, "Variables: "), "", "no helper was started");
+
+        // A run for another engine, as one that reached the runner although it does not announce
+        // it: its key goes to no helper here (Codex's `CODEX_API_KEY` is TEAM-37).
+        hub.state().person_keys = json!({ "modelKey": { "provider": "openai", "apiKey": "sk-openai-person-key-0000000000000" }, "githubToken": PERSON_GITHUB_TOKEN });
+
+        let codex = hub.delegate_in("WEB-2", "implement", "[fake:environment]", Some("acme/web"));
 
         {
             let mut state = hub.state();
-            let index = state.runs.iter().position(|run| run["id"] == other).unwrap();
+            let index = state.runs.iter().position(|run| run["id"] == codex).unwrap();
 
-            state.runs[index]["provider"] = json!("zai");
+            state.runs[index]["engine"] = json!("codex");
+            state.runs[index]["provider"] = json!("openai");
         }
 
-        let thread = thread_of(&bench, other).await;
+        let thread = thread_of(&bench, codex).await;
         let thread = bench.until_state(thread.id, ThreadState::Failed).await;
         let events = bench.desktop.run(move |core| core.thread(thread.id)).await.unwrap().events;
 
-        assert!(
-            events.iter().any(|event| event.kind == EventKind::Error && event.text.contains("an Anthropic key only") && event.text.contains("zai")),
-            "{events:?}"
-        );
-        assert_eq!(said(&events, "Model key: "), "", "no helper was started");
-        assert!(!events.iter().any(|event| event.text.contains(ZAI_KEY)));
+        assert!(events.iter().any(|event| event.kind == EventKind::Error && event.text.contains("only to the Claude Code helper")), "{events:?}");
+        assert_eq!(said(&events, "Variables: "), "", "no helper was started");
+
+        // No key is in an event or in a file.
+        let all = bench.desktop.run(|core| core.threads()).await.unwrap();
+
+        for thread in all {
+            let id = thread.id;
+            let events = bench.desktop.run(move |core| core.thread(id)).await.unwrap().events;
+
+            assert!(!events.iter().any(|event| event.text.contains(ZAI_KEY) || event.text.contains(OPENROUTER_KEY)));
+        }
+
         assert_eq!(holds(bench.data.path(), ZAI_KEY), Vec::<PathBuf>::new());
+        assert_eq!(holds(bench.data.path(), OPENROUTER_KEY), Vec::<PathBuf>::new());
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -202,7 +202,7 @@ pub struct ThreadSeed {
     /// The engine the run names; none: the default engine (`protocol::DEFAULT_ENGINE`).
     pub engine: Option<String>,
     /// The provider the run asked its engine to use (docs/agent-runs.md); none: the engine's own.
-    /// Kept so that every turn is started with it once the helper takes a provider (TEAM-36).
+    /// Every turn is started with it: its key, address and model (TEAM-36, `providers`).
     pub provider: Option<String>,
 }
 

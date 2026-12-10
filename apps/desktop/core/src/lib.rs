@@ -16,6 +16,7 @@ pub mod model;
 pub mod policy;
 pub mod process_tree;
 pub mod protocol;
+pub mod providers;
 pub mod push_guard;
 pub mod repos;
 pub mod runner;

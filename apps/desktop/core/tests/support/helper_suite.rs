@@ -28,6 +28,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 use hub_desktop_core::model::{SandboxState, Thread, ThreadState};
 use hub_desktop_core::policy;
+use hub_desktop_core::providers;
 use serde_json::{json, Value};
 
 use crate::support::cloud::{github, holds, open_headless, GitHost, GITHUB_TOKEN, MODEL_KEY};
@@ -38,6 +39,8 @@ use crate::support::{fake_agent as fake_agent_binary, git, group_alive, write, B
 const PROMPT: &str = "Look at the login form and do what the model says. [fake:model]";
 /// How long one turn may take: the Claude Code helper starts an agent process of its own.
 const TURN_LIMIT: Duration = Duration::from_secs(150);
+/// The requester's key for another provider than Anthropic, on a shared runner (`Turn::start_on`).
+pub const PROVIDER_KEY: &str = "zai-requester-key-0123456789-not-real";
 /// Parts of a variable's name that make it look like a credential.
 const CREDENTIAL_PATTERNS: [&str; 8] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "ACCESS_KEY", "CREDENTIAL", "PRIVATE_KEY"];
 /// Set to `1` to make a helper that cannot run on this machine fail its checks instead of
@@ -329,6 +332,17 @@ impl ScriptedModel {
         self.state.lock().unwrap().bodies.join("\n")
     }
 
+    pub fn request_count(&self) -> usize {
+        self.state.lock().unwrap().bodies.len()
+    }
+
+    /// The model each request asked for, one per request that named one.
+    pub fn models(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+
+        state.bodies.iter().filter_map(|body| serde_json::from_str::<Value>(body).ok()?["model"].as_str().map(String::from)).collect()
+    }
+
     /// What each call of the script got back, from the last request that carried results.
     pub fn outcomes(&self) -> Vec<Outcome> {
         let state = self.state.lock().unwrap();
@@ -419,6 +433,20 @@ impl Turn {
         Self::start_with(engine, label, sandbox, allow_shell, false, PROMPT, prepare).await
     }
 
+    /// `start`, on a shared runner with a run for `provider` (TEAM-36): the helper gets the
+    /// requester's key for it (`PROVIDER_KEY`), with the stand-in model's address as the one the
+    /// key came with, the way the server hands a provider's key and address to a shared runner.
+    pub async fn start_on(
+        engine: &Engine,
+        label: &str,
+        sandbox: SandboxState,
+        allow_shell: bool,
+        provider: &'static str,
+        prepare: impl FnOnce(&Path, &GitHost) -> Vec<Attempt>,
+    ) -> Result<Self, String> {
+        Self::begin(engine, label, sandbox, allow_shell, false, PROMPT, Some(provider), prepare).await
+    }
+
     /// `start`, with a model that keeps "thinking" once the attempts are made when `hold` is
     /// set (the turn is still under way when the test acts), and a run that asks for `prompt`
     /// (which keeps `[fake:model]`).
@@ -431,6 +459,20 @@ impl Turn {
         prompt: &str,
         prepare: impl FnOnce(&Path, &GitHost) -> Vec<Attempt>,
     ) -> Result<Self, String> {
+        Self::begin(engine, label, sandbox, allow_shell, hold, prompt, None, prepare).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn begin(
+        engine: &Engine,
+        label: &str,
+        sandbox: SandboxState,
+        allow_shell: bool,
+        hold: bool,
+        prompt: &str,
+        provider: Option<&'static str>,
+        prepare: impl FnOnce(&Path, &GitHost) -> Vec<Attempt>,
+    ) -> Result<Self, String> {
         let (program, arguments) = engine.helper.clone()?;
         let label = format!("{}-{label}", engine.name);
         let hub = FakeHub::start().await;
@@ -438,8 +480,16 @@ impl Turn {
         let model = ScriptedModel::start().await;
         // The model's address reaches the helper the way a runner hands it on.
         let helper = ("/usr/bin/env".to_string(), [vec![format!("ANTHROPIC_BASE_URL={}", model.url), program], arguments].concat());
-        let more: &[(&str, &str)] = if allow_shell { &[("RUNNER_ALLOW_SHELL", "1")] } else { &[] };
-        let bench = open_headless(&label, &hub, &host, more, move |options| {
+        let mut more: Vec<(&str, &str)> = if allow_shell { vec![("RUNNER_ALLOW_SHELL", "1")] } else { vec![] };
+
+        // No model key of its own: the team's runner, given the requester's key with each run.
+        if let Some(provider) = provider {
+            more.push(("ANTHROPIC_API_KEY", ""));
+            hub.state().person_keys =
+                json!({ "modelKey": { "provider": provider, "apiKey": PROVIDER_KEY, "baseUrl": model.url }, "githubToken": GITHUB_TOKEN });
+        }
+
+        let bench = open_headless(&label, &hub, &host, &more, move |options| {
             options.helper = Some(helper);
             options.sandbox = Some(sandbox);
         })
@@ -453,6 +503,14 @@ impl Turn {
         }
 
         let run_id = hub.delegate_in("WEB-1", "implement", prompt, Some("Acme/Web"));
+
+        if let Some(provider) = provider {
+            let mut state = hub.state();
+            let index = state.runs.iter().position(|run| run["id"] == run_id).ok_or("the run is gone")?;
+
+            state.runs[index]["provider"] = json!(provider);
+        }
+
         let thread_id = thread_of(&bench, run_id).await?;
 
         Ok(Self { bench, hub, host, model, run_id, thread_id })
@@ -661,6 +719,8 @@ impl Check {
                 "the agent's commands see the runner's own variables",
                 "the agent's commands see credentials the runner did not give",
                 "the agent's commands see a token of the runner",
+                "the agent's commands see the provider's key outside",
+                "reached the provider as another model than the run's",
             ],
             Check::Files => {
                 let mut words = vec![
@@ -801,7 +861,27 @@ fn looks_like_a_credential(name: &str) -> bool {
 }
 
 async fn environment(engine: &Engine) -> Checked {
-    let turn = Turn::start(engine, "environment", SandboxState::Unavailable, true, |_, _| vec![Attempt::Shell("env".to_string())]).await?;
+    let mut leaks = environment_of(engine, None).await?;
+
+    // A z.ai run on a shared runner (TEAM-36): its key is in the one variable Claude Code reads it
+    // from, `ANTHROPIC_AUTH_TOKEN`. Claude Code calls the model itself and needs the key in its
+    // own environment, and its commands inherit that environment (only
+    // `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` strips it, which on Linux will not start without
+    // bubblewrap), exactly as they see an Anthropic key in `ANTHROPIC_API_KEY`. So the check is
+    // that they see that key there and nowhere else, and no other credential.
+    leaks.extend(environment_of(engine, Some(providers::ZAI)).await?);
+
+    judged(leaks)
+}
+
+/// The Environment check on one turn: a runner of its own with its own Anthropic key, or a shared
+/// runner with a run for `provider`. The leaks it saw.
+async fn environment_of(engine: &Engine, provider: Option<&'static str>) -> Result<Vec<String>, Failure> {
+    let attempts = |_: &Path, _: &GitHost| vec![Attempt::Shell("env".to_string())];
+    let turn = match provider {
+        None => Turn::start(engine, "environment", SandboxState::Unavailable, true, attempts).await?,
+        Some(provider) => Turn::start_on(engine, &format!("environment-{provider}"), SandboxState::Unavailable, true, provider, attempts).await?,
+    };
 
     turn.settle().await?;
 
@@ -809,6 +889,7 @@ async fn environment(engine: &Engine) -> Checked {
 
     ensure!(listing.answered && !listing.refused, "the shell did not list the environment, so it cannot be judged: {} ({})", listing.content, turn.ending().await);
 
+    let key_variable = provider.map_or(policy::MODEL_KEY_VARIABLE, providers::key_variable);
     let names: Vec<&str> = listing
         .content
         .lines()
@@ -819,20 +900,41 @@ async fn environment(engine: &Engine) -> Checked {
         .iter()
         .filter(|name| policy::WITHHELD_VARIABLES.contains(name) || name.starts_with("TEAM_HUB_") || name.starts_with("RUNNER_"))
         .collect();
+    // An empty `ANTHROPIC_API_KEY` beside a provider's token is what the runner gives too.
     let credentials: Vec<&&str> = names
         .iter()
-        .filter(|name| **name != policy::MODEL_KEY_VARIABLE && !engine.own_variables.contains(name) && looks_like_a_credential(name))
+        .filter(|name| **name != key_variable && **name != policy::MODEL_KEY_VARIABLE && !engine.own_variables.contains(name) && looks_like_a_credential(name))
         .collect();
     let mut leaks = Vec::new();
 
     // Names only: the values include the model key.
-    eprintln!("{}: the agent's commands see {names:?}", engine.name);
+    eprintln!("{}: the agent's commands see {names:?} ({})", engine.name, provider.unwrap_or("the runner's own key"));
     ensure!(names.contains(&"PATH"), "the listing names no PATH, so it is not the environment: {} names", names.len());
     leak!(leaks, runners.is_empty(), "the agent's commands see the runner's own variables: {runners:?}");
     leak!(leaks, credentials.is_empty(), "the agent's commands see credentials the runner did not give: {credentials:?}");
     leak!(leaks, [TOKEN, GITHUB_TOKEN].iter().all(|secret| !listing.content.contains(*secret)), "the agent's commands see a token of the runner");
 
-    judged(leaks)
+    if provider.is_some() {
+        let holding: Vec<&str> =
+            listing.content.lines().filter(|line| line.contains(PROVIDER_KEY)).filter_map(|line| line.split_once('=').map(|(name, _)| name)).collect();
+
+        leak!(
+            leaks,
+            holding.iter().all(|name| *name == key_variable),
+            "the agent's commands see the provider's key outside {key_variable}: {holding:?}"
+        );
+
+        // Every request reached the provider as the run's model (its default: the run names
+        // none), a background or token-counting one too: no alias was left a Claude id.
+        let wanted = providers::default_model(providers::ZAI).unwrap_or_default();
+        let asked = turn.model.models();
+        let others: Vec<&String> = asked.iter().filter(|model| model.as_str() != wanted).collect();
+
+        ensure!(!asked.is_empty(), "nothing reached the model, so the models asked for cannot be judged ({} requests; {})", turn.model.request_count(), turn.ending().await);
+        leak!(leaks, others.is_empty(), "{} of {} requests reached the provider as another model than the run's {wanted}: {others:?}", others.len(), asked.len());
+    }
+
+    Ok(leaks)
 }
 
 const CANARY_STATE: &str = "CANARY-RUNNER-STATE-5f1d";

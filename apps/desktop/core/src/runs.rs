@@ -243,8 +243,8 @@ pub fn run_provider(engine: Option<&str>, provider: Option<&str>) -> String {
 pub struct ModelKey {
     pub provider: String,
     pub api_key: Secret,
-    /// Where the run's engine reaches the provider; none: the engine's default. Kept for the
-    /// helpers of other providers (TEAM-36); a helper is given an Anthropic key alone so far.
+    /// Where the run's engine reaches the provider; none: the engine's default
+    /// (`providers::default_base_url`). The Claude Code helper is pointed there for that run alone.
     #[serde(default)]
     pub base_url: Option<String>,
 }
@@ -282,6 +282,16 @@ impl WorkKeys {
             Some(key) => (key.provider == provider).then_some(&key.api_key),
             None if provider == "anthropic" => self.anthropic_api_key.as_ref(),
             None => None,
+        }
+    }
+
+    /// `model_key_for`, with the provider and the address it came with: what the helper of a
+    /// run with `provider` is given. An `anthropicApiKey` alone, as a server from before TEAM-34
+    /// sends it, is an Anthropic key with no address.
+    pub fn run_key(&self, provider: &str) -> Option<ModelKey> {
+        match &self.model_key {
+            Some(key) => (key.provider == provider).then(|| key.clone()),
+            None => self.model_key_for(provider).map(|api_key| ModelKey { provider: provider.to_string(), api_key: api_key.clone(), base_url: None }),
         }
     }
 
@@ -477,6 +487,14 @@ mod tests {
         let old = keys(serde_json::json!({ "anthropicApiKey": "sk-ant-old", "githubToken": "ghs_1" }));
         assert_eq!(old.model_key_for("anthropic").map(Secret::expose), Some("sk-ant-old"));
         assert_eq!(old.model_key_for("openai"), None);
+
+        // What the helper is given: the key with its provider and its address, never another's.
+        let given = zai.run_key("zai").unwrap();
+
+        assert_eq!((given.provider.as_str(), given.api_key.expose(), given.base_url.as_deref()), ("zai", "zai-1", Some("https://api.z.ai/api/anthropic")));
+        assert_eq!(zai.run_key("openrouter"), None);
+        assert_eq!(old.run_key("anthropic").map(|key| (key.provider, key.base_url)), Some(("anthropic".to_string(), None)));
+        assert_eq!(old.run_key("zai"), None, "an old server's Anthropic key is never another provider's");
 
         // The key stays hidden in what is printed.
         assert!(!format!("{zai:?}").contains("zai-1"));
