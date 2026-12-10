@@ -629,7 +629,8 @@
 }
 
 .agents-activity > .agents-hold,
-.agents-activity > .error-note {
+.agents-activity > .error-note,
+.agents-activity > .field {
   grid-column: 2;
   margin: 0;
 }

@@ -139,6 +139,42 @@ test('the consent to hand runners a key sits on the Explorations row and names t
   assert.equal(polish['Hand the {provider} key to the runners of explorations'].replace('{provider}', 'OpenAI'), 'Przekazuj klucz OpenAI runnerom eksploracji');
 });
 
+test('what a row shows under its pickers sits in their column, not under the narrow activity name (TEAM-12)', () => {
+  // The row is a two-column grid: a child the stylesheet does not place falls into the name's column.
+  const lost = settings({
+    activityModels: settings().activityModels.map((entry) => (entry.activity === 'explore' ? { ...entry, provider: 'openrouter', fallsBack: true } : entry)),
+  });
+  const section = render(h(ActivityModels, { settings: lost, admin: true, onSaved: () => undefined }));
+  const children = new Set<string>();
+  let depth = 0;
+  let row: number | null = null;
+
+  for (const [, closing, attributes, selfClosing] of section.matchAll(/<(\/?)[a-z0-9]+([^>]*?)(\/?)>/g)) {
+    if (closing) {
+      depth -= 1;
+      row = row === depth ? null : row;
+      continue;
+    }
+
+    const name = /class="([^" ]+)/.exec(attributes)?.[1];
+
+    if (row !== null && depth === row + 1 && name) {
+      children.add(name);
+    }
+
+    row = name === 'agents-activity' ? depth : row;
+    depth += selfClosing ? 0 : 1;
+  }
+
+  const beside = [...children].filter((name) => name !== 'agents-activity-name' && name !== 'agents-activity-choice');
+  assert.deepEqual(beside.sort(), ['agents-hold', 'field'], section);
+
+  const styles = readFileSync(new URL('../../web/styles.css', import.meta.url), 'utf8');
+  const placed = [...styles.matchAll(/([^{}]+)\{[^}]*grid-column:\s*2;[^}]*\}/g)].flatMap((match) => match[1].split(',').map((selector) => selector.trim()));
+  assert.deepEqual(beside.filter((name) => !placed.includes(`.agents-activity > .${name}`)), []);
+  assert.ok(placed.includes('.agents-activity > .error-note'));
+});
+
 test('a change of one activity saves only it; the organization’s default takes no model', () => {
   assert.deepEqual(activityChange('triage', 'openai', 'gpt-6-luna'), { activityModels: [{ activity: 'triage', provider: 'openai', model: 'gpt-6-luna' }] });
   assert.deepEqual(activityChange('triage', 'openai', null), { activityModels: [{ activity: 'triage', provider: 'openai', model: null }] });
