@@ -7,6 +7,7 @@ pub mod branches;
 pub mod brief;
 pub mod catalog;
 pub mod compare;
+pub mod compare_process;
 pub mod explorations;
 pub mod file_chooser;
 pub mod findings;

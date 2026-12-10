@@ -9,7 +9,8 @@
 //!   under that path, after the report and before it finishes the job. `e2e_artifact.kind` is told by
 //!   the extension and cannot say which files were downloads.
 //! - When the job ends without a report, the outcome is `missing` at once (`job_ended`); with one,
-//!   the files are compared outside the write that ended it (`compare_in_background`), and again by
+//!   the files are compared in a child process (`compare_process`) outside the write that ended it
+//!   (`compare_in_background`), and again by
 //!   the module's background thread for any job that ended and was not compared (`compare_pending`):
 //!   after a restart, or a job the server ended for a runner that went quiet. A check is compared
 //!   once: the comparison notes when it starts (`compare_started_at`), and one already started is not
@@ -27,7 +28,8 @@ use hub_core::Id;
 use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::compare::{self, Outcome};
+use crate::compare::Outcome;
+use crate::compare_process;
 use crate::types::{E2eLibraryResultCheck, E2eResultCheckOutcome};
 
 /// The largest downloaded file compared: an artifact may be larger (200 MB), but both files are read
@@ -41,7 +43,6 @@ const NO_DOWNLOAD: &str = "The app downloaded no file in the run";
 const NOT_UPLOADED: &str = "The file the app downloaded did not reach team-hub, so it was not compared";
 const DOWNLOAD_GONE: &str = "The downloaded file is no longer kept, so it was not compared";
 const EXPECTED_GONE: &str = "The expected file was deleted, so nothing was compared";
-const READER_FAILED: &str = "The files could not be compared: reading one of them failed";
 const UNFINISHED: &str = "The comparison of the files did not finish: the server stopped while it compared them";
 
 /// Notes the expected file of the run of `job_id` as it is now: test file `expected_file_id`, and
@@ -162,13 +163,6 @@ fn is_stored_name(stored: &str) -> bool {
     !stored.is_empty() && stored.chars().all(|character| character.is_ascii_alphanumeric() || character == '-' || character == '_')
 }
 
-/// The comparison `compare` makes. The files come from the app under test: a reader that panics on
-/// one makes it unreadable, and never takes the module's background thread down with the check left
-/// undecided.
-fn guarded(compare: impl FnOnce() -> compare::Comparison) -> compare::Comparison {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(compare)).unwrap_or_else(|_| compare::Comparison::unreadable(READER_FAILED))
-}
-
 /// How the files of check `pending` compare, and the artifact compared.
 fn compared(app: &App, pending: &Pending) -> ApiResult<(E2eResultCheckOutcome, Vec<String>, Option<Id>)> {
     let missing = |why: &str| Ok((E2eResultCheckOutcome::Missing, vec![why.to_string()], None));
@@ -189,16 +183,17 @@ fn compared(app: &App, pending: &Pending) -> ApiResult<(E2eResultCheckOutcome, V
         return Ok((E2eResultCheckOutcome::Unreadable, vec![why], Some(artifact_id)));
     }
 
+    // The files are read by the child process that compares them, never here.
     let expected_file: PathBuf = crate::test_files::project_dir(app, pending.project_id).join(&pending.expected_stored);
-    let Ok(expected) = std::fs::read(&expected_file) else {
+
+    if !expected_file.is_file() {
         return Ok((E2eResultCheckOutcome::Unreadable, vec![EXPECTED_GONE.to_string()], Some(artifact_id)));
-    };
-    let actual = match is_stored_name(&stored).then(|| std::fs::read(crate::artifacts::run_dir(app, run_id).join(&stored))) {
-        Some(Ok(actual)) => actual,
-        _ => return Ok((E2eResultCheckOutcome::Missing, vec![DOWNLOAD_GONE.to_string()], Some(artifact_id))),
-    };
+    }
+
+    let actual_file = is_stored_name(&stored).then(|| crate::artifacts::run_dir(app, run_id).join(&stored)).filter(|file| file.is_file());
+    let Some(actual_file) = actual_file else { return Ok((E2eResultCheckOutcome::Missing, vec![DOWNLOAD_GONE.to_string()], Some(artifact_id))) };
     let name = path.rsplit('/').next().unwrap_or(path);
-    let comparison = guarded(|| compare::compare_download(&expected, &actual, name, pending.masked));
+    let comparison = compare_process::compare_files(&expected_file, &actual_file, name, pending.masked);
     let outcome = match comparison.outcome {
         Outcome::Matches => E2eResultCheckOutcome::Matches,
         Outcome::Differs => E2eResultCheckOutcome::Differs,
@@ -354,12 +349,6 @@ mod tests {
         assert_eq!(downloaded(&json!({ "attempts": [{ "artifacts": [artifact("x", "complete")] }, { "artifacts": [] }] })), None);
         assert_eq!(downloaded(&json!({ "attempts": [] })), None);
         assert_eq!(downloaded(&json!({})), None);
-    }
-
-    #[test]
-    fn a_reader_that_panics_makes_the_files_unreadable() {
-        assert_eq!(guarded(|| panic!("a reader failed")), compare::Comparison::unreadable(READER_FAILED));
-        assert_eq!(guarded(|| compare::compare(b"a", b"a")).outcome, Outcome::Matches);
     }
 
     #[test]
