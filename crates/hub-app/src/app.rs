@@ -698,6 +698,21 @@ impl App {
         }
     }
 
+    /// The process is asked to stop: the background work of every module takes nothing new and
+    /// waits at most `within` for what it is doing. A module switched off since the start is
+    /// asked too, since its work may still be in progress.
+    pub fn stop_modules(&self, within: std::time::Duration) {
+        for module in &self.modules {
+            module.stop(self, within);
+        }
+    }
+
+    /// Whether both are the same application, not merely alike: background work started for one
+    /// is found again by it.
+    pub fn same(&self, other: &App) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// The core's own background work, next to the modules': the schedule's check, once a
     /// minute, on the real clock.
     pub fn start_schedule(&self) {

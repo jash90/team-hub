@@ -56,6 +56,14 @@ fn available_on_disk(_path: &Path) -> Option<u64> {
 const GIB: i64 = 1024 * 1024 * 1024;
 /// What an organization's files may take together unless the operator gives it another quota.
 pub const DEFAULT_ORG_QUOTA_BYTES: i64 = 5 * GIB;
+/// How many agent runs the server carries out at once unless the operator says otherwise.
+pub const DEFAULT_SERVER_AGENT_RUNS: usize = 2;
+pub const SERVER_AGENT_RUNS_VAR: &str = "TEAM_HUB_SERVER_AGENT_RUNS";
+
+/// What `TEAM_HUB_SERVER_AGENT_RUNS` says: a whole number above zero, else the default.
+pub fn server_agent_runs(value: Option<&str>) -> usize {
+    value.and_then(|value| value.trim().parse().ok()).filter(|runs| *runs > 0).unwrap_or(DEFAULT_SERVER_AGENT_RUNS)
+}
 /// The free disk kept for the database: below it no upload is taken.
 pub const DEFAULT_DISK_RESERVE_BYTES: i64 = 2 * GIB;
 
@@ -108,6 +116,9 @@ pub struct Config {
     /// How many mails the queue sends a second (`TEAM_HUB_MAIL_PER_SECOND`). Resend allows a
     /// team 10 requests a second by default; half of it leaves room for invitations.
     pub mail_per_second: u32,
+    /// How many agent runs the server carries out at once (`TEAM_HUB_SERVER_AGENT_RUNS`), never
+    /// two of one organization: the rest wait in the queue, taken in turn across organizations.
+    pub server_agent_runs: usize,
     /// The header (lower case) a proxy in front writes the caller's address to, such as
     /// `x-real-ip`. Only set it when the server is reachable through that proxy alone: anybody
     /// else could send the header and choose the address limits count them under.
@@ -196,6 +207,7 @@ impl Config {
             atlassian_auth_url: env("TEAM_HUB_ATLASSIAN_AUTH_URL").unwrap_or_else(|| "https://auth.atlassian.com".to_string()),
             atlassian_api_url: env("TEAM_HUB_ATLASSIAN_API_URL").unwrap_or_else(|| "https://api.atlassian.com".to_string()),
             mail_per_second: env("TEAM_HUB_MAIL_PER_SECOND").and_then(|value| value.trim().parse().ok()).filter(|rate| *rate > 0).unwrap_or(5),
+            server_agent_runs: server_agent_runs(env(SERVER_AGENT_RUNS_VAR).as_deref()),
             client_ip_header: env("TEAM_HUB_CLIENT_IP_HEADER").map(|name| name.trim().to_ascii_lowercase()).filter(|name| !name.is_empty()),
             registration: env("TEAM_HUB_REGISTRATION")
                 .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes")),
@@ -222,6 +234,7 @@ impl Config {
             atlassian_auth_url: "http://127.0.0.1:9".to_string(),
             atlassian_api_url: "http://127.0.0.1:9".to_string(),
             mail_per_second: 5,
+            server_agent_runs: DEFAULT_SERVER_AGENT_RUNS,
             client_ip_header: None,
             registration: false,
             org_quota_bytes: DEFAULT_ORG_QUOTA_BYTES,
@@ -245,6 +258,17 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_server_carries_out_two_agent_runs_at_once_unless_the_operator_names_another_whole_number() {
+        assert_eq!(server_agent_runs(None), 2);
+        assert_eq!(server_agent_runs(Some(" 4 ")), 4);
+        assert_eq!(server_agent_runs(Some("1")), 1);
+        assert_eq!(server_agent_runs(Some("0")), 2, "none at all would leave every run in the queue");
+        assert_eq!(server_agent_runs(Some("-1")), 2);
+        assert_eq!(server_agent_runs(Some("many")), 2);
+        assert_eq!(Config::for_tests(PathBuf::from("data")).server_agent_runs, DEFAULT_SERVER_AGENT_RUNS);
+    }
 
     #[test]
     fn a_size_is_bytes_or_a_number_with_a_unit() {

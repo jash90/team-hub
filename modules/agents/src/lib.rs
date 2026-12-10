@@ -244,6 +244,12 @@ impl Module for AgentsModule {
         worker::start(app);
     }
 
+    fn stop(&self, app: &App, within: std::time::Duration) {
+        if !worker::stop(app, within) {
+            tracing::warn!("agent runs still in progress are queued again at the next start");
+        }
+    }
+
     fn seed_demo(&self, app: &App, language: DemoLanguage) -> ApiResult<()> {
         scheduled::seed_demo(app, language)
     }

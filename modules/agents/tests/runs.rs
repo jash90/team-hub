@@ -1,6 +1,7 @@
 //! Agent runs through the module's router: people starting and deciding, runners carrying
 //! out, and the server as a runner against a model endpoint faked on this machine.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
@@ -47,6 +48,40 @@ struct FakeModel {
     overloads: AtomicUsize,
     arrived: Notify,
     release: Notify,
+    /// Requests whose instructions say `[held]` wait at the gate until let through: how many
+    /// wait now, and the most that ever waited at once, by the key they came with.
+    held: Mutex<HashMap<String, usize>>,
+    most_held: Mutex<HashMap<String, usize>>,
+    gate: Gate,
+}
+
+/// Lets held requests through one at a time, in the order they came.
+struct Gate(tokio::sync::Semaphore);
+
+impl Default for Gate {
+    fn default() -> Self {
+        Self(tokio::sync::Semaphore::new(0))
+    }
+}
+
+impl FakeModel {
+    fn held(&self, key: &str) -> usize {
+        self.held.lock().unwrap().get(key).copied().unwrap_or(0)
+    }
+
+    fn most_held(&self, key: &str) -> usize {
+        self.most_held.lock().unwrap().get(key).copied().unwrap_or(0)
+    }
+
+    /// Waits until requests with these keys wait at the gate, as many as each says.
+    async fn wait_held(&self, expected: &[(&str, usize)]) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+
+        while !expected.iter().all(|(key, count)| self.held(key) == *count) {
+            assert!(std::time::Instant::now() < deadline, "requests held: {:?}", self.held.lock().unwrap());
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
 }
 
 fn text(text: &str) -> Value {
@@ -254,6 +289,20 @@ async fn messages(State(fake): State<Arc<FakeModel>>, headers: HeaderMap, Json(b
     if first.contains("[slow]") {
         fake.arrived.notify_one();
         fake.release.notified().await;
+    }
+
+    if first.contains("[held]") {
+        let key = header("x-api-key").unwrap_or_default();
+        {
+            let mut held = fake.held.lock().unwrap();
+            let now = held.entry(key.clone()).or_default();
+            *now += 1;
+            let mut most = fake.most_held.lock().unwrap();
+            let most = most.entry(key.clone()).or_default();
+            *most = (*most).max(*now);
+        }
+        fake.gate.0.acquire().await.expect("the gate is open").forget();
+        *fake.held.lock().unwrap().get_mut(&key).expect("counted") -= 1;
     }
 
     let (content, stop_reason) = script(&body);
@@ -1015,6 +1064,139 @@ async fn cancelling_a_run_the_server_is_working_on_stops_it_before_anything_is_p
     assert_eq!((&detail["run"]["state"], &detail["proposals"]), (&json!("cancelled"), &json!([])));
     assert_eq!(texts(&detail["events"]).last(), Some(&"Cancelled"));
     assert_eq!(detail["run"]["inputTokens"], 1000, "what was used is still accounted for");
+}
+
+// ---------- runs of several organizations, in turn (TEAM-91) ----------
+
+const OUR_KEY: &str = "sk-test-key-1234";
+const THEIR_KEY: &str = "sk-other-key-5678";
+
+/// Two organizations, both pointed at the fake model with keys of their own; Olga's token back.
+async fn two_organizations(world: &World, address: &str) -> String {
+    let olga_token = other_organization(world);
+
+    world.configure(address).await;
+    world.send(&olga_token, Method::PUT, "/settings", Some(json!({ "apiKey": THEIR_KEY, "apiUrl": address }))).await;
+
+    olga_token
+}
+
+async fn start_theirs(world: &World, olga_token: &str, key: &str, instructions: &str) -> i64 {
+    let (status, run) =
+        world.send(olga_token, Method::POST, &format!("/issues/{key}/runs"), Some(json!({ "kind": "summarize", "instructions": instructions }))).await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+
+    run["id"].as_i64().expect("a run id")
+}
+
+fn state(world: &World, id: i64) -> String {
+    world.text(&format!("SELECT state FROM agent_run WHERE id = {id}")).expect("a state")
+}
+
+/// One step of a dispatcher that lives as long as the test, on a thread of its own.
+fn step(dispatcher: &Arc<worker::Dispatcher>) -> tokio::task::JoinHandle<bool> {
+    let dispatcher = dispatcher.clone();
+
+    tokio::task::spawn_blocking(move || dispatcher.run_next().expect("the worker"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_organization_served_least_recently_goes_next_and_its_cap_still_holds() {
+    let world = world();
+    let (_fake, address) = fake_model().await;
+    let olga_token = two_organizations(&world, &address).await;
+    // Three runs could go: the cap stops the third.
+    world.ok(Method::PUT, "/settings", Some(json!({ "monthlyCapUsd": 0.006 }))).await;
+    let ours = [world.start("WEB-1", "summarize", "").await, world.start("WEB-2", "summarize", "").await, world.start("WEB-1", "summarize", "").await];
+    let theirs = start_theirs(&world, &olga_token, "OPS-1", "").await;
+    let dispatcher = Arc::new(worker::Dispatcher::new(&world.app));
+
+    assert!(step(&dispatcher).await.unwrap());
+    assert_eq!((state(&world, ours[0]), state(&world, theirs)), ("succeeded".to_string(), "queued".to_string()), "the oldest run goes first");
+
+    assert!(step(&dispatcher).await.unwrap());
+    assert_eq!(
+        (state(&world, theirs), state(&world, ours[1])),
+        ("succeeded".to_string(), "queued".to_string()),
+        "the other organization's run goes before our second, although it came later"
+    );
+
+    assert!(step(&dispatcher).await.unwrap(), "our second run, now that the other organization has had its turn");
+    assert_eq!(state(&world, ours[1]), "succeeded");
+
+    assert!(!step(&dispatcher).await.unwrap(), "our cap is spent");
+    assert_eq!(state(&world, ours[2]), "queued");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_run_of_one_organization_holds_up_none_of_the_others_and_never_runs_beside_a_second_of_its_own() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    let olga_token = two_organizations(&world, &address).await;
+    let long = world.start("WEB-1", "summarize", "[held]").await;
+    let second = world.start("WEB-2", "summarize", "").await;
+    let theirs = start_theirs(&world, &olga_token, "OPS-1", "").await;
+    let dispatcher = Arc::new(worker::Dispatcher::new(&world.app));
+
+    let first = step(&dispatcher);
+    fake.wait_held(&[(OUR_KEY, 1)]).await;
+
+    assert!(step(&dispatcher).await.unwrap(), "a slot is free, and another organization has work");
+    assert_eq!(state(&world, theirs), "succeeded");
+    assert_eq!(state(&world, second), "queued");
+    assert!(!step(&dispatcher).await.unwrap(), "a slot is free, but our organization already has a run going");
+    assert_eq!(state(&world, second), "queued");
+
+    fake.gate.0.add_permits(1);
+    assert!(first.await.unwrap());
+    assert_eq!(state(&world, long), "succeeded");
+    assert!(step(&dispatcher).await.unwrap());
+    assert_eq!(state(&world, second), "succeeded");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_of_two_organizations_go_at_once_and_one_of_them_can_still_be_cancelled() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    let olga_token = two_organizations(&world, &address).await;
+    let ours = world.start("WEB-1", "summarize", "[held]").await;
+    let theirs = start_theirs(&world, &olga_token, "OPS-1", "[held]").await;
+    let dispatcher = Arc::new(worker::Dispatcher::new(&world.app));
+
+    let (first, second) = (step(&dispatcher), step(&dispatcher));
+    fake.wait_held(&[(OUR_KEY, 1), (THEIR_KEY, 1)]).await;
+    let (_, asked) = world.send(&olga_token, Method::POST, &format!("/runs/{theirs}/cancel"), Some(json!({}))).await;
+
+    assert_eq!((&asked["state"], &asked["cancelRequested"]), (&json!("running"), &json!(true)));
+
+    fake.gate.0.add_permits(2);
+    assert!(first.await.unwrap() && second.await.unwrap());
+    assert_eq!((state(&world, ours), state(&world, theirs)), ("succeeded".to_string(), "cancelled".to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_servers_slots_take_turns_and_on_stopping_take_nothing_new_and_wait_for_runs_in_progress() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    let olga_token = two_organizations(&world, &address).await;
+    let ours = [world.start("WEB-1", "summarize", "[held]").await, world.start("WEB-2", "summarize", "[held]").await];
+    let theirs = start_theirs(&world, &olga_token, "OPS-1", "[held]").await;
+    let later = start_theirs(&world, &olga_token, "OPS-2", "").await;
+
+    assert_eq!(world.app.config.server_agent_runs, 2, "two slots unless the operator says otherwise");
+    AgentsModule.start(&world.app);
+    fake.wait_held(&[(OUR_KEY, 1), (THEIR_KEY, 1)]).await;
+    let app = world.app.clone();
+    let stopping = tokio::task::spawn_blocking(move || worker::stop(&app, std::time::Duration::from_secs(30)));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    assert!(!stopping.is_finished(), "the runs in progress are waited for");
+
+    fake.gate.0.add_permits(2);
+    assert!(stopping.await.unwrap(), "both ended in time");
+    assert_eq!((state(&world, ours[0]), state(&world, theirs)), ("succeeded".to_string(), "succeeded".to_string()));
+    assert_eq!((state(&world, ours[1]), state(&world, later)), ("queued".to_string(), "queued".to_string()), "nothing new was taken");
+    assert_eq!((fake.most_held(OUR_KEY), fake.most_held(THEIR_KEY)), (1, 1), "never two runs of one organization at once");
 }
 
 /// Freezes the administrator's organization as a request to delete it does (TEAM-63).

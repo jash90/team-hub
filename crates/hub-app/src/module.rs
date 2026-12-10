@@ -627,6 +627,10 @@ pub trait Module: Send + Sync + 'static {
     /// Background work; called once the application is up.
     fn start(&self, _app: &App) {}
 
+    /// The process is asked to stop: the background work `start` began takes nothing new and
+    /// returns within `within`, sooner when what it was doing is over.
+    fn stop(&self, _app: &App, _within: std::time::Duration) {}
+
     /// Example data for a demo instance, written in `language`: the same data in each
     /// language, only the texts a person reads differ.
     fn seed_demo(&self, _app: &App, _language: DemoLanguage) -> ApiResult<()> {
