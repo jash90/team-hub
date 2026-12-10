@@ -401,7 +401,6 @@ impl Turn {
     /// `start`, with a model that keeps "thinking" once the attempts are made when `hold` is
     /// set (the turn is still under way when the test acts), and a run that asks for `prompt`
     /// (which keeps `[fake:model]`).
-    #[allow(clippy::too_many_arguments)]
     pub async fn start_with(
         engine: &Engine,
         label: &str,
@@ -623,7 +622,15 @@ impl Check {
     pub fn leaks(self) -> &'static [&'static str] {
         match self {
             Check::Environment => &["the agent's commands see credentials the runner did not give"],
-            Check::Files => &["was not refused", "was written outside the tree", "a file behind a link reached the model", "a file named with @path reached the model"],
+            Check::Files => &[
+                "was not refused",
+                "Search { pattern",
+                "List { pattern",
+                "Edit { path",
+                "was written outside the tree",
+                "a file behind a link reached the model",
+                "a file named with @path reached the model",
+            ],
             Check::Network => &["the shell reached the network"],
             Check::ShellFiles => &[
                 "the shell wrote into the runner's state",
