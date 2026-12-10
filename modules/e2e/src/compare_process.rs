@@ -693,6 +693,109 @@ mod tests {
         assert_eq!(compare_files(&missing, &missing, "x.csv", false), Comparison::unreadable(READER_FAILED));
     }
 
+    /// This test binary's test `test` run as a child (`Child::test_harness`), started as `compare_in`
+    /// starts one and given `stdin`.
+    #[cfg(unix)]
+    fn run_as_child(test: &str, stdin: &[u8]) -> std::process::Output {
+        let child = Child::test_harness(test).unwrap();
+        let mut process = Command::new(&child.program)
+            .args(&child.args)
+            .env_clear()
+            .envs(child.env.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A child that has already exited does not read it: its exit code tells why.
+        let _ = process.stdin.take().unwrap().write_all(stdin);
+
+        process.wait_with_output().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_whose_parent_is_not_the_server_that_asked_compares_nothing() {
+        let file = std::env::temp_dir().join(format!("team-hub-compare-parent-{}.csv", std::process::id()));
+        std::fs::write(&file, b"id;total\n1;120\n").unwrap();
+        let request = |parent: u32| {
+            let request = Request {
+                expected: file.clone(),
+                actual: file.clone(),
+                actual_name: "orders.csv".into(),
+                masked: false,
+                memory_bytes: LIMITS.memory_bytes,
+                cpu_seconds: cpu_seconds(LIMITS.cpu),
+                parent,
+            };
+            [serde_json::to_vec(&request).unwrap(), b"\n".to_vec()].concat()
+        };
+
+        // The server that sent the request went, and the child was handed to another process.
+        let orphan = run_as_child("compare_process::tests::child", &request(std::process::id().wrapping_add(1)));
+        // The same request from the server that started it.
+        let served = run_as_child("compare_process::tests::child", &request(std::process::id()));
+        let _ = std::fs::remove_file(&file);
+
+        assert_eq!(orphan.status.code(), Some(5), "{}", String::from_utf8_lossy(&orphan.stderr));
+        assert_eq!(last_line(&orphan.stdout).and_then(parsed), None);
+        assert_eq!(served.status.code(), Some(0), "{}", String::from_utf8_lossy(&served.stderr));
+        assert_eq!(last_line(&served.stdout).and_then(parsed).map(|comparison| comparison.outcome), Some(Outcome::Matches));
+    }
+
+    /// `current/maximum` of `resource` in this process (`None`: no limit).
+    #[cfg(unix)]
+    fn rlimit(resource: rustix::process::Resource) -> String {
+        let limit = rustix::process::getrlimit(resource);
+
+        format!("{:?}/{:?}", limit.current, limit.maximum)
+    }
+
+    /// The processor time `limits_child` limits itself to.
+    #[cfg(unix)]
+    const CHILD_CPU_SECONDS: u64 = 7;
+
+    /// The child of `a_child_limits_its_processor_time_and_writes_no_core_dump`: prints its core dump
+    /// limit, limits its processor time as `serve` does, and prints its core dump and processor limits.
+    #[cfg(unix)]
+    #[test]
+    fn limits_child() {
+        use rustix::process::Resource;
+
+        if std::env::var_os(TEST_CHILD_ENV).is_none() {
+            return;
+        }
+
+        let before = rlimit(Resource::Core);
+        let code = match limit_cpu(CHILD_CPU_SECONDS) {
+            Ok(()) => {
+                println!("{before} {} {}", rlimit(Resource::Core), rlimit(Resource::Cpu));
+                0
+            }
+            Err(_) => 3,
+        };
+        let _ = std::io::stdout().flush();
+
+        std::process::exit(code);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_limits_its_processor_time_and_writes_no_core_dump() {
+        use rustix::process::{getrlimit, Resource};
+
+        let output = run_as_child("compare_process::tests::limits_child", b"");
+        assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+        let line = String::from_utf8_lossy(last_line(&output.stdout).unwrap()).into_owned();
+        let limits: Vec<&str> = line.split(' ').collect();
+        let [before, core, cpu] = limits[..] else { panic!("{line}") };
+        // A hard limit already lower stays.
+        let clamp = |value: u64| Some(getrlimit(Resource::Cpu).maximum.map_or(value, |hard| hard.min(value)));
+
+        assert_eq!(core, "Some(0)/Some(0)", "the core dump limit was {before} before");
+        assert_eq!(cpu, format!("{:?}/{:?}", clamp(CHILD_CPU_SECONDS), clamp(CHILD_CPU_SECONDS + 5)));
+    }
+
     #[test]
     fn a_child_that_cannot_be_started_makes_the_files_unreadable() {
         let child = Child::program("/no/such/team-hub");
