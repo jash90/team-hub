@@ -14,8 +14,8 @@ const RUNNERS_OWN: &str = "https://anthropic-proxy.runner.example";
 const ZAI_KEY: &str = "zai-person-key-0000000000000000000000";
 
 /// A run for `provider` asking for `model`, delegated now with the keys the hub holds, carried
-/// out; its events.
-async fn carried_out(bench: &Bench, hub: &FakeHub, issue: &str, provider: Option<&str>, model: Option<&str>) -> Vec<ThreadEvent> {
+/// out until the server has its end too; its id and its thread's events.
+async fn carried_out(bench: &Bench, hub: &FakeHub, issue: &str, provider: Option<&str>, model: Option<&str>) -> (i64, Vec<ThreadEvent>) {
     let run_id = hub.delegate_in(issue, "implement", "[fake:environment]", Some("acme/web"));
 
     {
@@ -39,7 +39,16 @@ async fn carried_out(bench: &Bench, hub: &FakeHub, issue: &str, provider: Option
         if let Some(thread) = found {
             let thread = bench.until_state(thread.id, ThreadState::Done).await;
 
-            return bench.desktop.run(move |core| core.thread(thread.id)).await.unwrap().events;
+            for _ in 0..200 {
+                if hub.run(run_id)["run"]["state"] == "succeeded" {
+                    break;
+                }
+
+                bench.desktop.tick(true).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+
+            return (run_id, bench.desktop.run(move |core| core.thread(thread.id)).await.unwrap().events);
         }
 
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -66,7 +75,7 @@ async fn a_gateway_run_goes_to_its_own_address_and_an_anthropic_run_to_the_runne
     // A server from before TEAM-34: the Anthropic key alone, under its old name.
     hub.state().person_keys = json!({ "anthropicApiKey": PERSON_MODEL_KEY, "githubToken": PERSON_GITHUB_TOKEN });
 
-    let events = carried_out(&bench, &hub, "WEB-1", None, None).await;
+    let (_, events) = carried_out(&bench, &hub, "WEB-1", None, None).await;
 
     assert_eq!(said(&events, "Model key: "), format!("Model key: {} characters, ending in {}", PERSON_MODEL_KEY.len(), &PERSON_MODEL_KEY[PERSON_MODEL_KEY.len() - 8..]));
     assert_eq!(said(&events, "Provider: "), format!("Provider: ANTHROPIC_BASE_URL={RUNNERS_OWN}; model claude-opus-5-5"));
@@ -76,7 +85,7 @@ async fn a_gateway_run_goes_to_its_own_address_and_an_anthropic_run_to_the_runne
 
     // An alias of Claude Code's, in any case, is the provider's default: as the thread's model
     // and behind every alias, never passed on as it is.
-    let events = carried_out(&bench, &hub, "WEB-2", Some("zai"), Some("Best")).await;
+    let (run_id, events) = carried_out(&bench, &hub, "WEB-2", Some("zai"), Some("Best")).await;
     let provider = said(&events, "Provider: ");
 
     assert!(provider.starts_with("Provider: ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic "), "{provider}");
@@ -84,4 +93,7 @@ async fn a_gateway_run_goes_to_its_own_address_and_an_anthropic_run_to_the_runne
     assert!(provider.contains("ANTHROPIC_DEFAULT_OPUS_MODEL=glm-5.4 "), "{provider}");
     assert!(provider.ends_with("; model glm-5.4"), "{provider}");
     assert_eq!(said(&events, "Model key: "), "Model key: 0 characters, ending in ");
+    // TEAM-99: the server records the model the gateway was asked for, not the alias the run named.
+    assert_eq!(hub.run(run_id)["run"]["state"], "succeeded");
+    assert_eq!(hub.run(run_id)["run"]["model"], "glm-5.4", "the server is told the model the run really used");
 }

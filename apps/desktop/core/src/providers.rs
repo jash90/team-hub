@@ -128,12 +128,30 @@ pub fn provider_model(provider: &str, model: &str) -> Result<String, String> {
     }
 }
 
-/// An address a key may be sent to: https, or plain http to this machine alone.
+/// An address a key may be sent to: https, or plain http to this machine alone (TEAM-99). The
+/// address is parsed as the WHATWG URL Standard has it, as the helper's own runtime reads it, and
+/// its host compared, never a prefix of it: `http://localhost:x@evil.example/` names `evil.example`
+/// as its host. No user name or password, which only serves to dress one host up as another; no
+/// whitespace, control character or backslash, which the parser drops or reads as `/` and a
+/// helper's client might not. The address itself goes to the helper as it was given.
 fn sendable(url: &str) -> bool {
-    let well_formed = !url.is_empty() && !url.chars().any(|character| character.is_whitespace() || character.is_control());
-    let local = ["http://127.0.0.1:", "http://127.0.0.1/", "http://localhost:", "http://localhost/", "http://[::1]:", "http://[::1]/"];
+    let well_formed = !url.is_empty() && !url.chars().any(|character| character.is_whitespace() || character.is_control() || character == '\\');
+    let Some(parsed) = url::Url::parse(url).ok().filter(|_| well_formed) else { return false };
+    let no_userinfo = parsed.username().is_empty() && parsed.password().is_none();
+    let this_machine = match parsed.host() {
+        Some(url::Host::Domain(domain)) => domain == "localhost",
+        Some(url::Host::Ipv4(address)) => address == std::net::Ipv4Addr::LOCALHOST,
+        Some(url::Host::Ipv6(address)) => address == std::net::Ipv6Addr::LOCALHOST,
+        None => false,
+    };
 
-    well_formed && (url.starts_with("https://") || local.iter().any(|prefix| url.starts_with(prefix)))
+    no_userinfo
+        && parsed.host().is_some()
+        && match parsed.scheme() {
+            "https" => true,
+            "http" => this_machine,
+            _ => false,
+        }
 }
 
 /// The variables the `claude-code` helper is given for a run whose requester's key is `key`
@@ -317,6 +335,68 @@ mod tests {
             let openai = claude_code_env(&key("openai", given), "gpt-6.2").unwrap_err();
 
             assert!(openai.contains("does not work with OpenAI"), "{openai}");
+        }
+    }
+
+    /// TEAM-99: the address is parsed and its host compared, so no prefix of it can pass for
+    /// this machine while it names another host, and no address carries a user name.
+    #[test]
+    fn an_address_is_judged_by_its_parsed_host_never_by_a_prefix_and_never_with_a_user_name() {
+        for bad in [
+            // A user name that looks like this machine, before the host that would get the key.
+            "http://localhost@evil.example/",
+            "http://localhost:@evil.example/",
+            "http://localhost:80@evil.example/",
+            "http://localhost:4100@evil.example/api",
+            "http://127.0.0.1:4100@evil.example",
+            "http://127.0.0.1@evil.example",
+            "http://[::1]:4100@evil.example/",
+            "http:localhost@evil.example",
+            // A user name or password at all, even over https.
+            "https://user:secret@api.z.ai/api/anthropic",
+            "https://user@openrouter.ai/api",
+            "https://:secret@openrouter.ai/api",
+            // A host that only starts like this machine's.
+            "http://localhost.evil.example/",
+            "http://127.0.0.1.evil.example/",
+            "http://localhost./",
+            // What one parser drops or turns into `/` and another might not.
+            "http://localhost\\@evil.example/",
+            "http://local\thost/",
+            "http://localhost\n.evil.example/",
+            // Other schemes, or none, or no host.
+            "ws://localhost/",
+            "file:///etc/passwd",
+            "localhost:4100",
+            "//api.z.ai/api/anthropic",
+            "https://",
+            "http://10.0.0.5/",
+            "http://[::2]/",
+        ] {
+            assert!(!sendable(bad), "{bad}");
+            assert!(
+                claude_code_env(&key(ZAI, Some(bad)), "glm-5.4").is_err_and(|message| message.contains("not one a key may be sent to")),
+                "{bad}"
+            );
+        }
+
+        for good in [
+            "https://api.z.ai/api/anthropic",
+            "https://openrouter.ai/api",
+            "https://proxy.example:8443/anthropic/",
+            "http://localhost",
+            "http://localhost/",
+            "http://LOCALHOST:1/x",
+            "http://127.0.0.1",
+            "http://127.0.0.1:4100/api",
+            "http://[::1]:4100",
+            "http://[::1]/",
+        ] {
+            assert!(sendable(good), "{good}");
+
+            let env = claude_code_env(&key(ZAI, Some(good)), "glm-5.4").unwrap();
+
+            assert_eq!(value(&env, BASE_URL_VARIABLE), Some(good), "the address goes to the helper as it was given");
         }
     }
 

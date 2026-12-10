@@ -711,6 +711,16 @@ mod shared {
         assert_eq!(said(&events, "Auth token: "), format!("Auth token: {}", ending_in(OPENROUTER_KEY)));
         assert!(said(&events, "Provider: ").starts_with("Provider: ANTHROPIC_BASE_URL=https://openrouter.ai/api ANTHROPIC_DEFAULT_FABLE_MODEL=anthropic/claude-opus-5.5 "));
 
+        // TEAM-99: a run that names one of Claude Code's aliases is recorded with the model the
+        // gateway was asked for, here and on the server, never with the alias.
+        let (aliased, thread, events) = provider_run(&bench, &hub, "WEB-2", "openrouter", Some("opus[1m]")).await;
+
+        assert_eq!(thread.state, ThreadState::Done, "{events:?}");
+        assert!(said(&events, "Provider: ").ends_with("; model anthropic/claude-sonnet-5.5"), "{events:?}");
+        until(&bench, &hub, "the aliased run's end", |hub| hub.run(aliased)["run"]["state"] == "succeeded").await;
+        assert_eq!(hub.run(aliased)["run"]["model"], "anthropic/claude-sonnet-5.5", "the server is told the model the run really used");
+        assert_eq!(thread.model, "anthropic/claude-sonnet-5.5");
+
         // A model of another vendor is refused before any helper starts.
         let (_, thread, events) = provider_run(&bench, &hub, "WEB-2", "openrouter", Some("openai/gpt-6.2")).await;
 

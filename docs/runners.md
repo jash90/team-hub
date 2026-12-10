@@ -168,12 +168,18 @@ TEAM-37, `apps/desktop/core/src/providers.rs`; the evidence is in docs/engines-a
 For Z.AI and OpenRouter these are set last, over anything the runner passes on from its own
 environment: the runner's `ANTHROPIC_BASE_URL` never takes such a run's key elsewhere. A `baseUrl`
 must be `https://` (plain `http://` only to the runner's own machine), or the run does not start.
+The address is parsed as a URL and its host compared (`localhost`, `127.0.0.1` or `[::1]` for plain
+`http://`), never a prefix of it: an address with a user name or password
+(`http://localhost:x@evil.example/` names the host `evil.example`), a backslash, whitespace or a
+control character, or any other scheme is refused (TEAM-99).
 
 The run's model is the provider's own id: a run that names none gets the provider's default
 (`glm-5.4` on Z.AI, `anthropic/claude-sonnet-5.5` on OpenRouter, the server's defaults), and an
 alias of Claude Code (`sonnet`, `opus`, `best`, `default`, `opusplan`, …, in any case) means that
 default too. The helper is given that model as the thread's own, every alias and a subagent's model
-resolve to it, so nothing reaches Z.AI or OpenRouter as a Claude id or an alias. A Claude id on a Z.AI run, and
+resolve to it, so nothing reaches Z.AI or OpenRouter as a Claude id or an alias. The thread keeps
+that model, and the run reports it to the server (`PATCH /runs/{id}`, `model`): a run that asked for
+`sonnet` on Z.AI is recorded with `glm-5.4`, the model it really used (TEAM-99). A Claude id on a Z.AI run, and
 on OpenRouter anything but an `anthropic/…` (or `~anthropic/…`) id, ends the run with what to ask for
 before any helper starts: Claude Code on OpenRouter is "only guaranteed to work with the Anthropic
 first-party provider". An OpenRouter preset (`anthropic/…@preset/<slug>`) can be named in the run's
