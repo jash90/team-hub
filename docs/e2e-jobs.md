@@ -1308,10 +1308,35 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
   once (`WHERE outcome IS NULL`) and emits `e2e.library`. Outcomes:
   - `missing`: no download in the report ("The app downloaded no file in the run"), a download that
     never reached team-hub, or a stored file that is gone;
-  - `unreadable`: a file that is not what its first bytes say, past a limit, a reader that fails
-    (a panic in it is caught), or the expected file deleted before the comparison (it keeps its name
-    in the check);
+  - `unreadable`: a file that is not what its first bytes say, past a limit (of the comparison, or of
+    the child process below), a reader that fails (a panic in it is caught), or the expected file
+    deleted before the comparison (it keeps its name in the check);
   - `matches` or `differs`, with what differs.
+- **In a child process** (TEAM-92, `modules/e2e/src/compare_process.rs`). The server never reads the
+  two files itself: it only checks that both are still there, then starts its own binary again as
+  `team-hub compare-files` (a command for this alone, so the image needs no other program), with an
+  empty environment. The child is told both paths, the download's name and whether e2e masked it, as
+  one JSON line on stdin, and answers the comparison as one JSON line on stdout; it runs before the
+  server's log and threads are set up. Its limits (`compare_process::LIMITS`):
+  - **memory: 2 GB of address space** (`RLIMIT_AS`, soft and hard, which the child sets on itself
+    before it reads the files). An allocation past it fails and the child aborts: "The files could
+    not be compared: reading them needed more than 2048 MB of memory". Some allocations may fail
+    without an abort (`try_reserve`: lopdf then reads on with a stream cut short), so the binary's
+    global allocator notes every one that fails (`WatchedAllocator`), and a child that saw one gives
+    the same answer, whatever it compared. 2 GB leaves room for what the
+    budgets above let a comparison legitimately hold at once (the two files, up to 100 MB and 25 MB;
+    two 50-megapixel images decoded to RGBA, some 400 MB with their decoding; PDF and ZIP content
+    within their 500 MB budgets) and stops a PDF whose object streams lopdf would decode to many
+    gigabytes as it loads. Linux only: macOS does not enforce `RLIMIT_AS`, so there only the time is
+    limited.
+  - **time: 60 seconds**, then the server kills it: "The files could not be compared: comparing them
+    took longer than 60 seconds".
+  - A child that cannot be started ("…the comparison could not be started"), that fails otherwise or
+    answers what cannot be read ("The files could not be compared: reading one of them failed") makes
+    the check `unreadable` too. At most 1 MB of its answer is read.
+  Every comparison has a child of its own, and comparisons of runs that end at the same time run at
+  the same time: the limit is each child's, not the server's. Under `cargo test` the child is the test
+  binary itself, restricted to one test that calls `compare_process::serve_in_test`.
 - **By type** (told by the first bytes, never the name; files of two types differ by that alone,
   "file type: ZIP instead of PDF"; the same bytes always match):
   - PDF (lopdf): the number of pages ("pages: 2 instead of 3", the pages both have still compared),
@@ -1331,9 +1356,10 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
     the PDFs of one comparison name at most a million images and forms, counted for each page and
     form that names them; and the fonts they name have at most 20 million entries, each font and
     each entry of its `/Differences`, counted for each page that names it.
-    Not bounded in total: as it loads, lopdf decodes a PDF's object streams and cross-reference
+    Not bounded by these: as it loads, lopdf decodes a PDF's object streams and cross-reference
     streams, each to at most 16 MB, and their number is bounded only by the file's size, so a PDF
-    built for it can still use up memory while it loads.
+    built for it would use up memory while it loads; the child process's memory limit (above) stops
+    it, and the server's own memory is not touched.
   - Image (PNG, JPEG, GIF, WebP; any two compared by pixels): the size ("size WxH instead of WxH"),
     then each pixel as RGBA: one differs when a channel is off by more than 8 ("N pixels differ
     (P%)"). At most 50 megapixels, checked from the header before decoding.

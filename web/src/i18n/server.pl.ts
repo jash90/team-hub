@@ -780,6 +780,7 @@ export const exact: Record<string, string> = {
   'The downloaded file is no longer kept, so it was not compared': 'Pobrany plik nie jest już przechowywany, więc nie został porównany',
   'The expected file was deleted, so nothing was compared': 'Plik oczekiwany został usunięty, więc nic nie zostało porównane',
   'The files could not be compared: reading one of them failed': 'Nie udało się porównać plików: odczyt jednego z nich się nie powiódł',
+  'The files could not be compared: the comparison could not be started': 'Nie udało się porównać plików: nie dało się uruchomić porównania',
   'The comparison of the files did not finish: the server stopped while it compared them': 'Porównanie plików nie dobiegło końca: serwer zatrzymał się w jego trakcie',
   "A scenario run's result is still being compared with this test file: try again in a moment":
     'Wynik przebiegu scenariusza jest jeszcze porównywany z tym plikiem testowym: spróbuj ponownie za chwilę',
@@ -1409,6 +1410,11 @@ export const patterns: Record<string, string> = {
   'This test file is the expected result of scenarios ({count}): take it out of each of them before deleting it':
     'Ten plik testowy jest plikiem oczekiwanym scenariuszy ({count}): usuń go z każdego z nich, zanim go skasujesz',
   'The downloaded file is larger than {size} MB, too large to compare': 'Pobrany plik ma ponad {size} MB, jest za duży, by go porównać',
+  // The limits of the child process the files are compared in (TEAM-92, compare_process.rs).
+  'The files could not be compared: comparing them took longer than {seconds} seconds':
+    'Nie udało się porównać plików: porównanie trwało dłużej niż {seconds} s',
+  'The files could not be compared: reading them needed more than {size} MB of memory':
+    'Nie udało się porównać plików: ich odczyt wymagał ponad {size} MB pamięci',
   'file type: {actual} instead of {expected}': 'typ pliku: {t:actual} zamiast {t:expected}',
   'the content differs ({actual} bytes instead of {expected})': 'zawartość się różni (bajtów: {actual} zamiast {expected})',
   'pages: {actual} instead of {expected}': 'liczba stron: {actual} zamiast {expected}',

@@ -2,7 +2,21 @@ use hub_app::services::invitations;
 use hub_app::{App, Config};
 use hub_server::{build_router, modules};
 
+/// The system's allocator, telling the child that compares files when an allocation failed under its
+/// memory limit (`compare_process::WatchedAllocator`).
+#[cfg(feature = "e2e")]
+#[global_allocator]
+static ALLOCATOR: hub_mod_e2e::compare_process::WatchedAllocator = hub_mod_e2e::compare_process::WatchedAllocator;
+
 fn main() {
+    // The child process the server compares a scenario's downloaded file in (`compare_process`), started
+    // by the server with a command nobody else needs. First of all: its stdout carries only its answer,
+    // so no log is set up, and it starts no thread.
+    #[cfg(feature = "e2e")]
+    if std::env::args_os().nth(1).is_some_and(|command| command == hub_mod_e2e::compare_process::SUBCOMMAND) {
+        std::process::exit(hub_mod_e2e::compare_process::serve());
+    }
+
     tracing_subscriber::fmt().with_target(false).init();
 
     let args: Vec<String> = std::env::args().skip(1).collect();

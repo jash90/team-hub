@@ -1425,6 +1425,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
+ "flate2",
  "hex",
  "http-body-util",
  "hub-app",
@@ -1435,6 +1436,7 @@ dependencies = [
  "rayon",
  "roxmltree",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",

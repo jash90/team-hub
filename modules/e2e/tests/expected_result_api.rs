@@ -58,8 +58,19 @@ struct Hub {
     export: Id,
 }
 
+#[global_allocator]
+static ALLOCATOR: hub_mod_e2e::compare_process::WatchedAllocator = hub_mod_e2e::compare_process::WatchedAllocator;
+
+/// The child process the files are compared in (`compare_process`): this test binary, running only
+/// this test.
+#[test]
+fn compare_child() {
+    hub_mod_e2e::compare_process::serve_in_test();
+}
+
 /// Project WEB with an app, the test file `orders.csv`, and two steps in its library.
 async fn hub() -> Hub {
+    hub_mod_e2e::compare_process::use_child(hub_mod_e2e::compare_process::Child::test_harness("compare_child").unwrap());
     let app = test_app_also(Arc::new(ModelKeeper));
     let admin = person(&app, "Ada Admin", Role::Admin);
     let dev = person(&app, "Daria Dev", Role::Member);

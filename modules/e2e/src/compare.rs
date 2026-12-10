@@ -22,9 +22,10 @@
 //! Readings are bounded (`MAX_PDF_PAGES`, `MAX_PDF_STREAM_BYTES`, `MAX_DECODED_PDF_BYTES`,
 //! `MAX_DECODED_XOBJECT_BYTES`, `MAX_PDF_NAMED`, `MAX_PDF_FONT_ENTRIES`, `MAX_IMAGE_PIXELS`, `MAX_ZIP_ENTRIES`, `MAX_ZIP_DEPTH`,
 //! `MAX_UNPACKED_BYTES`), so what is read past them makes the comparison `Unreadable`. Not all of a
-//! PDF's reading is bounded in total: as it loads, lopdf decodes its object streams and
-//! cross-reference streams, each up to `MAX_PDF_STREAM_BYTES`, and their number is bounded only by
-//! the file's size, so a PDF built for it can still use up memory while it loads. At most
+//! PDF's reading is bounded here: as it loads, lopdf decodes its object streams and cross-reference
+//! streams, each up to `MAX_PDF_STREAM_BYTES`, and their number is bounded only by the file's size, so
+//! a PDF built for it can use up memory while it loads. The server therefore never calls this itself:
+//! it runs it in a child process with a memory and a time limit (`compare_process`). At most
 //! `MAX_DIFFERENCES` differences are kept.
 //!
 //! The texts are English, as everything the server says; the interface puts them into Polish
@@ -606,6 +607,24 @@ mod tests {
     use zip::write::SimpleFileOptions;
 
     use super::*;
+
+    /// `super::compare` made in this process, and through the child process the server makes it in
+    /// (`compare_process`), which must give the same: every test of the comparison is one of the
+    /// child too.
+    fn compare(expected: &[u8], actual: &[u8]) -> Comparison {
+        let here = super::compare(expected, actual);
+        assert_eq!(crate::compare_process::compare_bytes(expected, actual, "file", false), here, "in a child process");
+
+        here
+    }
+
+    /// `super::compare_download`, here and through the child process, as `compare`.
+    fn compare_download(expected: &[u8], actual: &[u8], actual_name: &str, masked: bool) -> Comparison {
+        let here = super::compare_download(expected, actual, actual_name, masked);
+        assert_eq!(crate::compare_process::compare_bytes(expected, actual, actual_name, masked), here, "in a child process");
+
+        here
+    }
 
     /// A PDF with one page per text, each page showing its text, and `title` in its metadata.
     fn pdf(pages: &[&str], title: &str) -> Vec<u8> {
