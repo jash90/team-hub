@@ -489,11 +489,16 @@ fn world() -> World {
 
 /// The same, with other modules next to this one.
 fn world_with(others: Vec<Arc<dyn Module>>) -> World {
+    world_configured(others, |config| config)
+}
+
+/// The same, on a configuration the test changes.
+fn world_configured(others: Vec<Arc<dyn Module>>, configure: impl FnOnce(Config) -> Config) -> World {
     let directory = std::env::temp_dir().join(format!("team-hub-runs-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
     let mut modules: Vec<Arc<dyn Module>> = vec![Arc::new(AgentsModule)];
     modules.extend(others);
-    let app = App::new(Config::for_tests(directory), modules).expect("the test application starts");
+    let app = App::new(configure(Config::for_tests(directory)), modules).expect("the test application starts");
     let (admin, token) = person(&app, "Bartek Admin", "admin@example.com", Role::Admin);
     let router = Router::new().nest("/api/m/agents", AgentsModule.routes().unwrap()).with_state(app.clone());
     let world = World { app, router, admin, token };
@@ -1186,17 +1191,38 @@ async fn the_servers_slots_take_turns_and_on_stopping_take_nothing_new_and_wait_
     assert_eq!(world.app.config.server_agent_runs, 2, "two slots unless the operator says otherwise");
     AgentsModule.start(&world.app);
     fake.wait_held(&[(OUR_KEY, 1), (THEIR_KEY, 1)]).await;
-    let app = world.app.clone();
-    let stopping = tokio::task::spawn_blocking(move || worker::stop(&app, std::time::Duration::from_secs(30)));
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
-    assert!(!stopping.is_finished(), "the runs in progress are waited for");
+    assert!(!worker::stop(&world.app, std::time::Duration::ZERO), "the runs in progress are not over, and from now on nothing new is taken");
 
     fake.gate.0.add_permits(2);
-    assert!(stopping.await.unwrap(), "both ended in time");
+    let app = world.app.clone();
+    let stopping = tokio::task::spawn_blocking(move || worker::stop(&app, std::time::Duration::from_secs(30)));
+    assert!(stopping.await.unwrap(), "asked again, it waits for both, which end in time");
     assert_eq!((state(&world, ours[0]), state(&world, theirs)), ("succeeded".to_string(), "succeeded".to_string()));
     assert_eq!((state(&world, ours[1]), state(&world, later)), ("queued".to_string(), "queued".to_string()), "nothing new was taken");
     assert_eq!((fake.most_held(OUR_KEY), fake.most_held(THEIR_KEY)), (1, 1), "never two runs of one organization at once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_operator_decides_how_many_runs_the_server_carries_out_at_once() {
+    let world = world_configured(Vec::new(), |config| Config { server_agent_runs: 1, ..config });
+    let (fake, address) = fake_model().await;
+    let olga_token = two_organizations(&world, &address).await;
+    let ours = world.start("WEB-1", "summarize", "[held]").await;
+    let theirs = start_theirs(&world, &olga_token, "OPS-1", "[held]").await;
+
+    AgentsModule.start(&world.app);
+    fake.wait_held(&[(OUR_KEY, 1)]).await;
+    // Another slot, had there been one, would have taken the other organization's run by now.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!worker::stop(&world.app, std::time::Duration::ZERO));
+
+    assert_eq!((fake.held(THEIR_KEY), state(&world, theirs)), (0, "queued".to_string()), "one slot, and it is busy");
+
+    fake.gate.0.add_permits(1);
+    let app = world.app.clone();
+    assert!(tokio::task::spawn_blocking(move || worker::stop(&app, std::time::Duration::from_secs(30))).await.unwrap());
+    assert_eq!((state(&world, ours), state(&world, theirs)), ("succeeded".to_string(), "queued".to_string()));
 }
 
 /// Freezes the administrator's organization as a request to delete it does (TEAM-63).
