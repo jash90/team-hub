@@ -535,14 +535,19 @@ impl Core {
     pub fn codex_sign_in(&self) -> CodexSignInView {
         match &self.codex_sign_in {
             Some(sign_in) => sign_in.view(),
-            None => CodexSignInView { available: false, signed_in: false, signing_in: false, url: None, error: None },
+            None => CodexSignInView {
+                available: false,
+                codex_version: helpers::CODEX_CLI_VERSION.to_string(),
+                signed_in: false,
+                signing_in: false,
+                url: None,
+                error: None,
+            },
         }
     }
 
     fn codex(&self) -> CoreResult<&Arc<CodexSignIn>> {
-        self.codex_sign_in
-            .as_ref()
-            .ok_or_else(|| CoreError::not_possible(format!("Codex cannot run on this computer: it needs the Codex CLI {} and a shell sandbox", helpers::CODEX_CLI_VERSION)))
+        self.codex_sign_in.as_ref().ok_or_else(|| CoreError::not_possible("A runner nobody sits at has no Codex sign-in"))
     }
 
     /// Starts signing in to Codex: Codex opens the browser at its sign-in page.
@@ -2969,13 +2974,14 @@ impl Desktop {
         });
         // On the desktop app the person can sign in to Codex, and Codex then runs on that sign-in
         // too, through the same helper (TEAM-100). A runner nobody sits at never has a sign-in.
-        let codex_sign_in = match options.headless {
-            None if helpers.for_engine(Some(policy::CODEX_ENGINE)).is_ok() && sign_in_cli.is_some() => {
-                Some(Arc::new(CodexSignIn::new(&options.paths.state, sign_in_cli)))
-            }
-            _ => None,
-        };
-        let helpers = if codex_sign_in.is_some() { helpers::with_codex_sign_in(helpers) } else { helpers };
+        // Where Codex cannot run, a sign-in kept from before can still be signed out of, and what
+        // the threads were lent of it is still wiped.
+        let codex_sign_in = options.headless.is_none().then(|| {
+            let runs = helpers.for_engine(Some(policy::CODEX_ENGINE)).is_ok();
+
+            Arc::new(CodexSignIn::new(&options.paths.state, sign_in_cli.filter(|_| runs)))
+        });
+        let helpers = if codex_sign_in.as_ref().is_some_and(|sign_in| sign_in.available()) { helpers::with_codex_sign_in(helpers) } else { helpers };
         let mut private_paths = policy::private_paths(&options.paths.state);
         let unattended = options.headless.as_ref().map(|headless| {
             let folders = &headless.folders;

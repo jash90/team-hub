@@ -75,7 +75,28 @@ function CodexSignIn() {
 
   useEffect(() => setView(loaded.data), [loaded.data]);
 
-  if (!view || !view.available) {
+  // Codex opens the browser by itself; until the person is back, the card waits for the sign-in,
+  // also one started before the card was opened again.
+  const signingIn = view?.signingIn === true;
+
+  useEffect(() => {
+    if (!signingIn) {
+      return;
+    }
+
+    let current = true;
+
+    void core
+      .codexSignInWait()
+      .then((done) => current && setView(done))
+      .catch(() => undefined);
+
+    return () => {
+      current = false;
+    };
+  }, [signingIn]);
+
+  if (!view) {
     return null;
   }
 
@@ -83,9 +104,8 @@ function CodexSignIn() {
     const started = await run(() => core.codexSignInStart());
 
     if (started) {
-      setView(started);
-      // Codex opens the browser by itself; until the person is back, the page waits.
-      setView(await core.codexSignInWait().catch(() => started));
+      // Under way: the effect above waits for it. Already over: what it ended with is read now.
+      setView(started.signingIn ? started : await core.codexSignInWait().catch(() => started));
     }
   }
 
@@ -102,6 +122,9 @@ function CodexSignIn() {
       <p className="muted">
         {t('Sign in to Codex with your ChatGPT account to run Codex (ChatGPT) on this computer. The sign-in is kept in the app’s own folder, not in your ~/.codex; each thread gets a copy for its turn alone, deleted when the turn ends.')}
       </p>
+      {!view.available && (
+        <p className="muted">{t('Codex (ChatGPT) cannot run on this computer: it needs the Codex CLI {version} and a shell sandbox.', { version: view.codexVersion })}</p>
+      )}
       {view.signingIn ? (
         <div className="list-row">
           <Spinner />
@@ -117,9 +140,11 @@ function CodexSignIn() {
         </div>
       ) : (
         <div className="list-row">
-          <Button variant={view.signedIn ? 'default' : 'primary'} disabled={busy} onClick={signIn}>
-            {view.signedIn ? t('Sign in to Codex again') : t('Sign in to Codex')}
-          </Button>
+          {view.available && (
+            <Button variant={view.signedIn ? 'default' : 'primary'} disabled={busy} onClick={signIn}>
+              {view.signedIn ? t('Sign in to Codex again') : t('Sign in to Codex')}
+            </Button>
+          )}
           {view.signedIn && (
             <Button variant="danger" disabled={busy} onClick={() => setLeaving(true)}>
               {t('Sign out of Codex')}

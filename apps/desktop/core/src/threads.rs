@@ -666,6 +666,16 @@ impl Inner {
         Box::pin(async move { inner.pump_now().await })
     }
 
+    /// A turn on the person's Codex sign-in waits while another turn holds a copy of it, also one
+    /// of the same thread whose helper is still ending: a renewal in one would spend the refresh
+    /// token the other holds (TEAM-100). The turn that gives its copy back starts the queue again.
+    fn may_start(&self, thread_id: i64) -> bool {
+        let on_the_sign_in =
+            || self.store.thread_private(thread_id).is_ok_and(|private| crate::helpers::engine_or_default(private.engine.as_deref()) == crate::codex_login::ENGINE);
+
+        !(self.config.codex_sign_in.as_ref().is_some_and(|sign_in| sign_in.lent()) && on_the_sign_in())
+    }
+
     async fn pump_now(self: &Arc<Self>) {
         let _turn = self.pump_lock.lock().await;
 
@@ -676,7 +686,9 @@ impl Inner {
                 break;
             }
 
-            let Some(next) = self.store.threads_in(ThreadState::Queued).ok().and_then(|queued| queued.into_iter().next()) else { break };
+            let Some(next) = self.store.threads_in(ThreadState::Queued).ok().and_then(|queued| queued.into_iter().find(|thread| self.may_start(thread.id))) else {
+                break;
+            };
 
             if !self.store.move_thread(next.id, &[ThreadState::Queued], ThreadState::Running).unwrap_or(false) {
                 break;

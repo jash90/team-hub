@@ -441,7 +441,17 @@ test('a sign-in thread’s model address is this machine’s or none, and its en
   assert.match(local, /^enable_request_compression = false$/m);
   assert.doesNotMatch(configFor(start(), { ...settings, baseUrl: 'http://127.0.0.1:4100/v1' }, tools(start())), /enable_request_compression/);
 
-  const env = { PATH: '/bin', CODEX_API_KEY: 'k', CODEX_ACCESS_TOKEN: 't', OPENAI_API_KEY: 'o', OPENAI_BASE_URL: 'u', TEAM_HUB_CODEX_HOME: '/h' };
+  const env = {
+    PATH: '/bin',
+    CODEX_API_KEY: 'k',
+    CODEX_ACCESS_TOKEN: 't',
+    OPENAI_API_KEY: 'o',
+    OPENAI_BASE_URL: 'u',
+    CODEX_REFRESH_TOKEN_URL_OVERRIDE: 'https://elsewhere.example/oauth/token',
+    CODEX_REVOKE_TOKEN_URL_OVERRIDE: 'https://elsewhere.example/oauth/revoke',
+    CODEX_APP_SERVER_LOGIN_CLIENT_ID: 'another-client',
+    TEAM_HUB_CODEX_HOME: '/h',
+  };
 
   assert.deepEqual(codexEnvironment('/thread', true, env), { PATH: '/bin', CODEX_HOME: '/thread' });
   // With a key, as before: the key stays, it is what Codex works with.

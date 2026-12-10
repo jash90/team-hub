@@ -367,8 +367,18 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
             let mut files: Vec<String> = std::fs::read_dir(&home)
                 .map(|entries| entries.flatten().map(|entry| format!("{} {}", entry.file_name().to_string_lossy(), mode(&entry.path()))).collect())
                 .unwrap_or_default();
-            let reached: Vec<&str> =
-                ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY", "OPENAI_BASE_URL"].into_iter().filter(|name| std::env::var_os(name).is_some()).collect();
+            let reached: Vec<&str> = [
+                "CODEX_API_KEY",
+                "CODEX_ACCESS_TOKEN",
+                "OPENAI_API_KEY",
+                "OPENAI_BASE_URL",
+                "CODEX_REFRESH_TOKEN_URL_OVERRIDE",
+                "CODEX_REVOKE_TOKEN_URL_OVERRIDE",
+                "CODEX_APP_SERVER_LOGIN_CLIENT_ID",
+            ]
+            .into_iter()
+            .filter(|name| std::env::var_os(name).is_some())
+            .collect();
 
             files.sort();
             say(&format!("Codex home: {} ({})", home.display(), mode(&home)));

@@ -57,14 +57,18 @@ export const SIGN_IN_HOME_VARIABLE = 'TEAM_HUB_CODEX_HOME';
 export const SIGN_IN_BASE_URL_VARIABLE = 'TEAM_HUB_CODEX_SIGN_IN_BASE_URL';
 /**
  * What a sign-in thread's Codex is never given: what Codex reads ahead of `auth.json` (an OpenAI
- * key, an access token), an OpenAI key, an address the sign-in's tokens would go to, and the
- * helper's own variables.
+ * key, an access token), an OpenAI key, the addresses (and the client) the sign-in's tokens would
+ * go to and be renewed or revoked with (codex-rs/login/src/auth/manager.rs), and the helper's own
+ * variables.
  */
 export const WITHHELD_FROM_SIGN_IN = [
   KEY_VARIABLE,
   'CODEX_ACCESS_TOKEN',
   'OPENAI_API_KEY',
   BASE_URL_VARIABLE,
+  'CODEX_REFRESH_TOKEN_URL_OVERRIDE',
+  'CODEX_REVOKE_TOKEN_URL_OVERRIDE',
+  'CODEX_APP_SERVER_LOGIN_CLIENT_ID',
   SIGN_IN_HOME_VARIABLE,
   SIGN_IN_BASE_URL_VARIABLE,
 ] as const;

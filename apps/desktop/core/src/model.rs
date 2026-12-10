@@ -182,6 +182,8 @@ shared!(
         /// Codex can run here (its CLI in the version the helper needs, and a sandbox): without
         /// it there is nothing to sign in for.
         pub available: bool,
+        /// The Codex CLI version the app needs, for telling the person why it is not available.
+        pub codex_version: String,
         pub signed_in: bool,
         /// `codex login` is under way: the browser shows its sign-in page.
         pub signing_in: bool,

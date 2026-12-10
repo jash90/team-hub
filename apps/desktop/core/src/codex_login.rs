@@ -18,10 +18,13 @@
 //! (`persist_tokens` in codex-rs/login/src/auth/manager.rs: "Persist refreshed tokens into auth
 //! storage and update last_refresh"). A thread's copy renewed during its turn is therefore copied
 //! back over the app's before it is wiped, when it is the same account and renewed later than the
-//! app's: otherwise the next thread would start with a refresh token that no longer works.
+//! app's: otherwise the next thread would start with a refresh token that no longer works. For the
+//! same reason no two turns hold a copy at once (`lent`): a renewal in one would spend the refresh
+//! token the other holds, which Codex then refuses for good ("refresh_token_reused").
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -41,9 +44,19 @@ pub const AUTH_FILE: &str = "auth.json";
 pub const HOME_VARIABLE: &str = "TEAM_HUB_CODEX_HOME";
 /// What a sign-in thread's helper is never given from the app's environment: what Codex reads
 /// ahead of `auth.json` ("API key via env var takes precedence over any other auth method", then
-/// `CODEX_ACCESS_TOKEN`, in `load_auth`), an OpenAI key, and an address the sign-in's tokens
-/// would be sent to.
-pub const WITHHELD: [&str; 4] = ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY", "OPENAI_BASE_URL"];
+/// `CODEX_ACCESS_TOKEN`, in `load_auth`), an OpenAI key, and the addresses (and the client) the
+/// sign-in's tokens would be sent to and renewed or revoked with (`REFRESH_TOKEN_URL_OVERRIDE_ENV_VAR`,
+/// `REVOKE_TOKEN_URL_OVERRIDE_ENV_VAR`, `CLIENT_ID_OVERRIDE_ENV_VAR` in
+/// codex-rs/login/src/auth/manager.rs).
+pub const WITHHELD: [&str; 7] = [
+    "CODEX_API_KEY",
+    "CODEX_ACCESS_TOKEN",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "CODEX_REFRESH_TOKEN_URL_OVERRIDE",
+    "CODEX_REVOKE_TOKEN_URL_OVERRIDE",
+    "CODEX_APP_SERVER_LOGIN_CLIENT_ID",
+];
 /// Keeps `codex login` and every Codex command of the app on the file: a person whose own Codex
 /// settings say "keyring" would otherwise sign in where no thread can be given a copy.
 pub const FILE_STORE: [&str; 2] = ["-c", "cli_auth_credentials_store=\"file\""];
@@ -54,6 +67,9 @@ pub const NOT_SIGNED_IN: &str =
 
 /// How long `start` waits for `codex login` to say the address of its sign-in page.
 const ADDRESS_WAIT: Duration = Duration::from_secs(10);
+/// The folder, in the app's Codex home, `codex login` signs in to: it clears the sign-in of the
+/// home it is given before it starts, so a sign-in given up half-way must not cost the one there is.
+const SIGNING_IN: &str = "signing-in";
 
 /// The person's sign-in, and the threads' copies of it.
 #[derive(Debug)]
@@ -68,6 +84,8 @@ pub struct CodexSignIn {
     /// Held while a sign-in file is copied in or back, so that two threads ending at once do not
     /// both write the app's copy.
     copies: Mutex<()>,
+    /// How many turns hold a copy now.
+    lent: AtomicUsize,
 }
 
 #[derive(Debug, Default)]
@@ -82,9 +100,17 @@ struct Login {
 
 impl CodexSignIn {
     /// The sign-in of the app whose state folder is `state`; `cli` none: Codex cannot run here,
-    /// and there is nothing to sign in for.
+    /// and there is nothing to sign in for (a sign-in kept from before can still be signed out of,
+    /// and the threads' copies are still wiped).
     pub fn new(state: &Path, cli: Option<PathBuf>) -> Self {
-        Self { home: state.join("codex-login"), threads: state.join("codex-threads"), cli, login: Arc::new(Mutex::new(Login::default())), copies: Mutex::new(()) }
+        Self {
+            home: state.join("codex-login"),
+            threads: state.join("codex-threads"),
+            cli,
+            login: Arc::new(Mutex::new(Login::default())),
+            copies: Mutex::new(()),
+            lent: AtomicUsize::new(0),
+        }
     }
 
     /// The Codex home the person signs in to.
@@ -101,6 +127,16 @@ impl CodexSignIn {
         self.cli.is_some()
     }
 
+    /// Whether a turn holds a copy of the sign-in now: another turn on it waits until it is back.
+    pub fn lent(&self) -> bool {
+        self.lent.load(Ordering::SeqCst) > 0
+    }
+
+    /// Where `codex login` signs in, before the sign-in is moved over the app's.
+    fn signing_in_home(&self) -> PathBuf {
+        self.home.join(SIGNING_IN)
+    }
+
     /// Whether the app's Codex home holds a ChatGPT sign-in (what `codex login status` reports as
     /// "Logged in using ChatGPT"); an OpenAI key stored there is not one.
     pub fn signed_in(&self) -> bool {
@@ -111,12 +147,20 @@ impl CodexSignIn {
         let login = lock(&self.login);
         let signing_in = login.child.as_ref().is_some_and(|child| lock(child).try_wait().is_ok_and(|status| status.is_none()));
 
-        CodexSignInView { available: self.available(), signed_in: self.signed_in(), signing_in, url: login.url.clone(), error: login.error.clone() }
+        CodexSignInView {
+            available: self.available(),
+            codex_version: crate::helpers::CODEX_CLI_VERSION.to_string(),
+            signed_in: self.signed_in(),
+            signing_in,
+            url: login.url.clone(),
+            error: login.error.clone(),
+        }
     }
 
     /// Starts `codex login` in the app's Codex home: Codex opens the person's browser at its sign-in
     /// page itself, and says the page's address too, which the view carries for when no browser
-    /// opened. Signing in again replaces the sign-in there (`codex login` clears it first).
+    /// opened. `codex login` signs in to a folder of its own, and the sign-in replaces the app's
+    /// only once it is made: signing in again and giving up keeps the sign-in there was.
     pub fn start(&self) -> Result<CodexSignInView, String> {
         let cli = self.cli.clone().ok_or("Codex is not offered on this computer: the Codex CLI the app needs is not installed")?;
 
@@ -124,11 +168,16 @@ impl CodexSignIn {
             return Ok(self.view());
         }
 
-        create_private(&self.home).map_err(|error| format!("The app's Codex folder could not be made: {error}"))?;
+        let signing_in = self.signing_in_home();
+
+        remove_folder(&signing_in)
+            .and_then(|()| create_private(&self.home))
+            .and_then(|()| create_private(&signing_in))
+            .map_err(|error| format!("The app's Codex folder could not be made: {error}"))?;
 
         let mut command = Command::new(&cli);
 
-        command.arg("login").args(FILE_STORE).env("CODEX_HOME", &self.home).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.arg("login").args(FILE_STORE).env("CODEX_HOME", &signing_in).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
 
         for name in WITHHELD {
             command.env_remove(name);
@@ -181,45 +230,80 @@ impl CodexSignIn {
         }
     }
 
-    /// Waits until `codex login` ends: signed in, cancelled, or failed (with what it said).
+    /// Waits until `codex login` ends: signed in, cancelled, or failed (with what it said). A
+    /// sign-in that was cancelled, or that another one has replaced since, is not this wait's to
+    /// judge: it only says how things are.
     pub fn wait(&self) -> CodexSignInView {
-        let child = lock(&self.login).child.clone();
-
-        if let Some(child) = child {
-            let status = loop {
-                match lock(&child).try_wait() {
-                    Ok(Some(status)) => break Some(status),
-                    Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                    Err(_) => break None,
-                }
-            };
-            // What it said last is read before it is judged (for a second at most: a program it
-            // started may hold its output open).
-            let readers = std::mem::take(&mut lock(&self.login).readers);
-            let began = Instant::now();
-
-            while began.elapsed() < Duration::from_secs(1) && !readers.iter().all(std::thread::JoinHandle::is_finished) {
-                std::thread::sleep(Duration::from_millis(20));
+        let Some(child) = lock(&self.login).child.clone() else { return self.view() };
+        let status = loop {
+            match lock(&child).try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Err(_) => break None,
             }
-
+        };
+        let current = |login: &Login| login.child.as_ref().is_some_and(|current| Arc::ptr_eq(current, &child));
+        let readers = {
             let mut login = lock(&self.login);
 
-            login.child = None;
+            if !current(&login) {
+                drop(login);
 
-            if self.signed_in() {
-                restrict(&self.home.join(AUTH_FILE));
-                login.error = None;
-            } else if status.is_some_and(|status| !status.success()) && !login.said.is_empty() {
-                login.error = Some(format!("Codex did not sign in: {}", login.said.join("\n").trim()));
+                return self.view();
             }
 
-            login.url = None;
+            std::mem::take(&mut login.readers)
+        };
+        // What it said last is read before it is judged (for a second at most: a program it
+        // started may hold its output open).
+        let began = Instant::now();
+
+        while began.elapsed() < Duration::from_secs(1) && !readers.iter().all(std::thread::JoinHandle::is_finished) {
+            std::thread::sleep(Duration::from_millis(20));
         }
+
+        let mut login = lock(&self.login);
+
+        if !current(&login) {
+            drop(login);
+
+            return self.view();
+        }
+
+        login.child = None;
+        login.url = None;
+
+        match self.adopt() {
+            Ok(true) => login.error = None,
+            Ok(false) if status.is_some_and(|status| !status.success()) && !login.said.is_empty() => {
+                login.error = Some(format!("Codex did not sign in: {}", login.said.join("\n").trim()));
+            }
+            Ok(false) => {}
+            Err(error) => login.error = Some(format!("The Codex sign-in could not be kept: {error}")),
+        }
+
+        drop(login);
 
         self.view()
     }
 
-    /// Stops a `codex login` under way (also when the app closes).
+    /// Moves the sign-in `codex login` made over the app's, if it made one; its folder goes.
+    fn adopt(&self) -> std::io::Result<bool> {
+        let signing_in = self.signing_in_home();
+        let made = std::fs::read(signing_in.join(AUTH_FILE)).ok().filter(|bytes| is_chatgpt_sign_in(bytes));
+
+        if let Some(made) = &made {
+            let _guard = lock(&self.copies);
+
+            replace_private(&self.home.join(AUTH_FILE), made)?;
+        }
+
+        remove_folder(&signing_in)?;
+
+        Ok(made.is_some())
+    }
+
+    /// Stops a `codex login` under way (also when the app closes); the sign-in there was stays.
     pub fn cancel(&self) -> CodexSignInView {
         let child = lock(&self.login).child.take();
 
@@ -230,10 +314,11 @@ impl CodexSignIn {
             let _ = child.wait();
         }
 
-        let mut login = lock(&self.login);
+        if let Err(error) = remove_folder(&self.signing_in_home()) {
+            tracing::warn!("A Codex sign-in given up could not be deleted: {error}");
+        }
 
-        login.url = None;
-        drop(login);
+        lock(&self.login).url = None;
 
         self.view()
     }
@@ -243,9 +328,13 @@ impl CodexSignIn {
     pub fn sign_out(&self) -> Result<CodexSignInView, String> {
         self.cancel();
 
-        let _guard = lock(&self.copies);
+        {
+            let _guard = lock(&self.copies);
 
-        remove_sign_in_files(&self.home).map_err(|error| format!("The sign-in could not be deleted: {error}"))?;
+            remove_sign_in_files(&self.home).map_err(|error| format!("The sign-in could not be deleted: {error}"))?;
+        }
+
+        // Not under `copies`: `wait` takes `login`, then `copies`.
         lock(&self.login).error = None;
 
         Ok(self.view())
@@ -256,20 +345,33 @@ impl CodexSignIn {
     /// dropped. Err when there is no sign-in to give.
     pub fn lend(self: &Arc<Self>, thread_id: i64) -> Result<Lease, String> {
         let _guard = lock(&self.copies);
-        let sign_in = std::fs::read(self.home.join(AUTH_FILE)).ok().filter(|bytes| is_chatgpt_sign_in(bytes)).ok_or(NOT_SIGNED_IN)?;
         let home = self.thread_home(thread_id);
 
         create_private(&self.threads).and_then(|()| create_private(&home)).map_err(|error| format!("The thread's Codex folder could not be made: {error}"))?;
-        remove_sign_in_files(&home).map_err(|error| format!("The thread's Codex folder could not be cleared: {error}"))?;
+        // A copy left there (by a turn the app did not see end) is handed back first: it may hold
+        // the refresh token that works now.
+        self.hand_back(&home).map_err(|error| format!("The thread's Codex folder could not be cleared: {error}"))?;
+
+        let sign_in = std::fs::read(self.home.join(AUTH_FILE)).ok().filter(|bytes| is_chatgpt_sign_in(bytes)).ok_or(NOT_SIGNED_IN)?;
+
         write_private(&home.join(AUTH_FILE), &sign_in).map_err(|error| format!("The Codex sign-in could not be given to the thread: {error}"))?;
+        self.lent.fetch_add(1, Ordering::SeqCst);
 
         Ok(Lease { home, owner: Arc::clone(self) })
     }
 
-    /// Ends a turn's use of its copy: a copy Codex renewed is copied back over the app's (same
-    /// account, renewed later), then every sign-in file in the thread's home is deleted.
+    /// Ends a turn's use of its copy (`hand_back`).
     fn give_back(&self, home: &Path) {
         let _guard = lock(&self.copies);
+
+        if let Err(error) = self.hand_back(home) {
+            tracing::warn!("A thread's copy of the Codex sign-in could not be deleted from {}: {error}", home.display());
+        }
+    }
+
+    /// With `copies` held: a copy Codex renewed is copied back over the app's (same account,
+    /// renewed later), then every sign-in file in the thread's home is deleted.
+    fn hand_back(&self, home: &Path) -> std::io::Result<()> {
         let master = self.home.join(AUTH_FILE);
 
         if let (Ok(used), Ok(kept)) = (std::fs::read(home.join(AUTH_FILE)), std::fs::read(&master)) {
@@ -280,14 +382,16 @@ impl CodexSignIn {
             }
         }
 
-        if let Err(error) = remove_sign_in_files(home) {
-            tracing::warn!("A thread's copy of the Codex sign-in could not be deleted from {}: {error}", home.display());
-        }
+        remove_sign_in_files(home)
     }
 
     /// When the app starts: what a turn the app did not see end left behind is handed back and
-    /// wiped, in every thread's Codex home.
+    /// wiped, in every thread's Codex home, and a sign-in the app closed in the middle of goes.
     pub fn sweep(&self) {
+        if let Err(error) = remove_folder(&self.signing_in_home()) {
+            tracing::warn!("A Codex sign-in given up could not be deleted: {error}");
+        }
+
         let Ok(entries) = std::fs::read_dir(&self.threads) else { return };
 
         for entry in entries.flatten().filter(|entry| entry.path().is_dir()) {
@@ -301,7 +405,7 @@ impl CodexSignIn {
 
         self.give_back(&home);
 
-        if let Err(error) = std::fs::remove_dir_all(&home).or_else(|error| if error.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(error) }) {
+        if let Err(error) = remove_folder(&home) {
             tracing::warn!("The Codex folder of thread {thread_id} could not be deleted: {error}");
         }
     }
@@ -347,6 +451,7 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         self.owner.give_back(&self.home);
+        self.owner.lent.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -424,17 +529,12 @@ fn replace_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
-/// Only its owner may read the file.
-fn restrict(path: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+/// Deletes a folder and what it holds; one that is not there is fine.
+fn remove_folder(folder: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
     }
-
-    #[cfg(not(unix))]
-    let _ = path;
 }
 
 /// Deletes the sign-in file of a Codex home, and whatever Codex keeps beside it while it writes
@@ -641,14 +741,17 @@ mod tests {
 
         std::fs::write(home.join(AUTH_FILE), sign_in("refresh-0009", "2026-12-11T00:00:00Z", "acct-1")).unwrap();
         std::fs::write(home.join("config.toml"), "").unwrap();
-        // The app died: the lease was never dropped.
+        // The app died: the lease was never dropped, and a sign-in was under way.
         std::mem::forget(left);
+        std::fs::create_dir_all(codex.home().join(SIGNING_IN)).unwrap();
+        std::fs::write(codex.home().join(SIGNING_IN).join(AUTH_FILE), "{}").unwrap();
 
         let reopened = CodexSignIn::new(&folder.0, Some(PathBuf::from("codex")));
 
         reopened.sweep();
 
         assert_eq!(files(&home), ["config.toml"]);
+        assert!(!reopened.home().join(SIGNING_IN).exists());
         assert!(std::fs::read_to_string(reopened.home().join(AUTH_FILE)).unwrap().contains("refresh-0009"));
 
         reopened.forget(4);
@@ -657,12 +760,13 @@ mod tests {
         reopened.forget(5);
     }
 
-    /// A stand-in for the Codex CLI: `login` says the page's address the way Codex does, checks it
-    /// is kept on the file, and signs in after `delay` seconds (or never, for `never`).
+    /// A stand-in for the Codex CLI: `login` clears the sign-in of its home first and says the
+    /// page's address the way Codex does, checks it is kept on the file, and signs in after `delay`
+    /// seconds (or never, for `never`).
     fn fake_cli(folder: &Folder, delay: &str) -> PathBuf {
         let cli = folder.0.join("codex");
         let script = format!(
-            "#!/bin/sh\n[ \"$1\" = login ] || exit 2\n[ \"$2 $3\" = '-c cli_auth_credentials_store=\"file\"' ] || {{ echo \"not on the file: $2 $3\" >&2; exit 3; }}\n[ -z \"$CODEX_API_KEY\" ] || exit 4\necho 'Starting local login server on http://localhost:1455.'\necho 'If your browser did not open, navigate to this URL to authenticate:'\necho\necho 'https://auth.openai.com/oauth/authorize?client_id=app&state=s'\n{}\nprintf '%s' '{}' > \"$CODEX_HOME/auth.json\"\necho 'Successfully logged in'\n",
+            "#!/bin/sh\n[ \"$1\" = login ] || exit 2\n[ \"$2 $3\" = '-c cli_auth_credentials_store=\"file\"' ] || {{ echo \"not on the file: $2 $3\" >&2; exit 3; }}\n[ -z \"$CODEX_API_KEY\" ] || exit 4\nrm -f \"$CODEX_HOME/auth.json\"\necho 'Starting local login server on http://localhost:1455.'\necho 'If your browser did not open, navigate to this URL to authenticate:'\necho\necho 'https://auth.openai.com/oauth/authorize?client_id=app&state=s'\n{}\nprintf '%s' '{}' > \"$CODEX_HOME/auth.json\"\necho 'Successfully logged in'\n",
             if delay == "never" { "sleep 60; exit 1".to_string() } else { format!("sleep {delay}") },
             sign_in("refresh-new", "2026-12-10T12:00:00Z", "acct-1"),
         );
@@ -724,6 +828,72 @@ mod tests {
 
         // Without the Codex CLI there is nothing to sign in with.
         assert!(CodexSignIn::new(&folder.0, None).start().is_err());
+    }
+
+    #[test]
+    fn a_sign_in_cancelled_while_the_settings_wait_for_it_is_no_error_and_keeps_the_sign_in_there_was() {
+        let folder = Folder::new("cancel-waited");
+        let codex = Arc::new(CodexSignIn::new(&folder.0, Some(fake_cli(&folder, "never"))));
+
+        create_private(codex.home()).unwrap();
+        std::fs::write(codex.home().join(AUTH_FILE), sign_in("refresh-0001", "2026-12-01T10:00:00Z", "acct-1")).unwrap();
+
+        // Signing in again, as Settings does it: started, then waited for elsewhere.
+        assert!(codex.start().unwrap().signing_in);
+
+        let waiting = {
+            let codex = Arc::clone(&codex);
+
+            std::thread::spawn(move || codex.wait())
+        };
+
+        std::thread::sleep(Duration::from_millis(200));
+        codex.cancel();
+
+        let waited = waiting.join().unwrap();
+
+        assert!(waited.error.is_none() && !waited.signing_in, "{waited:?}");
+        assert!(codex.view().error.is_none());
+        assert!(waited.signed_in, "giving up signing in again keeps the sign-in there was");
+        assert!(std::fs::read_to_string(codex.home().join(AUTH_FILE)).unwrap().contains("refresh-0001"));
+        assert_eq!(files(codex.home()), ["auth.json"]);
+
+        // A sign-in started right after is waited for and kept as usual.
+        let codex = CodexSignIn::new(&folder.0, Some(fake_cli(&folder, "0.2")));
+
+        codex.start().unwrap();
+
+        let done = codex.wait();
+
+        assert!(done.signed_in && done.error.is_none(), "{done:?}");
+        assert!(std::fs::read_to_string(codex.home().join(AUTH_FILE)).unwrap().contains("refresh-new"));
+    }
+
+    #[test]
+    fn a_turn_holds_the_sign_in_until_it_gives_it_back_and_a_copy_left_behind_is_handed_back_first() {
+        let folder = Folder::new("lent");
+        let codex = signed_in(&folder);
+
+        assert!(!codex.lent());
+
+        let lease = codex.lend(1).unwrap();
+
+        assert!(codex.lent());
+        drop(lease);
+        assert!(!codex.lent());
+
+        // A turn the app did not see end left a renewed copy: the next turn of the thread starts
+        // from it, not from the refresh token it spent.
+        let left = codex.lend(2).unwrap();
+
+        std::fs::write(left.home().join(AUTH_FILE), sign_in("refresh-0009", "2026-12-11T00:00:00Z", "acct-1")).unwrap();
+        std::mem::forget(left);
+
+        let reopened = Arc::new(CodexSignIn::new(&folder.0, Some(PathBuf::from("codex"))));
+        let lease = reopened.lend(2).unwrap();
+
+        assert!(std::fs::read_to_string(lease.home().join(AUTH_FILE)).unwrap().contains("refresh-0009"));
+        assert!(std::fs::read_to_string(reopened.home().join(AUTH_FILE)).unwrap().contains("refresh-0009"));
     }
 
     #[test]
