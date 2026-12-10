@@ -1418,8 +1418,8 @@ mod tests {
             tests[0].code,
             "test(\"Cart total does not update\", { session: \"owner\", tags: [\"bugbash\", \"exploration\"] }, async ({ app, agent }) => {\n  // Finding finding-1 of the exploration: fails until it is fixed.\n  await app.open(\"/cart\");\n  await agent.act(\"Open /cart\");\n  await agent.act(\"Raise the quantity of the first line to 3\");\n  await agent.assert(\"The total follows the quantity\");\n});\n"
         );
-        // A replay of what the exploration did gets no hint about the file chooser (TEAM-88): only an
-        // agent step of a scenario composed in team-hub does.
+        // A replay of what the exploration did gets no hint about the file chooser (TEAM-88): only the
+        // test of a scenario composed in team-hub does, as its agentContext.
         assert!(tests.iter().all(|test| !test.code.contains(crate::file_chooser::FILE_CHOOSER_HINT)));
         // No expectation: the opposite of what happened. A page elsewhere is not opened.
         assert!(tests[1].code.contains("await app.open();\n"), "{}", tests[1].code);

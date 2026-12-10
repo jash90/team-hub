@@ -14,7 +14,7 @@ use axum::http::{Method, StatusCode};
 use common::{person, project, test_app_also, Client};
 use hub_app::{ApiResult, App, Module, ModuleMeta, OrgModel};
 use hub_core::{Id, Role};
-use hub_mod_e2e::file_chooser::act_instruction;
+use hub_mod_e2e::file_chooser::FILE_CHOOSER_HINT;
 use hub_mod_e2e::scenarios::ts_string;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -195,18 +195,16 @@ async fn only_the_step_that_downloads_the_result_waits_for_the_download() {
     let first = scenario(&hub, Some(hub.expected), Some(1)).await["id"].as_i64().unwrap();
     let code = hub.dev.get(&format!("/library/scenarios/{first}/code")).await["code"].as_str().unwrap().to_string();
 
-    assert!(code.contains("test(\"Orders export\", async ({ app, agent, browser }) => {"), "{code}");
-    // Each agent step ends with the hint about the file chooser (TEAM-88).
-    let orders = ts_string(&act_instruction("Open the list of orders"));
-    let export = ts_string(&act_instruction("Export the orders as CSV"));
-    assert!(code.contains(&format!("  await test.step(\"1. Orders\", async () => {{\n    await browser.waitForDownload(() => agent.act({orders}), {{ timeout: 0 }});\n  }});\n")), "{code}");
-    assert!(code.contains(&format!("  await test.step(\"2. Export\", async () => {{\n    await agent.act({export});\n  }});\n")), "{code}");
+    // The hint about the file chooser (TEAM-88) is the test's agentContext, not part of a step.
+    assert!(code.contains(&format!("test(\"Orders export\", {{ agentContext: {} }}, async ({{ app, agent, browser }}) => {{", ts_string(FILE_CHOOSER_HINT))), "{code}");
+    assert!(code.contains("  await test.step(\"1. Orders\", async () => {\n    await browser.waitForDownload(() => agent.act(\"Open the list of orders\"), { timeout: 0 });\n  });\n"), "{code}");
+    assert!(code.contains("  await test.step(\"2. Export\", async () => {\n    await agent.act(\"Export the orders as CSV\");\n  });\n"), "{code}");
     assert_eq!(code.matches("waitForDownload").count(), 1, "{code}");
 
     // By default the last step downloads it.
     let last = scenario(&hub, Some(hub.expected), None).await["id"].as_i64().unwrap();
     let code = hub.dev.get(&format!("/library/scenarios/{last}/code")).await["code"].as_str().unwrap().to_string();
-    assert!(code.contains(&format!("    await agent.act({orders});\n")) && code.contains(&format!("    await browser.waitForDownload(() => agent.act({export}), {{ timeout: 0 }});\n")), "{code}");
+    assert!(code.contains("    await agent.act(\"Open the list of orders\");\n") && code.contains("    await browser.waitForDownload(() => agent.act(\"Export the orders as CSV\"), { timeout: 0 });\n"), "{code}");
 
     // A scenario without an expected result reads as before TEAM-89.
     let plain = scenario(&hub, None, None).await["id"].as_i64().unwrap();
@@ -217,7 +215,7 @@ async fn only_the_step_that_downloads_the_result_waits_for_the_download() {
     let (_, started) = hub.dev.send(Method::POST, &format!("/library/scenarios/{first}/runs"), Some(json!({}))).await;
     let job = started["jobId"].as_i64().unwrap();
     let queued: String = hub.app.read(|connection| Ok(connection.query_row("SELECT code FROM e2e_job_file WHERE job_id = ?1 AND path = 'tests/scenario.e2e.ts'", [job], |row| row.get(0))?)).unwrap();
-    assert!(queued.contains(&format!("await browser.waitForDownload(() => agent.act({orders}), {{ timeout: 0 }});")), "{queued}");
+    assert!(queued.contains("await browser.waitForDownload(() => agent.act(\"Open the list of orders\"), { timeout: 0 });"), "{queued}");
     let runs = hub.dev.get(&format!("/library/scenarios/{first}/runs")).await;
     assert_eq!(
         runs[0]["resultCheck"],

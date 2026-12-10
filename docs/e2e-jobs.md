@@ -378,6 +378,8 @@ for a run. Any project with a repository and an app to explore has it; nothing n
     exploration's result. When team-hub reads a report it takes the hint off both, before the
     title is cut, so the explorations, their results, the tests and pull requests made from them
     (their heads, titles and bodies) and a `scenarios` job show the goal as typed.
+  - The job's log does show it: the runner logs the `e2e explore` command line it runs, with the
+    goal as it was handed, hint included. Taking it out there would need a runner update.
 - **The model and its key** (TEAM-27) are the organization's: the provider an owner chose in
   Settings → AI agents (the agents module's settings, `docs/agent-runs.md`), its key, its API
   address, and the model. The suite needs no model of its own, nor the `ai` package; a suite that
@@ -1062,13 +1064,14 @@ suite against the project's app, and its run is reported like any run.
 
 - **The test** (`modules/e2e/src/library_test.rs`, `library_test`). One file,
   `tests/scenario.e2e.ts`, with one test named after the scenario that opens the app and runs each
-  step, in the order of its position, as `test.step("<n>. <title>", …)`, `n` counting from 1. An
-  agent step is `agent.act(<instruction>)`, the instruction followed, on a paragraph of its own, by
-  the hint about the file chooser an exploration's goal gets ("Exploring the app", TEAM-88), unless
-  the two together are longer than `agent.act` takes (8192 UTF-8 bytes after NFC,
-  `MAX_INSTRUCTION_BYTES` of `@e2e-dev/core`); a step's title never carries it. A sign-in and an
-  upload step, which say what to do themselves, and the tests made from an exploration's steps and
-  findings do not get it. A sign-in step is
+  step, in the order of its position, as `test.step("<n>. <title>", …)`, `n` counting from 1. The
+  test's `agentContext` is the hint about the file chooser an exploration's goal gets ("Exploring
+  the app", TEAM-88): e2e puts it in the system prompt of every agent call of the test, sign-ins and
+  uploads included, and never in a step's label, the report or the trace page. It is not added
+  after an instruction, as e2e reports an `agent.act` step under the instruction it was given and
+  quotes it in the step's errors, so the result page would show the hint under every step. The
+  tests made from an exploration's steps and findings do not get it. An agent step is
+  `agent.act(<instruction>)`. A sign-in step is
   `const account = credentials.user("<account>"); await agent.act("<instruction>", { params: { username: account.username, password: account.password } })`,
   its instruction "Sign out if someone is signed in, then sign in with the given user name and
   password" unless the step says otherwise; a scenario may sign in several times, as different
