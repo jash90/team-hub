@@ -64,6 +64,17 @@ pub const SERVER_AGENT_RUNS_VAR: &str = "TEAM_HUB_SERVER_AGENT_RUNS";
 pub fn server_agent_runs(value: Option<&str>) -> usize {
     value.and_then(|value| value.trim().parse().ok()).filter(|runs| *runs > 0).unwrap_or(DEFAULT_SERVER_AGENT_RUNS)
 }
+/// How many comparisons of a scenario's downloaded file with its expected file run at once unless
+/// the operator says otherwise. Each runs in a child process of up to 2 GB of memory (TEAM-92), so two
+/// take at most 4 GB: on Railway, where team-hub may use 32 GB and used at most 787 MB in a week, far
+/// within it, and within a small host of 8 GB too (TEAM-97, `docs/e2e-jobs.md` → "Expected result").
+pub const DEFAULT_COMPARISONS_AT_ONCE: usize = 2;
+pub const COMPARISONS_AT_ONCE_VAR: &str = "TEAM_HUB_COMPARISONS";
+
+/// What `TEAM_HUB_COMPARISONS` says: a whole number above zero, else the default.
+pub fn comparisons_at_once(value: Option<&str>) -> usize {
+    value.and_then(|value| value.trim().parse().ok()).filter(|count| *count > 0).unwrap_or(DEFAULT_COMPARISONS_AT_ONCE)
+}
 /// The free disk kept for the database: below it no upload is taken.
 pub const DEFAULT_DISK_RESERVE_BYTES: i64 = 2 * GIB;
 
@@ -119,6 +130,9 @@ pub struct Config {
     /// How many agent runs the server carries out at once (`TEAM_HUB_SERVER_AGENT_RUNS`), never
     /// two of one organization: the rest wait in the queue, taken in turn across organizations.
     pub server_agent_runs: usize,
+    /// How many comparisons of a scenario's downloaded file with its expected file run at once
+    /// (`TEAM_HUB_COMPARISONS`): each child process that compares may take 2 GB of memory.
+    pub comparisons_at_once: usize,
     /// The header (lower case) a proxy in front writes the caller's address to, such as
     /// `x-real-ip`. Only set it when the server is reachable through that proxy alone: anybody
     /// else could send the header and choose the address limits count them under.
@@ -208,6 +222,7 @@ impl Config {
             atlassian_api_url: env("TEAM_HUB_ATLASSIAN_API_URL").unwrap_or_else(|| "https://api.atlassian.com".to_string()),
             mail_per_second: env("TEAM_HUB_MAIL_PER_SECOND").and_then(|value| value.trim().parse().ok()).filter(|rate| *rate > 0).unwrap_or(5),
             server_agent_runs: server_agent_runs(env(SERVER_AGENT_RUNS_VAR).as_deref()),
+            comparisons_at_once: comparisons_at_once(env(COMPARISONS_AT_ONCE_VAR).as_deref()),
             client_ip_header: env("TEAM_HUB_CLIENT_IP_HEADER").map(|name| name.trim().to_ascii_lowercase()).filter(|name| !name.is_empty()),
             registration: env("TEAM_HUB_REGISTRATION")
                 .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes")),
@@ -235,6 +250,7 @@ impl Config {
             atlassian_api_url: "http://127.0.0.1:9".to_string(),
             mail_per_second: 5,
             server_agent_runs: DEFAULT_SERVER_AGENT_RUNS,
+            comparisons_at_once: DEFAULT_COMPARISONS_AT_ONCE,
             client_ip_header: None,
             registration: false,
             org_quota_bytes: DEFAULT_ORG_QUOTA_BYTES,
@@ -268,6 +284,17 @@ mod tests {
         assert_eq!(server_agent_runs(Some("-1")), 2);
         assert_eq!(server_agent_runs(Some("many")), 2);
         assert_eq!(Config::for_tests(PathBuf::from("data")).server_agent_runs, DEFAULT_SERVER_AGENT_RUNS);
+    }
+
+    #[test]
+    fn the_server_compares_two_results_at_once_unless_the_operator_names_another_whole_number() {
+        assert_eq!(comparisons_at_once(None), 2);
+        assert_eq!(comparisons_at_once(Some(" 6 ")), 6);
+        assert_eq!(comparisons_at_once(Some("1")), 1);
+        assert_eq!(comparisons_at_once(Some("0")), 2, "none at all would never compare a result");
+        assert_eq!(comparisons_at_once(Some("-3")), 2);
+        assert_eq!(comparisons_at_once(Some("all")), 2);
+        assert_eq!(Config::for_tests(PathBuf::from("data")).comparisons_at_once, DEFAULT_COMPARISONS_AT_ONCE);
     }
 
     #[test]

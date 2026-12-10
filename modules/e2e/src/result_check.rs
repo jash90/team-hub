@@ -16,11 +16,18 @@
 //!   once: the comparison notes when it starts (`compare_started_at`), and one already started is not
 //!   started again. A check started and not decided when the server starts was being compared when it
 //!   stopped, perhaps taken down by the files: it is unreadable (`abandon_unfinished`).
+//! - At most `Config::comparisons_at_once` comparisons run at a time (`gate`, TEAM-97): each child may
+//!   take 2 GB. A comparison takes its slot before it notes that it started, so one that waits for a
+//!   slot is not counted as started when the server stops. The background thread never waits, for a
+//!   slot or for a comparison: it starts as many as there are free slots, each on a thread of its own,
+//!   and leaves the rest to its next pass.
 //!
 //! The job's state stays as the runner left it: a run whose steps all passed but whose result does
 //! not match counts as failed where its scenario's runs are shown.
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
+use std::thread::JoinHandle;
 
 use hub_app::db::{query_all, query_one};
 use hub_app::{Actor, ApiError, ApiResult, App, Tx};
@@ -29,14 +36,12 @@ use rusqlite::Connection;
 use serde_json::Value;
 
 use crate::compare::Outcome;
-use crate::compare_process;
+use crate::compare_process::{self, Gate, Slot};
 use crate::types::{E2eLibraryResultCheck, E2eResultCheckOutcome};
 
 /// The largest downloaded file compared: an artifact may be larger (200 MB), but both files are read
 /// whole to be compared.
 pub const MAX_COMPARED_BYTES: u64 = 100 * 1024 * 1024;
-/// The most checks the background thread compares at a time.
-const PENDING_AT_ONCE: i64 = 20;
 
 const NO_REPORT: &str = "The run ended without a report, so there is no downloaded file to compare";
 const NO_DOWNLOAD: &str = "The app downloaded no file in the run";
@@ -203,10 +208,23 @@ fn compared(app: &App, pending: &Pending) -> ApiResult<(E2eResultCheckOutcome, V
     Ok((outcome, comparison.differences, Some(artifact_id)))
 }
 
+/// The comparisons of this server: at most `Config::comparisons_at_once` at a time. Sized by the
+/// first `App` that compares; a server has one.
+pub fn gate(app: &App) -> &'static Gate {
+    static GATE: OnceLock<Gate> = OnceLock::new();
+
+    GATE.get_or_init(|| Gate::new(app.config.comparisons_at_once))
+}
+
 /// Compares the files of the check of the run of `job_id`, once its job has ended, and writes the
 /// outcome; a check already decided or being compared, or of a job still open, is left alone. The
-/// files are read and compared outside any write.
+/// files are read and compared outside any write, once a slot of the server's `gate` is free.
 pub fn compare_job(app: &App, job_id: Id) -> ApiResult<()> {
+    compare_job_in(app, job_id, &gate(app).take())
+}
+
+/// `compare_job` in `_slot`, taken before the comparison notes that it started.
+fn compare_job_in(app: &App, job_id: Id, _slot: &Slot) -> ApiResult<()> {
     let pending = app.read(|connection| {
         query_one(
             connection,
@@ -269,36 +287,69 @@ pub fn abandon_unfinished(app: &App) -> ApiResult<()> {
     Ok(())
 }
 
-/// `compare_job` on a thread of its own, after the write that ended the job has committed.
+/// `compare_job` on a thread of its own, after the write that ended the job has committed. It
+/// waits there for a slot.
 pub fn compare_in_background(app: &App, job_id: Id) {
     let app = app.clone();
 
-    std::thread::spawn(move || {
-        if let Err(error) = compare_job(&app, job_id) {
-            tracing::warn!("could not compare the result of scenario run {job_id}: {}", error.message);
-        }
-    });
+    spawn_comparison(job_id, move || compare_job(&app, job_id));
 }
 
-/// Compares the checks of jobs that have ended and were not compared, a few at a time.
-pub fn compare_pending(app: &App) -> ApiResult<()> {
+/// Starts the comparisons of checks of jobs that have ended and were not compared, as many as the
+/// server's `gate` has free slots, each on a thread of its own, and answers at once: the module's
+/// background thread never waits for a comparison. The rest wait for the next pass.
+pub fn compare_pending(app: &App) -> ApiResult<Vec<JoinHandle<()>>> {
+    compare_pending_through(app, gate(app))
+}
+
+/// `compare_pending` through `gate` (a test's). Answers the threads it started, for a caller that
+/// waits for them (a test); the module's background thread lets them run.
+pub fn compare_pending_through(app: &App, gate: &Gate) -> ApiResult<Vec<JoinHandle<()>>> {
+    let free = gate.free();
+
+    if free == 0 {
+        return Ok(Vec::new());
+    }
+
     let pending: Vec<Id> = app.read(|connection| {
         query_all(
             connection,
             "SELECT k.job_id FROM e2e_scenario_run_check k JOIN e2e_job j ON j.id = k.job_id
              WHERE k.outcome IS NULL AND k.compare_started_at IS NULL AND j.state IN ('succeeded', 'failed', 'cancelled') ORDER BY k.job_id LIMIT ?1",
-            [PENDING_AT_ONCE],
+            [free as i64],
             |row| row.get(0),
         )
     })?;
+    let mut started = Vec::new();
 
     for job_id in pending {
-        if let Err(error) = compare_job(app, job_id) {
-            tracing::warn!("could not compare the result of scenario run {job_id}: {}", error.message);
-        }
+        // Taken here, never waited for: one that a job's own end took meanwhile is left for the
+        // next pass.
+        let Some(slot) = gate.try_take() else { break };
+        let app = app.clone();
+
+        started.extend(spawn_comparison(job_id, move || compare_job_in(&app, job_id, &slot)));
     }
 
-    Ok(())
+    Ok(started)
+}
+
+/// Runs `compare` for the check of the run of `job_id` on a thread of its own; the thread, unless
+/// the system would start none.
+fn spawn_comparison(job_id: Id, compare: impl FnOnce() -> ApiResult<()> + Send + 'static) -> Option<JoinHandle<()>> {
+    let spawned = std::thread::Builder::new().name("e2e-compare".to_string()).spawn(move || {
+        if let Err(error) = compare() {
+            tracing::warn!("could not compare the result of scenario run {job_id}: {}", error.message);
+        }
+    });
+
+    match spawned {
+        Ok(thread) => Some(thread),
+        Err(error) => {
+            tracing::warn!("could not start the comparison of the result of scenario run {job_id}: {error}");
+            None
+        }
+    }
 }
 
 /// The check of the run of `job_id`, when its scenario expected a result.
