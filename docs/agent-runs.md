@@ -222,16 +222,18 @@ engine's id (`"codex"`: with the engine's own provider) or `{ id, providers }`. 
 server does not know are dropped, not refused. A runner whose heartbeat has no `engines`, a runner
 from before engines, runs Claude Code with Anthropic; every heartbeat replaces what the last one
 said. `AgentRunner.engines` shows what was announced. A shared runner works with the requester's
-own model key, and the only one a person stores is for Anthropic, so it is taken to announce
-Claude Code with Anthropic alone, whatever else it says, until there is a key per provider
-(TEAM-34).
+own model key for the run's provider (TEAM-34): it takes every pair it announces, but a run only
+when its requester stored that provider's key (docs/runners.md → "Shared runners"), and is handed
+that one key (`credentials.modelKey`). Today's runner gives its helper an Anthropic key alone, so a
+shared one announces only Claude Code with Anthropic until TEAM-36 and TEAM-37.
 
 Every way a queued run is taken checks the pair:
 
 - `POST /runs/claim` offers a runner only runs whose engine and provider its last heartbeat
   announced;
 - a run sent to a runner by name (`onRunner`), and one started already claimed by the caller's own
-  runner (`runnerId`), are refused with 400 when that runner does not announce them;
+  runner (`runnerId`), are refused with 400 when that runner does not announce them, and, when
+  it is a shared runner, with 409 when the requester has no key for the run's provider;
 - the server runs no engine: it carries out only runs that asked for none;
 - an MCP client announces no engine either: it takes only runs that asked for none.
   `list_my_runs` lists the others with `takeable: false`, and taking one answers with the reason.

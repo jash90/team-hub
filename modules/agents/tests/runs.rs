@@ -1810,6 +1810,7 @@ async fn the_teams_runner_takes_anyones_run_and_works_on_it_with_the_requesters_
         taken["credentials"],
         json!({
             "anthropicApiKey": "sk-ant-piotr-0001",
+            "modelKey": { "provider": "anthropic", "apiKey": "sk-ant-piotr-0001" },
             "githubToken": "ghs_acme/shop",
             "githubTokenExpiresAt": "2030-01-01T01:00:00Z",
             "gitBase": "https://github.example"
@@ -1823,6 +1824,123 @@ async fn the_teams_runner_takes_anyones_run_and_works_on_it_with_the_requesters_
     world.post("/issues/WEB-2/runs", json!({ "kind": "implement" })).await;
     let own = claim(&world, &world.token, "desk", json!(["implement"])).await;
     assert!(own["run"]["id"].is_i64() && own.get("credentials").is_none(), "{own}");
+}
+
+/// TEAM-34: a person stores a key per provider, and the team's runner is handed the requester's
+/// key for the provider of the run it took (with the address its engine reaches the provider
+/// at), never another provider's. A run whose provider's key is missing is refused when it is
+/// sent to that runner, and not offered to it from the queue.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_teams_runner_is_handed_the_requesters_key_for_the_runs_provider_and_no_other() {
+    let world = world_with(vec![Arc::new(CodeHost::default())]);
+    let (piotr, piotr_token) = person(&world.app, "Piotr Member", "piotr@example.com", Role::Member);
+    let engines = json!(["claude-code", "codex", { "id": "claude-code", "providers": ["zai", "openrouter"] }]);
+    world
+        .post(
+            "/runners/heartbeat",
+            json!({ "runnerId": "cloud-1", "name": "Cloud", "kinds": ["implement"], "version": "1", "interactive": false, "shared": true, "engines": engines }),
+        )
+        .await;
+    store_key(&world, &piotr, "anthropic_api_key", "sk-ant-piotr-0001");
+    store_key(&world, &piotr, "openai_api_key", "sk-openai-piotr-0002");
+    store_key(&world, &piotr, "zai_api_key", "zai-piotr-0003");
+    let start = |body: Value| world.send(&piotr_token, Method::POST, "/issues/WEB-1/runs", Some(body));
+    let git = json!({ "githubToken": "ghs_acme/shop", "githubTokenExpiresAt": "2030-01-01T01:00:00Z", "gitBase": "https://github.example" });
+    let with_git = |mut keys: Value| {
+        keys.as_object_mut().unwrap().extend(git.as_object().unwrap().clone());
+        keys
+    };
+    let mut handed = Vec::new();
+
+    for (asked, expected) in [
+        (
+            json!({ "provider": "zai" }),
+            json!({ "modelKey": { "provider": "zai", "apiKey": "zai-piotr-0003", "baseUrl": "https://api.z.ai/api/anthropic" } }),
+        ),
+        (json!({ "engine": "codex" }), json!({ "modelKey": { "provider": "openai", "apiKey": "sk-openai-piotr-0002" } })),
+        (
+            json!({}),
+            json!({ "anthropicApiKey": "sk-ant-piotr-0001", "modelKey": { "provider": "anthropic", "apiKey": "sk-ant-piotr-0001" } }),
+        ),
+    ] {
+        let mut body = json!({ "kind": "implement", "onRunner": "cloud-1", "repo": "acme/shop" });
+        body.as_object_mut().unwrap().extend(asked.as_object().unwrap().clone());
+        let (status, run) = start(body).await;
+        assert_eq!(status, StatusCode::OK, "{asked}: {run}");
+        let taken = claim(&world, &world.token, "cloud-1", json!(["implement"])).await;
+        assert_eq!(taken["run"]["id"], run["id"], "{asked}");
+        assert_eq!(taken["credentials"], with_git(expected), "{asked}: only that provider's key");
+        handed.push(run["id"].as_i64().unwrap());
+    }
+
+    // No OpenRouter key: sent by name it is refused, saying which key and where; left to the
+    // queue it is not offered to the team's runner.
+    let (status, refused) = start(json!({ "kind": "implement", "provider": "openrouter", "onRunner": "cloud-1", "repo": "acme/shop" })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(
+        refused["error"]["message"],
+        "A shared runner works with your own model key; add your OpenRouter API key in Settings → My keys first"
+    );
+    let (_, waiting) = start(json!({ "kind": "implement", "provider": "openrouter", "repo": "acme/shop" })).await;
+    assert_eq!(claim(&world, &world.token, "cloud-1", json!(["implement"])).await, Value::Null, "its requester has no OpenRouter key");
+
+    // With the key it is taken, with OpenRouter's address for Claude Code.
+    store_key(&world, &piotr, "openrouter_api_key", "sk-or-piotr-0004");
+    let taken = claim(&world, &world.token, "cloud-1", json!(["implement"])).await;
+    assert_eq!(taken["run"]["id"], waiting["id"]);
+    assert_eq!(
+        taken["credentials"],
+        with_git(json!({ "modelKey": { "provider": "openrouter", "apiKey": "sk-or-piotr-0004", "baseUrl": "https://openrouter.ai/api" } }))
+    );
+    handed.push(waiting["id"].as_i64().unwrap());
+
+    // No key is in what any GET of the module gives back: the runs, their details, the runners.
+    let mut read = vec![
+        world.send(&piotr_token, Method::GET, "/runs", None).await.1,
+        world.send(&world.token, Method::GET, "/runners", None).await.1,
+        world.send(&piotr_token, Method::GET, "/issues/WEB-1/runs", None).await.1,
+    ];
+    for id in handed {
+        read.push(world.run(id).await);
+    }
+    for answer in read {
+        for key in ["sk-ant-piotr-0001", "sk-openai-piotr-0002", "zai-piotr-0003", "sk-or-piotr-0004"] {
+            assert!(!answer.to_string().contains(key), "{key} in {answer}");
+        }
+    }
+}
+
+/// TEAM-34: the requester's key for the run's provider is checked again when the shared runner
+/// is given what it works with: a key removed after the run was taken ends the run with where to
+/// set it, and starting a run on one's own shared runner needs the key as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_runner_given_a_run_whose_providers_key_is_gone_ends_it_saying_where_to_set_the_key() {
+    let world = world_with(vec![Arc::new(CodeHost::default())]);
+    let engines = json!(["claude-code", { "id": "claude-code", "providers": ["zai"] }]);
+    world
+        .post(
+            "/runners/heartbeat",
+            json!({ "runnerId": "cloud-1", "name": "Cloud", "kinds": ["implement"], "version": "1", "interactive": false, "shared": true, "engines": engines }),
+        )
+        .await;
+
+    // On the administrator's own shared runner too, a run needs their key for its provider.
+    let (status, refused) = world
+        .send(&world.token, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "implement", "provider": "zai", "runnerId": "cloud-1", "repo": "acme/shop" })))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"]["message"], "A shared runner works with your own model key; add your Z.AI API key in Settings → My keys first");
+
+    store_key(&world, &world.admin, "zai_api_key", "zai-admin-0001");
+    let run = world.post("/issues/WEB-1/runs", json!({ "kind": "implement", "provider": "zai", "runnerId": "cloud-1", "repo": "acme/shop" })).await;
+    let id = run["id"].as_i64().unwrap();
+    assert_eq!(run["state"], "claimed", "{run}");
+
+    // The key is removed before the runner is handed it.
+    let in_the_browser = AuthUser { via_token: false, ..world.admin.clone() };
+    world.app.db.write(|tx| personal_keys::clear(&world.app, tx, &in_the_browser, "zai_api_key")).unwrap();
+    let error = runs::credentials(&world.app, id).expect_err("nothing to work with");
+    assert_eq!(error.message, "A shared runner works with your own model key; add your Z.AI API key in Settings → My keys first");
 }
 
 /// A runner's id is its organization's (TEAM-62): organization 1's `cloud` is the team's, with

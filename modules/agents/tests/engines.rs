@@ -17,7 +17,7 @@ use hub_app::services::projects::{create_project, NewProject};
 use hub_app::services::users::{create_token, create_user, NewUser};
 use hub_app::{Actor, App, AuthUser, Config, Module, ModuleMeta};
 use hub_core::{IssuePatch, NewIssue, Role};
-use hub_mod_agents::types::{AgentEngine, AgentProvider};
+use hub_mod_agents::types::{AgentEngine, AgentProvider, AgentRunKind};
 use hub_mod_agents::{runs, worker, AgentsModule};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -431,8 +431,11 @@ async fn a_run_the_server_let_go_of_keeps_the_engine_and_provider_it_asked_for_a
     assert_eq!((&claimed["run"]["provider"], &claimed["run"]["model"]), (&json!("openrouter"), &json!("anthropic/claude-haiku-5.5")));
 }
 
+/// TEAM-34: a shared runner takes every pair it announces, each for a requester who stored the
+/// key of the run's provider; a run whose provider's key is missing waits, and naming the runner
+/// for it is refused with the key to add.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_shared_runner_takes_only_runs_for_claude_code_with_anthropic_whose_key_it_is_given() {
+async fn a_shared_runner_takes_every_pair_it_announces_for_a_requester_with_that_providers_key() {
     let world = world();
     let in_the_browser = AuthUser { via_token: false, ..world.admin.clone() };
     world.app.db.write(|tx| personal_keys::set(&world.app, tx, &in_the_browser, runs::MODEL_KEY, "sk-ant-admin-0001")).expect("the key is stored");
@@ -440,19 +443,42 @@ async fn a_shared_runner_takes_only_runs_for_claude_code_with_anthropic_whose_ke
     shared["interactive"] = json!(false);
     shared["shared"] = json!(true);
     world.beat(&world.token, shared).await;
+    // What `claim` hands the runner, before the route asks for what it works with (these runs
+    // name no repository, so the route would end them for want of git access).
+    let take = || {
+        let wanted = runs::Claim { runner_id: "cloud".into(), kinds: vec![AgentRunKind::Implement], projects: None, run_id: None };
+
+        world.app.write(world.admin.actor(), |tx| runs::claim(tx, &world.admin, &wanted)).expect("a claim")
+    };
 
     let runners = world.ok(&world.token, Method::GET, "/runners", None).await;
-    assert_eq!(runners[0]["engines"], json!([{ "engine": "claude-code", "providers": ["anthropic"] }]), "{runners}");
+    assert_eq!(
+        runners[0]["engines"],
+        json!([{ "engine": "claude-code", "providers": ["anthropic", "openrouter"] }, { "engine": "codex", "providers": ["openai"] }]),
+        "{runners}"
+    );
 
-    // The requester's Anthropic key would be all it got for them: they wait for another runner.
+    // Only an Anthropic key is stored: the Codex and OpenRouter runs wait, served but not taken.
     let codex = world.start("WEB-1", json!({ "kind": "implement", "engine": "codex", "shared": true })).await;
     let openrouter = world.start("WEB-2", json!({ "kind": "implement", "provider": "openrouter", "shared": true })).await;
-    assert_eq!((&codex["engineUnserved"], &openrouter["engineUnserved"]), (&json!(true), &json!(true)));
-    assert_eq!(world.claim(&world.token, "cloud").await, Value::Null);
+    assert_eq!((&codex["engineUnserved"], &openrouter["engineUnserved"]), (&json!(false), &json!(false)));
+    assert_eq!(take(), None);
     assert_eq!(
         world.refusal(Method::POST, "/issues/WEB-3/runs", json!({ "kind": "implement", "engine": "codex", "onRunner": "cloud" })).await,
-        (StatusCode::BAD_REQUEST, "That runner does not announce the Codex engine with OpenAI".to_string())
+        (StatusCode::CONFLICT, "A shared runner works with your own model key; add your OpenAI API key in Settings → My keys first".to_string())
     );
+    // A pair it does not announce is refused for that, not for a key.
+    assert_eq!(
+        world.refusal(Method::POST, "/issues/WEB-3/runs", json!({ "kind": "implement", "provider": "zai", "onRunner": "cloud" })).await,
+        (StatusCode::BAD_REQUEST, "That runner does not announce the Claude Code engine with Z.AI".to_string())
+    );
+
+    // With the OpenRouter key stored, that run is taken; the Codex one still waits for its key.
+    world.app.db.write(|tx| personal_keys::set(&world.app, tx, &in_the_browser, AgentProvider::OpenRouter.personal_key(), "sk-or-admin-0002")).unwrap();
+    assert_eq!(json!(take()), openrouter["id"]);
+    assert_eq!(take(), None);
+    world.app.db.write(|tx| personal_keys::set(&world.app, tx, &in_the_browser, AgentProvider::OpenAi.personal_key(), "sk-openai-admin-0003")).unwrap();
+    assert_eq!(json!(take()), codex["id"]);
 }
 
 /// The module as it was before engines.

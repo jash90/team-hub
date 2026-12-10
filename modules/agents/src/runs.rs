@@ -409,11 +409,21 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
             let runner = runner_id(runner)?;
             let name = own_runner(tx, user, runner)?
                 .ok_or_else(|| ApiError::bad_request("That runner has not announced itself yet; send a heartbeat first"))?;
-            let engines: Option<String> =
-                query_one(tx, "SELECT engines FROM agent_runner WHERE id = ?1 AND org_id = ?2", (runner, user.org), |row| row.get(0))?.flatten();
+            let (engines, shared): (Option<String>, bool) = query_one(
+                tx,
+                "SELECT engines, shared FROM agent_runner WHERE id = ?1 AND org_id = ?2",
+                (runner, user.org),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .unwrap_or((None, false));
 
-            // The caller's own runner takes the run at once, so it must run what the run asks for.
+            // The caller's own runner takes the run at once, so it must run what the run asks for,
+            // and when it is the team's, with the caller's key for the run's provider.
             require_engine(&stored_pairs(engines), wanted)?;
+
+            if shared {
+                require_model_key(tx, user.id, wanted.1)?;
+            }
             hold(tx, id, runner, &name, Some(user.id))?;
         }
         (None, Some(runner)) => {
@@ -848,8 +858,35 @@ fn announced_pairs(engines: &[AnnouncedEngine]) -> Vec<String> {
     pairs
 }
 
-/// The model key a person stores for their runs on a shared runner.
-pub const MODEL_KEY: &str = "anthropic_api_key";
+/// The model key of a run that asks for no provider: the requester's Anthropic key. A run's
+/// own is its provider's (`AgentProvider::personal_key`).
+pub const MODEL_KEY: &str = AgentProvider::Anthropic.personal_key();
+
+/// Refuses work for a shared runner when the requester has not stored their key for the run's
+/// provider: a shared runner has no model key of its own (docs/runners.md).
+fn require_model_key(connection: &Connection, user_id: Id, provider: AgentProvider) -> ApiResult<()> {
+    if personal_keys::has(connection, user_id, provider.personal_key())? {
+        return Ok(());
+    }
+
+    Err(ApiError::conflict(no_model_key(provider)))
+}
+
+/// What a person is told when a shared runner cannot work on their run without their key.
+fn no_model_key(provider: AgentProvider) -> String {
+    format!("A shared runner works with your own model key; add your {} API key in Settings → My keys first", provider_name(provider))
+}
+
+/// A condition, for `claim`, that the requester of run `r` has stored the key of the run's
+/// provider. The names come from `AgentProvider::personal_key`, never from a caller.
+fn run_key_stored() -> String {
+    let names: String = AgentProvider::ALL
+        .iter()
+        .map(|provider| format!(" WHEN '{}' THEN '{}'", provider.as_str(), provider.personal_key()))
+        .collect();
+
+    personal_keys::stored_condition("r.requested_by", &format!("(CASE coalesce(r.engine_provider, 'anthropic'){names} END)"))
+}
 
 fn yes() -> bool {
     true
@@ -877,9 +914,9 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
         return Err(ApiError::conflict("That runner id belongs to somebody else's runner"));
     }
 
-    // A shared runner is handed other people's model keys (`MODEL_KEY`), which they store on their
-    // account and not in one organization: whoever runs such a runner, and the address its model
-    // calls go to, could read every one. So only the instance's administrator runs one, not an
+    // A shared runner is handed other people's model keys (`AgentProvider::personal_key`), which
+    // they store on their account and not in one organization: whoever runs such a runner, and
+    // the address its model calls go to, could read every one. So only the instance's administrator runs one, not an
     // owner of the organization, who could otherwise collect the keys its members keep for runs
     // anywhere (docs/runners.md).
     if beat.shared && (beat.interactive || !user.is_operator()) {
@@ -888,19 +925,9 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
 
     let kinds: Vec<&str> = beat.kinds.iter().map(|kind| kind.as_str()).collect();
     // Replaced on every heartbeat: a runner that goes back to a version without engines runs
-    // Claude Code with Anthropic again.
-    // A shared runner works with the requester's model key, and the only one a person stores is
-    // for Anthropic (`MODEL_KEY`): it takes Claude Code with Anthropic alone, whatever else it
-    // announces, until there is a key per provider (TEAM-34).
-    let engines = beat.engines.as_deref().map(|engines| {
-        let mut pairs = announced_pairs(engines);
-
-        if beat.shared {
-            pairs.retain(|pair| pair == DEFAULT_PAIR);
-        }
-
-        json!(pairs).to_string()
-    });
+    // Claude Code with Anthropic again. A shared runner takes every pair it announces, each
+    // with the requester's key for the run's provider (TEAM-34): `claim` checks it is stored.
+    let engines = beat.engines.as_deref().map(|engines| json!(announced_pairs(engines)).to_string());
 
     tx.execute(
         "INSERT INTO agent_runner (id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, org_id, engines) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
@@ -943,10 +970,6 @@ fn pinnable(tx: &Tx, user: &AuthUser, runner: &str, kind: AgentRunKind, project_
         return Err(ApiError::forbidden("That runner is somebody's computer; only its owner sends work to it by name"));
     }
 
-    if shared && !personal_keys::has(tx, user.id, MODEL_KEY)? {
-        return Err(ApiError::conflict("A shared runner works with your own model key; add your Anthropic API key in Settings → My keys first"));
-    }
-
     let kinds: Vec<String> = serde_json::from_str(&kinds).unwrap_or_default();
     let projects: Option<Vec<String>> = projects.and_then(|projects| serde_json::from_str(&projects).ok());
 
@@ -959,6 +982,11 @@ fn pinnable(tx: &Tx, user: &AuthUser, runner: &str, kind: AgentRunKind, project_
     }
 
     require_engine(&stored_pairs(engines), wanted)?;
+
+    // After the engine: a runner that cannot run the pair at all is no reason to add a key.
+    if shared {
+        require_model_key(tx, user.id, wanted.1)?;
+    }
 
     Ok(name)
 }
@@ -1042,9 +1070,9 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
     }
 
     if shared {
-        // It has no model key of its own: a run whose requester has stored none waits for
-        // another runner, or for the key.
-        conditions.push(personal_keys::stored_condition("r.requested_by", MODEL_KEY));
+        // It has no model key of its own: a run whose requester has stored none for the run's
+        // provider waits for another runner, or for the key.
+        conditions.push(run_key_stored());
     }
 
     params.extend(wanted.kinds.iter().map(|kind| SqlValue::Text(kind.as_str().to_string())));
@@ -1095,25 +1123,50 @@ const NO_REPOSITORY: &str =
     "This run names no repository, and only the requester's own runner works without one; nothing can be given to this runner for git";
 
 /// What the runner holding a run gets for it (`docs/runners.md`), on a runner nobody sits at:
-/// git access (`git_access`), and on a shared runner the requester's model key. None for
-/// somebody's computer, which works with that person's own sign-ins. This is the one place
-/// keys leave the server. It may ask GitHub, so it is never called inside a write. An error
-/// means the runner can get nothing to work on the run with: the caller ends the run
-/// (`refuse`).
+/// git access (`git_access`), and on a shared runner the requester's model key for the run's
+/// provider and no other (`model_key`). None for somebody's computer, which works with that
+/// person's own sign-ins. This is the one place keys leave the server. It may ask GitHub, so
+/// it is never called inside a write. An error means the runner can get nothing to work on
+/// the run with: the caller ends the run (`refuse`).
 pub fn credentials(app: &App, id: Id) -> ApiResult<Option<Value>> {
     let (row, holder) = app.read(|connection| Ok((load(connection, id)?, holder_of(connection, id)?)))?;
     let Some(holder) = holder.filter(|holder| !holder.interactive) else { return Ok(None) };
     let mut keys = serde_json::Map::new();
 
     if holder.shared {
-        if let Some(value) = app.read(|connection| personal_keys::reveal(app, connection, row.run.requested_by, MODEL_KEY))? {
-            keys.insert("anthropicApiKey".to_string(), Value::String(value));
-        }
+        keys.extend(model_key(app, &row)?);
     }
 
     keys.extend(git_access(app, &row, &holder)?);
 
     Ok(Some(Value::Object(keys)))
+}
+
+/// The requester's key for the run's provider, for the shared runner holding the run:
+/// `modelKey: { provider, apiKey, baseUrl? }`, `baseUrl` where the run's engine reaches that
+/// provider when it is not the engine's default (`AgentEngine::base_url`). For Anthropic also
+/// `anthropicApiKey`, which runners from before TEAM-34 read. Another provider's key is never
+/// sent. Without the key, an error that says where to set it: the run cannot be worked on.
+fn model_key(app: &App, row: &RunRow) -> ApiResult<serde_json::Map<String, Value>> {
+    let (engine, provider) = row.engine();
+    let value = app
+        .read(|connection| personal_keys::reveal(app, connection, row.run.requested_by, provider.personal_key()))?
+        .ok_or_else(|| ApiError::conflict(no_model_key(provider)))?;
+    let mut keys = serde_json::Map::new();
+
+    if provider == AgentProvider::Anthropic {
+        keys.insert("anthropicApiKey".to_string(), Value::String(value.clone()));
+    }
+
+    let mut model = json!({ "provider": provider.as_str(), "apiKey": value });
+
+    if let Some(url) = engine.base_url(provider) {
+        model["baseUrl"] = json!(url);
+    }
+
+    keys.insert("modelKey".to_string(), model);
+
+    Ok(keys)
 }
 
 /// A fresh git token for the runner holding a run, for a run that outlasts the one it claimed

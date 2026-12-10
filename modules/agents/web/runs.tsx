@@ -29,7 +29,7 @@ import { Link } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { activityOfKind, activityProvider } from './activities.ts';
-import { asksEngine, engineLabel, engineLine, engineProvider, retryBody } from './engines.ts';
+import { asksEngine, engineLabel, engineLine, engineProvider, hasModelKey, retryBody } from './engines.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { catalogError, catalogSource, providerLabel, readCatalog, refreshPhrase } from './models.ts';
 
@@ -1246,10 +1246,11 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
   // Who can be named: one's own (connected or not: the run waits), and services that are there.
   const nameable = fits.filter((runner) => runner.userId === user.id || (!runner.interactive && runner.online));
   const chosen = nameable.find((runner) => runner.id === onRunner) ?? null;
-  // The team's runner works with the requester's own model key.
+  // The team's runner works with the requester's own key for the run's provider. This dialog has
+  // no engine picker yet (TEAM-39): its run is Claude Code with Anthropic.
+  const asked: Pick<AgentRun, 'engine' | 'provider'> = { engine: 'claude-code', provider: null };
   const keys = useRemote(() => (inCode ? api.get<PersonalKeyState[]>('/api/me/keys') : Promise.resolve([] as PersonalKeyState[])), [inCode]);
-  const hasModelKey = keys.data?.some((key) => key.name === 'anthropic_api_key' && key.set) ?? true;
-  const needsKey = chosen !== null && chosen.shared && !hasModelKey;
+  const needsKey = chosen !== null && chosen.shared && !hasModelKey(keys.data, asked);
   const needsInstructions = preset.kind === 'custom' && !instructions.trim();
 
   function start(): void {
@@ -1326,7 +1327,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
             {needsKey && (
               <p className="agents-hold">
                 <Icon name="alert" size={14} />
-                {t('{name} is the team’s runner and works with your own model key, which you have not stored yet.', { name: chosen.name })}{' '}
+                {t('{name} is the team’s runner and works with your own {provider} key, which you have not stored yet.', { name: chosen.name, provider: providerLabel(engineProvider(asked)) })}{' '}
                 <Link href="/settings/keys">{t('Add it in Settings → My keys')}</Link>
               </p>
             )}

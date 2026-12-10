@@ -3,6 +3,7 @@
 import type { AgentEngine } from '@/bindings/AgentEngine.ts';
 import type { AgentProvider } from '@/bindings/AgentProvider.ts';
 import type { AgentRun } from '@/bindings/AgentRun.ts';
+import type { PersonalKeyState } from '@/bindings/PersonalKeyState.ts';
 
 import { providerLabel } from './models.ts';
 
@@ -25,6 +26,29 @@ export function asksEngine(run: Pick<AgentRun, 'engine' | 'provider' | 'runnerId
 /** The provider a runner's engine uses for the run: the one it asked for, else the engine's own. */
 export function engineProvider(run: Pick<AgentRun, 'engine' | 'provider'>): AgentProvider {
   return run.provider ?? DEFAULT_PROVIDERS[run.engine];
+}
+
+/** `AgentProvider::personal_key` on the server: the key a person stores for a provider (Settings → My keys). */
+const MODEL_KEYS: Record<AgentProvider, string> = {
+  anthropic: 'anthropic_api_key',
+  openai: 'openai_api_key',
+  openrouter: 'openrouter_api_key',
+  zai: 'zai_api_key',
+};
+
+/** The name of the person's key a shared runner needs for a run with this provider. */
+export function modelKeyName(provider: AgentProvider): string {
+  return MODEL_KEYS[provider];
+}
+
+/**
+ * Whether the person stored their key for the run's provider, which a shared runner works with
+ * (TEAM-34). Unknown while the keys load: then nothing is held back.
+ */
+export function hasModelKey(keys: Pick<PersonalKeyState, 'name' | 'set'>[] | undefined, run: Pick<AgentRun, 'engine' | 'provider'>): boolean {
+  const name = modelKeyName(engineProvider(run));
+
+  return keys?.some((key) => key.name === name && key.set) ?? true;
 }
 
 /** How the run page names what a runner carries the run out with: "Codex · OpenAI". */

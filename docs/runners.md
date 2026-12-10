@@ -117,11 +117,15 @@ sign-in. A runner that is the team's (shared) also has no model key of its own: 
 stores **their own** in team-hub, and a shared runner works on a person's run with it.
 
 **A person's keys** (Settings → My keys; `GET /api/me/keys`, `PUT` / `DELETE
-/api/me/keys/{name}`). Modules say which keys exist (`Module::personal_keys`); today:
+/api/me/keys/{name}`). Modules say which keys exist (`Module::personal_keys`); today one model
+key per provider a runner's engine can use (TEAM-34, `AgentProvider::personal_key`):
 
 | Name | Used for |
 |---|---|
-| `anthropic_api_key` | The model, for that person's agent runs on a shared runner. Their runs are billed to them |
+| `anthropic_api_key` | Anthropic models, for that person's agent runs on a shared runner (a run that asks for no provider). Their runs are billed to them |
+| `openai_api_key` | OpenAI models (Codex), for that person's agent runs on a shared runner |
+| `openrouter_api_key` | Models through OpenRouter, paid with that person's OpenRouter credits. Its hint says that Claude Code is reliable there only with Anthropic models served by Anthropic (an account restricted to Anthropic, or a preset that is) |
+| `zai_api_key` | GLM models of Z.AI. Its hint asks for a key the Z.AI console labels Standard, not a Compatible key and not a GLM Coding Plan key (docs/engines-and-providers.md, "Open points for the owner") |
 
 A key is encrypted at rest with the instance key. No route gives it back: a page sees
 whether it is set and its last four characters. It leaves the server in one place only,
@@ -129,9 +133,35 @@ the answer to a shared runner that claims that person's work. Keys are set and r
 a signed-in browser session, not with an API token. (The personal key `github_token` of
 earlier versions is gone; stored values were deleted.)
 
+**The model key on a shared runner.** The claim's answer of a shared runner carries the
+requester's key for the run's provider, and no other provider's:
+
+```ts
+credentials.modelKey: {
+  provider: 'anthropic' | 'openai' | 'openrouter' | 'zai'; // the run's provider (see docs/agent-runs.md → "Engines")
+  apiKey: string;
+  baseUrl?: string;   // where the run's engine reaches the provider, when not the engine's own default
+}
+credentials.anthropicApiKey?: string; // the same key again, for an Anthropic run only: what runners from before TEAM-34 read
+```
+
+`baseUrl` is the provider's Anthropic Messages endpoint for Claude Code: `https://api.z.ai/api/anthropic`
+for Z.AI ([Z.AI: Claude Code](https://docs.z.ai/devpack/tool/claude)) and `https://openrouter.ai/api`
+for OpenRouter ([OpenRouter: Claude Code integration](https://openrouter.ai/docs/cookbook/coding-agents/claude-code-integration));
+none for Anthropic and for Codex with OpenAI, which use their engine's default. If the key is gone by
+the time the runner is handed the run (removed after the claim), the claim answers 409 and the run ends
+as failed with where to set the key. The desktop app is never handed a key (see below).
+
+The runner gives its helper the key as `ANTHROPIC_API_KEY`, as before, and only for an Anthropic
+run: another provider's key would reach Anthropic's address. Mapping other providers' keys and
+addresses for Claude Code is TEAM-36, Codex's `CODEX_API_KEY` is TEAM-37. Until then a shared
+runner announces only Claude Code (with Anthropic) whatever helpers it has, so that it is offered
+no run it cannot give a key to, and a run for another provider that still reaches it ends with the
+reason before any helper starts.
+
 **Git access per runner kind.** The claim's answer of a headless runner (not
-`interactive`) carries `credentials: { anthropicApiKey?: string, githubToken?: string,
-githubTokenExpiresAt?: string, gitBase?: string }`:
+`interactive`) carries `credentials: { anthropicApiKey?: string, modelKey?: { provider, apiKey,
+baseUrl? }, githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }`:
 
 | Runner | Work | `githubToken` |
 |---|---|---|
@@ -171,7 +201,7 @@ hands it:
   of the organization's GitHub App, which its owners hold anyway, and nobody's own key. It is
   checked on every claim, so a runner stops being shared once its person stops owning.
 - **Agent runs:** only the instance's administrator's token (`user.role`), not an owner's. An
-  agent run hands the runner the requester's own `anthropic_api_key`, which a person keeps on
+  agent run hands the runner the requester's own model key for the run's provider, which a person keeps on
   their account for every organization they are in, and the model's address is the runner's to
   choose: an owner's shared runner could collect the keys of everybody in the organization.
   Every claim checks it again; a runner whose person no longer administers the instance stops
@@ -182,11 +212,14 @@ For such a runner:
 - It is offered anyone's queued runs and jobs in the projects it works for, not only its
   owner's and the ones marked as shared, and it can be named in `onRunner` by anyone who
   may start that work.
-- An agent run is offered to it only when its requester has an `anthropic_api_key`, and only
-  a run for Claude Code with Anthropic: whatever engines it announces, that is the one pair it
-  is given a key for (`docs/agent-runs.md` → "Engines").
-  Naming it in `onRunner` without one is refused (409) with where to set the key. The
-  model key is the requester's (for a scheduled task: of the person the task runs as), in
+- An agent run is offered to it only when its requester has stored the key of the run's
+  provider (`anthropic_api_key` for a run that asks for none), and only for an engine and
+  provider it announces (`docs/agent-runs.md` → "Engines"). A run whose requester has no such
+  key waits for another runner, or for the key. Naming it in `onRunner` without the key, or
+  starting a run on one's own shared runner (`runnerId`) without it, is refused (409) with the
+  provider and where to set the key: "A shared runner works with your own model key; add your
+  Z.AI API key in Settings → My keys first". The web's launch form says so before a run is sent.
+  The model key is the requester's (for a scheduled task: of the person the task runs as), in
   that one helper process's environment, written nowhere.
 - A repository's clone is shared between people on the runner. Before each use the runner
   fetches with the token that came with the work, and the work fails with the reason when

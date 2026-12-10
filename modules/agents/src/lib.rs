@@ -44,6 +44,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde_json::{json, Value};
 use ts_rs::TS;
+use types::AgentProvider;
 
 use crate::catalog::AgentToolInfo;
 use crate::rpc::{Incoming, RpcError};
@@ -213,14 +214,36 @@ impl Module for AgentsModule {
         Ok(if waiting.is_empty() { None } else { Some(json!({ "waiting": waiting })) })
     }
 
-    /// What the schedule can run: see `scheduled`.
+    /// One model key per provider a runner's engine can use (TEAM-34): a shared runner is handed
+    /// the requester's key for the provider of the run it took, and no other (`runs::credentials`).
     fn personal_keys(&self) -> Vec<hub_core::runners::PersonalKey> {
+        let key = |provider: AgentProvider, label: &str, hint: &str| hub_core::runners::PersonalKey {
+            name: provider.personal_key().into(),
+            label: label.into(),
+            hint: hint.into(),
+        };
+
         vec![
-            hub_core::runners::PersonalKey {
-                name: runs::MODEL_KEY.into(),
-                label: "Anthropic API key".into(),
-                hint: "The model key for your agent runs on a shared runner; those runs are billed to it. The desktop app does not use it: it works with your own Claude sign-in.".into(),
-            },
+            key(
+                AgentProvider::Anthropic,
+                "Anthropic API key",
+                "The model key for your agent runs on a shared runner; those runs are billed to it. The desktop app does not use it: it works with your own Claude sign-in.",
+            ),
+            key(
+                AgentProvider::OpenAi,
+                "OpenAI API key",
+                "For your agent runs with OpenAI models (Codex) on a shared runner; those runs are billed to it. The desktop app does not use it.",
+            ),
+            key(
+                AgentProvider::OpenRouter,
+                "OpenRouter API key",
+                "For your agent runs through OpenRouter on a shared runner; they are paid with your OpenRouter credits. Claude Code works reliably there only with Anthropic models served by Anthropic: restrict your OpenRouter account to the Anthropic provider, or use a preset that does. The desktop app does not use it.",
+            ),
+            key(
+                AgentProvider::Zai,
+                "Z.AI API key",
+                "For your agent runs with GLM models on a shared runner, billed to your Z.AI balance. Use a key the Z.AI console labels Standard, created under Standard API Key; not a Compatible key and not a GLM Coding Plan key, whose terms do not allow this use. The desktop app does not use it.",
+            ),
         ]
     }
 

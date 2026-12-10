@@ -86,10 +86,12 @@ pub fn has(connection: &Connection, user_id: Id, name: &str) -> ApiResult<bool> 
     Ok(query_one(connection, "SELECT 1 FROM secret WHERE name = ?1", [stored_as(user_id, name)], |_| Ok(()))?.is_some())
 }
 
-/// A condition that holds when the person in `user_column` has stored the key, for a
-/// module's own statement. `name` is a constant of the module's, not anything a caller sent.
-pub fn stored_condition(user_column: &str, name: &str) -> String {
-    format!("EXISTS (SELECT 1 FROM secret WHERE secret.name = 'user:' || {user_column} || ':{name}')")
+/// A condition that holds when the person in `user_column` has stored the key whose name the
+/// SQL expression `name_sql` gives, for a module's own statement (`'anthropic_api_key'`, or a
+/// `CASE` that picks one per row). `name_sql` is built from the module's constants, never from
+/// anything a caller sent.
+pub fn stored_condition(user_column: &str, name_sql: &str) -> String {
+    format!("EXISTS (SELECT 1 FROM secret WHERE secret.name = 'user:' || {user_column} || ':' || {name_sql})")
 }
 
 /// The value itself. For modules: to hand to a shared runner that has claimed that person's
