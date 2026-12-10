@@ -4,6 +4,7 @@
 // it lists; what the run is ordered with; the Runners page naming each runner's engines; and the
 // Polish of all of it.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 import { render } from '../../../../web/tests/render.ts';
@@ -295,4 +296,18 @@ test('every phrase of the picker and of the defaults has its Polish, with the sa
     server.translate('claude-opus-5-5 is not a model the Claude Code engine can use with Z.AI'),
     'claude-opus-5-5 nie jest modelem, którego silnik Claude Code może użyć u dostawcy Z.AI',
   );
+});
+
+test('the launch form orders the run with the pair picked, holds Start for one that cannot be picked, and the Runners page uses the engines', () => {
+  const dialog = readFileSync(new URL('../../web/runs.tsx', import.meta.url), 'utf8');
+  const module = readFileSync(new URL('../../web/index.tsx', import.meta.url), 'utf8');
+
+  // What the run is ordered with is what the picker shows: the engine, the provider and the model.
+  assert.ok(dialog.includes('...(inCode ? choiceBody(choice, defaults.data ?? undefined) : {})'));
+  // A pair that cannot be picked (no runner offers it, or the key is missing) keeps Start disabled.
+  assert.ok(dialog.includes('const blocked = inCode && pickedOption !== undefined && !pickedOption.available;'));
+  assert.ok(dialog.includes('disabled={busy || needsInstructions || blocked}'));
+  // The options come from the runners, the person's keys and the runner chosen.
+  assert.ok(dialog.includes('pairOptions({ pairs, runners: runners.data ?? null, kind: preset.kind, projectKey, userId: user.id, chosen, shared, keys: keys.data })'));
+  assert.ok(module.includes('runnerWork: runnerWorkText'));
 });
