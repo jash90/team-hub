@@ -185,6 +185,37 @@ export function rowValues(shown: AgentModel[], offersDefault: boolean, narrowed:
   return [...(offersDefault && !narrowed ? [null] : []), ...shown.map((model) => model.id)];
 }
 
+export type PickerView = {
+  /** The orders offered, and the one in use (by name when the one chosen is not offered). */
+  sorts: ModelSort[];
+  order: ModelSort;
+  vendors: { vendor: string; label: string; count: number }[];
+  /** The vendor in use: `all` when the one chosen is not in the list. */
+  vendor: string;
+  shown: AgentModel[];
+  rows: (string | null)[];
+  /** The row under the cursor; -1 when there is none. */
+  at: number;
+};
+
+/** What the open picker shows for what is typed, the vendor and order chosen, and its cursor. */
+export function pickerView(
+  models: AgentModel[],
+  provider: AgentProvider,
+  offersDefault: boolean,
+  state: { query: string; vendor: string; sort: ModelSort; cursor: number },
+): PickerView {
+  const sorts = sortsFor(models);
+  const order = sorts.includes(state.sort) ? state.sort : 'name';
+  const vendors = vendorsOf(models, provider);
+  const vendor = vendors.some((entry) => entry.vendor === state.vendor) ? state.vendor : 'all';
+  const shown = shownModels(models, provider, { query: state.query, vendor, sort: order });
+  const rows = rowValues(shown, offersDefault, state.query.trim() !== '' || vendor !== 'all');
+
+  // The list may have changed under the cursor (a refresh): it stays on a row.
+  return { sorts, order, vendors, vendor, shown, rows, at: Math.min(state.cursor, rows.length - 1) };
+}
+
 /**
  * Where a key moves the picker's cursor among `count` rows; null for a key that does not move it.
  * Home and End move it only with Ctrl or Cmd held (`jump`): alone they move the caret of the

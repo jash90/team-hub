@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type RefObject } from 'react';
 
 import type { AgentModel } from '@/bindings/AgentModel.ts';
 import type { AgentProvider } from '@/bindings/AgentProvider.ts';
@@ -6,7 +6,7 @@ import { Icon } from '@/components/icon.tsx';
 import { Popover } from '@/components/ui.tsx';
 import { formatDate, formatDateTime, t } from '@/i18n/index.ts';
 
-import { contextText, movedCursor, optionId, perMillion, pricesAsOf, rowValues, shownModels, sortsFor, vendorLabel, vendorOf, vendorsOf, type ModelSort } from './models.ts';
+import { contextText, movedCursor, optionId, perMillion, pickerView, pricesAsOf, vendorLabel, vendorOf, type ModelSort, type PickerView } from './models.ts';
 
 type ModelPickerProps = {
   /** Whose models these are: the vendor of a model whose id names none is the provider's. */
@@ -61,6 +61,130 @@ function Context({ model }: { model: AgentModel }) {
   );
 }
 
+type ModelPickerPanelProps = {
+  id: string;
+  provider: AgentProvider;
+  models: AgentModel[];
+  value: string | null;
+  orgDefault?: string;
+  defaultName: string;
+  query: string;
+  view: PickerView;
+  onRefresh?: () => void;
+  refreshing: boolean;
+  search: RefObject<HTMLInputElement | null>;
+  list: RefObject<HTMLDivElement | null>;
+  onQuery: (query: string) => void;
+  onVendor: (vendor: string) => void;
+  onSort: (sort: ModelSort) => void;
+  onKey: (event: KeyboardEvent<HTMLInputElement>) => void;
+  hover: (index: number, event: MouseEvent) => void;
+  choose: (chosen: string | null) => void;
+};
+
+/**
+ * The open picker: the search field, the vendor filter where the models have more than one
+ * vendor, the orders they can be put in, the count, the date of the prices with a refresh where
+ * the list is fetched, and the rows. Its state is the picker's, given in its props.
+ */
+export function ModelPickerPanel({ id, provider, models, value, orgDefault, defaultName, query, view, onRefresh, refreshing, search, list, onQuery, onVendor, onSort, onKey, hover, choose }: ModelPickerPanelProps) {
+  const { sorts, order, vendors, vendor: chosenVendor, shown, rows, at } = view;
+  const asOf = pricesAsOf(models);
+
+  return (
+    <div className="model-picker">
+      <div className="model-picker-toolbar">
+        <input
+          ref={search}
+          autoFocus
+          className="input"
+          role="combobox"
+          aria-label={t('Search by name, id or vendor')}
+          aria-expanded="true"
+          aria-autocomplete="list"
+          aria-controls={`${id}-list`}
+          aria-activedescendant={at >= 0 ? optionId(id, rows[at]) : undefined}
+          placeholder={t('Search by name, id or vendor')}
+          value={query}
+          onChange={(event) => onQuery(event.target.value)}
+          onKeyDown={onKey}
+        />
+        <div className="model-picker-filters">
+          {vendors.length > 1 && (
+            <select className="input model-picker-vendor" aria-label={t('Vendor')} value={chosenVendor} onChange={(event) => onVendor(event.target.value)}>
+              <option value="all">{t('All vendors ({count})', { count: models.length })}</option>
+              {vendors.map((entry) => (
+                <option key={entry.vendor} value={entry.vendor}>{`${entry.label} (${entry.count})`}</option>
+              ))}
+            </select>
+          )}
+          {sorts.length > 1 && (
+            <div className="model-picker-sorts" role="group" aria-label={t('Sort by')}>
+              {sorts.map((each) => (
+                <button
+                  key={each}
+                  type="button"
+                  className={each === order ? 'model-picker-sort model-picker-sort-on' : 'model-picker-sort'}
+                  aria-pressed={each === order}
+                  onClick={() => onSort(each)}
+                >
+                  {sortLabel(each)}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="model-picker-meta muted">
+          <span aria-live="polite">{t('{shown} of {total}', { shown: shown.length, total: models.length })}</span>
+          {asOf && <span>{t('prices as of {date}', { date: asOfText(asOf) })}</span>}
+          {onRefresh && (
+            <button type="button" className="model-picker-refresh" disabled={refreshing} onClick={onRefresh}>
+              <Icon name="refresh" size={12} />
+              {refreshing ? t('Refreshing…') : t('Refresh prices')}
+            </button>
+          )}
+        </div>
+      </div>
+      <div ref={list} id={`${id}-list`} className="model-picker-list" role="listbox" aria-label={t('Models')}>
+        {rows.map((row, index) => {
+          const model = row === null ? undefined : shown[index - (rows.length - shown.length)];
+
+          return (
+            <div
+              key={row ?? ''}
+              id={optionId(id, row)}
+              data-index={index}
+              role="option"
+              aria-selected={index === at}
+              className={['model-picker-row', index === at ? 'picker-cursor' : '', row === value ? 'picker-selected' : ''].join(' ')}
+              onMouseMove={(event) => hover(index, event)}
+              onClick={() => choose(row)}
+            >
+              <span className="model-picker-main">
+                <span className="model-picker-name">
+                  <span className="model-picker-name-text" title={model?.name}>
+                    {model ? model.name : t('Organization default')}
+                  </span>
+                  {model && model.id === orgDefault && <span className="model-picker-default">{t('default')}</span>}
+                </span>
+                <span className="model-picker-id">{model ? `${vendorLabel(vendorOf(model, provider))} · ${model.id}` : defaultName}</span>
+              </span>
+              {model && (
+                <span className="model-picker-side">
+                  <Context model={model} />
+                  <Prices model={model} />
+                </span>
+              )}
+              {row === value && <Icon name="check" size={14} />}
+            </div>
+          );
+        })}
+        {rows.length === 0 && <div className="picker-none muted">{t('Nothing matches')}</div>}
+      </div>
+    </div>
+  );
+}
+
 /**
  * The one model picker of every provider (TEAM-11), after openrouter-model-picker: search by
  * id, name or vendor, a vendor filter, orders by name, price, date and context where the models
@@ -80,17 +204,10 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
   const search = useRef<HTMLInputElement>(null);
   const pointer = useRef('');
   const offersDefault = orgDefault !== undefined;
-  const sorts = sortsFor(models);
-  const order = sorts.includes(sort) ? sort : 'name';
-  const vendors = vendorsOf(models, provider);
-  const chosenVendor = vendors.some((entry) => entry.vendor === vendor) ? vendor : 'all';
-  const shown = shownModels(models, provider, { query, vendor: chosenVendor, sort: order });
-  const rows = rowValues(shown, offersDefault, query.trim() !== '' || chosenVendor !== 'all');
+  const view = pickerView(models, provider, offersDefault, { query, vendor, sort, cursor });
+  const { rows, at } = view;
   const selected = value === null ? undefined : models.find((model) => model.id === value);
   const defaultModel = orgDefault === undefined ? undefined : models.find((model) => model.id === orgDefault);
-  const asOf = pricesAsOf(models);
-  // The list may have changed under the cursor (a refresh): it stays on a row.
-  const at = Math.min(cursor, rows.length - 1);
   const defaultName = defaultModel?.name ?? orgDefault ?? '';
   const valueText = value === null ? `${t('Organization default')} (${defaultName})` : (selected?.name ?? value);
 
@@ -111,6 +228,7 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
     setVendor('all');
     // The search field goes with the panel: after a pick or Escape the keyboard goes on from
     // the control, not from the top of the page. A click elsewhere keeps the focus it gave.
+    // The control can take it while a pick is saved: it is never `disabled` (see below).
     window.setTimeout(() => {
       if (document.activeElement === null || document.activeElement === document.body) {
         control?.focus();
@@ -157,14 +275,16 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
 
   return (
     <>
+      {/* Unavailable is `aria-disabled`, not `disabled`: a disabled button cannot take the focus a
+          pick hands back, and the AI settings disable the picker while they save that pick. */}
       <button
         type="button"
         className="picker picker-field model-picker-control"
-        disabled={disabled}
+        aria-disabled={disabled || undefined}
         aria-label={label === undefined ? undefined : `${label}: ${valueText}`}
         aria-haspopup="listbox"
         aria-expanded={anchor !== null}
-        onClick={(event) => (anchor ? close() : open(event.currentTarget))}
+        onClick={(event) => disabled || (anchor ? close() : open(event.currentTarget))}
       >
         <span className="picker-value model-picker-value">
           {value === null ? (
@@ -184,100 +304,30 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
       </button>
       {anchor && (
         <Popover anchor={anchor} onClose={close} width={Math.min(Math.max(520, anchor.offsetWidth), window.innerWidth - 16)}>
-          <div className="model-picker">
-            <div className="model-picker-toolbar">
-              <input
-                ref={search}
-                autoFocus
-                className="input"
-                role="combobox"
-                aria-label={t('Search by name, id or vendor')}
-                aria-expanded="true"
-                aria-autocomplete="list"
-                aria-controls={`${id}-list`}
-                aria-activedescendant={at >= 0 ? optionId(id, rows[at]) : undefined}
-                placeholder={t('Search by name, id or vendor')}
-                value={query}
-                onChange={(event) => narrow(() => setQuery(event.target.value))}
-                onKeyDown={onKey}
-              />
-              <div className="model-picker-filters">
-                {vendors.length > 1 && (
-                  <select className="input model-picker-vendor" aria-label={t('Vendor')} value={chosenVendor} onChange={(event) => narrow(() => setVendor(event.target.value))}>
-                    <option value="all">{t('All vendors ({count})', { count: models.length })}</option>
-                    {vendors.map((entry) => (
-                      <option key={entry.vendor} value={entry.vendor}>{`${entry.label} (${entry.count})`}</option>
-                    ))}
-                  </select>
-                )}
-                {sorts.length > 1 && (
-                  <div className="model-picker-sorts" role="group" aria-label={t('Sort by')}>
-                    {sorts.map((each) => (
-                      <button
-                        key={each}
-                        type="button"
-                        className={each === order ? 'model-picker-sort model-picker-sort-on' : 'model-picker-sort'}
-                        aria-pressed={each === order}
-                        onClick={() => {
-                          narrow(() => setSort(each));
-                          // Back to the search field, where the keyboard moves through the rows.
-                          search.current?.focus();
-                        }}
-                      >
-                        {sortLabel(each)}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-              <div className="model-picker-meta muted">
-                <span aria-live="polite">{t('{shown} of {total}', { shown: shown.length, total: models.length })}</span>
-                {asOf && <span>{t('prices as of {date}', { date: asOfText(asOf) })}</span>}
-                {onRefresh && (
-                  <button type="button" className="model-picker-refresh" disabled={refreshing} onClick={onRefresh}>
-                    <Icon name="refresh" size={12} />
-                    {refreshing ? t('Refreshing…') : t('Refresh prices')}
-                  </button>
-                )}
-              </div>
-            </div>
-            <div ref={list} id={`${id}-list`} className="model-picker-list" role="listbox" aria-label={t('Models')}>
-              {rows.map((row, index) => {
-                const model = row === null ? undefined : shown[index - (rows.length - shown.length)];
-
-                return (
-                  <div
-                    key={row ?? ''}
-                    id={optionId(id, row)}
-                    data-index={index}
-                    role="option"
-                    aria-selected={index === at}
-                    className={['model-picker-row', index === at ? 'picker-cursor' : '', row === value ? 'picker-selected' : ''].join(' ')}
-                    onMouseMove={(event) => hover(index, event)}
-                    onClick={() => choose(row)}
-                  >
-                    <span className="model-picker-main">
-                      <span className="model-picker-name">
-                        <span className="model-picker-name-text" title={model?.name}>
-                          {model ? model.name : t('Organization default')}
-                        </span>
-                        {model && model.id === orgDefault && <span className="model-picker-default">{t('default')}</span>}
-                      </span>
-                      <span className="model-picker-id">{model ? `${vendorLabel(vendorOf(model, provider))} · ${model.id}` : defaultName}</span>
-                    </span>
-                    {model && (
-                      <span className="model-picker-side">
-                        <Context model={model} />
-                        <Prices model={model} />
-                      </span>
-                    )}
-                    {row === value && <Icon name="check" size={14} />}
-                  </div>
-                );
-              })}
-              {rows.length === 0 && <div className="picker-none muted">{t('Nothing matches')}</div>}
-            </div>
-          </div>
+          <ModelPickerPanel
+            id={id}
+            provider={provider}
+            models={models}
+            value={value}
+            orgDefault={orgDefault}
+            defaultName={defaultName}
+            query={query}
+            view={view}
+            onRefresh={onRefresh}
+            refreshing={refreshing}
+            search={search}
+            list={list}
+            onQuery={(text) => narrow(() => setQuery(text))}
+            onVendor={(chosen) => narrow(() => setVendor(chosen))}
+            onSort={(each) => {
+              narrow(() => setSort(each));
+              // Back to the search field, where the keyboard moves through the rows.
+              search.current?.focus();
+            }}
+            onKey={onKey}
+            hover={hover}
+            choose={choose}
+          />
         </Popover>
       )}
     </>

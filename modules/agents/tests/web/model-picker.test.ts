@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import { render } from '../../../../web/tests/render.ts';
 import type { AgentModel } from '../../../../web/src/bindings/AgentModel.ts';
 import { pl } from '../../../../web/src/i18n/pl.ts';
-import { blendedPrice, catalogError, movedCursor, optionId, perMillion, pricesAsOf, rowValues, shownModels, sortsFor, vendorLabel, vendorOf, vendorsOf } from '../../web/models.ts';
+import { formatDate, formatDateTime } from '../../../../web/src/i18n/index.ts';
+import { blendedPrice, catalogError, movedCursor, optionId, perMillion, pickerView, pricesAsOf, rowValues, shownModels, sortsFor, vendorLabel, vendorOf, vendorsOf, type ModelSort } from '../../web/models.ts';
 import { polish } from '../../web/pl.ts';
 
 // The shared controls listen to the browser when they load: give the bare window of `render.ts`
@@ -16,7 +17,7 @@ import { polish } from '../../web/pl.ts';
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
 const { createElement: h } = await import('react');
-const { ModelPicker } = await import('../../web/model-picker.tsx');
+const { ModelPicker, ModelPickerPanel } = await import('../../web/model-picker.tsx');
 
 const FETCHED = '2026-12-10T08:00:00Z';
 
@@ -172,6 +173,80 @@ test('the closed picker shows the model with its prices and context, or the orga
   // A model the list does not hold (the catalog not read yet) is shown by its id.
   assert.match(picker('mistral/devstral-3'), />mistral\/devstral-3</);
   assert.doesNotMatch(picker('mistral/devstral-3'), /\$/);
+});
+
+test('the picker the AI settings disable while they save a pick stays focusable, so that the pick can hand the focus back to it', () => {
+  const picker = (extra: Record<string, unknown>) => render(h(ModelPicker, { provider: 'openrouter', models: catalog, value: null, onChange: () => undefined, ...extra }));
+
+  // A disabled button drops the focus and cannot take it again: unavailable is aria-disabled.
+  const saving = picker({ disabled: true });
+  assert.match(saving, /aria-disabled="true"/);
+  assert.doesNotMatch(saving, /\sdisabled=""/);
+  assert.doesNotMatch(picker({}), /aria-disabled/);
+});
+
+// The open picker with nothing typed, as `ModelPicker` gives it to its panel.
+function panel(models: AgentModel[], provider: 'openrouter' | 'anthropic', extra: { sort?: ModelSort; onRefresh?: () => void; refreshing?: boolean } = {}): string {
+  const none = () => undefined;
+  const view = pickerView(models, provider, false, { query: '', vendor: 'all', sort: extra.sort ?? 'name', cursor: 0 });
+
+  return render(
+    h(ModelPickerPanel, {
+      id: 'p',
+      provider,
+      models,
+      value: null,
+      defaultName: '',
+      query: '',
+      view,
+      onRefresh: extra.onRefresh,
+      refreshing: extra.refreshing ?? false,
+      search: { current: null },
+      list: { current: null },
+      onQuery: none,
+      onVendor: none,
+      onSort: none,
+      onKey: none,
+      hover: none,
+      choose: none,
+    }),
+  );
+}
+
+test('the open picker of a catalog: a vendor filter with counts, every order with the one in use pressed, prices as of a moment, a refresh', () => {
+  const open = panel(catalog, 'openrouter', { onRefresh: () => undefined });
+
+  assert.match(open, /<select class="input model-picker-vendor" aria-label="Vendor">/);
+  assert.match(open, />All vendors \(6\)<\/option><option value="anthropic">Anthropic \(3\)<\/option><option value="arcee-ai">Arcee Ai \(1\)<\/option>/);
+  assert.match(open, /<option value="z-ai">Z\.AI \(1\)<\/option>/);
+
+  const sorts = [...open.matchAll(/class="model-picker-sort[^"]*" aria-pressed="(true|false)">([^<]+)</g)].map((match) => `${match[2]}:${match[1]}`);
+  assert.deepEqual(sorts, ['Name:true', 'Cheapest:false', 'Newest:false', 'Context size:false']);
+  assert.match(panel(catalog, 'openrouter', { sort: 'cheapest' }), /class="model-picker-sort model-picker-sort-on" aria-pressed="true">Cheapest</);
+
+  // The catalog was fetched at a moment: its date says when, to the minute.
+  assert.notEqual(formatDateTime(FETCHED), formatDate(FETCHED));
+  assert.ok(open.includes(`<span>prices as of ${formatDateTime(FETCHED)}</span>`), open);
+  assert.match(open, /<button type="button" class="model-picker-refresh">.*Refresh prices<\/button>/);
+
+  const refreshing = panel(catalog, 'openrouter', { onRefresh: () => undefined, refreshing: true });
+  assert.match(refreshing, /<button type="button" class="model-picker-refresh" disabled="">.*Refreshing…<\/button>/);
+  assert.match(open, /<span aria-live="polite">6 of 6<\/span>/);
+});
+
+test('the open picker of a provider’s own list: no vendor filter, no newest, prices as of a day, no refresh', () => {
+  const open = panel(anthropic, 'anthropic');
+
+  assert.doesNotMatch(open, /model-picker-vendor/);
+  const sorts = [...open.matchAll(/class="model-picker-sort[^"]*" aria-pressed="(?:true|false)">([^<]+)</g)].map((match) => match[1]);
+  assert.deepEqual(sorts, ['Name', 'Cheapest', 'Context size']);
+  assert.ok(open.includes(`<span>prices as of ${formatDate('2026-12-08')}</span>`), open);
+  assert.doesNotMatch(open, /model-picker-refresh/);
+
+  // A model known by its id alone: one order, so no order to choose, and no date.
+  const bare = panel([{ ...catalog[5], pricesAsOf: null }], 'openrouter');
+  assert.doesNotMatch(bare, /model-picker-sorts/);
+  assert.doesNotMatch(bare, /prices as of/);
 });
 
 test('every phrase of the picker has its Polish, after openrouter-model-picker’s own', () => {
