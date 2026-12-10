@@ -642,9 +642,9 @@ mod shared {
         format!("{} characters, ending in {}", key.len(), &key[key.len() - 8..])
     }
 
-    /// TEAM-34 and TEAM-36: the hub sends the key of the run's provider alone, as `modelKey`, with
-    /// the address of a provider that is not Anthropic. The runner announces Claude Code with every
-    /// provider it works with, and points the helper at the run's provider with the run's key and
+    /// TEAM-34, TEAM-36 and TEAM-37: the hub sends the key of the run's provider alone, as
+    /// `modelKey`, with the address of a provider that is not Anthropic. The runner announces
+    /// Claude Code with every provider it works with and Codex with OpenAI, and points the helper at the run's provider with the run's key and
     /// model: z.ai and OpenRouter get the key as a bearer token, an empty Anthropic key, every model
     /// alias set to the run's model and tool search off, and nothing else of theirs.
     #[tokio::test(flavor = "multi_thread")]
@@ -655,6 +655,7 @@ mod shared {
         let host = github("shared-provider").await;
         let bench = open_headless("shared-provider", &hub, &host, &NO_KEYS, |options| {
             options.engine_helpers.insert("codex".to_string(), hub_desktop_core::helpers::Helper::from(super::support::fake_agent()));
+            options.engine_helpers.insert("gemini".to_string(), hub_desktop_core::helpers::Helper::from(super::support::fake_agent()));
         })
         .await;
 
@@ -668,8 +669,13 @@ mod shared {
         assert_eq!(hub.run(run_id)["run"]["state"], "succeeded");
         assert_eq!(said(&events, "Model key: "), format!("Model key: {}", ending_in(PERSON_MODEL_KEY)));
         assert_eq!(said(&events, "Auth token: "), "Auth token: 0 characters, ending in ");
-        // It has a Codex helper, but announces only the engine it can key, with its providers.
-        assert_eq!(hub.state().runners[0]["engines"], json!([{ "id": "claude-code", "providers": ["anthropic", "zai", "openrouter"] }]));
+        assert_eq!(said(&events, "Codex key: "), "Codex key: 0 characters, ending in ");
+        // It has a helper for a third engine too, but announces only the engines whose key it can
+        // give, each with its providers.
+        assert_eq!(
+            hub.state().runners[0]["engines"],
+            json!([{ "id": "claude-code", "providers": ["anthropic", "zai", "openrouter"] }, { "id": "codex", "providers": ["openai"] }])
+        );
 
         // A run for Z.AI that names no model: z.ai's default model, its address, its key as a bearer token.
         hub.state().person_keys =
@@ -722,25 +728,25 @@ mod shared {
         );
         assert_eq!(said(&events, "Variables: "), "", "no helper was started");
 
-        // A run for another engine, as one that reached the runner although it does not announce
-        // it: its key goes to no helper here (Codex's `CODEX_API_KEY` is TEAM-37).
+        // A run for a third engine, as one that reached the runner although it does not announce
+        // it: its key goes to no helper here (Codex's own test is below).
         hub.state().person_keys = json!({ "modelKey": { "provider": "openai", "apiKey": "sk-openai-person-key-0000000000000" }, "githubToken": PERSON_GITHUB_TOKEN });
 
-        let codex = hub.delegate_in("WEB-2", "implement", "[fake:environment]", Some("acme/web"));
+        let gemini = hub.delegate_in("WEB-2", "implement", "[fake:environment]", Some("acme/web"));
 
         {
             let mut state = hub.state();
-            let index = state.runs.iter().position(|run| run["id"] == codex).unwrap();
+            let index = state.runs.iter().position(|run| run["id"] == gemini).unwrap();
 
-            state.runs[index]["engine"] = json!("codex");
+            state.runs[index]["engine"] = json!("gemini");
             state.runs[index]["provider"] = json!("openai");
         }
 
-        let thread = thread_of(&bench, codex).await;
+        let thread = thread_of(&bench, gemini).await;
         let thread = bench.until_state(thread.id, ThreadState::Failed).await;
         let events = bench.desktop.run(move |core| core.thread(thread.id)).await.unwrap().events;
 
-        assert!(events.iter().any(|event| event.kind == EventKind::Error && event.text.contains("only to the Claude Code helper")), "{events:?}");
+        assert!(events.iter().any(|event| event.kind == EventKind::Error && event.text.contains("only to the Claude Code and Codex helpers")), "{events:?}");
         assert_eq!(said(&events, "Variables: "), "", "no helper was started");
 
         // No key is in an event or in a file.
@@ -755,6 +761,76 @@ mod shared {
 
         assert_eq!(holds(bench.data.path(), ZAI_KEY), Vec::<PathBuf>::new());
         assert_eq!(holds(bench.data.path(), OPENROUTER_KEY), Vec::<PathBuf>::new());
+    }
+
+    /// TEAM-37: a Codex run gets the requester's OpenAI key as `CODEX_API_KEY`, the variable
+    /// `codex exec` reads, and no Anthropic key; a Codex run the hub sent another provider's key
+    /// with starts no helper.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_codex_run_gets_the_requesters_openai_key_as_codex_reads_it_and_nothing_else() {
+        const OPENAI_KEY: &str = "sk-proj-person-0123456789-not-a-real-key";
+        let hub = FakeHub::start().await;
+        let host = github("shared-codex").await;
+        let bench = open_headless("shared-codex", &hub, &host, &NO_KEYS, |options| {
+            options.engine_helpers.insert("codex".to_string(), hub_desktop_core::helpers::Helper::from(super::support::fake_agent()));
+        })
+        .await;
+        let codex_run = |hub: &FakeHub, provider: Option<&str>| {
+            let id = hub.delegate_in("WEB-1", "implement", "[fake:environment]", Some("acme/web"));
+            let mut state = hub.state();
+            let index = state.runs.iter().position(|run| run["id"] == id).unwrap();
+
+            state.runs[index]["engine"] = json!("codex");
+
+            if let Some(provider) = provider {
+                state.runs[index]["provider"] = json!(provider);
+            }
+
+            id
+        };
+
+        hub.state().person_keys = json!({ "modelKey": { "provider": "openai", "apiKey": OPENAI_KEY }, "githubToken": PERSON_GITHUB_TOKEN });
+
+        let run_id = codex_run(&hub, None);
+        let thread = thread_of(&bench, run_id).await;
+        let thread = bench.until_state(thread.id, ThreadState::Done).await;
+        let events = bench.desktop.run(move |core| core.thread(thread.id)).await.unwrap().events;
+
+        assert_eq!(said(&events, "Codex key: "), format!("Codex key: {} characters, ending in {}", OPENAI_KEY.len(), &OPENAI_KEY[OPENAI_KEY.len() - 8..]));
+        assert_eq!(said(&events, "Model key: "), "Model key: 0 characters, ending in ", "no Anthropic key for Codex");
+        assert!(!events.iter().any(|event| event.text.contains(OPENAI_KEY)));
+        assert_eq!(holds(bench.data.path(), OPENAI_KEY), Vec::<PathBuf>::new());
+
+        // An Anthropic key with a Codex run: Codex would send it to OpenAI. Refused, no helper.
+        hub.state().person_keys = json!({ "modelKey": { "provider": "anthropic", "apiKey": PERSON_MODEL_KEY }, "githubToken": PERSON_GITHUB_TOKEN });
+
+        let other = codex_run(&hub, None);
+        let thread = thread_of(&bench, other).await;
+        let thread = bench.until_state(thread.id, ThreadState::Failed).await;
+        let events = bench.desktop.run(move |core| core.thread(thread.id)).await.unwrap().events;
+
+        assert!(
+            events.iter().any(|event| event.kind == EventKind::Error && event.text.contains("without a model key") && event.text.contains("OpenAI API key")),
+            "{events:?}"
+        );
+        assert_eq!(said(&events, "Codex key: "), "", "no helper was started");
+
+        // A Codex run for Z.AI, with a Z.AI key (TEAM-36 gives such keys to Claude Code alone):
+        // Codex would send it to OpenAI. Refused, no helper, the key nowhere.
+        const ZAI_KEY: &str = "zai-person-key-for-codex-000000000000";
+
+        hub.state().person_keys = json!({ "modelKey": { "provider": "zai", "apiKey": ZAI_KEY }, "githubToken": PERSON_GITHUB_TOKEN });
+
+        let zai = codex_run(&hub, Some("zai"));
+
+        let thread = thread_of(&bench, zai).await;
+        let thread = bench.until_state(thread.id, ThreadState::Failed).await;
+        let events = bench.desktop.run(move |core| core.thread(thread.id)).await.unwrap().events;
+
+        assert!(events.iter().any(|event| event.kind == EventKind::Error && event.text.contains("OpenAI key alone")), "{events:?}");
+        assert_eq!(said(&events, "Codex key: "), "", "no helper was started");
+        assert!(!events.iter().any(|event| event.text.contains(ZAI_KEY)));
+        assert_eq!(holds(bench.data.path(), ZAI_KEY), Vec::<PathBuf>::new());
     }
 
     #[tokio::test(flavor = "multi_thread")]

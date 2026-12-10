@@ -1,5 +1,6 @@
-//! Every runner helper passes one shared security suite (TEAM-41): the fake agent, today's
-//! Claude Code helper, and a deliberately leaky helper that every check must catch. The checks
+//! Every runner helper passes one shared security suite (TEAM-41): the fake agent, the Claude
+//! Code helper, the Codex helper (TEAM-37), and a deliberately leaky helper that every check
+//! must catch. The checks
 //! are in `support/helper_suite.rs`; docs/sidecar-protocol.md § Testing a helper says how a
 //! new engine is added (one line below).
 #![cfg(unix)]
@@ -76,4 +77,5 @@ macro_rules! security_suite {
 // and how its agent names the tools (helper_suite::Engine).
 security_suite!(fake_agent, helper_suite::fake_agent(), helper_suite::Expect::Pass);
 security_suite!(claude_code, helper_suite::claude_code(), helper_suite::Expect::Pass);
+security_suite!(codex, helper_suite::codex(), helper_suite::Expect::Pass);
 security_suite!(leaky_helper, helper_suite::leaky_helper(), helper_suite::Expect::Fail);

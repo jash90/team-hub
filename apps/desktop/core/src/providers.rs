@@ -13,10 +13,16 @@ use crate::runs::ModelKey;
 pub const ANTHROPIC: &str = "anthropic";
 pub const ZAI: &str = "zai";
 pub const OPENROUTER: &str = "openrouter";
+pub const OPENAI: &str = "openai";
 
 /// The providers the Claude Code helper takes a run for, as a runner announces them with the
 /// engine: the pairs docs/engines-and-providers.md marks supported.
 pub const CLAUDE_CODE_PROVIDERS: [&str; 3] = [ANTHROPIC, ZAI, OPENROUTER];
+
+/// The providers the Codex helper takes a run for (TEAM-37): OpenAI alone, its key as
+/// `policy::CODEX_KEY_VARIABLE`. No other provider's key is ever given to Codex, and no OpenAI
+/// key to Claude Code (`claude_code_env`).
+pub const CODEX_PROVIDERS: [&str; 1] = [OPENAI];
 
 /// An Anthropic key, as Claude Code reads it ("API key sent as `X-Api-Key` header").
 pub const API_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
@@ -62,7 +68,7 @@ pub fn name(provider: &str) -> &str {
         ANTHROPIC => "Anthropic",
         ZAI => "Z.AI",
         OPENROUTER => "OpenRouter",
-        "openai" => "OpenAI",
+        OPENAI => "OpenAI",
         other => other,
     }
 }
@@ -169,6 +175,18 @@ pub fn claude_code_env(key: &ModelKey, model: &str) -> Result<Vec<(&'static str,
     env.extend(MODEL_VARIABLES.iter().map(|variable| (*variable, model.clone())));
 
     Ok(env)
+}
+
+/// The variables the `codex` helper is given for a run whose requester's key is `key`: the key
+/// as `CODEX_API_KEY`, which `codex exec` reads, for an OpenAI key alone. Err for any other
+/// provider's key (an Anthropic, Z.AI or OpenRouter key would be sent to OpenAI); the thread then
+/// does not start.
+pub fn codex_env(key: &ModelKey) -> Result<Vec<(&'static str, String)>, String> {
+    if !CODEX_PROVIDERS.contains(&key.provider.as_str()) {
+        return Err(format!("Codex works with an OpenAI key alone, and this run came with a key for {}; it needs another engine.", name(&key.provider)));
+    }
+
+    Ok(vec![(crate::policy::CODEX_KEY_VARIABLE, key.api_key.expose().to_string())])
 }
 
 /// The variable a provider's key is in for the `claude-code` helper.
@@ -299,6 +317,18 @@ mod tests {
             let openai = claude_code_env(&key("openai", given), "gpt-6.2").unwrap_err();
 
             assert!(openai.contains("does not work with OpenAI"), "{openai}");
+        }
+    }
+
+    #[test]
+    fn codex_gets_an_openai_key_alone_as_codex_api_key_and_never_another_providers() {
+        assert_eq!(codex_env(&key(OPENAI, None)).unwrap(), vec![(crate::policy::CODEX_KEY_VARIABLE, "openai-key-0123456789".to_string())]);
+
+        for provider in [ANTHROPIC, ZAI, OPENROUTER] {
+            let refused = codex_env(&key(provider, None)).unwrap_err();
+
+            assert!(refused.contains("OpenAI key alone") && refused.contains(name(provider)), "{refused}");
+            assert!(!refused.contains("-key-0123456789"), "the key is not in the message");
         }
     }
 }

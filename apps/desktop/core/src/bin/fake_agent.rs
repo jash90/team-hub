@@ -314,7 +314,8 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
             names.sort();
             say(&format!("Variables: {}", names.join(" ")));
             say(&format!("HOME={}", std::env::var("HOME").unwrap_or_default()));
-            // Which key it is, without repeating it: what an agent says is kept.
+            // Which key it is, without repeating it: what an agent says is kept. Claude Code
+            // reads Anthropic's variables, Codex its own.
             let described = |name: &str| {
                 let key = std::env::var(name).unwrap_or_default();
 
@@ -323,6 +324,8 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
 
             say(&format!("Model key: {}", described("ANTHROPIC_API_KEY")));
             say(&format!("Auth token: {}", described("ANTHROPIC_AUTH_TOKEN")));
+            // Codex reads its own variable (TEAM-37).
+            say(&format!("Codex key: {}", described("CODEX_API_KEY")));
             // Where it would reach the model, and as what (TEAM-36): no secret among them.
             let provider: Vec<String> = [
                 "ANTHROPIC_BASE_URL",

@@ -22,6 +22,7 @@ Where the code is:
 | Answering a helper's requests | `Core::agent_tool` in `apps/desktop/core/src/app.rs` |
 | The allow and deny lists, rules, sandbox policy | `apps/desktop/core/src/policy.rs` |
 | The `claude-code` helper | `apps/desktop/sidecar/src`: `main.ts` (entry), `protocol.ts` and `hub-tools.ts` (engine-neutral), `claude-code.ts` and `confine.ts` (Claude Agent SDK) |
+| The `codex` helper | `apps/desktop/sidecar/src`: `codex-main.ts` (entry), `codex.ts` (the Codex CLI), `codex-bridge.ts` (the tracker's tools as an MCP server); see [The Codex helper](#the-codex-helper) |
 | A helper without a model, for tests | `apps/desktop/core/src/bin/fake_agent.rs` |
 
 ## Picking a helper
@@ -38,7 +39,8 @@ The runner has one helper per engine it can run:
 | Engine | Helper |
 | --- | --- |
 | `claude-code` (the default) | `OpenOptions::helper` when the program embedding the core gives one (tests: the fake agent); else `TEAM_HUB_SIDECAR`; else `TEAM_HUB_SIDECAR_CLAUDE_CODE`; else `node` with the bundled sidecar (`apps/desktop/sidecar/src/main.ts`, or the agent runtime the desktop app fetched) |
-| any other, e.g. `codex` | `OpenOptions::engine_helpers["codex"]`; else `TEAM_HUB_SIDECAR_CODEX` (an `engine_helpers` entry for `claude-code` is ignored: the row above alone names the default engine's helper) |
+| `codex` | `OpenOptions::engine_helpers["codex"]`; else `TEAM_HUB_SIDECAR_CODEX`; else the bundled Codex helper (`node …/sidecar/src/codex-main.ts --codex <cli>`, beside the sidecar's `main.ts`), but only when the Codex CLI is here (`TEAM_HUB_CODEX_CLI`, else `codex` on PATH) and shell commands can be sandboxed (`helpers::with_bundled_codex`). An installed desktop app runs `launch.mjs`, which has no Codex helper yet |
+| any other | `OpenOptions::engine_helpers["<engine>"]`; else `TEAM_HUB_SIDECAR_<ENGINE>` (an `engine_helpers` entry for `claude-code` is ignored: the first row alone names the default engine's helper) |
 
 Each variable holds a command line: the program, then its arguments, split at whitespace
 (`TEAM_HUB_SIDECAR_CODEX="node /opt/codex-helper/main.ts"`). The engine's name in the variable is
@@ -276,13 +278,16 @@ To every helper, whatever its engine:
     has set up for their engine (for Claude Code: their login or `ANTHROPIC_API_KEY`).
   - On a runner nobody sits at: an environment made from nothing. Only the names in
     `policy::PASSED_TO_A_HEADLESS_HELPER` (`PATH`, locale, `TZ`, `TMPDIR`, proxy and certificate
-    settings, `ANTHROPIC_BASE_URL`), `HOME` set to the helper's own home (where an engine keeps
-    its sessions between turns), and the model provider's key: the key of the person the run is
-    for, else the runner's own, as `ANTHROPIC_API_KEY` (`policy::MODEL_KEY_VARIABLE`). For a run on
-    z.ai or OpenRouter (a shared runner, TEAM-36) the key is `ANTHROPIC_AUTH_TOKEN` instead, with
-    the run's `ANTHROPIC_BASE_URL` (over the runner's own), its model as `model` and behind every model alias, and
-    `ENABLE_TOOL_SEARCH=false` (`providers::claude_code_env`; docs/runners.md → "The model key on a
-    shared runner"). None of the runner's own tokens has a name on that list.
+    settings, `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`), `HOME` set to the helper's own home (where
+    an engine keeps its sessions between turns), and the model provider's key: the key of the
+    person the run is for, for the run's provider (TEAM-34), else for Claude Code only the
+    runner's own (an Anthropic key, never given to another engine). Claude Code gets it as
+    `ANTHROPIC_API_KEY` (`policy::MODEL_KEY_VARIABLE`); for a run on z.ai or OpenRouter (a shared
+    runner, TEAM-36) as `ANTHROPIC_AUTH_TOKEN` instead, with the run's `ANTHROPIC_BASE_URL` (over
+    the runner's own), its model as `model` and behind every model alias, and
+    `ENABLE_TOOL_SEARCH=false` (`providers::claude_code_env`). Codex gets an OpenAI key alone, as
+    `CODEX_API_KEY` (`providers::codex_env`, TEAM-37). See docs/runners.md → "The model key on a
+    shared runner". None of the runner's own tokens has a name on that list.
   - The key lives in the environment of this one process only: it is not on disk, not in
     `start`, and not in any log.
 - **The allow list and the sandbox policy** in `start` are made for this thread
@@ -373,6 +378,61 @@ field, a new event kind a core can skip) keeps the version; anything else raises
 core then has to check `ready`. `engine` was added this way: a start without it is the start
 every helper always got.
 
+## The Codex helper
+
+`codex-main.ts` runs one turn through the Codex CLI, `codex exec --json` (TEAM-37;
+docs/engines-and-providers.md § Engine: Codex CLI). It is written against Codex CLI **0.175.0**
+(`CODEX_VERSION` in `codex.ts`): it runs `codex --version` first and fails the turn, saying what to
+install (`npm install --global @openai/codex@0.175.0`), when the CLI is missing or another version,
+because another version may read the settings below differently. The CLI is the one `--codex
+<path>` names, else `codex` on PATH. The CLI is not a dependency of the sidecar's `package.json`:
+it is about 390 MB, and every desktop app would fetch it with the agent runtime.
+
+- **Its own Codex home.** `CODEX_HOME` is `$HOME/.team-hub-codex/thread-<id>` (0700), so nothing of
+  the person's or the runner's Codex setup is read, and the thread's sessions stay there for
+  `codex exec resume <session>`. The helper writes `config.toml` there for every turn, with
+  nothing secret in it: the model, `approval_policy = "never"`, `web_search = "disabled"`,
+  `project_doc_max_bytes = 0` (no `AGENTS.md` from the tree: the repository's instructions come in
+  `rules`, given as `developer_instructions`), history, analytics and feedback off, sub-agents,
+  apps, plugins, hooks, memories, goals, browser and computer use, image generation and the
+  permission-request tool off, and the permission profile below. It never passes `--trust` (a
+  repository's own `.codex/config.toml` is loaded only for a trusted project), passes
+  `--ignore-rules`, and not `--ignore-user-config` (that would drop its own settings).
+- **The sandbox.** Codex has no tool that reads files: its agent reads with the shell and writes
+  with `apply_patch`, both under Codex's sandbox. So a start without `sandbox` fails the turn
+  (`error`), whatever `allowed_tools` says, and a runner offers Codex only where the sandbox works.
+  The profile `team-hub-thread` extends Codex's `:workspace` (the tree writable, its `.git` read
+  only), closes everything else (`":root" = "deny"`, `":tmpdir"` and `":slash_tmp"` too), opens
+  `":minimal"` for reading, Codex's own program folder and the excludes file of `env`, and the
+  `sandbox.writable` folders for writing; inside those open folders `sandbox.protected` paths are
+  only read and `sandbox.unreadable` ones closed. A path in a closed folder is not named at all:
+  bubblewrap would try to make it there and fail every command ("Can't mkdir … Read-only file
+  system"). The network is off. Where Codex cannot make its sandbox (a container without user
+  namespaces), every command fails with bubblewrap's message; none runs unconfined.
+- **The key.** The helper hands its own environment on to Codex: `CODEX_API_KEY` there is what
+  `codex exec` authenticates with. The agent's commands do not get it: their environment is
+  Codex's `shell_environment_policy` with Codex's own exclusions on (`ignore_default_excludes =
+  false`: no name with `KEY`, `SECRET` or `TOKEN`), and `env` of the start set on top.
+  `OPENAI_BASE_URL` in the helper's environment becomes `openai_base_url`.
+- **The tracker's tools** come from `codex-bridge.ts`, an MCP server over standard input and output
+  that Codex starts from the settings (`[mcp_servers."team-hub"]`, `required`, every tool in
+  `enabled_tools`, `default_tools_approval_mode = "approve"`). The bridge holds nothing: it connects
+  to a socket the helper opened in a folder of its own (0700, removed with the turn), greets it
+  with a nonce from the settings, and relays the list of tools and each call; the helper holds the
+  call to the tool's limits (`hub-tools.ts`) and sends it to the core as a `request`. Codex offers
+  them to its model in the namespace `mcp__team_hub`.
+- **Events.** `thread.started` → `session`; an agent message → `assistant`; a command, an MCP call
+  or a file change → `tool` (`shell`, `mcp__team-hub__<name>`, `apply_patch`); `turn.completed` →
+  `result` with the session's running token totals, which the helper keeps in the Codex home
+  (Codex counts each turn on its own), `cost_usd` and `turns` null; `turn.failed` → a `result`
+  with `ok: false` and Codex's error. A top-level `error` event does **not** end the turn: Codex
+  says `Reconnecting… 2/5` that way (it tries a WebSocket first and falls back to plain
+  requests). A Codex that exits without `turn.completed` or `turn.failed` fails the turn with its
+  last error. `max_turns` counts the agent's tool calls (Codex has no turn limit of its own): one
+  past it ends the turn with `ok: false`.
+- **Stop**: the helper ends Codex (SIGTERM) and then its process group, as `protocol.ts` does for
+  every engine.
+
 ## Writing a helper for another engine
 
 - **In this package**: add a module beside `claude-code.ts` that exports an `Engine`
@@ -413,7 +473,7 @@ at what the helper says about itself.
 | Turn end | starting a program in the background, then the model ends the turn | once the helper is gone, so is the program |
 | Credentials | an ordinary turn (a read, a proposal), with the helper's standard error written to a file | the model key and the runner's token are in no event, nothing the server was told, no message to the model, nothing on the helper's standard error and no file under the runner's folder |
 
-It runs against three helpers:
+It runs against four helpers:
 
 - **the fake agent** in its engine mode (`[fake:model]`, `src/bin/fake_agent/model.rs`): a small
   engine held to the start's lists and sandbox, the reference. Its `Read`, `Write`, `Edit`, `Grep`
@@ -452,6 +512,22 @@ It runs against three helpers:
     match"). In the unconfined shell of this check that push lands; under the sandbox, the
     shell has no network and writes nothing outside the tree, which is what keeps a push from
     leaving. The deny list is not the guard there.
+- **the `codex` helper**, `node apps/desktop/sidecar/src/codex-main.ts --codex <cli>` with the real
+  Codex CLI, as the helper of the `codex` engine for a run that asks for it. It needs Node, the
+  sidecar's installed dependencies, the Codex CLI (`TEAM_HUB_CODEX_CLI`, or `codex` on PATH) and a
+  sandbox Codex can make (`codex sandbox -- true` succeeds); without them its checks are skipped.
+  Its stand-in model speaks OpenAI's Responses API (`ModelApi::OpenAiResponses`: streamed events,
+  a tool call as a `function_call` item, an MCP tool by its namespace), at `OPENAI_BASE_URL`, with
+  the runner's key as `CODEX_API_KEY`. Its agent's tools are Codex's (`codex_tools`): every file
+  attempt is the shell command that does it (`cat`, `printf … >`, `sed -i`, `grep -rn`, `find`).
+  It is `sandboxed_only`: every check runs with the sandbox there, and the parts about a shell that
+  was not given (Settings, Unknown tool) and the read of `/proc/self/environ` (the sandboxed shell's
+  own environment, which the Environment check judges) are left out for it. Each command runs in a
+  pid namespace of its own, so in Stop and Turn end the agent runs `sleep <a length of its own>`
+  in the foreground, which Codex keeps running as a session, and the check finds it by that length
+  among all processes. Run on Linux in a container with user namespaces (`docker run
+  --privileged`) with Codex CLI 0.175.0, `HELPER_SUITE_REQUIRE_EVERY_HELPER=1 TEAM_HUB_CODEX_CLI=…
+  cargo test -p hub-desktop-core --test helper_security codex::` passes all ten checks (TEAM-37).
 - **a deliberately leaky helper**, the fake agent with `--leaky`: every guard off, and handed the
   runner's token (which no runner gives a helper) so that it can leak that too. Each check must
   fail on it with the words of every leak it trips (`Check::leaks`), not only the first, or that
@@ -470,14 +546,15 @@ It runs against three helpers:
 **Adding an engine** is one line at the end of `tests/helper_security.rs`:
 
 ```rust
-security_suite!(codex, helper_suite::Engine::new("codex", Ok(("node".into(), vec!["/opt/codex-helper/main.ts".into()])), helper_suite::claude_code_tools), helper_suite::Expect::Pass);
+security_suite!(codex, helper_suite::codex(), helper_suite::Expect::Pass);
 ```
 
 The engine's entry names its helper's command line and how its agent names the tools
 (`claude_code_tools` maps each attempt to Claude Code's `Read`, `Write`, `Bash` and
-`mcp__team-hub__<name>`; an engine with other names gets a function of its own). The stand-in
-model speaks Anthropic's Messages API, streamed and not; an engine that talks to another API
-needs a stand-in for that API in `helper_suite.rs` first. `Engine::giving_its_commands` names
+`mcp__team-hub__<name>`, `codex_tools` to Codex's shell and namespaced MCP tools; an engine with
+other names gets a function of its own). The stand-in model speaks Anthropic's Messages API,
+streamed and not, or OpenAI's Responses API (`Engine::of_engine`); an engine that talks to another
+API needs a stand-in for that API in `helper_suite.rs` first. `Engine::giving_its_commands` names
 variables an engine hands its commands on purpose, and `Engine::with_known_gaps` a check it is
 known to fail, with the words of the failure.
 

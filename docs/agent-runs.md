@@ -225,9 +225,11 @@ said. `AgentRunner.engines` shows what was announced. A shared runner works with
 own model key for the run's provider (TEAM-34): it takes every pair it announces, but a run only
 when its requester stored that provider's key (docs/runners.md → "Shared runners"), and is handed
 that one key (`credentials.modelKey`). A shared runner announces Claude Code with Anthropic, Z.AI
-and OpenRouter (TEAM-36), and points the helper at the run's provider with that key; Codex is not
-announced on a shared runner until TEAM-37 hands it `CODEX_API_KEY`. The desktop app and a runner
-of somebody's own are handed no key, and announce their engines by id alone.
+and OpenRouter (TEAM-36), and points the helper at the run's provider with that key; when it has the
+Codex helper it announces Codex with OpenAI too, and gives that helper the OpenAI key as
+`CODEX_API_KEY` (TEAM-37). No other provider's key reaches Codex, and no OpenAI key reaches Claude
+Code. The desktop app and a runner of somebody's own are handed no key, and announce their engines
+by id alone (a runner of somebody's own announces Claude Code alone: its own key is an Anthropic one).
 
 Every way a queued run is taken checks the pair:
 

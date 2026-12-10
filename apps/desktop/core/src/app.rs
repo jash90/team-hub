@@ -227,6 +227,19 @@ fn default_helper(node: &str, packaged: Option<&Path>) -> (String, Vec<String>) 
     (node.to_string(), vec![frozen_copy(&script).to_string_lossy().into_owned()])
 }
 
+/// The bundled Codex helper beside the sidecar's `main.ts`, told where the Codex CLI is; none
+/// when the sidecar here has no Codex helper (an installed app runs `launch.mjs`, which starts
+/// the Claude Code helper only).
+fn codex_helper(node: &str, packaged: Option<&Path>, cli: &Path) -> Option<(String, Vec<String>)> {
+    let script = packaged
+        .filter(|script| script.exists())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecar/src/main.ts"))
+        .with_file_name("codex-main.ts");
+
+    script.is_file().then(|| (node.to_string(), vec![frozen_copy(&script).to_string_lossy().into_owned(), "--codex".to_string(), cli.to_string_lossy().into_owned()]))
+}
+
 /// A copy of the helper's scripts taken when this process starts, so that editing or updating
 /// them while the app runs cannot break the threads it starts. The copy sits beside
 /// `node_modules`, where Node still finds the script's dependencies. When copying fails the
@@ -1778,20 +1791,25 @@ impl Core {
         // A headless runner clones what a run names, so it works for the projects it was
         // told to, or for all of them; the desktop app works for those it has a clone of.
         if let Some(headless) = &self.headless {
-            // A shared runner works with each requester's key for the run's provider, and hands
-            // one to the Claude Code helper alone so far (`model_key_of`, TEAM-36): it announces
-            // that engine, with every provider Claude Code works with, so that no run it cannot
-            // key is offered to it. Its own and the desktop app's work with an Anthropic key or
-            // sign-in, and announce the engines alone (each with its own provider).
+            // A shared runner works with each requester's key for the run's provider: it announces
+            // the engines whose helper it can give that key (`model_key_of`), each with the
+            // providers it works with there: Claude Code with Anthropic, Z.AI and OpenRouter
+            // (TEAM-36), Codex with OpenAI (TEAM-37), so that no run it cannot key is offered to
+            // it. One of somebody's own has only its own key, an Anthropic one, so it announces
+            // only the default engine; the desktop app works with the person's own sign-ins and
+            // announces the engines alone (each with its own provider).
             if headless.shared {
+                engines.retain(|engine| engine == crate::protocol::DEFAULT_ENGINE || engine == policy::CODEX_ENGINE);
+            } else {
                 engines.retain(|engine| engine == crate::protocol::DEFAULT_ENGINE);
             }
 
             let engines = engines
                 .into_iter()
-                .map(|engine| match headless.shared && engine == crate::protocol::DEFAULT_ENGINE {
-                    true => AnnouncedEngine::with_providers(engine, &crate::providers::CLAUDE_CODE_PROVIDERS),
-                    false => AnnouncedEngine::Id(engine),
+                .map(|engine| match (headless.shared, engine.as_str()) {
+                    (true, crate::protocol::DEFAULT_ENGINE) => AnnouncedEngine::with_providers(engine, &crate::providers::CLAUDE_CODE_PROVIDERS),
+                    (true, policy::CODEX_ENGINE) => AnnouncedEngine::with_providers(engine, &crate::providers::CODEX_PROVIDERS),
+                    _ => AnnouncedEngine::Id(engine),
                 })
                 .collect();
 
@@ -2477,7 +2495,8 @@ impl Core {
 
     /// The model key a thread's helper gets, on a shared runner: the one its run came with, for
     /// the run's provider, with the address the server named for it (TEAM-36: the helper is
-    /// pointed at that provider, `providers::claude_code_env`). Elsewhere none: a runner of
+    /// pointed at that provider, `providers::claude_code_env`; the Codex helper takes an OpenAI
+    /// key alone, as `CODEX_API_KEY`, TEAM-37). Elsewhere none: a runner of
     /// somebody's own gives its helper its own Anthropic key, and the desktop app runs Claude
     /// Code on the person's own Claude sign-in. Neither has a key for another provider, so a run
     /// for one does not start there: with that sign-in, the run's address would be handed the
@@ -2860,11 +2879,17 @@ impl Desktop {
         let detect = if options.headless.is_some() { policy::sandbox_probe } else { policy::sandbox_state };
         let sandbox = options.sandbox.unwrap_or_else(detect);
         // Variables that are not Unicode cannot name a helper; reading them must not fail.
-        let variables = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+        let variables: Vec<(String, String)> =
+            std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
         let sidecar_script = options.sidecar_script.clone();
         let node_command = settings.node_command.clone();
+        let codex_cli = helpers::codex_cli(&variables, std::env::var_os("PATH").as_deref());
         let helpers = helpers::pick(options.helper.map(Helper::from), options.engine_helpers, variables, || {
             default_helper(&node_command, sidecar_script.as_deref()).into()
+        });
+        // Codex runs where its CLI is and the shell can be confined (TEAM-37).
+        let helpers = helpers::with_bundled_codex(helpers, codex_cli, sandbox == SandboxState::Available, |cli| {
+            codex_helper(&node_command, sidecar_script.as_deref(), cli).map(Helper::from)
         });
         let mut private_paths = policy::private_paths(&options.paths.state);
         let unattended = options.headless.as_ref().map(|headless| {

@@ -4,6 +4,7 @@
 //! has no helper here is refused with a reason, never started with another engine's helper.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use crate::config::{ENGINE_SIDECAR_PREFIX, SIDECAR_VARIABLE};
 use crate::error::{CoreError, CoreResult};
@@ -138,6 +139,39 @@ pub fn pick(
     named.into_iter().chain(others).fold(Helpers::new(default), |helpers, (engine, helper)| helpers.with(&engine, helper))
 }
 
+/// The engine of the Codex helper (`apps/desktop/sidecar/src/codex-main.ts`).
+pub const CODEX_ENGINE: &str = crate::policy::CODEX_ENGINE;
+
+/// Names the Codex CLI the bundled Codex helper runs, when it is not `codex` on PATH.
+pub const CODEX_CLI_VARIABLE: &str = "TEAM_HUB_CODEX_CLI";
+
+/// The Codex CLI on this machine: the file `TEAM_HUB_CODEX_CLI` names, else `codex` in one of
+/// the `path` folders; none when there is no such file.
+pub fn codex_cli(variables: &[(String, String)], path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let named = variables.iter().find(|(name, _)| name == CODEX_CLI_VARIABLE).map(|(_, value)| value.trim()).filter(|value| !value.is_empty());
+
+    match named {
+        Some(file) => Some(PathBuf::from(file)).filter(|file| file.is_file()),
+        None => std::env::split_paths(path?).map(|folder| folder.join("codex")).find(|file| file.is_file()),
+    }
+}
+
+/// `helpers` with the bundled Codex helper added for the `codex` engine, when nothing named a
+/// helper for it already, the Codex CLI is here (`cli`), and shell commands can be confined:
+/// Codex reads and writes only through its sandbox, so where there is none it is not offered
+/// (docs/engines-and-providers.md § Engine: Codex CLI). `bundled` makes the helper's command
+/// line for the CLI's path, or none when the helper is not here.
+pub fn with_bundled_codex(helpers: Helpers, cli: Option<PathBuf>, sandboxed: bool, bundled: impl FnOnce(&Path) -> Option<Helper>) -> Helpers {
+    if helpers.by_engine.contains_key(CODEX_ENGINE) || !sandboxed {
+        return helpers;
+    }
+
+    match cli.as_deref().and_then(bundled) {
+        Some(helper) => helpers.with(CODEX_ENGINE, helper),
+        None => helpers,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,5 +274,46 @@ mod tests {
         assert_eq!(helpers.for_engine(Some("codex")).unwrap(), &named("codex-given"));
         assert_eq!(helpers.for_engine(Some("gemini")).unwrap(), &named("gemini-variable"));
         assert_eq!(helpers.for_engine(None).unwrap(), &named("bundled"));
+    }
+
+    #[test]
+    fn the_bundled_codex_helper_is_added_only_with_the_cli_and_a_sandbox_and_never_over_a_named_one() {
+        let cli = Some(PathBuf::from("/usr/local/bin/codex"));
+        let bundled = |cli: &Path| Some(Helper::new("node", vec!["codex-main.ts".into(), "--codex".into(), cli.to_string_lossy().into_owned()]));
+
+        let added = with_bundled_codex(Helpers::new(named("sidecar")), cli.clone(), true, bundled);
+
+        assert_eq!(added.engines(), ["claude-code", "codex"]);
+        assert_eq!(added.for_engine(Some("codex")).unwrap().arguments, ["codex-main.ts", "--codex", "/usr/local/bin/codex"]);
+        // No CLI, no sandbox, or no helper here: the runner has no Codex and does not announce it.
+        assert_eq!(with_bundled_codex(Helpers::new(named("sidecar")), None, true, bundled).engines(), ["claude-code"]);
+        assert_eq!(with_bundled_codex(Helpers::new(named("sidecar")), cli.clone(), false, bundled).engines(), ["claude-code"]);
+        assert_eq!(with_bundled_codex(Helpers::new(named("sidecar")), cli.clone(), true, |_| None).engines(), ["claude-code"]);
+
+        // A helper named for Codex (an entry, or TEAM_HUB_SIDECAR_CODEX) stays.
+        let named_one = with_bundled_codex(Helpers::new(named("sidecar")).with("codex", named("codex-given")), cli, true, bundled);
+
+        assert_eq!(named_one.for_engine(Some("codex")).unwrap(), &named("codex-given"));
+    }
+
+    #[test]
+    fn the_codex_cli_is_the_named_file_or_codex_on_path() {
+        let folder = std::env::temp_dir().join(format!("codex-cli-{}", std::process::id()));
+        let on_path = folder.join("codex");
+
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&on_path, "#!/bin/sh\n").unwrap();
+
+        let path = std::env::join_paths([Path::new("/nowhere"), folder.as_path()]).unwrap();
+        let named_file = vec![(CODEX_CLI_VARIABLE.to_string(), on_path.to_string_lossy().into_owned())];
+        let named_nothing = vec![(CODEX_CLI_VARIABLE.to_string(), "/nowhere/codex".to_string())];
+
+        assert_eq!(codex_cli(&[], Some(path.as_os_str())), Some(on_path.clone()));
+        assert_eq!(codex_cli(&named_file, None), Some(on_path));
+        // A name that leads nowhere is no CLI, and PATH is not looked at instead.
+        assert_eq!(codex_cli(&named_nothing, Some(path.as_os_str())), None);
+        assert_eq!(codex_cli(&[], Some(std::ffi::OsStr::new("/nowhere"))), None);
+
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

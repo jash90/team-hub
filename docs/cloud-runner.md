@@ -32,6 +32,8 @@ exploration with the organization's model needs, kept in `RUNNER_DATA_DIR/model-
 | `RUNNER_JOB_USER` | The user test jobs run as when the runner is root; default `job` (the image has it). Root without such a user runs no jobs |
 | `RUNNER_GIT_BASE` | Where `owner/name` is cloned from when the server says no address with the work; default `https://github.com` |
 | `TEAM_HUB_SIDECAR_<ENGINE>` | The helper program of another agent engine, e.g. `TEAM_HUB_SIDECAR_CODEX`: the program, then its arguments. A run for an engine the runner has no helper for is refused with the reason. The image's `TEAM_HUB_SIDECAR` is the default engine's (`claude-code`) helper. See `docs/sidecar-protocol.md` |
+| `TEAM_HUB_CODEX_CLI` | The Codex CLI the bundled Codex helper runs, when it is not `codex` on PATH. With the CLI there and a working sandbox, a runner started from the source has the Codex helper without `TEAM_HUB_SIDECAR_CODEX`; the helper needs Codex CLI 0.175.0 (`npm install --global @openai/codex@0.175.0`) and fails a turn saying so otherwise. The image gets Codex with TEAM-40 |
+| `OPENAI_BASE_URL` | Where the Codex helper reaches OpenAI instead of `https://api.openai.com/v1` (a proxy); handed to the helper like `ANTHROPIC_BASE_URL` |
 
 A runner needs only `TEAM_HUB_URL`, `TEAM_HUB_TOKEN` and a volume. It has no GitHub token of
 its own: git access, and where the work's repository is cloned from, come from the server
