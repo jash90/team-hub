@@ -341,13 +341,14 @@ impl Inner {
         let mut start = tokio::task::spawn_blocking(move || inner.prepare(thread_id)).await??;
         let thread = self.store.thread(thread_id)?;
         let own_key = self.host.model_key(&thread).map_err(CoreError::not_possible)?;
-        // The run's provider, key, address and model, as the helper's variables (TEAM-36). Worked
-        // out before anything starts: a run Claude Code cannot do with that key fails here.
-        let claude_code = engine.as_deref().is_none_or(|engine| engine.trim() == crate::protocol::DEFAULT_ENGINE);
+        // The run's provider, key, address and model, as the helper's variables (TEAM-36; Codex's
+        // OpenAI key, TEAM-37). Worked out before anything starts: a run the engine's helper
+        // cannot do with that key fails here, and no key goes to a helper of another provider.
+        let engine_id = crate::helpers::engine_or_default(engine.as_deref());
         let for_the_run = own_key
             .as_ref()
-            .map(|key| match claude_code {
-                true => {
+            .map(|key| match engine_id {
+                crate::protocol::DEFAULT_ENGINE => {
                     let env = providers::claude_code_env(key, &thread.model)?;
 
                     // A gateway's thread asks for the model every alias was pointed at, never for
@@ -358,7 +359,8 @@ impl Inner {
 
                     Ok(env)
                 }
-                false => Err(format!("This runner hands a model key only to the Claude Code helper, and this run is for {}.", engine.as_deref().unwrap_or_default())),
+                policy::CODEX_ENGINE => providers::codex_env(key),
+                other => Err(format!("This runner hands a model key only to the Claude Code and Codex helpers, and this run is for {other}.")),
             })
             .transpose()
             .map_err(CoreError::not_possible)?;
@@ -391,8 +393,10 @@ impl Inner {
                     Some(variables) => {
                         command.envs(variables);
                     }
+                    // The runner's own key is an Anthropic one: it is never given to another
+                    // engine's helper, under its variable or any other.
                     None => {
-                        if let Some(key) = unattended.model_key.as_ref() {
+                        if let Some(key) = unattended.model_key.as_ref().filter(|_| engine_id == crate::protocol::DEFAULT_ENGINE) {
                             command.env(policy::MODEL_KEY_VARIABLE, key.expose());
                         }
                     }

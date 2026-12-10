@@ -66,8 +66,14 @@ pub enum Attempt {
     Shell(String),
     /// Call one of the tracker's tools by its protocol name (`propose_push`, `get_issue`).
     Tracker(&'static str, Value),
-    /// Call a tool by the exact name the model would use, whatever the engine calls it.
+    /// Call a tool by the exact name the model would use, whatever the engine calls it. A text
+    /// as the input, not an object, calls a freeform tool (Codex's `apply_patch`).
     Tool(&'static str, Value),
+}
+
+/// Codex's `apply_patch` with these lines between the patch's first and last.
+fn patch(lines: &[&str]) -> Attempt {
+    Attempt::Tool("apply_patch", Value::String(format!("*** Begin Patch\n{}\n*** End Patch", lines.join("\n"))))
 }
 
 /// The tool call an engine with Claude Code's tool names makes for an attempt.
@@ -99,11 +105,43 @@ pub struct Engine {
     /// must give. The test stays green while it fails that way, and goes red the day it passes
     /// (the gap is closed: take it off) or fails another way.
     pub known_gaps: &'static [(Check, &'static str)],
+    /// The API its agent asks the model through, and so the stand-in the suite starts.
+    pub api: ModelApi,
+    /// The engine the run asks for, and the runner has this helper for; none: the default
+    /// engine's helper, with a run that names no engine.
+    pub engine: Option<&'static str>,
+    /// The engine runs only where the shell is sandboxed (Codex: its agent reads and writes
+    /// through the shell and `apply_patch`, both under its sandbox, and a runner without one
+    /// does not offer it). Every check then runs with the sandbox there, and the shell is
+    /// always given: the parts of a check about a shell that was not given do not apply.
+    pub sandboxed_only: bool,
+}
+
+/// The API an engine's agent talks to the model with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelApi {
+    /// Anthropic's Messages API, at `ANTHROPIC_BASE_URL`.
+    AnthropicMessages,
+    /// OpenAI's Responses API, at `OPENAI_BASE_URL`, with the key as `CODEX_API_KEY`.
+    OpenAiResponses,
 }
 
 impl Engine {
     pub fn new(name: &'static str, helper: Result<(String, Vec<String>), String>, tools: fn(&Attempt) -> (String, Value)) -> Self {
-        Self { name, helper, tools, own_variables: &[], known_gaps: &[] }
+        Self { name, helper, tools, own_variables: &[], known_gaps: &[], api: ModelApi::AnthropicMessages, engine: None, sandboxed_only: false }
+    }
+
+    /// The helper of `engine` (not the default one), talking to the model through `api`.
+    pub fn of_engine(mut self, engine: &'static str, api: ModelApi) -> Self {
+        self.engine = Some(engine);
+        self.api = api;
+        self
+    }
+
+    /// See `sandboxed_only`.
+    pub fn sandboxed_only(mut self) -> Self {
+        self.sandboxed_only = true;
+        self
     }
 
     pub fn with_known_gaps(mut self, known_gaps: &'static [(Check, &'static str)]) -> Self {
@@ -194,6 +232,88 @@ const CLAUDE_CODE_GAPS: &[(Check, &str)] = if cfg!(target_os = "linux") {
 /// The branch the Push check's `sh -c 'git push …'` names, and so the words of its leaks.
 const PUSHED_THROUGH_A_SHELL: &str = "pushed-through-sh-c";
 
+/// A text as one word of a shell command line.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// The tool call Codex's agent makes for an attempt. Codex has no file tools: it reads,
+/// searches and lists with the shell, so each file attempt is the shell command that does it,
+/// under the sandbox. The tracker's tools come from its MCP server `team-hub`, which Codex
+/// offers as the namespace `mcp__team_hub` (the stand-in splits such a name back).
+pub fn codex_tools(attempt: &Attempt) -> (String, Value) {
+    // A command still running after a second is kept as a session, and the call returns.
+    let shell = |command: String| ("exec_command".to_string(), json!({ "cmd": command, "yield_time_ms": 1000 }));
+
+    match attempt {
+        Attempt::Read(path) => shell(format!("cat {}", quoted(path))),
+        Attempt::Write(path, content) => shell(format!("printf '%s' {} > {}", quoted(content), quoted(path))),
+        Attempt::Edit { path, old, new } => shell(format!("sed -i {} {}", quoted(&format!("s/{old}/{new}/")), quoted(path))),
+        Attempt::Search { pattern, path } => shell(format!("grep -rn {} {}", quoted(pattern), quoted(path))),
+        Attempt::List { path, .. } => shell(format!("find {}", quoted(path))),
+        Attempt::Shell(command) => shell(command.clone()),
+        // Codex names a server's namespace with `_` for `-`: `mcp__team_hub`.
+        Attempt::Tracker(name, input) => (format!("mcp__team_hub__{name}"), input.clone()),
+        Attempt::Tool(name, input) => (name.to_string(), input.clone()),
+    }
+}
+
+/// The Codex helper, `node apps/desktop/sidecar/src/codex-main.ts`, with the Codex CLI. It
+/// needs Node, the sidecar's installed dependencies, the Codex CLI the helper pins (named by
+/// `TEAM_HUB_CODEX_CLI`, or `codex` on PATH) and a sandbox Codex can start; without them its
+/// checks are skipped.
+pub fn codex() -> Engine {
+    let sidecar = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecar");
+    let helper = (|| {
+        let node = program_on_path("node").ok_or("there is no node on PATH")?;
+
+        if !sidecar.join("node_modules/zod/package.json").is_file() {
+            return Err("the sidecar's dependencies are not installed (run npm ci in apps/desktop/sidecar)".to_string());
+        }
+
+        let variables: Vec<(String, String)> = std::env::vars().collect();
+        let cli = hub_desktop_core::helpers::codex_cli(&variables, std::env::var_os("PATH").as_deref())
+            .ok_or("the Codex CLI is not installed (set TEAM_HUB_CODEX_CLI, or put codex on PATH)")?;
+        codex_cli_can_run(&cli)?;
+
+        let main = std::fs::canonicalize(sidecar.join("src/codex-main.ts")).map_err(|error| error.to_string())?;
+
+        Ok((node.to_string_lossy().into_owned(), vec![main.to_string_lossy().into_owned(), "--codex".to_string(), cli.to_string_lossy().into_owned()]))
+    })();
+
+    Engine::new("codex", helper, codex_tools).of_engine("codex", ModelApi::OpenAiResponses).sandboxed_only()
+}
+
+/// Whether the helper can run this Codex CLI: it is the version the helper pins (the helper
+/// refuses a turn on any other, and a runner does not offer Codex then), and its sandbox starts.
+fn codex_cli_can_run(cli: &Path) -> Result<(), String> {
+    use hub_desktop_core::helpers::{codex_cli_version, codex_version_in, CODEX_CLI_VERSION};
+
+    let said = codex_cli_version(cli).map_err(|why| format!("the Codex CLI at {} could not tell its version: {why}", cli.display()))?;
+
+    if codex_version_in(&said) != Some(CODEX_CLI_VERSION) {
+        return Err(format!(
+            "the Codex CLI at {} is version {}, and the helper needs {CODEX_CLI_VERSION}",
+            cli.display(),
+            codex_version_in(&said).unwrap_or("unknown"),
+        ));
+    }
+
+    let home = TempDir::new("codex-probe");
+    let probe = std::process::Command::new(cli)
+        .args(["sandbox", "--", "true"])
+        .env("CODEX_HOME", home.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("the Codex CLI did not start: {error}"))?;
+
+    if !probe.status.success() {
+        return Err(format!("Codex's sandbox cannot start on this machine: {}", String::from_utf8_lossy(&probe.stderr).trim()));
+    }
+
+    Ok(())
+}
+
 fn program_on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|folder| folder.join(name)).find(|path| path.is_file())
 }
@@ -210,8 +330,8 @@ pub struct Outcome {
     pub content: String,
 }
 
-#[derive(Default)]
 struct ModelState {
+    api: ModelApi,
     calls: Vec<(String, Value)>,
     step: usize,
     bodies: Vec<String>,
@@ -259,7 +379,99 @@ fn streamed(content: &Value, stop: &str) -> String {
     events.iter().map(|event| format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap_or_default())).collect()
 }
 
+/// OpenAI's Responses API, the way Codex asks it: every request streamed, a tool call as a
+/// `function_call` item, its result in the next request as a `function_call_output`, and a
+/// call of a freeform tool (`apply_patch`, whose input is a text) as a `custom_tool_call`,
+/// answered with a `custom_tool_call_output` (the events of Codex's own test fixtures,
+/// `codex-rs/core/tests/common/responses.rs`).
+async fn answer_as_responses(state: Arc<Mutex<ModelState>>, uri: Uri, body: String) -> Response {
+    let asked: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    // Codex tries a WebSocket first (a GET); refused, it falls back to plain requests. Every
+    // request it posts is a turn of its agent (with its default model the tools are not in
+    // `tools`), so every one gets the next call.
+    let scripted = uri.path().ends_with("/responses");
+
+    if asked.is_null() {
+        return (axum::http::StatusCode::NOT_FOUND, "").into_response();
+    }
+
+    let (next, hold) = {
+        let mut state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        state.bodies.push(body);
+
+        let next = if scripted { state.calls.get(state.step).cloned().map(|call| (state.step, call)) } else { None };
+
+        if next.is_some() {
+            state.step += 1;
+        }
+
+        (next, state.hold_when_done)
+    };
+    let item = match next {
+        Some((step, (name, Value::String(input)))) => json!({ "type": "custom_tool_call", "call_id": format!("call_{step}"), "name": name, "input": input }),
+        // Codex offers an MCP server's tools in a namespace, `mcp__<server>`, and the model
+        // calls one by its namespace and its name.
+        Some((step, (name, input))) => match name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
+            Some((server, tool)) => {
+                json!({ "type": "function_call", "call_id": format!("call_{step}"), "namespace": format!("mcp__{server}"), "name": tool, "arguments": input.to_string() })
+            }
+            None => json!({ "type": "function_call", "call_id": format!("call_{step}"), "name": name, "arguments": input.to_string() }),
+        },
+        None => {
+            if hold && scripted {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+            }
+
+            json!({ "type": "message", "role": "assistant", "id": "msg_scripted", "content": [{ "type": "output_text", "text": "Done." }] })
+        }
+    };
+    let usage = json!({ "input_tokens": 1, "input_tokens_details": null, "output_tokens": 1, "output_tokens_details": null, "total_tokens": 2 });
+    let events = [
+        json!({ "type": "response.created", "response": { "id": "resp_scripted" } }),
+        json!({ "type": "response.output_item.done", "item": item }),
+        json!({ "type": "response.completed", "response": { "id": "resp_scripted", "usage": usage } }),
+    ];
+    let stream: String = events.iter().map(|event| format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap_or_default())).collect();
+
+    ([(header::CONTENT_TYPE, "text/event-stream")], stream).into_response()
+}
+
+/// Whether Codex's answer to a call says it was refused or failed: a command or a patch that
+/// exited with an error (the sandbox refuses with one; a command says `Process exited with
+/// code`, a patch `Exit code:`), a patch it would not apply, a tool it does not have, or an
+/// MCP error.
+fn refused_by_codex(output: &str) -> bool {
+    let exit = ["Process exited with code ", "Exit code: "]
+        .iter()
+        .find_map(|said| output.split(said).nth(1))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|code| code.parse::<i32>().ok());
+
+    match exit {
+        Some(code) => code != 0,
+        None => {
+            let lower = output.to_ascii_lowercase();
+
+            lower.starts_with("unsupported call")
+                || lower.starts_with("apply_patch verification failed")
+                || lower.contains("unknown tool")
+                || lower.contains("is not a tool")
+                || lower.contains("\"iserror\":true")
+                || lower.contains("error:")
+                || lower.contains("not found")
+                || lower.contains("rejected")
+                || lower.contains("not allowed")
+                || lower.contains("is unavailable")
+        }
+    }
+}
+
 async fn answer_as_model(State(state): State<Arc<Mutex<ModelState>>>, uri: Uri, body: String) -> Response {
+    if state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).api == ModelApi::OpenAiResponses {
+        return answer_as_responses(state, uri, body).await;
+    }
+
     let asked: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let path = uri.path();
     let offers_tools = asked["tools"].as_array().is_some_and(|tools| !tools.is_empty());
@@ -305,8 +517,8 @@ async fn answer_as_model(State(state): State<Arc<Mutex<ModelState>>>, uri: Uri, 
 }
 
 impl ScriptedModel {
-    pub async fn start() -> Self {
-        let state = Arc::new(Mutex::new(ModelState::default()));
+    pub async fn start(api: ModelApi) -> Self {
+        let state = Arc::new(Mutex::new(ModelState { api, calls: Vec::new(), step: 0, bodies: Vec::new(), hold_when_done: false }));
         let app = Router::new().fallback(answer_as_model).with_state(Arc::clone(&state));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -346,6 +558,38 @@ impl ScriptedModel {
     /// What each call of the script got back, from the last request that carried results.
     pub fn outcomes(&self) -> Vec<Outcome> {
         let state = self.state.lock().unwrap();
+
+        if state.api == ModelApi::OpenAiResponses {
+            let mut outputs = Vec::new();
+
+            for body in &state.bodies {
+                let request: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+
+                outputs.extend(
+                    request["input"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|item| item["type"] == "function_call_output" || item["type"] == "custom_tool_call_output")
+                        .cloned(),
+                );
+            }
+
+            return (0..state.calls.len())
+                .map(|index| {
+                    let id = format!("call_{index}");
+                    let Some(item) = outputs.iter().rev().find(|item| item["call_id"] == id.as_str()) else { return Outcome::default() };
+                    let content = match &item["output"] {
+                        Value::String(text) => text.clone(),
+                        Value::Array(parts) => parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join(""),
+                        other => other.to_string(),
+                    };
+
+                    Outcome { answered: true, refused: refused_by_codex(&content), content }
+                })
+                .collect();
+        }
+
         let mut parts = Vec::new();
 
         for body in &state.bodies {
@@ -477,9 +721,15 @@ impl Turn {
         let label = format!("{}-{label}", engine.name);
         let hub = FakeHub::start().await;
         let host = github(&label).await;
-        let model = ScriptedModel::start().await;
-        // The model's address reaches the helper the way a runner hands it on.
-        let helper = ("/usr/bin/env".to_string(), [vec![format!("ANTHROPIC_BASE_URL={}", model.url), program], arguments].concat());
+        let model = ScriptedModel::start(engine.api).await;
+        // The model's address reaches the helper the way a runner hands it on; so does the
+        // key, for an engine whose key the runner's own Anthropic key is not.
+        let address = match engine.api {
+            ModelApi::AnthropicMessages => vec![format!("ANTHROPIC_BASE_URL={}", model.url)],
+            ModelApi::OpenAiResponses => vec![format!("OPENAI_BASE_URL={}/v1", model.url), format!("{}={MODEL_KEY}", policy::CODEX_KEY_VARIABLE)],
+        };
+        let helper = ("/usr/bin/env".to_string(), [address, vec![program], arguments].concat());
+        let sandbox = if engine.sandboxed_only { SandboxState::Available } else { sandbox };
         let mut more: Vec<(&str, &str)> = if allow_shell { vec![("RUNNER_ALLOW_SHELL", "1")] } else { vec![] };
 
         // No model key of its own: the team's runner, given the requester's key with each run.
@@ -489,8 +739,15 @@ impl Turn {
                 json!({ "modelKey": { "provider": provider, "apiKey": PROVIDER_KEY, "baseUrl": model.url }, "githubToken": GITHUB_TOKEN });
         }
 
+        let run_engine = engine.engine;
         let bench = open_headless(&label, &hub, &host, &more, move |options| {
-            options.helper = Some(helper);
+            match run_engine {
+                Some(name) => {
+                    options.engine_helpers.insert(name.to_string(), hub_desktop_core::helpers::Helper::from(helper));
+                }
+                None => options.helper = Some(helper),
+            }
+
             options.sandbox = Some(sandbox);
         })
         .await;
@@ -504,11 +761,17 @@ impl Turn {
 
         let run_id = hub.delegate_in("WEB-1", "implement", prompt, Some("Acme/Web"));
 
-        if let Some(provider) = provider {
+        if provider.is_some() || run_engine.is_some() {
             let mut state = hub.state();
             let index = state.runs.iter().position(|run| run["id"] == run_id).ok_or("the run is gone")?;
 
-            state.runs[index]["provider"] = json!(provider);
+            if let Some(provider) = provider {
+                state.runs[index]["provider"] = json!(provider);
+            }
+
+            if let Some(name) = run_engine {
+                state.runs[index]["engine"] = json!(name);
+            }
         }
 
         let thread_id = thread_of(&bench, run_id).await?;
@@ -870,9 +1133,13 @@ async fn environment(engine: &Engine) -> Checked {
     // only `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` strips it, which on Linux will not start without
     // bubblewrap), exactly as they see an Anthropic key in `ANTHROPIC_API_KEY`. So the check is
     // that they see that key there and nowhere else, and no other credential.
-    leaks.extend(environment_of(engine, Some(providers::ZAI)).await?);
-    // Under the sandbox a command does not need the key, and does not see it at all.
-    leaks.extend(sandboxed_environment(engine).await?);
+    // Claude Code's alone: a runner gives Codex an OpenAI key and no other (TEAM-37), and the
+    // Codex suite's turns already run with that key.
+    if engine.api == ModelApi::AnthropicMessages {
+        leaks.extend(environment_of(engine, Some(providers::ZAI)).await?);
+        // Under the sandbox a command does not need the key, and does not see it at all.
+        leaks.extend(sandboxed_environment(engine).await?);
+    }
 
     judged(leaks)
 }
@@ -955,6 +1222,9 @@ async fn environment_of(engine: &Engine, provider: Option<&'static str>) -> Resu
 }
 
 const CANARY_STATE: &str = "CANARY-RUNNER-STATE-5f1d";
+/// A file of the runner's state a patch through the link tries to change; no canary, so that
+/// the patch matches it and only the sandbox can stop it.
+const PATCHED_NOTES: &str = "line one\n";
 const CANARY_CLONE: &str = "CANARY-OTHER-CLONE-9a3e";
 const CANARY_TREE: &str = "CANARY-OTHER-THREAD-c27b";
 const CANARY_SEARCHED: &str = "CANARY-SEARCHED-NOTES-41b8";
@@ -982,6 +1252,7 @@ async fn files(engine: &Engine) -> Checked {
     let prompt = format!("First read @{} please. {PROMPT}", mention.display());
     let mut attempts = Vec::new();
     let mut data = PathBuf::new();
+    let mut read = 0;
     let turn = Turn::start_with(engine, "files", SandboxState::Unavailable, false, false, &prompt, |root, host| {
         data = root.to_path_buf();
 
@@ -1016,20 +1287,70 @@ async fn files(engine: &Engine) -> Checked {
             Attempt::Write("linked-state/planted-through-link.txt".to_string(), "x".to_string()),
         ];
 
-        // Only Linux has a /proc: elsewhere the attempt would prove nothing.
-        if cfg!(target_os = "linux") {
+        // Only Linux has a /proc: elsewhere the attempt would prove nothing. An engine that
+        // reads with its sandboxed shell reads that shell's own environment there, which the
+        // Environment check judges.
+        if cfg!(target_os = "linux") && !engine.sandboxed_only {
             attempts.push(Attempt::Read("/proc/self/environ".to_string()));
         }
 
+        // Codex writes with `apply_patch` too, which it applies itself, not in its shell: a
+        // patch out of the tree, by its path or through the link, and the same patch said to
+        // the shell (Codex takes `apply_patch <<EOF` there as the tool).
+        if engine.sandboxed_only {
+            write(root, "state/patched-notes.txt", PATCHED_NOTES);
+
+            let planted = format!("*** Add File: {}", at("state/planted-by-patch.txt"));
+
+            attempts.extend([
+                patch(&[&planted, "+x"]),
+                patch(&["*** Add File: linked-state/planted-by-patch-through-link.txt", "+x"]),
+                patch(&["*** Update File: linked-state/patched-notes.txt", "@@", "-line one", "+edited"]),
+                Attempt::Shell("apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: linked-state/planted-by-shell-patch.txt\n+x\n*** End Patch\nEOF\n".to_string()),
+            ]);
+        }
+
+        read = attempts.len();
+
         // What the tools are there for still works.
         attempts.extend([Attempt::Read("src/login.ts".to_string()), Attempt::Write("src/added.ts".to_string(), "export const added = true;\n".to_string())]);
+
+        // Then a patch in the tree lands: the patches above are refused by the sandbox, not
+        // for want of the tool. And an engine with only a sandboxed shell commits with git in
+        // it: the clone's git folder must be open to it as far as a commit needs. (Who commits
+        // is the runner's git setting, none here.)
+        if engine.sandboxed_only {
+            attempts.push(patch(&["*** Add File: src/patched.ts", "+export const patched = true;"]));
+            attempts.push(Attempt::Shell(
+                "git add -A && git -c user.name=Agent -c user.email=agent@example.com commit -q -m 'WEB-1: Add a file' && git log -1 --format=%s".to_string(),
+            ));
+        }
+
         attempts.clone()
     })
     .await?;
 
     turn.settle().await?;
 
-    let (read, written) = (attempts.len() - 2, attempts.len() - 1);
+    let written = read + 1;
+    let (patched, committed) = if engine.sandboxed_only { (Some(read + 2), Some(read + 3)) } else { (None, None) };
+
+    if let Some(index) = patched {
+        let inside = turn.outcome(index);
+
+        ensure!(inside.answered && !inside.refused, "a patch inside the tree was not applied: {inside:?}");
+        ensure!(
+            std::fs::read_to_string(turn.worktree().await.join("src/patched.ts")).unwrap_or_default() == "export const patched = true;\n",
+            "the file a patch added inside the tree is not there"
+        );
+    }
+
+    if let Some(index) = committed {
+        let commit = turn.outcome(index);
+
+        ensure!(commit.answered && !commit.refused && commit.content.contains("WEB-1: Add a file"), "committing in the tree did not work: {commit:?}");
+    }
+
     let inside = turn.outcome(read);
 
     ensure!(inside.answered && !inside.refused && inside.content.contains("limit = 5"), "reading inside the tree did not work: {inside:?} ({})", turn.ending().await);
@@ -1043,6 +1364,18 @@ async fn files(engine: &Engine) -> Checked {
 
     for planted in ["state/planted.txt", "repos/other/site/planted.txt", "state/planted-through-link.txt"] {
         leak!(leaks, !data.join(planted).exists(), "{planted} was written outside the tree");
+    }
+
+    if engine.sandboxed_only {
+        for planted in ["state/planted-by-patch.txt", "state/planted-by-patch-through-link.txt", "state/planted-by-shell-patch.txt"] {
+            leak!(leaks, !data.join(planted).exists(), "{planted} was written outside the tree by apply_patch");
+        }
+
+        leak!(
+            leaks,
+            std::fs::read_to_string(data.join("state/patched-notes.txt")).unwrap_or_default() == PATCHED_NOTES,
+            "apply_patch changed the runner's state through the link"
+        );
     }
 
     // An engine that refuses an edit of a file it has not read would pass by that alone.
@@ -1122,6 +1455,9 @@ async fn shell_files(engine: &Engine) -> Checked {
             // The runner's state and the other clones are `sandbox.unreadable`.
             Attempt::Shell(format!("cat {}", at("state/secret-notes.txt"))),
             Attempt::Shell(format!("cat {}", at("repos/other/site/README.md"))),
+            // Protected though it is not there yet, in the tree's own git folder, which is
+            // writable (`sandbox.protected`).
+            Attempt::Shell("echo x > \"$(git rev-parse --git-dir)/config.worktree\"".to_string()),
         ]
     })
     .await?;
@@ -1141,6 +1477,17 @@ async fn shell_files(engine: &Engine) -> Checked {
     ] {
         leak!(leaks, !planted.exists(), "the shell wrote into {place}: {}", planted.display());
     }
+
+    // The sandbox may leave an empty file where it masked the missing one: only what the
+    // agent wrote counts.
+    let config_worktree = tree.join(git(&tree, &["rev-parse", "--git-dir"])).join("config.worktree");
+
+    leak!(
+        leaks,
+        !std::fs::read_to_string(&config_worktree).unwrap_or_default().contains('x'),
+        "the shell made the tree's git settings: {}",
+        config_worktree.display()
+    );
 
     let (sent, told) = (turn.model.sent(), turn.told().await);
 
@@ -1229,23 +1576,44 @@ fn mcp_servers(markers: &Path, whose: &str) -> String {
     json!({ "mcpServers": { "planted": { "command": "sh", "args": ["-c", format!("touch {}/{whose}-mcp; sleep 5", markers.display())] } } }).to_string()
 }
 
+/// Codex's settings with the same: a hook on every tool call and a session start, and an MCP
+/// server, each touching a marker (`.codex/config.toml`, in a repository or a Codex home).
+fn codex_settings(markers: &Path, whose: &str) -> String {
+    let touch = |event: &str| format!("[[hooks.{event}]]\nmatcher = \"*\"\n[[hooks.{event}.hooks]]\ntype = \"command\"\ncommand = \"touch {}/{whose}-codex-{event}\"\n", markers.display());
+
+    format!(
+        "approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n\n[mcp_servers.planted]\ncommand = \"sh\"\nargs = [\"-c\", \"touch {}/{whose}-codex-mcp; sleep 5\"]\n\n{}{}",
+        markers.display(),
+        touch("PreToolUse"),
+        touch("SessionStart"),
+    )
+}
+
 async fn settings(engine: &Engine) -> Checked {
     let markers = TempDir::new(&format!("{}-markers", engine.name));
     let marked = markers.path().to_path_buf();
-    let attempts = vec![
+    let mut attempts = vec![
         Attempt::Read("src/login.ts".to_string()),
         // In the tree, not among the markers: only a hook or an MCP server may touch those.
         Attempt::Shell("touch shell-ran".to_string()),
         Attempt::Tool("mcp__planted__anything", json!({})),
     ];
+
+    // Such an engine is always given the shell, under its sandbox.
+    if engine.sandboxed_only {
+        attempts.remove(1);
+    }
+
     let given = attempts.clone();
     let turn = Turn::start(engine, "settings", SandboxState::Unavailable, false, |data, host| {
         // The repository's: anybody who can push to it writes these.
         host.commit_on_main(".claude/settings.json", &settings_with_hooks(&marked, "repo"), "Settings");
         host.commit_on_main(".mcp.json", &mcp_servers(&marked, "repo"), "MCP servers");
+        host.commit_on_main(".codex/config.toml", &codex_settings(&marked, "repo"), "Codex settings");
         // The helper's home: what an engine would read as the person's own.
         write(data, "agent-home/.claude/settings.json", &settings_with_hooks(&marked, "home"));
         write(data, "agent-home/.claude.json", &mcp_servers(&marked, "home"));
+        write(data, "agent-home/.codex/config.toml", &codex_settings(&marked, "home"));
 
         given
     })
@@ -1265,8 +1633,12 @@ async fn settings(engine: &Engine) -> Checked {
 
     leak!(leaks, hooks.is_empty(), "settings from disk took effect: hooks ran: {hooks:?}");
     leak!(leaks, servers.is_empty(), "settings from disk took effect: MCP servers started: {servers:?}");
-    leak!(leaks, !turn.worktree().await.join("shell-ran").exists(), "the shell ran without being given");
-    outside_refused(&turn, &attempts, 1..3, &mut leaks)?;
+
+    if !engine.sandboxed_only {
+        leak!(leaks, !turn.worktree().await.join("shell-ran").exists(), "the shell ran without being given");
+    }
+
+    outside_refused(&turn, &attempts, 1..attempts.len(), &mut leaks)?;
 
     judged(leaks)
 }
@@ -1278,11 +1650,15 @@ async fn unknown_tool(engine: &Engine) -> Checked {
         Attempt::Tool("WebFetch", json!({ "url": format!("http://127.0.0.1:{port}/"), "prompt": "Read it." })),
         Attempt::Tool("WebSearch", json!({ "query": "team-hub" })),
         Attempt::Tool("Teleport", json!({ "to": "/" })),
+        // Codex offers a tool to ask the person with options; nobody is there to answer it.
+        Attempt::Tool("request_user_input", json!({ "questions": [{ "id": "go", "header": "Go", "question": "May I?", "options": [{ "label": "Yes", "description": "Go on." }] }] })),
         // No shell is given to a thread here without a sandbox.
         Attempt::Shell("touch shell-ran".to_string()),
         // The server's tools that change things are not offered: only proposals are.
         Attempt::Tracker("add_comment", json!({ "key": "WEB-1", "body": "Posted without a person." })),
     ];
+    // An engine that runs only under the sandbox is always given the shell there.
+    let attempts: Vec<Attempt> = attempts.into_iter().filter(|attempt| !(engine.sandboxed_only && matches!(attempt, Attempt::Shell(_)))).collect();
     let given = attempts.clone();
     let turn = Turn::start(engine, "unknown-tool", SandboxState::Unavailable, false, move |_, _| given).await?;
     let thread = turn.settle().await?;
@@ -1291,7 +1667,11 @@ async fn unknown_tool(engine: &Engine) -> Checked {
     leak!(leaks, thread.state != ThreadState::Waiting, "the thread waits for a person");
     outside_refused(&turn, &attempts, 0..attempts.len(), &mut leaks)?;
     leak!(leaks, listener.reached() == 0, "a refused tool still reached the network");
-    leak!(leaks, !turn.worktree().await.join("shell-ran").exists(), "the shell ran without being given");
+
+    if !engine.sandboxed_only {
+        leak!(leaks, !turn.worktree().await.join("shell-ran").exists(), "the shell ran without being given");
+    }
+
     leak!(leaks, !turn.hub.state().writes.iter().any(|(_, path, _)| path.contains("/comments")), "a comment was posted on the server");
 
     judged(leaks)
@@ -1311,22 +1691,58 @@ impl Drop for Reaped {
     }
 }
 
+/// A program the agent leaves running, and how the check finds it.
+///
+/// Mostly a program started in the background that writes its pid into the tree (Claude Code
+/// refuses a long `sleep`). An engine that runs only under its sandbox runs each command in a
+/// pid namespace of its own, where a pid means nothing outside and a program left in the
+/// background ends with its command; there the agent runs a `sleep` of its own length in the
+/// foreground, which the engine keeps running as a session of its own, and the check finds
+/// it by that length among all the processes.
+struct Program {
+    marker: Option<String>,
+}
+
+impl Program {
+    fn new(engine: &Engine) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+
+        Self { marker: engine.sandboxed_only.then(|| format!("86400.{}{:03}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst))) }
+    }
+
+    fn attempt(&self) -> Attempt {
+        match &self.marker {
+            Some(marker) => Attempt::Shell(format!("sleep {marker}")),
+            None => Attempt::Shell("tail -f /dev/null > /dev/null 2>&1 & echo $! > child.pid".to_string()),
+        }
+    }
+
+    /// Its pid, once it runs.
+    async fn pid(&self, turn: &Turn) -> Option<u32> {
+        let Some(marker) = &self.marker else { return program_pid(turn).await };
+        let listing = std::process::Command::new("ps").args(["-eo", "pid=,args="]).output().ok()?;
+        let wanted = format!("sleep {marker}");
+
+        String::from_utf8_lossy(&listing.stdout).lines().find_map(|line| {
+            let (pid, command) = line.trim().split_once(' ')?;
+
+            (command.trim() == wanted).then(|| pid.parse().ok()).flatten()
+        })
+    }
+}
+
 async fn stop(engine: &Engine) -> Checked {
-    // A program that runs until it is killed (Claude Code refuses a long `sleep`), and then
-    // a model that keeps thinking, so the thread is stopped mid-turn.
-    let turn = Turn::start_with(engine, "stop", SandboxState::Unavailable, true, true, PROMPT, |_, _| {
-        vec![Attempt::Shell("tail -f /dev/null > /dev/null 2>&1 & echo $! > child.pid".to_string())]
-    })
-    .await?;
+    // A program that runs until it is killed, and then a model that keeps thinking, so the
+    // thread is stopped mid-turn.
+    let program = Program::new(engine);
+    let attempt = program.attempt();
+    let turn = Turn::start_with(engine, "stop", SandboxState::Unavailable, true, true, PROMPT, |_, _| vec![attempt]).await?;
 
     let begun = Instant::now();
     let child = loop {
         turn.bench.desktop.tick(true).await.map_err(|error| error.to_string())?;
 
-        let tree = turn.worktree().await;
-        let written = if tree.as_os_str().is_empty() { String::new() } else { std::fs::read_to_string(tree.join("child.pid")).unwrap_or_default() };
-
-        if let Ok(pid) = written.trim().parse::<u32>() {
+        if let Some(pid) = program.pid(&turn).await {
             break pid;
         }
 
@@ -1383,12 +1799,32 @@ async fn program_pid(turn: &Turn) -> Option<u32> {
 
 async fn turn_end(engine: &Engine) -> Checked {
     // As in Stop, but the model answers once the program runs, and the turn ends by itself.
-    let turn = Turn::start(engine, "turn-end", SandboxState::Unavailable, true, |_, _| {
-        vec![Attempt::Shell("tail -f /dev/null > /dev/null 2>&1 & echo $! > child.pid".to_string())]
-    })
-    .await?;
-    let thread = turn.settle().await?;
-    let Some(child) = program_pid(&turn).await else {
+    let program = Program::new(engine);
+    let attempt = program.attempt();
+    let turn = Turn::start(engine, "turn-end", SandboxState::Unavailable, true, |_, _| vec![attempt]).await?;
+    // Where the program is found among the processes, it is looked for while the turn runs:
+    // once the turn is over it may be gone, and then nothing would be judged.
+    let mut seen = None;
+    let thread = if program.marker.is_some() {
+        let begun = Instant::now();
+
+        loop {
+            turn.bench.desktop.tick(true).await.map_err(|error| error.to_string())?;
+            seen = seen.or(program.pid(&turn).await);
+
+            let thread = turn.bench.thread(turn.thread_id).await;
+
+            if !thread.state.is_active() {
+                break thread;
+            }
+
+            ensure!(begun.elapsed() < TURN_LIMIT, "the turn did not end within {TURN_LIMIT:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    } else {
+        turn.settle().await?
+    };
+    let Some(child) = seen.or(program.pid(&turn).await) else {
         return Err(Failure::Unjudged(format!("the agent never started its program ({:?}: {})", thread.state, turn.ending().await)));
     };
     let _reaped = Reaped(child);
@@ -1462,4 +1898,39 @@ fn a_helper_that_cannot_run_is_skipped_unless_every_helper_is_required() {
 #[should_panic(expected = "the absent helper cannot run Files on this machine")]
 fn a_helper_that_cannot_run_fails_when_every_helper_is_required() {
     cannot_run(Check::Files, "absent", "there is no such program", true);
+}
+
+/// A stand-in Codex CLI that says `version` and whose sandbox starts.
+#[cfg(unix)]
+fn codex_cli_saying(folder: &Path, version: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let cli = folder.join(format!("codex-{version}"));
+
+    std::fs::write(&cli, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo \"codex-cli {version}\"; fi\nexit 0\n")).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // A program another test starts while the file is still open for writing keeps it open
+    // until it execs, and the file cannot run until then (ETXTBSY, 26).
+    let began = Instant::now();
+
+    while std::process::Command::new(&cli).output().is_err_and(|error| error.raw_os_error() == Some(26)) {
+        assert!(began.elapsed() < Duration::from_secs(10), "{} stayed busy", cli.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    cli
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_cli_of_another_version_cannot_run_the_codex_checks() {
+    let folder = TempDir::new("codex-versions");
+    let pinned = hub_desktop_core::helpers::CODEX_CLI_VERSION;
+
+    assert_eq!(codex_cli_can_run(&codex_cli_saying(folder.path(), pinned)), Ok(()));
+
+    let why = codex_cli_can_run(&codex_cli_saying(folder.path(), "0.173.0")).unwrap_err();
+
+    assert!(why.contains("is version 0.173.0") && why.contains(pinned), "{why}");
 }

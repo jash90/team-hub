@@ -41,7 +41,7 @@ pub const DENIED_TOOLS: [&str; 21] = [
 ];
 
 /// Folders and files of the home directory that hold keys and tokens.
-const PRIVATE_IN_HOME: [&str; 14] = [
+const PRIVATE_IN_HOME: [&str; 16] = [
     ".ssh",
     ".aws",
     ".gnupg",
@@ -56,6 +56,9 @@ const PRIVATE_IN_HOME: [&str; 14] = [
     ".cargo/credentials.toml",
     ".git-credentials",
     "Library/Keychains",
+    // The person's own Codex sign-in and settings, and the Codex homes of the threads.
+    ".codex",
+    ".team-hub-codex",
 ];
 
 /// Never passed on to the helper process, and so never to the agent or its shell.
@@ -77,17 +80,56 @@ pub const WITHHELD_VARIABLES: [&str; 12] = [
 /// The model provider's key, as the Claude Agent SDK reads it.
 pub const MODEL_KEY_VARIABLE: &str = "ANTHROPIC_API_KEY";
 
+/// The OpenAI key, as `codex exec` reads it: "set `CODEX_API_KEY` only for the Codex invocation
+/// that needs it" (https://learn.chatgpt.com/docs/non-interactive-mode).
+pub const CODEX_KEY_VARIABLE: &str = "CODEX_API_KEY";
+
+/// The engine a helper with the OpenAI key runs: Codex (docs/engines-and-providers.md).
+pub const CODEX_ENGINE: &str = "codex";
+
+/// The variable a thread's helper reads the model provider's key from, by the thread's engine:
+/// Codex's own for `codex`, Anthropic's for the default engine.
+pub fn model_key_variable(engine: Option<&str>) -> &'static str {
+    match crate::helpers::engine_or_default(engine) {
+        CODEX_ENGINE => CODEX_KEY_VARIABLE,
+        _ => MODEL_KEY_VARIABLE,
+    }
+}
+
+/// The model of a run that names none: the runner's configured default, which is a Claude
+/// model, for the default engine; for another engine none (empty), so that its helper lets the
+/// engine pick its own default instead of sending a Claude model to another provider.
+pub fn fallback_model(engine: Option<&str>, configured: &str) -> String {
+    match crate::helpers::engine_or_default(engine) {
+        crate::protocol::DEFAULT_ENGINE => configured.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The engine's own provider, whose key its helper reads from `model_key_variable` (TEAM-34
+/// per-provider keys): OpenAI for Codex, Anthropic for the default engine. A runner's own key, an
+/// Anthropic one, goes to the Claude Code helper alone, which takes the keys of its other
+/// providers as `providers::claude_code_env` sets them (TEAM-36).
+pub fn keyed_provider(engine: Option<&str>) -> &'static str {
+    match crate::helpers::engine_or_default(engine) {
+        CODEX_ENGINE => "openai",
+        _ => "anthropic",
+    }
+}
+
 /// What a headless runner hands on to the helper from its own environment, and nothing
-/// else: where programs are, and how to reach Anthropic (a run for another provider gets that
-/// provider's address over it, `providers::claude_code_env`). The provider's key the runner adds
-/// itself. None of the runner's own tokens has a name on this list.
-pub const PASSED_TO_A_HEADLESS_HELPER: [&str; 15] = [
+/// else: where programs are, and how to reach Anthropic and OpenAI (a run for another provider
+/// gets that provider's address over it, `providers::claude_code_env`). The provider's key the
+/// runner adds itself. None of the runner's own tokens has a name on this list.
+pub const PASSED_TO_A_HEADLESS_HELPER: [&str; 16] = [
     "PATH",
     "LANG",
     "LC_ALL",
     "TZ",
     "TMPDIR",
     "ANTHROPIC_BASE_URL",
+    // Where the Codex helper reaches OpenAI, when not at its own address.
+    "OPENAI_BASE_URL",
     "HTTPS_PROXY",
     "HTTP_PROXY",
     "NO_PROXY",
@@ -452,5 +494,35 @@ mod tests {
         assert!(paths.contains(&PathBuf::from("/data/state")));
         assert!(paths.iter().any(|path| path.ends_with(".ssh")));
         assert_eq!(read_denials(&["/data/state".to_string()]), vec!["Read(//data/state)", "Read(//data/state/**)"]);
+    }
+
+    #[test]
+    fn a_codex_helper_gets_the_openai_key_as_codex_reads_it_and_every_other_engine_anthropics() {
+        assert_eq!(model_key_variable(Some("codex")), "CODEX_API_KEY");
+        assert_eq!(keyed_provider(Some("codex")), "openai");
+
+        for engine in [None, Some("claude-code"), Some(" "), Some("gemini")] {
+            assert_eq!(model_key_variable(engine), "ANTHROPIC_API_KEY", "{engine:?}");
+            assert_eq!(keyed_provider(engine), "anthropic", "{engine:?}");
+        }
+    }
+
+    #[test]
+    fn a_run_without_a_model_takes_the_configured_one_only_on_the_default_engine() {
+        assert_eq!(fallback_model(None, "claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(fallback_model(Some("claude-code"), "claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(fallback_model(Some("codex"), "claude-opus-5-5"), "");
+    }
+
+    #[test]
+    fn no_thread_reads_a_codex_sign_in_or_another_threads_codex_home() {
+        let private = private_paths(Path::new("/state"));
+        let home = dirs::home_dir().unwrap_or_default();
+
+        assert!(private.contains(&home.join(".codex")), "{private:?}");
+        assert!(private.contains(&home.join(".team-hub-codex")), "{private:?}");
+        // The runner's own address for OpenAI reaches a headless helper; no OpenAI key does.
+        assert!(PASSED_TO_A_HEADLESS_HELPER.contains(&"OPENAI_BASE_URL"));
+        assert!(!PASSED_TO_A_HEADLESS_HELPER.iter().any(|name| name.contains("KEY")));
     }
 }

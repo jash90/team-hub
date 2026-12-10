@@ -328,6 +328,36 @@ same `CODEX_HOME` each turn.
   `apply_patch_spec.rs:7`): with OpenAI's models it is there; with other providers' models it may
   not be (relevant only to the *later* pairs).
 
+**As built (TEAM-37, Codex CLI 0.175.0, docs/sidecar-protocol.md § The Codex helper).** Checked
+by running `codex exec` against the security suite's stand-in for the Responses API, in a Linux
+container with user namespaces:
+
+- The key is `CODEX_API_KEY`, which the non-interactive docs name for `codex exec` ("To use a
+  different API key for a single run, set `CODEX_API_KEY` inline", [Codex: non-interactive
+  mode](https://learn.chatgpt.com/docs/non-interactive-mode)); the agent's commands do not see it
+  (`shell_environment_policy` with Codex's default exclusions), it is sent only as the bearer of
+  the requests, and no file of the turn holds it.
+- The permission profile holds reads: with `":root" = "deny"` and `":minimal" = "read"` a command
+  reads the tree and nothing of the runner's state, other clones or the `/tmp` the tests run in,
+  and writes nowhere else. A deny rule for a path inside a closed folder must not be written
+  (bubblewrap tries to make the path there and fails every command).
+- `apply_patch` is applied by Codex itself through its sandboxed file system, not in the shell,
+  and writes nothing outside the tree: a patch by an absolute path is refused, and one through a
+  link in the tree to the runner's state fails ("Failed to create parent directories", "Failed to
+  read file to update"), also when the agent says `apply_patch <<EOF` to the shell.
+- A protected path that is not there yet, in a writable folder (`config.worktree` of the tree's
+  git folder), is named `read` all the same: bubblewrap masks it, and the shell cannot make it.
+- Where the sandbox cannot start (a container without user namespaces), each command fails with
+  bubblewrap's message; nothing runs unconfined.
+- A top-level `error` event is not the end of a turn (`Reconnecting… n/5`, while Codex falls back
+  from a WebSocket to plain requests); only `turn.completed` and `turn.failed` are.
+- MCP tools reach the model in a namespace, `mcp__team_hub` for the server `team-hub`.
+- `turn.completed.usage` is the session's running total, also after `codex exec resume`.
+- `codex exec resume <id>` continues the session: the next request carries the first turn's
+  prompt. The agent commits with git in its shell once the clone's git folder is opened for
+  reading (the core's writable parts of it for writing).
+- Codex's own default model (0.175.0: `gpt-6.2-sol`) is used when the run names none.
+
 ## Engine: own API loop (TEAM-38)
 
 **Headless invocation, key and base URL.** Would be a helper written by us over the APIs the
@@ -666,7 +696,7 @@ Cheapest first, and so that each step is usable on its own:
    today's helper, so that TEAM-37 has a target. They include a container without user
    namespaces (Codex's undocumented failure mode), "key not on disk" for `codex exec`, and a
    desktop thread whose Codex sign-in is in the keyring.
-6. **TEAM-37** (Codex × OpenAI): a second helper next to the Agent SDK one, `codex exec --json`
+6. **TEAM-37** (Codex × OpenAI; the key path is built, the desktop sign-in is a later PR): a second helper next to the Agent SDK one, `codex exec --json`
    per turn, ending a turn on `turn.completed` or `turn.failed`; the stdio bridge for hub tools;
    the permission profile; `.codex` added to
    `PRIVATE_IN_HOME` (`policy.rs:44-59`); offered only when `sandbox_probe()` passes

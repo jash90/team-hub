@@ -154,15 +154,16 @@ none for Anthropic and for Codex with OpenAI, which use their engine's default. 
 the time the runner is handed the run (removed after the claim), the claim answers 409 and the run ends
 as failed with where to set the key. The desktop app is never handed a key (see below).
 
-The runner gives the Claude Code helper that key for that run alone, in its environment (never in
-a file, and never in the start message), as the provider needs it (TEAM-36,
-`apps/desktop/core/src/providers.rs`; the evidence is in docs/engines-and-providers.md → "The twelve
-pairs"):
+The runner gives the engine's helper that key for that run alone, in its environment (never in
+a file, and never in the start message), as the engine and the provider need it (TEAM-36 and
+TEAM-37, `apps/desktop/core/src/providers.rs`; the evidence is in docs/engines-and-providers.md →
+"The twelve pairs"):
 
-| Provider | Variables the helper is given |
+| Engine, provider | Variables the helper is given |
 |---|---|
-| Anthropic | `ANTHROPIC_API_KEY` = the key; `ANTHROPIC_BASE_URL` only as the runner's own environment has it (its proxy to Anthropic, say), or `baseUrl` if the server ever sends one |
-| Z.AI, OpenRouter | `ANTHROPIC_BASE_URL` = `baseUrl` (without one: `https://api.z.ai/api/anthropic`, `https://openrouter.ai/api`), `ANTHROPIC_AUTH_TOKEN` = the key, `ANTHROPIC_API_KEY` = empty, `ANTHROPIC_DEFAULT_FABLE_MODEL`, `_OPUS_`, `_SONNET_`, `_HAIKU_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` = the run's model, `ENABLE_TOOL_SEARCH` = `false` |
+| Claude Code, Anthropic | `ANTHROPIC_API_KEY` = the key; `ANTHROPIC_BASE_URL` only as the runner's own environment has it (its proxy to Anthropic, say), or `baseUrl` if the server ever sends one |
+| Claude Code, Z.AI or OpenRouter | `ANTHROPIC_BASE_URL` = `baseUrl` (without one: `https://api.z.ai/api/anthropic`, `https://openrouter.ai/api`), `ANTHROPIC_AUTH_TOKEN` = the key, `ANTHROPIC_API_KEY` = empty, `ANTHROPIC_DEFAULT_FABLE_MODEL`, `_OPUS_`, `_SONNET_`, `_HAIKU_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` = the run's model, `ENABLE_TOOL_SEARCH` = `false` |
+| Codex, OpenAI | `CODEX_API_KEY` = the key ("set `CODEX_API_KEY` only for the Codex invocation that needs it", [Codex: non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode)); `OPENAI_BASE_URL` only as the runner's own environment has it |
 
 For Z.AI and OpenRouter these are set last, over anything the runner passes on from its own
 environment: the runner's `ANTHROPIC_BASE_URL` never takes such a run's key elsewhere. A `baseUrl`
@@ -178,14 +179,17 @@ before any helper starts: Claude Code on OpenRouter is "only guaranteed to work 
 first-party provider". An OpenRouter preset (`anthropic/…@preset/<slug>`) can be named in the run's
 model; a preset slug kept with the person's key is not built (see docs/engines-and-providers.md).
 
-A key for another provider than the run's is never used, and a run for a provider Claude Code
-cannot use (OpenAI) gets no key: both end with the reason before any helper starts. Codex's
-`CODEX_API_KEY` is TEAM-37; until then a shared runner announces Claude Code alone, whatever helpers
-it has, so that it is offered no run it cannot give a key to.
+A key for another provider than the run's is never used, a Claude Code run for a provider Claude
+Code cannot use (OpenAI) gets no key, and a Codex run gets an OpenAI key alone (a Z.AI, OpenRouter
+or Anthropic key would be sent to OpenAI): each ends with the reason before any helper starts. So a
+shared runner announces Claude Code with its three providers and, when it has the Codex helper,
+Codex with OpenAI, whatever other helpers it has, so that it is offered no run it cannot give a key
+to; a run for another engine that still reaches it gets no key and does not start.
 
 The desktop app and a runner of somebody's own are handed no key: the first runs Claude Code on the
-person's own Claude sign-in, the second on its own `ANTHROPIC_API_KEY`. They announce Claude Code
-alone (the server reads that as Anthropic), and a Z.AI or OpenRouter run that still reaches one
+person's own Claude sign-in, the second on its own `ANTHROPIC_API_KEY`, which is never given to
+another engine's helper. They announce their engines by id alone (the server reads Claude Code as
+Anthropic; a runner of somebody's own announces only Claude Code), and a Z.AI or OpenRouter run that still reaches one
 fails before any helper starts: with the person's sign-in, the provider's address would be handed
 their Claude credentials.
 
