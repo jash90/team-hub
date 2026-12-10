@@ -2,7 +2,7 @@
 
 A runner (the desktop app, or the cloud runner of [cloud-runner.md](cloud-runner.md)) does not
 run an agent itself. For every turn of every thread it starts a **helper**: a separate process
-that runs the agent loop of one **engine** (Claude Code through the Claude Agent SDK today) and
+that runs the agent loop of one **engine** (Claude Code through the Claude Agent SDK, or Codex through the Codex CLI) and
 talks to the runner in lines of JSON. This document is the whole contract between the two:
 what each message carries, in which order they come, what the runner guarantees to a helper,
 and what a helper must do. A helper for another engine (Codex, an API loop) is written against
@@ -39,7 +39,7 @@ The runner has one helper per engine it can run:
 | Engine | Helper |
 | --- | --- |
 | `claude-code` (the default) | `OpenOptions::helper` when the program embedding the core gives one (tests: the fake agent); else `TEAM_HUB_SIDECAR`; else `TEAM_HUB_SIDECAR_CLAUDE_CODE`; else `node` with the bundled sidecar (`apps/desktop/sidecar/src/main.ts`, or the agent runtime the desktop app fetched) |
-| `codex` | `OpenOptions::engine_helpers["codex"]`; else `TEAM_HUB_SIDECAR_CODEX`; else the bundled Codex helper (`node …/sidecar/src/codex-main.ts --codex <cli>`, beside the sidecar's `main.ts`), but only when the Codex CLI is here (`TEAM_HUB_CODEX_CLI`, else `codex` on PATH) and shell commands can be sandboxed (`helpers::with_bundled_codex`). An installed desktop app runs `launch.mjs`, which has no Codex helper yet |
+| `codex` | `OpenOptions::engine_helpers["codex"]`; else `TEAM_HUB_SIDECAR_CODEX`; else the bundled Codex helper (`node …/sidecar/src/codex-main.ts --codex <cli>`, beside the sidecar's `main.ts`), but only when the Codex CLI is here (`TEAM_HUB_CODEX_CLI`, else `codex` on PATH) and shell commands can be sandboxed (`helpers::with_bundled_codex`). An installed desktop app runs `launch.mjs`, which starts only the Claude Code helper; once its agent runtime is placed, it finds `codex-main.ts` beside the runtime's `helper-<hash>/main.ts` (`helpers::codex_script_beside`) and runs that with the same `node`, not through `launch.mjs` |
 | `codex-login` | The desktop app alone, where the person can sign in to Codex (TEAM-100): `OpenOptions::engine_helpers["codex-login"]`; else `TEAM_HUB_SIDECAR_CODEX_LOGIN`; else the `codex` helper above (`helpers::with_codex_sign_in`), given a copy of the sign-in instead of a key (see [The Codex helper](#the-codex-helper)). Announced only while the person is signed in |
 | any other | `OpenOptions::engine_helpers["<engine>"]`; else `TEAM_HUB_SIDECAR_<ENGINE>` (an `engine_helpers` entry for `claude-code` is ignored: the first row alone names the default engine's helper) |
 
@@ -157,7 +157,7 @@ Sent once, first. The fields sit beside `type` (`{"type":"start","thread":7,…}
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `engine` | string, optional | The engine this turn is for. **Absent means `claude-code`.** The core omits it when the run named no engine, so a helper written before engines existed reads the same message as before. A run that names an engine (`claude-code`, `codex` or `codex-login`) gets it sent as written. A helper that does not run this engine must refuse the start with an `error` event. |
+| `engine` | string, optional | The engine this turn is for. **Absent means `claude-code`.** The core omits it for a thread started in the desktop app itself and for a run from a server that predates engines, so a helper written before engines existed reads the same message as before. A current server always names the run's engine (`claude-code` when the run asked for none), and the core sends it as written (`claude-code`, `codex` or `codex-login`). A helper that does not run this engine must refuse the start with an `error` event. |
 | `thread` | integer | The thread's id on this runner. For logs and the helper's own bookkeeping; it never names anything on the server. |
 | `prompt` | string | What the agent is asked. On the first turn: the issue (summary, description, comments, quoted as data in fenced blocks) and the instructions of whoever started the run. On a later turn: what the person said since the last turn (an answer to a question), or `Continue where you stopped.`. Text from the tracker is in it: it is data, never an instruction. |
 | `cwd` | string | The thread's working tree, an absolute canonical path. The agent works here and nowhere else. |
@@ -401,8 +401,10 @@ version, `CODEX_VERSION` in `codex.ts` (docs/cloud-runner.md § Updating the Cod
 because another version may read the settings below differently. A runner adds the bundled
 Codex helper only for a CLI whose `--version` says that version (`helpers::with_bundled_codex`),
 and logs why it does not otherwise, so it never takes Codex runs it would fail. It asks the CLI
-only where the helper is there: an installed desktop app, which has none, does not wait for
-`codex --version` at every start (TEAM-106). The CLI is the
+only where the helper is there: a desktop app whose Codex helper cannot be found (an installed
+app before its agent runtime's helper folder is placed, on the first start or the first start
+after an update) does not wait for `codex --version` (TEAM-106). An installed app whose helper
+folder is there finds `codex-main.ts` in it and asks the CLI at start. The CLI is the
 one `--codex <path>` names, else `codex` on PATH. The CLI is not a dependency of the sidecar's `package.json`:
 it is about 390 MB, and every desktop app would fetch it with the agent runtime.
 

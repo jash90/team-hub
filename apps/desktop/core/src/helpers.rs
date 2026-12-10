@@ -277,8 +277,8 @@ pub fn bundled_codex(
     };
 
     // The helper first: asking the CLI its version can take up to CODEX_VERSION_DEADLINE, and a
-    // desktop app without the Codex helper (an installed one) would wait for it at every start
-    // for nothing (TEAM-106).
+    // desktop app where no Codex helper can be found (an installed one before its agent runtime's
+    // helper folder is placed) would wait for it for nothing (TEAM-106).
     let Some(helper) = bundled(&cli) else {
         return (helpers, Some("the Codex helper (codex-main.ts) is not beside the agent helper's script".to_string()));
     };
@@ -499,7 +499,7 @@ mod tests {
             }
         };
 
-        // No helper (an installed desktop app): `codex --version`, which may take its whole
+        // No Codex helper found: `codex --version`, which may take its whole
         // deadline, is never run, and the reason told is the missing helper.
         let (helpers, why) = bundled_codex(Helpers::new(named("sidecar")), cli.clone(), true, counted(Ok(format!("codex-cli {CODEX_CLI_VERSION}\n"))), |_| None);
 
@@ -578,6 +578,10 @@ mod tests {
         std::fs::write(folder.join("codex-main.ts"), "").unwrap();
 
         assert_eq!(codex_script_beside(&image_like), Some(folder.join("codex-main.ts")));
+        // An installed desktop app's helper: its launcher, told the runtime's helper-<hash>/main.ts.
+        let launcher_like = Helper::new("node", vec!["/app/sidecar/launch.mjs".into(), main.to_string_lossy().into_owned()]);
+
+        assert_eq!(codex_script_beside(&launcher_like), Some(folder.join("codex-main.ts")));
         // A helper that is not the sidecar's main.ts (a fake agent, another program): none.
         assert_eq!(codex_script_beside(&Helper::new(main.to_string_lossy(), vec!["--quiet".into()])), None);
         assert_eq!(codex_script_beside(&Helper::new("node", vec![folder.join("other.ts").to_string_lossy().into_owned()])), None);

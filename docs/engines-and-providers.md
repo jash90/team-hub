@@ -574,7 +574,7 @@ above and hold for every provider; each pair lists what differs and its evidence
   thread's config leaves `openai_base_url` unset, and neither the dropped user config nor an
   untrusted project config can set it (engine section).
 - Confinement: `sandbox_mode = "workspace-write"` with network off, the permission profile of
-  the engine section (its read limit is unverified until TEAM-41), `approval_policy = "never"`,
+  the engine section (it holds reads to the worktree: As built (TEAM-37)), `approval_policy = "never"`,
   `web_search = "disabled"`, no `--trust`.
 - Tools: the stdio bridge as `[mcp_servers.team-hub]` with `enabled_tools` set to the thread's
   hub tools and `default_tools_approval_mode = "approve"`.
@@ -718,7 +718,7 @@ Cheapest first, and so that each step is usable on its own:
    The run's model and the no-model fallback are per provider (`providers::default_model`,
    `provider_model`), and a gateway run's `StartThread.model` is that provider model, not the
    run's model as written: an alias, `best`, `default` and `opusplan` included, becomes the default. Not built: the OpenRouter preset slug (see the
-   pair), the desktop `models` list per provider (the desktop app runs Anthropic only, below), and
+   pair), the desktop `models` list per provider (for Claude Code the desktop app runs Anthropic only, below), and
    cost (the SDK's estimate is still reported; the server does not price runner runs). The smoke
    tests need live keys and are still open.
 5. **TEAM-41** (done): one suite every helper passes (`apps/desktop/core/tests/helper_security.rs`,

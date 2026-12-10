@@ -239,11 +239,11 @@ fn default_helper(node: &str, packaged: Option<&Path>) -> (String, Vec<String>) 
 }
 
 /// The bundled Codex helper beside the sidecar's `main.ts`, told where the Codex CLI is; none
-/// when the sidecar here has no Codex helper (an installed app runs `launch.mjs`, which starts
-/// the Claude Code helper only). Where neither the packaged script nor the source tree is
+/// when no Codex helper can be found. Where neither the packaged script nor the source tree is
 /// here, the one `beside` the default engine's helper script (`helpers::codex_script_beside`),
 /// run by the same program and as it is, like that helper: the runner image's
-/// `TEAM_HUB_SIDECAR` names `/app/sidecar/src/main.ts`.
+/// `TEAM_HUB_SIDECAR` names `/app/sidecar/src/main.ts`, and an installed app's launcher is
+/// given `<runtime>/helper-<hash>/main.ts`, which has `codex-main.ts` beside it once placed.
 fn codex_helper(node: &str, packaged: Option<&Path>, beside: Option<(String, PathBuf)>, cli: &Path) -> Option<(String, Vec<String>)> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecar/src/main.ts");
     let (program, script) = match helpers::codex_script(packaged, &source, beside)? {
