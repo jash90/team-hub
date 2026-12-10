@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { render } from '../../../../web/tests/render.ts';
 import type { AgentModel } from '../../../../web/src/bindings/AgentModel.ts';
 import { pl } from '../../../../web/src/i18n/pl.ts';
-import { blendedPrice, movedCursor, perMillion, pricesAsOf, rowValues, shownModels, sortsFor, vendorLabel, vendorOf, vendorsOf } from '../../web/models.ts';
+import { blendedPrice, catalogError, movedCursor, optionId, perMillion, pricesAsOf, rowValues, shownModels, sortsFor, vendorLabel, vendorOf, vendorsOf } from '../../web/models.ts';
 import { polish } from '../../web/pl.ts';
 
 // The shared controls listen to the browser when they load: give the bare window of `render.ts`
@@ -103,8 +103,43 @@ test('the organization’s default is the first row unless something is typed or
 
   assert.deepEqual([movedCursor(0, 3, 'ArrowDown'), movedCursor(2, 3, 'ArrowDown'), movedCursor(0, 3, 'ArrowUp')], [1, 2, 0]);
   assert.deepEqual([movedCursor(1, 40, 'PageDown'), movedCursor(35, 40, 'PageDown'), movedCursor(5, 40, 'PageUp')], [11, 39, 0]);
-  assert.deepEqual([movedCursor(7, 40, 'Home'), movedCursor(7, 40, 'End'), movedCursor(0, 0, 'ArrowDown')], [0, 39, 0]);
+  assert.deepEqual([movedCursor(7, 40, 'Home', true), movedCursor(7, 40, 'End', true), movedCursor(0, 0, 'ArrowDown')], [0, 39, 0], 'Ctrl or Cmd with Home / End');
+  assert.deepEqual([movedCursor(7, 40, 'Home'), movedCursor(7, 40, 'End')], [null, null], 'alone, Home and End move the caret of the search field');
   assert.equal(movedCursor(1, 3, 'a'), null, 'typing is not moving');
+
+  // The picker passes Ctrl or Cmd on.
+  const picker = readFileSync(new URL('../../web/model-picker.tsx', import.meta.url), 'utf8');
+  assert.match(picker, /movedCursor\(Math\.max\(at, 0\), rows\.length, event\.key, event\.ctrlKey \|\| event\.metaKey\)/);
+});
+
+test('a screen reader hears the filter: the active row’s id follows its model, the count is live, the row under the cursor is the selected one', () => {
+  // Typing "luna" makes another model the first row: the active descendant, row 0 both times, changes with it.
+  const first = (query: string) => rowValues(shownModels(catalog, 'openrouter', { query, vendor: 'all', sort: 'name' }), true, query !== '')[0];
+  assert.notEqual(optionId('p', first('')), optionId('p', first('luna')));
+  assert.equal(optionId('p', 'openai/gpt-6-luna'), 'p-model-openai%2Fgpt-6-luna');
+  assert.notEqual(optionId('p', null), optionId('p', 'default'), 'no model id makes the default’s id');
+
+  const picker = readFileSync(new URL('../../web/model-picker.tsx', import.meta.url), 'utf8');
+  assert.match(picker, /aria-activedescendant=\{at >= 0 \? optionId\(id, rows\[at\]\) : undefined\}/);
+  assert.match(picker, /id=\{optionId\(id, row\)\}/);
+  assert.match(picker, /aria-autocomplete="list"/);
+  assert.match(picker, /<span aria-live="polite">\{t\('\{shown\} of \{total\}'/);
+  assert.match(picker, /aria-selected=\{index === at\}/, 'selection follows the cursor; the chosen model keeps its check');
+
+  // The pointer takes the cursor only when it moves, not when the list scrolls under it.
+  assert.doesNotMatch(picker, /onMouseEnter/);
+  assert.match(picker, /onMouseMove=\{\(event\) => hover\(index, event\)\}/);
+  assert.match(picker.slice(picker.indexOf('function hover('), picker.indexOf('function onKey(')), /if \(point !== pointer\.current\) \{/);
+});
+
+test('a catalog that could not be read says so until a refresh brings it', () => {
+  assert.equal(catalogError(undefined, 'OpenRouter could not be reached'), 'OpenRouter could not be reached', 'the first read failed');
+  assert.equal(catalogError(catalog, 'OpenRouter could not be reached'), null, 'a refresh then brought the catalog');
+  assert.equal(catalogError(catalog, null), null);
+
+  const runs = readFileSync(new URL('../../web/runs.tsx', import.meta.url), 'utf8');
+  const hook = runs.slice(runs.indexOf('export function useProviderModels'), runs.indexOf('function money('));
+  assert.match(hook, /error: live \? catalogError\(catalog\.data, catalog\.error\) : null/);
 });
 
 test('prices are per million tokens as openrouter-model-picker writes them, and dated', () => {
@@ -125,6 +160,9 @@ test('the closed picker shows the model with its prices and context, or the orga
   assert.match(chosen, />Anthropic: Claude Sonnet 5\.5</);
   assert.match(chosen, />\$2\.00 \/ \$10\.00</);
   assert.match(chosen, />1M</);
+  // What the figures mean, for a screen reader too, which reads no tooltip.
+  assert.match(chosen, /<span class="visually-hidden"> \(USD per 1M tokens: input \/ output\)<\/span>/);
+  assert.match(chosen, /<span class="visually-hidden"> \(How many tokens the model reads at once\)<\/span>/);
 
   const fallback = picker(null, { orgDefault: 'openai/gpt-6-luna' });
   assert.match(fallback, />Organization default</);

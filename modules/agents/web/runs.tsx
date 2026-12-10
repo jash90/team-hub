@@ -28,7 +28,7 @@ import { Link } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { ModelPicker } from './model-picker.tsx';
-import { catalogSource, readCatalog } from './models.ts';
+import { catalogError, catalogSource, readCatalog } from './models.ts';
 
 export const BASE = '/api/m/agents';
 const SERVER_KINDS: AgentRunKind[] = ['refine', 'breakdown', 'summarize', 'triage', 'custom'];
@@ -198,8 +198,8 @@ export function useAgentSettings(): Remote<AgentSettings> {
  * The models the pickers offer for a provider: those the settings list, or for a provider with a
  * catalog (OpenRouter) the catalog, read live, and read again when its address (`apiUrl`)
  * changes, or while the server still fetches it (`readCatalog`). `error` says why the catalog
- * could not be read. `refresh`, only for a catalog, has the server fetch it again (TEAM-11; at
- * most once a minute, else it answers with the one it keeps).
+ * could not be read, until a refresh brings it. `refresh`, only for a catalog, has the server
+ * fetch it again (TEAM-11; at most once a minute, else it answers with the one it keeps).
  */
 export function useProviderModels(
   provider: AgentProvider | undefined,
@@ -226,7 +226,7 @@ export function useProviderModels(
     });
   }
 
-  return { models: (live && catalog.data) || listed, error: live ? catalog.error : null, refresh: live ? refresh : undefined, refreshing };
+  return { models: (live && catalog.data) || listed, error: live ? catalogError(catalog.data, catalog.error) : null, refresh: live ? refresh : undefined, refreshing };
 }
 
 function money(amount: number): string {

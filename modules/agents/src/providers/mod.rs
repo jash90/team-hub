@@ -215,8 +215,8 @@ pub static ANTHROPIC_MODELS: [ModelInfo; 4] = [
 /// (https://developers.openai.com/api/docs/guides/prompt-caching), so from a run's second step
 /// on most of the conversation is read from the cache. Each model takes function calling on Chat
 /// Completions (https://developers.openai.com/api/docs/models/gpt-6.2-sol, …/gpt-6.2-astra,
-/// …/gpt-6-luna). Astra and Luna read 1,050,000 tokens at once (…/gpt-6.2-astra, …/gpt-6-luna);
-/// Sol's page names no context window, so it has none here. Sol and Astra reject the effort `none`; Luna, on Chat Completions, "supports
+/// …/gpt-6-luna). All three read 1,050,000 tokens at once (…/gpt-6.2-sol, …/gpt-6.2-astra,
+/// …/gpt-6-luna). Sol and Astra reject the effort `none`; Luna, on Chat Completions, "supports
 /// function calling only with `reasoning_effort` set to `none`".
 pub static OPENAI_MODELS: [ModelInfo; 3] = [
     ModelInfo {
@@ -226,7 +226,7 @@ pub static OPENAI_MODELS: [ModelInfo; 3] = [
         long_prompt: Some((272_000, Prices { input: 4.0, cached_input: 0.2, cache_write: 5.0, output: 15.0 })),
         fallbacks: false,
         effort: "medium",
-        context_length: None,
+        context_length: Some(1_050_000),
     },
     ModelInfo {
         id: "gpt-6.2-astra",
@@ -619,8 +619,8 @@ mod tests {
         }
         assert_eq!(
             [context(AgentProvider::OpenAi, "gpt-6.2-sol"), context(AgentProvider::OpenAi, "gpt-6.2-astra"), context(AgentProvider::OpenAi, "gpt-6-luna")],
-            [None, Some(1_050_000), Some(1_050_000)],
-            "Sol's page names none"
+            [Some(1_050_000), Some(1_050_000), Some(1_050_000)],
+            "each model's page names 1,050,000"
         );
         for id in ["glm-5.4", "glm-5.3", "glm-5.3-flash"] {
             assert_eq!(context(AgentProvider::Zai, id), Some(1_000_000), "{id}");

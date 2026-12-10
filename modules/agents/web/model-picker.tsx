@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
 
 import type { AgentModel } from '@/bindings/AgentModel.ts';
 import type { AgentProvider } from '@/bindings/AgentProvider.ts';
@@ -6,7 +6,7 @@ import { Icon } from '@/components/icon.tsx';
 import { Popover } from '@/components/ui.tsx';
 import { formatDate, formatDateTime, t } from '@/i18n/index.ts';
 
-import { contextText, movedCursor, perMillion, pricesAsOf, rowValues, shownModels, sortsFor, vendorLabel, vendorOf, vendorsOf, type ModelSort } from './models.ts';
+import { contextText, movedCursor, optionId, perMillion, pricesAsOf, rowValues, shownModels, sortsFor, vendorLabel, vendorOf, vendorsOf, type ModelSort } from './models.ts';
 
 type ModelPickerProps = {
   /** Whose models these are: the vendor of a model whose id names none is the provider's. */
@@ -35,19 +35,28 @@ function asOfText(asOf: string): string {
   return asOf.length === 10 ? formatDate(asOf) : formatDateTime(asOf);
 }
 
-/** "$2.00 / $10.00": US dollars per million tokens, input / output. */
+/**
+ * "$2.00 / $10.00": US dollars per million tokens, input / output. What the figures mean is in the
+ * tooltip for a mouse, and in hidden text for a screen reader, which reads no tooltip.
+ */
 function Prices({ model }: { model: AgentModel }) {
+  const meaning = t('USD per 1M tokens: input / output');
+
   return (
-    <span className="model-picker-price" title={t('USD per 1M tokens: input / output')}>
+    <span className="model-picker-price" title={meaning}>
       {`${perMillion(model.inputPrice)} / ${perMillion(model.outputPrice)}`}
+      <span className="visually-hidden">{` (${meaning})`}</span>
     </span>
   );
 }
 
 function Context({ model }: { model: AgentModel }) {
+  const meaning = t('How many tokens the model reads at once');
+
   return model.contextLength === null ? null : (
-    <span className="model-picker-context" title={t('How many tokens the model reads at once')}>
+    <span className="model-picker-context" title={meaning}>
       {contextText(model.contextLength)}
+      <span className="visually-hidden">{` (${meaning})`}</span>
     </span>
   );
 }
@@ -57,8 +66,8 @@ function Context({ model }: { model: AgentModel }) {
  * id, name or vendor, a vendor filter, orders by name, price, date and context where the models
  * have them, each model's prices per million tokens and context, the date of the prices with a
  * refresh where the list is fetched, and the organization's default as an entry of its own.
- * The keyboard moves through the rows from the search field (arrows, Page Up / Down, Home, End),
- * Enter takes one and Escape closes it.
+ * The keyboard moves through the rows from the search field (arrows, Page Up / Down, Ctrl or Cmd
+ * with Home / End), Enter takes one and Escape closes it.
  */
 export function ModelPicker({ provider, models, value, onChange, orgDefault, onRefresh, refreshing = false, disabled, label }: ModelPickerProps) {
   const id = useId();
@@ -69,6 +78,7 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
   const [cursor, setCursor] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const pointer = useRef('');
   const offersDefault = orgDefault !== undefined;
   const sorts = sortsFor(models);
   const order = sorts.includes(sort) ? sort : 'name';
@@ -79,7 +89,6 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
   const selected = value === null ? undefined : models.find((model) => model.id === value);
   const defaultModel = orgDefault === undefined ? undefined : models.find((model) => model.id === orgDefault);
   const asOf = pricesAsOf(models);
-  const optionId = (index: number) => `${id}-option-${index}`;
   // The list may have changed under the cursor (a refresh): it stays on a row.
   const at = Math.min(cursor, rows.length - 1);
   const defaultName = defaultModel?.name ?? orgDefault ?? '';
@@ -122,8 +131,20 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
     setCursor(0);
   }
 
+  // A row under the pointer takes the cursor when the pointer moves, not when the list scrolls
+  // under a pointer at rest (the keyboard's move would be undone): a browser may then send a
+  // mouse event without the pointer having moved.
+  function hover(index: number, event: MouseEvent): void {
+    const point = `${event.clientX} ${event.clientY}`;
+
+    if (point !== pointer.current) {
+      pointer.current = point;
+      setCursor(index);
+    }
+  }
+
   function onKey(event: KeyboardEvent<HTMLInputElement>): void {
-    const moved = movedCursor(Math.max(at, 0), rows.length, event.key);
+    const moved = movedCursor(Math.max(at, 0), rows.length, event.key, event.ctrlKey || event.metaKey);
 
     if (moved !== null) {
       event.preventDefault();
@@ -172,8 +193,9 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
                 role="combobox"
                 aria-label={t('Search by name, id or vendor')}
                 aria-expanded="true"
+                aria-autocomplete="list"
                 aria-controls={`${id}-list`}
-                aria-activedescendant={at >= 0 ? optionId(at) : undefined}
+                aria-activedescendant={at >= 0 ? optionId(id, rows[at]) : undefined}
                 placeholder={t('Search by name, id or vendor')}
                 value={query}
                 onChange={(event) => narrow(() => setQuery(event.target.value))}
@@ -209,7 +231,7 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
                 )}
               </div>
               <div className="model-picker-meta muted">
-                <span>{t('{shown} of {total}', { shown: shown.length, total: models.length })}</span>
+                <span aria-live="polite">{t('{shown} of {total}', { shown: shown.length, total: models.length })}</span>
                 {asOf && <span>{t('prices as of {date}', { date: asOfText(asOf) })}</span>}
                 {onRefresh && (
                   <button type="button" className="model-picker-refresh" disabled={refreshing} onClick={onRefresh}>
@@ -226,17 +248,19 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
                 return (
                   <div
                     key={row ?? ''}
-                    id={optionId(index)}
+                    id={optionId(id, row)}
                     data-index={index}
                     role="option"
-                    aria-selected={row === value}
+                    aria-selected={index === at}
                     className={['model-picker-row', index === at ? 'picker-cursor' : '', row === value ? 'picker-selected' : ''].join(' ')}
-                    onMouseEnter={() => setCursor(index)}
+                    onMouseMove={(event) => hover(index, event)}
                     onClick={() => choose(row)}
                   >
                     <span className="model-picker-main">
                       <span className="model-picker-name">
-                        {model ? model.name : t('Organization default')}
+                        <span className="model-picker-name-text" title={model?.name}>
+                          {model ? model.name : t('Organization default')}
+                        </span>
                         {model && model.id === orgDefault && <span className="model-picker-default">{t('default')}</span>}
                       </span>
                       <span className="model-picker-id">{model ? `${vendorLabel(vendorOf(model, provider))} · ${model.id}` : defaultName}</span>

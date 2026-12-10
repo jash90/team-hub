@@ -185,12 +185,34 @@ export function rowValues(shown: AgentModel[], offersDefault: boolean, narrowed:
   return [...(offersDefault && !narrowed ? [null] : []), ...shown.map((model) => model.id)];
 }
 
-/** Where a key moves the picker's cursor among `count` rows; null for a key that does not move it. */
-export function movedCursor(cursor: number, count: number, key: string): number | null {
+/**
+ * Where a key moves the picker's cursor among `count` rows; null for a key that does not move it.
+ * Home and End move it only with Ctrl or Cmd held (`jump`): alone they move the caret of the
+ * search field, as in any text field.
+ */
+export function movedCursor(cursor: number, count: number, key: string, jump = false): number | null {
   const last = Math.max(count - 1, 0);
-  const moves: Record<string, number> = { ArrowDown: cursor + 1, ArrowUp: cursor - 1, PageDown: cursor + 10, PageUp: cursor - 10, Home: 0, End: last };
+  const moves: Record<string, number> = { ArrowDown: cursor + 1, ArrowUp: cursor - 1, PageDown: cursor + 10, PageUp: cursor - 10, ...(jump ? { Home: 0, End: last } : {}) };
 
   return key in moves ? Math.min(Math.max(moves[key], 0), last) : null;
+}
+
+/**
+ * The element id of a row of the picker under `base`: from the row's value, not its place, so the
+ * active row's id changes when a filter changes what the first row is, and a screen reader reads
+ * the new one. The organization's default (null) has an id no model id can make.
+ */
+export function optionId(base: string, row: string | null): string {
+  return row === null ? `${base}-default` : `${base}-model-${encodeURIComponent(row)}`;
+}
+
+/**
+ * What the pickers say about the catalog: why it could not be read, unless a refresh has brought
+ * one since. The catalog's data and its error stand together only then: a load that fails leaves
+ * no data, and a new source clears both.
+ */
+export function catalogError<T>(data: T | undefined, error: string | null): string | null {
+  return data === undefined ? error : null;
 }
 
 /** A price in US dollars per million tokens, as openrouter-model-picker writes it: "$2.00", "$0.0500", "$0"; "?" when not known. */

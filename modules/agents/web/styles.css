@@ -948,12 +948,19 @@
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+/* The name gives way, with an ellipsis, so the default's badge after it stays in view. */
+.model-picker-name-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .model-picker-default {
+  flex-shrink: 0;
   padding: 0 5px;
   border-radius: 999px;
   background: var(--accent-soft);
