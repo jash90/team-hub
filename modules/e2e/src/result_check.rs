@@ -220,12 +220,22 @@ pub fn gate(app: &App) -> &'static Gate {
 /// outcome; a check already decided or being compared, or of a job still open, is left alone. The
 /// files are read and compared outside any write, once a slot of the server's `gate` is free.
 pub fn compare_job(app: &App, job_id: Id) -> ApiResult<()> {
-    compare_job_in(app, job_id, &gate(app).take())
+    compare_job_through(app, job_id, gate(app))
 }
 
-/// `compare_job` in `_slot`, taken before the comparison notes that it started.
-fn compare_job_in(app: &App, job_id: Id, _slot: &Slot) -> ApiResult<()> {
-    let pending = app.read(|connection| {
+/// `compare_job` through `gate` (a test's). A job with nothing to compare takes no slot, so the end of
+/// a run without an expected result never waits behind comparisons.
+pub fn compare_job_through(app: &App, job_id: Id, gate: &Gate) -> ApiResult<()> {
+    if pending_check(app, job_id)?.is_none() {
+        return Ok(());
+    }
+
+    compare_job_in(app, job_id, &gate.take())
+}
+
+/// What the check of the run of `job_id` knows of its files, when it waits to be compared.
+fn pending_check(app: &App, job_id: Id) -> ApiResult<Option<Pending>> {
+    app.read(|connection| {
         query_one(
             connection,
             "SELECT j.project_id, j.run_id, k.expected_file_id, k.expected_stored, k.download_path, k.download_redaction
@@ -245,7 +255,13 @@ fn compare_job_in(app: &App, job_id: Id, _slot: &Slot) -> ApiResult<()> {
                 })
             },
         )
-    })?;
+    })
+}
+
+/// `compare_job` in `_slot`, taken before the comparison notes that it started.
+fn compare_job_in(app: &App, job_id: Id, _slot: &Slot) -> ApiResult<()> {
+    // Read again: it may have been decided while it waited for its slot.
+    let pending = pending_check(app, job_id)?;
     let Some(pending) = pending else { return Ok(()) };
     let started = app.write(Actor::system("Tests"), |tx| {
         Ok(tx.execute(

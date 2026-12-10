@@ -1436,7 +1436,8 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
   also fits a self-hosted server of 8 GB. Raise it on a large machine, lower it to 1 on a small one: N
   x 2 GB plus the server's own memory must fit. A comparison takes its place before it notes that it
   started (`compare_started_at`), so one waiting for a place is not "stopped while it compared" after
-  a restart. The comparison when a job ends waits for a place on its own thread. The module's
+  a restart. The comparison when a job ends waits for a place on its own thread (a job with nothing
+  to compare takes none, `compare_job_through`). The module's
   background pass never waits: it starts as many waiting checks as there are free places, each on a
   thread of its own, and leaves the rest for its next pass 30 seconds later; before TEAM-97 it compared
   up to 20 checks one after another on the module's thread, up to 20 minutes during which stale jobs

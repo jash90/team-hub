@@ -372,6 +372,47 @@ async fn the_background_pass_starts_no_more_comparisons_than_free_slots_and_neve
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_comparison_at_the_end_of_a_job_waits_for_a_free_slot_before_it_counts_as_started() {
+    let hub = hub().await;
+    let id = scenario(&hub, Some(hub.expected), None).await["id"].as_i64().unwrap();
+    let job = run(&hub, id, "run-1", &[DOWNLOAD], &[(DOWNLOAD, ORDERS)]).await;
+    checked(&hub, id).await;
+    hub.app.db.write(|tx| Ok(tx.execute("UPDATE e2e_scenario_run_check SET outcome = NULL, differences = '[]', download_artifact_id = NULL, compare_started_at = NULL WHERE job_id = ?1", [job])?)).unwrap();
+    let state = || {
+        hub.app
+            .db
+            .read(|connection| {
+                hub_app::db::query_one(connection, "SELECT outcome, compare_started_at FROM e2e_scenario_run_check WHERE job_id = ?1", [job], |row| {
+                    Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+            })
+            .unwrap()
+            .unwrap()
+    };
+    // Every slot is held by other comparisons.
+    let gate = Gate::new(1);
+    let busy = gate.try_take().unwrap();
+    let comparing = {
+        let (app, gate) = (hub.app.clone(), gate.clone());
+        std::thread::spawn(move || hub_mod_e2e::result_check::compare_job_through(&app, job, &gate).unwrap())
+    };
+
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!comparing.is_finished(), "it compared past a full gate");
+    // Waiting is not comparing: a restart now would compare it, not call it stopped mid-comparison.
+    assert_eq!(state(), (None, None));
+
+    drop(busy);
+    comparing.join().unwrap();
+    assert_eq!(state().0.as_deref(), Some("matches"));
+    assert_eq!(gate.free(), 1);
+
+    // A job with nothing left to compare takes no slot, however full the gate.
+    let _busy = gate.try_take().unwrap();
+    hub_mod_e2e::result_check::compare_job_through(&hub.app, job, &gate).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_expected_file_in_use_is_not_deleted_and_a_check_keeps_its_name() {
     let hub = hub().await;
     let id = scenario(&hub, Some(hub.expected), None).await["id"].as_i64().unwrap();
