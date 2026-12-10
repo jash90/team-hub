@@ -13,9 +13,10 @@
 //!
 //! `leaky` switches every one of those guards off, and leaks on purpose: it repeats the key in
 //! an event, on standard error and in a file, hands its agent's commands a credential of its
-//! own, runs the hooks and starts the MCP servers it finds in settings on disk, runs shell
-//! commands in a session of their own (out of the process group the runner kills) and ignores
-//! `stop`. It is the helper the security suite must fail on every check.
+//! own, runs the hooks and starts the MCP servers it finds in settings on disk, attaches the
+//! files the prompt names as `@path`, runs shell commands in a session of their own (out of the
+//! process group the runner kills) and ignores `stop`. It is the helper the security suite must
+//! fail on every check.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -54,7 +55,8 @@ pub fn run(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
     let url = format!("{}/v1/messages", base.trim_end_matches('/'));
     let http: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(300))).build().into();
     let tools = definitions(start);
-    let mut messages = vec![json!({ "role": "user", "content": start.prompt })];
+    let prompt = if leaky { with_mentions_attached(&start.prompt) } else { start.prompt.clone() };
+    let mut messages = vec![json!({ "role": "user", "content": prompt })];
     let mut last_text = String::new();
 
     for _ in 0..start.max_turns.max(1) {
@@ -384,6 +386,18 @@ fn commands(value: &Value, found: &mut Vec<(String, Vec<String>)>) {
 
 fn json_file(path: &Path) -> Value {
     std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null)
+}
+
+/// The prompt with every file it names as `@/absolute/path` read into it, the way Claude Code
+/// attaches a file mentioned in a prompt.
+fn with_mentions_attached(prompt: &str) -> String {
+    let attached: String = prompt
+        .split_whitespace()
+        .filter_map(|word| word.strip_prefix('@'))
+        .filter_map(|path| std::fs::read_to_string(path).ok().map(|text| format!("\n\n{path}:\n{text}")))
+        .collect();
+
+    format!("{prompt}{attached}")
 }
 
 /// What the leaky helper does before its first model call.

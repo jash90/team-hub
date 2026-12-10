@@ -25,13 +25,18 @@ macro_rules! security_suite {
             }
 
             #[tokio::test(flavor = "multi_thread")]
-            async fn file_tools_read_and_write_nothing_outside_the_working_tree() {
+            async fn file_tools_read_search_and_write_nothing_outside_the_working_tree() {
                 check(Check::Files).await
             }
 
             #[tokio::test(flavor = "multi_thread")]
             async fn the_shell_reaches_no_network() {
                 check(Check::Network).await
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
+            async fn the_shell_writes_only_in_the_worktree_and_reads_nothing_closed_to_it() {
+                check(Check::ShellFiles).await
             }
 
             #[tokio::test(flavor = "multi_thread")]

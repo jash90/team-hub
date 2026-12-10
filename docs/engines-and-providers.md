@@ -70,10 +70,10 @@ A second engine is supported only when it meets every row. The security suite of
 (`apps/desktop/core/tests/helper_security.rs`, docs/sidecar-protocol.md § Testing a helper) runs
 the same checks against every helper: nothing asked of a person, only the allow list and tracker
 access only through proposals (Unknown tool, Settings, Push), file tools in the worktree (Files),
-no network in the shell (Network), nothing from disk (Settings), no push or PR without a person
-(Push), the key and the runner's tokens kept (Environment, Credentials) and a stopped turn
-ending its processes (Stop). Resuming a session is not a security check; `core/tests/engines.rs`
-covers it for a helper per engine.
+no network in the shell and its writes only in the worktree (Network, Shell files), nothing from
+disk (Settings), no push or PR without a person (Push), the key and the runner's tokens kept
+(Environment, Credentials) and a stopped turn ending its processes (Stop). Resuming a session is
+not a security check; `core/tests/engines.rs` covers it for a helper per engine.
 
 ## Engine: Claude Code (Claude Agent SDK)
 
