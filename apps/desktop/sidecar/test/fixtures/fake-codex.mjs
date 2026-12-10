@@ -33,7 +33,7 @@ for await (const chunk of process.stdin) {
 
 writeFileSync(
   process.env.FAKE_CODEX_RECORD,
-  JSON.stringify({ args, home, config, prompt, key: process.env.CODEX_API_KEY ?? null, cwd: process.cwd() }),
+  JSON.stringify({ args, home, config, prompt, key: process.env.CODEX_API_KEY ?? null, cwd: process.cwd(), pid: process.pid }),
 );
 
 /** The bridge, started the way Codex starts an MCP server from the settings. */

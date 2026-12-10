@@ -507,3 +507,55 @@ test('a stop while the CLI is checked never starts Codex', async () => {
     rmSync(cwd, { recursive: true, force: true });
   }
 });
+
+test('a stop while Codex works ends Codex', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'codex-tree-'));
+  const home = mkdtempSync(join(tmpdir(), 'codex-helper-'));
+  const record = join(home, 'record.json');
+  const child = spawn(process.execPath, [MAIN, '--codex', FAKE_CODEX], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+    env: { ...process.env, HOME: home, CODEX_API_KEY: KEY, FAKE_CODEX_RECORD: record, FAKE_CODEX_HANG_MS: '30000' },
+  });
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  let pid: number | undefined;
+
+  try {
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+
+    assert.equal(JSON.parse((await lines.next()).value).type, 'ready');
+    child.stdin.write(`${JSON.stringify(start({ cwd }))}\n`);
+
+    for (let waited = 0; !existsSync(record) && waited < 5000; waited += 50) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    pid = JSON.parse(readFileSync(record, 'utf8')).pid as number;
+    child.stdin.write(`${JSON.stringify({ type: 'stop' })}\n`);
+
+    while (!(await lines.next()).done) {
+      // The helper says nothing that ends the turn after a stop, and then ends.
+    }
+
+    // The helper is gone; this helper is no group leader here, so only its own SIGTERM can
+    // have ended Codex.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.ok(!alive(pid), 'Codex still runs after the thread was stopped');
+  } finally {
+    child.kill('SIGKILL');
+
+    if (pid !== undefined && alive(pid)) {
+      process.kill(pid, 'SIGKILL');
+    }
+
+    rmSync(home, { recursive: true, force: true });
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
