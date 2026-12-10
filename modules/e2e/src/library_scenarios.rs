@@ -589,6 +589,10 @@ pub fn record_step_results(tx: &Tx, job_id: Id, document: &Value) -> ApiResult<(
     for result in &results {
         update.execute(rusqlite::params![job_id, result.position, result.status.as_str(), result.started_at, result.duration_ms, result.error_code, result.error])?;
     }
+    drop(update);
+
+    // Each step that passed or failed is a use of its library step: one that failed may no longer work.
+    crate::stale::note_scenario_run(tx, job_id)?;
 
     let scenario: Option<(Id, Id)> =
         query_one(tx, "SELECT c.project_id, c.id FROM e2e_library_scenario_run sr JOIN e2e_library_scenario c ON c.id = sr.scenario_id WHERE sr.job_id = ?1", [job_id], |row| {

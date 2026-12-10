@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { api } from '@/api.ts';
 import type { E2eExploration } from '@/bindings/E2eExploration.ts';
+import type { E2eExplorationTrend } from '@/bindings/E2eExplorationTrend.ts';
 import type { E2eExplorations } from '@/bindings/E2eExplorations.ts';
 import type { E2eFindingIssue } from '@/bindings/E2eFindingIssue.ts';
 import type { E2eProjectTests } from '@/bindings/E2eProjectTests.ts';
@@ -19,7 +20,7 @@ import { IssueKey } from '@/components/issue-bits.tsx';
 import { Button, Empty, ErrorNote, SkeletonRows, Tag, useBusy } from '@/components/ui.tsx';
 import { formatDateTime, t } from '@/i18n/index.ts';
 import { Link } from '@/router.tsx';
-import { useRemote } from '@/session.tsx';
+import { useRemote, type Remote } from '@/session.tsx';
 
 import { issueLinks, type Acting, type FindingBug } from './actions.tsx';
 import {
@@ -29,16 +30,19 @@ import {
   STEP_STATUS_TEXT,
   evidenceOf,
   findingsToFile,
+  foundText,
   issueOf,
   orderFindings,
   sessionStepOf,
   stepsRun,
   toggled,
+  trendOf,
   unfiled,
   type Evidence,
   type ExplorationReport,
   type ExploreFinding,
   type ExploreStep,
+  type TrendPoint,
 } from './exploration.ts';
 import { librarySources, stepsToSave } from './library.ts';
 import { SaveToLibraryDialog } from './library.tsx';
@@ -523,6 +527,7 @@ export function ExplorationReportView({
 /** One past exploration in the list: it opens the report on its run's page. */
 export function ExplorationRow({ item, projectKey }: { item: E2eExploration; projectKey: string }) {
   const ended = endedText(item.ended);
+  const found = foundText(item);
 
   return (
     <Link href={runPath(projectKey, item.id)} className="e2e-run e2e-explore-row">
@@ -533,11 +538,121 @@ export function ExplorationRow({ item, projectKey }: { item: E2eExploration; pro
       <span className="e2e-explore-found">
         <FoundTags issues={item.issues} warnings={item.warnings} />
         {item.findingsNotKept > 0 && <Tag title={t('The report was over 2 MB')}>{t('{count} not kept', { count: item.findingsNotKept })}</Tag>}
+        {found && <span title={t('Repeated: an earlier exploration of the project reported it already (same title and path).')}>{t(found[0], found[1])}</span>}
       </span>
       <span className="muted e2e-explore-line">
-        {[formatDateTime(item.startedAt), ended, t('{count} steps', { count: item.steps }), item.costUsd !== null ? cost(item.costUsd) : null].filter(Boolean).join(' · ')}
+        {[formatDateTime(item.startedAt), ended, t('{count} steps', { count: item.steps }), item.durationMs !== null ? duration(item.durationMs) : null, item.costUsd !== null ? cost(item.costUsd) : null]
+          .filter(Boolean)
+          .join(' · ')}
       </span>
     </Link>
+  );
+}
+
+/** A number of the trend with its bar: `share` of the largest in the trend. */
+function TrendBar({ text, share }: { text: string; share: number }) {
+  return (
+    <span className="e2e-trend-cell">
+      <span className="e2e-trend-value">{text}</span>
+      <span className="e2e-trend-bar" aria-hidden="true">
+        <span style={{ width: `${Math.round(share * 100)}%` }} />
+      </span>
+    </span>
+  );
+}
+
+/** New and repeated findings as one bar: new ones first. */
+function FoundBar({ point }: { point: TrendPoint }) {
+  const label = t('{new} new, {repeated} repeated', { new: point.newFindings, repeated: point.repeatedFindings });
+
+  return (
+    <span className="e2e-trend-cell" title={label}>
+      <span className="e2e-trend-value">
+        {point.newFindings} / {point.repeatedFindings}
+      </span>
+      {/* No findings: the neutral track, as amber is what was found before. */}
+      <span className={point.newShare === null ? 'e2e-trend-bar' : 'e2e-trend-bar e2e-trend-found'} aria-hidden="true">
+        {point.newShare !== null && <span style={{ width: `${Math.round(point.newShare * 100)}%` }} />}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * How the project's newest explorations went, oldest first (TEAM-29): steps, time, cost, and new
+ * against repeated findings, each with a bar against the largest in the table.
+ */
+export function ExplorationTrendTable({ explorations, projectKey }: { explorations: E2eExploration[]; projectKey: string }) {
+  if (explorations.length < 2) {
+    return null;
+  }
+
+  const points = trendOf(explorations);
+
+  return (
+    <section className="panel e2e-trend" aria-label={t('How explorations change')}>
+      <header className="e2e-trend-head">
+        <strong>{t('How explorations change')}</strong>
+        <span className="muted">{t('The last {count} explorations, oldest first', { count: points.length })}</span>
+      </header>
+      <div className="table-wrap">
+        <table className="table">
+          <thead>
+            <tr>
+              <th>{t('Started')}</th>
+              <th>{t('Steps')}</th>
+              <th>{t('Time')}</th>
+              <th>{t('Cost')}</th>
+              <th title={t('Repeated: an earlier exploration of the project reported it already (same title and path).')}>{t('New / repeated findings')}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {points.map((point) => (
+              <tr key={point.id}>
+                <td className="cell-date">
+                  <Link href={runPath(projectKey, point.id)}>{formatDateTime(point.startedAt)}</Link>
+                </td>
+                <td>
+                  <TrendBar text={String(point.steps)} share={point.stepsShare} />
+                </td>
+                <td>
+                  <TrendBar text={point.durationMs === null ? '–' : duration(point.durationMs)} share={point.durationShare} />
+                </td>
+                <td>
+                  <TrendBar text={point.costUsd === null ? '–' : cost(point.costUsd)} share={point.costShare} />
+                </td>
+                <td>
+                  <FoundBar point={point} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * The trend of the project's explorations, loaded on its own (the list below may be paged) and
+ * shown above a list of `listed` of them: while it loads, a placeholder holds its place, and an
+ * error says it could not be loaded. A list of fewer than two has no trend, so nothing either.
+ */
+export function ExplorationTrend({ trend, listed, projectKey }: { trend: Pick<Remote<E2eExplorationTrend>, 'data' | 'error'>; listed: number; projectKey: string }) {
+  if (trend.data) {
+    return <ExplorationTrendTable explorations={trend.data.explorations} projectKey={projectKey} />;
+  }
+
+  if (listed < 2) {
+    return null;
+  }
+
+  return trend.error ? (
+    <ErrorNote message={trend.error} />
+  ) : (
+    <section className="panel e2e-trend">
+      <SkeletonRows rows={2} />
+    </section>
   );
 }
 
@@ -564,6 +679,8 @@ export function olderPages(older: OlderPages, key: string): OlderPages {
 /** A project's past explorations, newest first, each opening its report; older ones a page at a time. */
 export function ExplorationList({ project }: { project: Project }) {
   const first = useRemote(() => api.get<E2eExplorations>(`${BASE}/projects/${encodeURIComponent(project.key)}/explorations`), [project.key], isOurs(project));
+  // Asked for with the list, not after it.
+  const trend = useRemote(() => api.get<E2eExplorationTrend>(`${BASE}/projects/${encodeURIComponent(project.key)}/explorations/trend`), [project.key], isOurs(project));
   const [loaded, setLoaded] = useState<OlderPages>({ key: '', items: [], more: null });
   const [busy, run] = useBusy();
   const key = firstPageKey(first.data);
@@ -587,38 +704,41 @@ export function ExplorationList({ project }: { project: Project }) {
   }
 
   return (
-    <section className="panel" aria-label={t('Explorations')}>
-      <div className="e2e-runs">
-        {items.map((item) => (
-          <ExplorationRow key={item.id} item={item} projectKey={project.key} />
-        ))}
-      </div>
-      {more && (
-        <div className="e2e-explore-more">
-          <Button
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                const last = items[items.length - 1];
-                const base = key;
-                const page = await api.get<E2eExplorations>(`${BASE}/projects/${encodeURIComponent(project.key)}/explorations?before=${last.id}`);
-
-                if (shown.current !== base) {
-                  return;
-                }
-
-                setLoaded((earlier) => {
-                  const kept = olderPages(earlier, base);
-
-                  return { key: base, items: [...kept.items, ...page.explorations], more: page.more };
-                });
-              })
-            }
-          >
-            {t('Show older explorations')}
-          </Button>
+    <>
+      <ExplorationTrend trend={trend} listed={items.length} projectKey={project.key} />
+      <section className="panel" aria-label={t('Explorations')}>
+        <div className="e2e-runs">
+          {items.map((item) => (
+            <ExplorationRow key={item.id} item={item} projectKey={project.key} />
+          ))}
         </div>
-      )}
-    </section>
+        {more && (
+          <div className="e2e-explore-more">
+            <Button
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  const last = items[items.length - 1];
+                  const base = key;
+                  const page = await api.get<E2eExplorations>(`${BASE}/projects/${encodeURIComponent(project.key)}/explorations?before=${last.id}`);
+
+                  if (shown.current !== base) {
+                    return;
+                  }
+
+                  setLoaded((earlier) => {
+                    const kept = olderPages(earlier, base);
+
+                    return { key: base, items: [...kept.items, ...page.explorations], more: page.more };
+                  });
+                })
+              }
+            >
+              {t('Show older explorations')}
+            </Button>
+          </div>
+        )}
+      </section>
+    </>
   );
 }

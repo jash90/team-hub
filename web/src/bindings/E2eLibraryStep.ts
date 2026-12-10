@@ -18,4 +18,13 @@ updatedBy: string | null,
  * How many scenarios of the library use it: a change to it changes each of them, and it is
  * not deleted while any does.
  */
-usedIn: number, };
+usedIn: number, 
+/**
+ * When its last use, in a scenario's run or an exploration, failed: the path may no longer
+ * work (`stale.rs`). None once a later use passed, or before any failed.
+ */
+staleAt: string | null, 
+/**
+ * The run of that failed use, while it is kept.
+ */
+staleRunId: number | null, };

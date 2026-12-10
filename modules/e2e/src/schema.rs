@@ -649,6 +649,20 @@ ALTER TABLE e2e_scenario_run_check ADD COLUMN compare_started_at TEXT;
 ALTER TABLE e2e_job ADD COLUMN without_brief INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE e2e_job ADD COLUMN brief TEXT;
 "#,
+    r#"
+-- Known paths that may no longer work (TEAM-29, `stale.rs`): `verdict_at`, when the newest use of the
+-- library step that ended with a verdict on it (passed or failed, in a scenario's run or an
+-- exploration) happened; `stale_at` and `stale_run_id`, when that use failed and in which run, while
+-- it did. A use older than `verdict_at` changes nothing, so a report that arrives late cannot undo a
+-- newer one. Neither touches `version` or `updated_at`: the mark is no change of the step.
+ALTER TABLE e2e_library_step ADD COLUMN verdict_at TEXT;
+ALTER TABLE e2e_library_step ADD COLUMN stale_at TEXT;
+ALTER TABLE e2e_library_step ADD COLUMN stale_run_id INTEGER REFERENCES e2e_run (id) ON DELETE SET NULL;
+-- A run deleted sets `stale_run_id` of the steps whose failed use it was to NULL: found by this index.
+CREATE INDEX e2e_library_step_by_stale_run ON e2e_library_step (stale_run_id) WHERE stale_run_id IS NOT NULL;
+"#,
+    // The scenarios' runs before the marks were kept leave theirs (`stale::BACKFILL`).
+    crate::stale::BACKFILL,
 ];
 
 #[cfg(test)]

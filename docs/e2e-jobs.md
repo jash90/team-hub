@@ -604,10 +604,18 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   asked, 1 to 100), those after the run `before` names when it is given, with `more` when older ones
   are left. Each says its run's `id`, `startedAt`, `goal`, `ended`, how many `issues` and `warnings`
   the record keeps, `findingsNotKept` (of a record over 2 MB, of no known kind), how many `steps`
-  the agent ran (also those not kept), the run's `status` and `costUsd`; a record of another shape
+  the agent ran (also those not kept), the run's `status`, `durationMs`, `costUsd`, and
+  `newFindings` and `repeatedFindings` ("Exploration metrics" below); a record of another shape
   than the schema's counts what it cannot read as nothing. Anyone who sees the project reads it; for
   another organization the project is not found (404). The Tests page lists them in its
-  "Explorations" tab, and under its empty state when the project has received only explorations.
+  "Explorations" tab, and under its empty state when the project has received only explorations,
+  with the trend above them.
+- **The trend** (TEAM-29): `GET /projects/{key}/explorations/trend?limit=` answers
+  `{ explorations }`, the project's `limit` newest explorations (10 unless asked, 1 to 50, a number
+  outside clamped), oldest first, each as in the list. Read as the list is (another organization: 404).
+  Above the list, from two explorations on, "How explorations change" ("Jak zmieniają się
+  eksploracje") shows them as a table: when each started (opening its report), its steps, time,
+  cost, and new against repeated findings, each number with a bar against the largest in the table.
 - **For AI agents** (TEAM-29): two read-only MCP tools (`/api/m/agents/mcp`, beside
   `get_issue_tests` and `list_failing_tests`) let the next agent start from what earlier
   explorations found. `list_explorations { projectKey, limit? }` lists the project's explorations
@@ -616,12 +624,15 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   `finishedAt` (when the job ended, else the start plus the run's `durationMs`), the run's `status`,
   the `goal`, the `account` it started signed in as (the job's `session`: a name only), how many
   `steps` it ran (also those not kept), how many `findings` the record keeps, `findingsNotKept`,
-  and `findingsWithIssue`, how many of them were filed as an issue the caller can see.
+  `findingsWithIssue`, how many of them were filed as an issue the caller can see, `costUsd`, and
+  `newFindings` and `repeatedFindings` ("Exploration metrics" below).
   `get_exploration { projectKey, runId }` (`runId` a number, or text that is one) returns the same
-  fields but the counts, plus `ended`, the agent's `summary`, `trimmed`, every `steps` entry
+  fields but `steps`, `findings`, `findingsNotKept` and `findingsWithIssue`, plus `ended`, the agent's
+  `summary`, `trimmed`, every `steps` entry
   (`index`, `title`, `instruction`, `status`, `summary`, `errorCode`), every finding as the report
   orders them (`key`, `kind`, `severity`, `title`, `expected`, `actual`, `reproduction`, `path`,
-  `step`, and `issueKey`, the issue it was filed as when the caller sees it), and `librarySteps`,
+  `step`, `issueKey`, the issue it was filed as when the caller sees it, and `repeated`, whether an
+  earlier exploration of the project reported it already), and `librarySteps`,
   the library steps first saved from its steps (`id`, `kind`, `title`, `version`, `stepIndex`).
   Both read as the run's page does: whoever sees the project in their own organization (another
   organization's project, also one of the same key, and a private project the caller is not in,
@@ -685,6 +696,38 @@ discovered again, and a finding already reported is not reported again.
   brief. Only an exploration takes it.
 - **In the report**: the run's page shows it folded under "Knowledge from earlier runs" ("Wiedza z
   poprzednich przebiegów"), as plain text, to anyone who sees the project.
+- **Paths that may be broken**: a known path whose last use failed ("Known paths that may no longer
+  work" below) ends with ` (may be broken: it failed the last time it was used)`, after the cut of its
+  title to 200 characters, so the agent tries it knowing it may fail, and reports it if it does.
+
+### Exploration metrics
+
+How explorations of a project change from run to run (TEAM-29, `modules/e2e/src/metrics.rs`): each
+exploration in the list, the trend and the MCP tools says
+
+- **`steps`**: the steps the agent ran, those a record over 2 MB did not keep included;
+- **`durationMs`**: how long the run took;
+- **`costUsd`**: what its model cost: what its job's model cost the organization
+  (`e2e_job.model_cost_usd`, the report's tokens at the provider's prices, `jobs::charge_model`),
+  else what the report says (`e2e_run.cost_usd`), else nothing; a charge of nothing (no step ran on
+  the organization's model, the suite's own did) gives way to the report's figure. The job's charge
+  comes first because e2e reads the cost of an OpenRouter call from `usage.cost` alone (`readCost`,
+  `dist/agent/model/sdk.js` of `@e2e-dev/core` 0.26.1), while OpenRouter counts a call made with the
+  customer's own key at the provider (BYOK, `is_byok: true`) as that cost plus
+  `upstream_inference_cost` (https://openrouter.ai/docs/cookbook/evaluate-and-optimize/replay-production-prompts;
+  the usage object's fields: https://openrouter.ai/docs/cookbook/administration/usage-accounting), so
+  the report's figure can leave the provider's charge out. The run's own page still shows the run's
+  `costUsd` (the report's figure, else the charge, `jobs::tie_run`);
+- **`newFindings` and `repeatedFindings`**: of the findings the record keeps (kind `issue` or
+  `warning`), those no earlier exploration of the project reported and those one did. A finding is
+  known across runs by its title and its path (`brief::finding_identity`), each as one line, secrets
+  named, case aside, and never cut as the brief cuts a long line, so the same title at another path
+  is another finding, however long the title. Earlier is by when the runs started (`started_at`, then id), whatever
+  order their reports arrived in, and covers every earlier exploration of the project, not only the
+  20 the brief reads nor those on a page. The two add up to the kept findings: one without a title,
+  which nothing can match, is new, and so is one a run reported twice that no earlier run had;
+  findings a record over 2 MB did not keep are neither. They are counted from the records on each
+  read, so a run posted late, or deleted, changes the counts of those after it.
 
 ## Scenarios from an exploration
 
@@ -868,7 +911,8 @@ Tests page, and the save dialog of an exploration's report).
   the editor sends the version it opened at and says when another is saved meanwhile, a restore the
   version it showed; left out, the text goes over the latest) and deletes one (with its versions; 409 for the login step, and 409 "This step is used in
   scenarios of the library (N)…" while a scenario uses it); each step says in `usedIn` how many
-  scenarios use it, which the editor warns of ("Used in N scenarios"); `GET /library/steps/{id}/revisions`
+  scenarios use it, which the editor warns of ("Used in N scenarios"), and in `staleAt` and
+  `staleRunId` whether its last use failed ("Known paths that may no longer work" below); `GET /library/steps/{id}/revisions`
   lists its versions, newest first. Restoring a version is a `PUT` of its text: it becomes the newest.
   A change emits `e2e.library` to the project's open pages.
 - **Duplicates, without a model.** `POST /projects/{key}/library/steps/similar` `[{ title,
@@ -933,6 +977,39 @@ Tests page, and the save dialog of an exploration's report).
   will not run) and `sign_in`. The editor
   shows `{{NAME}}` as a chip and warns that a secret typed into a plain text field shows in
   screenshots and the recording.
+
+### Known paths that may no longer work
+
+A step of the library whose last use failed is marked, until a later use passes (TEAM-29,
+`modules/e2e/src/stale.rs`).
+
+- **A use** is a step that ran as the library step: each step of a scenario's run, by the library
+  step it ran as (`e2e_library_run_step.step_id`, noted when the run's report arrives,
+  `library_scenarios::record_step_results`); and a step of an exploration whose title, folded as the
+  library compares texts (`library::fold`, its secrets named first), is that of one of the project's
+  own steps (kind `act`), noted when the exploration's report is stored. The planner of `e2e explore`
+  names each step "the area or flow as a heading of two to five words" (`dist/explore/plan.js`) and
+  reads no instructions of team-hub's, so the title is all that links one of its steps to a library
+  step; a step only like one is no use of it, since a wrong mark would tell the next agent that a
+  working path is broken. The built-in login and upload steps are marked by scenarios' runs only:
+  their titles are templates.
+- **Only a verdict on the path counts**: `passed` clears the mark and `failed` sets it (for an
+  exploration's step, "a charter the application would not let you carry out at all",
+  `dist/explore/executor.js`). `blocked` (a credential, the environment or a limit stopped the step
+  before a product verdict, e2e's `docs/agent-steps.mdx`), `exhausted`, `timed-out`, `cancelled` and
+  `not-run` change nothing. Each use counts at the time it started (else its run's or job's start),
+  and one older than the newest verdict kept changes nothing, so a report that arrives late cannot
+  undo a newer one.
+- **Before the marks were kept**: the migration that adds them marks each step by the newest use of
+  it in a scenario's run that passed or failed (`stale::BACKFILL`); explorations from before are not
+  read again.
+- **Kept on the step**: `e2e_library_step.verdict_at` (the newest verdict's time), `stale_at` (when
+  the failed use was, while it is the newest) and `stale_run_id` (its run; `ON DELETE SET NULL`: the
+  mark stays when the run goes). The mark is no change of the step: its `version` and `updatedAt`
+  stay, and changing its text keeps the mark; only a use that passes clears it. A mark set or cleared
+  emits `e2e.library`.
+- **Shown** in the library as "stale" ("nieaktualny") with when it failed and a link to that run,
+  and in the brief of the next exploration ("What the next exploration starts with").
 
 ## Test files
 

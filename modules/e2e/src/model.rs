@@ -202,6 +202,15 @@ pub(crate) fn count_at(path: &str) -> String {
     format!("(CASE json_type(r.explore, '{path}') WHEN 'integer' THEN max(0, json_extract(r.explore, '{path}')) ELSE 0 END)")
 }
 
+/// The newest job of the run aliased `r`, as `j`: an exploration's own.
+pub(crate) const NEWEST_JOB: &str = "LEFT JOIN e2e_job j ON j.id = (SELECT max(x.id) FROM e2e_job x WHERE x.run_id = r.id)";
+
+/// What an exploration's model cost, as SQL over `r` and its newest job `j` (`NEWEST_JOB`): what the
+/// job's model cost the organization at the provider's prices (`jobs::charge_model`), else what the
+/// report says (`metrics.rs` tells why). A charge of nothing (no step ran on the organization's
+/// model: the suite's own ran) gives way to the report's figure, and stays when there is none.
+pub(crate) const EXPLORATION_COST: &str = "coalesce(nullif(j.model_cost_usd, 0), r.cost_usd, j.model_cost_usd)";
+
 /// A page of a project's explorations, as the runs list orders them (newest first): at most
 /// `limit`, those before the run `before` when one is given, and whether older ones are left.
 pub fn project_explorations(connection: &Connection, project_id: Id, before: Option<Id>, limit: i64) -> ApiResult<(Vec<E2eExploration>, bool)> {
@@ -217,8 +226,8 @@ pub fn project_explorations(connection: &Connection, project_id: Id, before: Opt
                     CASE json_type(r.explore, '$.ended') WHEN 'text' THEN json_extract(r.explore, '$.ended') END,
                     {issues}, {warnings}, {lost_findings},
                     (CASE json_type(r.explore, '$.steps') WHEN 'array' THEN json_array_length(r.explore, '$.steps') ELSE 0 END) + {lost_steps},
-                    r.status, r.cost_usd
-             FROM e2e_run r
+                    r.status, {EXPLORATION_COST}, r.duration_ms
+             FROM e2e_run r {NEWEST_JOB}
              WHERE r.project_id = ?1 AND {IS_EXPLORATION} {after}
              ORDER BY r.started_at DESC, r.id DESC LIMIT ?2",
             issues = findings_of_kind("issue"),
@@ -240,7 +249,11 @@ pub fn project_explorations(connection: &Connection, project_id: Id, before: Opt
                 findings_not_kept: row.get(6)?,
                 steps: row.get(7)?,
                 status: E2eRunStatus::parse(&status).unwrap_or(E2eRunStatus::Failed),
+                duration_ms: row.get(10)?,
                 cost_usd: row.get(9)?,
+                // Filled in by `metrics::fill`, which reads the project's earlier explorations.
+                new_findings: 0,
+                repeated_findings: 0,
             })
         },
     )?;

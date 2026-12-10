@@ -746,4 +746,17 @@ export const polish: Record<string, string> = {
   'The result differs from the expected file {name}:': 'Wynik różni się od pliku {name}:',
   'No result to compare with the expected file {name}:': 'Brak wyniku do porównania z plikiem oczekiwanym {name}:',
   'The result could not be compared with the expected file {name}:': 'Nie udało się porównać wyniku z plikiem oczekiwanym {name}:',
+  // How explorations change from run to run, and known paths that may no longer work (TEAM-29).
+  '{new} new, {repeated} repeated': 'nowe: {new}, powtórzone: {repeated}',
+  'Repeated: an earlier exploration of the project reported it already (same title and path).':
+    'Powtórzone: zgłosiła je już wcześniejsza eksploracja projektu (ten sam tytuł i ścieżka).',
+  'How explorations change': 'Jak zmieniają się eksploracje',
+  'The last {count} explorations, oldest first': 'Ostatnie eksploracje ({count}), od najstarszej',
+  Time: 'Czas',
+  Cost: 'Koszt',
+  'New / repeated findings': 'Znaleziska nowe / powtórzone',
+  stale: 'nieaktualny',
+  'failed run': 'nieudany przebieg',
+  'It failed the last time it was used, on {date}: the path may no longer work. The mark goes once a later use passes.':
+    'Przy ostatnim użyciu, {date}, nie powiódł się: ta ścieżka może już nie działać. Oznaczenie zniknie, gdy kolejne użycie się powiedzie.',
 };

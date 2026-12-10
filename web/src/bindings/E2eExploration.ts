@@ -29,4 +29,18 @@ findingsNotKept: number,
 /**
  * The steps the agent ran, also those the run did not keep.
  */
-steps: number, status: E2eRunStatus, costUsd: number | null, };
+steps: number, status: E2eRunStatus, 
+/**
+ * How long it ran.
+ */
+durationMs: number | null, 
+/**
+ * What its model cost: what the job's model cost the organization, else what the report says
+ * (`metrics.rs`).
+ */
+costUsd: number | null, 
+/**
+ * Of the kept findings, those no earlier exploration of the project reported (by title and
+ * path, `metrics.rs`) and those one did; together, `issues` and `warnings`.
+ */
+newFindings: number, repeatedFindings: number, };

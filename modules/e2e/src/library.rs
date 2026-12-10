@@ -709,7 +709,7 @@ fn title_from(instruction: &str) -> String {
 // ---------- the rows ----------
 
 const STEP_COLUMNS: &str = "s.id, s.kind, s.title, s.instruction, s.version, s.source_run_id, s.source_step_index, s.created_at, s.updated_at, u.name, s.project_id,
-     (SELECT count(DISTINCT ss.scenario_id) FROM e2e_library_scenario_step ss WHERE ss.step_id = s.id)";
+     (SELECT count(DISTINCT ss.scenario_id) FROM e2e_library_scenario_step ss WHERE ss.step_id = s.id), s.stale_at, s.stale_run_id";
 
 fn map_step(row: &rusqlite::Row) -> rusqlite::Result<(E2eLibraryStep, Id)> {
     let kind: String = row.get(1)?;
@@ -727,6 +727,8 @@ fn map_step(row: &rusqlite::Row) -> rusqlite::Result<(E2eLibraryStep, Id)> {
             updated_at: row.get(8)?,
             updated_by: row.get(9)?,
             used_in: row.get(11)?,
+            stale_at: row.get(12)?,
+            stale_run_id: row.get(13)?,
         },
         row.get(10)?,
     ))
@@ -846,7 +848,7 @@ fn change_text(tx: &Tx, step_id: Id, title: &str, instruction: &str) -> ApiResul
 }
 
 /// Open pages of the project's library hear that it changed; what changed is read again.
-fn announce(tx: &Tx, project_id: Id, step_ids: &[Id]) -> ApiResult<()> {
+pub(crate) fn announce(tx: &Tx, project_id: Id, step_ids: &[Id]) -> ApiResult<()> {
     tx.emit("e2e.library", Some(project_id), None, json!({ "stepIds": step_ids }))
 }
 

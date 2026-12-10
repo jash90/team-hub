@@ -375,7 +375,24 @@ pub struct E2eExploration {
     /// The steps the agent ran, also those the run did not keep.
     pub steps: i64,
     pub status: E2eRunStatus,
+    /// How long it ran.
+    pub duration_ms: Option<i64>,
+    /// What its model cost: what the job's model cost the organization, else what the report says
+    /// (`metrics.rs`).
     pub cost_usd: Option<f64>,
+    /// Of the kept findings, those no earlier exploration of the project reported (by title and
+    /// path, `metrics.rs`) and those one did; together, `issues` and `warnings`.
+    pub new_findings: i64,
+    pub repeated_findings: i64,
+}
+
+/// The project's newest explorations, oldest first (`GET /projects/{key}/explorations/trend`): how
+/// steps, time, cost and new findings go from run to run.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eExplorationTrend {
+    pub explorations: Vec<E2eExploration>,
 }
 
 /// A page of a project's explorations, newest first; `more` when older ones are left
@@ -1246,6 +1263,11 @@ pub struct E2eLibraryStep {
     /// How many scenarios of the library use it: a change to it changes each of them, and it is
     /// not deleted while any does.
     pub used_in: i64,
+    /// When its last use, in a scenario's run or an exploration, failed: the path may no longer
+    /// work (`stale.rs`). None once a later use passed, or before any failed.
+    pub stale_at: Option<String>,
+    /// The run of that failed use, while it is kept.
+    pub stale_run_id: Option<Id>,
 }
 
 /// A project's library (`GET /projects/{key}/library/steps`): its steps, oldest first, the names
