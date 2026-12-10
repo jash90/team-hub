@@ -262,16 +262,19 @@ async fn counts_are_kept_until_the_projects_explorations_or_secrets_change() {
     let late = counted(web);
     assert_eq!((of(&late, earliest), of(&late, first)), ((1, 0), (5, 1)));
 
-    // Deleted, it no longer counts.
+    // Deleted, and another run stored under its id, started when it did, before the counts are read
+    // again: that run is not taken for the deleted one.
     admin.delete(&format!("/runs/{earliest}")).await;
-    let deleted = counted(web);
-    assert!(!deleted.contains_key(&earliest));
-    assert_eq!(of(&deleted, first), (6, 0));
-
-    // Another run stored under the deleted one's id, started when it did, is not taken for it.
     let again = exploration(&dev, "/projects/WEB/runs", "again", "2026-12-08T08:00:00.000Z", Some(json!([finding("a-1", "issue", "Search ignores accents", None)]))).await;
     assert_eq!(again, earliest, "the id of the newest run is given again once it is deleted");
     let stored_again = counted(web);
+    assert!(!Arc::ptr_eq(&late, &stored_again));
     assert_eq!((of(&stored_again, again), of(&stored_again, first)), ((1, 0), (6, 0)));
-    assert_eq!(counts(&viewer.get("/projects/WEB/explorations").await, "explorations", "id"), vec![(third, 0, 2), (second, 1, 0), (first, 6, 0), (again, 1, 0)]);
+
+    // Deleted, it no longer counts.
+    admin.delete(&format!("/runs/{again}")).await;
+    let deleted = counted(web);
+    assert!(!deleted.contains_key(&again));
+    assert_eq!(of(&deleted, first), (6, 0));
+    assert_eq!(counts(&viewer.get("/projects/WEB/explorations").await, "explorations", "id"), vec![(third, 0, 2), (second, 1, 0), (first, 6, 0)]);
 }
