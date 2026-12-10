@@ -31,7 +31,8 @@ async fn hub_on(app: App) -> Hub {
     let dev = person(&app, "Daria Dev", Role::Member);
     let runner = person(&app, "Robert Runner", Role::Member);
     project(&app, &admin, "WEB", false);
-    admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/shop", "directory": "e2e" })).await;
+    // `bare_app` has no module that reaches a repository: the repository is kept for people's own runners (TEAM-96).
+    admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/shop", "directory": "e2e", "ownRunnersOnly": true })).await;
 
     Hub { app, dev, runner }
 }

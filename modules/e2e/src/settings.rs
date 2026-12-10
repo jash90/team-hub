@@ -76,6 +76,10 @@ pub struct SettingsInput {
     pub app_url: Option<Option<String>>,
     /// The project's test accounts, all of them: what is sent replaces what is stored.
     pub accounts: Option<Vec<E2eAccountInput>>,
+    /// The administrator keeps a new `repo` that no GitHub App installation of the organization
+    /// reaches in this project (TEAM-96), knowing that only people's own runners and the desktop
+    /// app, which clone it as a person, can test it. Without it such a repository is refused.
+    pub own_runners_only: bool,
 }
 
 fn defaults() -> E2eSettings {
@@ -95,6 +99,7 @@ fn defaults() -> E2eSettings {
         accounts: Vec::new(),
         former_account_secrets: Vec::new(),
         may_need_own_suite: true,
+        repo_unreachable: false,
     }
 }
 
@@ -254,6 +259,7 @@ pub fn load(connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
                 accounts: Vec::new(),
                 former_account_secrets: Vec::new(),
                 may_need_own_suite: true,
+                repo_unreachable: false,
             }, accounts))
         },
     )?;
@@ -289,8 +295,52 @@ pub fn load_with_project_repo(app: &App, connection: &Connection, project_id: Id
         Some(repo) => !crate::jobs::known_suite(connection, project_id, repo)?,
         None => true,
     };
+    settings.repo_unreachable = match &settings.repo {
+        Some(repo) => !app.repository_reachable(connection, project_id, repo)?,
+        None => false,
+    };
 
     Ok(settings)
+}
+
+/// Why a repository saved in the Tests settings is refused (TEAM-96): no GitHub App installation
+/// of the organization reaches it in this project, so a runner without a person's own git access
+/// could not clone it, and every job in it would fail when claimed.
+pub const UNREACHABLE_REPO: &str = "repo_unreachable";
+
+/// Refuses a new `repo` that the project's runners could not be given a token for
+/// (`App::repository_reachable`), unless the administrator keeps it for people's own runners
+/// (`own_runners_only`). Only a repository that changes is checked: one saved before stays
+/// (the page warns about it, `E2eSettings::repo_unreachable`), and so do an empty field, which
+/// tests the project's own repository, and a repository connected to the project (`known`),
+/// which its settings already chose; the page warns about those too while nothing reaches them.
+fn check_reachable(
+    app: &App,
+    connection: &Connection,
+    project_id: Id,
+    known: &[ProjectRepository],
+    saved: Option<&str>,
+    repo: Option<&str>,
+    own_runners_only: bool,
+) -> ApiResult<()> {
+    let Some(repo) = repo else { return Ok(()) };
+    let same = |other: &str| other.eq_ignore_ascii_case(repo);
+
+    if own_runners_only
+        || saved.is_some_and(same)
+        || known.iter().any(|known| same(&known.full_name))
+        || app.repository_reachable(connection, project_id, repo)?
+    {
+        return Ok(());
+    }
+
+    Err(ApiError::new(
+        axum::http::StatusCode::BAD_REQUEST,
+        UNREACHABLE_REPO,
+        format!(
+            "No GitHub App installation of the organization reaches {repo} in this project, so a shared runner gets nothing to clone it with; connect the repository in the project's GitHub settings, or leave the field empty"
+        ),
+    ))
 }
 
 /// The values of the project's secrets, by name: for the runner that claims a job, and for the step
@@ -803,6 +853,7 @@ pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &Sett
     let current = load_with_project_repo(app, tx, access.id)?;
     let sealed = sealed_values(tx, access.id)?;
     let mut settings = merged(current.clone(), input, &known)?;
+    check_reachable(app, tx, access.id, &known, current.repo.as_deref(), settings.repo.as_deref(), input.own_runners_only)?;
 
     if let Some(accounts) = &input.accounts {
         settings.accounts = save_accounts(app, tx, access.id, &current.accounts, &migrated, &checked_accounts(accounts)?)?;

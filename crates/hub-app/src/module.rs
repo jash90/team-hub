@@ -463,6 +463,14 @@ pub trait Module: Send + Sync + 'static {
         None
     }
 
+    /// Whether this module could give a token for `repo` (`owner/name`) in the project
+    /// (`repository_token`), decided from what it has stored, without asking the code host:
+    /// `Some(Ok(false))` when it gives tokens but not for that one, `None` when it gives none.
+    /// Other modules ask through `App::repository_reachable`, inside a write too.
+    fn repository_reachable(&self, _connection: &Connection, _project_id: Id, _repo: &str) -> Option<ApiResult<bool>> {
+        None
+    }
+
     /// Where the repositories this module connects to the project are cloned from as
     /// `<base>/owner/name.git` (e.g. `https://github.com`), so a runner is told it with its work
     /// instead of being set up with it; other modules ask through `App::git_base`.

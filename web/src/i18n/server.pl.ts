@@ -999,6 +999,8 @@ export const patterns: Record<string, string> = {
     'Żadna instalacja aplikacji GitHub nie sięga do {repo} w tym projekcie, więc runner nie dostaje dostępu do gita dla tego uruchomienia; połącz repozytorium przez aplikację GitHub i uruchom ponownie',
   'No GitHub App installation reaches {repo} in this project, so the runner gets nothing to clone it with; connect the repository through the GitHub App, then run the tests again':
     'Żadna instalacja aplikacji GitHub nie sięga do {repo} w tym projekcie, więc runner nie ma czym go sklonować; połącz repozytorium przez aplikację GitHub i uruchom testy ponownie',
+  "No GitHub App installation of the organization reaches {repo} in this project, so a shared runner gets nothing to clone it with; connect the repository in the project's GitHub settings, or leave the field empty":
+    'Żadna instalacja aplikacji GitHub organizacji nie sięga do {repo} w tym projekcie, więc wspólny runner nie ma czym go sklonować; połącz repozytorium w ustawieniach GitHub projektu albo zostaw pole puste',
   '{repo} is not connected to this project through the GitHub App, so its branches cannot be listed':
     'Repozytorium {repo} nie jest połączone z tym projektem przez aplikację GitHub, więc nie można pobrać listy jego branchy',
   'GitHub answered {status} when the grant was revoked': 'GitHub odpowiedział kodem {status} przy cofaniu autoryzacji',

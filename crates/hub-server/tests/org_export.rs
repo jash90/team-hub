@@ -244,6 +244,8 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
             "/api/m/e2e/projects/WEB/settings",
             json!({
                 "repo": "acme/shop",
+                // No GitHub App installation reaches it here: kept for people's own runners (TEAM-96).
+                "ownRunnersOnly": true,
                 "secrets": { "SHOP_PASSWORD": "e2e-secret-value-4711" },
                 // A test account's password is sealed for the account (TEAM-89); its login is plain text.
                 "accounts": [{ "name": "admin", "login": "ada@example.test", "password": "e2e-account-password-4711" }],

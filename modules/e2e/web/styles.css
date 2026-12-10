@@ -2055,6 +2055,21 @@
 
 /* ---------- the settings of a project's tests ---------- */
 
+/* A repository no GitHub App installation reaches, refused at save (TEAM-96): the message, then the way to keep it. */
+.e2e-repo-refusal {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.e2e-repo-refusal-keep {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .e2e-settings-group {
   display: flex;
   flex-direction: column;

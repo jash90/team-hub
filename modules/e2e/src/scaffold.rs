@@ -393,6 +393,7 @@ export default {
             accounts,
             former_account_secrets: Vec::new(),
             may_need_own_suite: true,
+            repo_unreachable: false,
         }
     }
 
@@ -466,6 +467,7 @@ export default {
             accounts: Vec::new(),
             former_account_secrets: Vec::new(),
             may_need_own_suite: true,
+            repo_unreachable: false,
         };
 
         assert_eq!(folder_of(&settings), "e2e");

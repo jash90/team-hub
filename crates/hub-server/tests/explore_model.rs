@@ -30,7 +30,8 @@ async fn scene() -> Scene {
     let mut admin = Client::new(build_router(app.clone()));
     admin.setup(false).await;
     admin.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
-    admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/shop", "ref": "main", "appUrl": "http://127.0.0.1:4173/shop" })).await;
+    // No GitHub App installation reaches it here: kept for people's own runners (TEAM-96).
+    admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/shop", "ref": "main", "appUrl": "http://127.0.0.1:4173/shop", "ownRunnersOnly": true })).await;
     // A listing of the repository's tests by a list job of it: its explorations go to any runner that
     // explores, not only to one that makes a suite of its own (TEAM-24).
     app.db
