@@ -9,7 +9,7 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
-use common::{person, project, test_app_also, with_suite, Client};
+use common::{connect_repo, person, project, test_app_also, with_suite, Client};
 use hub_app::{ApiResult, App, ModelPrices, Module, ModuleMeta, OrgModel};
 use hub_core::{Id, Role};
 use hub_mod_e2e::brief::STALE_NOTE;
@@ -71,6 +71,7 @@ async fn hub() -> Hub {
         project(&app, &admin, key, false);
     }
     admin.put_json("/projects/WEB/settings", json!({ "appUrl": APP_URL, "accounts": [{ "name": "admin", "login": "ada@example.test", "password": "correct horse battery" }] })).await;
+    connect_repo(&app, "APP", "acme/app");
     admin.put_json("/projects/APP/settings", json!({ "repo": "acme/app", "appUrl": APP_URL })).await;
     with_suite(&app, "APP");
 

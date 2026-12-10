@@ -9,7 +9,7 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
-use common::{member, person, person_in, project, test_app_with, with_suite, Client, CodeHost};
+use common::{connect_repo, member, person, person_in, project, test_app_with, with_suite, Client, CodeHost};
 use hub_app::App;
 use hub_core::{ProjectRole, Role};
 use hub_mod_e2e::file_chooser::FILE_CHOOSER_HINT;
@@ -36,6 +36,7 @@ async fn hub() -> Hub {
     let viewer = person(&app, "Wanda Viewer", Role::Member);
     project(&app, &admin, "WEB", false);
     member(&app, &admin, "WEB", &viewer, ProjectRole::Viewer);
+    connect_repo(&app, "WEB", "acme/shop");
     admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/shop", "ref": "main", "appUrl": "http://127.0.0.1:4173/shop" })).await;
     with_suite(&app, "WEB");
 

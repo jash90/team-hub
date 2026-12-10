@@ -5,7 +5,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{bare_app, person, project, test_app, Client};
+use common::{bare_app, connect_repo, person, project, test_app, Client};
 use hub_app::{Actor, App, Module};
 use hub_core::Role;
 use hub_mod_e2e::E2eModule;
@@ -23,14 +23,21 @@ struct Hub {
 }
 
 async fn hub() -> Hub {
-    hub_on(test_app()).await
+    hub_on(test_app(), true).await
 }
 
-async fn hub_on(app: App) -> Hub {
+/// With `connected`, acme/shop is connected to WEB in the stand-in code host, which then gives a
+/// token for it at claim (TEAM-103); `bare_app` has no code host to connect it in.
+async fn hub_on(app: App, connected: bool) -> Hub {
     let admin = person(&app, "Ada Admin", Role::Admin);
     let dev = person(&app, "Daria Dev", Role::Member);
     let runner = person(&app, "Robert Runner", Role::Member);
     project(&app, &admin, "WEB", false);
+
+    if connected {
+        connect_repo(&app, "WEB", "acme/shop");
+    }
+
     // `bare_app` has no module that reaches a repository: the repository is kept for people's own runners (TEAM-96).
     admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/shop", "directory": "e2e", "ownRunnersOnly": true })).await;
 
@@ -201,7 +208,7 @@ async fn what_e2e_list_really_prints_is_taken_as_it_is() {
 
 #[tokio::test]
 async fn branches_are_listed_by_the_module_that_connects_the_repository_the_default_first() {
-    let alone = hub_on(bare_app()).await;
+    let alone = hub_on(bare_app(), false).await;
     let without = alone.dev.get("/projects/WEB/branches").await;
     assert_eq!(without["available"], false, "nobody lists them: the ref is typed");
     assert!(without["reason"].as_str().unwrap().contains("not connected"), "{without}");

@@ -6,7 +6,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{member, person, person_in, project, switch_module, test_app, with_suite, Client};
+use common::{connect_repo, member, person, person_in, project, switch_module, test_app, with_suite, Client};
 use hub_app::{ApiResult, App, Module};
 use hub_core::{ProjectRole, Role};
 use hub_mod_e2e::E2eModule;
@@ -39,6 +39,7 @@ async fn hub() -> Hub {
     let viewer = person(&app, "Wanda Viewer", Role::Member);
     project(&app, &admin, "WEB", false);
     member(&app, &admin, "WEB", &viewer, ProjectRole::Viewer);
+    connect_repo(&app, "WEB", "acme/shop");
     admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/shop", "appUrl": APP_URL })).await;
     with_suite(&app, "WEB");
 

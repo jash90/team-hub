@@ -7,7 +7,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{member, person, person_in, project, test_app, with_suite, Client};
+use common::{connect_repo, member, person, person_in, project, test_app, with_suite, Client};
 use hub_app::{App, Module};
 use hub_core::{ProjectRole, Role};
 use hub_mod_e2e::metrics::{MAX_TREND, TREND_SHOWN};
@@ -34,6 +34,7 @@ async fn hub() -> Hub {
 
     for key in ["WEB", "APP"] {
         project(&app, &admin, key, false);
+        connect_repo(&app, key, &format!("acme/{}", key.to_lowercase()));
         admin.put_json(&format!("/projects/{key}/settings"), json!({ "repo": format!("acme/{}", key.to_lowercase()), "appUrl": APP_URL })).await;
         with_suite(&app, key);
     }

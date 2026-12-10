@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
-use common::{bare_app, events, member, person, project, switch_module, test_app, test_app_with, Client, CodeHost};
+use common::{bare_app, connect_repo, events, member, person, project, switch_module, test_app, test_app_with, Client, CodeHost};
 use hub_app::{App, Module};
 use hub_core::{Id, ProjectRole, Role};
 use hub_mod_e2e::{artifacts, jobs, E2eModule};
@@ -43,6 +43,7 @@ async fn hub_on(app: App) -> Hub {
     let viewer = person(&app, "Wanda Viewer", Role::Member);
     project(&app, &admin, "WEB", false);
     member(&app, &admin, "WEB", &viewer, ProjectRole::Viewer);
+    connect_repo(&app, "WEB", "acme/shop");
     admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/shop" })).await;
 
     Hub { app, admin, dev, runner, viewer }
@@ -112,6 +113,7 @@ async fn settings_start_from_defaults_and_only_an_administrator_changes_them() {
 
     assert_eq!(dev.refused(Method::PUT, "/projects/NEW/settings", Some(json!({ "repo": "acme/shop" }))).await.0, StatusCode::FORBIDDEN);
 
+    connect_repo(&app, "NEW", "acme/shop");
     let saved = admin
         .put_json(
             "/projects/NEW/settings",
@@ -122,7 +124,7 @@ async fn settings_start_from_defaults_and_only_an_administrator_changes_them() {
         .await;
     assert_eq!(
         saved,
-        json!({ "repo": "acme/shop", "projectRepo": null, "ref": "release/2", "directory": "e2e", "installCommand": "pnpm install --frozen-lockfile",
+        json!({ "repo": "acme/shop", "projectRepo": "acme/shop", "ref": "release/2", "directory": "e2e", "installCommand": "pnpm install --frozen-lockfile",
                 "runArgs": "--workers 2", "video": "retain-on-failure", "trace": "off", "env": { "APP_URL": "https://staging.example.com" },
                 "secretNames": [], "timeoutMinutes": 45, "appUrl": null, "accounts": [], "formerAccountSecrets": [], "mayNeedOwnSuite": true, "repoUnreachable": false })
     );
@@ -172,6 +174,7 @@ async fn a_repository_no_installation_reaches_is_refused_unless_kept_for_peoples
     assert_eq!((untouched["repo"].clone(), untouched["timeoutMinutes"].clone()), (Value::Null, json!(30)));
 
     // One an installation reaches is saved, in any case; so is an empty field (the project's own repository).
+    connect_repo(&app, "NEW", "acme/shop");
     let reached = admin.put_json("/projects/NEW/settings", json!({ "repo": "Acme/Shop" })).await;
     assert_eq!((reached["repo"].as_str(), reached["repoUnreachable"].as_bool()), (Some("Acme/Shop"), Some(false)));
     let empty = admin.put_json("/projects/NEW/settings", json!({ "repo": null })).await;
@@ -193,6 +196,41 @@ async fn a_repository_no_installation_reaches_is_refused_unless_kept_for_peoples
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(message.contains("reaches other/admin"), "{message}");
     assert_eq!(dev.get("/projects/NEW/settings").await["repo"], "Other/Shop");
+}
+
+/// TEAM-103: being connected to the project is not enough. The code host gives a token only for
+/// a repository both connected and reached by the App, so a connected one it does not reach is
+/// refused too, naming what is missing, and one it reaches is refused until it is connected.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connected_repository_no_installation_reaches_is_refused_too() {
+    let Hub { app, admin, dev, .. } = hub().await;
+    project(&app, &admin, "NEW", false);
+    connect_repo(&app, "NEW", "other/shop");
+    let refusal = "other/shop is connected to this project, but no GitHub App installation of the organization reaches it, so a shared runner gets nothing to clone it with; install the organization's GitHub App on the repository, or lift the installation's suspension";
+
+    // Connected, but no installation reaches it: refused with what is missing, and nothing is stored.
+    let (status, body) = admin.send(Method::PUT, "/projects/NEW/settings", Some(json!({ "repo": "Other/Shop", "timeoutMinutes": 50 }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        (body["error"]["code"].as_str(), body["error"]["message"].as_str()),
+        (Some("repo_unreachable"), Some(refusal.replace("other/shop", "Other/Shop").as_str()))
+    );
+    let untouched = dev.get("/projects/NEW/settings").await;
+    assert_eq!((untouched["repo"].clone(), untouched["projectRepo"].clone(), untouched["timeoutMinutes"].clone()), (Value::Null, json!("other/shop"), json!(30)));
+
+    // A repository the App reaches but that is connected to another project only is refused as not connected here.
+    let (status, message) = admin.refused(Method::PUT, "/projects/NEW/settings", Some(json!({ "repo": "acme/shop" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.starts_with("No GitHub App installation of the organization reaches acme/shop in this project"), "{message}");
+
+    // Kept for people's own runners, the connected one is saved, and the settings say nothing reaches it.
+    let kept = admin.put_json("/projects/NEW/settings", json!({ "repo": "other/shop", "ownRunnersOnly": true })).await;
+    assert_eq!((kept["repo"].as_str(), kept["repoUnreachable"].as_bool()), (Some("other/shop"), Some(true)));
+
+    // Connected and reached: saved, with nothing to warn about.
+    connect_repo(&app, "NEW", "acme/shop-new");
+    let reached = admin.put_json("/projects/NEW/settings", json!({ "repo": "acme/shop-new" })).await;
+    assert_eq!((reached["repo"].as_str(), reached["repoUnreachable"].as_bool()), (Some("acme/shop-new"), Some(false)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -316,6 +354,7 @@ async fn a_job_is_queued_by_a_member_with_the_projects_defaults() {
 async fn a_runner_claims_the_oldest_job_it_may_run() {
     let Hub { app, admin, dev, runner, viewer } = hub().await;
     project(&app, &admin, "SEC", true);
+    connect_repo(&app, "SEC", "acme/vault");
     admin.put_json("/projects/SEC/settings", json!({ "repo": "acme/vault" })).await;
 
     let secret_job = admin.post("/projects/SEC/jobs", json!({})).await;
@@ -517,6 +556,7 @@ async fn a_job_whose_runner_went_quiet_fails() {
 async fn a_job_can_be_sent_to_one_runner_and_is_offered_to_no_other() {
     let Hub { app, admin, dev, runner, .. } = hub().await;
     project(&app, &admin, "API", false);
+    connect_repo(&app, "API", "acme/api");
     admin.put_json("/projects/API/settings", json!({ "repo": "acme/api" })).await;
 
     // Asking for a job is how a runner says it is there: a service of the team, and Daria's computer.
@@ -675,6 +715,7 @@ async fn a_service_of_ones_own_clones_as_its_owner_and_anybody_elses_job_with_a_
 async fn the_list_of_runners_shows_who_is_connected_and_what_they_carry_out() {
     let Hub { app, admin, dev, runner, viewer } = hub().await;
     project(&app, &admin, "SEC", true);
+    connect_repo(&app, "SEC", "acme/vault");
     admin.put_json("/projects/SEC/settings", json!({ "repo": "acme/vault" })).await;
 
     let open = dev.post("/projects/WEB/jobs", json!({ "ref": "fix/WEB-11" })).await;

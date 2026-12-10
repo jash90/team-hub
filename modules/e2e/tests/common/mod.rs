@@ -13,9 +13,10 @@ use hub_app::services::projects::{create_project, set_member, NewProject};
 use hub_app::services::search::search;
 use hub_app::services::users::{create_token, create_user, NewUser};
 use hub_app::{
-    access, Actor, ApiError, ApiResult, App, AuthUser, Config, FilesPullRequest, Module, ModuleMeta, OpenedFilesPullRequest, RepositoryBranch,
-    RepositoryBranches, RepositoryToken, UserToken,
+    access, Actor, ApiError, ApiResult, App, AuthUser, Config, FilesPullRequest, Module, ModuleMeta, OpenedFilesPullRequest, ProjectRepository,
+    RepositoryBranch, RepositoryBranches, RepositoryToken, UserToken,
 };
+use hub_app::db::{query_all, query_one};
 use hub_core::{Id, IssuePatch, NewIssue, ProjectRole, Role};
 use hub_mod_e2e::E2eModule;
 use rusqlite::Connection;
@@ -26,7 +27,9 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// Plays the part of the GitHub module: everybody has linked their GitHub account
 /// (`ghu_{user id}`) but the people in `unlinked`, the App reaches every repository of `acme`
-/// (`ghs_{repo}`), lists the branches of `acme/shop`, and opens pull requests of files in the
+/// connected to a project (`connect_repo`) and gives a token for it there (`ghs_{repo}`), as the
+/// GitHub module gives one only for a repository connected to the project (TEAM-103), lists the
+/// branches of `acme/shop`, and opens pull requests of files in the
 /// repositories of `acme` (`opened` keeps each request), unless `refusal` says why not. While
 /// `hold` is set, opening one waits until it is released (`release`), as a slow GitHub would;
 /// `asked` counts the pull requests asked for.
@@ -57,6 +60,11 @@ impl Module for CodeHost {
         ModuleMeta { id: "code-host", name: "Code host", description: "", version: "1", depends_on: &[], default_enabled: true }
     }
 
+    /// The repositories connected to each project, as the GitHub module's `gh_repo`.
+    fn migrations(&self) -> &'static [&'static str] {
+        &["CREATE TABLE code_host_repo (project_id INTEGER NOT NULL, full_name TEXT NOT NULL COLLATE NOCASE, UNIQUE (project_id, full_name))"]
+    }
+
     fn user_token(&self, _app: &App, user_id: Id) -> Option<ApiResult<Option<UserToken>>> {
         let linked = !self.unlinked.lock().unwrap().contains(&user_id);
 
@@ -67,14 +75,27 @@ impl Module for CodeHost {
         })))
     }
 
-    fn repository_token(&self, _app: &App, _project_id: Id, repo: &str) -> Option<ApiResult<RepositoryToken>> {
-        repo.starts_with("acme/").then(|| Ok(RepositoryToken { token: format!("ghs_{repo}"), expires_at: "2030-01-01T01:00:00Z".to_string() }))
+    /// The project's connected repositories (`connect_repo`), the first connected first, each with
+    /// `main` as its default branch.
+    fn project_repositories(&self, connection: &Connection, project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
+        query_all(connection, "SELECT full_name FROM code_host_repo WHERE project_id = ?1 ORDER BY rowid", [project_id], |row| {
+            Ok(ProjectRepository { full_name: row.get(0)?, default_branch: "main".to_string(), git_base: None })
+        })
+    }
+
+    fn repository_token(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<RepositoryToken>> {
+        match app.read(|connection| reached(connection, project_id, repo)) {
+            Ok(true) => Some(Ok(RepositoryToken { token: format!("ghs_{repo}"), expires_at: "2030-01-01T01:00:00Z".to_string() })),
+            Ok(false) => None,
+            Err(error) => Some(Err(error)),
+        }
     }
 
     /// What `repository_token` gives a token for, as the GitHub module tells it from its stored
-    /// installations (TEAM-96): any repository of `acme`, in any case, as GitHub's names are.
-    fn repository_reachable(&self, _connection: &Connection, _project_id: Id, repo: &str) -> Option<ApiResult<bool>> {
-        Some(Ok(repo.to_ascii_lowercase().starts_with("acme/")))
+    /// installations (TEAM-96): a repository of `acme` connected to the project, in any case, as
+    /// GitHub's names are (TEAM-103: being reached by the App alone is not enough).
+    fn repository_reachable(&self, connection: &Connection, project_id: Id, repo: &str) -> Option<ApiResult<bool>> {
+        Some(reached(connection, project_id, repo))
     }
 
     fn open_files_pull_request(&self, _app: &App, project_id: Id, request: &FilesPullRequest) -> Option<ApiResult<OpenedFilesPullRequest>> {
@@ -112,6 +133,32 @@ impl Module for CodeHost {
             Ok(RepositoryBranches { default_branch: Some("main".to_string()), branches, truncated: false })
         })
     }
+}
+
+/// Whether the stand-in GitHub App reaches `repo` in the project: a repository of `acme`,
+/// connected to the project (`connect_repo`).
+fn reached(connection: &Connection, project_id: Id, repo: &str) -> ApiResult<bool> {
+    if !repo.to_ascii_lowercase().starts_with("acme/") {
+        return Ok(false);
+    }
+
+    let connected: Option<i64> = query_one(connection, "SELECT 1 FROM code_host_repo WHERE project_id = ?1 AND full_name = ?2", (project_id, repo), |row| row.get(0))?;
+
+    Ok(connected.is_some())
+}
+
+/// Connects `full_name` to project `key` in the stand-in code host (`CodeHost`), as the project's
+/// GitHub settings do: the App then reaches it there when it is a repository of `acme`.
+pub fn connect_repo(app: &App, key: &str, full_name: &str) {
+    app.db
+        .write(|tx| {
+            tx.execute(
+                "INSERT OR IGNORE INTO code_host_repo (project_id, full_name) SELECT id, ?2 FROM project WHERE key = ?1",
+                (key, full_name),
+            )?;
+            Ok(())
+        })
+        .expect("a connected repository");
 }
 
 /// The application with this module and a stand-in code host (`CodeHost`).
