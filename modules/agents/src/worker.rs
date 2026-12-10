@@ -3,7 +3,7 @@
 //! change anything else. Model calls block for a long time, so this lives on threads of its
 //! own, never on the worker pool.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -57,8 +57,8 @@ fn status(app: &App, id: Id, kind: AgentEventKind, text: &str) -> ApiResult<()> 
 /// The organizations the server is carrying out a run for, and when each was last served.
 #[derive(Default)]
 struct Turns {
-    /// At most one run of an organization is carried out at a time.
-    busy: HashSet<Id>,
+    /// The run of each organization being carried out: at most one at a time.
+    busy: HashMap<Id, Id>,
     /// The turn an organization was last served in; one never served has none.
     served: HashMap<Id, u64>,
     turn: u64,
@@ -127,7 +127,7 @@ impl Dispatcher {
         // kind, org, setup).
         let mut next: Option<(u64, Id, AgentRunKind, Id, OrgSetup)> = None;
 
-        for org_id in waiting.into_iter().filter(|org_id| !turns.busy.contains(org_id)) {
+        for org_id in waiting.into_iter().filter(|org_id| !turns.busy.contains_key(org_id)) {
             let setup = match settings::server_setup(app, org_id, Utc::now()) {
                 Ok(setup) => setup,
                 Err(error) => {
@@ -178,7 +178,7 @@ impl Dispatcher {
         turns.turn += 1;
         let turn = turns.turn;
         turns.served.insert(org_id, turn);
-        turns.busy.insert(org_id);
+        turns.busy.insert(org_id, row.run.id);
 
         Ok(Some((row, setup, Slot { dispatcher: self, org_id })))
     }
@@ -186,8 +186,11 @@ impl Dispatcher {
     /// Carries out the next queued run the server may take, on the calling thread. False when
     /// there was nothing to take, or the process is stopping.
     pub fn run_next(&self) -> ApiResult<bool> {
-        let Some((row, setup, _slot)) = self.take()? else { return Ok(false) };
+        let Some((row, setup, slot)) = self.take()? else { return Ok(false) };
         let id = row.run.id;
+        // Runs of several organizations go at once: what is logged on their behalf, such as the
+        // model's retries, names the run and its organization.
+        let _span = tracing::info_span!("agent_run", id, org = slot.org_id).entered();
 
         if let Err(error) = carry_out(&self.app, &row, &setup) {
             tracing::warn!("agent run {id} failed: {}", error.message);
@@ -224,14 +227,14 @@ impl Dispatcher {
     }
 
     /// Takes nothing new from now on, and waits at most `within` for the runs in progress to end.
-    /// True when none is left. A run still going when the process exits is queued again at the
-    /// next start (`runs::requeue_interrupted`).
-    pub fn stop(&self, within: Duration) -> bool {
+    /// The runs still going then, none when all ended. A run still going when the process exits
+    /// is queued again at the next start (`runs::requeue_interrupted`).
+    pub fn stop(&self, within: Duration) -> Vec<Id> {
         self.stopping.store(true, Ordering::SeqCst);
         let turns = self.turns();
         let (turns, _) = self.ended.wait_timeout_while(turns, within, |turns| !turns.busy.is_empty()).unwrap_or_else(PoisonError::into_inner);
 
-        turns.busy.is_empty()
+        turns.busy.values().copied().collect()
     }
 }
 
@@ -633,8 +636,10 @@ fn started() -> MutexGuard<'static, Vec<Arc<Dispatcher>>> {
 /// runner has gone silent. Runs the server was carrying out when it last stopped are queued
 /// again first, before any slot could take one.
 pub fn start(app: &App) {
-    if let Err(error) = app.write(actor(), |tx| runs::requeue_interrupted(tx).map(|_| ())) {
-        tracing::warn!("could not requeue interrupted runs: {}", error.message);
+    match app.write(actor(), runs::requeue_interrupted) {
+        Ok(0) => {}
+        Ok(count) => tracing::info!("{count} agent runs cut off by the last stop are queued again"),
+        Err(error) => tracing::warn!("could not requeue interrupted runs: {}", error.message),
     }
 
     let dispatcher = Arc::new(Dispatcher::new(app));
@@ -657,16 +662,16 @@ pub fn start(app: &App) {
 }
 
 /// The process is asked to stop: the slots `start` began for this application take nothing new,
-/// and this waits at most `within` for the runs in progress. True when none is left. It may be
-/// asked again, and waits again for what is still going.
-pub fn stop(app: &App, within: Duration) -> bool {
+/// and this waits at most `within` for the runs in progress. The runs still going then, none when
+/// all ended. It may be asked again, and waits again for what is still going.
+pub fn stop(app: &App, within: Duration) -> Vec<Id> {
     let deadline = std::time::Instant::now() + within;
     let ours: Vec<Arc<Dispatcher>> = started().iter().filter(|dispatcher| dispatcher.app.same(app)).cloned().collect();
-    let done = ours.iter().fold(true, |done, dispatcher| dispatcher.stop(deadline.saturating_duration_since(std::time::Instant::now())) && done);
+    let going: Vec<Id> = ours.iter().flat_map(|dispatcher| dispatcher.stop(deadline.saturating_duration_since(std::time::Instant::now()))).collect();
 
-    if done {
+    if going.is_empty() {
         started().retain(|dispatcher| !dispatcher.app.same(app));
     }
 
-    done
+    going
 }

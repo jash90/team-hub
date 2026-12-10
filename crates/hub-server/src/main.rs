@@ -41,13 +41,17 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
         let listener = tokio::net::TcpListener::bind((config.bind.as_str(), config.port)).await?;
         tracing::info!("team-hub listening on http://{}", listener.local_addr()?);
 
+        let (stopping, stopped) = tokio::sync::oneshot::channel();
+
         // The other end of each connection, for limits that count per caller (`ClientIp`).
         axum::serve(listener, build_router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>())
-            .with_graceful_shutdown(stop_signal(app.clone()))
+            .with_graceful_shutdown(stop_signal(app, stopping))
             .await?;
-        // Every request is answered: what the modules were doing in the background, such as an
-        // agent run, gets what is left of `DRAIN` to end before the process exits.
-        let _ = tokio::task::spawn_blocking(move || app.stop_modules(DRAIN)).await;
+        // Every request is answered: the process waits for the modules' background work, such
+        // as an agent run, which ends within `MODULES_DRAIN` of the signal.
+        if let Ok(modules) = stopped.await {
+            let _ = modules.await;
+        }
 
         Ok::<(), Box<dyn std::error::Error>>(())
     })
@@ -71,15 +75,19 @@ fn reset_password(email: Option<&str>) -> Result<(), Box<dyn std::error::Error>>
 /// streams of open pages never end by themselves, so without a limit it would never exit.
 const DRAIN: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long the modules' background work gets to end what it is doing: less than `DRAIN`, so
+/// that what is still going is logged before the process exits.
+const MODULES_DRAIN: std::time::Duration = DRAIN.saturating_sub(std::time::Duration::from_secs(1));
+
 /// Resolves when the process is asked to stop: Ctrl-C, or the SIGTERM a container gets when
 /// it is replaced. Requests in flight are then finished, within `DRAIN`, before the server exits;
-/// the modules' background work takes nothing new from then on and gets the same time to end
-/// what it is doing.
-async fn stop_signal(app: App) {
+/// the modules' background work takes nothing new from then on and gets `MODULES_DRAIN` to end
+/// what it is doing. That work is handed to `stopped`, for the server to wait on.
+async fn stop_signal(app: App, stopped: tokio::sync::oneshot::Sender<tokio::task::JoinHandle<()>>) {
     asked_to_stop().await;
     tracing::info!("stopping");
 
-    tokio::task::spawn_blocking(move || app.stop_modules(DRAIN));
+    let _ = stopped.send(tokio::task::spawn_blocking(move || app.stop_modules(MODULES_DRAIN)));
 
     tokio::spawn(async {
         tokio::time::sleep(DRAIN).await;

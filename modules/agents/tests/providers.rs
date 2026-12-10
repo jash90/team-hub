@@ -1030,6 +1030,44 @@ async fn openais_refusals_cut_offs_bad_arguments_and_errors_are_told_plainly() {
     assert_eq!((world.run(&world.token, id).await["run"]["state"].clone(), fake.requests().len()), (json!("succeeded"), 3));
 }
 
+/// Collects what a subscriber writes, for a test to read.
+#[derive(Clone, Default)]
+struct Written(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Written {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_models_retries_are_logged_with_the_run_and_its_organization() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.on_openai(&world.token, &address, OPENAI_KEY).await;
+    *fake.failures.lock().unwrap() = vec![(429, json!({ "error": { "message": "Rate limit reached", "code": "rate_limit_exceeded" } }))];
+    let id = world.start(&world.token, "WEB-2", "summarize", "").await;
+
+    // The server's own format, as `main` sets it up, without colours. For the whole process, as
+    // in the server: a subscriber for this thread alone misses span callsites that other tests'
+    // threads, with no subscriber, registered first.
+    let written = Written::default();
+    let writer = written.clone();
+    let subscriber = tracing_subscriber::fmt().with_target(false).with_ansi(false).with_writer(move || writer.clone()).finish();
+    tracing::subscriber::set_global_default(subscriber).expect("no other test sets a subscriber");
+    assert!(world.work().await);
+
+    let log = String::from_utf8(written.0.lock().unwrap().clone()).unwrap();
+    // Other tests' lines are there too.
+    let ours = format!("agent_run{{id={id} org={FIRST_ORG}}}: the model request failed (status 429); retrying");
+    assert!(log.lines().any(|line| line.contains(&ours)), "{log}");
+}
+
 // ---------- OpenRouter (TEAM-8) ----------
 
 const OPENROUTER_KEY: &str = "sk-or-test-key-4321";

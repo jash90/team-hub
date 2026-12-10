@@ -245,8 +245,10 @@ impl Module for AgentsModule {
     }
 
     fn stop(&self, app: &App, within: std::time::Duration) {
-        if !worker::stop(app, within) {
-            tracing::warn!("agent runs still in progress are queued again at the next start");
+        let going = worker::stop(app, within);
+
+        if !going.is_empty() {
+            tracing::warn!("agent runs {going:?} are still in progress and are queued again at the next start");
         }
     }
 

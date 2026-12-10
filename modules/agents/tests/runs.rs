@@ -1192,12 +1192,14 @@ async fn the_servers_slots_take_turns_and_on_stopping_take_nothing_new_and_wait_
     AgentsModule.start(&world.app);
     fake.wait_held(&[(OUR_KEY, 1), (THEIR_KEY, 1)]).await;
 
-    assert!(!worker::stop(&world.app, std::time::Duration::ZERO), "the runs in progress are not over, and from now on nothing new is taken");
+    let mut going = worker::stop(&world.app, std::time::Duration::ZERO);
+    going.sort();
+    assert_eq!(going, vec![ours[0], theirs], "the runs in progress are not over, and from now on nothing new is taken");
 
     fake.gate.0.add_permits(2);
     let app = world.app.clone();
     let stopping = tokio::task::spawn_blocking(move || worker::stop(&app, std::time::Duration::from_secs(30)));
-    assert!(stopping.await.unwrap(), "asked again, it waits for both, which end in time");
+    assert_eq!(stopping.await.unwrap(), Vec::<i64>::new(), "asked again, it waits for both, which end in time");
     assert_eq!((state(&world, ours[0]), state(&world, theirs)), ("succeeded".to_string(), "succeeded".to_string()));
     assert_eq!((state(&world, ours[1]), state(&world, later)), ("queued".to_string(), "queued".to_string()), "nothing new was taken");
     assert_eq!((fake.most_held(OUR_KEY), fake.most_held(THEIR_KEY)), (1, 1), "never two runs of one organization at once");
@@ -1215,13 +1217,13 @@ async fn the_operator_decides_how_many_runs_the_server_carries_out_at_once() {
     fake.wait_held(&[(OUR_KEY, 1)]).await;
     // Another slot, had there been one, would have taken the other organization's run by now.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert!(!worker::stop(&world.app, std::time::Duration::ZERO));
+    assert_eq!(worker::stop(&world.app, std::time::Duration::ZERO), vec![ours]);
 
     assert_eq!((fake.held(THEIR_KEY), state(&world, theirs)), (0, "queued".to_string()), "one slot, and it is busy");
 
     fake.gate.0.add_permits(1);
     let app = world.app.clone();
-    assert!(tokio::task::spawn_blocking(move || worker::stop(&app, std::time::Duration::from_secs(30))).await.unwrap());
+    assert!(tokio::task::spawn_blocking(move || worker::stop(&app, std::time::Duration::from_secs(30))).await.unwrap().is_empty());
     assert_eq!((state(&world, ours), state(&world, theirs)), ("succeeded".to_string(), "queued".to_string()));
 }
 

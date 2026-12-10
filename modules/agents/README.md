@@ -226,7 +226,8 @@ the one with the oldest run), and of its runs the oldest. An organization never 
 runs at once, so its key and cap are checked before each of its runs as before, and a long run
 holds up only that organization's next one. Who was served is kept in memory and starts afresh
 when the server restarts. Asked to stop, the server takes no new run and gives those in progress
-the 10 seconds it gives requests; one still going then is requeued at the next start. A run reads the issue through the same
+9 of the 10 seconds it gives requests; one still going then is logged by id and requeued at the
+next start. A run reads the issue through the same
 data `get_issue` and `get_project` return (as the requester), and asks the model
 of the provider the organization chose (`providers/`): Anthropic (`POST {apiUrl}/v1/messages`,
 `anthropic-version: 2026-10-21`, tool use), OpenAI (`POST {apiUrl}/chat/completions` with

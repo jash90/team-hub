@@ -82,7 +82,7 @@ interface fetches the screens of those only, so one built `web/dist` serves any 
 | A knowledge base space that sends its changes back to the system it mirrors (TEAM-58) | `fn writes_back(&Connection, space_id)` → true for a space the module syncs both ways (Confluence: two-way sync switched on). The wiki asks through `App::writes_back`: in such a space a mirrored page deleted here is remembered so that a sync does not bring it back, and its delete dialog offers to move it to that system's trash. |
 | Tools for AI agents (MCP) | `fn tools` + `fn call_tool`. |
 | Work on a schedule | `fn task_kinds` (what it can run, with the form for it), `fn start_task` (run one) and `fn task_field_options` (the project's options of a `choice` field). See below. |
-| Background work | `fn start(&App)`: spawn a plain thread; never block the Rayon pool on the network. `fn stop(&App, within)`: the process is asked to stop; take nothing new and return within `within`, sooner once the work in progress is over (the server calls it at the signal and again once requests are answered; it exits 10 s after the signal). |
+| Background work | `fn start(&App)`: spawn a plain thread; never block the Rayon pool on the network. `fn stop(&App, within)`: the process is asked to stop; take nothing new and return within `within`, sooner once the work in progress is over (the server calls it once, at the signal, with 9 s, and waits for it once requests are answered; it exits 10 s after the signal). |
 | Demo data | `fn seed_demo(&App, DemoLanguage)`. See below. |
 
 ### Rebuilding a table
