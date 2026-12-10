@@ -199,8 +199,8 @@ that covers every command, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, on Linux will n
 bubblewrap, the very thing an unconfined shell stands in for. That shell is the runner owner's choice
 (`RUNNER_ALLOW_SHELL=1`) where there is no sandbox, and is accepted as such. The security suite checks
 that an unconfined shell sees the key there and in no other variable, that no other credential is,
-and that a sandboxed one does not see it (`apps/desktop/core/tests/support/helper_suite.rs`,
-Environment).
+and that a sandboxed one does not see it where the host has a sandbox (without one that turn fails
+closed; `apps/desktop/core/tests/support/helper_suite.rs`, Environment).
 
 Cost: the `costUsd` a runner reports is the Agent SDK's own estimate, from a price table bundled
 with it. It does not know GLM ids, and knows OpenRouter ids only where they match a Claude model,

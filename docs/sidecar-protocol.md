@@ -427,7 +427,8 @@ It runs against three helpers:
   `npm ci` in `apps/desktop/sidecar`, `HELPER_SUITE_REQUIRE_EVERY_HELPER=1 cargo test -p
   hub-desktop-core --test helper_security`: with that variable set, a helper that cannot run fails
   its checks instead of skipping them. Where the system has no sandbox (Linux without `bwrap` and
-  `socat`) its Network and Shell files checks pass by failing the turn. In an unconfined shell its
+  `socat`) its Network and Shell files checks, and the sandboxed turn of Environment, pass by
+  failing the turn. In an unconfined shell its
   commands see the model key
   (`ANTHROPIC_API_KEY`, or `ANTHROPIC_AUTH_TOKEN` on a z.ai run, which the check allows) and `CLAUDE_CODE_MESSAGING_TOKEN`, the token of
   Claude Code's own session inbox: with it a program the agent started can send messages into

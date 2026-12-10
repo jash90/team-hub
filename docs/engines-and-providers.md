@@ -655,8 +655,10 @@ Cheapest first, and so that each step is usable on its own:
    **As built:** a shared runner announces `claude-code` with `anthropic`, `zai` and `openrouter`
    and sets the variables on the helper's process environment in `launch` (`core/src/threads.rs`,
    `core/src/providers.rs`), not through `StartThread.env`, so that no key is in the start message;
-   no sidecar change was needed. The run's model and the no-model fallback are per provider
-   (`providers::default_model`, `provider_model`). Not built: the OpenRouter preset slug (see the
+   the sidecar only denies the key's variables to sandboxed commands (`sandbox.credentials.envVars`).
+   The run's model and the no-model fallback are per provider (`providers::default_model`,
+   `provider_model`), and a gateway run's `StartThread.model` is that provider model, not the
+   run's model as written: an alias, `best`, `default` and `opusplan` included, becomes the default. Not built: the OpenRouter preset slug (see the
    pair), the desktop `models` list per provider (the desktop app runs Anthropic only, below), and
    cost (the SDK's estimate is still reported; the server does not price runner runs). The smoke
    tests need live keys and are still open.
