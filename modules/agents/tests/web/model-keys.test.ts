@@ -70,9 +70,20 @@ test('the refusal names the provider and where to set the key, in Polish', () =>
   }
 });
 
-test('every key the agents module declares has a Polish label', () => {
-  for (const label of ['Anthropic API key', 'OpenAI API key', 'OpenRouter API key', 'Z.AI API key']) {
+test('every key the agents module declares has a Polish label and hint', () => {
+  // The label and hint literals of `personal_keys` in the Rust source, which GET /api/me/keys
+  // returns as they are: an edit to one of them must come with its Polish entry.
+  const lib = readFileSync(new URL('../../src/lib.rs', import.meta.url), 'utf8');
+  const body = lib.slice(lib.indexOf('fn personal_keys('), lib.indexOf('fn run_requester('));
+  const declared = [...body.matchAll(/key\(\s*AgentProvider::(\w+),\s*"([^"\\]*)",\s*"([^"\\]*)",?\s*\)/g)];
+
+  assert.equal(declared.length, (body.match(/key\(\s*AgentProvider::/g) ?? []).length, 'every key(…) call is read');
+  assert.deepEqual(declared.map(([, variant]) => variant), ['Anthropic', 'OpenAi', 'OpenRouter', 'Zai']);
+
+  for (const [, , label, hint] of declared) {
     assert.ok(exact[label], label);
+    assert.ok(exact[hint], hint);
     assert.notEqual(server.translate(label), label);
+    assert.notEqual(server.translate(hint), hint);
   }
 });

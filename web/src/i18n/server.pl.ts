@@ -392,7 +392,7 @@ export const exact: Record<string, string> = {
     'Dla Twoich zadań agentów przez OpenRouter na wspólnym runnerze; płacisz za nie kredytami OpenRouter. Claude Code działa tam niezawodnie tylko z modelami Anthropic serwowanymi przez Anthropic: ogranicz swoje konto OpenRouter do dostawcy Anthropic albo użyj presetu, który to robi. Aplikacja desktopowa go nie używa.',
   'Z.AI API key': 'Klucz API Z.AI',
   'For your agent runs with GLM models on a shared runner, billed to your Z.AI balance. Use a key the Z.AI console labels Standard, created under Standard API Key; not a Compatible key and not a GLM Coding Plan key, whose terms do not allow this use. The desktop app does not use it.':
-    'Dla Twoich zadań agentów z modelami GLM na wspólnym runnerze; koszt idzie na saldo Twojego konta Z.AI. Użyj klucza, który konsola Z.AI oznacza jako Standard, utworzonego w Standard API Key; nie klucza Compatible ani klucza planu GLM Coding Plan, którego warunki na to nie pozwalają. Aplikacja desktopowa go nie używa.',
+    'Dla Twoich zadań agentów z modelami GLM na wspólnym runnerze; koszt idzie na saldo Twojego konta Z.AI. Użyj klucza typu Standard (w konsoli Z.AI: Standard API Key), a nie klucza Compatible ani klucza z GLM Coding Plan, którego warunki nie pozwalają na takie użycie. Aplikacja desktopowa go nie używa.',
   'The API address must start with https://': 'Adres API musi zaczynać się od https://',
   'That is not one of the models the server can use': 'To nie jest żaden z modeli, których może używać serwer',
   'OpenRouter could not be reached, so its models cannot be listed; try again later': 'Nie udało się połączyć z OpenRouter, więc nie można pokazać jego modeli; spróbuj ponownie później',

@@ -249,8 +249,9 @@ function ReceivedInvitations() {
 }
 
 /**
- * The person's own keys (`docs/runners.md`): the model key a shared runner works with on
- * their runs. A value goes in and never comes back; the page sees only that it is set.
+ * The person's own keys (`docs/runners.md`): one model key per provider, of which a shared
+ * runner is handed the one of the run's provider. A value goes in and never comes back; the
+ * page sees only that it is set.
  */
 function Keys() {
   const keys = useRemote(() => api.get<PersonalKeyState[]>('/api/me/keys'), []);
@@ -258,7 +259,7 @@ function Keys() {
   return (
     <SettingsCard
       title={t('My keys')}
-      lead={t('A shared runner belongs to the team and has no model key of its own: it works on your agent runs with yours, so they are billed to you. It reaches GitHub through the team’s GitHub App, for the repository of your work alone. Your key is stored encrypted, is never shown again, and leaves the server only to a shared runner that has taken your work. The desktop app does not need it.')}
+      lead={t('A shared runner belongs to the team and has no model key of its own: it works on your agent runs with yours, so they are billed to you. You need a key only for the providers you use: a run takes the key of its own provider, and only that key leaves the server, to the shared runner that has taken your work. The runner reaches GitHub through the team’s GitHub App, for the repository of your work alone. Your keys are stored encrypted and are never shown again. The desktop app does not need them.')}
     >
       {keys.error && <p className="muted">{keys.error}</p>}
       {keys.data?.length === 0 && <p className="muted">{t('No module that is switched on uses personal keys.')}</p>}
