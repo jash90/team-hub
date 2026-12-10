@@ -92,6 +92,7 @@ test('with no runner connected only Claude Code with Anthropic can be picked, an
       ['claude-code', 'zai', false],
       ['claude-code', 'openrouter', false],
       ['codex', 'openai', false],
+      ['codex-login', 'openai', false],
     ],
   );
   assert.deepEqual(of(none, 'codex', 'openai').reason, {
@@ -134,6 +135,29 @@ test('a runner that would not be offered the run does not count: offline, pinned
   const theirs = runner({ id: 'theirs', userId: 5, engines: codex });
   assert.deepEqual(of(options({ runners: [theirs] }), 'codex', 'openai').reason?.phrase, 'Only other people’s runners offer it. Tick “Let anyone’s runner take it, not only mine” to let one of them take it.');
   assert.equal(of(options({ runners: [theirs], shared: true }), 'codex', 'openai').available, true);
+});
+
+test('Codex on the person’s own sign-in is offered only by their own desktop app, needs no key, and never by anyone else’s computer', () => {
+  const signIn = [{ engine: 'codex-login' as const, providers: ['openai' as const] }];
+  const reason = {
+    phrase: '{engine} runs only on your own desktop app, once you sign in to Codex there (Settings → Codex).',
+    values: { engine: 'Codex (ChatGPT)', provider: 'OpenAI' },
+    fix: null,
+  };
+
+  // Their own desktop that announces it: available, with no key stored at all.
+  assert.equal(of(options({ runners: [runner({ engines: signIn })], keys: keys() }), 'codex-login', 'openai').available, true);
+  // Somebody else's computer, even when anyone's runner may take the run: never.
+  const theirs = runner({ id: 'theirs', userId: 5, engines: signIn });
+  assert.deepEqual(of(options({ runners: [theirs], shared: true }), 'codex-login', 'openai').reason, reason);
+  // A runner nobody sits at (which the server would not let announce it anyway), or none at all.
+  const service = runner({ id: 'service', interactive: false, engines: signIn });
+  assert.deepEqual(of(options({ runners: [service] }), 'codex-login', 'openai').reason, reason);
+  assert.deepEqual(of(options(), 'codex-login', 'openai').reason, reason);
+  // It takes OpenAI's models, as Codex with a key does.
+  assert.equal(engineTakesModel('codex-login', 'openai', 'gpt-6.2-sol'), true);
+  assert.equal(engineTakesModel('codex-login', 'openai', 'openai/gpt-6.2-sol'), false);
+  assert.ok(polish[reason.phrase]);
 });
 
 test('a runner the run is sent to by name must announce the pair, and the team’s needs the key', () => {
@@ -329,6 +353,7 @@ test('every phrase of the picker and of the defaults has its Polish, with the sa
     'The team’s runner offers it with your own {provider} key, which you have not stored yet.',
     'Only other people’s runners offer it. Tick “Let anyone’s runner take it, not only mine” to let one of them take it.',
     'No connected runner that works on this project offers {engine} with {provider}.',
+    '{engine} runs only on your own desktop app, once you sign in to Codex there (Settings → Codex).',
     'Your default, {pair}, cannot be picked right now, so the next one is filled in.',
     'This project’s default, {pair}, cannot be picked right now, so the next one is filled in.',
     'Filled in from your default.',

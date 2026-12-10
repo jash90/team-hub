@@ -3,7 +3,7 @@
 // tools, and the whole process against a stand-in for the CLI (fixtures/fake-codex.mjs).
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -17,10 +17,12 @@ import {
   checkCodex,
   CODEX_VERSION,
   codexFolder,
+  codexEnvironment,
   codexHome,
   configFor,
   FEATURES_OFF,
   gitFolders,
+  loopback,
   translator,
   versionIn,
 } from '../src/codex.ts';
@@ -360,6 +362,100 @@ test('a turn runs codex exec in its own Codex home with the key, and relays a to
     rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   }
+});
+
+test('a turn on the person’s own Codex sign-in runs in the home the core gave it, with no key and nothing that would outrank or redirect the sign-in', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'codex-tree-'));
+  const given = mkdtempSync(join(tmpdir(), 'codex-sign-in-'));
+  const signIn = JSON.stringify({ tokens: { access_token: 'chatgpt-access-0001', refresh_token: 'chatgpt-refresh-0001', account_id: 'acct-1' } });
+
+  writeFileSync(join(given, 'auth.json'), signIn, { mode: 0o600 });
+
+  const turn = JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 3, output_tokens: 1 } });
+  const { home, lines, record } = await runHelper(start({ cwd, engine: 'codex-login' }), {
+    FAKE_CODEX_EVENTS: turn,
+    TEAM_HUB_CODEX_HOME: given,
+    // All of these are the person's environment: none may reach Codex on a sign-in.
+    CODEX_API_KEY: KEY,
+    CODEX_ACCESS_TOKEN: 'person-access-token',
+    OPENAI_API_KEY: 'sk-person',
+    OPENAI_BASE_URL: 'https://proxy.example/v1',
+    TEAM_HUB_CODEX_SIGN_IN_BASE_URL: 'https://elsewhere.example/v1',
+  });
+
+  try {
+    assert.equal((lines.at(-1) as { event: { kind: string; ok: boolean } }).event.ok, true, JSON.stringify(lines.at(-1)));
+    assert.equal(record.home, given, 'the thread’s home the core made, not one in the helper’s home');
+    assert.equal(record.key, null, 'an OpenAI key would be used ahead of the sign-in');
+    assert.deepEqual(record.seen, { CODEX_ACCESS_TOKEN: null, OPENAI_API_KEY: null, OPENAI_BASE_URL: null, TEAM_HUB_CODEX_HOME: null, TEAM_HUB_CODEX_SIGN_IN_BASE_URL: null });
+    // The sign-in stays in the file, and the thread's settings send it nowhere but OpenAI's own address.
+    assert.match(record.config, /^cli_auth_credentials_store = "file"$/m);
+    assert.doesNotMatch(record.config, /openai_base_url/);
+    assert.doesNotMatch(record.config, /enable_request_compression/, 'Codex talks to its own backend as it always does');
+    assert.doesNotMatch(record.config, /chatgpt-(access|refresh)/);
+    // The helper leaves the sign-in where it is: the core hands it back and wipes it after the turn.
+    assert.deepEqual(record.files, ['auth.json', 'config.toml']);
+    assert.equal(readFileSync(join(given, 'auth.json'), 'utf8'), signIn);
+    assert.equal(statSync(join(given, 'config.toml')).mode & 0o777, 0o600);
+    assert.ok(!existsSync(codexHome(7, home)), 'no Codex home of its own in the helper’s home');
+  } finally {
+    for (const folder of [home, cwd, given]) {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a sign-in thread whose home holds no sign-in, or that was given no home, fails in plain words and never starts Codex', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'codex-tree-'));
+  const given = mkdtempSync(join(tmpdir(), 'codex-sign-in-'));
+  const { home, lines, record } = await runHelper(start({ cwd, engine: 'codex-login' }), { TEAM_HUB_CODEX_HOME: given, CODEX_API_KEY: '' });
+  // With a key in the environment all the same: a thread on the sign-in never falls back to a key.
+  const keyed = await runHelper(start({ cwd, engine: 'codex-login' }), {});
+
+  try {
+    assert.match((lines.at(-1) as { event: { message: string } }).event.message, /runs on your own Codex sign-in, and it was given none/);
+    assert.equal(record, undefined);
+    assert.match((keyed.lines.at(-1) as { event: { message: string } }).event.message, /the runner gave it none \(TEAM_HUB_CODEX_HOME is not set\)/);
+    assert.equal(keyed.record, undefined);
+    rmSync(keyed.home, { recursive: true, force: true });
+  } finally {
+    for (const folder of [home, cwd, given]) {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
+});
+
+test('a sign-in thread’s model address is this machine’s or none, and its environment loses only what outranks the sign-in', () => {
+  assert.equal(loopback('http://127.0.0.1:4100/v1'), 'http://127.0.0.1:4100/v1');
+  assert.equal(loopback('http://localhost:9/v1'), 'http://localhost:9/v1');
+
+  for (const elsewhere of ['https://api.openai.com/v1', 'http://localhost@evil.example/', 'http://127.0.0.1.evil.example/', 'http://user:pass@127.0.0.1/', 'ftp://127.0.0.1/', ' ', undefined]) {
+    assert.equal(loopback(elsewhere), undefined, String(elsewhere));
+  }
+
+  // Pointed at a model on this machine (the security suite's), the sign-in's requests are sent as
+  // plain JSON: the stand-in is not Codex's backend, which takes them compressed.
+  const local = configFor(start(), { ...settings, baseUrl: 'http://127.0.0.1:4100/v1', signIn: true }, tools(start()));
+
+  assert.match(local, /^openai_base_url = "http:\/\/127\.0\.0\.1:4100\/v1"$/m);
+  assert.match(local, /^enable_request_compression = false$/m);
+  assert.doesNotMatch(configFor(start(), { ...settings, baseUrl: 'http://127.0.0.1:4100/v1' }, tools(start())), /enable_request_compression/);
+
+  const env = {
+    PATH: '/bin',
+    CODEX_API_KEY: 'k',
+    CODEX_ACCESS_TOKEN: 't',
+    OPENAI_API_KEY: 'o',
+    OPENAI_BASE_URL: 'u',
+    CODEX_REFRESH_TOKEN_URL_OVERRIDE: 'https://elsewhere.example/oauth/token',
+    CODEX_REVOKE_TOKEN_URL_OVERRIDE: 'https://elsewhere.example/oauth/revoke',
+    CODEX_APP_SERVER_LOGIN_CLIENT_ID: 'another-client',
+    TEAM_HUB_CODEX_HOME: '/h',
+  };
+
+  assert.deepEqual(codexEnvironment('/thread', true, env), { PATH: '/bin', CODEX_HOME: '/thread' });
+  // With a key, as before: the key stays, it is what Codex works with.
+  assert.equal(codexEnvironment('/thread', false, env).CODEX_API_KEY, 'k');
 });
 
 test('a resumed turn continues the thread’s session', async () => {

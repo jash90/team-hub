@@ -87,6 +87,10 @@ pub const CODEX_KEY_VARIABLE: &str = "CODEX_API_KEY";
 /// The engine a helper with the OpenAI key runs: Codex (docs/engines-and-providers.md).
 pub const CODEX_ENGINE: &str = "codex";
 
+/// Codex on the person's own Codex (ChatGPT) sign-in, on the desktop app alone (TEAM-100,
+/// `codex_login`): the same helper as `codex`, given a copy of the sign-in instead of a key.
+pub const CODEX_LOGIN_ENGINE: &str = "codex-login";
+
 /// The variable a thread's helper reads the model provider's key from, by the thread's engine:
 /// Codex's own for `codex`, Anthropic's for the default engine.
 pub fn model_key_variable(engine: Option<&str>) -> &'static str {

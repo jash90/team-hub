@@ -3,6 +3,8 @@
 /**
  * The program a runner carries a run out with (docs/engines-and-providers.md). The server runs
  * no engine: it takes only runs for Claude Code with Anthropic, which are what every run was
- * before there were engines.
+ * before there were engines. `codex-login` is Codex too, run with the person's own Codex
+ * (ChatGPT) sign-in on their desktop app instead of an OpenAI key (TEAM-100), announced
+ * apart from `codex` so that a run asks for one or the other.
  */
-export type AgentEngine = "claude-code" | "codex";
+export type AgentEngine = "claude-code" | "codex" | "codex-login";

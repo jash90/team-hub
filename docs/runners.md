@@ -40,6 +40,16 @@ see "The model key on a shared runner"). A cloud runner's `RUNNER_ENGINES` narro
 not the absent one of a runner from before engines: it is offered no agent run. A run for an
 engine that no connected runner announces stays queued, and its page says so.
 
+**Codex on a person's own sign-in** (TEAM-100). The desktop app announces a third engine,
+`codex-login` (shown as "Codex (ChatGPT)"), while the person is signed in to Codex in Settings →
+Codex: Codex with OpenAI's models, run on that person's own Codex (ChatGPT) sign-in instead of an
+OpenAI key. The server takes it only from a person's desktop app (a heartbeat with `interactive`
+true and `shared` false; anyone else's announcement of it is dropped), and gives such a run only to
+its requester's own desktop app: never to somebody else's computer, even when the run lets anyone's
+runner take it, because that computer would run it on its own person's sign-in, and never to a
+shared runner or one nobody sits at. Each turn gets a copy of the sign-in in a Codex home of the
+thread's own, wiped when the turn ends (docs/sidecar-protocol.md → "The Codex helper").
+
 ## The list
 
 `GET /api/runners` (any signed-in person): your own runners, and other people's while they

@@ -27,7 +27,7 @@ here changes them; see [Server runs](#server-runs-are-not-affected).
 | Engine ↓ / provider → | Anthropic | z.ai | OpenRouter | OpenAI |
 | :- | :- | :- | :- | :- |
 | **Claude Code** (Claude Agent SDK) | **supported** (today) | **supported** (standard API key; built in TEAM-36 on shared runners, live smoke test open) | **supported** (`anthropic/*` models routed to Anthropic; built in TEAM-36 on shared runners, live smoke test open) | **not** |
-| **Codex CLI** (`codex exec`) | **not** | later | later | **supported** (personal key on a shared runner; own login on the desktop) |
+| **Codex CLI** (`codex exec`) | **not** | later | later | **supported** (personal key on a shared runner, engine `codex`; own sign-in on the desktop, engine `codex-login`, TEAM-100) |
 | **Own API loop** (TEAM-38) | later (fallback) | later (fallback) | later (fallback) | later (fallback) |
 
 In one line each:
@@ -576,6 +576,26 @@ above and hold for every provider; each pair lists what differs and its evidence
 - Resume: `codex exec resume <thread_id>`.
 - Limits: no price in the usage; Codex needs a working sandbox; `.git` read-only (commit through
   the app).
+
+**As built (TEAM-100): the desktop on the person's own sign-in.** What was built differs from the
+plan above in where the sign-in lives: not the person's own `CODEX_HOME` with
+`--ignore-user-config`, but a Codex home of the app's own, which the person signs in to once
+(Settings → Codex runs `codex login -c cli_auth_credentials_store="file"` there), and of which
+each turn gets a copy of `auth.json` alone, in a Codex home of the thread's own (0700, the file
+0600), wiped once the turn's helper has exited (docs/sidecar-protocol.md § The Codex helper). So the
+person's own Codex settings, MCP servers, history and keyring are never read, and the keyring case
+above does not arise: the app keeps its sign-in in the file. It is a separate engine, `codex-login`,
+as recommended under "Codex sign-in on the desktop" below: the desktop announces it while signed in,
+the server keeps it only from a person's desktop app and gives such a run only to its requester's
+own (docs/agent-runs.md, "Engines"). The helper strips `CODEX_API_KEY` and `CODEX_ACCESS_TOKEN`
+(read ahead of `auth.json`: "API key via env var takes precedence over any other auth method", then
+the access token, in `load_auth`, codex-rs/login/src/auth/manager.rs), `OPENAI_API_KEY` and
+`OPENAI_BASE_URL`, and sets no `openai_base_url`, so the sign-in goes to Codex's own address for it
+alone. A sign-in that Codex renews during a turn is copied back first (the renewal replaces the
+refresh token, `persist_tokens` there). Traced in the source on `main`, not run against a live
+ChatGPT account: whether `codex exec` 0.175.0 renews the tokens in the file the same way, and two
+threads that renew one sign-in at the same moment (each has the same refresh token; the second
+renewal may be refused, and the person signs in again).
 
 ### Own API loop × Anthropic, × z.ai, × OpenRouter, × OpenAI: later (fallback)
 

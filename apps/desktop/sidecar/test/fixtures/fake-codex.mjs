@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A stand-in for the Codex CLI, for the Codex helper's tests: it answers `--version`, and for
-// `exec` it writes down what it was started with (arguments, the Codex home's settings, the
-// prompt, whether it was given the key) to FAKE_CODEX_RECORD, then prints the JSON lines of
+// `exec` it writes down what it was started with (arguments, the Codex home's settings and files,
+// the prompt, whether it was given the key and which other credentials it saw) to FAKE_CODEX_RECORD, then prints the JSON lines of
 // FAKE_CODEX_EVENTS (one event per line; `{"call": …}` lines call a tool of the tracker
 // through the bridge the settings name, the way Codex would, and print its answer as a
 // message). It says it is the version the helper pins (CODEX_VERSION), or the one
@@ -9,7 +9,7 @@
 // After the events it prints FAKE_CODEX_STDERR on its standard error, waits FAKE_CODEX_HANG_MS,
 // and ends with FAKE_CODEX_EXIT, or is killed by the signal FAKE_CODEX_SIGNAL names.
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -35,7 +35,20 @@ for await (const chunk of process.stdin) {
 
 writeFileSync(
   process.env.FAKE_CODEX_RECORD,
-  JSON.stringify({ args, home, config, prompt, key: process.env.CODEX_API_KEY ?? null, cwd: process.cwd(), pid: process.pid }),
+  JSON.stringify({
+    args,
+    home,
+    config,
+    prompt,
+    key: process.env.CODEX_API_KEY ?? null,
+    cwd: process.cwd(),
+    pid: process.pid,
+    // What a thread on the person's own sign-in must not be given, and what its home holds.
+    seen: Object.fromEntries(
+      ['CODEX_ACCESS_TOKEN', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'TEAM_HUB_CODEX_HOME', 'TEAM_HUB_CODEX_SIGN_IN_BASE_URL'].map((name) => [name, process.env[name] ?? null]),
+    ),
+    files: readdirSync(home).sort(),
+  }),
 );
 
 /** The bridge, started the way Codex starts an MCP server from the settings. */

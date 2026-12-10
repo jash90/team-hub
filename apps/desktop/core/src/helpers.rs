@@ -156,6 +156,18 @@ pub fn codex_cli(variables: &[(String, String)], path: Option<&std::ffi::OsStr>)
     }
 }
 
+/// `helpers` with Codex on the person's own sign-in (`policy::CODEX_LOGIN_ENGINE`, TEAM-100) run by
+/// the helper of `codex`, when nothing named a helper for it already: the same helper, given a
+/// copy of the sign-in instead of a key (`codex_login`). Nothing is added without a Codex helper.
+pub fn with_codex_sign_in(helpers: Helpers) -> Helpers {
+    let engine = crate::policy::CODEX_LOGIN_ENGINE;
+
+    match (helpers.by_engine.get(CODEX_ENGINE).cloned(), helpers.by_engine.contains_key(engine)) {
+        (Some(helper), false) => helpers.with(engine, helper),
+        _ => helpers,
+    }
+}
+
 /// The Codex CLI version the bundled Codex helper is written against: `CODEX_VERSION` in
 /// `apps/desktop/sidecar/src/codex.ts`, which refuses a turn on any other version.
 pub const CODEX_CLI_VERSION: &str = "0.175.0";
@@ -454,6 +466,20 @@ mod tests {
         let named_one = with_bundled_codex(Helpers::new(named("sidecar")).with("codex", named("codex-given")), cli, true, pinned, bundled).0;
 
         assert_eq!(named_one.for_engine(Some("codex")).unwrap(), &named("codex-given"));
+    }
+
+    #[test]
+    fn codex_on_the_persons_own_sign_in_is_run_by_the_codex_helper_and_only_where_there_is_one() {
+        let with_codex = with_codex_sign_in(Helpers::new(named("sidecar")).with("codex", named("codex-helper")));
+
+        assert_eq!(with_codex.engines(), ["claude-code", "codex", "codex-login"]);
+        assert_eq!(with_codex.for_engine(Some("codex-login")).unwrap(), &named("codex-helper"));
+        // No Codex helper: no Codex on a sign-in either.
+        assert_eq!(with_codex_sign_in(Helpers::new(named("sidecar"))).engines(), ["claude-code"]);
+        // A helper named for it stays.
+        let named_one = with_codex_sign_in(Helpers::new(named("sidecar")).with("codex", named("codex-helper")).with("codex-login", named("given")));
+
+        assert_eq!(named_one.for_engine(Some("codex-login")).unwrap(), &named("given"));
     }
 
     #[test]

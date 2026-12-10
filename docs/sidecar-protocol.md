@@ -40,6 +40,7 @@ The runner has one helper per engine it can run:
 | --- | --- |
 | `claude-code` (the default) | `OpenOptions::helper` when the program embedding the core gives one (tests: the fake agent); else `TEAM_HUB_SIDECAR`; else `TEAM_HUB_SIDECAR_CLAUDE_CODE`; else `node` with the bundled sidecar (`apps/desktop/sidecar/src/main.ts`, or the agent runtime the desktop app fetched) |
 | `codex` | `OpenOptions::engine_helpers["codex"]`; else `TEAM_HUB_SIDECAR_CODEX`; else the bundled Codex helper (`node …/sidecar/src/codex-main.ts --codex <cli>`, beside the sidecar's `main.ts`), but only when the Codex CLI is here (`TEAM_HUB_CODEX_CLI`, else `codex` on PATH) and shell commands can be sandboxed (`helpers::with_bundled_codex`). An installed desktop app runs `launch.mjs`, which has no Codex helper yet |
+| `codex-login` | The desktop app alone, where the person can sign in to Codex (TEAM-100): `OpenOptions::engine_helpers["codex-login"]`; else `TEAM_HUB_SIDECAR_CODEX_LOGIN`; else the `codex` helper above (`helpers::with_codex_sign_in`), given a copy of the sign-in instead of a key (see [The Codex helper](#the-codex-helper)). Announced only while the person is signed in |
 | any other | `OpenOptions::engine_helpers["<engine>"]`; else `TEAM_HUB_SIDECAR_<ENGINE>` (an `engine_helpers` entry for `claude-code` is ignored: the first row alone names the default engine's helper) |
 
 Each variable holds a command line: the program, then its arguments, split at whitespace
@@ -403,6 +404,29 @@ and logs why it does not otherwise, so it never takes Codex runs it would fail. 
 one `--codex <path>` names, else `codex` on PATH. The CLI is not a dependency of the sidecar's `package.json`:
 it is about 390 MB, and every desktop app would fetch it with the agent runtime.
 
+- **On the person's own sign-in** (TEAM-100, engine `codex-login`, the desktop app alone). The
+  person signs in once in Settings → Codex: the app runs `codex login -c
+  cli_auth_credentials_store="file"` with `CODEX_HOME` set to a Codex home of its own,
+  `<state>/codex-login` (0700, inside the app's state, which every thread's shell is closed to);
+  Codex opens the browser at its sign-in page and keeps the sign-in in `auth.json` there ("Persist
+  credentials in CODEX_HOME/auth.json", codex-rs/config/src/types.rs). The person's own `~/.codex`
+  is never read, and that sign-in is not shared with any other tool. When a turn of a `codex-login`
+  thread starts, the core (`codex_login.rs`) makes the thread a Codex home of its own,
+  `<state>/codex-threads/thread-<id>` (0700), copies `auth.json` alone into it, created with mode
+  0600, and starts the helper with `TEAM_HUB_CODEX_HOME` naming it and without `CODEX_API_KEY`,
+  `CODEX_ACCESS_TOKEN`, `OPENAI_API_KEY` and `OPENAI_BASE_URL` (Codex reads the first two ahead of
+  `auth.json`, and the last would send the sign-in's tokens elsewhere). The helper then uses that
+  folder as `CODEX_HOME`, needs no key, writes `cli_auth_credentials_store = "file"` and no
+  `openai_base_url` into its settings (only `TEAM_HUB_CODEX_SIGN_IN_BASE_URL` on this machine, for
+  the security suite's stand-in), and hands Codex none of those variables either. Once the helper
+  has exited (also when it was killed), the core deletes every sign-in file in the thread's home;
+  the thread's settings and sessions stay for the next turn, and the whole home goes when the thread
+  is forgotten. What a turn the app did not see end left behind is deleted when it starts again.
+  Codex renews a sign-in by itself and the renewal replaces the refresh token (`persist_tokens`,
+  codex-rs/login/src/auth/manager.rs), so a copy renewed during the turn is first copied back over
+  the app's, when it is the same account and renewed later; otherwise the next thread would start
+  with a refresh token that no longer works. A runner nobody sits at has no sign-in and never
+  announces the engine.
 - **Its own Codex home.** `CODEX_HOME` is `$HOME/.team-hub-codex/thread-<id>` (0700), so nothing of
   the person's or the runner's Codex setup is read, and the thread's sessions stay there for
   `codex exec resume <session>`. The helper writes `config.toml` there for every turn, with
@@ -428,8 +452,8 @@ it is about 390 MB, and every desktop app would fetch it with the agent runtime.
   system"). The network is off. Where Codex cannot make its sandbox (a container without user
   namespaces), every command fails with bubblewrap's message; none runs unconfined.
 - **The key.** The helper hands its own environment on to Codex: `CODEX_API_KEY` there is what
-  `codex exec` authenticates with; without it the turn fails at once, saying where the key comes
-  from (signing in with Codex is a later change). The agent's commands do not get it: their environment is
+  `codex exec` authenticates with; without it (and without a sign-in, below) the turn fails at once,
+  saying where the key comes from. The agent's commands do not get it: their environment is
   Codex's `shell_environment_policy` with Codex's own exclusions on (`ignore_default_excludes =
   false`: no name with `KEY`, `SECRET` or `TOKEN`), and `env` of the start set on top.
   `OPENAI_BASE_URL` in the helper's environment becomes `openai_base_url`.

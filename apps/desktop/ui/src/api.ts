@@ -1,5 +1,6 @@
 // The commands of the core, typed. The names and arguments are those of
 // `hub-desktop-core/src/commands.rs`; the types are generated from the Rust ones.
+import type { CodexSignInView } from './bindings/CodexSignInView.ts';
 import type { ConnectionStatus } from './bindings/ConnectionStatus.ts';
 import type { DashboardView } from './bindings/DashboardView.ts';
 import type { IssueView } from './bindings/IssueView.ts';
@@ -38,6 +39,12 @@ export const core = {
   pairStart: (url: string) => call<PairingView>('pair_start', { url }),
   pairWait: () => call<ConnectionStatus>('pair_wait'),
   pairCancel: () => call<null>('pair_cancel'),
+  // Codex on the person's own Codex (ChatGPT) sign-in (TEAM-100): start, then wait for the browser.
+  codexSignIn: () => call<CodexSignInView>('codex_sign_in'),
+  codexSignInStart: () => call<CodexSignInView>('codex_sign_in_start'),
+  codexSignInWait: () => call<CodexSignInView>('codex_sign_in_wait'),
+  codexSignInCancel: () => call<CodexSignInView>('codex_sign_in_cancel'),
+  codexSignOut: () => call<CodexSignInView>('codex_sign_out'),
   settings: () => call<Settings>('settings'),
   saveSettings: (settings: Settings) => call<Settings>('save_settings', settings),
   models: () => call<string[]>('models'),

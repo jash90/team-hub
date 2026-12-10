@@ -62,6 +62,10 @@ pub struct RuntimeConfig {
     pub env: BTreeMap<String, String>,
     /// Set for a runner nobody sits at.
     pub unattended: Option<Unattended>,
+    /// The person's Codex sign-in, on the desktop app where Codex can run (TEAM-100): a
+    /// `codex-login` thread gets a copy of it for each turn. None elsewhere, and such a thread
+    /// then does not start.
+    pub codex_sign_in: Option<Arc<crate::codex_login::CodexSignIn>>,
 }
 
 /// How threads are held where nobody watches them (docs/cloud-runner.md § Safety): their
@@ -370,6 +374,9 @@ impl Inner {
             })
             .transpose()
             .map_err(CoreError::not_possible)?;
+        // Codex on the person's own sign-in gets a copy of it for this turn alone, wiped once the
+        // helper has exited (TEAM-100, `codex_login`).
+        let sign_in = crate::codex_login::lease_for(self.config.codex_sign_in.as_ref(), engine_id, thread_id).map_err(CoreError::not_possible)?;
         let mut command = Command::new(&helper.program);
 
         // On unix a turn task that is dropped ends the turn through `Started` instead: a killed
@@ -419,6 +426,10 @@ impl Inner {
                 // Claude sign-in (`Core::model_key_of`).
                 command.envs(for_the_run.into_iter().flatten());
             }
+        }
+
+        if let Some(lease) = &sign_in {
+            lease.apply(&mut command);
         }
 
         #[cfg(unix)]
@@ -518,6 +529,9 @@ impl Inner {
                     started.child.wait().await.ok()
                 }
             };
+
+            // Nothing of the turn runs any more: its copy of the sign-in is handed back and wiped.
+            drop(sign_in);
 
             // What the helper wrote last is still on its way through the pipe.
             if let Some(complaining) = complaining {
@@ -652,6 +666,16 @@ impl Inner {
         Box::pin(async move { inner.pump_now().await })
     }
 
+    /// A turn on the person's Codex sign-in waits while another turn holds a copy of it, also one
+    /// of the same thread whose helper is still ending: a renewal in one would spend the refresh
+    /// token the other holds (TEAM-100). The turn that gives its copy back starts the queue again.
+    fn may_start(&self, thread_id: i64) -> bool {
+        let on_the_sign_in =
+            || self.store.thread_private(thread_id).is_ok_and(|private| crate::helpers::engine_or_default(private.engine.as_deref()) == crate::codex_login::ENGINE);
+
+        !(self.config.codex_sign_in.as_ref().is_some_and(|sign_in| sign_in.lent()) && on_the_sign_in())
+    }
+
     async fn pump_now(self: &Arc<Self>) {
         let _turn = self.pump_lock.lock().await;
 
@@ -662,7 +686,9 @@ impl Inner {
                 break;
             }
 
-            let Some(next) = self.store.threads_in(ThreadState::Queued).ok().and_then(|queued| queued.into_iter().next()) else { break };
+            let Some(next) = self.store.threads_in(ThreadState::Queued).ok().and_then(|queued| queued.into_iter().find(|thread| self.may_start(thread.id))) else {
+                break;
+            };
 
             if !self.store.move_thread(next.id, &[ThreadState::Queued], ThreadState::Running).unwrap_or(false) {
                 break;

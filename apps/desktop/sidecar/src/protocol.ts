@@ -43,6 +43,11 @@ export type Turn = {
 export type Engine = {
   /** The name a start's `engine` carries for it, e.g. `claude-code`. */
   name: string;
+  /**
+   * Other names a start's `engine` may carry for the same program run another way: `codex-login`,
+   * Codex on the person's own sign-in instead of a key (TEAM-100).
+   */
+  also?: string[];
   run: (start: Start, turn: Turn) => Promise<void>;
 };
 
@@ -134,7 +139,7 @@ export const serve = async (engine: Engine) => {
     if (message.type === 'start' && !turn) {
       const asked = message.engine?.trim() || DEFAULT_ENGINE;
 
-      if (asked !== engine.name) {
+      if (asked !== engine.name && !engine.also?.includes(asked)) {
         turn = Promise.resolve();
         failAndExit(`This helper runs the ${engine.name} engine, not ${asked}; the runner started the wrong helper for this thread.`);
         continue;

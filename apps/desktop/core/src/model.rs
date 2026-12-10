@@ -176,6 +176,25 @@ shared!(
 );
 
 shared!(
+    /// The person's Codex (ChatGPT) sign-in on this computer (TEAM-100): what Settings → Codex
+    /// shows, and what lets the runner offer Codex on it.
+    pub struct CodexSignInView {
+        /// Codex can run here (its CLI in the version the helper needs, and a sandbox): without
+        /// it there is nothing to sign in for.
+        pub available: bool,
+        /// The Codex CLI version the app needs, for telling the person why it is not available.
+        pub codex_version: String,
+        pub signed_in: bool,
+        /// `codex login` is under way: the browser shows its sign-in page.
+        pub signing_in: bool,
+        /// The sign-in page, for when no browser opened by itself.
+        pub url: Option<String>,
+        /// Why the last sign-in did not go through.
+        pub error: Option<String>,
+    }
+);
+
+shared!(
     /// A request to connect this app that waits for its person to say yes in the tracker
     /// (docs/desktop-pairing.md). The secret that collects the token is not in it.
     pub struct PairingView {

@@ -15,9 +15,17 @@ import type { PersonalKeyState } from '@/bindings/PersonalKeyState.ts';
 
 import { providerLabel } from './models.ts';
 
-const ENGINE_LABELS: Record<AgentEngine, string> = { 'claude-code': 'Claude Code', codex: 'Codex' };
+const ENGINE_LABELS: Record<AgentEngine, string> = { 'claude-code': 'Claude Code', codex: 'Codex', 'codex-login': 'Codex (ChatGPT)' };
 /** `AgentEngine::default_provider` on the server. */
-const DEFAULT_PROVIDERS: Record<AgentEngine, AgentProvider> = { 'claude-code': 'anthropic', codex: 'openai' };
+const DEFAULT_PROVIDERS: Record<AgentEngine, AgentProvider> = { 'claude-code': 'anthropic', codex: 'openai', 'codex-login': 'openai' };
+
+/**
+ * `AgentEngine::on_own_sign_in` on the server: the engine works with the sign-in of the person at the
+ * runner, not with a key (TEAM-100), so only the requester's own desktop app takes such a run.
+ */
+export function onOwnSignIn(engine: AgentEngine): boolean {
+  return engine === 'codex-login';
+}
 
 export function engineLabel(engine: AgentEngine): string {
   return ENGINE_LABELS[engine];
@@ -54,7 +62,8 @@ export function modelKeyName(provider: AgentProvider): string {
  * (TEAM-34). Unknown while the keys load: then nothing is held back.
  */
 export function hasModelKey(keys: Pick<PersonalKeyState, 'name' | 'set'>[] | undefined, run: Pick<AgentRun, 'engine' | 'provider'>): boolean {
-  return hasKeyFor(keys, engineProvider(run));
+  // A run on the person's own sign-in needs no key: no shared runner ever takes it.
+  return onOwnSignIn(run.engine) || hasKeyFor(keys, engineProvider(run));
 }
 
 /** Whether the person stored their key for `provider`; unknown while the keys load: yes. */
@@ -112,6 +121,7 @@ const SUPPORTED: { engine: AgentEngine; provider: AgentProvider }[] = [
   { engine: 'claude-code', provider: 'zai' },
   { engine: 'claude-code', provider: 'openrouter' },
   { engine: 'codex', provider: 'openai' },
+  { engine: 'codex-login', provider: 'openai' },
 ];
 
 /** What a run that asks for nothing is: Claude Code with Anthropic, with the runner's default model. */
@@ -189,6 +199,17 @@ export function pairOptions({ pairs, runners, kind, projectKey, userId, chosen, 
     }
 
     const offering = runners.filter((runner) => runner.online && !runner.pinnedOnly && worksOn(runner, kind, projectKey) && announces(runner, engine, provider));
+
+    // Only the person's own desktop app runs it, with their own sign-in: never somebody else's
+    // computer, even when anyone's runner may take the run (`claim` on the server).
+    if (onOwnSignIn(engine)) {
+      return option(
+        offering.some((runner) => runner.interactive && !runner.shared && runner.userId === userId)
+          ? null
+          : { phrase: '{engine} runs only on your own desktop app, once you sign in to Codex there (Settings → Codex).', values, fix: null },
+      );
+    }
+
     const takers = offering.filter((runner) => runner.shared || runner.userId === userId || shared);
 
     if (takers.some((runner) => !runner.shared || hasKeyFor(keys, provider))) {
@@ -265,7 +286,7 @@ export function engineTakesModel(engine: AgentEngine, provider: AgentProvider, m
     return plain.startsWith('anthropic/') || plain.startsWith('~anthropic/');
   }
 
-  return (engine === 'claude-code' && provider === 'anthropic') || (engine === 'codex' && provider === 'openai') ? !plain.includes('/') : false;
+  return (engine === 'claude-code' && provider === 'anthropic') || ((engine === 'codex' || engine === 'codex-login') && provider === 'openai') ? !plain.includes('/') : false;
 }
 
 /** The provider's models the engine can use. */

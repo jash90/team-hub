@@ -41,6 +41,8 @@ test('the check uses the key of the run’s provider, not the Anthropic one', ()
   // Codex with no provider asked is OpenAI.
   assert.equal(hasModelKey([key('openai_api_key', true)], { engine: 'codex', provider: null }), true);
   assert.equal(hasModelKey(onlyAnthropic, { engine: 'codex', provider: 'openai' }), false);
+  // Codex on the person's own sign-in needs no key: only their own desktop app takes it (TEAM-100).
+  assert.equal(hasModelKey(onlyAnthropic, { engine: 'codex-login', provider: 'openai' }), true);
   // While the keys load nothing is held back.
   assert.equal(hasModelKey(undefined, { engine: 'claude-code', provider: 'zai' }), true);
 

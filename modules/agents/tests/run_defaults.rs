@@ -120,6 +120,8 @@ async fn without_defaults_a_run_in_code_starts_as_today_with_claude_code_anthrop
             { "engine": "claude-code", "provider": "openrouter", "defaultModel": "anthropic/claude-sonnet-5.5" },
             { "engine": "claude-code", "provider": "zai", "defaultModel": "glm-5.4" },
             { "engine": "codex", "provider": "openai", "defaultModel": "gpt-6.2-sol" },
+            // Codex on the person's own sign-in (TEAM-100): the same models as Codex with a key.
+            { "engine": "codex-login", "provider": "openai", "defaultModel": "gpt-6.2-sol" },
         ]),
     );
 

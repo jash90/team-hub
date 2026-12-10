@@ -75,10 +75,10 @@ export function needOf(thread: Thread): string | null {
   return null;
 }
 
-const ENGINE_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' };
+const ENGINE_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', 'codex-login': 'Codex (ChatGPT)' };
 const PROVIDER_NAMES: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', openrouter: 'OpenRouter', zai: 'Z.AI' };
 /** The provider an engine uses when its run asked for none (`AgentEngine::default_provider` on the server). */
-const ENGINE_PROVIDERS: Record<string, string> = { 'claude-code': 'anthropic', codex: 'openai' };
+const ENGINE_PROVIDERS: Record<string, string> = { 'claude-code': 'anthropic', codex: 'openai', 'codex-login': 'openai' };
 
 /**
  * What the thread's run is carried out with, as the web names it: "Codex · OpenAI" (TEAM-39). A run

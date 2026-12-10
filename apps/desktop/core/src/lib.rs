@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod app;
+pub mod codex_login;
 pub mod commands;
 pub mod config;
 pub mod diff;
