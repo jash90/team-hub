@@ -200,3 +200,12 @@ test('Enter takes the row under the cursor, else the first row shown, and with n
   const onKey = picker.slice(picker.indexOf('function onKey('), picker.indexOf('return (', picker.indexOf('function onKey(')));
   assert.match(onKey, /else if \(event\.key === 'Enter' && !event\.nativeEvent\.isComposing\) \{[^}]*event\.preventDefault\(\);\n\s+const taken = enterRow\(rows, at\);\n\n\s+if \(taken\) \{\n\s+choose\(taken\.row\);/);
 });
+
+// Source-level: the test harness renders to markup and runs no effect or handler.
+test('a search, a vendor or an order brings the list back to its top, where the cursor goes, even when the cursor was already on the first row', () => {
+  const picker = readFileSync(new URL('../../web/model-picker.tsx', import.meta.url), 'utf8');
+  const start = picker.indexOf('function narrow(');
+  const narrow = picker.slice(start, picker.indexOf('\n  }\n', start));
+  assert.match(narrow, /setCursor\(0\);/);
+  assert.match(narrow, /list\.current\.scrollTop = 0;/, 'the list scrolled by its scrollbar would keep the first row out of view');
+});

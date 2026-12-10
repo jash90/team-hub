@@ -282,9 +282,15 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, def
     }
   }
 
+  // The cursor goes to the first row, and the list to its top: the effect above does not run when
+  // the cursor was on the first row already, and the list may have been scrolled by its scrollbar.
   function narrow(change: () => void): void {
     change();
     setCursor(0);
+
+    if (list.current) {
+      list.current.scrollTop = 0;
+    }
   }
 
   // A row under the pointer takes the cursor when the pointer moves, not when the list scrolls
