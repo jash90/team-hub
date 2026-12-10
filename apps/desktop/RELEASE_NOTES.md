@@ -1,41 +1,66 @@
-# TeamHub desktop 0.5.0
+# TeamHub desktop 0.6.0
 
-The desktop app for [team-hub](https://github.com/jash90/team-hub). 0.5.0 changes nothing in
-the window itself: it is the app of 0.4.0, built again from today's `main`. What is new is in
-the **tracker**, which the window loads from your server, so it appears once the server runs a
-team-hub of 1 December 2026 or later, with this app or in a browser:
+The desktop app for [team-hub](https://github.com/jash90/team-hub). What changed in the app
+itself is mostly its **runner**: the work the server hands to a computer that runs tests. A
+server of 10 December 2026 gives explorations, scenarios and test files only to a runner that
+says it can do them, so a computer that should take that work needs 0.6.0.
 
-- **Jira both ways.** Changes made in TeamHub go to Jira Cloud and Jira's come back, for each
-  imported project an administrator switches it on for; it is off by default. Jira is read
-  every 5 minutes and merged field by field; what changed on both sides waits for a person.
-  Deleting here does not delete in Jira.
-- **A kanban board mirrored from Jira is split from its backlog**, as in Jira, when the Jira
-  board has its backlog on and its sprints off. Moves between board and backlog go to Jira and
-  come back.
-- **Open pages show what Jira changed** without a reload, and the epic pickers find the
-  project's epics whatever their type is called.
-- **Invitations by e-mail**, sent through Resend: Settings → People (invite, invite again,
-  withdraw) and Settings → E-mail (sender and API key, a test message to yourself).
-- **A project can be deleted** for good from its settings, by its administrators, after typing
-  its key; an instance without projects has views for that.
-- **An archived project leaves** the list of projects, the sidebar and "My work"; it can still
-  be read and searched.
-- The row of tabs no longer scrolls up and down by a pixel.
+What is new in the app:
 
-Install 0.5.0 over 0.4.0. Coming from 0.3.0 or older, the program installs under its new name
-TeamHub, so on Windows the old one stays beside it: uninstall "team-hub" from Settings → Apps.
-On macOS drag the old `team-hub.app` to the Trash. The `.deb` and `.rpm` replace the old
-package.
+- **Explorations.** A runner opens the project's app, works toward a goal a person wrote, and
+  sends back a report with its steps and findings. It runs with the organization's AI model and
+  key from team-hub (Agents AI), so the tested repository needs no model of its own. A
+  repository without an e2e suite works too, and so does a project with only an app address:
+  the runner brings a suite of its own.
+- **Scenarios.** Steps an exploration found can become regression tests, verified once on a
+  runner and opened as a pull request in the requester's name. Scenarios made in team-hub from
+  the project's step library run only on a runner, in that runner's own suite, and report a
+  result for each step. Project secrets reach them as hidden variables; the model sees only
+  their names.
+- **Test accounts and test files.** A step "Sign in as {account}" signs in with a project's
+  test account; its password is filled in on the runner and never shown to the model. A step
+  "Upload file {file}" uploads one of the project's test files, and a scenario can wait for the
+  file the app downloads, which the server then compares with an expected file.
+- **Test suites per branch.** A runner finds the e2e suites on each branch itself, and a run
+  of tests is one job per suite.
+- **GitHub only through the GitHub App.** A runner holds no GitHub key of its own: for each
+  piece of work the server gives it a token for that one repository and tells it where to
+  clone from. Pull requests are opened in the requester's name, and new work starts from the
+  branch the server names.
+- **Clone… in Repositories** clones a project's repository with your own git sign-in into a new
+  folder you pick and maps it to the project in one step.
+- The app is called TeamHub wherever you read its name.
+
+New in the **tracker**, which the window loads from your server, once the server runs a
+team-hub of 10 December 2026 or later:
+
+- **Organizations**: a switcher, owners who run their organization, sign-up that founds one
+  or joins one with a code or link, deleting an organization (frozen 7 days first), a storage
+  quota, an export and an audit log.
+- **Jira and Confluence**: Jira refreshed through webhooks instead of waiting for the
+  5-minute read; a Confluence space kept in sync both ways; new projects and wiki spaces from
+  templates, or copied once from Jira and Confluence.
+- **Pull requests**: a pull request's page shows its comments and reviews, and you can comment
+  and review in your own name on GitHub.
+- **AI providers**: OpenRouter and z.ai next to Anthropic and OpenAI.
+- **Tests**: exploration reports with findings that become issues, the step library and
+  scenarios, test accounts and test files in Project settings → Tests.
+
+Install 0.6.0 over 0.5.0 or 0.4.0. Coming from 0.3.0 or older, the program installs under its
+new name TeamHub, so on Windows the old one stays beside it: uninstall "team-hub" from
+Settings → Apps. On macOS drag the old `team-hub.app` to the Trash. The `.deb` and `.rpm`
+replace the old package.
 
 Signing in with a password or a code needs team-hub on the server from 13 November 2026;
 against an older server, connect with an API token.
 
-**Read this first.** The app was written on Linux and run there; its window, which has not
-changed since 0.4.0, was run on macOS 27 (Apple silicon) in a development build. The 0.5.0
-installers were built by GitHub's machines (Windows, Linux, the `hub` archives) and on a Mac
-that holds the certificate (the two `.dmg` files); none was installed and tried by a person,
-and the Windows build has never been run at all. The Windows installer is not signed. Treat
-0.5.0 as a preview and [report](https://github.com/jash90/team-hub/issues) what does not work.
+**Read this first.** The app was written on Linux and run there. Its runner's new test work
+was tried on the server's cloud runners, which run the headless runner built from the same
+code: explorations of a web app, and on 10 December 2026 a scenario that uploads two test
+files, merges them in the app and compares the download with an expected file. The 0.6.0 installers are built by GitHub's
+machines; none was installed and tried by a person, and the Windows build has never been run
+at all. The Windows installer is not signed. Treat 0.6.0 as a preview and
+[report](https://github.com/jash90/team-hub/issues) what does not work.
 
 ## What it is
 
@@ -118,13 +143,13 @@ needs other versions:
 
 | System | File |
 |---|---|
-| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.5.0-macos-arm64.dmg` |
-| macOS 13 or newer, Intel | `team-hub-desktop-0.5.0-macos-x64.dmg` |
-| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.5.0-windows-x64-setup.exe` |
-| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.5.0-linux-x64.deb` |
-| Fedora (other RPM systems are untried) | `team-hub-desktop-0.5.0-linux-x64.rpm` |
-| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.5.0-linux-x64.AppImage` |
-| The `hub` command line alone | `hub-0.5.0-macos-arm64.tar.gz`, `hub-0.5.0-macos-x64.tar.gz`, `hub-0.5.0-linux-x64.tar.gz`, `hub-0.5.0-windows-x64.zip` |
+| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.6.0-macos-arm64.dmg` |
+| macOS 13 or newer, Intel | `team-hub-desktop-0.6.0-macos-x64.dmg` |
+| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.6.0-windows-x64-setup.exe` |
+| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.6.0-linux-x64.deb` |
+| Fedora (other RPM systems are untried) | `team-hub-desktop-0.6.0-linux-x64.rpm` |
+| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.6.0-linux-x64.AppImage` |
+| The `hub` command line alone | `hub-0.6.0-macos-arm64.tar.gz`, `hub-0.6.0-macos-x64.tar.gz`, `hub-0.6.0-linux-x64.tar.gz`, `hub-0.6.0-windows-x64.zip` |
 | Checksums of all of the above | `SHA256SUMS` |
 
 Check a download: `sha256sum --ignore-missing -c SHA256SUMS` (macOS:
@@ -149,9 +174,9 @@ needs the internet).
 ### Linux
 
 ```bash
-sudo apt install ./team-hub-desktop-0.5.0-linux-x64.deb      # Debian, Ubuntu
-sudo dnf install ./team-hub-desktop-0.5.0-linux-x64.rpm      # Fedora
-chmod +x team-hub-desktop-0.5.0-linux-x64.AppImage && ./team-hub-desktop-0.5.0-linux-x64.AppImage
+sudo apt install ./team-hub-desktop-0.6.0-linux-x64.deb      # Debian, Ubuntu
+sudo dnf install ./team-hub-desktop-0.6.0-linux-x64.rpm      # Fedora
+chmod +x team-hub-desktop-0.6.0-linux-x64.AppImage && ./team-hub-desktop-0.6.0-linux-x64.AppImage
 ```
 
 The packages need WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`), which the `.deb` and `.rpm` ask
