@@ -7,13 +7,15 @@ mod common;
 
 use std::io;
 use std::net::{SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
+use common::github::{FakeGithub, Hub};
 use common::Client;
 use hub_app::outbound::{Outbound, INTERNAL_ADDRESS};
 use hub_app::{App, Config};
+use hub_mod_github::app::{exchange_code, revoke_grant};
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
 
@@ -158,7 +160,8 @@ async fn the_operator_allows_named_hosts_and_ranges_and_nothing_else() {
 }
 
 /// The catalog of OpenRouter models is fetched from the organization's address with the same
-/// rules: a name that leads to this machine by then is not asked.
+/// rules: a name that leads to this machine by then is not asked, and the owner is told why,
+/// also when asking again before the fetch is retried.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_model_catalog_is_not_fetched_from_the_servers_own_network() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -181,9 +184,11 @@ async fn the_model_catalog_is_not_fetched_from_the_servers_own_network() {
     let (status, body) = save(&mut admin, Method::PUT, "/api/m/agents/settings", json!({ "providers": [{ "id": "openrouter", "apiUrl": url }] })).await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    let (status, _) = admin.send(Method::GET, "/api/m/agents/providers/openrouter/models", None).await;
-    assert_ne!(status, StatusCode::OK);
-    assert!(lookups.load(Ordering::SeqCst) >= 2, "the fetch looked the name up again");
+    for _ in 0..2 {
+        let (status, body) = admin.send(Method::GET, "/api/m/agents/providers/openrouter/models", None).await;
+        assert_internal("/api/m/agents/providers/openrouter/models", &url, status, &body);
+    }
+    assert_eq!(lookups.load(Ordering::SeqCst), 2, "the fetch looked the name up again, and only once");
     assert!(listener.accept().is_err(), "nothing connected to this machine");
 }
 
@@ -219,4 +224,39 @@ async fn a_saved_name_that_leads_inside_later_is_refused_at_request_time() {
 
     assert_eq!(lookups.load(Ordering::SeqCst), 4, "each save and each request looked the name up");
     assert!(listener.accept().is_err(), "nothing connected to this machine");
+}
+
+/// GitHub's OAuth calls carry the app's client secret: once GitHub's name leads to an address the
+/// operator does not allow, exchanging a code and taking back a grant are refused, and nothing
+/// reaches GitHub.
+#[tokio::test(flavor = "multi_thread")]
+async fn githubs_oauth_calls_are_refused_once_its_name_leads_inside() {
+    let inside = Arc::new(AtomicBool::new(false));
+    let flipped = inside.clone();
+    // This machine is allowed (as in every test); localhost leads there until it leads to 10.0.0.7.
+    let outbound = Outbound::for_tests().with_lookup(move |name, port| match name {
+        "localhost" if flipped.load(Ordering::SeqCst) => Ok(vec![SocketAddr::new("10.0.0.7".parse().unwrap(), port)]),
+        _ => lookup(name, port),
+    });
+    let mut github = FakeGithub::start().await;
+    github.url = github.url.replace("127.0.0.1", "localhost");
+    let app = app_with(outbound);
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    admin.put("/api/m/github/settings", json!({ "apiUrl": github.url })).await;
+    let mut hub = Hub { app, admin, github, deliveries: 0 };
+    hub.register().await;
+    let mut admin = hub.admin.clone();
+    assert_eq!(hub.link(&mut admin).await, "/settings/profile?github=linked");
+
+    inside.store(true, Ordering::SeqCst);
+    let (exchanged, revoked) = hub
+        .app
+        .run(|app| Ok((exchange_code(app, "user-code").map(|_| ()).unwrap_err(), revoke_grant(app, "ghu_user").unwrap_err())))
+        .await
+        .unwrap();
+
+    assert_eq!(exchanged.message, INTERNAL_ADDRESS);
+    assert_eq!(revoked.message, INTERNAL_ADDRESS);
+    assert!(hub.github.state().revoked_grants.is_empty(), "GitHub was not reached");
 }

@@ -36,7 +36,7 @@ pub const ALLOWED_PRIVATE_HOSTS_VAR: &str = "TEAM_HUB_ALLOWED_PRIVATE_HOSTS";
 
 /// What an owner is told when an address leads to the server's own network, on saving it and
 /// when a request is refused.
-pub const INTERNAL_ADDRESS: &str = "This address leads to the server's internal network (this machine, a private or a link-local address), so the server does not send requests there; only the administrator of this instance can allow it";
+pub const INTERNAL_ADDRESS: &str = "This address leads to the server's internal network (this machine, a private or a link-local address), so the server does not send requests there; only the operator who runs this instance can allow it, in the server's settings";
 
 /// How long a save waits for the name to be looked up.
 const SAVE_LOOKUP: Duration = Duration::from_secs(5);
@@ -331,12 +331,15 @@ impl Resolver for Guard {
     }
 }
 
-/// The error to answer with when `error` is a request [`Outbound::agent`] refused.
+/// The error to answer with when `error` is a request [`Outbound::agent`] refused. The owner's
+/// message names no host, so the refused one goes to the log, where the operator finds what to
+/// allow: after a redirect or a change of the name it is not the one the owner entered.
 pub fn refusal(error: &ureq::Error) -> Option<ApiError> {
-    match error {
-        ureq::Error::Other(inner) if inner.is::<Refused>() => Some(ApiError::bad_request(INTERNAL_ADDRESS)),
-        _ => None,
-    }
+    let ureq::Error::Other(inner) = error else { return None };
+    let refused = inner.downcast_ref::<Refused>()?;
+    tracing::warn!(host = %refused.host, "refused an outgoing request to the server's internal network");
+
+    Some(ApiError::bad_request(INTERNAL_ADDRESS))
 }
 
 #[cfg(test)]
@@ -515,6 +518,20 @@ mod tests {
 
         let named = Outbound::strict().with_lookup(names(&[("localhost", "127.0.0.1")]));
         let error = agent(&named).get(format!("http://localhost:{port}/")).call().unwrap_err();
+        assert!(refusal(&error).is_some(), "{error}");
+        assert!(!reached(&listener));
+    }
+
+    #[test]
+    fn the_agent_ignores_a_proxy_so_every_address_is_still_checked() {
+        // Through a proxy the proxy would look the name up, and the guard would never see it.
+        let (listener, port) = untouched();
+        let outbound = Outbound::strict().with_lookup(names(&[("jira.example.com", "127.0.0.1")]));
+        let proxy = ureq::Proxy::new("http://proxy.example.com:3128").unwrap();
+        let agent = outbound.agent(ureq::Agent::config_builder().proxy(Some(proxy)).timeout_global(Some(Duration::from_secs(5))));
+
+        assert!(agent.config().proxy().is_none());
+        let error = agent.get(format!("http://jira.example.com:{port}/")).call().unwrap_err();
         assert!(refusal(&error).is_some(), "{error}");
         assert!(!reached(&listener));
     }
