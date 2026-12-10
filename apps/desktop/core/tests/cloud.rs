@@ -542,6 +542,61 @@ mod shared {
         json!({ "anthropicApiKey": PERSON_MODEL_KEY, "githubToken": PERSON_GITHUB_TOKEN })
     }
 
+    /// TEAM-34: the hub sends the key of the run's provider alone, as `modelKey`. The runner
+    /// gives its helper an Anthropic key and nothing else, so it announces only Claude Code, and
+    /// another provider's key never reaches a helper.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn it_works_with_the_key_of_the_runs_provider_alone_and_announces_only_the_engine_it_can_key() {
+        const ZAI_KEY: &str = "zai-person-key-0000000000000000000000";
+        let hub = FakeHub::start().await;
+        let host = github("shared-provider").await;
+        let bench = open_headless("shared-provider", &hub, &host, &NO_KEYS, |options| {
+            options.engine_helpers.insert("codex".to_string(), hub_desktop_core::helpers::Helper::from(super::support::fake_agent()));
+        })
+        .await;
+
+        // The provider-neutral shape alone, as a hub that has dropped `anthropicApiKey` would send it.
+        hub.state().person_keys = json!({ "modelKey": { "provider": "anthropic", "apiKey": PERSON_MODEL_KEY }, "githubToken": PERSON_GITHUB_TOKEN });
+
+        let (run_id, thread) = carried_out(&bench, &hub, "[fake:environment]").await;
+        let id = thread.id;
+        let events = bench.desktop.run(move |core| core.thread(id)).await.unwrap().events;
+
+        assert_eq!(hub.run(run_id)["run"]["state"], "succeeded");
+        assert_eq!(
+            said(&events, "Model key: "),
+            format!("Model key: {} characters, ending in {}", PERSON_MODEL_KEY.len(), &PERSON_MODEL_KEY[PERSON_MODEL_KEY.len() - 8..])
+        );
+        // It has a Codex helper, but announces only the engine whose key it can give.
+        assert_eq!(hub.state().runners[0]["engines"], json!(["claude-code"]));
+
+        // A run for Z.AI, with its key: refused before any helper starts, the key in no event and
+        // in no file.
+        hub.state().person_keys =
+            json!({ "modelKey": { "provider": "zai", "apiKey": ZAI_KEY, "baseUrl": "https://api.z.ai/api/anthropic" }, "githubToken": PERSON_GITHUB_TOKEN });
+
+        let other = hub.delegate_in("WEB-2", "implement", "[fake:environment]", Some("acme/web"));
+
+        {
+            let mut state = hub.state();
+            let index = state.runs.iter().position(|run| run["id"] == other).unwrap();
+
+            state.runs[index]["provider"] = json!("zai");
+        }
+
+        let thread = thread_of(&bench, other).await;
+        let thread = bench.until_state(thread.id, ThreadState::Failed).await;
+        let events = bench.desktop.run(move |core| core.thread(thread.id)).await.unwrap().events;
+
+        assert!(
+            events.iter().any(|event| event.kind == EventKind::Error && event.text.contains("an Anthropic key only") && event.text.contains("zai")),
+            "{events:?}"
+        );
+        assert_eq!(said(&events, "Model key: "), "", "no helper was started");
+        assert!(!events.iter().any(|event| event.text.contains(ZAI_KEY)));
+        assert_eq!(holds(bench.data.path(), ZAI_KEY), Vec::<PathBuf>::new());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_hub_that_says_no_address_for_git_leaves_the_runner_at_its_own() {
         let hub = FakeHub::start().await;

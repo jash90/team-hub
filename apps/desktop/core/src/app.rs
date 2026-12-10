@@ -1773,11 +1773,18 @@ impl Core {
         let settings = self.settings();
         let version = env!("CARGO_PKG_VERSION").to_string();
         // The engines it has a helper for: only runs for one of them are offered to it.
-        let engines = self.runtime().engines();
+        let mut engines = self.runtime().engines();
 
         // A headless runner clones what a run names, so it works for the projects it was
         // told to, or for all of them; the desktop app works for those it has a clone of.
         if let Some(headless) = &self.headless {
+            // A shared runner works with each requester's key for the run's provider, and gives
+            // its helper an Anthropic key alone so far (`model_key_of`): it announces only the
+            // engine whose provider that is, so that no run it cannot key is offered to it.
+            if headless.shared {
+                engines.retain(|engine| engine == crate::protocol::DEFAULT_ENGINE);
+            }
+
             return Ok(RunnerIdentity {
                 id: settings.runner_id,
                 name: settings.runner_name,
@@ -2453,13 +2460,24 @@ impl Core {
         Arc::clone(&self.jobs_wake)
     }
 
-    /// The model key a thread's helper gets, on a shared runner: the one its run came with.
+    /// The model key a thread's helper gets, on a shared runner: the one its run came with, for
+    /// the run's provider. The helper is given it as `ANTHROPIC_API_KEY`, so only an Anthropic
+    /// key: another provider's would go to Anthropic's address (TEAM-36 maps the others).
     fn model_key_of(&self, thread: &Thread) -> CoreResult<Option<Secret>> {
         let Some(headless) = self.headless.as_ref().filter(|headless| headless.shared) else { return Ok(None) };
+        let asked = self.store.thread_private(thread.id)?;
+        let provider = crate::runs::run_provider(asked.engine.as_deref(), asked.provider.as_deref());
+
+        if provider != "anthropic" {
+            return Err(CoreError::not_possible(format!(
+                "This runner gives its helper an Anthropic key only, and this run is for {provider}; it needs a runner that supports that provider."
+            )));
+        }
+
         let keys = lock(&headless.keys);
         let held = thread.run_id.and_then(|run_id| keys.get(&run_id)).ok_or_else(|| CoreError::not_possible(LOST_KEYS))?;
 
-        held.anthropic_api_key.clone().map(Some).ok_or_else(|| {
+        held.model_key_for(&provider).cloned().map(Some).ok_or_else(|| {
             CoreError::not_possible(
                 "This run came without a model key. Store your Anthropic API key in TeamHub under Settings → My keys and start it again.",
             )

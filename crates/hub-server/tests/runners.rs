@@ -30,8 +30,12 @@ async fn a_persons_keys_go_in_and_never_come_back() {
     let keys = anna.get("/api/me/keys").await;
     let mut names: Vec<&str> = keys.as_array().unwrap().iter().map(|key| key["name"].as_str().unwrap()).collect();
     names.sort_unstable();
-    assert_eq!(names, ["anthropic_api_key"], "no GitHub key: git access comes from the GitHub App: {keys}");
-    assert_eq!((&named(&keys, "anthropic_api_key")["set"], &named(&keys, "anthropic_api_key")["tail"]), (&json!(false), &Value::Null));
+    // One model key per provider (TEAM-34); no GitHub key: git access comes from the GitHub App.
+    assert_eq!(names, ["anthropic_api_key", "openai_api_key", "openrouter_api_key", "zai_api_key"], "{keys}");
+    for name in &names {
+        assert_eq!((&named(&keys, name)["set"], &named(&keys, name)["tail"]), (&json!(false), &Value::Null), "{name}");
+    }
+    assert_eq!(named(&keys, "zai_api_key")["label"], "Z.AI API key");
 
     assert_eq!(anna.refused(Method::PUT, "/api/me/keys/anthropic_api_key", Some(json!({ "value": "two words" }))).await, StatusCode::BAD_REQUEST);
     assert_eq!(
@@ -51,10 +55,21 @@ async fn a_persons_keys_go_in_and_never_come_back() {
     assert!(!after.to_string().contains("anna-secret"), "{after}");
     assert!(!anna.get("/api/me/keys").await.to_string().contains("anna-secret"));
 
+    // Every provider's key the same way: masked, never given back.
+    for (name, value) in [("openai_api_key", "sk-openai-anna-secret-1A2b"), ("openrouter_api_key", "sk-or-anna-secret-3C4d"), ("zai_api_key", "zai-anna-secret-5E6f")] {
+        let after = anna.put(&format!("/api/me/keys/{name}"), json!({ "value": value })).await;
+        assert_eq!((&named(&after, name)["set"], &named(&after, name)["tail"]), (&json!(true), &json!(format!("…{}", &value[value.len() - 4..]))));
+        assert!(!after.to_string().contains("anna-secret"), "{after}");
+    }
+    assert!(!anna.get("/api/me/keys").await.to_string().contains("anna-secret"));
+    for name in ["openai_api_key", "openrouter_api_key", "zai_api_key"] {
+        anna.delete(&format!("/api/me/keys/{name}")).await;
+    }
+
     // One person's key is nobody else's, and a token is not enough to change it.
     assert_eq!(named(&admin.get("/api/me/keys").await, "anthropic_api_key")["set"], false);
     let mut by_token = with_token(&mut anna).await;
-    assert_eq!(by_token.get("/api/me/keys").await.as_array().map(Vec::len), Some(1), "reading which are set is fine");
+    assert_eq!(by_token.get("/api/me/keys").await.as_array().map(Vec::len), Some(4), "reading which are set is fine");
     assert_eq!(
         by_token.refused(Method::PUT, "/api/me/keys/anthropic_api_key", Some(json!({ "value": "sk-ant-other" }))).await,
         StatusCode::FORBIDDEN

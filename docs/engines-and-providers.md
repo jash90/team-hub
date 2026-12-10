@@ -608,7 +608,7 @@ Cheapest first, and so that each step is usable on its own:
    `app.rs:1770-1796`) for both the desktop and the headless runner. Without them a Codex run
    starts the Claude Code helper (absent engine), and a runner that announces nothing matches
    only Claude Code.
-3. **TEAM-34**: one personal key per provider next to `anthropic_api_key`
+3. **TEAM-34** (done; docs/runners.md → "Shared runners"): one personal key per provider next to `anthropic_api_key`
    (`modules/agents/src/lib.rs:212-219`) instead of the one key name (`MODEL_KEY`,
    `runs.rs:695`); the "requester has a key" checks per provider (`runs.rs:773`, `:861`, and on
    the web launch form `modules/agents/web/runs.tsx:1181-1183`, which looks for
@@ -617,6 +617,9 @@ Cheapest first, and so that each step is usable on its own:
    (`runs.rs:914-926`); the runner keeps it per run (`apps/desktop/core/src/runs.rs:225-228`,
    `app.rs:2438-2448`) and sets the variable the engine and provider need instead of the fixed
    `ANTHROPIC_API_KEY` (`policy.rs:78`, `threads.rs:324-327`, `headless.rs:21`, `:30`, `:196`).
+   As built, that last part moved on: the runner reads the new `modelKey` but still gives its
+   helper an Anthropic key alone, and a shared runner announces only Claude Code until TEAM-36
+   (Z.AI, OpenRouter) and TEAM-37 (`CODEX_API_KEY`) set the provider's own variables.
 4. **TEAM-36** (Claude Code × z.ai, × OpenRouter): in `threads.rs:316-328` and through
    `StartThread.env` (`protocol.rs:66`, merged at `main.ts:72`) set `ANTHROPIC_BASE_URL`,
    `ANTHROPIC_AUTH_TOKEN`, an empty `ANTHROPIC_API_KEY`, all four `ANTHROPIC_DEFAULT_*_MODEL`
@@ -676,7 +679,10 @@ These were not settled by the brief or the tickets; this research recommends, th
    hands the person's own provider key to their own interactive runner for that run (a change of
    the rule "keys leave the server only for a runner nobody sits at"), or the desktop app keeps
    the key in the OS keychain as it keeps its API token (`apps/desktop/core/src/secrets.rs:1-2`).
-   TEAM-34 picks one.
+   TEAM-34 picks one. **Picked (TEAM-34):** the rule stays: keys leave the server only for a
+   shared runner, never for the desktop app (`credentials` returns none for an interactive
+   holder). A desktop thread on Z.AI or OpenRouter takes its key from the OS keychain, which
+   TEAM-36 builds with the helper's mapping.
 3. **Codex sign-in on the desktop and "the key never on disk".** The sign-in is the person's own
    file (or keyring entry), written by Codex, never by team-hub; the same as the Claude sign-in
    the desktop app uses today. A keyring entry is found under `--ignore-user-config` only if the

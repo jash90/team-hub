@@ -225,15 +225,43 @@ pub struct AgentRunDetail {
     pub proposals: Vec<RunProposal>,
 }
 
+/// The provider a run uses when it asked for none: its engine's own (Codex: OpenAI; Claude Code
+/// and a run from a server that knows no engines: Anthropic), as `AgentEngine::default_provider`
+/// on the server.
+pub fn run_provider(engine: Option<&str>, provider: Option<&str>) -> String {
+    match provider.map(str::trim).filter(|provider| !provider.is_empty()) {
+        Some(provider) => provider.to_string(),
+        None if engine.map(str::trim) == Some("codex") => "openai".to_string(),
+        None => "anthropic".to_string(),
+    }
+}
+
+/// The requester's key for the provider of the run a shared runner took (`modelKey`, TEAM-34):
+/// the server sends that one provider's key and no other.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelKey {
+    pub provider: String,
+    pub api_key: Secret,
+    /// Where the run's engine reaches the provider; none: the engine's default. Kept for the
+    /// helpers of other providers (TEAM-36); a helper is given an Anthropic key alone so far.
+    #[serde(default)]
+    pub base_url: Option<String>,
+}
+
 /// What a headless runner is given with the work it claims (docs/runners.md): the
-/// requester's model key on a shared runner, and on any headless runner a GitHub token for
-/// the work (its owner's own on a runner of their own working for them, else one for the
-/// work's repository alone). Held in memory for that work only.
+/// requester's model key for the run's provider on a shared runner, and on any headless
+/// runner a GitHub token for the work (its owner's own on a runner of their own working for
+/// them, else one for the work's repository alone). Held in memory for that work only.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkKeys {
+    /// The requester's Anthropic key, as a server from before TEAM-34 sends it (and a newer one
+    /// too, for an Anthropic run).
     #[serde(default)]
     pub anthropic_api_key: Option<Secret>,
+    #[serde(default)]
+    pub model_key: Option<ModelKey>,
     #[serde(default, rename = "githubToken")]
     pub git_token: Option<Secret>,
     /// When `git_token` stops working (RFC 3339); none for a token that does not expire.
@@ -246,6 +274,17 @@ pub struct WorkKeys {
 }
 
 impl WorkKeys {
+    /// The key for a run with `provider`: the one the server sent for exactly that provider, or,
+    /// from a server that sends no `modelKey`, its `anthropicApiKey` for an Anthropic run. Never
+    /// another provider's key.
+    pub fn model_key_for(&self, provider: &str) -> Option<&Secret> {
+        match &self.model_key {
+            Some(key) => (key.provider == provider).then_some(&key.api_key),
+            None if provider == "anthropic" => self.anthropic_api_key.as_ref(),
+            None => None,
+        }
+    }
+
     /// What git is given for the work: its address, and its token.
     pub fn git(&self) -> crate::repos::WorkGit {
         crate::repos::WorkGit::new(self.git_base.as_deref(), self.git_token.clone())
@@ -414,6 +453,43 @@ impl RunChanges {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn keys(credentials: serde_json::Value) -> WorkKeys {
+        serde_json::from_value(credentials).unwrap()
+    }
+
+    #[test]
+    fn the_key_for_a_run_is_the_one_sent_for_its_provider_and_never_another_providers() {
+        // TEAM-34: the provider-neutral shape, with the old field beside it for an Anthropic run.
+        let anthropic = keys(serde_json::json!({
+            "anthropicApiKey": "sk-ant-1", "modelKey": { "provider": "anthropic", "apiKey": "sk-ant-1" }, "githubToken": "ghs_1"
+        }));
+        assert_eq!(anthropic.model_key_for("anthropic").map(Secret::expose), Some("sk-ant-1"));
+        assert_eq!(anthropic.model_key_for("zai"), None);
+
+        // Another provider's key, with its address: kept for that provider alone.
+        let zai = keys(serde_json::json!({ "modelKey": { "provider": "zai", "apiKey": "zai-1", "baseUrl": "https://api.z.ai/api/anthropic" } }));
+        assert_eq!(zai.model_key.as_ref().and_then(|key| key.base_url.as_deref()), Some("https://api.z.ai/api/anthropic"));
+        assert_eq!(zai.model_key_for("zai").map(Secret::expose), Some("zai-1"));
+        assert_eq!(zai.model_key_for("anthropic"), None, "a Z.AI key is never an Anthropic one");
+
+        // A server from before TEAM-34 sends `anthropicApiKey` alone.
+        let old = keys(serde_json::json!({ "anthropicApiKey": "sk-ant-old", "githubToken": "ghs_1" }));
+        assert_eq!(old.model_key_for("anthropic").map(Secret::expose), Some("sk-ant-old"));
+        assert_eq!(old.model_key_for("openai"), None);
+
+        // The key stays hidden in what is printed.
+        assert!(!format!("{zai:?}").contains("zai-1"));
+    }
+
+    #[test]
+    fn a_run_that_asks_for_no_provider_uses_its_engines_own() {
+        assert_eq!(run_provider(None, None), "anthropic");
+        assert_eq!(run_provider(Some("claude-code"), None), "anthropic");
+        assert_eq!(run_provider(Some("codex"), None), "openai");
+        assert_eq!(run_provider(Some("claude-code"), Some("zai")), "zai");
+        assert_eq!(run_provider(Some("claude-code"), Some(" ")), "anthropic");
+    }
 
     #[test]
     fn a_run_reads_from_the_contracts_json_and_survives_fields_and_kinds_it_does_not_know() {

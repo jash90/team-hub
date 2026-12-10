@@ -1,0 +1,78 @@
+// A model key per provider (TEAM-34): the launch form checks the key of the run's provider, not
+// the Anthropic one by name, and what the server says about keys comes out in Polish.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import type { PersonalKeyState } from '../../../../web/src/bindings/PersonalKeyState.ts';
+import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
+import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
+import { hasModelKey, modelKeyName } from '../../web/engines.ts';
+import { polish } from '../../web/pl.ts';
+
+const server = serverTranslator(exact, patterns);
+
+function key(name: string, set: boolean): PersonalKeyState {
+  return { name, label: name, hint: '', set, tail: set ? '…0001' : null, updatedAt: null };
+}
+
+test('each provider has its own key name, as the server names it', () => {
+  assert.equal(modelKeyName('anthropic'), 'anthropic_api_key');
+  assert.equal(modelKeyName('openai'), 'openai_api_key');
+  assert.equal(modelKeyName('openrouter'), 'openrouter_api_key');
+  assert.equal(modelKeyName('zai'), 'zai_api_key');
+
+  // The same names as `AgentProvider::personal_key` in the Rust source.
+  const types = readFileSync(new URL('../../src/types.rs', import.meta.url), 'utf8');
+
+  for (const [variant, name] of [['Anthropic', 'anthropic_api_key'], ['OpenAi', 'openai_api_key'], ['OpenRouter', 'openrouter_api_key'], ['Zai', 'zai_api_key']]) {
+    assert.ok(types.includes(`Self::${variant} => "${name}"`), `${variant} → ${name}`);
+  }
+});
+
+test('the check uses the key of the run’s provider, not the Anthropic one', () => {
+  const onlyAnthropic = [key('anthropic_api_key', true), key('zai_api_key', false)];
+  const onlyZai = [key('anthropic_api_key', false), key('zai_api_key', true)];
+
+  assert.equal(hasModelKey(onlyAnthropic, { engine: 'claude-code', provider: null }), true);
+  assert.equal(hasModelKey(onlyAnthropic, { engine: 'claude-code', provider: 'zai' }), false);
+  assert.equal(hasModelKey(onlyZai, { engine: 'claude-code', provider: 'zai' }), true);
+  assert.equal(hasModelKey(onlyZai, { engine: 'claude-code', provider: null }), false);
+  // Codex with no provider asked is OpenAI.
+  assert.equal(hasModelKey([key('openai_api_key', true)], { engine: 'codex', provider: null }), true);
+  assert.equal(hasModelKey(onlyAnthropic, { engine: 'codex', provider: 'openai' }), false);
+  // While the keys load nothing is held back.
+  assert.equal(hasModelKey(undefined, { engine: 'claude-code', provider: 'zai' }), true);
+
+  const source = readFileSync(new URL('../../web/runs.tsx', import.meta.url), 'utf8');
+
+  assert.ok(!source.includes("'anthropic_api_key'"), 'no key is looked up by a fixed name');
+  assert.ok(source.includes('!hasModelKey(keys.data, asked)'), 'the launch form asks about the run’s provider');
+});
+
+test('the launch form names the provider whose key is missing, in Polish', () => {
+  const missing = '{name} is the team’s runner and works with your own {provider} key, which you have not stored yet.';
+  const source = readFileSync(new URL('../../web/runs.tsx', import.meta.url), 'utf8');
+
+  assert.ok(source.includes(`t('${missing}'`));
+  assert.equal(
+    polish[missing].replace('{name}', 'Cloud').replace('{provider}', 'Anthropic'),
+    '„Cloud” to runner zespołu i pracuje na Twoim własnym kluczu Anthropic, którego jeszcze nie zapisałeś.',
+  );
+});
+
+test('the refusal names the provider and where to set the key, in Polish', () => {
+  for (const [provider, polishName] of [['Anthropic', 'Anthropic'], ['Z.AI', 'Z.AI'], ['OpenRouter', 'OpenRouter'], ['OpenAI', 'OpenAI']]) {
+    assert.equal(
+      server.translate(`A shared runner works with your own model key; add your ${provider} API key in Settings → My keys first`),
+      `Wspólny runner pracuje na Twoim własnym kluczu modelu; najpierw dodaj swój klucz API ${polishName} w Ustawienia → Moje klucze`,
+    );
+  }
+});
+
+test('every key the agents module declares has a Polish label', () => {
+  for (const label of ['Anthropic API key', 'OpenAI API key', 'OpenRouter API key', 'Z.AI API key']) {
+    assert.ok(exact[label], label);
+    assert.notEqual(server.translate(label), label);
+  }
+});

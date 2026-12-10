@@ -107,6 +107,20 @@ text_enum!(
     }
 );
 
+impl AgentProvider {
+    /// The name of the key a person stores for this provider (Settings → My keys,
+    /// `services::personal_keys`): a shared runner is handed it for their runs that use the
+    /// provider, and nothing else (TEAM-34, docs/runners.md).
+    pub const fn personal_key(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic_api_key",
+            Self::OpenAi => "openai_api_key",
+            Self::OpenRouter => "openrouter_api_key",
+            Self::Zai => "zai_api_key",
+        }
+    }
+}
+
 impl AgentActivity {
     /// The activity of a run of `kind`; none for work in code, which a runner's own engine does.
     pub fn of_kind(kind: AgentRunKind) -> Option<Self> {
@@ -158,6 +172,22 @@ impl AgentEngine {
             (self, provider),
             (Self::ClaudeCode, AgentProvider::Anthropic | AgentProvider::Zai | AgentProvider::OpenRouter) | (Self::Codex, AgentProvider::OpenAi)
         )
+    }
+
+    /// Where this engine reaches the provider, when that is not the engine's own default: for
+    /// Claude Code, the provider's Anthropic Messages endpoint (docs/engines-and-providers.md,
+    /// "The twelve pairs"). None for Claude Code with Anthropic and Codex with OpenAI, which
+    /// use their own defaults. These are not the server's addresses in `providers/`, which
+    /// speak Chat Completions.
+    pub fn base_url(self, provider: AgentProvider) -> Option<&'static str> {
+        match (self, provider) {
+            // https://docs.z.ai/devpack/tool/claude: `"ANTHROPIC_BASE_URL": "https://api.z.ai/api/anthropic"`.
+            (Self::ClaudeCode, AgentProvider::Zai) => Some("https://api.z.ai/api/anthropic"),
+            // https://openrouter.ai/docs/cookbook/coding-agents/claude-code-integration:
+            // `https://openrouter.ai/api`, not `…/api/v1` (Claude Code appends `/v1/messages`).
+            (Self::ClaudeCode, AgentProvider::OpenRouter) => Some("https://openrouter.ai/api"),
+            _ => None,
+        }
     }
 }
 
