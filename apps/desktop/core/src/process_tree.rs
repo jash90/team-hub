@@ -32,21 +32,51 @@ pub(crate) const KEEPER_WAIT: Duration = Duration::from_secs(5);
 /// Ends a helper's turn and everything it started: the helper's process group at once and,
 /// on Linux, every other process below its keeper. `keeper` is the process the core started,
 /// `group` the helper's own process group (the same process where there is no keeper).
+///
+/// Only while the keeper is not yet collected: the core's turns go through `Ending`.
 #[cfg(unix)]
 pub(crate) fn end(keeper: u32, group: u32) {
+    // The group first: the keeper collects the helper, whose pid names the group, only once
+    // it has been asked to end the turn.
+    crate::threads::kill_group(group);
+
     if keeper != group {
-        // SAFETY: the keeper is the core's own child and not yet collected, so the pid is still its.
+        // SAFETY: the caller has not collected the keeper, its own child, so the pid is still its.
         unsafe {
             libc::kill(keeper as i32, libc::SIGTERM);
         }
     }
-
-    crate::threads::kill_group(group);
 }
 
 #[cfg(not(unix))]
 pub(crate) fn end(keeper: u32, _group: u32) {
     crate::threads::kill_group(keeper);
+}
+
+/// A turn's processes, ended once: by `stop` once its grace is over, by the turn's own task
+/// when the helper's output closes, or when that task is dropped with the turn under way. The
+/// turn's task collects the keeper only after this, and the signals are sent under the lock,
+/// so none of them reaches a pid that is free again, or another process's by then.
+pub(crate) struct Ending {
+    keeper: u32,
+    group: u32,
+    ended: std::sync::Mutex<bool>,
+}
+
+impl Ending {
+    pub(crate) fn new(keeper: u32, group: u32) -> Self {
+        Self { keeper, group, ended: std::sync::Mutex::new(false) }
+    }
+
+    /// Ends the turn's processes (`end`), unless that was done already.
+    pub(crate) fn end(&self) {
+        let mut ended = self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        if !*ended {
+            *ended = true;
+            end(self.keeper, self.group);
+        }
+    }
 }
 
 /// The helper's process, as the keeper reports it once it has forked the helper.
@@ -785,6 +815,33 @@ mod tests {
         assert!(tokio::time::timeout(KEEPER_WAIT, started.child.wait()).await.is_ok(), "the keeper ends");
         assert!(!running(started.helper));
         assert!(gone_within(escaped, Duration::from_secs(2)).await);
+    }
+
+    #[test]
+    fn a_turn_is_ended_once_and_no_signal_follows() {
+        use std::os::unix::process::CommandExt;
+
+        let spawn = || std::process::Command::new("sleep").arg("300").process_group(0).spawn().unwrap();
+        let mut turn = spawn();
+        let ending = Ending::new(turn.id(), turn.id());
+
+        ending.end();
+
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&turn.wait().unwrap()), Some(libc::SIGKILL));
+
+        // The turn's task ended the turn and collected its process, whose pid is another's by
+        // the time a `stop` whose grace ran out comes: that stop signals nothing.
+        let mut another = spawn();
+        let late = Ending::new(another.id(), another.id());
+
+        *late.ended.lock().unwrap() = true;
+        late.end();
+        std::thread::sleep(Duration::from_millis(200));
+
+        assert!(running(another.id()), "a turn that was ended already was signalled again");
+
+        let _ = another.kill();
+        let _ = another.wait();
     }
 
     #[tokio::test]

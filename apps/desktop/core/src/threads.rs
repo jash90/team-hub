@@ -78,8 +78,8 @@ struct Running {
     /// The process the core started: on Linux the helper's keeper (`process_tree`), elsewhere
     /// the helper itself.
     pid: Option<u32>,
-    /// The helper's own process group (its pid).
-    group: Option<u32>,
+    /// Ends that process and the helper's own process group, once.
+    ending: Option<Arc<crate::process_tree::Ending>>,
     stopping: Arc<AtomicBool>,
     exited: watch::Receiver<bool>,
 }
@@ -113,6 +113,27 @@ pub(crate) fn kill_group(pid: u32) {
 #[cfg(not(unix))]
 pub(crate) fn kill_group(pid: u32) {
     let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).output();
+}
+
+/// The process the core started for a turn (on Linux the helper's keeper), owned by the turn's
+/// task. Should that task be dropped before it ended the turn, as when the runtime ends with a
+/// helper still winding down (the `hub` CLI returning from `main`), the turn is ended as on a
+/// stop: the keeper is asked and ends every process below it. The SIGKILL of `kill_on_drop`
+/// killed only the keeper, and left the rest to the system (TEAM-94).
+struct Started {
+    child: tokio::process::Child,
+    ending: Option<Arc<crate::process_tree::Ending>>,
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        // Elsewhere the command's `kill_on_drop` does it, with no `taskkill` run from a drop.
+        if cfg!(unix) {
+            if let Some(ending) = &self.ending {
+                ending.end();
+            }
+        }
+    }
 }
 
 fn repo_folder_name(repo: &Path) -> String {
@@ -317,7 +338,9 @@ impl Inner {
         let own_key = self.host.model_key(&self.store.thread(thread_id)?).map_err(CoreError::not_possible)?;
         let mut command = Command::new(&helper.program);
 
-        command.args(&helper.arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        // On unix a turn task that is dropped ends the turn through `Started` instead: a killed
+        // keeper would leave the turn's processes to the system (TEAM-94).
+        command.args(&helper.arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(cfg!(not(unix)));
 
         // The agent and its shell inherit the helper's environment. Beside a person, that is
         // theirs without the app's own token and the usual tokens of code hosts and clouds.
@@ -357,14 +380,16 @@ impl Inner {
         // ends with the turn (TEAM-94).
         let keeper = crate::process_tree::keep_the_tree(&mut command)
             .map_err(|error| CoreError::not_possible(format!("The agent helper could not be started ({}): {error}", helper.program)))?;
-        let mut child = command
+        let child = command
             .spawn()
             .map_err(|error| CoreError::not_possible(format!("The agent helper could not be started ({}): {error}", helper.program)))?;
         let pid = child.id();
         let group = tokio::task::spawn_blocking(move || keeper.helper()).await.ok().flatten().or(pid);
-        let mut stdin = child.stdin.take().ok_or_else(|| CoreError::not_possible("The agent helper has no input"))?;
-        let stdout = child.stdout.take().ok_or_else(|| CoreError::not_possible("The agent helper has no output"))?;
-        let stderr = child.stderr.take();
+        let ending = pid.map(|pid| Arc::new(crate::process_tree::Ending::new(pid, group.unwrap_or(pid))));
+        let mut started = Started { child, ending: ending.clone() };
+        let mut stdin = started.child.stdin.take().ok_or_else(|| CoreError::not_possible("The agent helper has no input"))?;
+        let stdout = started.child.stdout.take().ok_or_else(|| CoreError::not_possible("The agent helper has no output"))?;
+        let stderr = started.child.stderr.take();
         let (to_helper, mut outbox) = mpsc::unbounded_channel::<ToSidecar>();
         let (exited_tx, exited) = watch::channel(false);
         let stopping = Arc::new(AtomicBool::new(false));
@@ -402,7 +427,7 @@ impl Inner {
 
         let _ = to_helper.send(ToSidecar::Start(Box::new(start)));
         let _ = self.store.set_next_prompt(thread_id, None);
-        self.running().insert(thread_id, Running { to_helper: to_helper.clone(), pid, group, stopping: Arc::clone(&stopping), exited });
+        self.running().insert(thread_id, Running { to_helper: to_helper.clone(), pid, ending, stopping: Arc::clone(&stopping), exited });
 
         let inner = Arc::clone(self);
 
@@ -430,19 +455,19 @@ impl Inner {
                 }
             }
 
-            if let Some(pid) = pid {
-                crate::process_tree::end(pid, group.unwrap_or(pid));
+            if let Some(ending) = &started.ending {
+                ending.end();
             }
 
             // The keeper ends what is left of the turn and exits; one that does not is killed.
-            let status = match tokio::time::timeout(crate::process_tree::KEEPER_WAIT, child.wait()).await {
+            let status = match tokio::time::timeout(crate::process_tree::KEEPER_WAIT, started.child.wait()).await {
                 Ok(status) => status.ok(),
                 Err(_) => {
                     if let Some(pid) = pid {
                         kill_group(pid);
                     }
 
-                    child.wait().await.ok()
+                    started.child.wait().await.ok()
                 }
             };
 
@@ -688,18 +713,20 @@ impl Runtime {
         let handle = inner
             .running()
             .get(&thread_id)
-            .map(|running| (running.to_helper.clone(), running.pid, running.group, Arc::clone(&running.stopping), running.exited.clone()));
+            .map(|running| (running.to_helper.clone(), running.ending.clone(), Arc::clone(&running.stopping), running.exited.clone()));
 
         match handle {
-            Some((to_helper, pid, group, stopping, mut exited)) => {
+            Some((to_helper, ending, stopping, mut exited)) => {
                 stopping.store(true, Ordering::SeqCst);
 
                 let _ = to_helper.send(ToSidecar::Stop);
                 let ended = tokio::time::timeout(inner.config.stop_grace, exited.wait_for(|gone| *gone)).await.is_ok();
 
                 if !ended {
-                    if let Some(pid) = pid {
-                        crate::process_tree::end(pid, group.unwrap_or(pid));
+                    // Nothing, should the turn's task have ended the processes itself: it may
+                    // have collected the keeper since, and its pid be another process's.
+                    if let Some(ending) = ending {
+                        ending.end();
                     }
 
                     let _ = tokio::time::timeout(Duration::from_secs(10), exited.wait_for(|gone| *gone)).await;

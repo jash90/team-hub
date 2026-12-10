@@ -72,7 +72,8 @@ One helper process serves **one turn of one thread** and then ends. The core:
 5. after the turn-ending event (`result` or `error`) reads on for a short grace period (5 seconds
    by default, the runner's stop grace), then ends the turn: kills the whole process group and,
    on Linux, has the keeper kill every other process the turn started;
-6. ends the turn that way in any case once the helper's output closes.
+6. ends the turn that way in any case once the helper's output closes, and when its own runtime
+   ends with the turn still under way (the `hub` CLI returning while a helper winds down).
 
 ### Every process of the turn ends with it
 

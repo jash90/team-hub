@@ -948,6 +948,50 @@ async fn a_program_the_agent_left_in_a_session_of_its_own_ends_with_its_turn() {
     }
 }
 
+/// A turn still under way when the core's runtime ends, as when the `hub` CLI returns from
+/// `main` while a helper winds down, is ended as on a stop: the helper's keeper is asked to end
+/// it, not killed, so a program the agent left in a session of its own does not go to the
+/// system (TEAM-94).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_turn_under_way_when_the_runtime_ends_leaves_no_program_behind() {
+    let running = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')));
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let (keeper, program, kept) = runtime.block_on(async {
+        let (bench, hub, repo) = ready("runtime-ends").await;
+        let id = start(&bench, "WEB-1", ThreadKind::Custom, "[fake:detach-and-wait]").await;
+
+        bench.until(id, "working", |thread| thread.last_text.as_deref() == Some("This will take a while.")).await;
+
+        let keeper = bench.desktop.helper_pid(id).expect("the turn is under way");
+        let events = bench.desktop.run(move |core| core.thread(id)).await.unwrap().events;
+        let program: u32 = events
+            .iter()
+            .find_map(|event| event.text.strip_prefix("Left a program running in a session of its own: "))
+            .and_then(|rest| rest.trim_end_matches('.').parse().ok())
+            .expect("the agent says which program it left");
+
+        (keeper, program, (bench, hub, repo))
+    });
+
+    assert!(running(program));
+
+    runtime.shutdown_timeout(Duration::from_secs(5));
+
+    for _ in 0..50 {
+        if !running(program) && !running(keeper) {
+            break;
+        }
+
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    assert!(!running(keeper), "the keeper {keeper} outlived the runtime");
+    assert!(!running(program), "the program {program} outlived the runtime that ran its turn");
+
+    drop(kept);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crash_a_failure_and_an_error_each_end_the_thread_as_failed_with_the_reason() {
     let (bench, hub, _repo) = ready("failures").await;
