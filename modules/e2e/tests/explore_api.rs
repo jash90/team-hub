@@ -11,6 +11,7 @@ use common::{issue, member, person, person_in, project, test_app, with_suite, Cl
 use hub_app::services::issues::{issue_id_by_key, row_by_id};
 use hub_app::{App, Module};
 use hub_core::{ProjectRole, Role};
+use hub_mod_e2e::file_chooser::FILE_CHOOSER_HINT;
 use hub_mod_e2e::E2eModule;
 use serde_json::{json, Value};
 
@@ -174,10 +175,15 @@ async fn a_member_starts_an_exploration_a_runner_that_explores_carries_it_out_an
 
     let claimed = runner.post("/jobs/claim", claim("explorer", &["run", "list", "suites", "explore"])).await;
     assert_eq!(claimed["job"]["id"], json!(id));
-    assert_eq!((claimed["job"]["goal"].as_str(), claimed["job"]["appUrl"].as_str()), (Some(goal.as_str()), Some(APP_URL)));
+    // The runner is handed the goal with the hint about the file chooser after it (TEAM-88); the job
+    // keeps the goal as typed.
+    let handed = format!("{goal}\n\n{FILE_CHOOSER_HINT}");
+    assert_eq!((claimed["job"]["goal"].as_str(), claimed["job"]["appUrl"].as_str()), (Some(handed.as_str()), Some(APP_URL)));
+    assert_eq!(viewer.get(&path).await["job"]["goal"], goal.as_str());
 
     runner.patch(&path, json!({ "state": "running", "step": "exploring" })).await;
-    let (status, posted) = post_report(&runner, &format!("/projects/WEB/runs?job={id}"), &explore_report(&goal)).await;
+    // `e2e explore` echoes the goal it was given, the hint too, as the record's goal and the result's title.
+    let (status, posted) = post_report(&runner, &format!("/projects/WEB/runs?job={id}"), &explore_report(&handed)).await;
     assert_eq!(status, StatusCode::OK, "{posted}");
     let run_id = posted["run"]["id"].clone();
     let done = runner.post(&format!("{path}/finish"), json!({})).await;
@@ -200,6 +206,10 @@ async fn a_member_starts_an_exploration_a_runner_that_explores_carries_it_out_an
     assert_eq!((detail["results"][0]["file"].as_str(), detail["results"][0]["title"].as_str()), (Some("explore"), Some(goal.as_str())));
     let page = viewer.get("/projects/WEB").await;
     assert_eq!((page["tests"].clone(), page["counts"]["total"].clone(), page["counts"]["failing"].clone()), (json!([]), json!(0), json!(0)));
+    // Nothing people see carries the hint: the job, the record, the result, the list of explorations.
+    assert_eq!(viewer.get(&path).await["job"]["goal"], goal.as_str());
+    let listed = viewer.get("/projects/WEB/explorations").await;
+    assert_eq!(listed["explorations"][0]["goal"], goal.as_str(), "{listed}");
 
     // A run of the suite takes no goal and keeps no such record, whatever is posted with it.
     let plain = dev.post("/projects/WEB/jobs", json!({ "goal": GOAL })).await;
@@ -522,6 +532,13 @@ async fn an_exploration_needs_an_app_a_goal_and_a_runner_that_explores() {
     }
     let (status, message) = dev.refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": "x".repeat(2001) }))).await;
     assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, "The goal of an exploration can be at most 2000 characters"));
+    // The hint about the file chooser (TEAM-88) is not counted against the goal: one of the whole
+    // 2000 characters is taken, and handed whole, without the hint `e2e explore` would refuse it with.
+    let longest = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": "x".repeat(2000) })).await;
+    assert_eq!(longest["goal"].as_str().map(str::len), Some(2000));
+    let handed = runner.post("/jobs/claim", claim("explorer", &["explore"])).await;
+    assert_eq!((handed["job"]["id"].clone(), handed["job"]["goal"].as_str().map(str::to_string)), (longest["id"].clone(), Some("x".repeat(2000))));
+    dev.post(&format!("/jobs/{}/cancel", longest["id"]), json!({})).await;
 
     // A retry mode would record nothing in one attempt: it records the attempt.
     let recorded = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL, "video": "on-first-retry" })).await;

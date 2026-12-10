@@ -870,7 +870,6 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
                 _ => None,
             };
             let test_files = crate::test_files::handed_to(tx, job.id)?;
-
             Ok(Some((
                 project_id,
                 Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model, scenarios: None, scaffold, test_files },
@@ -925,6 +924,14 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
                     return Err(error);
                 }
             }
+        }
+
+        // An exploration's goal as its runner hands it to `e2e explore`: with the hint about the file
+        // chooser (TEAM-88, `file_chooser`). Last, after the job is read again for the model: only the
+        // claim carries it, the job keeps the goal as typed, so a claim after a runner went quiet
+        // does not add it twice.
+        if claimed.job.kind == E2eJobKind::Explore {
+            claimed.job.goal = claimed.job.goal.as_deref().map(crate::file_chooser::goal_for_runner);
         }
 
         Ok(Some(claimed))

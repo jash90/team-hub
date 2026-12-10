@@ -7,6 +7,7 @@ pub mod branches;
 pub mod catalog;
 pub mod compare;
 pub mod explorations;
+pub mod file_chooser;
 pub mod findings;
 pub mod ingest;
 pub mod jobs;

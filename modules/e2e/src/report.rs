@@ -619,6 +619,12 @@ fn read_result(result: &DocResult, groups: &HashMap<&str, &DocGroup>, variants: 
 
     let title = result.title_path.iter().map(|part| part.trim()).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(TITLE_SEPARATOR);
     let file = result.file.as_deref().map(str::trim).filter(|file| !file.is_empty())?;
+    // An exploration's result is titled by the goal its runner was handed: the goal as typed, without
+    // the hint about the file chooser (TEAM-88), before it is cut to `MAX_TITLE_CHARS`.
+    let title = match file == EXPLORE_FILE {
+        true => crate::file_chooser::goal_as_typed(&title).to_string(),
+        false => title,
+    };
 
     if title.is_empty() {
         return None;
@@ -709,9 +715,16 @@ fn read_result(result: &DocResult, groups: &HashMap<&str, &DocGroup>, variants: 
 pub fn parse_json(bytes: &[u8]) -> ApiResult<ParsedRun> {
     let document: Document =
         serde_json::from_slice(bytes).map_err(|error| ApiError::bad_request(format!("The report is not valid JSON: {error}")))?;
-    let run = document.run.ok_or_else(|| {
+    let mut run = document.run.ok_or_else(|| {
         ApiError::bad_request("This is not an e2e report: it has no \"run\". Post the document the json reporter prints, or .e2e/report.json.")
     })?;
+
+    // An exploration's goal as the person typed it, without the hint its runner was handed with it
+    // (TEAM-88): what the explorations, their tests and their pull requests show.
+    if let Some(Value::String(goal)) = run.explore.as_mut().and_then(|explore| explore.get_mut("goal")) {
+        let typed = crate::file_chooser::goal_as_typed(goal).len();
+        goal.truncate(typed);
+    }
 
     if let Some(version) = document.schema_version.as_deref().filter(|version| !version.starts_with("report-")) {
         return Err(ApiError::bad_request(format!("Unknown report schema \"{version}\"; expected report-1")));
@@ -1319,6 +1332,32 @@ mod tests {
         let mut plain = parse_json(&report(serde_json::json!([{ "id": "e", "titlePath": ["WEB-1 checks"], "file": "explore", "status": "passed", "attempts": [] }]))).unwrap();
         plain.find_issue_keys(&HashSet::from(["WEB".to_string()]));
         assert_eq!((plain.explore.as_deref(), plain.results[0].issue_keys.clone()), (None, vec!["WEB-1".to_string()]));
+    }
+
+    /// TEAM-88: `e2e explore` echoes the goal its runner was handed, with the hint about the file
+    /// chooser, as the record's goal and as the result's title; both are read as the person typed the
+    /// goal, a long one too, whose title would otherwise be cut inside the hint.
+    #[test]
+    fn an_exploration_is_read_with_the_goal_as_typed_without_the_hint_its_runner_was_handed() {
+        let typed = format!("Explore WEB-2 merging PDFs {}", "and splitting them ".repeat(24));
+        let typed = typed.trim().to_string();
+        let handed = crate::file_chooser::goal_for_runner(&typed);
+        assert!(handed.len() > MAX_TITLE_CHARS && typed.len() < MAX_TITLE_CHARS, "the title would be cut inside the hint");
+
+        let mut document: Value = serde_json::from_slice(&report(serde_json::json!([
+            { "id": "e", "titlePath": [handed], "file": "explore", "status": "passed", "attempts": [] },
+            { "id": "t", "titlePath": [handed], "file": "tests/odd.e2e.ts", "status": "passed", "attempts": [] },
+        ])))
+        .unwrap();
+        document["run"]["explore"] = serde_json::json!({ "goal": handed, "steps": [], "findings": [] });
+        let run = parse_json(document.to_string().as_bytes()).unwrap();
+        let kept: Value = serde_json::from_str(run.explore.as_deref().unwrap()).unwrap();
+
+        assert_eq!(kept["goal"], typed.as_str());
+        assert_eq!(run.results[0].title, typed);
+        // A test of a file of the suite keeps its title as written, cut as always.
+        assert_eq!(run.results[1].title, cut(&handed, MAX_TITLE_CHARS));
+        assert!(run.results[1].title.starts_with(&typed) && run.results[1].title.contains("If a control"), "{}", run.results[1].title);
     }
 
     #[test]

@@ -364,6 +364,25 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   goes as "Run tests" does, from the runners that say they explore: inside the desktop app its own
   runner first (it takes only what is sent to it), else one's own runners and connected services,
   or the queue, with a warning when no connected runner that takes the queue explores.
+- **The hint about the file chooser** (TEAM-88, `modules/e2e/src/file_chooser.rs`). In the
+  runner's headless browser a tap on a control that opens the system file chooser shows nothing:
+  the chooser is a native window, so the agent gets no signal and reports that the button does
+  nothing. e2e's `upload` attaches a file to such a control without the chooser, with the `sample:`
+  files it ships (`docs/reference/agent.mdx` of the e2e package). So the claim of an exploration
+  hands the runner the goal with one fixed sentence after it, on a paragraph of its own: "If a
+  control opens the system file chooser, do not tap it: use upload with a test file instead. A tap
+  shows nothing here, as the chooser is a native window." The runner needs no update for it.
+  - Only the claim carries it: the job keeps the goal as typed (`GET /jobs/{id}`), so a claim
+    after a runner went quiet does not add it twice.
+  - It is not counted against the person's 2000 characters. `e2e explore` refuses a goal past
+    2000 UTF-16 code units (`MAX_GOAL_CHARS` of its `dist/explore/index.js`), so a goal too long to
+    take the hint goes alone, whole.
+  - `e2e explore` echoes the goal it was given as the record's `goal` and as the title of the
+    exploration's result. When team-hub reads a report it takes the hint off both, before the
+    title is cut, so the explorations, their results, the tests and pull requests made from them
+    (their heads, titles and bodies) and a `scenarios` job show the goal as typed.
+  - The job's log does show it: the runner logs the `e2e explore` command line it runs, with the
+    goal as it was handed, hint included. Taking it out there would need a runner update.
 - **The model and its key** (TEAM-27) are the organization's: the provider an owner chose in
   Settings → AI agents (the agents module's settings, `docs/agent-runs.md`), its key, its API
   address, and the model. The suite needs no model of its own, nor the `ai` package; a suite that
@@ -1077,8 +1096,14 @@ suite against the project's app, and its run is reported like any run.
 
 - **The test** (`modules/e2e/src/library_test.rs`, `library_test`). One file,
   `tests/scenario.e2e.ts`, with one test named after the scenario that opens the app and runs each
-  step, in the order of its position, as `test.step("<n>. <title>", …)`, `n` counting from 1. An
-  agent step is `agent.act(<instruction>)`. A sign-in step is
+  step, in the order of its position, as `test.step("<n>. <title>", …)`, `n` counting from 1. The
+  test's `agentContext` is the hint about the file chooser an exploration's goal gets ("Exploring
+  the app", TEAM-88): e2e puts it in the system prompt of every agent call of the test, sign-ins and
+  uploads included, and never in a step's label, the report or the trace page. It is not added
+  after an instruction, as e2e reports an `agent.act` step under the instruction it was given and
+  quotes it in the step's errors, so the result page would show the hint under every step. The
+  tests made from an exploration's steps and findings do not get it. An agent step is
+  `agent.act(<instruction>)`. A sign-in step is
   `const account = credentials.user("<account>"); await agent.act("<instruction>", { params: { username: account.username, password: account.password } })`,
   its instruction "Sign out if someone is signed in, then sign in with the given user name and
   password" unless the step says otherwise; a scenario may sign in several times, as different

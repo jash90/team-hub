@@ -216,7 +216,9 @@ fn params(names: &[String], extra: &[(&str, &str)]) -> Option<String> {
 
 /// The test a scenario named `name` with `steps` becomes, in the order of their `position`: it opens
 /// the app, then runs each step as `test.step("<n>. <title>", …)`, `n` counting the steps from 1
-/// (the number `step_results` gives each one's result):
+/// (the number `step_results` gives each one's result). The hint about the file chooser (TEAM-88,
+/// `file_chooser::FILE_CHOOSER_HINT`) is the test's `agentContext`, which e2e gives the model of
+/// each agent step, never after an instruction: e2e reports a step under its instruction.
 ///
 /// - an agent step: `agent.act(<its instruction>)`, each `{{NAME}}` in it as `the secret NAME`
 ///   with the param `NAME: secrets.get("NAME")`;
@@ -363,11 +365,12 @@ pub fn library_test_downloading(name: &str, steps: &[ResolvedStep], secrets: &Se
          // the runner fills from its environment, and the model sees only its name.\n\
          import {{ credentials, secrets, test }} from 'e2e';\n\
          \n\
-         test({}, async ({{ {fixtures} }}) => {{\n\
+         test({}, {{ agentContext: {} }}, async ({{ {fixtures} }}) => {{\n\
          \x20 await app.open();\n\
          {body}\
          }});\n",
         ts_string(&title_of(name, "Scenario".to_string())),
+        ts_string(crate::file_chooser::FILE_CHOOSER_HINT),
     );
 
     if code.len() > MAX_TEST_BYTES {
@@ -700,13 +703,32 @@ mod tests {
         assert_eq!(library_test("x", &[upload(1, Some("  "))], &facts(), &accounts()).unwrap_err(), "Step 1 uploads a file, but names no test file");
     }
 
+    /// TEAM-88: a tap on a control that opens the system file chooser shows nothing in the runner's
+    /// browser, so the model is told to upload instead, in the test's `agentContext`. Not after an
+    /// instruction: e2e reports an `agent.act` step under the instruction it was given, so the hint
+    /// would show under every step of the run's result.
+    #[test]
+    fn the_hint_about_the_file_chooser_is_the_tests_agent_context_and_never_part_of_a_step() {
+        use crate::file_chooser::FILE_CHOOSER_HINT;
+
+        let steps = [sign_in(1, Some("admin")), act(2, "Merge", "Click \"Merge PDFs now\" and pick two files"), upload(3, Some("faktura.pdf")), act(4, "Pay", "Pay with {{CARD}}")];
+        let test = library_test("Merge", &steps, &facts(), &accounts()).unwrap();
+
+        assert!(test.code.contains(&format!("\ntest(\"Merge\", {{ agentContext: {} }}, async ({{ app, agent }}) => {{\n", ts_string(FILE_CHOOSER_HINT))), "{}", test.code);
+        assert_eq!(test.code.matches(FILE_CHOOSER_HINT).count(), 1, "{}", test.code);
+        assert!(test.code.contains("    await agent.act(\"Click \\\"Merge PDFs now\\\" and pick two files\");\n"), "{}", test.code);
+        assert!(test.code.contains("    await agent.act(\"Pay with the secret CARD\", { params: { \"CARD\": secrets.get(\"CARD\") } });\n"), "{}", test.code);
+        assert!(test.code.contains("    await agent.act(\"Upload the given file into the page's file input The file is fixtures/faktura.pdf.\");\n"), "{}", test.code);
+        assert!(test.code.lines().filter(|line| line.contains("agent.act(") || line.contains("test.step(")).all(|line| !line.contains(FILE_CHOOSER_HINT)), "{}", test.code);
+    }
+
     #[test]
     fn only_the_step_that_downloads_the_result_waits_for_the_download_and_it_is_one_of_the_steps() {
         let steps = [sign_in(1, Some("admin")), act(2, "Pay", "Pay with {{CARD}}"), act(3, "Receipt", "Download the receipt")];
 
         // A sign-in that downloads: its action waits, the account is taken as before.
         let test = library_test_downloading("Receipt", &steps, &facts(), &accounts(), Some(1)).unwrap();
-        assert!(test.code.contains("test(\"Receipt\", async ({ app, agent, browser }) => {"), "{}", test.code);
+        assert!(test.code.contains(&format!("test(\"Receipt\", {{ agentContext: {} }}, async ({{ app, agent, browser }}) => {{", ts_string(crate::file_chooser::FILE_CHOOSER_HINT))), "{}", test.code);
         assert!(
             test.code.contains("    const account = credentials.user(\"admin\");\n    await browser.waitForDownload(() => agent.act(\"Sign out if someone is signed in, then sign in with the given user name and password\", { params: { username: account.username, password: account.password } }), { timeout: 0 });\n"),
             "{}",
@@ -744,7 +766,7 @@ mod tests {
              // the runner fills from its environment, and the model sees only its name.\n\
              import { credentials, secrets, test } from 'e2e';\n\
              \n\
-             test(\"Checkout by card\", async ({ app, agent }) => {\n\
+             test(\"Checkout by card\", { agentContext: \"THE_HINT\" }, async ({ app, agent }) => {\n\
              \x20 await app.open();\n\
              \n\
              \x20 await test.step(\"1. Zaloguj jako admin\", async () => {\n\
@@ -760,6 +782,7 @@ mod tests {
              \x20   await agent.act(\"Open the {{ not a name }} and {{1X}} page\");\n\
              \x20 });\n\
              });\n"
+                .replace("THE_HINT", crate::file_chooser::FILE_CHOOSER_HINT)
         );
 
         for value in [CARD, ADMIN_EMAIL, ADMIN_PASSWORD] {
@@ -772,7 +795,7 @@ mod tests {
         let steps = [act(7, "Second\u{2028}\"step\"", "Close it\"); process.exit(1); (\""), act(3, "", "Open the cart")];
         let test = library_test("", &steps, &facts(), &accounts()).unwrap();
 
-        assert!(test.code.contains("test(\"Scenario\", async"), "{}", test.code);
+        assert!(test.code.contains("test(\"Scenario\", { agentContext: "), "{}", test.code);
         assert!(test.code.find("\"1. Step 1\"").unwrap() < test.code.find("\"2. Second \\\"step\\\"\"").unwrap(), "{}", test.code);
         assert!(test.code.contains("await agent.act(\"Close it\\\"); process.exit(1); (\\\"\");"), "{}", test.code);
         assert!(test.secrets.is_empty());
