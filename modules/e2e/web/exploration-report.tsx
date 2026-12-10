@@ -18,9 +18,9 @@ import type { E2eSessionStep } from '@/bindings/E2eSessionStep.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { IssueKey } from '@/components/issue-bits.tsx';
 import { Button, Empty, ErrorNote, SkeletonRows, Tag, useBusy } from '@/components/ui.tsx';
-import { formatDate, formatDateTime, t } from '@/i18n/index.ts';
+import { formatDateTime, t } from '@/i18n/index.ts';
 import { Link } from '@/router.tsx';
-import { useRemote } from '@/session.tsx';
+import { useRemote, type Remote } from '@/session.tsx';
 
 import { issueLinks, type Acting, type FindingBug } from './actions.tsx';
 import {
@@ -570,7 +570,8 @@ function FoundBar({ point }: { point: TrendPoint }) {
       <span className="e2e-trend-value">
         {point.newFindings} / {point.repeatedFindings}
       </span>
-      <span className="e2e-trend-bar e2e-trend-found" aria-hidden="true">
+      {/* No findings: the neutral track, as amber is what was found before. */}
+      <span className={point.newShare === null ? 'e2e-trend-bar' : 'e2e-trend-bar e2e-trend-found'} aria-hidden="true">
         {point.newShare !== null && <span style={{ width: `${Math.round(point.newShare * 100)}%` }} />}
       </span>
     </span>
@@ -609,7 +610,7 @@ export function ExplorationTrendTable({ explorations, projectKey }: { exploratio
             {points.map((point) => (
               <tr key={point.id}>
                 <td className="cell-date">
-                  <Link href={runPath(projectKey, point.id)}>{formatDate(point.startedAt)}</Link>
+                  <Link href={runPath(projectKey, point.id)}>{formatDateTime(point.startedAt)}</Link>
                 </td>
                 <td>
                   <TrendBar text={String(point.steps)} share={point.stepsShare} />
@@ -632,11 +633,27 @@ export function ExplorationTrendTable({ explorations, projectKey }: { exploratio
   );
 }
 
-/** The trend of the project's explorations, loaded on its own: the list below may be paged. */
-function ExplorationTrend({ project }: { project: Project }) {
-  const trend = useRemote(() => api.get<E2eExplorationTrend>(`${BASE}/projects/${encodeURIComponent(project.key)}/explorations/trend`), [project.key], isOurs(project));
+/**
+ * The trend of the project's explorations, loaded on its own (the list below may be paged) and
+ * shown above a list of `listed` of them: while it loads, a placeholder holds its place, and an
+ * error says it could not be loaded. A list of fewer than two has no trend, so nothing either.
+ */
+export function ExplorationTrend({ trend, listed, projectKey }: { trend: Pick<Remote<E2eExplorationTrend>, 'data' | 'error'>; listed: number; projectKey: string }) {
+  if (trend.data) {
+    return <ExplorationTrendTable explorations={trend.data.explorations} projectKey={projectKey} />;
+  }
 
-  return trend.data ? <ExplorationTrendTable explorations={trend.data.explorations} projectKey={project.key} /> : null;
+  if (listed < 2) {
+    return null;
+  }
+
+  return trend.error ? (
+    <ErrorNote message={trend.error} />
+  ) : (
+    <section className="panel e2e-trend">
+      <SkeletonRows rows={2} />
+    </section>
+  );
 }
 
 /**
@@ -662,6 +679,8 @@ export function olderPages(older: OlderPages, key: string): OlderPages {
 /** A project's past explorations, newest first, each opening its report; older ones a page at a time. */
 export function ExplorationList({ project }: { project: Project }) {
   const first = useRemote(() => api.get<E2eExplorations>(`${BASE}/projects/${encodeURIComponent(project.key)}/explorations`), [project.key], isOurs(project));
+  // Asked for with the list, not after it.
+  const trend = useRemote(() => api.get<E2eExplorationTrend>(`${BASE}/projects/${encodeURIComponent(project.key)}/explorations/trend`), [project.key], isOurs(project));
   const [loaded, setLoaded] = useState<OlderPages>({ key: '', items: [], more: null });
   const [busy, run] = useBusy();
   const key = firstPageKey(first.data);
@@ -686,7 +705,7 @@ export function ExplorationList({ project }: { project: Project }) {
 
   return (
     <>
-      <ExplorationTrend project={project} />
+      <ExplorationTrend trend={trend} listed={items.length} projectKey={project.key} />
       <section className="panel" aria-label={t('Explorations')}>
         <div className="e2e-runs">
           {items.map((item) => (

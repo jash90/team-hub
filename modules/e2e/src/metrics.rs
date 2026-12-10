@@ -2,12 +2,12 @@
 //! metrics"): for each exploration its steps, duration and model cost, and how many of its findings
 //! are new and how many were found by an earlier exploration of the project already (repeated).
 //!
-//! A finding is told from another across runs as the brief names it (`brief::finding_identity`: its
-//! title and path, one line, case aside), so a finding the brief told the agent about and that it
-//! reported again counts as repeated. "Earlier" is by when the runs started (`started_at`, then id),
-//! as the lists order them, whatever order their reports arrived in, and covers every earlier
-//! exploration of the project. Counted from the records on each read: a run posted late, or
-//! deleted, changes the counts of the runs after it.
+//! A finding is told from another across runs by its title and path (`brief::finding_identity`:
+//! each as one line, secrets named, never cut, case aside), so a finding the brief told the agent
+//! about and that it reported again counts as repeated. "Earlier" is by when the runs started
+//! (`started_at`, then id), as the lists order them, whatever order their reports arrived in, and
+//! covers every earlier exploration of the project. Counted from the records on each read: a run
+//! posted late, or deleted, changes the counts of the runs after it.
 //!
 //! Each finding a record keeps (of kind `issue` or `warning`) is new or repeated, so the two add up
 //! to its findings: one without a title, which nothing can match, is new, and so is one the same run
@@ -169,6 +169,17 @@ mod tests {
         );
 
         assert_eq!(classified[&2].repeated, 1);
+    }
+
+    #[test]
+    fn a_long_title_at_another_path_is_a_new_finding() {
+        let title = "Checkout total is wrong ".repeat(10);
+        let classified = classify(
+            &[(1, json!([{ "kind": "issue", "title": title, "path": "/cart" }])), (2, json!([{ "kind": "issue", "title": title, "path": "/checkout" }]))],
+            &Secrets::default(),
+        );
+
+        assert_eq!(classified[&2], RunFindings { new: 1, repeated: 0, repeated_at: vec![false] });
     }
 
     #[test]

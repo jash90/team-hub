@@ -123,11 +123,14 @@ pub fn finding_line(finding: &KnownFinding, secrets: &Secrets) -> String {
     }
 }
 
-/// What tells a finding from another across runs (TEAM-29 metrics): its line in the brief, case
-/// aside, as the brief names each finding once (`lines`). The same title at another path is
-/// another finding.
+/// What tells a finding from another across runs (TEAM-29 metrics): its title and its path, each
+/// as one line (`flat_line`: secrets named, white space one space) but never cut, case aside. The
+/// same title at another path is another finding, however long the title.
 pub fn finding_identity(finding: &KnownFinding, secrets: &Secrets) -> String {
-    finding_line(finding, secrets).to_lowercase()
+    let path = finding.path.as_deref().map(|path| flat_line(path, secrets)).unwrap_or_default();
+
+    // A line break cannot be in either part, so it keeps the title from the path.
+    format!("{}\n{path}", flat_line(&finding.title, secrets)).to_lowercase()
 }
 
 /// A known path as one line of the brief: its title, and `STALE_NOTE` when its last use failed.
@@ -140,13 +143,20 @@ pub fn step_line(step: &KnownStep, secrets: &Secrets) -> String {
     }
 }
 
-/// A text as one line of the brief: secrets written as their names, every control character and
-/// run of white space one space, at most `MAX_ITEM_CHARS` characters (the last three `...` when cut).
-/// Redacted before the white space is made one space, and again after: a value with a space in it
-/// (a password such as "correct horse battery") written across a line break is whole only then.
-pub fn one_line(text: &str, secrets: &Secrets) -> String {
+/// A text as one line, however long: secrets written as their names, every control character and
+/// run of white space one space. Redacted before the white space is made one space, and again
+/// after: a value with a space in it (a password such as "correct horse battery") written across a
+/// line break is whole only then.
+pub fn flat_line(text: &str, secrets: &Secrets) -> String {
     let flat = |text: &str| text.split(|character: char| character.is_whitespace() || character.is_control()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
-    let line = redact(&flat(&redact(text, secrets)), secrets);
+
+    redact(&flat(&redact(text, secrets)), secrets)
+}
+
+/// A text as one line of the brief (`flat_line`), at most `MAX_ITEM_CHARS` characters (the last
+/// three `...` when cut).
+pub fn one_line(text: &str, secrets: &Secrets) -> String {
+    let line = flat_line(text, secrets);
 
     match line.chars().count() > MAX_ITEM_CHARS {
         true => format!("{}...", line.chars().take(MAX_ITEM_CHARS - 3).collect::<String>().trim_end()),
@@ -366,14 +376,21 @@ mod tests {
     }
 
     #[test]
-    fn a_finding_is_known_across_runs_by_its_title_and_path_as_the_brief_names_it() {
+    fn a_finding_is_known_across_runs_by_its_title_and_path_as_one_line_case_aside() {
         let secrets = Secrets::default();
         let identity = |title: &str, path: Option<&str>| finding_identity(&finding(title, path), &secrets);
 
         assert_eq!(identity("Cart total  does not\nupdate", Some("/cart")), identity("cart total does not update", Some("/cart")));
         assert_ne!(identity("Cart total does not update", Some("/cart")), identity("Cart total does not update", Some("/checkout")));
         assert_ne!(identity("Cart total does not update", Some("/cart")), identity("Cart total does not update", None));
-        assert_eq!(identity("A", None), finding_line(&finding("A", None), &secrets).to_lowercase());
+        // A title the brief cuts is whole in the identity: at another path, or with another end, it
+        // is another finding.
+        let long = "x".repeat(250);
+        assert_ne!(identity(&long, Some("/cart")), identity(&long, Some("/checkout")));
+        assert_ne!(identity(&format!("{long} a"), Some("/cart")), identity(&format!("{long} b"), Some("/cart")));
+        assert_eq!(identity(&format!("{long}\n A"), Some("/cart")), identity(&format!("{long} a"), Some("/cart")));
+        // The path is its own part: a title that names a path is not that title at the path.
+        assert_ne!(identity("A (at /cart)", None), identity("A", Some("/cart")));
         assert_eq!(known_finding(&json!({ "kind": "issue", "title": " A ", "path": " " })), Some(finding("A", None)));
         assert_eq!(known_finding(&json!({ "kind": "issue", "title": " " })), None);
     }

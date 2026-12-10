@@ -720,9 +720,9 @@ exploration in the list, the trend and the MCP tools says
   `costUsd` (the report's figure, else the charge, `jobs::tie_run`);
 - **`newFindings` and `repeatedFindings`**: of the findings the record keeps (kind `issue` or
   `warning`), those no earlier exploration of the project reported and those one did. A finding is
-  known across runs as the brief names it (`brief::finding_identity`): its title and path as one line
-  (`Cart total does not update (at /cart)`), secrets named, case aside, so the same title at another
-  path is another finding. Earlier is by when the runs started (`started_at`, then id), whatever
+  known across runs by its title and its path (`brief::finding_identity`), each as one line, secrets
+  named, case aside, and never cut as the brief cuts a long line, so the same title at another path
+  is another finding, however long the title. Earlier is by when the runs started (`started_at`, then id), whatever
   order their reports arrived in, and covers every earlier exploration of the project, not only the
   20 the brief reads nor those on a page. The two add up to the kept findings: one without a title,
   which nothing can match, is new, and so is one a run reported twice that no earlier run had;

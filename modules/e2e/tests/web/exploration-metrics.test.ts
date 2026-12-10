@@ -12,7 +12,7 @@ Object.assign((globalThis as unknown as { window: object }).window, { addEventLi
 
 const { createElement: h } = await import('react');
 const { foundText, shareOf, trendOf } = await import('../../web/exploration.ts');
-const { ExplorationTrendTable } = await import('../../web/exploration-report.tsx');
+const { ExplorationTrend, ExplorationTrendTable } = await import('../../web/exploration-report.tsx');
 const { staleNote } = await import('../../web/library.ts');
 const { StaleMark } = await import('../../web/library.tsx');
 const { polish } = await import('../../web/pl.ts');
@@ -74,7 +74,8 @@ test('the trend shows each exploration oldest first, with its steps, time, cost 
   assert.match(html, /The last 2 explorations, oldest first/);
   assert.ok(html.indexOf('href="/p/WEB/tests?run=1"') < html.indexOf('href="/p/WEB/tests?run=2"'), html);
   assert.match(html, /<th>Steps<\/th><th>Time<\/th><th>Cost<\/th>/);
-  assert.match(html, />8<\/span>.*width:100%/);
+  assert.match(html, />8<\/span><span class="e2e-trend-bar" aria-hidden="true"><span style="width:100%">/);
+  assert.match(html, />4<\/span><span class="e2e-trend-bar" aria-hidden="true"><span style="width:50%">/);
   assert.match(html, /4 min 0 s/);
   assert.match(html, /\$0\.40</);
   // No cost known: a dash, and an empty bar.
@@ -82,9 +83,51 @@ test('the trend shows each exploration oldest first, with its steps, time, cost 
   assert.match(html, /title="1 new, 3 repeated"/);
   assert.match(html, />1 \/ 3<\/span><span class="e2e-trend-bar e2e-trend-found" aria-hidden="true"><span style="width:25%">/);
 
+  // No findings: the neutral track, not the amber one of repeated findings; none new: all amber.
+  const found = render(
+    h(ExplorationTrendTable, {
+      projectKey: 'WEB',
+      explorations: [exploration(1, { newFindings: 0, repeatedFindings: 0 }), exploration(2, { newFindings: 0, repeatedFindings: 2 })],
+    }),
+  );
+  assert.match(found, />0 \/ 0<\/span><span class="e2e-trend-bar" aria-hidden="true"><\/span>/);
+  assert.match(found, />0 \/ 2<\/span><span class="e2e-trend-bar e2e-trend-found" aria-hidden="true"><span style="width:0%">/);
+
   // One exploration is no trend.
   assert.equal(render(h(ExplorationTrendTable, { projectKey: 'WEB', explorations: [exploration(1)] })), '');
   assert.equal(render(h(ExplorationTrendTable, { projectKey: 'WEB', explorations: [] })), '');
+});
+
+test('explorations of the same day are told apart in the trend by their time', () => {
+  const html = render(
+    h(ExplorationTrendTable, {
+      projectKey: 'WEB',
+      explorations: [exploration(1, { startedAt: '2026-12-08T08:00:00.000Z' }), exploration(2, { startedAt: '2026-12-08T15:00:00.000Z' })],
+    }),
+  );
+  const label = (id: number) => html.match(new RegExp(`href="/p/WEB/tests\\?run=${id}"[^>]*>([^<]+)<`))?.[1];
+
+  assert.ok(label(1) && label(2), html);
+  assert.notEqual(label(1), label(2));
+});
+
+test('the trend holds its place while it loads, and says when it could not be loaded', () => {
+  const trend = (change: object) => ({ data: undefined, error: null, ...change });
+  const explorations = [exploration(1), exploration(2)];
+
+  // Loading, for a list that has a trend: a placeholder in the trend's panel.
+  const loading = render(h(ExplorationTrend, { trend: trend({}), listed: 2, projectKey: 'WEB' }));
+  assert.match(loading, /class="panel e2e-trend"/);
+  assert.match(loading, /skeleton/);
+  // A list of one has no trend: nothing to hold a place for, nor to fail.
+  assert.equal(render(h(ExplorationTrend, { trend: trend({}), listed: 1, projectKey: 'WEB' })), '');
+  assert.equal(render(h(ExplorationTrend, { trend: trend({ error: 'Server down' }), listed: 1, projectKey: 'WEB' })), '');
+
+  assert.match(render(h(ExplorationTrend, { trend: trend({ error: 'Server down' }), listed: 2, projectKey: 'WEB' })), /Server down/);
+  // A reload that failed keeps the trend loaded before.
+  const kept = render(h(ExplorationTrend, { trend: trend({ data: { explorations }, error: 'Server down' }), listed: 2, projectKey: 'WEB' }));
+  assert.match(kept, /How explorations change/);
+  assert.doesNotMatch(kept, /Server down/);
 });
 
 test('an exploration says how many of its findings are new and how many repeated, when it has any', () => {
