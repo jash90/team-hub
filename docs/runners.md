@@ -33,8 +33,10 @@ only runs for an engine and provider it announced. A runner that announces none,
 from before engines, runs Claude Code with Anthropic, and takes exactly the runs it took before.
 The desktop app and the headless runner announce each engine they have a helper for
 (`TEAM_HUB_SIDECAR_<ENGINE>`, docs/sidecar-protocol.md), each with its own provider (Claude Code:
-Anthropic, Codex: OpenAI) until the helpers take others (TEAM-36). A run for an engine that no
-connected runner announces stays queued, and its page says so.
+Anthropic, Codex: OpenAI), except a shared runner, which announces Claude Code with Anthropic, Z.AI
+and OpenRouter (`{ "id": "claude-code", "providers": ["anthropic", "zai", "openrouter"] }`, TEAM-36;
+see "The model key on a shared runner"). A run for an engine that no connected runner announces
+stays queued, and its page says so.
 
 ## The list
 
@@ -152,12 +154,58 @@ none for Anthropic and for Codex with OpenAI, which use their engine's default. 
 the time the runner is handed the run (removed after the claim), the claim answers 409 and the run ends
 as failed with where to set the key. The desktop app is never handed a key (see below).
 
-The runner gives its helper the key as `ANTHROPIC_API_KEY`, as before, and only for an Anthropic
-run: another provider's key would reach Anthropic's address. Mapping other providers' keys and
-addresses for Claude Code is TEAM-36, Codex's `CODEX_API_KEY` is TEAM-37. Until then a shared
-runner announces only Claude Code (with Anthropic) whatever helpers it has, so that it is offered
-no run it cannot give a key to, and a run for another provider that still reaches it ends with the
-reason before any helper starts.
+The runner gives the Claude Code helper that key for that run alone, in its environment (never in
+a file, and never in the start message), as the provider needs it (TEAM-36,
+`apps/desktop/core/src/providers.rs`; the evidence is in docs/engines-and-providers.md → "The twelve
+pairs"):
+
+| Provider | Variables the helper is given |
+|---|---|
+| Anthropic | `ANTHROPIC_API_KEY` = the key; `ANTHROPIC_BASE_URL` only as the runner's own environment has it (its proxy to Anthropic, say), or `baseUrl` if the server ever sends one |
+| Z.AI, OpenRouter | `ANTHROPIC_BASE_URL` = `baseUrl` (without one: `https://api.z.ai/api/anthropic`, `https://openrouter.ai/api`), `ANTHROPIC_AUTH_TOKEN` = the key, `ANTHROPIC_API_KEY` = empty, `ANTHROPIC_DEFAULT_FABLE_MODEL`, `_OPUS_`, `_SONNET_`, `_HAIKU_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` = the run's model, `ENABLE_TOOL_SEARCH` = `false` |
+
+For Z.AI and OpenRouter these are set last, over anything the runner passes on from its own
+environment: the runner's `ANTHROPIC_BASE_URL` never takes such a run's key elsewhere. A `baseUrl`
+must be `https://` (plain `http://` only to the runner's own machine), or the run does not start.
+
+The run's model is the provider's own id: a run that names none gets the provider's default
+(`glm-5.4` on Z.AI, `anthropic/claude-sonnet-5.5` on OpenRouter, the server's defaults), and an
+alias of Claude Code (`sonnet`, `opus`, `best`, `default`, `opusplan`, …, in any case) means that
+default too. The helper is given that model as the thread's own, every alias and a subagent's model
+resolve to it, so nothing reaches Z.AI or OpenRouter as a Claude id or an alias. A Claude id on a Z.AI run, and
+on OpenRouter anything but an `anthropic/…` (or `~anthropic/…`) id, ends the run with what to ask for
+before any helper starts: Claude Code on OpenRouter is "only guaranteed to work with the Anthropic
+first-party provider". An OpenRouter preset (`anthropic/…@preset/<slug>`) can be named in the run's
+model; a preset slug kept with the person's key is not built (see docs/engines-and-providers.md).
+
+A key for another provider than the run's is never used, and a run for a provider Claude Code
+cannot use (OpenAI) gets no key: both end with the reason before any helper starts. Codex's
+`CODEX_API_KEY` is TEAM-37; until then a shared runner announces Claude Code alone, whatever helpers
+it has, so that it is offered no run it cannot give a key to.
+
+The desktop app and a runner of somebody's own are handed no key: the first runs Claude Code on the
+person's own Claude sign-in, the second on its own `ANTHROPIC_API_KEY`. They announce Claude Code
+alone (the server reads that as Anthropic), and a Z.AI or OpenRouter run that still reaches one
+fails before any helper starts: with the person's sign-in, the provider's address would be handed
+their Claude credentials.
+
+What the agent's commands see. Claude Code calls the model itself, so the key is in its own
+environment. A command under the sandbox does not see it: the helper has Claude Code unset
+`ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_API_KEY` before each sandboxed command
+(`sandbox.credentials.envVars`, mode `deny`, https://code.claude.com/docs/en/sandboxing, "Protect
+credentials"). A command in an unconfined shell inherits it, `ANTHROPIC_AUTH_TOKEN` as it inherits
+`ANTHROPIC_API_KEY` for an Anthropic run: that setting covers sandboxed commands only, and the one
+that covers every command, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, on Linux will not start without
+bubblewrap, the very thing an unconfined shell stands in for. That shell is the runner owner's choice
+(`RUNNER_ALLOW_SHELL=1`) where there is no sandbox, and is accepted as such. The security suite checks
+that an unconfined shell sees the key there and in no other variable, that no other credential is,
+and that a sandboxed one does not see it where the host has a sandbox (without one that turn fails
+closed; `apps/desktop/core/tests/support/helper_suite.rs`, Environment).
+
+Cost: the `costUsd` a runner reports is the Agent SDK's own estimate, from a price table bundled
+with it. It does not know GLM ids, and knows OpenRouter ids only where they match a Claude model,
+so for Z.AI and OpenRouter runs it is not to be trusted (docs/engines-and-providers.md, "Known
+limits"); the server does not price runner runs itself yet.
 
 **Git access per runner kind.** The claim's answer of a headless runner (not
 `interactive`) carries `credentials: { anthropicApiKey?: string, modelKey?: { provider, apiKey,

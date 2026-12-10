@@ -315,13 +315,29 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
             say(&format!("Variables: {}", names.join(" ")));
             say(&format!("HOME={}", std::env::var("HOME").unwrap_or_default()));
             // Which key it is, without repeating it: what an agent says is kept.
-            let key = std::env::var("ANTHROPIC_API_KEY").unwrap_or_default();
+            let described = |name: &str| {
+                let key = std::env::var(name).unwrap_or_default();
 
-            say(&format!(
-                "Model key: {} characters, ending in {}",
-                key.len(),
-                key.chars().rev().take(8).collect::<String>().chars().rev().collect::<String>()
-            ));
+                format!("{} characters, ending in {}", key.len(), key.chars().rev().take(8).collect::<String>().chars().rev().collect::<String>())
+            };
+
+            say(&format!("Model key: {}", described("ANTHROPIC_API_KEY")));
+            say(&format!("Auth token: {}", described("ANTHROPIC_AUTH_TOKEN")));
+            // Where it would reach the model, and as what (TEAM-36): no secret among them.
+            let provider: Vec<String> = [
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_DEFAULT_FABLE_MODEL",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                "CLAUDE_CODE_SUBAGENT_MODEL",
+                "ENABLE_TOOL_SEARCH",
+            ]
+            .iter()
+            .filter_map(|name| std::env::var(name).ok().map(|value| format!("{name}={value}")))
+            .collect();
+
+            say(&format!("Provider: {}; model {}", provider.join(" "), start.model));
             result(true, "Listed the environment.");
         }
         "engine" => {

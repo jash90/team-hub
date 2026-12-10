@@ -26,7 +26,7 @@ here changes them; see [Server runs](#server-runs-are-not-affected).
 
 | Engine ↓ / provider → | Anthropic | z.ai | OpenRouter | OpenAI |
 | :- | :- | :- | :- | :- |
-| **Claude Code** (Claude Agent SDK) | **supported** (today) | **supported** (standard API key) | **supported** (`anthropic/*` models routed to Anthropic) | **not** |
+| **Claude Code** (Claude Agent SDK) | **supported** (today) | **supported** (standard API key; built in TEAM-36 on shared runners, live smoke test open) | **supported** (`anthropic/*` models routed to Anthropic; built in TEAM-36 on shared runners, live smoke test open) | **not** |
 | **Codex CLI** (`codex exec`) | **not** | later | later | **supported** (personal key on a shared runner; own login on the desktop) |
 | **Own API loop** (TEAM-38) | later (fallback) | later (fallback) | later (fallback) | later (fallback) |
 
@@ -62,7 +62,7 @@ documents that contract). What it guarantees, and where each guarantee lives:
 | No settings, hooks or MCP servers from disk | `settingSources: []`, `strictMcpConfig: true` (`main.ts:98-99`) |
 | Tracker access only through proposals | an in-process MCP server `team-hub` that relays to the core (`hub-tools.ts`, `main.ts:100`) |
 | No push or PR without a person | `Bash(git push:*)`, `gh`, … denied (`policy.rs:19-41`); `propose_push` / `propose_pull_request` decided in the app. Claude Code applies a deny rule to every command of a compound line (`cd . && git push`) and past a leading `GIT_DIR=…`, but not inside `sh -c '…'` (TEAM-94's Push check): in an unconfined shell that gets through, so there the sandbox (no network, no write outside the tree) is the real guard |
-| Key only in one process's environment | on a headless runner the helper's environment is built from nothing plus the key (`core/src/threads.rs:312-328`); the commands of an unconfined shell see it, and Claude Code's own `CLAUDE_CODE_MESSAGING_TOKEN` (TEAM-41's Environment check) |
+| Key only in one process's environment | on a headless runner the helper's environment is built from nothing plus the run's provider variables (`core/src/threads.rs`, `launch`; `core/src/providers.rs`, TEAM-36); the commands of an unconfined shell see the key in the one variable Claude Code reads it from (`ANTHROPIC_API_KEY`, or `ANTHROPIC_AUTH_TOKEN` for z.ai and OpenRouter), and Claude Code's own `CLAUDE_CODE_MESSAGING_TOKEN` (TEAM-41's Environment check, which runs a z.ai turn too) |
 | A stopped or finished turn ends every process it started | the helper aborts the SDK and kills its process group, the runner kills the group too; on Linux the runner also starts the helper under a keeper, a child subreaper that kills every process below it when the turn ends (`core/src/process_tree.rs`, TEAM-94), which reaches a program the agent starts in the background in a session of its own (Claude Code runs each command in one); **not met on macOS**, which has no subreaper (TEAM-41's Stop and Turn end checks stay known gaps there) |
 | Sessions can be resumed | `resume` option (`main.ts:71`), session id from the `init` message (`main.ts:106-108`) |
 
@@ -404,6 +404,15 @@ above and hold for every provider; each pair lists what differs and its evidence
   person may use a plan key here is the owner's call (see [open points](#open-points-for-the-owner)); until then the
   settings hint asks for a key created under Standard API Key in the z.ai console, not one
   labelled Compatible (above).
+- As built (TEAM-36): a shared runner gives the helper `ANTHROPIC_BASE_URL` (the `baseUrl` the
+  server sends, else the address above), the key in `ANTHROPIC_AUTH_TOKEN`, an empty
+  `ANTHROPIC_API_KEY`, all four `ANTHROPIC_DEFAULT_*_MODEL` and `CLAUDE_CODE_SUBAGENT_MODEL` set to
+  the run's model (z.ai's newer setup maps every alias to one model too: "`ANTHROPIC_DEFAULT_HAIKU_MODEL`:
+  `glm-5.4[1m]`, `…_SONNET_…`: `glm-5.4[1m]`, `…_OPUS_…`: `glm-5.4[1m]`" — [z.ai: switching models](https://docs.z.ai/devpack/latest-model)),
+  and `ENABLE_TOOL_SEARCH=false`. A run without a model gets `glm-5.4` (the server's default for
+  z.ai); a Claude id is refused before the helper starts. Not set: `API_TIMEOUT_MS` and the `[1m]`
+  context (which needs `CLAUDE_CODE_AUTO_COMPACT_WINDOW`), Claude Code's defaults stay. docs/runners.md
+  → "The model key on a shared runner" has the table.
 - Tools: z.ai sets this endpoint up for Claude Code, which does nothing without tools, but no
   fetched page states that tool calls (or MCP tools) work on it. **Smoke test of TEAM-36**: a
   thread on z.ai, with a standard key, calls `propose_comment` and a `Read`. Run with
@@ -447,6 +456,13 @@ above and hold for every provider; each pair lists what differs and its evidence
   a preset or the account restriction the run still works on paper, but it is outside
   OpenRouter's guarantee, and the settings hint says so. Other OpenRouter models are *later*,
   after a smoke test each.
+- As built (TEAM-36): as z.ai, at `https://openrouter.ai/api`, with every alias set to the run's
+  `anthropic/…` model (default `anthropic/claude-sonnet-5.5`, the server's); any other model id,
+  including a bare Claude id, is refused before the helper starts. The preset slug kept with the
+  person's key is **not built**: it needs a field beside the personal key, on the server and the
+  web's Settings → My keys, which the TEAM-36 brief left out. A person can name a preset in the
+  run's model (`anthropic/claude-sonnet-5.5@preset/<slug>`), or restrict the OpenRouter account to
+  Anthropic; without either the run works but is outside OpenRouter's guarantee.
 - Limits: as z.ai for `cost_usd`; OpenRouter bills in its credits ("You are billed using your
   OpenRouter credits", same page).
 
@@ -636,6 +652,16 @@ Cheapest first, and so that each step is usable on its own:
    includes the runner's fallback when a run names no model, today the Claude default
    (`app.rs:1995`, `DEFAULT_MODEL` at `config.rs:11`): it picks a model per provider. Cost: `modelPricing` or server
    prices (`main.ts:123-135`). Smoke tests first: tools on z.ai, `propose_*` on both.
+   **As built:** a shared runner announces `claude-code` with `anthropic`, `zai` and `openrouter`
+   and sets the variables on the helper's process environment in `launch` (`core/src/threads.rs`,
+   `core/src/providers.rs`), not through `StartThread.env`, so that no key is in the start message;
+   the sidecar only denies the key's variables to sandboxed commands (`sandbox.credentials.envVars`).
+   The run's model and the no-model fallback are per provider (`providers::default_model`,
+   `provider_model`), and a gateway run's `StartThread.model` is that provider model, not the
+   run's model as written: an alias, `best`, `default` and `opusplan` included, becomes the default. Not built: the OpenRouter preset slug (see the
+   pair), the desktop `models` list per provider (the desktop app runs Anthropic only, below), and
+   cost (the SDK's estimate is still reported; the server does not price runner runs). The smoke
+   tests need live keys and are still open.
 5. **TEAM-41**: the shared security tests, written against the contract and run first on
    today's helper, so that TEAM-37 has a target. They include a container without user
    namespaces (Codex's undocumented failure mode), "key not on disk" for `codex exec`, and a
@@ -682,7 +708,11 @@ These were not settled by the brief or the tickets; this research recommends, th
    TEAM-34 picks one. **As built by TEAM-34:** the rule stays: keys leave the server only for a
    shared runner, never for the desktop app (`credentials` returns none for an interactive
    holder). That leaves the OS keychain as the recommendation for a desktop thread on Z.AI or
-   OpenRouter; the owner decides it with TEAM-36.
+   OpenRouter; the owner decides it with TEAM-36. **As built by TEAM-36:** still open. The desktop
+   app (and a runner of somebody's own) announces Claude Code alone, which the server reads as
+   Anthropic, and a z.ai or OpenRouter run that reaches it fails before the helper starts: pointing
+   Claude Code at another address with the person's own Claude sign-in would hand that address
+   their Claude credentials.
 3. **Codex sign-in on the desktop and "the key never on disk".** The sign-in is the person's own
    file (or keyring entry), written by Codex, never by team-hub; the same as the Claude sign-in
    the desktop app uses today. A keyring entry is found under `--ignore-user-config` only if the
@@ -717,6 +747,14 @@ These were not settled by the brief or the tickets; this research recommends, th
   [Codex CLI](https://openrouter.ai/docs/cookbook/coding-agents/codex-cli),
   [Codex desktop](https://openrouter.ai/docs/cookbook/coding-agents/codex-desktop),
   [Responses API tool calling](https://openrouter.ai/docs/api_reference/responses/tool-calling).
+- Fetched again for TEAM-36 on 2026-12-10 (Context7): Claude Code
+  [env vars](https://code.claude.com/docs/en/env-vars) (`ANTHROPIC_DEFAULT_FABLE_MODEL`,
+  `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB`),
+  [authentication](https://code.claude.com/docs/en/authentication) (`ANTHROPIC_AUTH_TOKEN` is sent as
+  `Authorization: Bearer` and wins over `ANTHROPIC_API_KEY`), z.ai
+  [switching models](https://docs.z.ai/devpack/latest-model) (every alias on `glm-5.4[1m]`), OpenRouter
+  [Claude Code integration](https://openrouter.ai/docs/cookbook/coding-agents/claude-code-integration)
+  (unchanged: `https://openrouter.ai/api`, token in `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY=""`).
 - Codex: [sandboxing](https://learn.chatgpt.com/docs/sandboxing) (formerly
   developers.openai.com/codex/concepts/sandboxing); source files in
   [openai/codex](https://github.com/openai/codex) on `main`: `codex-rs/exec/src/cli.rs`,

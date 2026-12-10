@@ -19,6 +19,8 @@ use crate::helpers::Helpers;
 use crate::model::{AppEvent, EventKind, SandboxState, Thread, ThreadEvent, ThreadState};
 use crate::policy;
 use crate::protocol::{AgentEvent, FromSidecar, HubTool, SandboxPolicy, StartThread, ToSidecar};
+use crate::providers;
+use crate::runs::ModelKey;
 use crate::secrets::Secret;
 use crate::store::{Store, ThreadSeed};
 
@@ -33,10 +35,12 @@ pub trait Host: Send + Sync + 'static {
     fn hub_tools(&self, thread: &Thread) -> Vec<HubTool>;
     /// Answers a tool call the agent made: a read of the server, a proposal, a question.
     fn call_tool(&self, thread: &Thread, tool: &str, input: &Value) -> Result<Value, String>;
-    /// The model provider's key for this thread's helper, where each thread works with the
-    /// key of the person it works for (a shared runner). An error when it should have one
-    /// and has none: the thread then does not start.
-    fn model_key(&self, _thread: &Thread) -> Result<Option<Secret>, String> {
+    /// The model provider's key for this thread's helper, with its provider and address, where
+    /// each thread works with the key of the person it works for (a shared runner). None: the
+    /// helper works with the runner's own key, or the person's own sign-in, which are Anthropic's.
+    /// An error when it should have one and has none, or when the thread's provider is one this
+    /// runner has no key for: the thread then does not start.
+    fn model_key(&self, _thread: &Thread) -> Result<Option<ModelKey>, String> {
         Ok(None)
     }
 }
@@ -334,8 +338,30 @@ impl Inner {
             .map_err(|error| CoreError::not_possible(format!("This thread cannot start: {error}")))?
             .clone();
         let inner = Arc::clone(self);
-        let start = tokio::task::spawn_blocking(move || inner.prepare(thread_id)).await??;
-        let own_key = self.host.model_key(&self.store.thread(thread_id)?).map_err(CoreError::not_possible)?;
+        let mut start = tokio::task::spawn_blocking(move || inner.prepare(thread_id)).await??;
+        let thread = self.store.thread(thread_id)?;
+        let own_key = self.host.model_key(&thread).map_err(CoreError::not_possible)?;
+        // The run's provider, key, address and model, as the helper's variables (TEAM-36). Worked
+        // out before anything starts: a run Claude Code cannot do with that key fails here.
+        let claude_code = engine.as_deref().is_none_or(|engine| engine.trim() == crate::protocol::DEFAULT_ENGINE);
+        let for_the_run = own_key
+            .as_ref()
+            .map(|key| match claude_code {
+                true => {
+                    let env = providers::claude_code_env(key, &thread.model)?;
+
+                    // A gateway's thread asks for the model every alias was pointed at, never for
+                    // an alias or a spelling Claude Code might pass on as it is.
+                    if key.provider != providers::ANTHROPIC {
+                        start.model = providers::provider_model(&key.provider, &thread.model)?;
+                    }
+
+                    Ok(env)
+                }
+                false => Err(format!("This runner hands a model key only to the Claude Code helper, and this run is for {}.", engine.as_deref().unwrap_or_default())),
+            })
+            .transpose()
+            .map_err(CoreError::not_possible)?;
         let mut command = Command::new(&helper.program);
 
         // On unix a turn task that is dropped ends the turn through `Started` instead: a killed
@@ -357,12 +383,20 @@ impl Inner {
                 }
 
                 command.env("HOME", &unattended.helper_home);
-
-                if let Some(key) = own_key.as_ref().or(unattended.model_key.as_ref()) {
-                    command.env(policy::MODEL_KEY_VARIABLE, key.expose());
-                }
-
                 command.envs(&self.config.env);
+
+                // Last, so that neither the runner's own `ANTHROPIC_BASE_URL` nor anything added
+                // above sends a run's key elsewhere than the run's provider.
+                match for_the_run {
+                    Some(variables) => {
+                        command.envs(variables);
+                    }
+                    None => {
+                        if let Some(key) = unattended.model_key.as_ref() {
+                            command.env(policy::MODEL_KEY_VARIABLE, key.expose());
+                        }
+                    }
+                }
             }
             None => {
                 command.envs(&self.config.env);
@@ -370,6 +404,10 @@ impl Inner {
                 for name in policy::WITHHELD_VARIABLES {
                     command.env_remove(name);
                 }
+
+                // Never so far: the desktop app is given no key and works with the person's own
+                // Claude sign-in (`Core::model_key_of`).
+                command.envs(for_the_run.into_iter().flatten());
             }
         }
 

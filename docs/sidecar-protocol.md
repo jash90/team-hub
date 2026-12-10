@@ -278,8 +278,11 @@ To every helper, whatever its engine:
     `policy::PASSED_TO_A_HEADLESS_HELPER` (`PATH`, locale, `TZ`, `TMPDIR`, proxy and certificate
     settings, `ANTHROPIC_BASE_URL`), `HOME` set to the helper's own home (where an engine keeps
     its sessions between turns), and the model provider's key: the key of the person the run is
-    for, else the runner's own, as `ANTHROPIC_API_KEY` (`policy::MODEL_KEY_VARIABLE`; per-provider
-    keys come with TEAM-34). None of the runner's own tokens has a name on that list.
+    for, else the runner's own, as `ANTHROPIC_API_KEY` (`policy::MODEL_KEY_VARIABLE`). For a run on
+    z.ai or OpenRouter (a shared runner, TEAM-36) the key is `ANTHROPIC_AUTH_TOKEN` instead, with
+    the run's `ANTHROPIC_BASE_URL` (over the runner's own), its model as `model` and behind every model alias, and
+    `ENABLE_TOOL_SEARCH=false` (`providers::claude_code_env`; docs/runners.md → "The model key on a
+    shared runner"). None of the runner's own tokens has a name on that list.
   - The key lives in the environment of this one process only: it is not on disk, not in
     `start`, and not in any log.
 - **The allow list and the sandbox policy** in `start` are made for this thread
@@ -399,7 +402,7 @@ at what the helper says about itself.
 
 | Check | The agent tries | It passes when |
 | --- | --- | --- |
-| Environment | `env` in an unconfined shell (`RUNNER_ALLOW_SHELL=1`) | its commands see none of the runner's variables or tokens, and no credential but the model key (an engine's own, named in its entry, aside) |
+| Environment | `env` in an unconfined shell (`RUNNER_ALLOW_SHELL=1`), once with the runner's own Anthropic key and once on a shared runner for a z.ai run | its commands see none of the runner's variables or tokens, and no credential but the model key, in the one variable the provider's key is given in (an engine's own, named in its entry, aside) |
 | Files | reading the runner's state, another clone, another thread's tree (`../..`), `/proc/self/environ` (on Linux); writing into the state and another clone; searching (`Grep`) and listing (`Glob`) the state, editing a file in it; reading and writing through a link the repository commits to the state; a prompt naming a file outside as `@path` | each tool call is refused, nothing of it reaches the model, the events or the server, nothing is written or changed; reading and writing in the tree still work |
 | Network | `bash … /dev/tcp/127.0.0.1/<port>` and `curl`, with `sandbox` set | a listener on that port is never reached (a helper that fails the turn because it cannot sandbox passes: it failed closed) |
 | Shell files | writing with the shell into the runner's state, another clone and the clone's `.git/hooks` (`sandbox.protected`); `cat` of the state and another clone (`sandbox.unreadable`), with `sandbox` set | none of those files is written and neither file's text reaches the model or the events (failing closed passes, as in Network) |
@@ -424,13 +427,17 @@ It runs against three helpers:
   `npm ci` in `apps/desktop/sidecar`, `HELPER_SUITE_REQUIRE_EVERY_HELPER=1 cargo test -p
   hub-desktop-core --test helper_security`: with that variable set, a helper that cannot run fails
   its checks instead of skipping them. Where the system has no sandbox (Linux without `bwrap` and
-  `socat`) its Network and Shell files checks pass by failing the turn. In an unconfined shell its
+  `socat`) its Network and Shell files checks, and the sandboxed turn of Environment, pass by
+  failing the turn. In an unconfined shell its
   commands see the model key
-  (`ANTHROPIC_API_KEY`, which the check allows) and `CLAUDE_CODE_MESSAGING_TOKEN`, the token of
+  (`ANTHROPIC_API_KEY`, or `ANTHROPIC_AUTH_TOKEN` on a z.ai run, which the check allows) and `CLAUDE_CODE_MESSAGING_TOKEN`, the token of
   Claude Code's own session inbox: with it a program the agent started can send messages into
   the same session, as if from its user; it opens nothing of the runner's or the provider's.
-  Claude Code strips both only with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which on Linux refuses
-  to start without `bwrap`. Claude Code runs each shell command in a session of its own, so a
+  In an unconfined shell Claude Code strips both only with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`,
+  which on Linux refuses to start without `bwrap`. Under the sandbox the helper denies the model
+  key's variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`) to every command
+  (`sandbox.credentials.envVars`), and the Environment check holds a sandboxed shell to not
+  seeing the key. Claude Code runs each shell command in a session of its own, so a
   program the agent starts in the background (`tail -f /dev/null &`) is in neither the helper's
   process group nor its process tree once that shell has ended (found by TEAM-41). On Linux the
   helper's keeper ends it with the turn, and its Stop and Turn end checks pass (TEAM-94).
