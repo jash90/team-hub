@@ -11,13 +11,14 @@ import { render } from '../../../../web/tests/render.ts';
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
 const { ApiError } = await import('../../../../web/src/api.ts');
-const { failedSave, repoRefusal, RepoRefusal, RepoUnreachableNote, UNREACHABLE_REPO } = await import('../../web/settings.tsx');
+const { failedSave, repoRefusal, RepoRefusal, RepoUnreachableNote, UNREACHABLE_REPO, unreachableRepo } = await import('../../web/settings.tsx');
 const { createElement: h } = await import('react');
 const { polish } = await import('../../web/pl.ts');
 
 const REFUSAL =
   "No GitHub App installation of the organization reaches acme/pdf in this project, so a shared runner gets nothing to clone it with; connect the repository in the project's GitHub settings, or leave the field empty";
-// TEAM-103: a repository connected to the project that no installation reaches is refused too, naming what is missing.
+// TEAM-103: a repository connected to the project that no installation reaches is refused too, naming what is missing;
+// the server owns the message (jobs_api.rs), this file checks that it is in Polish.
 const CONNECTED_REFUSAL =
   "acme/pdf is connected to this project, but no GitHub App installation of the organization reaches it, so a shared runner gets nothing to clone it with; install the organization's GitHub App on the repository, or lift the installation's suspension";
 
@@ -52,19 +53,12 @@ test('the form shows the server’s message, which names the fix, and offers to 
   assert.ok(render(h(RepoRefusal, { message: REFUSAL, disabled: true, onKeep: () => undefined })).includes('disabled=""'), 'not while a save is going');
 });
 
-test('a connected repository no installation reaches is refused at the field with what is missing, and can be kept for own runners', () => {
-  const refused = new ApiError(400, 'repo_unreachable', CONNECTED_REFUSAL);
-  const shown: string[] = [];
-
-  assert.throws(() => failedSave(refused, (message) => shown.push(message)), (error) => error === refused);
-  assert.deepEqual(shown, [CONNECTED_REFUSAL]);
-
-  const html = render(h(RepoRefusal, { message: CONNECTED_REFUSAL, onKeep: () => undefined }));
-
-  assert.ok(html.includes('acme/pdf is connected to this project'), html);
-  assert.ok(html.includes('install the organization&#x27;s GitHub App on the repository'), html);
-  assert.ok(!html.includes('connect the repository'), 'connecting it again would not help: ' + html);
-  assert.ok(html.includes('Save anyway, for our own runners'), html);
+test('the page warns about the repository tested: the one saved, or with an empty field the project’s own', () => {
+  // TEAM-103: an empty field falls back to the connected repository, whose jobs a shared runner cannot clone either.
+  assert.equal(unreachableRepo({ repo: null, projectRepo: 'acme/pdf', repoUnreachable: true }), 'acme/pdf');
+  assert.equal(unreachableRepo({ repo: 'acme/kept', projectRepo: 'acme/pdf', repoUnreachable: true }), 'acme/kept');
+  assert.equal(unreachableRepo({ repo: null, projectRepo: 'acme/pdf', repoUnreachable: false }), null);
+  assert.equal(unreachableRepo({ repo: null, projectRepo: null, repoUnreachable: false }), null);
 });
 
 test('a saved repository nothing reaches is named in a warning on the page', () => {

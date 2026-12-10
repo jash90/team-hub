@@ -113,18 +113,18 @@ async fn settings_start_from_defaults_and_only_an_administrator_changes_them() {
 
     assert_eq!(dev.refused(Method::PUT, "/projects/NEW/settings", Some(json!({ "repo": "acme/shop" }))).await.0, StatusCode::FORBIDDEN);
 
-    connect_repo(&app, "NEW", "acme/shop");
+    connect_repo(&app, "NEW", "acme/shop-new");
     let saved = admin
         .put_json(
             "/projects/NEW/settings",
-            json!({ "repo": "acme/shop.git", "ref": "release/2", "directory": "./e2e/", "installCommand": "pnpm install --frozen-lockfile",
+            json!({ "repo": "acme/shop-new.git", "ref": "release/2", "directory": "./e2e/", "installCommand": "pnpm install --frozen-lockfile",
                     "runArgs": "--workers 2", "video": "retain-on-failure", "trace": "off", "env": { "APP_URL": "https://staging.example.com" },
                     "timeoutMinutes": 45 }),
         )
         .await;
     assert_eq!(
         saved,
-        json!({ "repo": "acme/shop", "projectRepo": "acme/shop", "ref": "release/2", "directory": "e2e", "installCommand": "pnpm install --frozen-lockfile",
+        json!({ "repo": "acme/shop-new", "projectRepo": "acme/shop-new", "ref": "release/2", "directory": "e2e", "installCommand": "pnpm install --frozen-lockfile",
                 "runArgs": "--workers 2", "video": "retain-on-failure", "trace": "off", "env": { "APP_URL": "https://staging.example.com" },
                 "secretNames": [], "timeoutMinutes": 45, "appUrl": null, "accounts": [], "formerAccountSecrets": [], "mayNeedOwnSuite": true, "repoUnreachable": false })
     );
@@ -174,9 +174,9 @@ async fn a_repository_no_installation_reaches_is_refused_unless_kept_for_peoples
     assert_eq!((untouched["repo"].clone(), untouched["timeoutMinutes"].clone()), (Value::Null, json!(30)));
 
     // One an installation reaches is saved, in any case; so is an empty field (the project's own repository).
-    connect_repo(&app, "NEW", "acme/shop");
-    let reached = admin.put_json("/projects/NEW/settings", json!({ "repo": "Acme/Shop" })).await;
-    assert_eq!((reached["repo"].as_str(), reached["repoUnreachable"].as_bool()), (Some("Acme/Shop"), Some(false)));
+    connect_repo(&app, "NEW", "acme/shop-new");
+    let reached = admin.put_json("/projects/NEW/settings", json!({ "repo": "Acme/Shop-New" })).await;
+    assert_eq!((reached["repo"].as_str(), reached["repoUnreachable"].as_bool()), (Some("Acme/Shop-New"), Some(false)));
     let empty = admin.put_json("/projects/NEW/settings", json!({ "repo": null })).await;
     assert_eq!((empty["repo"].clone(), empty["repoUnreachable"].as_bool()), (Value::Null, Some(false)));
     assert_eq!(admin.put_json("/projects/NEW/settings", json!({ "repo": "" })).await["repo"], Value::Null);
@@ -200,7 +200,8 @@ async fn a_repository_no_installation_reaches_is_refused_unless_kept_for_peoples
 
 /// TEAM-103: being connected to the project is not enough. The code host gives a token only for
 /// a repository both connected and reached by the App, so a connected one it does not reach is
-/// refused too, naming what is missing, and one it reaches is refused until it is connected.
+/// refused too, naming what is missing, and one it reaches is refused until it is connected. An
+/// empty field, which falls back to the connected one, is saved, with the page warning about it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_connected_repository_no_installation_reaches_is_refused_too() {
     let Hub { app, admin, dev, .. } = hub().await;
@@ -217,6 +218,12 @@ async fn a_connected_repository_no_installation_reaches_is_refused_too() {
     );
     let untouched = dev.get("/projects/NEW/settings").await;
     assert_eq!((untouched["repo"].clone(), untouched["projectRepo"].clone(), untouched["timeoutMinutes"].clone()), (Value::Null, json!("other/shop"), json!(30)));
+
+    // An empty field tests that connected repository: it is saved, never refused, but the page
+    // warns that nothing reaches the repository it falls back to, since a shared runner fails there.
+    assert_eq!(untouched["repoUnreachable"], true);
+    let empty = admin.put_json("/projects/NEW/settings", json!({ "repo": null, "timeoutMinutes": 40 })).await;
+    assert_eq!((empty["repo"].clone(), empty["timeoutMinutes"].as_i64(), empty["repoUnreachable"].as_bool()), (Value::Null, Some(40), Some(true)));
 
     // A repository the App reaches but that is connected to another project only is refused as not connected here.
     let (status, message) = admin.refused(Method::PUT, "/projects/NEW/settings", Some(json!({ "repo": "acme/shop" }))).await;

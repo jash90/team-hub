@@ -295,7 +295,7 @@ pub fn load_with_project_repo(app: &App, connection: &Connection, project_id: Id
         Some(repo) => !crate::jobs::known_suite(connection, project_id, repo)?,
         None => true,
     };
-    settings.repo_unreachable = match &settings.repo {
+    settings.repo_unreachable = match settings.repo_to_test() {
         Some(repo) => !app.repository_reachable(connection, project_id, repo)?,
         None => false,
     };
@@ -312,7 +312,8 @@ pub const UNREACHABLE_REPO: &str = "repo_unreachable";
 /// (`App::repository_reachable`), unless the administrator keeps it for people's own runners
 /// (`own_runners_only`). Only a repository that changes is checked: one saved before stays
 /// (the page warns about it, `E2eSettings::repo_unreachable`), and so does an empty field, which
-/// tests the project's own repository. A repository connected to the project (`known`) is refused
+/// tests the project's own repository (the page warns about that one too while nothing reaches it).
+/// A repository connected to the project (`known`) is refused
 /// too while no installation reaches it (TEAM-103): being connected is not enough for a token, so
 /// the refusal then names what is missing, the organization's GitHub App installed on it.
 fn check_reachable(

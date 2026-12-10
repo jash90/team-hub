@@ -765,6 +765,9 @@ async fn the_tests_settings_take_only_a_repository_an_installation_of_the_organi
     assert_eq!(hub.event("installation", suspended).await, "installation suspended");
     let stale = hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web", "timeoutMinutes": 50 })).await;
     assert_eq!((stale["timeoutMinutes"].as_i64(), stale["repoUnreachable"].as_bool()), (Some(50), Some(true)), "{stale}");
+    // An empty field, which tests the project's own repository, acme/web, is saved and warned about too.
+    let own = hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": null })).await;
+    assert_eq!((own["repo"].clone(), own["projectRepo"].as_str(), own["repoUnreachable"].as_bool()), (Value::Null, Some("acme/web"), Some(true)), "{own}");
 
     // Another organization's installation never counts for this one, even when it reaches the
     // repository: the connected one is refused (TEAM-103), and kept only for people's own runners,

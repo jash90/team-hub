@@ -26,7 +26,7 @@ type E2eSettings = {
   accounts: { name: string; login: string; hasPassword: boolean }[];   // test accounts (see "Without a suite in the repository")
   formerAccountSecrets: string[]; // read-only: secrets an account named before TEAM-89, still there
   mayNeedOwnSuite: boolean;     // read-only: an exploration may need team-hub's own suite (see "Who gets the job")
-  repoUnreachable: boolean;     // read-only: no GitHub App installation reaches `repo` in this project (see "A repository no installation reaches")
+  repoUnreachable: boolean;     // read-only: no GitHub App installation reaches the repository tested (`repo`, or projectRepo when empty) in this project (see "A repository no installation reaches")
 };
 // PUT takes the same, with `secrets?: Record<string, string | null>` (null removes one) instead of secretNames;
 // `accounts?: { name: string; login: string; password?: string | null; previousName?: string | null }[]`,
@@ -65,9 +65,9 @@ own runners and the desktop app, which clone it as a person (their linked GitHub
 own git sign-in): `ownRunnersOnly: true` keeps it, and the settings page offers that after the
 refusal ("Save anyway"), which it shows at the field and toasts too, since the Save button is far
 below it. An empty `repo` (the project's own repository) is never refused, even while no
-installation reaches that one (a job in it then fails at claim on a shared runner, as before), nor
-one saved before that the `PUT` leaves as it is; `repoUnreachable` says whether the saved one is reached,
-and the page warns while it is not, naming what a shared runner needs: the organization's GitHub
+installation reaches that one (a job in it then fails at claim on a shared runner), nor one saved
+before that the `PUT` leaves as it is; `repoUnreachable` says whether the repository tested (the
+saved one, or with an empty field `projectRepo`) is reached, and the page warns while it is not, naming what a shared runner needs: the organization's GitHub
 App installed on it and not suspended, and the repository connected in the project's GitHub settings.
 
 `GET /projects/{key}/suites` (anyone who sees the project) gives what `directory` can be picked

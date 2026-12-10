@@ -64,9 +64,10 @@ formerAccountSecrets: Array<string>,
  */
 mayNeedOwnSuite: boolean, 
 /**
- * The repository saved here (`repo`) is one no GitHub App installation of the organization
- * reaches in this project (`App::repository_reachable`, TEAM-96): a shared runner, or anybody
- * else's, gets nothing to clone it with, and only people's own runners and the desktop app,
- * which clone it as a person, can test it. False without a saved repository.
+ * The repository tested (`repo_to_test`: the one saved here, or with an empty field the
+ * project's own) is one no GitHub App installation of the organization reaches in this project
+ * (`App::repository_reachable`, TEAM-96, TEAM-103): a shared runner, or anybody else's, gets
+ * nothing to clone it with, and only people's own runners and the desktop app, which clone it
+ * as a person, can test it. False without a repository to test.
  */
 repoUnreachable: boolean, };

@@ -79,7 +79,16 @@ export function RepoRefusal({ message, disabled, onKeep }: { message: string; di
   );
 }
 
-/** A repository saved before, or kept anyway, that no installation reaches: what that means for the runners. */
+/**
+ * The repository the page warns about (`RepoUnreachableNote`): the one tested, which no installation
+ * reaches. With an empty field that is the project's own repository, whose jobs a shared runner
+ * cannot clone either. Null while it is reached, or with nothing to test.
+ */
+export function unreachableRepo(settings: Pick<E2eSettings, 'repo' | 'projectRepo' | 'repoUnreachable'>): string | null {
+  return settings.repoUnreachable ? (settings.repo ?? settings.projectRepo) : null;
+}
+
+/** A repository saved before, kept anyway, or tested by an empty field, that no installation reaches: what that means for the runners. */
 export function RepoUnreachableNote({ repo }: { repo: string }) {
   return (
     <div className="note" role="status">
@@ -311,6 +320,8 @@ export function TestSettings({ project }: { project: Project }) {
     return settings.error ? <ErrorNote message={settings.error} /> : <SkeletonForm fields={4} />;
   }
 
+  const unreachable = unreachableRepo(loaded);
+
   const set = (change: Partial<Plain>) => {
     setPlain({ ...plain, ...change });
 
@@ -377,7 +388,7 @@ export function TestSettings({ project }: { project: Project }) {
         {refused !== null ? (
           <RepoRefusal message={refused} disabled={busy || !admin} onKeep={() => save(true)} />
         ) : (
-          loaded.repoUnreachable && loaded.repo && <RepoUnreachableNote repo={loaded.repo} />
+          unreachable !== null && <RepoUnreachableNote repo={unreachable} />
         )}
         <div className="form-row e2e-settings-row">
           <Field

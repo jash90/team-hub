@@ -60,9 +60,10 @@ impl Module for CodeHost {
         ModuleMeta { id: "code-host", name: "Code host", description: "", version: "1", depends_on: &[], default_enabled: true }
     }
 
-    /// The repositories connected to each project, as the GitHub module's `gh_repo`.
+    /// The repositories connected to each project, as the GitHub module's `gh_repo`: a repository
+    /// belongs to one project.
     fn migrations(&self) -> &'static [&'static str] {
-        &["CREATE TABLE code_host_repo (project_id INTEGER NOT NULL, full_name TEXT NOT NULL COLLATE NOCASE, UNIQUE (project_id, full_name))"]
+        &["CREATE TABLE code_host_repo (project_id INTEGER NOT NULL, full_name TEXT NOT NULL COLLATE NOCASE UNIQUE)"]
     }
 
     fn user_token(&self, _app: &App, user_id: Id) -> Option<ApiResult<Option<UserToken>>> {
@@ -148,12 +149,13 @@ fn reached(connection: &Connection, project_id: Id, repo: &str) -> ApiResult<boo
 }
 
 /// Connects `full_name` to project `key` in the stand-in code host (`CodeHost`), as the project's
-/// GitHub settings do: the App then reaches it there when it is a repository of `acme`.
+/// GitHub settings do: the App then reaches it there when it is a repository of `acme`. As there,
+/// a repository already connected, to this project or another, is not connected again: it panics.
 pub fn connect_repo(app: &App, key: &str, full_name: &str) {
     app.db
         .write(|tx| {
             tx.execute(
-                "INSERT OR IGNORE INTO code_host_repo (project_id, full_name) SELECT id, ?2 FROM project WHERE key = ?1",
+                "INSERT INTO code_host_repo (project_id, full_name) SELECT id, ?2 FROM project WHERE key = ?1",
                 (key, full_name),
             )?;
             Ok(())
