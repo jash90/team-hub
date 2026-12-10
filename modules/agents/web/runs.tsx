@@ -1203,6 +1203,20 @@ function SentToNote({ run }: { run: AgentRun }) {
     );
   }
 
+  // Connected, but its last heartbeat did not announce the run's engine with its provider.
+  if (target && run.engineUnserved) {
+    return (
+      <p className="agents-hold">
+        <Icon name="alert" size={14} />
+        {t('{name} does not announce the {engine} engine with {provider} right now; the run waits until it does. Nobody else takes it.', {
+          name,
+          engine: engineLabel(run.engine),
+          provider: providerLabel(engineProvider(run)),
+        })}
+      </p>
+    );
+  }
+
   return <p className="muted">{t('Waiting for {name} to take it.', { name })}</p>;
 }
 

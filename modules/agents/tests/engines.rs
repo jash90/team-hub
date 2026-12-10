@@ -12,6 +12,7 @@ use axum::Router;
 use http_body_util::BodyExt;
 use hub_app::services::issues::create_issue;
 use hub_app::services::orgs::{OrgRole, FIRST_ORG};
+use hub_app::services::personal_keys;
 use hub_app::services::projects::{create_project, NewProject};
 use hub_app::services::users::{create_token, create_user, NewUser};
 use hub_app::{Actor, App, AuthUser, Config, Module, ModuleMeta};
@@ -280,6 +281,15 @@ async fn a_run_sent_to_a_runner_by_name_or_started_on_ones_own_runner_needs_one_
     assert_eq!((&sent["onRunner"], &sent["engineUnserved"]), (&json!("codex-too"), &json!(false)));
     assert_eq!(world.claim(&world.token, "codex-too").await["run"]["id"], sent["id"]);
 
+    // A run sent by name whose runner stops announcing the engine, connected or not, waits with
+    // the reason: nobody else takes it.
+    let stranded = world.start("WEB-4", json!({ "kind": "implement", "engine": "codex", "onRunner": "codex-too" })).await;
+    assert_eq!(stranded["engineUnserved"], false);
+    world.beat(&world.token, old_beat("codex-too")).await;
+    assert_eq!(world.claim(&world.token, "codex-too").await, Value::Null);
+    assert_eq!(world.run(&stranded["id"]).await["engineUnserved"], true, "its runner is online but runs Claude Code only");
+    world.beat(&world.token, beat_with("codex-too", json!(["claude-code", "codex"]))).await;
+
     let own = world.start("WEB-2", json!({ "kind": "implement", "engine": "codex", "runnerId": "codex-too" })).await;
     assert_eq!((&own["state"], &own["runnerId"], &own["engine"]), (&json!("claimed"), &json!("codex-too"), &json!("codex")));
 
@@ -322,6 +332,15 @@ async fn the_server_runs_no_engine_and_leaves_a_run_that_asked_for_one_to_a_runn
 
     assert!(!took, "neither is the server's to take");
     assert_eq!((world.run(&codex["id"]).await["state"].clone(), world.run(&zai["id"]).await["state"].clone()), (json!("queued"), json!("queued")));
+
+    // Beside a plain run of its kinds, the server takes that one, though the others are older.
+    let plain = world.start("WEB-3", json!({ "kind": "custom" })).await;
+    let app = world.app.clone();
+    let took = tokio::task::spawn_blocking(move || worker::run_next(&app).expect("the worker")).await.unwrap();
+
+    assert!(took, "the plain run is the server's");
+    assert_ne!(world.run(&plain["id"]).await["state"], "queued");
+    assert_eq!((world.run(&codex["id"]).await["state"].clone(), world.run(&zai["id"]).await["state"].clone()), (json!("queued"), json!("queued")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -349,7 +368,30 @@ async fn a_run_the_server_let_go_of_keeps_the_engine_and_provider_it_asked_for_a
 
     let claimed = world.claim(&world.token, "desk").await;
     assert_eq!((&claimed["run"]["provider"], &claimed["run"]["model"]), (&json!("openrouter"), &json!("anthropic/claude-haiku-5.5")));
-    assert_eq!(world.admin.name, "Bartek Admin");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_runner_takes_only_runs_for_claude_code_with_anthropic_whose_key_it_is_given() {
+    let world = world();
+    let in_the_browser = AuthUser { via_token: false, ..world.admin.clone() };
+    world.app.db.write(|tx| personal_keys::set(&world.app, tx, &in_the_browser, runs::MODEL_KEY, "sk-ant-admin-0001")).expect("the key is stored");
+    let mut shared = beat_with("cloud", json!(["claude-code", "codex", { "id": "claude-code", "providers": ["openrouter"] }]));
+    shared["interactive"] = json!(false);
+    shared["shared"] = json!(true);
+    world.beat(&world.token, shared).await;
+
+    let runners = world.ok(&world.token, Method::GET, "/runners", None).await;
+    assert_eq!(runners[0]["engines"], json!([{ "engine": "claude-code", "providers": ["anthropic"] }]), "{runners}");
+
+    // The requester's Anthropic key would be all it got for them: they wait for another runner.
+    let codex = world.start("WEB-1", json!({ "kind": "implement", "engine": "codex", "shared": true })).await;
+    let openrouter = world.start("WEB-2", json!({ "kind": "implement", "provider": "openrouter", "shared": true })).await;
+    assert_eq!((&codex["engineUnserved"], &openrouter["engineUnserved"]), (&json!(true), &json!(true)));
+    assert_eq!(world.claim(&world.token, "cloud").await, Value::Null);
+    assert_eq!(
+        world.refusal(Method::POST, "/issues/WEB-3/runs", json!({ "kind": "implement", "engine": "codex", "onRunner": "cloud" })).await,
+        (StatusCode::BAD_REQUEST, "That runner does not announce the Codex engine with OpenAI".to_string())
+    );
 }
 
 /// The module as it was before engines.

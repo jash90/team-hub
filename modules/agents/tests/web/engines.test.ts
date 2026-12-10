@@ -106,6 +106,22 @@ test('the run page shows the engine read-only and says why a run waits for one',
   assert.ok(source.includes("{t('Engine')}: {engineLine(run)}"), 'the run body shows its engine and provider');
 });
 
+test('a run sent by name to a connected runner that does not announce its engine says so, in Polish', () => {
+  const source = readFileSync(new URL('../../web/runs.tsx', import.meta.url), 'utf8');
+  const sentTo = source.slice(source.indexOf('function SentToNote'), source.indexOf('export type StartPreset'));
+  const reason = '{name} does not announce the {engine} engine with {provider} right now; the run waits until it does. Nobody else takes it.';
+
+  // QueueNote hands a run sent by name to SentToNote before it looks at engineUnserved.
+  assert.ok(sentTo.includes('if (target && run.engineUnserved)'), 'SentToNote names the reason');
+  assert.ok(sentTo.indexOf('!target?.online') < sentTo.indexOf('run.engineUnserved'), 'a runner that is not connected says that first');
+  assert.ok(sentTo.indexOf('run.engineUnserved') < sentTo.indexOf("t('Waiting for {name} to take it.'"));
+  assert.ok(sentTo.includes(`t('${reason}'`));
+  assert.equal(
+    polish[reason].replace('{name}', 'Mac').replace('{engine}', 'Codex').replace('{provider}', 'OpenAI'),
+    'Runner „Mac” nie ogłasza teraz silnika Codex z dostawcą OpenAI; run czeka, aż zacznie go ogłaszać. Nikt inny go nie weźmie.',
+  );
+});
+
 test('what the server refuses about engines comes out in Polish', () => {
   assert.equal(server.translate('The Codex engine does not work with Anthropic'), 'Silnik Codex nie działa z dostawcą Anthropic');
   assert.equal(server.translate('That runner does not announce the Codex engine with OpenAI'), 'Ten runner nie ogłasza silnika Codex z dostawcą OpenAI');

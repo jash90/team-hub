@@ -220,7 +220,10 @@ A runner announces on its heartbeat what it runs: `engines` is a list whose entr
 engine's id (`"codex"`: with the engine's own provider) or `{ id, providers }`. Entries this
 server does not know are dropped, not refused. A runner whose heartbeat has no `engines`, a runner
 from before engines, runs Claude Code with Anthropic; every heartbeat replaces what the last one
-said. `AgentRunner.engines` shows what was announced.
+said. `AgentRunner.engines` shows what was announced. A shared runner works with the requester's
+own model key, and the only one a person stores is for Anthropic, so it is taken to announce
+Claude Code with Anthropic alone, whatever else it says, until there is a key per provider
+(TEAM-34).
 
 Every way a queued run is taken checks the pair:
 
@@ -234,8 +237,9 @@ Every way a queued run is taken checks the pair:
 
 A queued run for an engine and provider that no runner connected now announces (seen in the last
 two minutes; for a run sent by name, that runner) has `engineUnserved: true`, and the web says
-"No runner supports the Codex engine with OpenAI right now". It stays queued and is taken as soon
-as such a runner claims.
+"No runner supports the Codex engine with OpenAI right now", or for a run sent by name to a
+connected runner, that this runner does not announce the engine. It stays queued and is taken as
+soon as such a runner claims.
 
 `provider` on a run the server carried out is still whom the server asked; while the server holds
 a run, and after, that is what it shows. A runner that takes a run keeps the provider the run asked

@@ -246,6 +246,8 @@ export const polish: Record<string, string> = {
   'Sent to {name}': 'Wysłane do: {name}',
   'Waiting for {name}, which is not connected right now. The run starts when it is; nobody else takes it.': 'Czeka na runner „{name}”, który nie jest teraz połączony. Zadanie ruszy, gdy się połączy; nikt inny go nie weźmie.',
   'Waiting for {name} to take it.': 'Czeka, aż weźmie je runner „{name}”.',
+  '{name} does not announce the {engine} engine with {provider} right now; the run waits until it does. Nobody else takes it.':
+    'Runner „{name}” nie ogłasza teraz silnika {engine} z dostawcą {provider}; run czeka, aż zacznie go ogłaszać. Nikt inny go nie weźmie.',
   'Where it is carried out': 'Gdzie ma być wykonane',
   'Any runner that fits': 'Dowolny pasujący runner',
   'The first connected runner that works on this project takes it.': 'Weźmie je pierwszy połączony runner, który pracuje dla tego projektu.',

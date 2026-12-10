@@ -182,7 +182,9 @@ For such a runner:
 - It is offered anyone's queued runs and jobs in the projects it works for, not only its
   owner's and the ones marked as shared, and it can be named in `onRunner` by anyone who
   may start that work.
-- An agent run is offered to it only when its requester has an `anthropic_api_key`.
+- An agent run is offered to it only when its requester has an `anthropic_api_key`, and only
+  a run for Claude Code with Anthropic: whatever engines it announces, that is the one pair it
+  is given a key for (`docs/agent-runs.md` → "Engines").
   Naming it in `onRunner` without one is refused (409) with where to set the key. The
   model key is the requester's (for a scheduled task: of the person the task runs as), in
   that one helper process's environment, written nowhere.

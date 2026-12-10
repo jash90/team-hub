@@ -884,7 +884,18 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
     let kinds: Vec<&str> = beat.kinds.iter().map(|kind| kind.as_str()).collect();
     // Replaced on every heartbeat: a runner that goes back to a version without engines runs
     // Claude Code with Anthropic again.
-    let engines = beat.engines.as_deref().map(|engines| json!(announced_pairs(engines)).to_string());
+    // A shared runner works with the requester's model key, and the only one a person stores is
+    // for Anthropic (`MODEL_KEY`): it takes Claude Code with Anthropic alone, whatever else it
+    // announces, until there is a key per provider (TEAM-34).
+    let engines = beat.engines.as_deref().map(|engines| {
+        let mut pairs = announced_pairs(engines);
+
+        if beat.shared {
+            pairs.retain(|pair| pair == DEFAULT_PAIR);
+        }
+
+        json!(pairs).to_string()
+    });
 
     tx.execute(
         "INSERT INTO agent_runner (id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, org_id, engines) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
