@@ -404,13 +404,16 @@ it is about 390 MB, and every desktop app would fetch it with the agent runtime.
   The profile `team-hub-thread` extends Codex's `:workspace` (the tree writable, its `.git` read
   only), closes everything else (`":root" = "deny"`, `":tmpdir"` and `":slash_tmp"` too), opens
   `":minimal"` for reading, Codex's own program folder and the excludes file of `env`, and the
-  `sandbox.writable` folders for writing; inside those open folders `sandbox.protected` paths are
-  only read and `sandbox.unreadable` ones closed. A path in a closed folder is not named at all:
+  `sandbox.writable` folders for writing, and the clone's git folders for reading (`git rev-parse
+  --git-common-dir --git-dir`, run by the helper: the agent commits with git in its shell, as
+  `commit_tool` is false wherever there is a shell); inside those open folders `sandbox.protected`
+  paths are only read and `sandbox.unreadable` ones closed. A path in a closed folder is not named at all:
   bubblewrap would try to make it there and fail every command ("Can't mkdir … Read-only file
   system"). The network is off. Where Codex cannot make its sandbox (a container without user
   namespaces), every command fails with bubblewrap's message; none runs unconfined.
 - **The key.** The helper hands its own environment on to Codex: `CODEX_API_KEY` there is what
-  `codex exec` authenticates with. The agent's commands do not get it: their environment is
+  `codex exec` authenticates with; without it the turn fails at once, saying where the key comes
+  from (signing in with Codex is a later change). The agent's commands do not get it: their environment is
   Codex's `shell_environment_policy` with Codex's own exclusions on (`ignore_default_excludes =
   false`: no name with `KEY`, `SECRET` or `TOKEN`), and `env` of the start set on top.
   `OPENAI_BASE_URL` in the helper's environment becomes `openai_base_url`.
@@ -423,13 +426,16 @@ it is about 390 MB, and every desktop app would fetch it with the agent runtime.
   them to its model in the namespace `mcp__team_hub`.
 - **Events.** `thread.started` → `session`; an agent message → `assistant`; a command, an MCP call
   or a file change → `tool` (`shell`, `mcp__team-hub__<name>`, `apply_patch`); `turn.completed` →
-  `result` with the session's running token totals, which the helper keeps in the Codex home
-  (Codex counts each turn on its own), `cost_usd` and `turns` null; `turn.failed` → a `result`
+  `result` with Codex's usage, which is already the session's running total (a resumed session's
+  too, checked with 0.175.0), `cost_usd` and `turns` null; `turn.failed` → a `result`
   with `ok: false` and Codex's error. A top-level `error` event does **not** end the turn: Codex
   says `Reconnecting… 2/5` that way (it tries a WebSocket first and falls back to plain
   requests). A Codex that exits without `turn.completed` or `turn.failed` fails the turn with its
   last error. `max_turns` counts the agent's tool calls (Codex has no turn limit of its own): one
   past it ends the turn with `ok: false`.
+- **The model**: the start's, or, when it is empty, Codex's own default. The runner gives a run
+  that names no model the configured default only on the default engine (`policy::fallback_model`):
+  that default is a Claude model.
 - **Stop**: the helper ends Codex (SIGTERM) and then its process group, as `protocol.ts` does for
   every engine.
 

@@ -2044,11 +2044,14 @@ impl Core {
             project_key,
             kind,
             instructions: run.instructions.clone(),
-            // A run that names no model: its provider's default, or for Anthropic this runner's.
+            // A run that names no model: its provider's default; for Anthropic this runner's, and
+            // for another engine's own provider none, so that the engine picks its own (Codex).
             model: run.model.clone().filter(|model| !model.trim().is_empty()).unwrap_or_else(|| {
                 let provider = crate::runs::run_provider(run.engine.as_deref(), run.provider.as_deref());
 
-                crate::providers::default_model(&provider).map(String::from).unwrap_or_else(|| self.settings().default_model)
+                crate::providers::default_model(&provider)
+                    .map(String::from)
+                    .unwrap_or_else(|| policy::fallback_model(run.engine.as_deref(), &self.settings().default_model))
             }),
             repo,
             wanted_branch: run

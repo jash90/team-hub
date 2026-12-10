@@ -346,7 +346,11 @@ container with user namespaces:
 - A top-level `error` event is not the end of a turn (`Reconnecting… n/5`, while Codex falls back
   from a WebSocket to plain requests); only `turn.completed` and `turn.failed` are.
 - MCP tools reach the model in a namespace, `mcp__team_hub` for the server `team-hub`.
-- `turn.completed.usage` counts that turn; the helper keeps the session's totals.
+- `turn.completed.usage` is the session's running total, also after `codex exec resume`.
+- `codex exec resume <id>` continues the session: the next request carries the first turn's
+  prompt. The agent commits with git in its shell once the clone's git folder is opened for
+  reading (the core's writable parts of it for writing).
+- Codex's own default model (0.175.0: `gpt-6.2-sol`) is used when the run names none.
 
 ## Engine: own API loop (TEAM-38)
 

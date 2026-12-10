@@ -96,6 +96,16 @@ pub fn model_key_variable(engine: Option<&str>) -> &'static str {
     }
 }
 
+/// The model of a run that names none: the runner's configured default, which is a Claude
+/// model, for the default engine; for another engine none (empty), so that its helper lets the
+/// engine pick its own default instead of sending a Claude model to another provider.
+pub fn fallback_model(engine: Option<&str>, configured: &str) -> String {
+    match crate::helpers::engine_or_default(engine) {
+        crate::protocol::DEFAULT_ENGINE => configured.to_string(),
+        _ => String::new(),
+    }
+}
+
 /// The provider whose key an engine's helper is given (TEAM-34 per-provider keys): OpenAI for
 /// Codex, Anthropic for the default engine. A run for another provider is not keyed by any
 /// helper yet (TEAM-36).
@@ -494,6 +504,13 @@ mod tests {
             assert_eq!(model_key_variable(engine), "ANTHROPIC_API_KEY", "{engine:?}");
             assert_eq!(keyed_provider(engine), "anthropic", "{engine:?}");
         }
+    }
+
+    #[test]
+    fn a_run_without_a_model_takes_the_configured_one_only_on_the_default_engine() {
+        assert_eq!(fallback_model(None, "claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(fallback_model(Some("claude-code"), "claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(fallback_model(Some("codex"), "claude-opus-5-5"), "");
     }
 
     #[test]

@@ -763,6 +763,36 @@ mod shared {
         assert_eq!(holds(bench.data.path(), OPENROUTER_KEY), Vec::<PathBuf>::new());
     }
 
+    /// TEAM-37: a runner that is not shared has only its own key, an Anthropic one. It announces
+    /// only Claude Code, and a Codex run that reaches it anyway is never handed that key, under
+    /// Codex's variable or Anthropic's; it gets no Claude model either.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_runners_own_anthropic_key_never_reaches_another_engines_helper() {
+        let hub = FakeHub::start().await;
+        let host = github("own-key-codex").await;
+        let bench = open_headless("own-key-codex", &hub, &host, &[("RUNNER_SHARED", "0")], |options| {
+            options.engine_helpers.insert("codex".to_string(), hub_desktop_core::helpers::Helper::from(super::support::fake_agent()));
+        })
+        .await;
+        let id = hub.delegate_in("WEB-1", "implement", "[fake:environment]", Some("acme/web"));
+
+        {
+            let mut state = hub.state();
+            let index = state.runs.iter().position(|run| run["id"] == id).unwrap();
+
+            state.runs[index]["engine"] = json!("codex");
+        }
+
+        let thread = thread_of(&bench, id).await;
+        let thread = bench.until_state(thread.id, ThreadState::Done).await;
+        let events = bench.desktop.run(move |core| core.thread(thread.id)).await.unwrap().events;
+
+        assert_eq!(said(&events, "Codex key: "), "Codex key: 0 characters, ending in ");
+        assert_eq!(said(&events, "Model key: "), "Model key: 0 characters, ending in ");
+        assert_eq!(thread.model, "", "no Claude model for Codex");
+        assert_eq!(hub.state().runners[0]["engines"], json!(["claude-code"]));
+    }
+
     /// TEAM-37: a Codex run gets the requester's OpenAI key as `CODEX_API_KEY`, the variable
     /// `codex exec` reads, and no Anthropic key; a Codex run the hub sent another provider's key
     /// with starts no helper.

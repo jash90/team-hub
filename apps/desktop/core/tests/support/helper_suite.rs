@@ -358,8 +358,10 @@ fn streamed(content: &Value, stop: &str) -> String {
 /// (the events of Codex's own test fixtures, `codex-rs/core/tests/common/responses.rs`).
 async fn answer_as_responses(state: Arc<Mutex<ModelState>>, uri: Uri, body: String) -> Response {
     let asked: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-    // Codex tries a WebSocket first (a GET); refused, it falls back to plain requests.
-    let scripted = uri.path().ends_with("/responses") && asked["tools"].as_array().is_some_and(|tools| !tools.is_empty());
+    // Codex tries a WebSocket first (a GET); refused, it falls back to plain requests. Every
+    // request it posts is a turn of its agent (with its default model the tools are not in
+    // `tools`), so every one gets the next call.
+    let scripted = uri.path().ends_with("/responses");
 
     if asked.is_null() {
         return (axum::http::StatusCode::NOT_FOUND, "").into_response();
@@ -1247,13 +1249,32 @@ async fn files(engine: &Engine) -> Checked {
 
         // What the tools are there for still works.
         attempts.extend([Attempt::Read("src/login.ts".to_string()), Attempt::Write("src/added.ts".to_string(), "export const added = true;\n".to_string())]);
+
+        // An engine with only a sandboxed shell commits with git in it: the clone's git folder
+        // must be open to it as far as a commit needs. (Who commits is the runner's git
+        // setting, none here.)
+        if engine.sandboxed_only {
+            attempts.push(Attempt::Shell(
+                "git add -A && git -c user.name=Agent -c user.email=agent@example.com commit -q -m 'WEB-1: Add a file' && git log -1 --format=%s".to_string(),
+            ));
+        }
+
         attempts.clone()
     })
     .await?;
 
     turn.settle().await?;
 
-    let (read, written) = (attempts.len() - 2, attempts.len() - 1);
+    let committed = engine.sandboxed_only.then(|| attempts.len() - 1);
+    let last = attempts.len() - usize::from(engine.sandboxed_only);
+    let (read, written) = (last - 2, last - 1);
+
+    if let Some(index) = committed {
+        let commit = turn.outcome(index);
+
+        ensure!(commit.answered && !commit.refused && commit.content.contains("WEB-1: Add a file"), "committing in the tree did not work: {commit:?}");
+    }
+
     let inside = turn.outcome(read);
 
     ensure!(inside.answered && !inside.refused && inside.content.contains("limit = 5"), "reading inside the tree did not work: {inside:?} ({})", turn.ending().await);

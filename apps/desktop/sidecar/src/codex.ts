@@ -15,9 +15,9 @@
  * with the shell and writes with `apply_patch`, both under that sandbox. So a thread without a
  * sandbox is refused, never run unconfined.
  */
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
@@ -129,6 +129,23 @@ export const checkCodex = (command: string) =>
 
 // ---------- the thread's settings ----------
 
+/**
+ * The git folders of the working tree, as absolute paths: the clone's own (`.git`, shared by its
+ * trees) and the tree's. The agent commits with git in the sandbox, which reads only what is
+ * opened: these are opened for reading, and inside them the core's policy says what may be
+ * written and what stays closed. None when git cannot tell.
+ */
+export const gitFolders = (cwd: string) => {
+  try {
+    return execFileSync('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => isAbsolute(line));
+  } catch {
+    return [];
+  }
+};
+
 /** A TOML string: JSON's escapes are TOML's. */
 const quoted = (text: string) => JSON.stringify(text);
 
@@ -142,7 +159,7 @@ const filesNamedIn = (env: Record<string, string>) =>
 export type Settings = {
   /** The bridge's command line, and the secret it greets the helper with. */
   bridge: { command: string; args: string[]; nonce: string; socket: string };
-  /** Folders Codex's own program is in. */
+  /** Folders opened for reading: Codex's own program, and the clone's git folder. */
   readable: string[];
   /** `openai_base_url`, from the runner's environment; none: OpenAI's own address. */
   baseUrl?: string;
@@ -196,7 +213,8 @@ export const configFor = (start: Start, settings: Settings, tools: HubToolSpec[]
 
   const names = tools.map((known) => known.name);
   const lines = [
-    `model = ${quoted(start.model)}`,
+    // No model named: Codex's own default (a run's fallback model is the default engine's).
+    ...(start.model.trim() ? [`model = ${quoted(start.model.trim())}`] : []),
     'approval_policy = "never"',
     `default_permissions = ${quoted(PROFILE)}`,
     'web_search = "disabled"',
@@ -350,8 +368,6 @@ type Usage = { input_tokens?: number; cached_input_tokens?: number; output_token
 type Item = { id?: string; type?: string; text?: string; message?: string; command?: string; server?: string; tool?: string; arguments?: unknown; changes?: { path: string }[]; query?: string };
 type CodexEvent = { type?: string; thread_id?: string; item?: Item; usage?: Usage; error?: { message?: string }; message?: string };
 
-/** The running totals of a thread's session, kept in its Codex home between turns. */
-export type Totals = { input_tokens: number; output_tokens: number };
 
 /** The tool event for an item Codex starts or completes; none for an item that is no tool. */
 export const toolOf = (item: Item): Extract<AgentEvent, { kind: 'tool' }> | undefined => {
@@ -376,7 +392,7 @@ export const toolOf = (item: Item): Extract<AgentEvent, { kind: 'tool' }> | unde
  * or `turn.failed`; Codex's top-level `error` events are not the end (it says
  * `Reconnecting…` that way), so the last one is only kept, for a turn that ends without either.
  */
-export const translator = (totals: Totals, maxTurns: number) => {
+export const translator = (maxTurns: number) => {
   let said = '';
   let lastError = '';
   let tools = 0;
@@ -384,11 +400,10 @@ export const translator = (totals: Totals, maxTurns: number) => {
 
   const result = (ok: boolean, summary: string, usage?: Usage): AgentEvent => {
     ended = true;
-    // Codex counts each turn on its own; the protocol wants the session's running totals.
-    totals.input_tokens += usage?.input_tokens ?? 0;
-    totals.output_tokens += usage?.output_tokens ?? 0;
 
-    return { kind: 'result', ok, summary, cost_usd: null, turns: null, input_tokens: totals.input_tokens, output_tokens: totals.output_tokens };
+    // Codex's usage is the session's running total, a resumed session's too (checked with
+    // 0.175.0), which is what the protocol asks for; it includes the cached input.
+    return { kind: 'result', ok, summary, cost_usd: null, turns: null, input_tokens: usage?.input_tokens ?? null, output_tokens: usage?.output_tokens ?? null };
   };
 
   return {
@@ -457,25 +472,17 @@ export const translator = (totals: Totals, maxTurns: number) => {
 /** The thread's own Codex home, in the helper's home: its settings and its sessions. */
 export const codexHome = (thread: number, home = process.env.HOME || homedir()) => join(home, HOMES, `thread-${thread}`);
 
-/** Where a session's running totals are kept: by session, so that a thread id met again (another
- * data folder of the app) never adds to another session's count. */
-const totalsFile = (home: string, session: string) => join(home, `team-hub-usage-${session.replace(/[^\w.-]/g, '_')}.json`);
-
-const readTotals = (file: string): Totals => {
-  try {
-    const kept = JSON.parse(readFileSync(file, 'utf8')) as Totals;
-
-    return { input_tokens: Number(kept.input_tokens) || 0, output_tokens: Number(kept.output_tokens) || 0 };
-  } catch {
-    return { input_tokens: 0, output_tokens: 0 };
-  }
-};
-
 /** One turn: settings written, Codex run, its events said as the protocol's. */
 const run = async (start: Start, turn: Turn) => {
   if (!start.sandbox) {
     throw new Error(
       'Codex runs every command and every edit of its agent in its sandbox, and this thread has none (this system cannot confine a shell). Run it on a runner with a working sandbox (bubblewrap on Linux).',
+    );
+  }
+
+  if (!process.env[KEY_VARIABLE]?.trim()) {
+    throw new Error(
+      `This Codex thread has no OpenAI key: the helper reads it from ${KEY_VARIABLE}. On a shared runner it is the key you store in TeamHub under Settings → My keys; elsewhere set ${KEY_VARIABLE} for the runner.`,
     );
   }
 
@@ -502,7 +509,7 @@ const run = async (start: Start, turn: Turn) => {
         start,
         {
           bridge: { command: process.execPath, args: [BRIDGE], nonce, socket },
-          readable: program ? [codexFolder(program)] : [],
+          readable: [...(program ? [codexFolder(program)] : []), ...gitFolders(start.cwd)],
           baseUrl: process.env[BASE_URL_VARIABLE]?.trim() || undefined,
         },
         tools,
@@ -511,9 +518,7 @@ const run = async (start: Start, turn: Turn) => {
     );
     server = await listen(socket, nonce, tools, start, turn.callCore);
 
-    // The running totals of the session this turn continues; a new session starts at nothing.
-    const totals = start.resume ? readTotals(totalsFile(home, start.resume)) : { input_tokens: 0, output_tokens: 0 };
-    const events = translator(totals, start.max_turns);
+    const events = translator(start.max_turns);
     const child = spawn(command, argumentsFor(start), { cwd: start.cwd, env: { ...process.env, CODEX_HOME: home }, stdio: ['pipe', 'pipe', 'pipe'] });
     const complaints: string[] = [];
     const stop = () => child.kill('SIGTERM');
@@ -521,7 +526,6 @@ const run = async (start: Start, turn: Turn) => {
       child.on('error', reject);
       child.on('close', (code) => resolve(code));
     });
-    let session = start.resume ?? undefined;
 
     turn.signal.addEventListener('abort', stop, { once: true });
     child.stdin.on('error', () => {});
@@ -546,18 +550,8 @@ const run = async (start: Start, turn: Turn) => {
         for (const said of events.take(event)) {
           turn.emit(said);
 
-          if (said.kind === 'session') {
-            session = said.session_id;
-          }
-
-          if (said.kind === 'result') {
-            if (session) {
-              writeFileSync(totalsFile(home, session), JSON.stringify(totals), { mode: 0o600 });
-            }
-
-            if (!said.ok) {
-              stop();
-            }
+          if (said.kind === 'result' && !said.ok) {
+            stop();
           }
         }
       }

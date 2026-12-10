@@ -2,7 +2,7 @@
 // `codex exec` with, how Codex's events become the protocol's, the bridge for the tracker's
 // tools, and the whole process against a stand-in for the CLI (fixtures/fake-codex.mjs).
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +20,7 @@ import {
   codexHome,
   configFor,
   FEATURES_OFF,
+  gitFolders,
   translator,
   versionIn,
 } from '../src/codex.ts';
@@ -107,6 +108,42 @@ test('nothing waits for a person, and nothing reaches past the thread or loads f
   assert.match(config, /^set = \{ "GIT_CONFIG_COUNT" = "1", "GIT_CONFIG_KEY_0" = "core.excludesFile", /m);
   assert.doesNotMatch(config, /openai_base_url/);
   assert.match(configFor(start(), { ...settings, baseUrl: 'http://127.0.0.1:9/v1' }, tools(start())), /^openai_base_url = "http:\/\/127\.0\.0\.1:9\/v1"$/m);
+  // A run that names no model gets Codex's own default, not another engine's model.
+  assert.doesNotMatch(configFor(start({ model: ' ' }), settings, tools(start())), /^model = /m);
+});
+
+test("the clone's git folder is opened for reading, with the core's rules inside it", () => {
+  const config = configFor(start(), { ...settings, readable: ['/repos/web/.git'] }, tools(start()), () => true);
+
+  assert.match(config, /^"\/repos\/web\/.git" = "read"$/m);
+  // Inside it the core's writable parts are written, its closed parts denied, and the hooks,
+  // in a folder that is only read, stay read only without a rule of their own.
+  assert.match(config, /^"\/repos\/web\/.git\/objects" = "write"$/m);
+  assert.match(config, /^"\/repos\/web\/.git\/objects\/pack" = "deny"$/m);
+  assert.doesNotMatch(config, /\.git\/hooks/);
+});
+
+test('the git folders of a working tree are found, and none outside a repository', () => {
+  const outside = mkdtempSync(join(tmpdir(), 'codex-no-git-'));
+
+  try {
+    assert.deepEqual(gitFolders(outside), []);
+  } finally {
+    rmSync(outside, { recursive: true, force: true });
+  }
+
+  const repository = mkdtempSync(join(tmpdir(), 'codex-git-'));
+
+  try {
+    execFileSync('git', ['init', '-q', repository]);
+
+    const found = gitFolders(repository);
+
+    assert.equal(found.length, 2, String(found));
+    assert.ok(found.every((folder) => folder.endsWith('/.git')), String(found));
+  } finally {
+    rmSync(repository, { recursive: true, force: true });
+  }
 });
 
 test("the tracker's tools come through the bridge, all of them approved, and nothing else", () => {
@@ -140,8 +177,7 @@ test('a turn starts a new session or resumes the thread’s own, with the prompt
 });
 
 test("Codex's events become the protocol's, and a reconnecting error does not end the turn", () => {
-  const totals = { input_tokens: 100, output_tokens: 10 };
-  const events = translator(totals, 40);
+  const events = translator(40);
   const said = [
     { type: 'thread.started', thread_id: 'thread-1' },
     { type: 'turn.started' },
@@ -164,21 +200,20 @@ test("Codex's events become the protocol's, and a reconnecting error does not en
     { kind: 'tool', name: 'mcp__team-hub__propose_push', detail: '{"note":"One commit."}' },
     { kind: 'tool', name: 'apply_patch', detail: 'src/a.ts' },
     { kind: 'assistant', text: 'Proposed the push.' },
-    // The session's running totals: what earlier turns counted, and this one's.
-    { kind: 'result', ok: true, summary: 'Proposed the push.', cost_usd: null, turns: null, input_tokens: 140, output_tokens: 18 },
+    // Codex's usage is already the session's running total.
+    { kind: 'result', ok: true, summary: 'Proposed the push.', cost_usd: null, turns: null, input_tokens: 40, output_tokens: 8 },
   ]);
-  assert.deepEqual(totals, { input_tokens: 140, output_tokens: 18 });
 });
 
 test('a failed turn ends with its error, and a turn past its limit is ended', () => {
-  const failed = translator({ input_tokens: 0, output_tokens: 0 }, 40);
+  const failed = translator(40);
 
   failed.take({ type: 'error', message: 'Reconnecting... 5/5' });
   assert.deepEqual(failed.take({ type: 'turn.failed', error: { message: 'unexpected status 401 Unauthorized' } }), [
-    { kind: 'result', ok: false, summary: 'unexpected status 401 Unauthorized', cost_usd: null, turns: null, input_tokens: 0, output_tokens: 0 },
+    { kind: 'result', ok: false, summary: 'unexpected status 401 Unauthorized', cost_usd: null, turns: null, input_tokens: null, output_tokens: null },
   ]);
 
-  const limited = translator({ input_tokens: 0, output_tokens: 0 }, 1);
+  const limited = translator(1);
   const command = (id: string) => ({ type: 'item.completed', item: { id, type: 'command_execution', command: 'ls' } });
 
   assert.deepEqual(limited.take(command('a')), []);
@@ -296,21 +331,24 @@ test('a turn runs codex exec in its own Codex home with the key, and relays a to
   }
 });
 
-test("the session's totals carry over to its next turn, and a new session starts at nothing", async () => {
+test('a resumed turn continues the thread’s session, and its usage is what Codex reports', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'codex-tree-'));
-  const turn = JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 5, output_tokens: 2 } });
-  const started = JSON.stringify({ type: 'thread.started', thread_id: 'session-1' });
-  const first = await runHelper(start({ cwd }), { FAKE_CODEX_EVENTS: `${started}\n${turn}` });
-  const second = await runHelper(start({ cwd, resume: 'session-1' }), { FAKE_CODEX_EVENTS: turn, HOME: first.home });
-  const other = await runHelper(start({ cwd }), { FAKE_CODEX_EVENTS: `${JSON.stringify({ type: 'thread.started', thread_id: 'session-2' })}\n${turn}`, HOME: first.home });
-  const tokens = (run: { lines: Record<string, unknown>[] }) => (run.lines.at(-1) as { event: { input_tokens: number; output_tokens: number } }).event;
+  const turn = JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 30, output_tokens: 6 } });
+  const resumed = await runHelper(start({ cwd, resume: 'session-1' }), { FAKE_CODEX_EVENTS: turn });
 
   try {
-    assert.deepEqual(second.record.args.slice(-3), ['resume', 'session-1', '-']);
-    assert.deepEqual([tokens(first).input_tokens, tokens(second).input_tokens, tokens(second).output_tokens], [5, 10, 4]);
-    assert.equal(tokens(other).input_tokens, 5);
+    assert.deepEqual(resumed.record.args.slice(-3), ['resume', 'session-1', '-']);
+    assert.deepEqual((resumed.lines.at(-1) as { event: unknown }).event, {
+      kind: 'result',
+      ok: true,
+      summary: 'Done.',
+      cost_usd: null,
+      turns: null,
+      input_tokens: 30,
+      output_tokens: 6,
+    });
   } finally {
-    rmSync(first.home, { recursive: true, force: true });
+    rmSync(resumed.home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   }
 });
@@ -329,6 +367,7 @@ test('a turn fails in plain words without a sandbox, without the CLI, and when C
     const unconfined = await lastError(start({ cwd, sandbox: null }), {});
     const missing = await lastError(start({ cwd }), { CODEX: '/nowhere/codex' });
     const silent = await lastError(start({ cwd }), { FAKE_CODEX_EVENTS: JSON.stringify({ type: 'error', message: 'unexpected status 401' }), FAKE_CODEX_EXIT: '1' });
+    const keyless = await lastError(start({ cwd }), { CODEX_API_KEY: '' });
 
     assert.equal(unconfined.said.kind, 'error');
     assert.match(unconfined.said.message, /has none/);
@@ -336,6 +375,8 @@ test('a turn fails in plain words without a sandbox, without the CLI, and when C
     assert.match(missing.said.message, /not installed on this runner/);
     assert.ok(!missing.ran);
     assert.match(silent.said.message, /ended without finishing the turn \(exit code 1\): unexpected status 401/);
+    assert.match(keyless.said.message, /no OpenAI key: the helper reads it from CODEX_API_KEY/);
+    assert.ok(!keyless.ran);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }
