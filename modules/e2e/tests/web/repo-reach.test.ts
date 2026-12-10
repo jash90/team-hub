@@ -11,12 +11,16 @@ import { render } from '../../../../web/tests/render.ts';
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
 const { ApiError } = await import('../../../../web/src/api.ts');
-const { failedSave, repoRefusal, RepoRefusal, RepoUnreachableNote, UNREACHABLE_REPO } = await import('../../web/settings.tsx');
+const { failedSave, repoRefusal, RepoRefusal, RepoUnreachableNote, UNREACHABLE_REPO, unreachableRepo } = await import('../../web/settings.tsx');
 const { createElement: h } = await import('react');
 const { polish } = await import('../../web/pl.ts');
 
 const REFUSAL =
   "No GitHub App installation of the organization reaches acme/pdf in this project, so a shared runner gets nothing to clone it with; connect the repository in the project's GitHub settings, or leave the field empty";
+// TEAM-103: a repository connected to the project that no installation reaches is refused too, naming what is missing;
+// the server owns the message (jobs_api.rs), this file checks that it is in Polish.
+const CONNECTED_REFUSAL =
+  "acme/pdf is connected to this project, but no GitHub App installation of the organization reaches it, so a shared runner gets nothing to clone it with; install the organization's GitHub App on the repository, or lift the installation's suspension";
 
 test('only the refusal of an unreachable repository is shown at the field; any other failure is not', () => {
   assert.equal(UNREACHABLE_REPO, 'repo_unreachable');
@@ -49,6 +53,14 @@ test('the form shows the server’s message, which names the fix, and offers to 
   assert.ok(render(h(RepoRefusal, { message: REFUSAL, disabled: true, onKeep: () => undefined })).includes('disabled=""'), 'not while a save is going');
 });
 
+test('the page warns about the repository tested: the one saved, or with an empty field the project’s own', () => {
+  // TEAM-103: an empty field falls back to the connected repository, whose jobs a shared runner cannot clone either.
+  assert.equal(unreachableRepo({ repo: null, projectRepo: 'acme/pdf', repoUnreachable: true }), 'acme/pdf');
+  assert.equal(unreachableRepo({ repo: 'acme/kept', projectRepo: 'acme/pdf', repoUnreachable: true }), 'acme/kept');
+  assert.equal(unreachableRepo({ repo: null, projectRepo: 'acme/pdf', repoUnreachable: false }), null);
+  assert.equal(unreachableRepo({ repo: null, projectRepo: null, repoUnreachable: false }), null);
+});
+
 test('a saved repository nothing reaches is named in a warning on the page', () => {
   const html = render(h(RepoUnreachableNote, { repo: 'acme/pdf' }));
 
@@ -66,6 +78,11 @@ test('the refusal and the page’s words are in Polish too', () => {
   assert.equal(
     pl.translate(REFUSAL),
     'Żadna instalacja aplikacji GitHub organizacji nie sięga do acme/pdf w tym projekcie, więc wspólny runner nie ma czym go sklonować; połącz repozytorium w ustawieniach GitHub projektu albo zostaw pole puste',
+  );
+
+  assert.equal(
+    pl.translate(CONNECTED_REFUSAL),
+    'Repozytorium acme/pdf jest podłączone do tego projektu, ale żadna instalacja aplikacji GitHub organizacji do niego nie sięga, więc wspólny runner nie ma czym go sklonować; zainstaluj aplikację GitHub organizacji na tym repozytorium albo cofnij zawieszenie instalacji',
   );
 
   for (const phrase of [

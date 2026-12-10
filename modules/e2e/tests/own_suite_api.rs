@@ -9,7 +9,7 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
-use common::{person, project, test_app_with, Client, CodeHost};
+use common::{connect_repo, person, project, test_app_with, Client, CodeHost};
 use hub_app::App;
 use hub_core::Role;
 use serde_json::{json, Value};
@@ -41,6 +41,11 @@ async fn hub(repo: Option<&str>) -> Hub {
     let dev = person(&app, "Daria Dev", Role::Member);
     let runner = person(&app, "Robert Runner", Role::Member);
     project(&app, &admin, "WEB", false);
+
+    if let Some(repo) = repo {
+        connect_repo(&app, "WEB", repo);
+    }
+
     admin
         .put_json(
             "/projects/WEB/settings",
@@ -510,6 +515,7 @@ async fn a_suite_known_in_one_repository_says_nothing_of_another_the_project_is_
 
     // The project now tests another repository, with no suite anyone has seen: only a runner that
     // makes a suite of its own takes its exploration, and a runner from before cannot be named for it.
+    connect_repo(&app, "WEB", "acme/laravel-shop");
     admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/laravel-shop" })).await;
     assert_eq!(dev.get("/projects/WEB/settings").await["mayNeedOwnSuite"], true);
     let second = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
@@ -655,9 +661,10 @@ async fn tests_verified_in_team_hubs_suite_bring_it_into_the_repository_with_the
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_exploration_from_before_the_project_had_a_repository_makes_tests_for_the_settings_branch() {
-    let Hub { admin, dev, runner, .. } = hub(None).await;
+    let Hub { app, admin, dev, runner, .. } = hub(None).await;
     let (_, run) = explored(&dev, &runner, None).await;
 
+    connect_repo(&app, "WEB", "acme/shop");
     admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/shop", "ref": "develop" })).await;
 
     let started = dev.post(&format!("/runs/{run}/scenarios"), json!({ "steps": [1], "findings": [] })).await;

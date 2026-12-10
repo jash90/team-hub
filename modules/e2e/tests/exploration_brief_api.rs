@@ -8,7 +8,7 @@
 mod common;
 
 use axum::http::{Method, StatusCode};
-use common::{person, person_in, project, test_app, with_suite, Client};
+use common::{connect_repo, person, person_in, project, test_app, with_suite, Client};
 use hub_app::App;
 use hub_core::Role;
 use hub_mod_e2e::brief::{FINDINGS_HEADING, INTRO, PATHS_HEADING};
@@ -42,6 +42,7 @@ async fn hub() -> Hub {
 
     for key in ["WEB", "APP"] {
         project(&app, &admin, key, false);
+        connect_repo(&app, key, &format!("acme/{}", if key == "WEB" { "shop" } else { "app" }));
     }
 
     admin

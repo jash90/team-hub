@@ -700,8 +700,9 @@ async fn whoever_holds_somebody_elses_run_never_opens_its_pull_request_in_their_
 async fn the_branches_to_test_are_listed_through_the_app_for_anybody_who_sees_the_project() {
     let mut hub = web().await;
     hub.register().await;
-    // No installation reaches it yet, but it is connected to the project: saved, with a warning (TEAM-96).
-    let kept = hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web" })).await;
+    // No installation reaches it yet: connected to the project, it is kept only for people's own
+    // runners (TEAM-103), with a warning.
+    let kept = hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web", "ownRunnersOnly": true })).await;
     assert_eq!(kept["repoUnreachable"], true, "{kept}");
     let (mut anna, _) = hub.admin.member("Anna Nowak", "anna@example.com").await;
 
@@ -721,7 +722,8 @@ async fn the_branches_to_test_are_listed_through_the_app_for_anybody_who_sees_th
 
 /// The Tests settings take a new repository only when a shared runner could be given a token
 /// for it at claim (TEAM-96): connected to the project and reached by an installation of the
-/// project's organization, as the stored installations say, without asking GitHub.
+/// project's organization, as the stored installations say, without asking GitHub. Being
+/// connected alone is not enough (TEAM-103).
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tests_settings_take_only_a_repository_an_installation_of_the_organization_reaches_in_the_project() {
     let mut hub = web().await;
@@ -743,9 +745,16 @@ async fn the_tests_settings_take_only_a_repository_an_installation_of_the_organi
     }
     assert_eq!(hub.admin.get("/api/m/e2e/projects/WEB/settings").await["repo"], "ACME/Web");
 
-    // The project's own connected repository keeps working even while no installation reaches it:
-    // saved, and the page warns.
-    let connected = hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/api" })).await;
+    // Connected to WEB is not enough (TEAM-103): no installation reaches acme/api, so it is refused
+    // too, naming what is missing, and kept only for people's own runners, with a warning.
+    let (status, body) = hub.admin.send(Method::PUT, "/api/m/e2e/projects/WEB/settings", Some(json!({ "repo": "acme/api" }))).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("repo_unreachable")), "{body}");
+    assert_eq!(
+        body["error"]["message"],
+        "acme/api is connected to this project, but no GitHub App installation of the organization reaches it, so a shared runner gets nothing to clone it with; install the organization's GitHub App on the repository, or lift the installation's suspension",
+    );
+    assert_eq!(hub.admin.get("/api/m/e2e/projects/WEB/settings").await["repo"], "ACME/Web");
+    let connected = hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/api", "ownRunnersOnly": true })).await;
     assert_eq!((connected["repo"].as_str(), connected["repoUnreachable"].as_bool()), (Some("acme/api"), Some(true)), "{connected}");
     assert!(hub.github.calls().is_empty(), "GitHub is not asked: {:?}", hub.github.calls());
     hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web" })).await;
@@ -756,16 +765,23 @@ async fn the_tests_settings_take_only_a_repository_an_installation_of_the_organi
     assert_eq!(hub.event("installation", suspended).await, "installation suspended");
     let stale = hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web", "timeoutMinutes": 50 })).await;
     assert_eq!((stale["timeoutMinutes"].as_i64(), stale["repoUnreachable"].as_bool()), (Some(50), Some(true)), "{stale}");
+    // An empty field, which tests the project's own repository, acme/web, is saved and warned about too.
+    let own = hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": null })).await;
+    assert_eq!((own["repo"].clone(), own["projectRepo"].as_str(), own["repoUnreachable"].as_bool()), (Value::Null, Some("acme/web"), Some(true)), "{own}");
 
     // Another organization's installation never counts for this one, even when it reaches the
-    // repository: the connected one is saved, and the page warns that nothing reaches it.
+    // repository: the connected one is refused (TEAM-103), and kept only for people's own runners,
+    // with the page warning that nothing reaches it.
     let mut other = web().await;
     other.register().await;
     let app = other.app.clone();
     let github = other.github.clone();
     let (mut second, _) = common::other_org(&app, &mut other.admin, "Olga Other", "olga@other.example").await;
     Hub::claim_as(&github, &mut second, 5).await;
-    let saved = other.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web" })).await;
+    let (status, body) = other.admin.send(Method::PUT, "/api/m/e2e/projects/WEB/settings", Some(json!({ "repo": "acme/web" }))).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("repo_unreachable")), "{body}");
+    assert!(body["error"]["message"].as_str().unwrap().starts_with("acme/web is connected to this project, but"), "{body}");
+    let saved = other.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web", "ownRunnersOnly": true })).await;
     assert_eq!(saved["repoUnreachable"], true, "{saved}");
 }
 

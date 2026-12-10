@@ -26,7 +26,7 @@ type E2eSettings = {
   accounts: { name: string; login: string; hasPassword: boolean }[];   // test accounts (see "Without a suite in the repository")
   formerAccountSecrets: string[]; // read-only: secrets an account named before TEAM-89, still there
   mayNeedOwnSuite: boolean;     // read-only: an exploration may need team-hub's own suite (see "Who gets the job")
-  repoUnreachable: boolean;     // read-only: no GitHub App installation reaches `repo` in this project (see "A repository no installation reaches")
+  repoUnreachable: boolean;     // read-only: no GitHub App installation reaches the repository tested (`repo`, or projectRepo when empty) in this project (see "A repository no installation reaches")
 };
 // PUT takes the same, with `secrets?: Record<string, string | null>` (null removes one) instead of secretNames;
 // `accounts?: { name: string; login: string; password?: string | null; previousName?: string | null }[]`,
@@ -54,15 +54,20 @@ project's organization. A job in any other repository fails when such a runner c
 given for (`App::repository_reachable`, GitHub is not asked) is refused (400, code
 `repo_unreachable`): "No GitHub App installation of the organization reaches {repo} in this
 project, so a shared runner gets nothing to clone it with; connect the repository in the
-project's GitHub settings, or leave the field empty". Without the GitHub module switched on for
+project's GitHub settings, or leave the field empty". Being connected is not enough (TEAM-103):
+a repository connected to the project (`App::project_repositories`) that no installation reaches is
+refused too, under the same code, with what is missing instead: "{repo} is connected to this
+project, but no GitHub App installation of the organization reaches it, so a shared runner gets
+nothing to clone it with; install the organization's GitHub App on the repository, or lift the
+installation's suspension". Without the GitHub module switched on for
 the project, no repository is reached. Such a repository is still a working setup for people's
 own runners and the desktop app, which clone it as a person (their linked GitHub account, their
 own git sign-in): `ownRunnersOnly: true` keeps it, and the settings page offers that after the
 refusal ("Save anyway"), which it shows at the field and toasts too, since the Save button is far
-below it. An empty `repo` (the project's own repository) is never refused, nor a
-repository connected to the project in its settings (`App::project_repositories`), nor one saved
-before that the `PUT` leaves as it is; `repoUnreachable` says whether the saved one is reached,
-and the page warns while it is not, naming what a shared runner needs: the organization's GitHub
+below it. An empty `repo` (the project's own repository) is never refused, even while no
+installation reaches that one (a job in it then fails at claim on a shared runner), nor one saved
+before that the `PUT` leaves as it is; `repoUnreachable` says whether the repository tested (the
+saved one, or with an empty field `projectRepo`) is reached, and the page warns while it is not, naming what a shared runner needs: the organization's GitHub
 App installed on it and not suspended, and the repository connected in the project's GitHub settings.
 
 `GET /projects/{key}/suites` (anyone who sees the project) gives what `directory` can be picked
