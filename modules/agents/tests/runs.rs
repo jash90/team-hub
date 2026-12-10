@@ -1202,7 +1202,28 @@ async fn the_servers_slots_take_turns_and_on_stopping_take_nothing_new_and_wait_
     assert_eq!(stopping.await.unwrap(), Vec::<i64>::new(), "asked again, it waits for both, which end in time");
     assert_eq!((state(&world, ours[0]), state(&world, theirs)), ("succeeded".to_string(), "succeeded".to_string()));
     assert_eq!((state(&world, ours[1]), state(&world, later)), ("queued".to_string(), "queued".to_string()), "nothing new was taken");
-    assert_eq!((fake.most_held(OUR_KEY), fake.most_held(THEIR_KEY)), (1, 1), "never two runs of one organization at once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_servers_slots_never_carry_out_two_runs_of_one_organization_at_once() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.configure(&address).await;
+    let ours = [world.start("WEB-1", "summarize", "[held]").await, world.start("WEB-2", "summarize", "[held]").await];
+
+    assert_eq!(world.app.config.server_agent_runs, 2);
+    AgentsModule.start(&world.app);
+    fake.wait_held(&[(OUR_KEY, 1)]).await;
+    // The other slot, were it free to take a second run of one organization, would have by now.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(worker::stop(&world.app, std::time::Duration::ZERO), vec![ours[0]]);
+
+    assert_eq!((fake.most_held(OUR_KEY), state(&world, ours[1])), (1, "queued".to_string()), "a slot is free, but our organization already has a run going");
+
+    fake.gate.0.add_permits(1);
+    let app = world.app.clone();
+    assert!(tokio::task::spawn_blocking(move || worker::stop(&app, std::time::Duration::from_secs(30))).await.unwrap().is_empty());
+    assert_eq!((state(&world, ours[0]), state(&world, ours[1])), ("succeeded".to_string(), "queued".to_string()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
