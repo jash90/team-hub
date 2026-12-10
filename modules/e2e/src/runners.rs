@@ -44,12 +44,14 @@ pub struct Presence {
 /// out, explores and verifies in a suite of its own made from team-hub's scaffold (TEAM-24,
 /// `docs/e2e-jobs.md` → "Without a suite in the repository"). Nor is "scenario-files": the runner of
 /// a scenario's run downloads the test files its upload steps use (TEAM-89, `docs/e2e-jobs.md` →
-/// "Test files").
+/// "Test files"). Nor is "explore-brief": an exploration's runner hands the agent what earlier runs of
+/// the project left, as instructions in the config it writes (TEAM-29, `docs/e2e-jobs.md` → "What the
+/// next exploration starts with").
 pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
     let kinds: Vec<String> = kinds
         .unwrap_or_default()
         .into_iter()
-        .filter(|kind| ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files"].contains(&kind.as_str()))
+        .filter(|kind| ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files", "explore-brief"].contains(&kind.as_str()))
         .collect();
 
     match kinds.is_empty() {
@@ -157,6 +159,12 @@ pub fn explores(kinds: &[String]) -> bool {
 /// job names (TEAM-27). One from before drops both: it would run the suite's own model, signed out.
 pub fn takes_org_model(kinds: &[String]) -> bool {
     kinds.iter().any(|kind| kind == "org-model")
+}
+
+/// Whether an exploring runner hands its agent the brief of earlier runs that comes with the claim
+/// (TEAM-29). One from before drops it: it still explores, without it, and the job keeps none.
+pub fn takes_briefs(kinds: &[String]) -> bool {
+    explores(kinds) && kinds.iter().any(|kind| kind == "explore-brief")
 }
 
 /// Whether the runner of `org_id` with this id takes the organization's model and a job's session.

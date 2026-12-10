@@ -240,9 +240,16 @@ async fn run_detail(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) 
             let explore: Option<String> = connection.query_row("SELECT explore FROM e2e_run WHERE id = ?1", [id], |row| row.get(0))?;
             let explore = explore.and_then(|text| serde_json::from_str(&text).ok());
 
+            let job_id = jobs::job_of_run(connection, id)?;
+            let brief: Option<String> = match job_id {
+                Some(job_id) => connection.query_row("SELECT brief FROM e2e_job WHERE id = ?1", [job_id], |row| row.get(0))?,
+                None => None,
+            };
+
             Ok(E2eRunDetail {
                 results: run_results(connection, &user, id)?,
-                job_id: jobs::job_of_run(connection, id)?,
+                job_id,
+                brief,
                 finding_issues: findings::finding_issues(connection, &user, id)?,
                 run,
                 explore,

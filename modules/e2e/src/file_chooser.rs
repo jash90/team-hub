@@ -11,12 +11,13 @@
 //!   the report's goal and as the title of the exploration's result, and team-hub takes it off
 //!   both when it reads the report (`goal_as_typed`), so no goal, test or pull request people see
 //!   carries it;
-//! - as the `agentContext` of the test a scenario composed in team-hub becomes
-//!   (`library_test::library_test`), which e2e puts in the system prompt of each agent step of the
-//!   test and never in a step's label, the report or the trace page; not in the tests made from an
-//!   exploration's steps and findings. Not after the instruction: e2e reports an `agent.act` step
-//!   under the instruction it was given, and quotes it in the step's errors, so every step of the
-//!   run's result would show the hint.
+//! - as `agents.default.system` of the config of the suite a scenario composed in team-hub runs in
+//!   (`scaffold::for_scenario_run`, moved there from the test's `agentContext` by TEAM-29): the
+//!   instructions only the act loop reads, never a judge, and never a step's label, the report or
+//!   the trace page (`docs/agents.mdx` of the e2e package: "Keep instructions out of `agentContext`:
+//!   it reaches the judges too"); not in the tests made from an exploration's steps and findings.
+//!   Not after the instruction: e2e reports an `agent.act` step under the instruction it was given,
+//!   and quotes it in the step's errors, so every step of the run's result would show the hint.
 
 /// The sentence the model reads: one line of plain ASCII, with no `{{`, no issue key and no
 /// leading `-`, so nothing that reads the goal or a step takes it for something else.

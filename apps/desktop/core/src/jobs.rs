@@ -96,6 +96,11 @@ const MAX_SCAFFOLD_FILES: usize = 32;
 const MAX_SCAFFOLD_BYTES: usize = 512 * 1024;
 /// What an exploration's config prints when the suite's own model wins over the organization's.
 const SUITE_MODEL_SAID: &str = "[runner] Model: the suite's own model";
+/// What the config of an exploration says once it handed the agent the brief of earlier runs (TEAM-29).
+const BRIEF_HANDED_SAID: &str = "[runner] The agent's instructions hold what team-hub knows from earlier explorations";
+/// What it says when the suite's agent has an executor of its own, which takes no instructions.
+const BRIEF_NOT_HANDED_SAID: &str =
+    "[runner] The suite's agent has an executor of its own, which takes no instructions: it explores without what team-hub knows from earlier explorations";
 /// Set by a suite that brings its own browser: nothing is downloaded then.
 const OWN_BROWSER_VARIABLE: &str = "CHROMIUM_EXECUTABLE";
 const BROWSERS_VARIABLE: &str = "PLAYWRIGHT_BROWSERS_PATH";
@@ -257,6 +262,11 @@ pub struct ClaimedJob {
     /// `fixtures/<name>` of team-hub's own suite before the run.
     #[serde(default, rename = "testFiles")]
     pub test_files: Vec<JobTestFile>,
+    /// For an exploration: what earlier runs of the project left (TEAM-29), which the agent starts
+    /// with as instructions (`explore_config`). A server from before TEAM-29 sends none, nor does one
+    /// for an exploration asked without it.
+    #[serde(default)]
+    pub brief: Option<String>,
 }
 
 /// A test file a scenario's run is handed (docs/e2e-jobs.md → "Test files"): downloaded from
@@ -494,6 +504,10 @@ pub struct JobPatch {
     /// repository's: the server learns that the repository has a suite.
     #[serde(rename = "repoSuite", skip_serializing_if = "std::ops::Not::not")]
     pub repo_suite: bool,
+    /// An exploration was handed the brief of earlier runs (TEAM-29), but the suite's agent has an
+    /// executor of its own and explored without it: the server keeps no brief the agent never had.
+    #[serde(rename = "briefDropped", skip_serializing_if = "std::ops::Not::not")]
+    pub brief_dropped: bool,
 }
 
 /// Who a job's processes run as.
@@ -636,6 +650,9 @@ struct Session {
     /// The job was handed team-hub's own suite but found the repository's and runs in it. Every
     /// word to the server says so, so that it learns the repository has a suite.
     repo_suite: bool,
+    /// The config said the suite's agent explores without the brief it was handed (TEAM-29,
+    /// `BRIEF_NOT_HANDED_SAID`). Every word to the server says so, so that the report does not show it.
+    brief_dropped: bool,
 }
 
 /// A line of e2e's that names an error by its code: `MODEL_UNAVAILABLE: explore runs …`.
@@ -662,6 +679,10 @@ impl Session {
 
             if said == SUITE_MODEL_SAID {
                 self.suite_model = true;
+            }
+
+            if said == BRIEF_NOT_HANDED_SAID {
+                self.brief_dropped = true;
             }
         }
 
@@ -865,6 +886,7 @@ struct Handed<'a> {
     scenarios: Option<&'a JobScenarios>,
     scaffold: Option<&'a JobScaffold>,
     test_files: &'a [JobTestFile],
+    brief: Option<&'a str>,
 }
 
 /// The suite a job works in, below the job's folder: the repository's own (`src/<dir>`), or
@@ -962,7 +984,7 @@ impl JobRunner {
     pub async fn run_next(&self, stop: &mut watch::Receiver<bool>) -> CoreResult<bool> {
         let identity = self.core.job_identity()?;
         let claimed = self.api(move |client| client.claim_job(&identity)).await?;
-        let Some(ClaimedJob { job, settings, credentials, model, scenarios, scaffold, test_files }) = claimed else { return Ok(false) };
+        let Some(ClaimedJob { job, settings, credentials, model, scenarios, scaffold, test_files, brief }) = claimed else { return Ok(false) };
         // Held for this job only, and dropped with it.
         let work = credentials.map(|keys| keys.git());
         let folder = self.options.folders.jobs.join(job.id.to_string());
@@ -980,6 +1002,7 @@ impl JobRunner {
             unknown_command: false,
             suite_model: false,
             repo_suite: false,
+            brief_dropped: false,
         };
 
         say(&match job.has_repository() {
@@ -987,7 +1010,7 @@ impl JobRunner {
             false => format!("Test job {} for {}: the app alone, no repository", job.id, job.project_key),
         });
 
-        let handed = Handed { model: model.as_ref(), scenarios: scenarios.as_ref(), scaffold: scaffold.as_ref(), test_files: &test_files };
+        let handed = Handed { model: model.as_ref(), scenarios: scenarios.as_ref(), scaffold: scaffold.as_ref(), test_files: &test_files, brief: brief.as_deref() };
         let outcome = self.carry_out(&job, &settings, work, handed, &folder, &mut session, stop).await;
         let error = outcome.as_ref().err().map(Failure::text);
 
@@ -1022,7 +1045,14 @@ impl JobRunner {
     async fn step(&self, session: &mut Session, step: &'static str, starting: bool) -> Result<(), Failure> {
         session.step = step;
 
-        let (id, patch) = (session.id, JobPatch { state: starting.then_some("running"), step: Some(step), commit: None, suite_model: session.suite_model, repo_suite: session.repo_suite });
+        let (id, patch) = (session.id, JobPatch {
+            state: starting.then_some("running"),
+            step: Some(step),
+            commit: None,
+            suite_model: session.suite_model,
+            repo_suite: session.repo_suite,
+            brief_dropped: session.brief_dropped,
+        });
         match self.api(move |client| client.patch_job(id, &patch)).await {
             Ok(job) if job.is_called_off() => Err(Failure::Cancelled),
             Ok(_) => Ok(()),
@@ -1048,7 +1078,7 @@ impl JobRunner {
 
     /// Whether a person cancelled the job. A server that cannot be asked right now has not said so.
     async fn cancelled(&self, session: &Session) -> bool {
-        let (id, patch) = (session.id, JobPatch { step: Some(session.step), suite_model: session.suite_model, repo_suite: session.repo_suite, ..Default::default() });
+        let (id, patch) = (session.id, JobPatch { step: Some(session.step), suite_model: session.suite_model, repo_suite: session.repo_suite, brief_dropped: session.brief_dropped, ..Default::default() });
 
         match self.api(move |client| client.patch_job(id, &patch)).await {
             Ok(job) => job.is_called_off(),
@@ -1283,7 +1313,7 @@ impl JobRunner {
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<(), Failure> {
-        let Handed { model, scenarios, scaffold, test_files } = handed;
+        let Handed { model, scenarios, scaffold, test_files, brief } = handed;
 
         if let JobUser::Missing { name } = &self.options.user {
             return Err(Failure::because(format!(
@@ -1404,7 +1434,9 @@ impl JobRunner {
             }
 
             // Into `suite`, by way of the job's folder.
-            write_below(folder, &place.below, EXPLORE_CONFIG, explore_config(&place.config, app_url, job.id, model).as_bytes(), owner)
+            let brief = brief.filter(|brief| !brief.trim().is_empty());
+
+            write_below(folder, &place.below, EXPLORE_CONFIG, explore_config(&place.config, app_url, job.id, model, brief).as_bytes(), owner)
                 .map_err(|error| Failure::because(format!("The config of the exploration could not be written: {error}")))?;
             session.push(&match place.own {
                 true => format!("[runner] Exploring {app_url} with {EXPLORE_CONFIG} (team-hub's own suite pointed at it)"),
@@ -2109,8 +2141,16 @@ pub fn explore_arguments(job: &TestJob) -> Result<Vec<String>, String> {
 /// format (`createAnthropic` for "messages", `createOpenAICompatible` for "chat"), with the key
 /// from `MODEL_KEY_VARIABLE`: the key itself is never in the file. The config says in the log
 /// which model it took.
-pub fn explore_config(suite_config: &str, app_url: &str, job_id: i64, model: Option<&JobModel>) -> String {
-    team_hub_config(suite_config, Purpose::Explore(app_url), job_id, model)
+///
+/// With `brief`, what team-hub knows from earlier explorations of the project (TEAM-29) is added
+/// after the suite's own instructions of its default agent (`agents.default.system`, e2e's
+/// `docs/reference/config.mdx`: "How the acting agent should work, appended to the built-in rules.
+/// Only the act loop reads it."), which `e2e explore` joins before its own rules
+/// (`dist/explore/executor.js`). Never to the goal. A suite whose default agent has an executor of
+/// its own keeps it as it is: e2e refuses `system` beside `executor` (`INVALID_CONFIG`). The config
+/// says in the log which it was.
+pub fn explore_config(suite_config: &str, app_url: &str, job_id: i64, model: Option<&JobModel>, brief: Option<&str>) -> String {
+    team_hub_config(suite_config, Purpose::Explore(app_url, brief), job_id, model)
 }
 
 /// The config the tests made from an exploration are verified with (docs/e2e-jobs.md → "Scenarios
@@ -2130,8 +2170,8 @@ pub fn scenario_run_config(suite_config: &str, job_id: i64, model: Option<&JobMo
 /// What a config of the runner's is for.
 #[derive(Clone, Copy)]
 enum Purpose<'a> {
-    /// An exploration, its first target opening this address.
-    Explore(&'a str),
+    /// An exploration, its first target opening this address, its agent told what is known (`brief`).
+    Explore(&'a str, Option<&'a str>),
     /// The verification of the tests made from an exploration.
     Scenarios,
     /// A scenario composed in team-hub.
@@ -2147,17 +2187,51 @@ fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model:
     let text = |value: &str| serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
     let base = text(&format!("./{suite_config}"));
     let app_url = match purpose {
-        Purpose::Explore(app_url) => Some(app_url),
+        Purpose::Explore(app_url, _) => Some(app_url),
         Purpose::Scenarios | Purpose::ScenarioRun => None,
     };
     let mut config = match purpose {
-        Purpose::Explore(app_url) => format!(
+        Purpose::Explore(app_url, None) => format!(
             "// Written by the team-hub runner for exploration job {job_id}: the suite's own config, with its first\n\
              // target opening the address the exploration was asked for instead of starting the app itself.\n\
              import config from {base};\n\
              \n\
              const url = {};\n\
              const [first, ...others] = config.targets;\n",
+            text(app_url)
+        ),
+        Purpose::Explore(app_url, Some(brief)) => format!(
+            "// Written by the team-hub runner for exploration job {job_id}: the suite's own config, with its first\n\
+             // target opening the address the exploration was asked for instead of starting the app itself.\n\
+             import suite from {base};\n\
+             \n\
+             // What team-hub knows from earlier explorations of the project (TEAM-29), for the acting agent alone:\n\
+             // after the suite's own instructions of its default agent, which only the act loop reads. A suite whose\n\
+             // agent has an executor of its own keeps it as it is: e2e refuses instructions beside an executor.\n\
+             const brief = {};\n\
+             const suiteAgent = suite.agents?.default;\n\
+             const briefed = suiteAgent?.executor === undefined;\n\
+             const config = briefed\n\
+             \x20 ? {{\n\
+             \x20     ...suite,\n\
+             \x20     agents: {{\n\
+             \x20       ...suite.agents,\n\
+             \x20       default: {{ ...suiteAgent, system: [suiteAgent?.system, brief].filter((part) => typeof part === \"string\" && part.trim() !== \"\").join(\"\\n\\n\") }},\n\
+             \x20     }},\n\
+             \x20   }}\n\
+             \x20 : suite;\n\
+             \n\
+             // Once, though every process of the run loads the config.\n\
+             if (process.env.TEAM_HUB_BRIEF_SAID === undefined) {{\n\
+             \x20 process.env.TEAM_HUB_BRIEF_SAID = \"1\";\n\
+             \x20 console.log(briefed ? {} : {});\n\
+             }}\n\
+             \n\
+             const url = {};\n\
+             const [first, ...others] = config.targets;\n",
+            text(brief),
+            text(BRIEF_HANDED_SAID),
+            text(BRIEF_NOT_HANDED_SAID),
             text(app_url)
         ),
         Purpose::Scenarios => format!(
@@ -2956,7 +3030,7 @@ mod tests {
 
     #[test]
     fn the_config_of_an_exploration_points_the_suites_first_target_at_the_address() {
-        let config = explore_config("e2e.config.mjs", "https://staging.example.com/a?b=\"c\"", 7, None);
+        let config = explore_config("e2e.config.mjs", "https://staging.example.com/a?b=\"c\"", 7, None, None);
 
         assert!(config.starts_with("// Written by the team-hub runner for exploration job 7"), "{config}");
         assert!(config.contains("import config from \"./e2e.config.mjs\";\n"), "{config}");
@@ -2983,7 +3057,7 @@ mod tests {
 
     #[test]
     fn the_organizations_model_is_built_in_the_config_for_its_wire_unless_the_suite_has_its_own() {
-        let anthropic = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&model("messages")));
+        let anthropic = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&model("messages")), None);
 
         assert!(anthropic.contains("const { createAnthropic } = await import(\"@ai-sdk/anthropic\");"), "{anthropic}");
         assert!(
@@ -3000,7 +3074,7 @@ mod tests {
         assert!(anthropic.contains("\"[runner] Model: the suite's own model\" : \"[runner] Model: Anthropic / claude-sonnet-5-5 (the organization's key)\""), "{anthropic}");
         assert!(!anthropic.contains("openai-compatible"), "{anthropic}");
 
-        let openai = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&model("chat")));
+        let openai = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&model("chat")), None);
 
         assert!(openai.contains("const { createOpenAICompatible } = await import(\"@ai-sdk/openai-compatible\");"), "{openai}");
         assert!(openai.contains("    name: \"openai\",\n    apiKey: process.env.TEAM_HUB_MODEL_KEY,\n    baseURL: \"https://api.openai.com/v1\","), "{openai}");
@@ -3012,7 +3086,7 @@ mod tests {
         // A provider that takes a plain Chat Completions request gets it unchanged.
         let mut plain = model("chat");
         (plain.system_role, plain.max_tokens_field, plain.provider) = (Some("system".to_string()), Some("max_tokens".to_string()), "openrouter".to_string());
-        let plain = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&plain));
+        let plain = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&plain), None);
         assert!(plain.contains("name: \"openrouter\"") && !plain.contains("transformRequestBody"), "{plain}");
 
         // Z.AI (TEAM-10) needs no branch of its own: like any chat provider it is written at its own
@@ -3022,7 +3096,7 @@ mod tests {
             "apiKey": "zai-org-secret.1234", "systemRole": "system", "maxTokensField": "max_tokens",
         }))
         .unwrap();
-        let zai = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&zai));
+        let zai = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&zai), None);
         assert!(zai.contains("    name: \"zai\",\n    apiKey: process.env.TEAM_HUB_MODEL_KEY,\n    baseURL: \"https://api.z.ai/api/coding/paas/v4\",\n  });"), "{zai}");
         assert!(zai.contains("return provider.chatModel(\"glm-5.4\");") && !zai.contains("transformRequestBody"), "{zai}");
         assert!(zai.contains("Z.AI / glm-5.4 (the organization's key)") && !zai.contains("zai-org-secret"), "{zai}");
@@ -3033,7 +3107,39 @@ mod tests {
         }
         let mut unknown = model("chat");
         unknown.wire = "responses".to_string();
-        assert!(!explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&unknown)).contains("agents"));
+        assert!(!explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&unknown), None).contains("agents"));
+    }
+
+    /// TEAM-29: what team-hub knows from earlier explorations reaches the acting agent as its
+    /// instructions, after the suite's own, never the goal; an agent with an executor is left alone.
+    #[test]
+    fn the_brief_of_earlier_runs_is_added_to_the_instructions_of_the_suites_default_agent() {
+        let brief = "What team-hub knows.\n\nKnown findings, already reported:\n- Cart total \"0\" (at /cart)";
+        let config = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, None, Some(brief));
+
+        // The suite's config is imported under another name, and `config` is it with the brief.
+        assert!(config.contains("import suite from \"./e2e.config.ts\";\n"), "{config}");
+        assert!(!config.contains("import config from"), "{config}");
+        // The brief is one string of JavaScript, whatever it holds.
+        assert!(config.contains(&format!("const brief = {};\n", serde_json::to_string(brief).unwrap())), "{config}");
+        assert!(config.contains("const briefed = suiteAgent?.executor === undefined;\n"), "{config}");
+        assert!(
+            config.contains("default: { ...suiteAgent, system: [suiteAgent?.system, brief].filter((part) => typeof part === \"string\" && part.trim() !== \"\").join(\"\\n\\n\") },"),
+            "{config}"
+        );
+        assert!(config.contains("  : suite;\n"), "{config}");
+        assert!(config.contains(&format!("console.log(briefed ? {} : {});", serde_json::to_string(BRIEF_HANDED_SAID).unwrap(), serde_json::to_string(BRIEF_NOT_HANDED_SAID).unwrap())), "{config}");
+        // The rest as without it: the first target opens the job's address.
+        assert!(config.contains("const [first, ...others] = config.targets;\n"), "{config}");
+        assert!(config.ends_with("\n  ...config,\n  targets: [{ ...first, app: { ...first.app, url, command: undefined, readyUrl: undefined } }, ...others],\n};\n"), "{config}");
+
+        // With the organization's model, that is added to the briefed agent.
+        let with_model = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&model("messages")), Some(brief));
+        assert!(with_model.find("const config = briefed").unwrap() < with_model.find("const own = config.agents?.default;").unwrap(), "{with_model}");
+
+        // Without one (a blank one the runner drops), the config is as before TEAM-29.
+        let plain = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, None, None);
+        assert!(plain.contains("import config from \"./e2e.config.ts\";\n") && !plain.contains("brief") && !plain.contains("suiteAgent"), "{plain}");
     }
 
     #[test]
@@ -3084,6 +3190,7 @@ mod tests {
             unknown_command: false,
             suite_model: false,
             repo_suite: false,
+            brief_dropped: false,
         };
 
         // Only the command of the exploration is listened to.
@@ -3553,7 +3660,7 @@ mod tests {
     #[test]
     fn the_organizations_key_is_one_of_the_runs_secrets_beside_the_suites_own() {
         let configs = [
-            explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&model("messages"))),
+            explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&model("messages")), None),
             scenarios_config("e2e.config.ts", 9, Some(&model("chat"))),
             scenario_run_config("e2e.config.ts", 11, Some(&model("messages"))),
         ];
@@ -3566,7 +3673,7 @@ mod tests {
         }
 
         // Without the organization's model there is no key to register, and the suite's config is left as it is.
-        for config in [explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, None), scenarios_config("e2e.config.ts", 9, None), scenario_run_config("e2e.config.ts", 11, None)] {
+        for config in [explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, None, None), scenarios_config("e2e.config.ts", 9, None), scenario_run_config("e2e.config.ts", 11, None)] {
             assert!(!config.contains("secrets") && !config.contains(MODEL_KEY_VARIABLE), "{config}");
         }
     }
@@ -3641,6 +3748,7 @@ mod tests {
             unknown_command: false,
             suite_model: false,
             repo_suite: false,
+            brief_dropped: false,
         };
 
         session.push("\u{1b}[32m✓\u{1b}[0m signed in with hunter2hunter2");

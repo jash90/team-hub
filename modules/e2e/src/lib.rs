@@ -4,6 +4,7 @@
 
 pub mod artifacts;
 pub mod branches;
+pub mod brief;
 pub mod catalog;
 pub mod compare;
 pub mod explorations;

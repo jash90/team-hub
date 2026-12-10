@@ -116,6 +116,13 @@ pub fn kinds() -> Vec<TaskKind> {
                     empty_label: Some("The provider's default".to_string()),
                     ..TaskField::default()
                 },
+                TaskField {
+                    name: "withoutBrief".to_string(),
+                    label: "Without knowledge from earlier runs".to_string(),
+                    hint: Some("Otherwise the agent starts with the titles of the project's library steps and the findings earlier explorations reported, so that it does not work them out or report them again.".to_string()),
+                    kind: TaskFieldType::Boolean,
+                    ..TaskField::default()
+                },
                 runner_field(),
             ],
         },
@@ -209,13 +216,15 @@ fn start_suite(app: &App, task: &ScheduledTask, actor: &AuthUser) -> ApiResult<T
 }
 
 /// An exploration as "Explore the app" starts one: the goal, the account it starts signed in as
-/// (still one of the project's, since accounts are renamed and removed), the model and the runner.
+/// (still one of the project's, since accounts are renamed and removed), the model, whether the
+/// agent starts without the knowledge of earlier runs (TEAM-29), and the runner.
 fn start_exploration(app: &App, task: &ScheduledTask, actor: &AuthUser) -> ApiResult<TaskStarted> {
     let new = NewJob {
         kind: E2eJobKind::Explore,
         goal: text(&task.config, "goal"),
         session: text(&task.config, "session"),
         model: text(&task.config, "model"),
+        without_brief: task.config.get("withoutBrief").and_then(Value::as_bool).unwrap_or(false),
         task_id: Some(task.id),
         on_runner: text(&task.config, "onRunner"),
         ..NewJob::default()

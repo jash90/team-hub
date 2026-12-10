@@ -105,8 +105,8 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 
 | Request | Answer |
 |---|---|
-| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[] }` (`model` only for an `explore` job: "Exploring the app"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; no `credentials` for a job without a `repo`); `null` when there is none |
-| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job") |
+| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[], brief?: string }` (`model` only for an `explore` job: "Exploring the app"; `brief` only for an `explore` job, to a runner that names `"explore-brief"`: "What the next exploration starts with"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; no `credentials` for a job without a `repo`); `null` when there is none |
+| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite?, briefDropped? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job"). `briefDropped: true`: an exploration's suite explored without the brief it was handed, and the job keeps none (see "What the next exploration starts with") |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
 | `PUT /runs/{runId}/artifacts?path=<path>` (raw body, `content-type` set) | `{ id }` — `path` is the artifact's path exactly as the report names it |
@@ -153,6 +153,9 @@ scenario ("Test files"): a `scenario-run` job with test files (`e2e_job_test_fil
 a runner that names it beside `"scenario-run"` and `"own-suite"`, which an older one would run without
 them, and sending one by name to a runner that does not is refused (400 "That runner is from an older
 desktop app or runner: it cannot hand a scenario the test files its upload steps use…").
+`"explore-brief"` says it hands an exploration's agent what earlier runs of the project left ("What
+the next exploration starts with", TEAM-29): only such a runner is handed a brief with the claim. An
+older one still takes explorations; it is handed none, and the job keeps none.
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners, people's own keys and git access"). It is accepted only from an instance
@@ -351,7 +354,7 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   change is `settings.changed` on `e2e` like every other test setting. Sign-in data belongs in the
   project's secrets, which the suite reads as for a run. The agent clicks freely and can change data,
   and the video is not masked: point it at a test or staging copy, not production.
-- **Starting one**: `POST /projects/{key}/jobs` `{ kind: "explore", goal, model?, session?, video?, trace?, onRunner? }`
+- **Starting one**: `POST /projects/{key}/jobs` `{ kind: "explore", goal, model?, session?, withoutBrief?, video?, trace?, onRunner? }`
   by a member who can edit the project (403 for a viewer). The goal is some text (400 when blank),
   at most 2000 characters as `e2e explore` takes it (400), and cannot start with `-`, which `e2e`
   would read as an option (400); lines are kept, other control characters dropped. 409 "This project
@@ -613,6 +616,53 @@ for a run. Any project with a repository and an app to explore has it; nothing n
 - **Organizations**: an exploration is a job of its project; another organization neither sees nor
   claims it, and posts no report to it (404). While an organization is to be deleted, starting one,
   claiming one, changing the app and posting a report are refused (423), as every write is.
+
+### What the next exploration starts with
+
+An exploration starts with what earlier runs of its project left (TEAM-29,
+`modules/e2e/src/brief.rs`), so that a path an earlier agent worked out is followed instead of
+discovered again, and a finding already reported is not reported again.
+
+- **What it holds**, in plain English, at most 4000 characters: a short note that it is what earlier
+  runs gathered and may be out of date, then
+  - **known paths**: the titles of the project's library steps ("The step library"), the most
+    recently changed first, with the instruction to follow one where it fits and to report as a
+    finding one that no longer works. Not the built-in login and upload steps every project has: no
+    run learned them, and their titles are templates;
+  - **known findings**: the findings (kind `issue` or `warning`) of the project's 20 newest
+    explorations, the newest run first and each run's in the order its report lists them, each once
+    by its title and page (`Cart total does not update (at /cart)`), with the instruction not to
+    report them again unless their behaviour has changed.
+
+  Each part takes half the room while the other has items, then what the other left; a part that
+  does not fit whole ends with `- and N more steps not listed` (or findings). Each item is one line of
+  at most 200 characters, control characters and line breaks made spaces, so a title a model wrote
+  while reading the app cannot start a section of its own. Every value of a project's secret and every
+  test account's password is written as its name, as the step library writes them (`{{NAME}}`,
+  `<secret:ACCOUNT.password>`; `library::redact`). Only the project's own steps and explorations are
+  read, never another project's or organization's. Nothing known yet: no brief.
+- **Made at the claim**, not when the job is queued: it holds the project's steps and explorations as
+  they are when a runner takes the job, redacted with its secrets as they are then; a claim after a
+  runner went quiet makes it anew. The claim of an exploration carries it as `brief`, beside `job`,
+  only to a runner that names `"explore-brief"`; the job keeps it as handed (`e2e_job.brief`), and
+  `GET /runs/{id}` answers it as `brief` for the run the job produced (null for a run posted without
+  a job, or a job handed none). It is in no answer about the job (the job, the list, events).
+- **Never in the goal.** The runner puts it in the config it explores with, after the suite's own
+  instructions of its default agent: `agents.default.system`, of which e2e says "How the acting agent
+  should work, appended to the built-in rules. Only the act loop reads it." (`docs/reference/config.mdx`
+  of the e2e package), and which `e2e explore` joins before its own rules (`dist/explore/executor.js`).
+  The goal, the job, the run's record and its result keep the person's goal. A suite whose default
+  agent has an executor of its own keeps it as it is (e2e refuses `system` beside `executor`,
+  `INVALID_CONFIG`), and the config says in the job's log that it explores without the brief. The
+  runner reads that line and tells the server (`PATCH /jobs/{id}` with `briefDropped: true`, by the
+  step to `uploading` at the latest), which clears `e2e_job.brief`: the report never shows knowledge
+  the agent did not have.
+- **Opting out**: "Without knowledge from earlier runs" ("Bez wiedzy z poprzednich przebiegów") in
+  the explore dialog and on a scheduled exploration's form, unticked by default, sends
+  `withoutBrief: true`: the job remembers it (`e2e_job.without_brief`), and its claim carries no
+  brief. Only an exploration takes it.
+- **In the report**: the run's page shows it folded under "Knowledge from earlier runs" ("Wiedza z
+  poprzednich przebiegów"), as plain text, to anyone who sees the project.
 
 ## Scenarios from an exploration
 
@@ -1110,12 +1160,15 @@ suite against the project's app, and its run is reported like any run.
 - **The test** (`modules/e2e/src/library_test.rs`, `library_test`). One file,
   `tests/scenario.e2e.ts`, with one test named after the scenario that opens the app and runs each
   step, in the order of its position, as `test.step("<n>. <title>", …)`, `n` counting from 1. The
-  test's `agentContext` is the hint about the file chooser an exploration's goal gets ("Exploring
-  the app", TEAM-88): e2e puts it in the system prompt of every agent call of the test, sign-ins and
-  uploads included, and never in a step's label, the report or the trace page. It is not added
-  after an instruction, as e2e reports an `agent.act` step under the instruction it was given and
-  quotes it in the step's errors, so the result page would show the hint under every step. The
-  tests made from an exploration's steps and findings do not get it. An agent step is
+  hint about the file chooser an exploration's goal gets ("Exploring the app", TEAM-88) is not in
+  the test: the config of the suite the claim hands the runner gives it to the acting agent as
+  `agents.default.system` (`scaffold::for_scenario_run`), which only the act loop reads, never a
+  judge, a step's label, the report or the trace page (e2e's `docs/agents.mdx`: "Keep instructions out
+  of `agentContext`: it reaches the judges too", where TEAM-88 first put it; TEAM-29 moved it). The
+  runner's own config keeps that entry and adds the organization's model to it, so no runner update
+  is needed. It is not added after an instruction, as e2e reports an `agent.act` step under the
+  instruction it was given and quotes it in the step's errors, so the result page would show the
+  hint under every step. The tests made from an exploration's steps and findings do not get it. An agent step is
   `agent.act(<instruction>)`. A sign-in step is
   `const account = credentials.user("<account>"); await agent.act("<instruction>", { params: { username: account.username, password: account.password } })`,
   its instruction "Sign out if someone is signed in, then sign in with the given user name and
@@ -1295,8 +1348,9 @@ is left out when its group runs.
   how many tests failed, linked to the job.
 - **`e2e.explore`**, "Explore the app": the goal (required, at most 2000 characters), "Start signed
   in as" (one of the project's test accounts, or no sign-in), the model (one of the organization's
-  provider's models by name while it has a key runners may have, or the provider's default) and the runner,
-  as the explore dialog offers them. When it runs, the account must still be one of the project's
+  provider's models by name while it has a key runners may have, or the provider's default),
+  "Without knowledge from earlier runs" (a `boolean`, unticked: "What the next exploration starts
+  with") and the runner, as the explore dialog offers them. When it runs, the account must still be one of the project's
   (it is renamed or removed in Project settings → Tests), else the task fails and says so. Ends
   with the findings of the report, `6 findings: 4 issues, 2 warnings` (with `, N more not kept` for
   a record trimmed past 2 MB; `The exploration found nothing to report` for none), the findings of

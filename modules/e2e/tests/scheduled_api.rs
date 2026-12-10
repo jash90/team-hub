@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 const APP_URL: &str = "http://127.0.0.1:4173/shop";
 const KEY: &str = "sk-org-model-key-0123456789";
 /// A runner of today: it explores, makes a suite of its own and runs scenarios composed in team-hub.
-const TODAY: [&str; 8] = ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run"];
+const TODAY: [&str; 9] = ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "explore-brief"];
 /// An exploration of six findings: four issues and two warnings.
 const FINDINGS_REPORT: &str = include_str!("fixtures/report-explore-findings.json");
 
@@ -247,6 +247,7 @@ async fn an_exploration_and_a_scenario_run_are_kinds_whose_choices_are_the_proje
             ("goal".to_string(), TaskFieldType::Textarea, true),
             ("session".to_string(), TaskFieldType::Choice, false),
             ("model".to_string(), TaskFieldType::Choice, false),
+            ("withoutBrief".to_string(), TaskFieldType::Boolean, false),
             ("onRunner".to_string(), TaskFieldType::Text, false),
         ]
     );
@@ -341,6 +342,8 @@ async fn a_scheduled_exploration_is_an_exploration_and_its_task_ends_with_the_fi
         // The runner gets the goal with the file chooser hint after it (TEAM-88).
         (Some("explore"), Some(format!("Explore the cart like a first-time buyer\n\n{FILE_CHOOSER_HINT}").as_str()), Some("admin"), Some("claude-opus-5-5"), Some(APP_URL))
     );
+    // The job keeps the goal as typed: only the claim adds the hint about the file chooser (TEAM-88).
+    assert_eq!(hub.dev.get(&format!("/jobs/{}", job["id"])).await["job"]["goal"], "Explore the cart like a first-time buyer");
     // Asked for by the person the task runs as, and remembered as the task's.
     assert_eq!(job["requestedBy"], json!(hub.admin.user.id));
     assert_eq!(count(&hub.app, &format!("SELECT task_id FROM e2e_job WHERE id = {job_id}")), id);
@@ -396,6 +399,26 @@ async fn a_scheduled_exploration_is_an_exploration_and_its_task_ends_with_the_fi
         let result = done.result.expect("a result");
         assert_eq!((result.summary.as_str(), result.link), (summary, Some(format!("/p/WEB/tests?run={run_id}"))), "{run}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_exploration_starts_with_the_knowledge_of_earlier_runs_unless_its_task_says_without() {
+    let hub = hub().await;
+    let with = made(&hub, "e2e.explore", json!({ "goal": "Explore the cart" }));
+    let without = made(&hub, "e2e.explore", json!({ "goal": "Explore the cart", "withoutBrief": true }));
+
+    // Left out, the box is not ticked: the agent starts with the project's library steps.
+    assert_eq!(task(&hub, with).config["withoutBrief"], json!(false));
+    let claim = claimed(&hub, with).await;
+    let brief = claim["brief"].as_str().expect("a brief");
+    assert!(brief.lines().any(|line| line == "- Pay") && brief.lines().any(|line| line == "- Receipt"), "{brief}");
+    report(&hub, claim["job"]["id"].as_i64().unwrap(), FINDINGS_REPORT.as_bytes().to_vec()).await;
+
+    // Ticked: none, though there is more to know by now.
+    let claim = claimed(&hub, without).await;
+    assert!(claim.get("brief").is_none(), "{claim}");
+    let job_id = claim["job"]["id"].as_i64().unwrap();
+    assert_eq!(count(&hub.app, &format!("SELECT without_brief FROM e2e_job WHERE id = {job_id}")), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

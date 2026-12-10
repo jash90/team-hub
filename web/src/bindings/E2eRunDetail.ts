@@ -20,4 +20,9 @@ explore: Record<string, unknown> | null,
 /**
  * The issues findings of `explore` were filed as, those the viewer may see.
  */
-findingIssues: Array<E2eFindingIssue>, };
+findingIssues: Array<E2eFindingIssue>, 
+/**
+ * For an exploration a job produced: what earlier runs of the project left, as its runner was
+ * handed it for the agent (TEAM-29, `brief`); none when it was handed none.
+ */
+brief: string | null, };

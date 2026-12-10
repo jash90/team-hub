@@ -143,6 +143,8 @@ pub struct E2eState {
     pub lists: BTreeMap<i64, Value>,
     /// The organization's model, handed with an exploration's claim (TEAM-27); null: no key is set.
     pub model: Value,
+    /// What earlier runs left, handed with an exploration's claim (TEAM-29); null: none.
+    pub brief: Value,
     /// Job id → the files of tests a `scenarios` job's claim hands over (TEAM-30).
     pub scenarios: BTreeMap<i64, Value>,
     /// Job id → (the suite's folder, the report) a `scenarios` job's runner sent.
@@ -213,6 +215,10 @@ async fn claim_job(State(state): Shared, headers: HeaderMap, Json(body): Json<Va
         }
     }
 
+    if state.e2e.jobs[index]["kind"] == "explore" && !state.e2e.brief.is_null() {
+        answer["brief"] = state.e2e.brief.clone();
+    }
+
     if state.e2e.jobs[index]["kind"] == "scenario-run" && !state.e2e.test_files.is_null() {
         answer["testFiles"] = state.e2e.test_files.clone();
     }
@@ -246,8 +252,8 @@ async fn patch_job(State(state): Shared, headers: HeaderMap, UrlPath(id): UrlPat
         return Json(state.e2e.jobs[index].clone()).into_response();
     }
 
-    if !body.as_object().is_some_and(|fields| fields.keys().all(|name| ["state", "step", "commit", "error", "suiteModel", "repoSuite"].contains(&name.as_str()))) {
-        return error(StatusCode::BAD_REQUEST, "A job takes state, step, commit, error, suiteModel and repoSuite");
+    if !body.as_object().is_some_and(|fields| fields.keys().all(|name| ["state", "step", "commit", "error", "suiteModel", "repoSuite", "briefDropped"].contains(&name.as_str()))) {
+        return error(StatusCode::BAD_REQUEST, "A job takes state, step, commit, error, suiteModel, repoSuite and briefDropped");
     }
 
     if !body["state"].is_null() && body["state"] != "running" && body["state"] != "failed" {

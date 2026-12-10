@@ -96,6 +96,9 @@ pub struct NewJob {
     pub model: Option<String>,
     /// The session an exploration starts signed in as; only taken for `explore`.
     pub session: Option<String>,
+    /// An exploration without the knowledge of earlier runs (TEAM-29, `brief`): its runner is handed
+    /// no brief. Left out: with it. Only taken for `explore`.
+    pub without_brief: bool,
 }
 
 const JOB_COLUMNS: &str =
@@ -281,8 +284,8 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
 
     tx.execute(
         "INSERT INTO e2e_job (project_id, state, repo, git_ref, filter, video, trace, requested_by, task_id, on_runner, on_runner_name, created_at, kind, branch, suite,
-                             goal, app_url, model, session, own_suite)
-         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                             goal, app_url, model, session, own_suite, without_brief)
+         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         rusqlite::params![
             access.id,
             repo.unwrap_or_default(),
@@ -302,7 +305,8 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             app_url,
             model,
             session,
-            own_suite
+            own_suite,
+            new.kind == E2eJobKind::Explore && new.without_brief
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -696,6 +700,11 @@ struct Claimed {
     /// (`GET /jobs/{id}/test-files/{fileId}`) and checks by its size and SHA-256.
     #[serde(rename = "testFiles", skip_serializing_if = "Vec::is_empty")]
     test_files: Vec<crate::test_files::HandedTestFile>,
+    /// Only for an exploration whose runner names "explore-brief", unless it was asked without it:
+    /// what earlier runs of the project left (TEAM-29, `brief`), which the runner puts in
+    /// `agents.default.system` of the config it explores with. Never added to the goal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    brief: Option<String>,
 }
 
 /// The model the runner of an exploration, or of the tests made from one, is handed with the job,
@@ -841,6 +850,31 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
 
             let job = job_by_id(tx, id)?;
             let install_auto = settings.install_command.is_empty();
+            // What the exploring agent starts with (TEAM-29, `brief`): made anew at each claim, so it
+            // holds the project's steps and explorations as they are now, redacted with its secrets as
+            // they are now, and kept with the job as handed, for the report. None for an exploration
+            // asked without it, and for a runner that does not name "explore-brief": an older one would
+            // drop it, and the report would show knowledge the agent never had. For the same reason a
+            // runner whose suite's agent has an executor of its own, which takes no instructions, says
+            // so (`Patch::brief_dropped`), and the job keeps none.
+            let brief = match job.kind {
+                E2eJobKind::Explore => {
+                    let without: bool = tx.query_row("SELECT without_brief FROM e2e_job WHERE id = ?1", [id], |row| row.get(0))?;
+                    // A brief that cannot be made is none: the exploration still runs, and the job
+                    // is not left queued to fail every claim after it.
+                    let brief = match !without && runners::takes_briefs(&runner.kinds) {
+                        true => crate::brief::for_project(app, tx, project_id).unwrap_or_else(|error| {
+                            tracing::warn!("no brief for exploration job {id}: {}", error.message);
+                            None
+                        }),
+                        false => None,
+                    };
+
+                    tx.execute("UPDATE e2e_job SET brief = ?1 WHERE id = ?2", (&brief, id))?;
+                    brief
+                }
+                _ => None,
+            };
 
             if install_auto {
                 settings.install_command = settings::DEFAULT_INSTALL.to_string();
@@ -879,7 +913,7 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             let test_files = crate::test_files::handed_to(tx, job.id)?;
             Ok(Some((
                 project_id,
-                Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model, scenarios: None, scaffold, test_files },
+                Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model, scenarios: None, scaffold, test_files, brief },
                 scenarios,
                 scenario_run,
             )))
@@ -962,6 +996,10 @@ struct Patch {
     /// it, not in team-hub's (TEAM-63): the repository has a suite (`known_suite`).
     #[serde(rename = "repoSuite")]
     repo_suite: bool,
+    /// An exploration's runner handed its config the brief (TEAM-29), but the suite's agent has an
+    /// executor of its own, which takes no instructions: the agent explored without it.
+    #[serde(rename = "briefDropped")]
+    brief_dropped: bool,
 }
 
 /// The runner says what it is doing; the answer tells it whether to stop (`cancelRequested`).
@@ -985,6 +1023,11 @@ async fn patch_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, J
 
             if patch.repo_suite && matches!(held.job.kind, E2eJobKind::Explore | E2eJobKind::Scenarios) {
                 tx.execute("UPDATE e2e_job SET repo_suite = 1 WHERE id = ?1", [id])?;
+            }
+
+            // The agent never had the brief: the report does not show it as handed (`brief`).
+            if patch.brief_dropped {
+                tx.execute("UPDATE e2e_job SET brief = NULL WHERE id = ?1", [id])?;
             }
 
             if held.job.cancel_requested {

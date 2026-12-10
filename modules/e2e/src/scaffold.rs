@@ -112,12 +112,18 @@ fn package_json(project_key: &str) -> String {
 /// steps name (`test.secrets`, each read from the variable of its name, which the runner fills from
 /// the project's secret), and the scenario's test in it. No other secret is registered: a test
 /// account's login among them would be redacted inside the sign-in's own params.
+///
+/// Its config also gives the acting agent the hint about the file chooser (TEAM-88,
+/// `file_chooser::FILE_CHOOSER_HINT`) as `agents.default.system`: the instructions of the agent
+/// entry, which only the act loop reads (`docs/agents.mdx` of the e2e package: "A judge never sees
+/// `system`"; "Keep instructions out of `agentContext`: it reaches the judges too"). The runner's
+/// own config keeps the entry and adds the organization's model to it.
 pub fn for_scenario_run(project_key: &str, settings: &E2eSettings, test: &LibraryTest) -> Scaffold {
     let mut files = files(project_key, &settings.accounts, "tests");
 
     for file in &mut files {
         if file.path == "e2e.config.ts" {
-            file.content = config_with(&settings.accounts, "tests", &test.secrets);
+            file.content = config_with(&settings.accounts, "tests", &test.secrets, Some(crate::file_chooser::FILE_CHOOSER_HINT));
         }
     }
 
@@ -127,11 +133,19 @@ pub fn for_scenario_run(project_key: &str, settings: &E2eSettings, test: &Librar
 }
 
 fn config(accounts: &[E2eAccount], tests_folder: &str) -> String {
-    config_with(accounts, tests_folder, &[])
+    config_with(accounts, tests_folder, &[], None)
 }
 
-/// `config`, registering `secrets` as e2e secrets when there are any: each `NAME: process.env.NAME`.
-fn config_with(accounts: &[E2eAccount], tests_folder: &str, secrets: &[String]) -> String {
+/// `config`, registering `secrets` as e2e secrets when there are any: each `NAME: process.env.NAME`;
+/// with `system`, the instructions of the acting agent (`agents.default.system`).
+fn config_with(accounts: &[E2eAccount], tests_folder: &str, secrets: &[String], system: Option<&str>) -> String {
+    let instructed = match system {
+        Some(system) => format!(
+            "\x20 // How the acting agent works here: only the act loop reads it, never a judge.\n\x20 agents: {{ default: {{ system: {} }} }},\n",
+            ts_string(system)
+        ),
+        None => String::new(),
+    };
     let registered = match secrets.is_empty() {
         true => String::new(),
         false => format!(
@@ -175,6 +189,7 @@ fn config_with(accounts: &[E2eAccount], tests_folder: &str, secrets: &[String]) 
          \x20 tests: [{}],\n\
          \x20 ...(Object.keys(credentials).length === 0 ? {{}} : {{ credentials }}),\n\
          {registered}\
+         {instructed}\
          }} satisfies E2EConfig;\n",
         ts_string(LOCAL_APP),
         patterns.join(", "),
@@ -404,12 +419,19 @@ export default {
         assert_eq!(paths, ["package.json", "e2e.config.ts", "tests/setup/admin.setup.e2e.ts", "README.md", ".gitignore", "tests/scenario.e2e.ts"]);
         assert_eq!(scaffold.files[5].content, test.code);
 
-        // The exploration's config with one line more: the referenced secrets, read from the environment.
+        // The exploration's config with a few lines more: the referenced secrets, read from the
+        // environment, and the hint about the file chooser for the acting agent alone (TEAM-88).
         let expected = EXPLORE_CONFIG.replace(
             "  ...(Object.keys(credentials).length === 0 ? {} : { credentials }),\n",
-            "  ...(Object.keys(credentials).length === 0 ? {} : { credentials }),\n  // The secrets the steps of the scenario name: the model sees only their names, the reports <secret:NAME>.\n  secrets: { \"CARD\": process.env.CARD, \"TOKEN\": process.env.TOKEN },\n",
+            &format!(
+                "  ...(Object.keys(credentials).length === 0 ? {{}} : {{ credentials }}),\n  // The secrets the steps of the scenario name: the model sees only their names, the reports <secret:NAME>.\n  secrets: {{ \"CARD\": process.env.CARD, \"TOKEN\": process.env.TOKEN }},\n  // How the acting agent works here: only the act loop reads it, never a judge.\n  agents: {{ default: {{ system: {} }} }},\n",
+                ts_string(crate::file_chooser::FILE_CHOOSER_HINT)
+            ),
         );
         assert_eq!(scaffold.files[1].content, expected);
+        assert_eq!(scaffold.files[1].content.matches(crate::file_chooser::FILE_CHOOSER_HINT).count(), 1);
+        // Not in the scenario's test: `agentContext` would reach the judges too.
+        assert!(!scaffold.files[5].content.contains("agentContext"));
         // A test account's login is never registered: it would be redacted inside the sign-in's params.
         assert!(!scaffold.files[1].content.contains("E2E_USER_ADMIN_USERNAME\":"), "{}", scaffold.files[1].content);
     }
