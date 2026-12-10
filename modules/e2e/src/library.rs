@@ -1,8 +1,10 @@
 //! The step library of a project (TEAM-84, `docs/e2e-jobs.md` → "The step library"): steps of
 //! explorations saved once, without duplicates, each change kept as a version. Whether a step is
 //! like one the library has is told here, without a model: by the words of the titles and the
-//! letters of the instructions. A step never holds a secret's value: a secret is named `{{NAME}}`,
-//! and the value of one of the project's secrets is replaced with its name on every save.
+//! letters of the instructions, leaving out the wording most of the project's steps share
+//! (`Boilerplate`, TEAM-93). A step never holds a secret's value: a secret is named `{{NAME}}`,
+//! and the value of one of the project's secrets is replaced with its name on every save. A change
+//! written over a version that is no longer the latest is refused, never saved over the other.
 //!
 //! Each project has one built-in login step (`sign_in`) and one built-in upload step (`upload`,
 //! TEAM-89), made when the library is first read or written: their text may change, they are never
@@ -29,7 +31,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::model::run_by_id;
 use crate::settings;
 use crate::types::{
-    E2eLibrary, E2eLibraryCandidate, E2eLibraryDecision, E2eLibraryFromRun, E2eLibraryMatch, E2eLibraryNotice, E2eLibraryNoticeKind, E2eLibraryRevision, E2eLibrarySaved,
+    E2eLibrary, E2eLibraryAlike, E2eLibraryCandidate, E2eLibraryDecision, E2eLibraryFromRun, E2eLibraryMatch, E2eLibraryNotice, E2eLibraryNoticeKind, E2eLibraryRevision, E2eLibrarySaved,
     E2eLibrarySimilar, E2eLibraryStep, E2eLibraryStepChoice, E2eLibraryStepInput, E2eLibraryStepKind, E2eLibraryStepSaved,
 };
 
@@ -47,6 +49,9 @@ pub const MAX_CANDIDATES: usize = 200;
 pub const SIMILAR_AT_LEAST: f64 = 0.55;
 /// The most steps of the library offered for one text.
 pub const MAX_MATCHES: usize = 3;
+/// The fewest texts (steps of the library and texts looked for) whose shared wording is told apart
+/// as boilerplate (`Boilerplate`).
+pub const MIN_BOILERPLATE_TEXTS: usize = 4;
 /// The fewest characters of a secret whose value is looked for in a step's text: e2e takes no
 /// shorter static secret (`docs/reference/security.mdx` → "Minimum length"), and a shorter value
 /// would be found in ordinary words.
@@ -115,7 +120,7 @@ fn word_set(text: &str) -> HashSet<String> {
     words(text).into_iter().collect()
 }
 
-fn jaccard(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+fn jaccard<T: Eq + std::hash::Hash>(a: &HashSet<T>, b: &HashSet<T>) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
@@ -141,7 +146,7 @@ fn trigrams(text: &str) -> HashSet<String> {
     characters.windows(3).map(|window| window.iter().collect()).collect()
 }
 
-fn dice(a: &HashSet<String>, b: &HashSet<String>) -> f64 {
+fn dice<T: Eq + std::hash::Hash>(a: &HashSet<T>, b: &HashSet<T>) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }
@@ -159,6 +164,75 @@ pub fn letter_overlap(a: &str, b: &str) -> f64 {
 /// instructions (by letters).
 pub fn similarity(a_title: &str, a_instruction: &str, b_title: &str, b_instruction: &str) -> f64 {
     word_overlap(a_title, b_title).max(letter_overlap(a_instruction, b_instruction))
+}
+
+/// The words of titles and the trigrams of instructions that more than half of a project's texts
+/// share: the wording every step of it repeats ("Open the page https://…, upload the sample file,
+/// click … and check that the downloaded file …"), which made different steps of one project score
+/// 0.6 alike. Two texts are compared without it (`Boilerplate::similarity`), so they are alike by
+/// what they say of their own. Told only from `MIN_BOILERPLATE_TEXTS` texts on: fewer tell nothing
+/// of a project's wording.
+#[derive(Debug, Clone, Default)]
+pub struct Boilerplate {
+    words: HashSet<String>,
+    grams: HashSet<String>,
+}
+
+impl Boilerplate {
+    /// From the (title, instruction) of every text of the project at hand: its library's steps and
+    /// the texts looked for.
+    pub fn of<'a>(texts: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        let mut word_counts: HashMap<String, usize> = HashMap::new();
+        let mut gram_counts: HashMap<String, usize> = HashMap::new();
+        let mut total = 0;
+
+        for (title, instruction) in texts {
+            total += 1;
+
+            for word in word_set(title) {
+                *word_counts.entry(word).or_default() += 1;
+            }
+
+            for gram in trigrams(instruction) {
+                *gram_counts.entry(gram).or_default() += 1;
+            }
+        }
+
+        if total < MIN_BOILERPLATE_TEXTS {
+            return Self::default();
+        }
+
+        let shared = |counts: HashMap<String, usize>| -> HashSet<String> { counts.into_iter().filter(|(_, count)| 2 * count > total).map(|(token, _)| token).collect() };
+
+        Self { words: shared(word_counts), grams: shared(gram_counts) }
+    }
+
+    /// The two sets without the boilerplate in `common`; as they are when either would be left
+    /// empty, so a text of boilerplate alone is still like itself.
+    fn without<'a>(a: &'a HashSet<String>, b: &'a HashSet<String>, common: &'a HashSet<String>) -> (HashSet<&'a String>, HashSet<&'a String>) {
+        let (own_a, own_b): (HashSet<&String>, HashSet<&String>) = (a.difference(common).collect(), b.difference(common).collect());
+
+        if own_a.is_empty() || own_b.is_empty() {
+            (a.iter().collect(), b.iter().collect())
+        } else {
+            (own_a, own_b)
+        }
+    }
+
+    /// `similarity` of the words of the titles and the trigrams of the instructions, as sets, without
+    /// the boilerplate: whole counts, so a score near `SIMILAR_AT_LEAST` comes out the same every time.
+    fn score(&self, a_words: &HashSet<String>, a_grams: &HashSet<String>, b_words: &HashSet<String>, b_grams: &HashSet<String>) -> f64 {
+        let (a, b) = Self::without(a_words, b_words, &self.words);
+        let titles = jaccard(&a, &b);
+        let (a, b) = Self::without(a_grams, b_grams, &self.grams);
+
+        titles.max(dice(&a, &b))
+    }
+
+    /// How alike two steps are, from 0 to 1, as `similarity` tells it but without the boilerplate.
+    pub fn similarity(&self, a_title: &str, a_instruction: &str, b_title: &str, b_instruction: &str) -> f64 {
+        self.score(&word_set(a_title), &trigrams(a_instruction), &word_set(b_title), &trigrams(b_instruction))
+    }
 }
 
 /// The accounts whose password the text holds as e2e writes a redacted one: `<secret:NAME.password>`
@@ -275,6 +349,15 @@ enum Hidden {
     Secret(String),
 }
 
+/// A value found in a text (`Secrets::values_in`), by whose it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValueIn {
+    /// The value of the project's secret NAME.
+    Secret(String),
+    /// The password of the test account NAME.
+    Password(String),
+}
+
 impl Hidden {
     fn written(&self) -> String {
         match self {
@@ -327,6 +410,47 @@ impl Secrets {
         Self { names, values: replaced }
     }
 
+    /// Every place of every value in `text`, as (start, end, what it is) by byte, by start and the
+    /// longest first.
+    fn places(&self, text: &str) -> Vec<(usize, usize, &Hidden)> {
+        let lower = text.to_ascii_lowercase();
+        let mut found: Vec<(usize, usize, &Hidden)> = Vec::new();
+
+        for (hidden, value) in &self.values {
+            let step = value.chars().next().map_or(1, char::len_utf8);
+            let mut from = 0;
+
+            while let Some(at) = lower[from..].find(value.as_str()).map(|at| at + from) {
+                found.push((at, at + value.len(), hidden));
+                from = at + step;
+            }
+        }
+
+        found.sort_by(|(a_start, a_end, _), (b_start, b_end, _)| a_start.cmp(b_start).then(b_end.cmp(a_end)));
+
+        found
+    }
+
+    /// The secrets and test accounts whose value (password) `text` holds as it is, each once, in
+    /// the order they are first found: for a text no value is ever replaced in, only refused with
+    /// one (the name and description of a scenario). A name is told, never a value.
+    pub fn values_in(&self, text: &str) -> Vec<ValueIn> {
+        let mut found: Vec<ValueIn> = Vec::new();
+
+        for (_, _, hidden) in self.places(text) {
+            let value = match hidden {
+                Hidden::Secret(name) => ValueIn::Secret(name.clone()),
+                Hidden::Password(account) => ValueIn::Password(account.clone()),
+            };
+
+            if !found.contains(&value) {
+                found.push(value);
+            }
+        }
+
+        found
+    }
+
     /// The project's secrets and its accounts' passwords: decrypted here, and only to be looked for.
     pub fn of_project(app: &App, connection: &Connection, project_id: Id) -> ApiResult<Self> {
         let values = settings::secret_values(app, connection, project_id)?;
@@ -353,20 +477,7 @@ fn reference(name: &str) -> String {
 /// written as (`Hidden`), and what replaced one added to `used`. Every place of every value is found
 /// first: where two overlap, both are written, so no part of either stays.
 fn replace_values<'a>(open: &str, secrets: &'a Secrets, used: &mut BTreeSet<&'a Hidden>) -> Vec<Piece> {
-    let lower = open.to_ascii_lowercase();
-    let mut found: Vec<(usize, usize, &Hidden)> = Vec::new();
-
-    for (hidden, value) in &secrets.values {
-        let step = value.chars().next().map_or(1, char::len_utf8);
-        let mut from = 0;
-
-        while let Some(at) = lower[from..].find(value.as_str()).map(|at| at + from) {
-            found.push((at, at + value.len(), hidden));
-            from = at + step;
-        }
-    }
-
-    found.sort_by(|(a_start, a_end, _), (b_start, b_end, _)| a_start.cmp(b_start).then(b_end.cmp(a_end)));
+    let found = secrets.places(open);
 
     let mut pieces = Vec::new();
     let (mut at, mut next) = (0, 0);
@@ -785,10 +896,20 @@ pub fn create_step(app: &App, user: &AuthUser, key: &str, input: &E2eLibraryStep
     })
 }
 
-/// A step's new text, as a new version; a built-in step stays what it is.
+/// A step's new text, as a new version; a built-in step stays what it is. A text written over a
+/// version that is no longer the latest (`input.version`) is refused: someone changed the step
+/// meanwhile, and their version stays, with every one before it.
 pub fn update_step(app: &App, user: &AuthUser, id: Id, input: &E2eLibraryStepInput) -> ApiResult<E2eLibrarySaved> {
     app.write(user.actor(), |tx| {
-        let (_, project_id) = step_for(tx, user, id, true)?;
+        let (step, project_id) = step_for(tx, user, id, true)?;
+
+        if input.version.is_some_and(|version| version != step.version) {
+            return Err(ApiError::conflict(format!(
+                "This step was changed meanwhile and is at version {} now: read it again and make the change over that version",
+                step.version
+            )));
+        }
+
         let secrets = Secrets::of_project(tx.app(), tx, project_id)?;
         let (title, instruction, notices) = checked(&input.title, &input.instruction, &secrets, None)?;
         change_text(tx, id, &title, &instruction)?;
@@ -856,8 +977,11 @@ fn as_saved(text: &str) -> String {
     normalise(text, &Secrets::default()).0
 }
 
-/// What the library of project `key` holds like each candidate (`similarity`): up to
-/// `MAX_MATCHES` of its steps, most alike first, and its login step when the candidate signs in.
+/// What the library of project `key` holds like each candidate (`Boilerplate::similarity`, the
+/// project's boilerplate told from its library and the candidates together): up to `MAX_MATCHES`
+/// of its steps, most alike first, and its login step when the candidate signs in; and up to
+/// `MAX_MATCHES` of the candidates before it in the same request that are alike, as they would be
+/// saved as steps of their own side by side otherwise.
 pub fn similar_steps(app: &App, user: &AuthUser, key: &str, candidates: &[E2eLibraryCandidate]) -> ApiResult<Vec<E2eLibrarySimilar>> {
     if candidates.len() > MAX_CANDIDATES {
         return Err(ApiError::bad_request(format!("At most {MAX_CANDIDATES} steps can be looked for at once")));
@@ -867,33 +991,38 @@ pub fn similar_steps(app: &App, user: &AuthUser, key: &str, candidates: &[E2eLib
     ensure_built_in_on_read(app, user, access.id);
     let steps = app.read(|connection| steps_of(connection, access.id))?;
     let (sign_in, steps): (Vec<E2eLibraryStep>, Vec<E2eLibraryStep>) = steps.into_iter().partition(|step| step.kind == E2eLibraryStepKind::SignIn);
-    let titles: Vec<HashSet<String>> = steps.iter().map(|step| word_set(&step.title)).collect();
-    let grams: Vec<HashSet<String>> = steps.iter().map(|step| trigrams(&step.instruction)).collect();
     // A candidate is read as far as a step of the library can be long.
     let capped = |text: &str, most: usize| -> String { text.chars().take(most).collect() };
+    let raw: Vec<(String, String)> = candidates.iter().map(|candidate| (capped(&candidate.title, MAX_TITLE_CHARS), capped(&candidate.instruction, MAX_INSTRUCTION_CHARS))).collect();
+    let saved: Vec<(String, String)> = raw.iter().map(|(title, instruction)| (as_saved(title), as_saved(instruction))).collect();
+    let boilerplate = Boilerplate::of(steps.iter().map(|step| (step.title.as_str(), step.instruction.as_str())).chain(saved.iter().map(|(title, instruction)| (title.as_str(), instruction.as_str()))));
+    let sets = |title: &str, instruction: &str| (word_set(title), trigrams(instruction));
+    let library: Vec<(HashSet<String>, HashSet<String>)> = steps.iter().map(|step| sets(&step.title, &step.instruction)).collect();
+    let looked_for: Vec<(HashSet<String>, HashSet<String>)> = saved.iter().map(|(title, instruction)| sets(title, instruction)).collect();
+    let score = |a: &(HashSet<String>, HashSet<String>), b: &(HashSet<String>, HashSet<String>)| boilerplate.score(&a.0, &a.1, &b.0, &b.1);
     let rounded = |score: f64| (score * 1000.0).round() / 1000.0;
     let as_match = |step: &E2eLibraryStep, score: f64| E2eLibraryMatch { step_id: step.id, title: step.title.clone(), instruction: step.instruction.clone(), score: rounded(score) };
 
-    Ok(candidates
+    Ok(looked_for
         .iter()
-        .map(|candidate| {
-            let (raw_title, raw_instruction) = (capped(&candidate.title, MAX_TITLE_CHARS), capped(&candidate.instruction, MAX_INSTRUCTION_CHARS));
-            let (title, instruction) = (as_saved(&raw_title), as_saved(&raw_instruction));
-            let (candidate_words, candidate_grams) = (word_set(&title), trigrams(&instruction));
-            let mut scored: Vec<(f64, &E2eLibraryStep)> = steps
-                .iter()
-                .zip(titles.iter().zip(&grams))
-                .map(|(step, (step_words, step_grams))| (jaccard(&candidate_words, step_words).max(dice(&candidate_grams, step_grams)), step))
-                .filter(|(score, _)| *score >= SIMILAR_AT_LEAST)
-                .collect();
+        .enumerate()
+        .map(|(at, candidate)| {
+            let (raw_title, raw_instruction) = &raw[at];
+            let (title, instruction) = &saved[at];
+            let mut scored: Vec<(f64, &E2eLibraryStep)> =
+                steps.iter().zip(&library).map(|(step, sets)| (score(candidate, sets), step)).filter(|(score, _)| *score >= SIMILAR_AT_LEAST).collect();
             scored.sort_by(|(a, a_step), (b, b_step)| b.total_cmp(a).then(a_step.id.cmp(&b_step.id)));
+            let mut earlier: Vec<(f64, usize)> =
+                looked_for[..at].iter().enumerate().map(|(index, other)| (score(candidate, other), index)).filter(|(score, _)| *score >= SIMILAR_AT_LEAST).collect();
+            earlier.sort_by(|(a, a_index), (b, b_index)| b.total_cmp(a).then(a_index.cmp(b_index)));
 
             E2eLibrarySimilar {
                 matches: scored.into_iter().take(MAX_MATCHES).map(|(score, step)| as_match(step, score)).collect(),
                 sign_in: sign_in
                     .first()
-                    .filter(|_| looks_like_sign_in(&raw_title, &raw_instruction))
-                    .map(|step| as_match(step, similarity(&title, &instruction, &step.title, &step.instruction))),
+                    .filter(|_| looks_like_sign_in(raw_title, raw_instruction))
+                    .map(|step| as_match(step, similarity(title, instruction, &step.title, &step.instruction))),
+                alike_in_request: earlier.into_iter().take(MAX_MATCHES).map(|(score, index)| E2eLibraryAlike { index: index as i64, score: rounded(score) }).collect(),
             }
         })
         .collect())
@@ -1089,6 +1218,69 @@ mod tests {
         assert!(unrelated < SIMILAR_AT_LEAST, "{unrelated}");
         let unrelated_polish = similarity("Wyloguj", "Wyloguj się z menu konta", "Dodaj produkt", "Dodaj produkt do koszyka");
         assert!(unrelated_polish < SIMILAR_AT_LEAST, "{unrelated_polish}");
+    }
+
+    /// The steps of `library-boilerplate.json` as (title, instruction).
+    fn boilerplate_fixture() -> (Vec<(String, String)>, Value) {
+        let fixture: Value = serde_json::from_str(include_str!("../tests/fixtures/library-boilerplate.json")).unwrap();
+        let text = |step: &Value| (step["title"].as_str().unwrap().to_string(), step["instruction"].as_str().unwrap().to_string());
+        let library = fixture["library"].as_array().unwrap().iter().map(text).collect();
+
+        (library, fixture)
+    }
+
+    #[test]
+    fn wording_every_step_of_a_project_repeats_does_not_make_different_steps_alike() {
+        let (library, fixture) = boilerplate_fixture();
+        let text = |key: &str| (fixture[key]["title"].as_str().unwrap().to_string(), fixture[key]["instruction"].as_str().unwrap().to_string());
+        let (different, duplicate, near) = (text("different"), text("duplicate"), text("nearDuplicateOfDifferent"));
+        let duplicate_of = fixture["duplicate"]["of"].as_u64().unwrap() as usize;
+        let looked_for = [&different, &duplicate, &near];
+        let boilerplate = Boilerplate::of(library.iter().chain(looked_for).map(|(title, instruction)| (title.as_str(), instruction.as_str())));
+
+        // Compared as they are, the shared wording makes the new step a duplicate of every step (0.62 to 0.69).
+        for (title, instruction) in &library {
+            let plain = similarity(&different.0, &different.1, title, instruction);
+            assert!(plain >= SIMILAR_AT_LEAST, "{title}: {plain}");
+        }
+
+        // Without it, it is like none of them, and the duplicate in other words only like its step.
+        for (at, (title, instruction)) in library.iter().enumerate() {
+            let score = boilerplate.similarity(&different.0, &different.1, title, instruction);
+            assert!(score < 0.3, "{title}: {score}");
+
+            let score = boilerplate.similarity(&duplicate.0, &duplicate.1, title, instruction);
+            if at == duplicate_of {
+                assert!(score >= SIMILAR_AT_LEAST, "{title}: {score}");
+            } else {
+                assert!(score < 0.3, "{title}: {score}");
+            }
+        }
+
+        // Two texts of one request that say the same are alike; the others are not.
+        assert!(boilerplate.similarity(&different.0, &different.1, &near.0, &near.1) >= SIMILAR_AT_LEAST);
+        assert!(boilerplate.similarity(&different.0, &different.1, &duplicate.0, &duplicate.1) < 0.3);
+        // A text is like itself, whatever it shares.
+        assert_eq!(boilerplate.similarity(&library[0].0, &library[0].1, &library[0].0, &library[0].1), 1.0);
+    }
+
+    #[test]
+    fn too_few_texts_tell_no_boilerplate_and_a_text_of_boilerplate_alone_is_still_like_itself() {
+        let texts = [("Cart", "Open the cart"), ("Checkout", "Walk the checkout to the payment page"), ("Order history", "Open the order history")];
+        let few = Boilerplate::of(texts);
+
+        assert!(few.words.is_empty() && few.grams.is_empty());
+        for (a_title, a_instruction) in texts {
+            for (b_title, b_instruction) in texts {
+                assert_eq!(few.similarity(a_title, a_instruction, b_title, b_instruction), similarity(a_title, a_instruction, b_title, b_instruction));
+            }
+        }
+
+        // Every text the same: all of it is boilerplate, and two copies are still duplicates, never 0/0.
+        let same = Boilerplate::of([("Cart", "Open the cart"); MIN_BOILERPLATE_TEXTS]);
+        assert!(!same.grams.is_empty());
+        assert_eq!(same.similarity("Cart", "Open the cart", "Cart", "Open the cart"), 1.0);
+        assert_eq!(same.similarity("", "", "Cart", "Open the cart"), 0.0);
     }
 
     #[test]

@@ -3,4 +3,10 @@
 /**
  * A step's text as a person writes it (`POST /projects/{key}/library/steps`, `PUT /library/steps/{id}`).
  */
-export type E2eLibraryStepInput = { title: string, instruction: string, };
+export type E2eLibraryStepInput = { title: string, instruction: string, 
+/**
+ * For a change (`PUT`): the version of the step the text was written over. A change over a
+ * version that is no longer the latest is refused (409), so that a change made meanwhile is
+ * never lost unseen; left out, the text is saved over whatever version is the latest.
+ */
+version?: number, };

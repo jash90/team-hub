@@ -39,6 +39,9 @@ export (letters, digits, `_`), and one name is not both.
 Secret values are encrypted at rest with the instance key and leave the server in one place
 only: the answer to the runner that claims a job. A secret whose name starts with `E2E_USER_` (in
 any case) is refused (400): a runner gets the test accounts' logins and passwords in such variables.
+Nor is a secret named as a property of `Object.prototype` (`__proto__`, `constructor`, `toString`
+and the others, `settings::OBJECT_PROPERTIES`; TEAM-93): the settings page keeps what a save does to
+the secrets by name in a plain object. One stored before still goes with a removal.
 
 `GET /projects/{key}/suites` (anyone who sees the project) gives what `directory` can be picked
 from: the folders the project's runners found suites in, in its latest 50 lists (see "Listing a
@@ -754,8 +757,12 @@ Tests page, and the save dialog of an exploration's report).
   `GET /projects/{key}/library/steps?q=` lists the steps (login step first, `q` finds those with
   every word in title or instruction, folded as below) with the project's secret names and
   `canEdit`. `POST /projects/{key}/library/steps` `{ title, instruction }` adds one;
-  `GET/PUT/DELETE /library/steps/{id}` reads, changes (a new version, unless the text is the same)
-  and deletes one (with its versions; 409 for the login step, and 409 "This step is used in
+  `GET/PUT/DELETE /library/steps/{id}` reads, changes (a new version, unless the text is the same;
+  `{ title, instruction, version? }`, where `version` is the version the text was written over: a
+  change over one that is no longer the latest is refused with 409 "This step was changed meanwhile
+  and is at version N now…", the change made meanwhile and every version before it staying, TEAM-93;
+  the editor sends the version it opened at and says when another is saved meanwhile, a restore the
+  version it showed; left out, the text goes over the latest) and deletes one (with its versions; 409 for the login step, and 409 "This step is used in
   scenarios of the library (N)…" while a scenario uses it); each step says in `usedIn` how many
   scenarios use it, which the editor warns of ("Used in N scenarios"); `GET /library/steps/{id}/revisions`
   lists its versions, newest first. Restoring a version is a `PUT` of its text: it becomes the newest.
@@ -767,14 +774,24 @@ Tests page, and the save dialog of an exploration's report).
   Texts are folded (lowercase, no diacritics, `ł` as `l`, every run of punctuation and spaces one
   space); the score is the higher of the Jaccard overlap of the titles' words and the Dice
   coefficient of the instructions' character trigrams, and a step is offered from 0.55
-  (`library::SIMILAR_AT_LEAST`). A candidate is read up to the longest title and instruction a step
-  can have.
+  (`library::SIMILAR_AT_LEAST`). Both leave out the project's boilerplate (`library::Boilerplate`,
+  TEAM-93): the title words and instruction trigrams that more than half of the texts at hand share
+  (the library's steps but the login step, and the candidates of the request; told from 4 texts on),
+  such as "Open the page https://…, upload the sample file, click … and check that the downloaded
+  file …", which made different steps of one project score about 0.6. Where leaving it out would
+  leave a text empty, the whole sets are compared, so a text is always like itself. Each answer also
+  holds `alikeInRequest`: up to three candidates before it in the same request that are alike
+  (`{ index, score }`, `index` counted from 0 in the request), which saved side by side would be near
+  duplicates. A candidate is read up to the longest title and instruction a step can have.
 - **Saving an exploration's steps.** On the report, those who edit the project tick steps that
   passed and have an instruction (a selection of its own, apart from "Create issues" and "Create
   scenarios") and press "Save steps to the library (N)" (all such steps when none is ticked). The
   dialog asks `similar` and proposes, per step, "Use the existing step" (the most alike, or the
   login step for a step that types an account's password), "Merge" (an editable text, prefilled
-  from the step merged into, becomes its new version) or "Save as new" (when nothing is alike).
+  from the step merged into, becomes its new version, with the same secret warnings as the editor)
+  or "Save as new" (when nothing is alike). A step alike one before it in the same save says so
+  ("Like step N of this save (P% alike)…") and can be left out ("Leave it out": nothing is sent for
+  it; the dialog saves at least one step).
   `POST /runs/{id}/library-steps` `[{ stepIndex, decision: existing|merge|new, targetStepId?,
   title?, instruction? }]` reads the steps from the run's `explore` record (the run must be an
   exploration, `model::IS_EXPLORATION`, and each step must have passed) and saves them all in one
@@ -1016,7 +1033,12 @@ suite against the project's app, and its run is reported like any run.
   scenarios, newest first, each with its steps (the library step as it is now: kind, title,
   instruction, version) and its latest run, with the project's test accounts, secret names,
   `hasAppUrl` and `canEdit`. `POST /projects/{key}/library/scenarios` and `PUT
-  /library/scenarios/{id}` take `{ name, description?, steps: [{ stepId, account? }] }`: every step
+  /library/scenarios/{id}` take `{ name, description?, steps: [{ stepId, account? }] }`: a name and a
+  description without the value of a project secret or a test account's password (read as a step's
+  text is, `library::Secrets::values_in`; 400 "The name of a scenario cannot hold the value of the
+  secret NAME…" or "…the password of the test account NAME…", naming never the value, TEAM-93: they
+  are shown to everyone who sees the project, and the name goes into the test; `{{NAME}}` there is no
+  secret typed in, which the composer says), every step
   of the project's library (400 "Step N is not in the library of this project"), the login step with
   one of the project's test accounts (400 otherwise) and no other step with one (400 "Step N takes
   no test account…"). `GET/DELETE /library/scenarios/{id}` reads and deletes one (its runs stay with

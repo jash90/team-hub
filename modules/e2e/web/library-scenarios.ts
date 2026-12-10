@@ -203,6 +203,15 @@ export function draftProblems(
   return problems;
 }
 
+/**
+ * The secrets the scenario's own name and description name as `{{NAME}}` (TEAM-93): a secret is
+ * typed in only from a step's instruction, so in them it stays as written, read by anyone who sees
+ * the project. (The value of a secret there the server refuses.)
+ */
+export function secretsInScenarioText(draft: Pick<Draft, 'name' | 'description'>): string[] {
+  return secretNamesIn(`${draft.name}\n${draft.description}`);
+}
+
 /** The secrets the steps name that the project does not have: a run with one is refused. */
 export function missingSecrets(draft: Draft, library: readonly Pick<E2eLibraryStep, 'id' | 'title' | 'instruction'>[], known: readonly string[]): string[] {
   const named = draft.steps.flatMap((step) => {

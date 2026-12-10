@@ -138,6 +138,18 @@ test('a secret that held an account’s user name or password before is marked a
   assert.doesNotMatch(removing, /no longer used by accounts/);
 });
 
+test('a stored secret named as a property every object has reads as set, not as about to change', () => {
+  // `changes.constructor` and `changes.toString` are functions of every object: no change of their own.
+  const html = render(h(Secrets, { stored: ['constructor', 'toString', '__proto__'], former: [], changes: {}, disabled: false, onChange: () => undefined }));
+  assert.equal(html.match(/>set</g)?.length, 3, html);
+  assert.doesNotMatch(html, /will be replaced|will be removed/);
+  assert.match(html, /constructor<\/span>/);
+
+  // Its own change still counts.
+  const removing = render(h(Secrets, { stored: ['constructor'], former: [], changes: Object.fromEntries([['constructor', null]]), disabled: false, onChange: () => undefined }));
+  assert.match(removing, /will be removed/);
+});
+
 test('“Create scenarios” says why it cannot without a repository, in Polish too', () => {
   assert.match(noRepositoryHint(), /go to the project’s repository as a pull request, and it has none/);
 

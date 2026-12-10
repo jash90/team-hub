@@ -158,6 +158,8 @@ export function Secrets({
   const [value, setValue] = useState('');
   const [replacing, setReplacing] = useState<string | null>(null);
   const added = Object.keys(changes).filter((key) => !stored.includes(key) && changes[key] !== null);
+  // A name such as `constructor` is a property every object has: only a change of its own counts.
+  const changeOf = (key: string) => (Object.hasOwn(changes, key) ? changes[key] : undefined);
   const without = (key: string) => Object.fromEntries(Object.entries(changes).filter(([other]) => other !== key));
 
   function add(): void {
@@ -169,7 +171,7 @@ export function Secrets({
   return (
     <div className="e2e-vars">
       {[...stored, ...added].map((key) => {
-        const change = changes[key];
+        const change = changeOf(key);
         const isStored = stored.includes(key);
 
         return (

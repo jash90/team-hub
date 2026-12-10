@@ -596,6 +596,23 @@ fn merged(current: E2eSettings, input: &SettingsInput, known: &[ProjectRepositor
     Ok(settings)
 }
 
+/// The names of the properties of `Object.prototype` (`Object.getOwnPropertyNames(Object.prototype)`
+/// in Node 25), which no secret takes.
+pub const OBJECT_PROPERTIES: [&str; 12] = [
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "__proto__",
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+];
+
 /// Stores, replaces and removes the secrets `changes` names, and leaves the others alone.
 fn save_secrets(app: &App, tx: &Tx, project_id: Id, settings: &E2eSettings, changes: &BTreeMap<String, Option<String>>) -> ApiResult<()> {
     for (name, value) in changes {
@@ -613,6 +630,11 @@ fn save_secrets(app: &App, tx: &Tx, project_id: Id, settings: &E2eSettings, chan
                 return Err(ApiError::bad_request(format!(
                     "{name} cannot name a secret: a runner gets the login and password of each test account in variables that start with E2E_USER_"
                 )));
+            }
+            // The web keeps what a save will do to the secrets by name in a plain object, where such
+            // a name is a property every object has already. One stored before can still go.
+            Some(_) if OBJECT_PROPERTIES.contains(&name.as_str()) => {
+                return Err(ApiError::bad_request(format!("{name} cannot name a secret: every JavaScript object has a property of that name")));
             }
             Some(value) => {
                 checked_value(name, value)?;

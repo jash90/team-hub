@@ -20,7 +20,9 @@ import { useRemote } from '@/session.tsx';
 
 import type { ExploreStep } from './exploration.ts';
 import {
-  choiceOf,
+  alikeInSave,
+  changedMeanwhile,
+  choicesOf,
   decided,
   defaultDecision,
   isComplete,
@@ -30,6 +32,7 @@ import {
   retargeted,
   secretNamesIn,
   secretSegments,
+  stepBody,
   targetsOf,
   unknownSecrets,
   type Decision,
@@ -95,17 +98,23 @@ export function SecretWarnings({ title, instruction, known }: { title: string; i
   );
 }
 
-/** Writes a new step, or changes one (`step`): the change is a new version. */
+/**
+ * Writes a new step, or changes one (`step`, as it is now): the change is a new version of the
+ * version the editor opened at. When someone saved another version meanwhile, the server refuses
+ * the change (409) and the editor stays open with the text written, and says so before that too.
+ */
 function StepEditor({ projectKey, step, known, onClose }: { projectKey: string; step: E2eLibraryStep | null; known: readonly string[]; onClose: () => void }) {
   const [title, setTitle] = useState(step?.title ?? '');
   const [instruction, setInstruction] = useState(step?.instruction ?? '');
+  // The version the text is written over: the step's at opening, not the one a live change brings.
+  const [base] = useState(step?.version ?? null);
   const [busy, run] = useBusy();
 
   function submit(event: FormEvent) {
     event.preventDefault();
 
     void run(async () => {
-      const body = { title, instruction };
+      const body = stepBody(title, instruction, step ? base : null);
       const saved = step ? await api.put<E2eLibrarySaved>(`${BASE}/library/steps/${step.id}`, body) : await api.post<E2eLibrarySaved>(libraryPath(projectKey), body);
       tellNotices(saved.notices);
       onClose();
@@ -129,6 +138,9 @@ function StepEditor({ projectKey, step, known, onClose }: { projectKey: string; 
       <form id="e2e-library-step-form" className="form" onSubmit={submit}>
         {step?.kind === 'sign_in' && <p className="muted">{t('The login step signs in as the test account a scenario names, with its user name and password.')}</p>}
         {step?.kind === 'upload' && <p className="muted">{t('The upload step uploads the test file a scenario names; the runner puts it in fixtures/ of the suite, and the agent is told its path.')}</p>}
+        {step && changedMeanwhile(step, base) && (
+          <p className="e2e-library-warning">{t('Someone saved version {version} of this step meanwhile: your change would be refused. Copy your text, close the editor and open the step again.', { version: step.version })}</p>
+        )}
         {step && step.usedIn > 0 && <p className="e2e-library-warning">{t('Used in {count} scenarios: a change applies to each of them from its next run.', { count: step.usedIn })}</p>}
         <Field label={t('Title')}>
           <input className="input" value={title} maxLength={200} aria-label={t('Title')} onChange={(event) => setTitle(event.target.value)} />
@@ -149,7 +161,7 @@ function StepHistory({ step, canEdit, onClose }: { step: E2eLibraryStep; canEdit
 
   function restore(revision: E2eLibraryRevision): void {
     void run(async () => {
-      const saved = await api.put<E2eLibrarySaved>(`${BASE}/library/steps/${step.id}`, { title: revision.title, instruction: revision.instruction });
+      const saved = await api.put<E2eLibrarySaved>(`${BASE}/library/steps/${step.id}`, { title: revision.title, instruction: revision.instruction, version: step.version });
       tellNotices(saved.notices);
       onClose();
     }, t('Version {version} is the newest again', { version: revision.version }));
@@ -289,11 +301,28 @@ export function LibraryView({ project }: { project: Project }) {
 
 // ---------- saving the steps of an exploration ----------
 
-const DECISION_TEXT: Record<Decision, string> = { existing: 'Use the existing step', merge: 'Merge', new: 'Save as new' };
+const DECISION_TEXT: Record<Decision, string> = { existing: 'Use the existing step', merge: 'Merge', new: 'Save as new', skip: 'Leave it out' };
 
-function ChoiceCard({ step, similar, decision, onChange }: { step: ExploreStep; similar: E2eLibrarySimilar | undefined; decision: StepDecision; onChange: (decision: StepDecision) => void }) {
+export function ChoiceCard({
+  step,
+  similar,
+  alike,
+  known,
+  decision,
+  onChange,
+}: {
+  step: ExploreStep;
+  similar: E2eLibrarySimilar | undefined;
+  /** The steps of the same save it is alike (`alikeInSave`). */
+  alike: { index: number; score: number }[];
+  known: readonly string[];
+  decision: StepDecision;
+  onChange: (decision: StepDecision) => void;
+}) {
   const targets = targetsOf(similar);
   const name = `e2e-library-decision-${step.index}`;
+  // Leaving a step out is offered for one alike another of the same save.
+  const options: Decision[] = alike.length > 0 || decision.decision === 'skip' ? ['existing', 'merge', 'new', 'skip'] : ['existing', 'merge', 'new'];
 
   return (
     <li className="e2e-library-choice">
@@ -302,6 +331,11 @@ function ChoiceCard({ step, similar, decision, onChange }: { step: ExploreStep; 
         <strong>{step.title || t('Step {index}', { index: step.index })}</strong>
       </header>
       <p className="muted">{step.instruction}</p>
+      {alike.map((other) => (
+        <p key={other.index} className="e2e-library-warning">
+          {t('Like step {index} of this save ({percent}% alike): save one of them, or both if they differ.', { index: other.index, percent: Math.round(other.score * 100) })}
+        </p>
+      ))}
       {targets.length === 0 ? (
         <p className="muted">{t('Nothing like it is in the library yet.')}</p>
       ) : (
@@ -324,9 +358,15 @@ function ChoiceCard({ step, similar, decision, onChange }: { step: ExploreStep; 
         </fieldset>
       )}
       <div className="e2e-library-decisions" role="radiogroup" aria-label={t('What to do with step {index}', { index: step.index })}>
-        {(['existing', 'merge', 'new'] as const).map((option) => (
+        {options.map((option) => (
           <label key={option} className="e2e-scenario-option">
-            <input type="radio" name={name} checked={decision.decision === option} disabled={option !== 'new' && targets.length === 0} onChange={() => onChange(decided(step, decision, option, targets))} />
+            <input
+              type="radio"
+              name={name}
+              checked={decision.decision === option}
+              disabled={(option === 'existing' || option === 'merge') && targets.length === 0}
+              onChange={() => onChange(decided(step, decision, option, targets))}
+            />
             <span>{t(DECISION_TEXT[option])}</span>
           </label>
         ))}
@@ -339,6 +379,7 @@ function ChoiceCard({ step, similar, decision, onChange }: { step: ExploreStep; 
           <Field label={t('Merged instruction')}>
             <textarea className="input" rows={3} value={decision.instruction} maxLength={2000} aria-label={t('Merged instruction')} onChange={(event) => onChange({ ...decision, instruction: event.target.value })} />
           </Field>
+          <SecretWarnings title={decision.title} instruction={decision.instruction} known={known} />
         </div>
       )}
     </li>
@@ -352,6 +393,8 @@ function ChoiceCard({ step, similar, decision, onChange }: { step: ExploreStep; 
  */
 export function SaveToLibraryDialog({ run, projectKey, steps, onClose }: { run: E2eRun; projectKey: string; steps: ExploreStep[]; onClose: () => void }) {
   const [similar, setSimilar] = useState<E2eLibrarySimilar[] | null>(null);
+  // The project's secret names, for the warnings of a merged text.
+  const [known, setKnown] = useState<readonly string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [decisions, setDecisions] = useState<Record<number, StepDecision>>({});
   const [busy, start] = useBusy();
@@ -359,10 +402,10 @@ export function SaveToLibraryDialog({ run, projectKey, steps, onClose }: { run: 
   useEffect(() => {
     let current = true;
 
-    api
-      .post<E2eLibrarySimilar[]>(`${libraryPath(projectKey)}/similar`, steps.map((step) => ({ title: step.title, instruction: step.instruction })))
-      .then((found) => {
+    Promise.all([api.post<E2eLibrarySimilar[]>(`${libraryPath(projectKey)}/similar`, steps.map((step) => ({ title: step.title, instruction: step.instruction }))), api.get<E2eLibrary>(libraryPath(projectKey))])
+      .then(([found, library]) => {
         if (current) {
+          setKnown(library.secretNames);
           setSimilar(found);
           setDecisions(Object.fromEntries(steps.map((step, index) => [step.index, defaultDecision(step, found[index])])));
         }
@@ -374,13 +417,15 @@ export function SaveToLibraryDialog({ run, projectKey, steps, onClose }: { run: 
     };
   }, [projectKey, steps]);
 
-  const ready = similar !== null && steps.every((step) => decisions[step.index] && isComplete(decisions[step.index]));
+  const choices = choicesOf(steps, decisions);
+  // At least one step is saved: leaving all of them out is cancelling.
+  const ready = similar !== null && steps.every((step) => decisions[step.index] && isComplete(decisions[step.index])) && choices.length > 0;
 
   function submit(event: FormEvent) {
     event.preventDefault();
 
     void start(async () => {
-      const saved = await api.post<E2eLibraryFromRun>(`${BASE}/runs/${run.id}/library-steps`, steps.map((step) => choiceOf(step, decisions[step.index])));
+      const saved = await api.post<E2eLibraryFromRun>(`${BASE}/runs/${run.id}/library-steps`, choices);
       toast(t('{count} steps are in the library', { count: saved.saved.length }));
       tellNotices(saved.notices);
       onClose();
@@ -396,7 +441,7 @@ export function SaveToLibraryDialog({ run, projectKey, steps, onClose }: { run: 
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
           <Button variant="primary" type="submit" form="e2e-library-save-form" disabled={busy || !ready}>
-            {t('Save {count} steps', { count: steps.length })}
+            {t('Save {count} steps', { count: similar ? choices.length : steps.length })}
           </Button>
         </>
       }
@@ -412,6 +457,8 @@ export function SaveToLibraryDialog({ run, projectKey, steps, onClose }: { run: 
                 key={step.index}
                 step={step}
                 similar={similar[index]}
+                alike={alikeInSave(similar[index], steps)}
+                known={known}
                 decision={decisions[step.index] ?? defaultDecision(step, similar[index])}
                 onChange={(decision) => setDecisions((earlier) => ({ ...earlier, [step.index]: decision }))}
               />

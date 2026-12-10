@@ -614,6 +614,13 @@ export const polish: Record<string, string> = {
   'Use the existing step': 'Użyj istniejącego',
   Merge: 'Scal',
   'Save as new': 'Zapisz jako nowy',
+  'Leave it out': 'Pomiń',
+  'Like step {index} of this save ({percent}% alike): save one of them, or both if they differ.':
+    'Podobny do kroku {index} z tego zapisu ({percent}% podobieństwa): zapisz jeden z nich albo oba, jeśli się różnią.',
+  'Someone saved version {version} of this step meanwhile: your change would be refused. Copy your text, close the editor and open the step again.':
+    'Ktoś w międzyczasie zapisał wersję {version} tego kroku: Twoja zmiana zostałaby odrzucona. Skopiuj swój tekst, zamknij edytor i otwórz krok ponownie.',
+  '{names}: a secret is typed in only from the instruction of a step; in the name and description of a scenario it stays as written, for anyone who sees the project to read.':
+    '{names}: sekret jest wpisywany tylko z polecenia kroku; w nazwie i opisie scenariusza zostaje tak, jak go napisano, do przeczytania dla każdego, kto widzi projekt.',
   'Merged title': 'Scalony tytuł',
   'Merged instruction': 'Scalone polecenie',
   'Save {count} steps': 'Zapisz kroki ({count})',

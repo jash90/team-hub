@@ -107,7 +107,8 @@ async fn steps_of_an_exploration_are_saved_as_decided_and_found_again_as_duplica
         { "title": "Saved account", "instruction": "Sign in with the saved test account" },
     ]);
     let similar = dev.post("/projects/WEB/library/steps/similar", candidates.clone()).await;
-    assert_eq!(similar[0], json!({ "matches": [], "signIn": null }));
+    assert_eq!(similar[0], json!({ "matches": [], "signIn": null, "alikeInRequest": [] }));
+    assert_eq!(similar[1]["alikeInRequest"], json!([]));
     assert_eq!(similar[1]["matches"], json!([]));
     assert_eq!(similar[1]["signIn"]["stepId"].as_i64(), Some(login_id));
 
@@ -393,6 +394,64 @@ async fn every_change_is_a_version_and_an_old_one_comes_back_as_the_newest() {
     dev.delete(&path).await;
     assert_eq!(dev.refused(Method::GET, &path, None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(dev.refused(Method::GET, &format!("{path}/revisions"), None).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_written_over_an_older_version_is_refused_and_the_change_made_meanwhile_stays() {
+    let Hub { app, dev, admin, .. } = hub().await;
+    let id = dev.post("/projects/WEB/library/steps", json!({ "title": "Checkout", "instruction": "Walk the checkout to the payment page" })).await["step"]["id"].as_i64().unwrap();
+    let path = format!("/library/steps/{id}");
+
+    // Both open the step at version 1; the administrator saves first.
+    let first = admin.put_json(&path, json!({ "title": "Checkout", "instruction": "Walk the checkout to the payment page and stop", "version": 1 })).await;
+    assert_eq!(first["step"]["version"], json!(2));
+    let (status, message) = dev.refused(Method::PUT, &path, Some(json!({ "title": "Checkout", "instruction": "Walk the checkout and pay", "version": 1 }))).await;
+    assert_eq!(
+        (status, message.as_str()),
+        (StatusCode::CONFLICT, "This step was changed meanwhile and is at version 2 now: read it again and make the change over that version")
+    );
+
+    // The administrator's text stands, with every version before it; nothing of the refused one is kept.
+    let step = dev.get(&path).await;
+    assert_eq!((step["version"].clone(), step["instruction"].clone(), step["updatedBy"].clone()), (json!(2), json!("Walk the checkout to the payment page and stop"), json!("Ada Admin")));
+    assert_eq!(count(&app, &format!("SELECT count(*) FROM e2e_library_step_revision WHERE step_id = {id}")), 2);
+    assert_eq!(count(&app, &format!("SELECT count(*) FROM e2e_library_step_revision WHERE step_id = {id} AND instruction = 'Walk the checkout and pay'")), 0);
+
+    // Written over the latest version, it is saved; without a version, over whatever is the latest.
+    let second = dev.put_json(&path, json!({ "title": "Checkout", "instruction": "Walk the checkout and pay", "version": 2 })).await;
+    assert_eq!(second["step"]["version"], json!(3));
+    let third = dev.put_json(&path, json!({ "title": "Checkout", "instruction": "Walk the checkout and pay by card" })).await;
+    assert_eq!(third["step"]["version"], json!(4));
+    // A version from the future is no version of it either.
+    assert_eq!(dev.refused(Method::PUT, &path, Some(json!({ "title": "Checkout", "instruction": "x", "version": 9 }))).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_wording_is_no_likeness_and_alike_texts_of_one_request_are_told() {
+    let Hub { dev, .. } = hub().await;
+    let fixture: Value = serde_json::from_str(include_str!("fixtures/library-boilerplate.json")).unwrap();
+    let mut ids = Vec::new();
+
+    for step in fixture["library"].as_array().unwrap() {
+        ids.push(dev.post("/projects/WEB/library/steps", json!({ "title": step["title"], "instruction": step["instruction"] })).await["step"]["id"].as_i64().unwrap());
+    }
+
+    let text = |key: &str| json!({ "title": fixture[key]["title"], "instruction": fixture[key]["instruction"] });
+    let similar = dev.post("/projects/WEB/library/steps/similar", json!([text("different"), text("duplicate"), text("nearDuplicateOfDifferent")])).await;
+
+    // The new step is like no step of the library, though it repeats their wording.
+    assert_eq!(similar[0]["matches"], json!([]), "{similar}");
+    assert_eq!(similar[0]["alikeInRequest"], json!([]));
+    // The duplicate in other words is found, and only its step.
+    let of = fixture["duplicate"]["of"].as_u64().unwrap() as usize;
+    let matched: Vec<i64> = similar[1]["matches"].as_array().unwrap().iter().map(|found| found["stepId"].as_i64().unwrap()).collect();
+    assert_eq!(matched, vec![ids[of]], "{similar}");
+    assert_eq!(similar[1]["alikeInRequest"], json!([]));
+    // The near duplicate of the new step in the same request is told, by its place in the request.
+    assert_eq!(similar[2]["matches"], json!([]), "{similar}");
+    let alike = similar[2]["alikeInRequest"].as_array().unwrap();
+    assert_eq!(alike.iter().map(|found| found["index"].as_i64().unwrap()).collect::<Vec<_>>(), vec![0], "{similar}");
+    assert!(alike[0]["score"].as_f64().unwrap() >= 0.55);
 }
 
 #[tokio::test(flavor = "multi_thread")]
