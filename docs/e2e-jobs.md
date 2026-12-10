@@ -775,8 +775,9 @@ Tests page, and the save dialog of an exploration's report).
   space); the score is the higher of the Jaccard overlap of the titles' words and the Dice
   coefficient of the instructions' character trigrams, and a step is offered from 0.55
   (`library::SIMILAR_AT_LEAST`). Both leave out the project's boilerplate (`library::Boilerplate`,
-  TEAM-93): the title words and instruction trigrams that more than half of the texts at hand share
-  (the library's steps but the login step, and the candidates of the request; told from 4 texts on),
+  TEAM-93): the title words and instruction trigrams that more than half of the other texts at hand
+  share (the library's steps but the login step, and the candidates of the request, less the two
+  compared, so duplicates never make their own wording boilerplate; told from 4 other texts on),
   such as "Open the page https://…, upload the sample file, click … and check that the downloaded
   file …", which made different steps of one project score about 0.6. Where leaving it out would
   leave a text empty, the whole sets are compared, so a text is always like itself. Each answer also

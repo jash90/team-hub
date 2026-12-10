@@ -49,8 +49,8 @@ pub const MAX_CANDIDATES: usize = 200;
 pub const SIMILAR_AT_LEAST: f64 = 0.55;
 /// The most steps of the library offered for one text.
 pub const MAX_MATCHES: usize = 3;
-/// The fewest texts (steps of the library and texts looked for) whose shared wording is told apart
-/// as boilerplate (`Boilerplate`).
+/// The fewest texts (steps of the library and texts looked for), besides the two compared, whose
+/// shared wording is told apart as boilerplate (`Boilerplate`).
 pub const MIN_BOILERPLATE_TEXTS: usize = 4;
 /// The fewest characters of a secret whose value is looked for in a step's text: e2e takes no
 /// shorter static secret (`docs/reference/security.mdx` → "Minimum length"), and a shorter value
@@ -166,54 +166,63 @@ pub fn similarity(a_title: &str, a_instruction: &str, b_title: &str, b_instructi
     word_overlap(a_title, b_title).max(letter_overlap(a_instruction, b_instruction))
 }
 
-/// The words of titles and the trigrams of instructions that more than half of a project's texts
-/// share: the wording every step of it repeats ("Open the page https://…, upload the sample file,
-/// click … and check that the downloaded file …"), which made different steps of one project score
-/// 0.6 alike. Two texts are compared without it (`Boilerplate::similarity`), so they are alike by
-/// what they say of their own. Told only from `MIN_BOILERPLATE_TEXTS` texts on: fewer tell nothing
-/// of a project's wording.
+/// The wording a project's steps repeat ("Open the page https://…, upload the sample file, click …
+/// and check that the downloaded file …"), which made different steps of one project score 0.6
+/// alike: two texts are compared without the title words and instruction trigrams that more than
+/// half of the other texts at hand share (`Boilerplate::similarity`), so they are alike by what
+/// they say of their own. The two compared are left out of the count: duplicates of one another,
+/// however many of the texts they are, never make their own wording boilerplate. Told only when
+/// `MIN_BOILERPLATE_TEXTS` or more other texts are there: fewer tell nothing of a project's wording.
 #[derive(Debug, Clone, Default)]
 pub struct Boilerplate {
-    words: HashSet<String>,
-    grams: HashSet<String>,
+    /// How many of the texts have each title word, and each instruction trigram.
+    words: HashMap<String, usize>,
+    grams: HashMap<String, usize>,
+    /// How many texts there are.
+    texts: usize,
 }
 
 impl Boilerplate {
     /// From the (title, instruction) of every text of the project at hand: its library's steps and
-    /// the texts looked for.
+    /// the texts looked for. Two texts compared later are to be among them.
     pub fn of<'a>(texts: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
-        let mut word_counts: HashMap<String, usize> = HashMap::new();
-        let mut gram_counts: HashMap<String, usize> = HashMap::new();
-        let mut total = 0;
+        let mut counted = Self::default();
 
         for (title, instruction) in texts {
-            total += 1;
+            counted.texts += 1;
 
             for word in word_set(title) {
-                *word_counts.entry(word).or_default() += 1;
+                *counted.words.entry(word).or_default() += 1;
             }
 
             for gram in trigrams(instruction) {
-                *gram_counts.entry(gram).or_default() += 1;
+                *counted.grams.entry(gram).or_default() += 1;
             }
         }
 
-        if total < MIN_BOILERPLATE_TEXTS {
-            return Self::default();
-        }
-
-        let shared = |counts: HashMap<String, usize>| -> HashSet<String> { counts.into_iter().filter(|(_, count)| 2 * count > total).map(|(token, _)| token).collect() };
-
-        Self { words: shared(word_counts), grams: shared(gram_counts) }
+        counted
     }
 
-    /// The two sets without the boilerplate in `common`; as they are when either would be left
+    /// The two sets without what more than half of the other texts share (by `counts`, less the two
+    /// themselves); as they are when there are too few other texts, or when either would be left
     /// empty, so a text of boilerplate alone is still like itself.
-    fn without<'a>(a: &'a HashSet<String>, b: &'a HashSet<String>, common: &'a HashSet<String>) -> (HashSet<&'a String>, HashSet<&'a String>) {
-        let (own_a, own_b): (HashSet<&String>, HashSet<&String>) = (a.difference(common).collect(), b.difference(common).collect());
+    fn without<'a>(&self, a: &'a HashSet<String>, b: &'a HashSet<String>, counts: &HashMap<String, usize>) -> (HashSet<&'a String>, HashSet<&'a String>) {
+        let others = self.texts.saturating_sub(2);
+        let whole = || -> (HashSet<&'a String>, HashSet<&'a String>) { (a.iter().collect(), b.iter().collect()) };
+
+        if others < MIN_BOILERPLATE_TEXTS {
+            return whole();
+        }
+
+        let shared = |token: &String| {
+            let elsewhere = counts.get(token).copied().unwrap_or(0).saturating_sub(usize::from(a.contains(token)) + usize::from(b.contains(token)));
+
+            2 * elsewhere > others
+        };
+        let (own_a, own_b): (HashSet<&String>, HashSet<&String>) = (a.iter().filter(|token| !shared(*token)).collect(), b.iter().filter(|token| !shared(*token)).collect());
 
         if own_a.is_empty() || own_b.is_empty() {
-            (a.iter().collect(), b.iter().collect())
+            whole()
         } else {
             (own_a, own_b)
         }
@@ -222,14 +231,14 @@ impl Boilerplate {
     /// `similarity` of the words of the titles and the trigrams of the instructions, as sets, without
     /// the boilerplate: whole counts, so a score near `SIMILAR_AT_LEAST` comes out the same every time.
     fn score(&self, a_words: &HashSet<String>, a_grams: &HashSet<String>, b_words: &HashSet<String>, b_grams: &HashSet<String>) -> f64 {
-        let (a, b) = Self::without(a_words, b_words, &self.words);
+        let (a, b) = self.without(a_words, b_words, &self.words);
         let titles = jaccard(&a, &b);
-        let (a, b) = Self::without(a_grams, b_grams, &self.grams);
+        let (a, b) = self.without(a_grams, b_grams, &self.grams);
 
         titles.max(dice(&a, &b))
     }
 
-    /// How alike two steps are, from 0 to 1, as `similarity` tells it but without the boilerplate.
+    /// How alike two of the texts are, from 0 to 1, as `similarity` tells it but without the boilerplate.
     pub fn similarity(&self, a_title: &str, a_instruction: &str, b_title: &str, b_instruction: &str) -> f64 {
         self.score(&word_set(a_title), &trigrams(a_instruction), &word_set(b_title), &trigrams(b_instruction))
     }
@@ -1269,7 +1278,6 @@ mod tests {
         let texts = [("Cart", "Open the cart"), ("Checkout", "Walk the checkout to the payment page"), ("Order history", "Open the order history")];
         let few = Boilerplate::of(texts);
 
-        assert!(few.words.is_empty() && few.grams.is_empty());
         for (a_title, a_instruction) in texts {
             for (b_title, b_instruction) in texts {
                 assert_eq!(few.similarity(a_title, a_instruction, b_title, b_instruction), similarity(a_title, a_instruction, b_title, b_instruction));
@@ -1277,10 +1285,36 @@ mod tests {
         }
 
         // Every text the same: all of it is boilerplate, and two copies are still duplicates, never 0/0.
-        let same = Boilerplate::of([("Cart", "Open the cart"); MIN_BOILERPLATE_TEXTS]);
-        assert!(!same.grams.is_empty());
+        let same = Boilerplate::of([("Cart", "Open the cart"); MIN_BOILERPLATE_TEXTS + 2]);
         assert_eq!(same.similarity("Cart", "Open the cart", "Cart", "Open the cart"), 1.0);
         assert_eq!(same.similarity("", "", "Cart", "Open the cart"), 0.0);
+    }
+
+    #[test]
+    fn duplicates_that_are_most_of_the_texts_stay_duplicates() {
+        // A first save: the upload step, one step, and two more of it looked for. They are three of
+        // the four texts, but their wording is no boilerplate of each other.
+        let texts = [
+            ("Wczytaj plik {plik}", "Upload the given file into the page's file input"),
+            ("Change quantity to 3", "Open the cart and change the quantity of the first item to 3"),
+            ("Change quantity to 5", "Open the cart and change the quantity of the first item to 5"),
+            ("Change quantity to 2", "Open the cart and change the quantity of the first item to 2"),
+        ];
+        let boilerplate = Boilerplate::of(texts);
+
+        for (a, b) in [(1, 2), (1, 3), (2, 3)] {
+            let score = boilerplate.similarity(texts[a].0, texts[a].1, texts[b].0, texts[b].1);
+            assert_eq!(score, similarity(texts[a].0, texts[a].1, texts[b].0, texts[b].1));
+            assert!(score >= SIMILAR_AT_LEAST, "{score}");
+        }
+
+        // Among the project's other steps too, more of them than the boilerplate is told from.
+        let (library, _) = boilerplate_fixture();
+        let boilerplate = Boilerplate::of(library.iter().map(|(title, instruction)| (title.as_str(), instruction.as_str())).chain(texts));
+        for (a, b) in [(1, 2), (1, 3), (2, 3)] {
+            let score = boilerplate.similarity(texts[a].0, texts[a].1, texts[b].0, texts[b].1);
+            assert!(score >= SIMILAR_AT_LEAST, "{score}");
+        }
     }
 
     #[test]
