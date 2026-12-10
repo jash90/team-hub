@@ -81,7 +81,7 @@ interface fetches the screens of those only, so one built `web/dist` serves any 
 | Projects kept in step with a system that numbers their issues (TEAM-85) | `fn key_source() -> Option<&dyn KeySource>`. `KeySource::gives_keys`: the other system makes an issue first and gives its number (`App::write_creating`; Jira: a project synced both ways). `KeySource::numbers_elsewhere`: the other system goes on numbering its own issues while those made here are not made there (Jira: a project that only reads Jira, or one synced both ways while the module is switched off for the instance or the project); an issue made here then takes its number from `SEPARATE_RANGE` up (KEY-100000, KEY-100001, ...), never the next of the other system's, which that system would give one of its own. That holds while the other system's own numbers stay below `SEPARATE_RANGE`. It is asked for switched-off modules too, since the tie stays. The range follows the project's `issue_seq`, raised in the transaction that makes the issue, so a number is never given twice, also not one of a deleted issue. Jira's issues that a read left out because an issue made here before has their key are listed in the project's sync status (`GET /api/m/jira/write-back` → `clashes`, from what waits to be read again in `jira_pending`), whoever read the project: a person's import, the worker, or a delivery of Jira's webhooks. |
 | A knowledge base space that sends its changes back to the system it mirrors (TEAM-58) | `fn writes_back(&Connection, space_id)` → true for a space the module syncs both ways (Confluence: two-way sync switched on). The wiki asks through `App::writes_back`: in such a space a mirrored page deleted here is remembered so that a sync does not bring it back, and its delete dialog offers to move it to that system's trash. |
 | Tools for AI agents (MCP) | `fn tools` + `fn call_tool`. |
-| Work on a schedule | `fn task_kinds` (what it can run, with the form for it) and `fn start_task` (run one). See below. |
+| Work on a schedule | `fn task_kinds` (what it can run, with the form for it), `fn start_task` (run one) and `fn task_field_options` (the project's options of a `choice` field). See below. |
 | Background work | `fn start(&App)`: spawn a plain thread; never block the Rayon pool on the network. |
 | Demo data | `fn seed_demo(&App, DemoLanguage)`. See below. |
 
@@ -120,7 +120,11 @@ the id `"<module id>.<name>"`, `module` set to the module's id (the host leaves 
 that is not named after its module), a name and a description, and the `fields` of its
 form. The host draws the form, checks what is saved against it (required, the right type,
 one of the options, a query the tracker understands) and stores it as the task's `config`;
-what the values mean is the module's to check when the task runs.
+what the values mean is the module's to check when the task runs. A field whose options
+depend on the project (its scenarios, its test accounts) is of type `choice`: the module
+lists them in `task_field_options(app, connection, viewer, project, kind, field)` (answer
+`None` for a field that is not yours), the form reads them, and a saved value must be one
+of them (TEAM-26).
 
 `start_task(app, task, actor)` runs one: answer `None` for a kind that is not yours. It is
 called outside any transaction, on a thread of the schedule's, never while the module is
