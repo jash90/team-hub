@@ -77,7 +77,12 @@ impl Module for AgentsModule {
 
     /// The model and key an owner set for the organization's AI work, for an exploration's runner (TEAM-27).
     fn org_model(&self, app: &App, connection: &Connection, org_id: Id) -> Option<ApiResult<hub_app::OrgModel>> {
-        Some(settings::org_model(app, connection, org_id))
+        Some(settings::org_model(app, connection, org_id, None))
+    }
+
+    /// An activity this module does not know (another module's, or a typo) gets the default.
+    fn org_model_for(&self, app: &App, connection: &Connection, org_id: Id, activity: &str) -> Option<ApiResult<hub_app::OrgModel>> {
+        Some(settings::org_model(app, connection, org_id, types::AgentActivity::parse(activity)))
     }
 
     fn model_prices(&self, app: &App, connection: &Connection, org_id: Id, provider: &str, model: &str) -> ApiResult<Option<hub_app::ModelPrices>> {

@@ -24,6 +24,8 @@
 //!   fetch with the catalog ([`Fetched::at`]), which the pickers show as the date of its prices.
 //! - A person may have the catalog fetched again at once ([`refresh`]), for the latest prices,
 //!   but each address is asked at most once a minute that way: anyone in an organization may ask.
+//!   It says how it went ([`Refreshed`], TEAM-12), so that the person is told why the prices did not
+//!   change: asked too soon, another reader fetching it, or OpenRouter not answering.
 //! - One caller at a time fetches each address; while it does, the others are served what is
 //!   kept. When nothing is kept yet, the model pickers are told at once that the catalog is
 //!   being fetched (503, [`FETCHING`]), not that OpenRouter cannot be reached; a save that
@@ -261,27 +263,70 @@ pub fn catalog_waiting(app: &App, api_url: &str) -> ApiResult<Catalog> {
     get(app, api_url, true)
 }
 
+/// How a [`refresh`] went, for the person who asked (TEAM-12): the catalog was fetched now; it
+/// was not asked for, because the last fetch began less than [`REFRESH_AFTER`] ago (`Throttled`)
+/// or another caller is fetching it right now (`Busy`); or OpenRouter was asked and could not be
+/// had, so the catalog kept is served (`Unreachable`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refreshed {
+    Fetched,
+    Throttled,
+    Busy,
+    Unreachable,
+}
+
+/// How a [`get`] came by its catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Got {
+    /// The one kept, without asking.
+    Kept,
+    Fetched,
+    /// Asked, not answered: the one kept.
+    Failed,
+}
+
 /// The catalog fetched again now, for a person who asks for the latest prices; as [`catalog`]
 /// otherwise. When a fetch of this address began less than [`REFRESH_AFTER`] ago, this one
 /// does not ask OpenRouter and serves what [`catalog`] serves: anyone in an organization may
-/// ask, and OpenRouter is not asked on each click.
-pub fn refresh(app: &App, api_url: &str) -> ApiResult<Catalog> {
-    {
+/// ask, and OpenRouter is not asked on each click. Says how it went ([`Refreshed`]).
+pub fn refresh(app: &App, api_url: &str) -> ApiResult<(Catalog, Refreshed)> {
+    // Decided under the one lock: whether this call made the catalog due, and whether another
+    // caller was fetching it then.
+    let (reset, fetching) = {
         let mut catalogs = lock()?;
         let now = Instant::now();
 
-        if let Some(entry) = catalogs.get_mut(&key(app, api_url)) {
-            // A fetch under way began less than a minute ago too: it is never started twice.
-            if entry.asked_at.is_none_or(|asked| now.duration_since(asked) >= REFRESH_AFTER) {
-                entry.fresh_until = now;
-            }
-        }
-    }
+        match catalogs.get_mut(&key(app, api_url)) {
+            Some(entry) => {
+                // A fetch under way began less than a minute ago too: it is never started twice.
+                let due = entry.asked_at.is_none_or(|asked| now.duration_since(asked) >= REFRESH_AFTER);
 
-    get(app, api_url, false)
+                if due {
+                    entry.fresh_until = now;
+                }
+
+                (due, entry.fetching > 0)
+            }
+            None => (true, false),
+        }
+    };
+    let (catalog, got) = get_how(app, api_url, false)?;
+    let refreshed = match got {
+        Got::Fetched => Refreshed::Fetched,
+        Got::Failed => Refreshed::Unreachable,
+        // Made due, yet served the one kept: another caller took the fetch in between.
+        Got::Kept if fetching || reset => Refreshed::Busy,
+        Got::Kept => Refreshed::Throttled,
+    };
+
+    Ok((catalog, refreshed))
 }
 
 fn get(app: &App, api_url: &str, wait: bool) -> ApiResult<Catalog> {
+    get_how(app, api_url, wait).map(|(catalog, _)| catalog)
+}
+
+fn get_how(app: &App, api_url: &str, wait: bool) -> ApiResult<(Catalog, Got)> {
     let key = key(app, api_url);
 
     {
@@ -301,7 +346,7 @@ fn get(app: &App, api_url: &str, wait: bool) -> ApiResult<Catalog> {
             }
 
             if let Some(models) = &entry.models {
-                return Ok(models.clone());
+                return Ok((models.clone(), Got::Kept));
             }
 
             if entry.fetching == 0 {
@@ -330,7 +375,7 @@ fn get(app: &App, api_url: &str, wait: bool) -> ApiResult<Catalog> {
             entry.fresh_until = Instant::now() + FRESH_FOR;
             entry.refused = false;
 
-            Ok(models)
+            Ok((models, Got::Fetched))
         }
         Err(failure) => {
             tracing::warn!("OpenRouter's model list at {api_url}: {failure}");
@@ -338,7 +383,7 @@ fn get(app: &App, api_url: &str, wait: bool) -> ApiResult<Catalog> {
             // Another caller may have fetched it meanwhile: its freshness stands.
             entry.fresh_until = entry.fresh_until.max(Instant::now() + RETRY_AFTER);
 
-            entry.models.clone().ok_or_else(|| entry.missing())
+            entry.models.clone().map(|models| (models, Got::Failed)).ok_or_else(|| entry.missing())
         }
     }
 }

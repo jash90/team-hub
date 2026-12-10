@@ -387,11 +387,24 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   Settings → AI agents (the agents module's settings, `docs/agent-runs.md`), its key, its API
   address, and the model. The suite needs no model of its own, nor the `ai` package; a suite that
   sets one keeps it.
-  - The key goes to runners only once an owner turns on "Hand this key to the runners of
-    explorations" in Settings → AI agents (`exploreKeyToRunners` of the agents settings), which is
-    off until then, also for a key set before explorations took it: the key then reaches, in plain
-    text, the computer of any member who can edit a project (`docs/runners.md`), and the setting
-    says so. While it is off the organization has no key for explorations, as if none were set.
+  - An owner may give explorations a provider and model of their own (TEAM-12, the activity
+    `explore` in "Model for each activity", `docs/agent-runs.md`): every job handed the
+    organization's model (an exploration, the tests made from one, a scenario's run) then gets that
+    provider, its key and that model, and a job's `model` is checked against that provider's models.
+    When that provider's key is removed, explorations fall back to the organization's default. What
+    the job cost is priced at the provider actually handed, and counts toward the same monthly cap.
+  - The key goes to runners only once an owner turns on "Hand the {provider} key to the runners
+    of explorations" on the Explorations row of "Model for each activity" in Settings → AI agents
+    (`exploreKeyToRunners` of the agents settings), which is off until then, also for a key set
+    before explorations took it: the key then reaches, in plain text, the computer of any member
+    who can edit a project (`docs/runners.md`), and the setting says so. While it is off the
+    organization has no key for explorations, as if none were set.
+  - The consent is for the key of the provider explorations ask when it is given, which the
+    setting names (TEAM-12). Agreed while they ask the organization's default, it follows the
+    default, as before; agreed while they ask a provider of their own, it is for that provider.
+    Once explorations ask another provider (assigned one, or falling back to the default when
+    their provider's key is removed), `exploreKeyToRunners` reads false and no key goes until an
+    owner agrees again.
   - `model` names one of the chosen provider's models (400 for any other, or for one of another
     provider); left out, the provider's default model. Naming one when the organization has no key
     for explorations is refused (400): leave it out, and the suite's own model is used.

@@ -1,18 +1,22 @@
 //! How the server carries out runs itself: which model provider, its key and model, which
 //! kinds of run, and how much it may spend in a month.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use hub_app::app::{clear_org_setting, get_org_setting, set_org_setting};
 use hub_app::secrets::{clear_org_secret, get_org_secret, org_secret_hint, set_org_secret};
 use hub_app::{ApiError, ApiResult, App, KnownModel, ModelPrices, OrgModel};
 use hub_core::{double_option, Id};
 use rusqlite::Connection;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::providers::openrouter::{self, Catalog, Fetched};
+use crate::providers::openrouter::{self, Catalog, Fetched, Refreshed};
 use crate::providers::{provider, Model, ProviderInfo, Wire, PROVIDERS};
 use crate::runs::SERVER_RUNNER;
-use crate::types::{AgentModel, AgentProvider, AgentProviderSettings, AgentRunKind, AgentSettings};
+use crate::types::{
+    AgentActivity, AgentActivityModel, AgentCatalogRefresh, AgentModel, AgentModelsRefresh, AgentProvider, AgentProviderSettings, AgentRunKind, AgentSettings,
+};
 
 /// Which provider the server asks. Unset means Anthropic, as before there was a choice.
 const PROVIDER_SETTING: &str = "agents:provider";
@@ -21,9 +25,38 @@ const CAP_SETTING: &str = "agents:monthly_cap_usd";
 /// Whether an exploration's runner is handed the organization's key (TEAM-27). Unset means no:
 /// the key then reaches the computer of any member who may edit a project, so an owner says so.
 const KEY_TO_RUNNERS_SETTING: &str = "agents:explore_key_to_runners";
+/// Whose key that consent is for (TEAM-12): explorations' own provider when an owner agreed while
+/// explorations asked one other than the default. Unset means the organization's default, as
+/// before explorations could have a provider of their own.
+const KEY_TO_RUNNERS_PROVIDER_SETTING: &str = "agents:explore_key_to_runners_provider";
+/// The provider and model an owner gave each activity (TEAM-12), by the activity's name; an
+/// activity left out uses the organization's default.
+const ACTIVITY_MODELS_SETTING: &str = "agents:activity_models";
 
-fn key_to_runners(connection: &Connection, org_id: Id) -> ApiResult<bool> {
-    Ok(get_org_setting::<bool>(connection, org_id, KEY_TO_RUNNERS_SETTING)?.unwrap_or(false))
+/// What an owner assigned one activity: a provider, and one of its models or (none) its default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Assignment {
+    provider: AgentProvider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+}
+
+fn assignments(connection: &Connection, org_id: Id) -> ApiResult<BTreeMap<String, Assignment>> {
+    Ok(get_org_setting(connection, org_id, ACTIVITY_MODELS_SETTING)?.unwrap_or_default())
+}
+
+/// The provider whose key an owner lets explorations' runners have, if any: the one named when
+/// they agreed, else the organization's default. A key of any other provider stays on the server
+/// until an owner agrees again.
+fn key_to_runners(connection: &Connection, org_id: Id) -> ApiResult<Option<AgentProvider>> {
+    if !get_org_setting::<bool>(connection, org_id, KEY_TO_RUNNERS_SETTING)?.unwrap_or(false) {
+        return Ok(None);
+    }
+
+    match get_org_setting::<String>(connection, org_id, KEY_TO_RUNNERS_PROVIDER_SETTING)?.as_deref().and_then(AgentProvider::parse) {
+        Some(agreed) => Ok(Some(agreed)),
+        None => chosen_provider(connection, org_id).map(Some),
+    }
 }
 
 /// The key is sent to this address, so it must be HTTPS (or this machine, for tests).
@@ -60,6 +93,16 @@ fn spent_this_month(app: &App, connection: &Connection, org_id: Id, now: DateTim
     )?;
 
     Ok(runs + app.model_spend(connection, org_id, &month)?)
+}
+
+/// The monthly cap, what has been spent of it this month, and whether that is all of it. Apart
+/// from whether there is a key: an activity on a provider of its own may have one while the
+/// default has none, and the cap holds for it all the same.
+fn spending(app: &App, connection: &Connection, org_id: Id, now: DateTime<Utc>) -> ApiResult<(Option<f64>, f64, bool)> {
+    let cap: Option<f64> = get_org_setting(connection, org_id, CAP_SETTING)?;
+    let spent = spent_this_month(app, connection, org_id, now)?;
+
+    Ok((cap, spent, cap.is_some_and(|cap| spent >= cap)))
 }
 
 fn chosen_provider(connection: &Connection, org_id: Id) -> ApiResult<AgentProvider> {
@@ -141,6 +184,10 @@ pub fn with_cached_catalogs(app: &App, mut settings: AgentSettings) -> AgentSett
 /// kept is old (OpenRouter's needs no key), or with `refresh` fetched again now unless it was
 /// a minute ago ([`openrouter::refresh`]). Fails only when the catalog cannot be had at all.
 pub fn models(app: &App, org_id: Id, id: AgentProvider, refresh: bool) -> ApiResult<Vec<AgentModel>> {
+    if refresh {
+        return refresh_models(app, org_id, id).map(|refreshed| refreshed.models);
+    }
+
     let provider = provider(id);
 
     if !provider.catalog {
@@ -148,9 +195,90 @@ pub fn models(app: &App, org_id: Id, id: AgentProvider, refresh: bool) -> ApiRes
     }
 
     let url = app.read(|connection| api_url(connection, org_id, provider))?;
-    let catalog = if refresh { openrouter::refresh(app, &url)? } else { openrouter::catalog(app, &url)? };
+
+    let catalog = openrouter::catalog(app, &url)?;
 
     Ok(catalog_models(&catalog))
+}
+
+/// A provider's models fetched again now, for the pickers' "refresh prices", with how that went,
+/// so that a person who asked is told why the prices did not change ([`openrouter::refresh`]).
+pub fn refresh_models(app: &App, org_id: Id, id: AgentProvider) -> ApiResult<AgentModelsRefresh> {
+    let provider = provider(id);
+
+    if !provider.catalog {
+        return Ok(AgentModelsRefresh { models: listed_models(provider), outcome: AgentCatalogRefresh::Listed });
+    }
+
+    let url = app.read(|connection| api_url(connection, org_id, provider))?;
+    let (catalog, refreshed) = openrouter::refresh(app, &url)?;
+    let outcome = match refreshed {
+        Refreshed::Fetched => AgentCatalogRefresh::Fetched,
+        Refreshed::Throttled => AgentCatalogRefresh::Throttled,
+        Refreshed::Busy => AgentCatalogRefresh::Busy,
+        Refreshed::Unreachable => AgentCatalogRefresh::Unreachable,
+    };
+
+    Ok(AgentModelsRefresh { models: catalog_models(&catalog), outcome })
+}
+
+/// Each activity's provider and model: the one assigned while it has a key, else the
+/// organization's default (`default`) with `fallsBack` set when one was assigned. A model no
+/// longer on a provider's own list gives way to that provider's default; a catalog's model was
+/// checked when it was saved.
+fn activity_models(connection: &Connection, org_id: Id, providers: &[AgentProviderSettings], default: &AgentProviderSettings, cap_reached: bool) -> ApiResult<Vec<AgentActivityModel>> {
+    let assigned = assignments(connection, org_id)?;
+
+    Ok(AgentActivity::ALL
+        .iter()
+        .map(|&activity| {
+            let assignment = assigned.get(activity.as_str());
+            let own = assignment.and_then(|assignment| providers.iter().find(|settings| settings.id == assignment.provider)).filter(|settings| settings.key_configured);
+            let (effective, model) = match (assignment, own) {
+                (Some(assignment), Some(settings)) => {
+                    let info = provider(settings.id);
+                    let model = assignment.model.clone().filter(|id| info.catalog || info.model(id).is_some()).unwrap_or_else(|| settings.default_model.clone());
+
+                    (settings, model)
+                }
+                _ => (default, default.default_model.clone()),
+            };
+
+            AgentActivityModel {
+                activity,
+                provider: assignment.map(|assignment| assignment.provider),
+                model: assignment.and_then(|assignment| assignment.model.clone()),
+                effective_provider: effective.id,
+                effective_model: model,
+                falls_back: assignment.is_some() && own.is_none(),
+                ready: effective.key_configured && !cap_reached,
+            }
+        })
+        .collect())
+}
+
+/// The provider and model `activity` uses, as [`load`] gives them.
+pub fn activity_model(settings: &AgentSettings, activity: AgentActivity) -> &AgentActivityModel {
+    settings.activity_models.iter().find(|entry| entry.activity == activity).expect("every activity is listed")
+}
+
+/// Whether the server can carry out a run of `kind` now: it takes the kind, the kind's provider
+/// has a key and this month's cap is not spent. None when it can; else why not.
+pub fn refusal_for(settings: &AgentSettings, kind: AgentRunKind) -> Option<ApiError> {
+    let entry = AgentActivity::of_kind(kind).map(|activity| activity_model(settings, activity));
+
+    match entry {
+        Some(entry) if entry.ready => None,
+        Some(_) if held_by_cap(settings, kind) => Some(ApiError::conflict("The server has spent this month's budget for the model")),
+        _ => Some(ApiError::conflict("The server has no key for the model, so nothing would carry this run out")),
+    }
+}
+
+/// Whether runs of `kind` wait for this month's cap alone: their provider has a key, and the cap is spent.
+pub fn held_by_cap(settings: &AgentSettings, kind: AgentRunKind) -> bool {
+    AgentActivity::of_kind(kind).map(|activity| activity_model(settings, activity)).is_some_and(|entry| {
+        !entry.ready && settings.providers.iter().any(|provider| provider.id == entry.effective_provider && provider.key_configured)
+    })
 }
 
 /// The settings of one organization: every organization brings its own keys and pays for its own
@@ -159,13 +287,13 @@ pub fn load(app: &App, connection: &Connection, org_id: Id, owner: bool, now: Da
     let chosen = chosen_provider(connection, org_id)?;
     let providers = PROVIDERS.iter().map(|provider| provider_settings(connection, org_id, provider, owner)).collect::<ApiResult<Vec<_>>>()?;
     let active = providers.iter().find(|settings| settings.id == chosen).cloned().expect("every provider is listed");
-    let monthly_cap_usd: Option<f64> = get_org_setting(connection, org_id, CAP_SETTING)?;
-    let spent_this_month_usd = spent_this_month(app, connection, org_id, now)?;
-    let server_status = match (active.key_configured, monthly_cap_usd) {
+    let (monthly_cap_usd, spent_this_month_usd, cap_reached) = spending(app, connection, org_id, now)?;
+    let server_status = match (active.key_configured, cap_reached) {
         (false, _) => "no_key",
-        (true, Some(cap)) if spent_this_month_usd >= cap => "cap_reached",
+        (true, true) => "cap_reached",
         _ => "ready",
     };
+    let activity_models = activity_models(connection, org_id, &providers, &active, cap_reached)?;
 
     Ok(AgentSettings {
         key_configured: active.key_configured,
@@ -179,7 +307,9 @@ pub fn load(app: &App, connection: &Connection, org_id: Id, owner: bool, now: Da
         monthly_cap_usd,
         spent_this_month_usd: (spent_this_month_usd * 10_000.0).round() / 10_000.0,
         server_status: server_status.to_string(),
-        explore_key_to_runners: key_to_runners(connection, org_id)?,
+        explore_key_to_runners: key_to_runners(connection, org_id)?
+            .is_some_and(|agreed| activity_models.iter().any(|entry| entry.activity == AgentActivity::Explore && entry.effective_provider == agreed)),
+        activity_models,
     })
 }
 
@@ -216,6 +346,28 @@ pub struct SettingsInput {
     #[serde(deserialize_with = "double_option")]
     pub monthly_cap_usd: Option<Option<f64>>,
     pub explore_key_to_runners: Option<bool>,
+    /// Each entry sets one activity's provider and model (TEAM-12); a null provider gives it
+    /// back to the organization's default. Activities left out keep theirs.
+    pub activity_models: Vec<ActivityModelInput>,
+}
+
+/// What an owner sets for one activity: a provider the organization has a key for, and one of its
+/// models, or none for that provider's default.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityModelInput {
+    pub activity: AgentActivity,
+    #[serde(default)]
+    pub provider: Option<AgentProvider>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+impl ActivityModelInput {
+    /// The model named, unless blank.
+    fn model(&self) -> Option<&str> {
+        self.model.as_deref().map(str::trim).filter(|model| !model.is_empty())
+    }
 }
 
 /// Refuses an address the save sets that leads to the server's own network, unless the operator
@@ -236,9 +388,13 @@ pub fn check_addresses(app: &App, input: &SettingsInput) -> ApiResult<()> {
 /// then refuses; a fetch still under way after that wait fails the save with
 /// [`openrouter::FETCHING`], not as if OpenRouter could not be reached.
 pub fn catalog_for_save(app: &App, org_id: Id, input: &SettingsInput) -> ApiResult<Option<Catalog>> {
-    let Some(change) = input.providers.iter().find(|change| provider(change.id).catalog && change.default_model.is_some()) else { return Ok(None) };
-    let provider = provider(change.id);
-    let url = match change.api_url.as_deref().map(str::trim) {
+    let for_default = input.providers.iter().find(|change| provider(change.id).catalog && change.default_model.is_some()).map(|change| change.id);
+    // An activity given a model of a provider with a catalog (TEAM-12) is checked against it too.
+    let for_activity = input.activity_models.iter().filter(|change| change.model().is_some()).find_map(|change| change.provider.filter(|id| provider(*id).catalog));
+    let Some(id) = for_default.or(for_activity) else { return Ok(None) };
+    let provider = provider(id);
+    let set_url = input.providers.iter().filter(|change| change.id == id).find_map(|change| change.api_url.as_deref());
+    let url = match set_url.map(str::trim) {
         Some("") => provider.default_api_url.to_string(),
         Some(url) => clean_api_url(url)?,
         None => app.read(|connection| api_url(connection, org_id, provider))?,
@@ -266,18 +422,54 @@ fn save_provider(app: &App, connection: &Connection, org_id: Id, provider: &Prov
     }
 
     if let Some(id) = input.default_model.as_deref().map(str::trim) {
-        let known = if provider.catalog {
-            let catalog = catalog.ok_or_else(|| ApiError::upstream(format!("{} could not be reached, so the model cannot be checked; try again later", provider.name)))?;
-
-            catalog.iter().find(|model| model.id == id).map(|model| model.id.clone())
-        } else {
-            provider.model(id).map(|model| model.id.to_string())
-        };
-        let known = known.ok_or_else(|| ApiError::bad_request("That is not one of the models the server can use"))?;
-        set_org_setting(connection, org_id, provider.model_setting, &known)?;
+        set_org_setting(connection, org_id, provider.model_setting, &known_model(provider, id, catalog)?)?;
     }
 
     Ok(())
+}
+
+/// Model `id` as `provider` knows it: on its own list, or in its catalog, fetched before the save.
+fn known_model(provider: &ProviderInfo, id: &str, catalog: Option<&Catalog>) -> ApiResult<String> {
+    let known = if provider.catalog {
+        let catalog = catalog.ok_or_else(|| ApiError::upstream(format!("{} could not be reached, so the model cannot be checked; try again later", provider.name)))?;
+
+        catalog.iter().find(|model| model.id == id).map(|model| model.id.clone())
+    } else {
+        provider.model(id).map(|model| model.id.to_string())
+    };
+
+    known.ok_or_else(|| ApiError::bad_request("That is not one of the models the server can use"))
+}
+
+/// Sets the activities' providers and models, after the same save's keys: a provider without a
+/// key in the organization is refused, so that no activity is set up to fall back from the start.
+fn save_activities(connection: &Connection, org_id: Id, changes: &[ActivityModelInput], catalog: Option<&Catalog>) -> ApiResult<()> {
+    if changes.is_empty() {
+        return Ok(());
+    }
+
+    let mut assigned = assignments(connection, org_id)?;
+
+    for change in changes {
+        let Some(id) = change.provider else {
+            assigned.remove(change.activity.as_str());
+            continue;
+        };
+        let provider = provider(id);
+
+        if org_secret_hint(connection, org_id, provider.key_secret)?.is_none() {
+            return Err(ApiError::bad_request(format!("{} has no key in this organization, so no activity can use it; add its key first", provider.name)));
+        }
+
+        let model = change.model().map(|model| known_model(provider, model, catalog)).transpose()?;
+        assigned.insert(change.activity.as_str().to_string(), Assignment { provider: id, model });
+    }
+
+    if assigned.is_empty() {
+        clear_org_setting(connection, org_id, ACTIVITY_MODELS_SETTING)
+    } else {
+        set_org_setting(connection, org_id, ACTIVITY_MODELS_SETTING, &assigned)
+    }
 }
 
 /// `catalog` is what [`catalog_for_save`] fetched before the transaction.
@@ -299,6 +491,8 @@ pub fn save(app: &App, connection: &Connection, org_id: Id, input: &SettingsInpu
         set_org_setting(connection, org_id, PROVIDER_SETTING, &chosen.as_str())?;
     }
 
+    save_activities(connection, org_id, &input.activity_models, catalog)?;
+
     if let Some(kinds) = &input.server_kinds {
         let kinds: Vec<&str> = kinds.iter().filter(|kind| kind.server_can_run()).map(|kind| kind.as_str()).collect();
         set_org_setting(connection, org_id, KINDS_SETTING, &kinds)?;
@@ -313,28 +507,40 @@ pub fn save(app: &App, connection: &Connection, org_id: Id, input: &SettingsInpu
 
     if let Some(hand) = input.explore_key_to_runners {
         set_org_setting(connection, org_id, KEY_TO_RUNNERS_SETTING, &hand)?;
+        // The consent is for the key of explorations' provider as this save leaves it.
+        let settings = load(app, connection, org_id, true, Utc::now())?;
+        let explore = activity_model(&settings, AgentActivity::Explore).effective_provider;
+
+        if hand && explore != settings.provider {
+            set_org_setting(connection, org_id, KEY_TO_RUNNERS_PROVIDER_SETTING, &explore.as_str())?;
+        } else {
+            clear_org_setting(connection, org_id, KEY_TO_RUNNERS_PROVIDER_SETTING)?;
+        }
     }
 
     Ok(())
 }
 
-/// What the server needs to carry out a run. None while it should not take any: no key for the
-/// chosen provider, or this month's cap is spent.
+/// What the server needs to carry out a run of one kind: the provider of the kind's activity
+/// (TEAM-12), with its key, address and model.
 pub struct ServerSetup {
     pub provider: &'static ProviderInfo,
     pub api_key: String,
     pub api_url: String,
-    /// For a provider with a catalog, by its id alone unless the catalog is kept.
+    /// The activity's model: the one assigned, else its provider's default. For a provider with a
+    /// catalog, by its id alone unless the catalog is kept.
     pub default_model: Model,
-    pub kinds: Vec<AgentRunKind>,
     /// The instance's public address, which OpenRouter is told requests come from: only an
     /// https one, as `TEAM_HUB_BASE_URL` left unset means `http://localhost:…`, which is nobody's.
     pub referer: Option<String>,
+    /// The provider assigned to the activity, when it has no key any more and the organization's
+    /// default stands in: the run says so.
+    pub fell_back_from: Option<&'static ProviderInfo>,
 }
 
 impl ServerSetup {
-    /// The model a run asks: the one it names if the provider has it, else the organization's
-    /// default; a model of another provider gets the default too.
+    /// The model a run asks: the one it names if the provider has it, else the activity's model;
+    /// a model of another provider gets the activity's model too.
     ///
     /// With a catalog (OpenRouter) the model must be in it: one the run names is not swapped for
     /// another, and the run fails. OpenRouter's ids are always `vendor/model`, while Claude's and
@@ -360,49 +566,91 @@ impl ServerSetup {
     }
 }
 
-pub fn server_setup(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<Option<ServerSetup>> {
+/// The kinds of run the server may take now for one organization, each with whom it asks.
+pub struct OrgSetup {
+    setups: Vec<(AgentRunKind, ServerSetup)>,
+}
+
+impl OrgSetup {
+    /// The kinds it takes: those turned on whose activity's provider has a key, while this month's
+    /// cap is not spent. Each organization brings its own keys and pays for its own runs.
+    pub fn kinds(&self) -> Vec<AgentRunKind> {
+        self.setups.iter().map(|(kind, _)| *kind).collect()
+    }
+
+    /// Who carries out a run of `kind`.
+    pub fn take(self, kind: AgentRunKind) -> Option<ServerSetup> {
+        self.setups.into_iter().find(|(each, _)| *each == kind).map(|(_, setup)| setup)
+    }
+}
+
+/// The model `id` of `provider` as a run is given it: from its own list, or from the catalog kept.
+fn setup_model(app: &App, provider: &ProviderInfo, api_url: &str, id: &str) -> Model {
+    if provider.catalog {
+        let kept = openrouter::cached(app, api_url).and_then(|catalog| catalog.iter().find(|model| model.id == id).cloned());
+
+        kept.unwrap_or_else(|| Model::unpriced(id))
+    } else {
+        provider.model(id).map(Model::from).unwrap_or_else(|| provider.fallback_model())
+    }
+}
+
+pub fn server_setup(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<OrgSetup> {
+    // For each kind: its provider, key, address, model, and the provider it fell back from.
     let ready = app.read(|connection| {
         let settings = load(app, connection, org_id, true, now)?;
-        let provider = provider(settings.provider);
-        let Some(api_key) = get_org_secret(connection, &app.config.secret_key, org_id, provider.key_secret)? else { return Ok(None) };
+        let mut ready = Vec::new();
 
-        if settings.server_status != "ready" {
-            return Ok(None);
+        for &kind in &settings.server_kinds {
+            let Some(entry) = AgentActivity::of_kind(kind).map(|activity| activity_model(&settings, activity)).filter(|entry| entry.ready) else { continue };
+            let provider = provider(entry.effective_provider);
+            let Some(api_key) = get_org_secret(connection, &app.config.secret_key, org_id, provider.key_secret)? else { continue };
+            let api_url = settings.providers.iter().find(|each| each.id == provider.id).map(|each| each.api_url.clone()).expect("every provider is listed");
+            let fell_back_from = entry.provider.filter(|_| entry.falls_back).map(crate::providers::provider);
+
+            ready.push((kind, provider, api_key, api_url, entry.effective_model.clone(), fell_back_from));
         }
 
-        Ok(Some((provider, api_key, settings)))
+        Ok(ready)
     })?;
-    let Some((provider, api_key, settings)) = ready else { return Ok(None) };
-    let default_model = if provider.catalog {
-        let kept = openrouter::cached(app, &settings.api_url).and_then(|catalog| catalog.iter().find(|model| model.id == settings.default_model).cloned());
-
-        kept.unwrap_or_else(|| Model::unpriced(&settings.default_model))
-    } else {
-        provider.model(&settings.default_model).map(Model::from).unwrap_or_else(|| provider.fallback_model())
-    };
     let base = app.config.base_url.trim().trim_end_matches('/');
+    let referer = base.starts_with("https://").then(|| base.to_string());
+    let setups = ready
+        .into_iter()
+        .map(|(kind, provider, api_key, api_url, model, fell_back_from)| {
+            let default_model = setup_model(app, provider, &api_url, &model);
 
-    Ok(Some(ServerSetup {
-        provider,
-        api_key,
-        api_url: settings.api_url,
-        default_model,
-        kinds: settings.server_kinds,
-        referer: base.starts_with("https://").then(|| base.to_string()),
-    }))
+            (kind, ServerSetup { provider, api_key, api_url, default_model, referer: referer.clone(), fell_back_from })
+        })
+        .collect();
+
+    Ok(OrgSetup { setups })
 }
 
 /// The model the organization chose for its AI work, as another module hands it on
 /// (`Module::org_model`, TEAM-27): the chosen provider, its address, models and default model, and
-/// its key when one is set and an owner lets explorations' runners have it.
-pub fn org_model(app: &App, connection: &Connection, org_id: Id) -> ApiResult<OrgModel> {
-    let settings = load(app, connection, org_id, true, Utc::now())?;
-    let provider = provider(settings.provider);
+/// its key when one is set and an owner lets explorations' runners have it. With an `activity`
+/// (`Module::org_model_for`, TEAM-12), the provider and model of that activity instead: the one
+/// assigned while it has a key, else the organization's default.
+pub fn org_model(app: &App, connection: &Connection, org_id: Id, activity: Option<AgentActivity>) -> ApiResult<OrgModel> {
+    let now = Utc::now();
+    let settings = load(app, connection, org_id, true, now)?;
+    let (provider_id, default_model) = match activity {
+        Some(activity) => {
+            let entry = activity_model(&settings, activity);
+
+            (entry.effective_provider, entry.effective_model.clone())
+        }
+        None => (settings.provider, settings.default_model.clone()),
+    };
+    let provider = provider(provider_id);
+    let api_url = settings.providers.iter().find(|each| each.id == provider_id).map(|each| each.api_url.clone()).expect("every provider is listed");
     let (system_role, max_tokens_field) = match &provider.wire {
         Wire::Messages => (None, None),
         Wire::ChatCompletions(dialect) => (Some(dialect.system_role), Some(dialect.max_tokens_field)),
     };
-    let models = org_models(app, provider, &settings.api_url);
+    let models = org_models(app, provider, &api_url);
+    let (_, _, cap_reached) = spending(app, connection, org_id, now)?;
 
     Ok(OrgModel {
         provider: provider.id.as_str().to_string(),
@@ -413,14 +661,15 @@ pub fn org_model(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Or
         },
         system_role,
         max_tokens_field,
-        api_url: settings.api_url,
-        default_model: settings.default_model,
+        api_url,
+        default_model,
         models,
+        catalog: provider.catalog,
         api_key: match key_to_runners(connection, org_id)? {
-            true => get_org_secret(connection, &app.config.secret_key, org_id, provider.key_secret)?,
-            false => None,
+            Some(agreed) if agreed == provider.id => get_org_secret(connection, &app.config.secret_key, org_id, provider.key_secret)?,
+            _ => None,
         },
-        cap_reached: settings.server_status == "cap_reached",
+        cap_reached,
     })
 }
 

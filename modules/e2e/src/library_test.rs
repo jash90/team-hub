@@ -461,7 +461,7 @@ pub fn start_scenario_run_downloading(
     let app_url = settings.app_url.clone().ok_or_else(|| ApiError::conflict(NO_APP_URL))?;
     let org_id = hub_app::services::orgs::project_org(tx, project_id)?;
 
-    match tx.app().org_model(tx, org_id)? {
+    match tx.app().org_model_for(tx, org_id, crate::jobs::MODEL_ACTIVITY)? {
         Some(org) if org.api_key.is_some() && org.cap_reached => return Err(ApiError::conflict(MODEL_CAP_REACHED)),
         Some(org) if org.api_key.is_some() => {}
         _ => return Err(ApiError::conflict(NO_MODEL)),

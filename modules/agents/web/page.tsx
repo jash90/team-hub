@@ -9,6 +9,7 @@ import { Button, Empty, ErrorNote, Picker, SkeletonRows } from '@/components/ui.
 import { t } from '@/i18n/index.ts';
 import { useRemote, useSession, useStored } from '@/session.tsx';
 
+import { serverState } from './activities.ts';
 import { IntakeDialog, type IntakeStart } from './intake.tsx';
 import { BASE, RunCard, RunnerLine, isFinished, needsPerson, useAgentSettings, useRuns } from './runs.tsx';
 
@@ -115,12 +116,12 @@ export function AgentsPage() {
         <div className="agents-runner-list">
           {settings.data && (
             <div className="agents-runner">
-              <span className={settings.data.serverStatus === 'ready' ? 'agents-dot agents-dot-on' : 'agents-dot'} />
+              <span className={serverState(settings.data) === 'ready' ? 'agents-dot agents-dot-on' : 'agents-dot'} />
               <strong>{t('Server')}</strong>
               <span className="muted">
-                {settings.data.serverStatus === 'ready'
+                {serverState(settings.data) === 'ready'
                   ? settings.data.serverKinds.join(', ')
-                  : settings.data.serverStatus === 'no_key'
+                  : serverState(settings.data) === 'no_key'
                     ? t('no model key is set (Settings → AI agents)')
                     : t('this month’s spending cap is used up')}
               </span>

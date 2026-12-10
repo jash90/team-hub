@@ -126,6 +126,40 @@ test('an exploration takes the organization’s model when an owner set a key, a
   assert.match(modelWarning(kept) ?? '', /not handed to runners: an owner allows it in Settings → AI agents/);
 });
 
+test('an exploration takes the provider and model an owner gave explorations, and falls back when its key is gone (TEAM-12)', () => {
+  const luna = { id: 'gpt-6-luna', name: 'GPT-6 Luna', inputPrice: 0.1, outputPrice: 0.5 };
+  const providers = agents.providers.map((provider) => (provider.id === 'openai' ? { ...provider, keyConfigured: true, models: [luna] } : provider));
+  const entry = { activity: 'explore' as const, provider: 'openai' as const, model: 'gpt-6-luna', effectiveProvider: 'openai' as const, effectiveModel: 'gpt-6-luna', fallsBack: false, ready: true };
+  const assigned = { ...agents, providers, activityModels: [entry] };
+
+  assert.deepEqual(organizationModel(assigned), { provider: 'OpenAI', models: [luna], defaultModel: 'gpt-6-luna' });
+  assert.equal(modelWarning(assigned), null);
+  // The default with no key does not stop explorations that have a provider with one.
+  assert.deepEqual(organizationModel({ ...assigned, keyConfigured: false, serverStatus: 'no_key' })?.provider, 'OpenAI');
+  // The cap holds for them all the same.
+  assert.match(modelWarning({ ...assigned, activityModels: [{ ...entry, ready: false }] }) ?? '', /spent this month’s budget for the model/);
+
+  // Its key removed: the server says it falls back to the organization's default, and so does the dialog.
+  const fallback = { ...agents, activityModels: [{ ...entry, effectiveProvider: 'anthropic' as const, effectiveModel: 'claude-sonnet-5-5', fallsBack: true }] };
+  assert.deepEqual(organizationModel(fallback), { provider: 'Anthropic', models: agents.models, defaultModel: 'claude-sonnet-5-5' });
+});
+
+test('the model explorations were given is offered though OpenRouter’s catalog is not kept, so the dialog shows the model that runs (TEAM-12)', () => {
+  // Until a picker fetched OpenRouter's catalog, the server lists only OpenRouter's own default.
+  const stored = { id: 'anthropic/claude-sonnet-5.5', name: 'anthropic/claude-sonnet-5.5', inputPrice: null, outputPrice: null };
+  const given = { id: 'openai/gpt-6-luna', name: 'openai/gpt-6-luna', inputPrice: null, outputPrice: null, contextLength: null, supportsTools: true, created: null, pricesAsOf: null };
+  const openrouter = { id: 'openrouter' as const, name: 'OpenRouter', keyConfigured: true, keyHint: null, apiUrl: 'https://openrouter.ai/api/v1', defaultModel: stored.id, models: [stored] };
+  const entry = { activity: 'explore' as const, provider: 'openrouter' as const, model: given.id, effectiveProvider: 'openrouter' as const, effectiveModel: given.id, fallsBack: false, ready: true };
+
+  // Explorations given OpenRouter while Anthropic stays the default.
+  const assigned = { ...agents, providers: [...agents.providers, openrouter], activityModels: [entry] };
+  assert.deepEqual(organizationModel(assigned), { provider: 'OpenRouter', models: [given, stored], defaultModel: given.id });
+
+  // OpenRouter is the default too: the same.
+  const chosen = { ...assigned, provider: 'openrouter' as const, defaultModel: stored.id, models: [stored] };
+  assert.deepEqual(organizationModel(chosen), { provider: 'OpenRouter', models: [given, stored], defaultModel: given.id });
+});
+
 test('a member starts an exploration once the app is set; until then an administrator is sent to set it', () => {
   assert.match(render(h(ExploreButton, { project: project('member'), settings })), /<button[^>]*>.*Explore the app<\/button>/);
   assert.doesNotMatch(render(h(ExploreButton, { project: project('member'), settings })), /disabled/);

@@ -526,6 +526,18 @@ impl App {
         Ok(None)
     }
 
+    /// The AI model the organization set up for `activity` (TEAM-12), with its key, from the first
+    /// module switched on that keeps it (`Module::org_model_for`); `None` when none does.
+    pub fn org_model_for(&self, connection: &Connection, org_id: Id, activity: &str) -> ApiResult<Option<crate::module::OrgModel>> {
+        for module in self.enabled_modules() {
+            if let Some(model) = module.org_model_for(self, connection, org_id, activity) {
+                return model.map(Some);
+            }
+        }
+
+        Ok(None)
+    }
+
     /// What a model costs organization `org_id`, from the first module that knows (`Module::model_prices`).
     pub fn model_prices(&self, connection: &Connection, org_id: Id, provider: &str, model: &str) -> ApiResult<Option<crate::module::ModelPrices>> {
         for module in &self.modules {

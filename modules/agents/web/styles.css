@@ -595,6 +595,46 @@
   gap: 6px;
 }
 
+/* "Model for each activity" (TEAM-12): one row per activity, its name, then provider and model. */
+.agents-activities {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.agents-activities h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.agents-activity {
+  display: grid;
+  grid-template-columns: minmax(140px, 220px) 1fr;
+  gap: 6px 12px;
+  align-items: center;
+}
+
+.agents-activity-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.agents-activity-choice > .picker {
+  min-width: 180px;
+}
+
+.agents-activity > .agents-hold,
+.agents-activity > .error-note,
+.agents-activity > .field {
+  grid-column: 2;
+  margin: 0;
+}
+
 .agents-badge {
   display: inline-flex;
   align-items: center;
@@ -921,6 +961,18 @@
 .model-picker-refresh:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+/* What the last "Refresh prices" found (TEAM-12): fetched, or why the prices did not change. */
+.model-picker-note {
+  flex-basis: 100%;
+  color: var(--ink);
+  text-align: right;
+}
+
+/* Kept in place while it has nothing to say (a live region), without a line of its own. */
+.model-picker-note:empty {
+  flex-basis: 0;
 }
 
 .model-picker-list {

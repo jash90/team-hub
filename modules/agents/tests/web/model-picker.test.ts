@@ -170,6 +170,14 @@ test('the closed picker shows the model with its prices and context, or the orga
   assert.match(fallback, />OpenAI: GPT-6 Luna</, 'the default by its name');
   assert.match(fallback, /aria-label="Model: Organization default \(OpenAI: GPT-6 Luna\)"/);
 
+  // Where the default is not the organization's (an activity with a provider of its own, TEAM-12),
+  // the entry says whose it is: on the control, to a screen reader and in the list.
+  const own = picker(null, { orgDefault: 'openai/gpt-6-luna', defaultLabel: 'OpenAI’s default' });
+  assert.match(own, /aria-label="Model: OpenAI’s default \(OpenAI: GPT-6 Luna\)"/);
+  assert.match(own, /<span>OpenAI’s default<\/span>/);
+  assert.doesNotMatch(own, /Organization default/);
+  assert.match(panel(catalog, 'openrouter', { orgDefault: 'openai/gpt-6-luna', defaultName: 'OpenAI: GPT-6 Luna', defaultLabel: 'OpenAI’s default' }), /<span class="model-picker-name-text">OpenAI’s default<\/span>/);
+
   // A model the list does not hold (the catalog not read yet) is shown by its id.
   assert.match(picker('mistral/devstral-3'), />mistral\/devstral-3</);
   assert.doesNotMatch(picker('mistral/devstral-3'), /\$/);
@@ -190,9 +198,13 @@ test('the picker the AI settings disable while they save a pick stays focusable,
 });
 
 // The open picker with nothing typed, as `ModelPicker` gives it to its panel.
-function panel(models: AgentModel[], provider: 'openrouter' | 'anthropic', extra: { sort?: ModelSort; onRefresh?: () => void; refreshing?: boolean } = {}): string {
+function panel(
+  models: AgentModel[],
+  provider: 'openrouter' | 'anthropic',
+  extra: { sort?: ModelSort; onRefresh?: () => void; refreshing?: boolean; refreshNote?: string; orgDefault?: string; defaultName?: string; defaultLabel?: string } = {},
+): string {
   const none = () => undefined;
-  const view = pickerView(models, provider, false, { query: '', vendor: 'all', sort: extra.sort ?? 'name', cursor: 0 });
+  const view = pickerView(models, provider, extra.orgDefault !== undefined, { query: '', vendor: 'all', sort: extra.sort ?? 'name', cursor: 0 });
 
   return render(
     h(ModelPickerPanel, {
@@ -200,11 +212,14 @@ function panel(models: AgentModel[], provider: 'openrouter' | 'anthropic', extra
       provider,
       models,
       value: null,
-      defaultName: '',
+      orgDefault: extra.orgDefault,
+      defaultName: extra.defaultName ?? '',
+      defaultLabel: extra.defaultLabel ?? 'Organization default',
       query: '',
       view,
       onRefresh: extra.onRefresh,
       refreshing: extra.refreshing ?? false,
+      refreshNote: extra.refreshNote,
       search: { current: null },
       list: { current: null },
       onQuery: none,
@@ -236,6 +251,13 @@ test('the open picker of a catalog: a vendor filter with counts, every order wit
   const refreshing = panel(catalog, 'openrouter', { onRefresh: () => undefined, refreshing: true });
   assert.match(refreshing, /<button type="button" class="model-picker-refresh" disabled="">.*Refreshing…<\/button>/);
   assert.match(open, /<span aria-live="polite">6 of 6<\/span>/);
+
+  // What the last refresh found is said beside the button (TEAM-12), not while another runs. The
+  // status is there before it has anything to say, so that a screen reader reads out what comes.
+  const throttled = 'Prices were refreshed less than a minute ago; try again in a minute';
+  assert.match(panel(catalog, 'openrouter', { onRefresh: () => undefined, refreshNote: throttled }), /<span class="model-picker-note" role="status">Prices were refreshed less than a minute ago; try again in a minute<\/span>/);
+  assert.match(panel(catalog, 'openrouter', { onRefresh: () => undefined, refreshing: true, refreshNote: throttled }), /<span class="model-picker-note" role="status"><\/span>/);
+  assert.match(open, /<span class="model-picker-note" role="status"><\/span>/);
 });
 
 test('the open picker of a provider’s own list: no vendor filter, no newest, prices as of a day, no refresh', () => {
@@ -265,7 +287,7 @@ test('every phrase of the picker has its Polish, after openrouter-model-picker�
   );
 });
 
-test('the AI settings, the run dialog and the intake form all pick the model with it, the latter two with the organization’s default', () => {
+test('the AI settings, the run dialog and the intake form all pick the model with it, the latter two with the activity’s model as the default', () => {
   const read = (file: string) => readFileSync(new URL(`../../web/${file}`, import.meta.url), 'utf8');
   const settings = read('settings.tsx');
   const runs = read('runs.tsx');
@@ -284,20 +306,24 @@ test('the AI settings, the run dialog and the intake form all pick the model wit
   assert.match(card, /saveProvider\(\{ defaultModel \}\)/);
   assert.doesNotMatch(card, /orgDefault/);
 
-  // The run dialog and the intake form: null is the organization's default, sent as no model.
+  // The run dialog and the intake form: null is the activity's model (TEAM-12: its own, else the
+  // organization's default), sent as no model.
   const dialog = runs.slice(runs.indexOf('export function StartDialog'), runs.indexOf('export function RunnerLine'));
   assert.match(dialog, /const \[model, setModel\] = useState<string \| null>\(null\);/);
-  assert.match(dialog, /value=\{model\}\n\s+orgDefault=\{settings\.data\.defaultModel\}\n\s+onChange=\{setModel\}/);
+  // An activity with a provider of its own calls the default entry its own, not the organization's.
+  assert.match(dialog, /value=\{model\}\n\s+orgDefault=\{asks\.model\}\n\s+defaultLabel=\{asks\.own \? t\('This activity’s default'\) : undefined\}\n\s+onChange=\{setModel\}/);
   assert.match(dialog, /model: inCode \? null : model,/);
-  assert.match(intake, /value=\{model\}\n\s+orgDefault=\{server\.defaultModel\}\n\s+onChange=\{setModel\}/);
+  assert.match(intake, /value=\{model\}\n\s+orgDefault=\{asks\?\.model \?\? server\.defaultModel\}\n\s+defaultLabel=\{asks\?\.own \? t\('This activity’s default'\) : undefined\}\n\s+onChange=\{setModel\}/);
 
   // Closing hands the focus back to the control, unless a click gave it to something else.
   const picker = readFileSync(new URL('../../web/model-picker.tsx', import.meta.url), 'utf8');
   const close = picker.slice(picker.indexOf('function close()'), picker.indexOf('function choose('));
   assert.match(close, /document\.activeElement === document\.body\) \{\n\s+control\?\.focus\(\);/);
 
-  // The refresh asks the server to fetch the catalog again, and only a catalog has one.
+  // The refresh asks the server to fetch the catalog again, and only a catalog has one; what it
+  // found is said beside the button (TEAM-12).
   const hook = runs.slice(runs.indexOf('export function useProviderModels'), runs.indexOf('function money('));
-  assert.match(hook, /\/providers\/\$\{provider\}\/models\?refresh=true/);
+  assert.match(hook, /api\.post<AgentModelsRefresh>\(`\$\{BASE\}\/providers\/\$\{provider\}\/models\/refresh`\)/);
+  assert.match(hook, /setNote\(\{ source: asked, phrase: refreshPhrase\(refreshed\.outcome\) \}\)/);
   assert.match(hook, /refresh: live \? refresh : undefined/);
 });

@@ -50,6 +50,7 @@ impl Module for ModelKeeper {
             api_url: "https://api.anthropic.com".into(),
             default_model: "claude-sonnet-5-5".into(),
             models: Vec::new(),
+            catalog: false,
             api_key: (!*self.no_key.lock().unwrap()).then(|| KEY.to_string()),
             cap_reached: *self.cap_reached.lock().unwrap(),
         }))

@@ -271,3 +271,30 @@ async fn a_task_says_when_the_spent_cap_leaves_its_runs_in_the_queue() {
     // Nothing started: nothing to say about the queue.
     assert_eq!(run(&mut scene, id).await["result"]["summary"], "Nothing started: 1 of the issues found already have an unfinished run");
 }
+
+/// TEAM-12: triage has a provider of its own with a key while the default has none; the cap holds
+/// for it all the same, and the task says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_says_the_cap_holds_its_runs_when_their_activity_has_a_provider_of_its_own() {
+    let mut scene = scene().await;
+    let settings = json!({ "providers": [{ "id": "openai", "apiKey": "sk-openai-test-key-5678" }], "activityModels": [{ "activity": "triage", "provider": "openai" }], "monthlyCapUsd": 0 });
+    let saved = scene.admin.put("/api/m/agents/settings", settings).await;
+    assert_eq!(saved["serverStatus"], "no_key", "the default, Anthropic, has no key");
+
+    let id = make(&mut scene, run_task("key = WEB-6", json!({}))).await;
+    assert_eq!(
+        run(&mut scene, id).await["result"]["summary"],
+        "This month's spending cap for the server's agent is used up, so the runs wait in the queue. Started 1 run: WEB-6"
+    );
+}
+
+/// With no key anywhere the runs wait for a key, not for the cap: the task does not blame the cap.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_does_not_blame_the_cap_when_no_provider_has_a_key() {
+    let mut scene = scene().await;
+    let saved = scene.admin.put("/api/m/agents/settings", json!({ "monthlyCapUsd": 0 })).await;
+    assert_eq!(saved["serverStatus"], "no_key");
+
+    let id = make(&mut scene, run_task("key = WEB-6", json!({}))).await;
+    assert_eq!(run(&mut scene, id).await["result"]["summary"], "Started 1 run: WEB-6");
+}

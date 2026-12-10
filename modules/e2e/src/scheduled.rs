@@ -163,11 +163,11 @@ fn account_names(connection: &Connection, project_id: Id) -> ApiResult<Vec<Strin
     Ok(crate::settings::load(connection, project_id)?.accounts.into_iter().map(|account| account.name).collect())
 }
 
-/// The models an exploration may name, as the explore dialog offers them: those of the
-/// organization's provider, while it has a key runners may have. None without one, or where the
+/// The models an exploration may name, as the explore dialog offers them: those of the provider
+/// explorations ask (TEAM-12), while it has a key runners may have. None without one, or where the
 /// provider's list is not known ahead: the exploration then takes the provider's default.
 fn models(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Vec<TaskOption>> {
-    Ok(match app.org_model(connection, org_id)? {
+    Ok(match app.org_model_for(connection, org_id, crate::jobs::MODEL_ACTIVITY)? {
         Some(org) if org.api_key.is_some() => org.models.iter().map(|model| option(&model.id, &model.name)).collect(),
         _ => Vec::new(),
     })

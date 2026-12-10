@@ -11,6 +11,7 @@ import { epicTypesKey, loadEpics } from '@/epics.ts';
 import { t } from '@/i18n/index.ts';
 import { useRemote, useSession } from '@/session.tsx';
 
+import { activityProvider } from './activities.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { BASE, RunCard, useAgentSettings, useProviderModels } from './runs.tsx';
 
@@ -37,13 +38,15 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
   const [started, setStarted] = useState<AgentRun | null>(null);
   const [busy, run] = useBusy();
   const server = settings.data;
-  const offered = useProviderModels(server?.provider, server?.apiUrl, server?.models ?? []);
+  // The provider and model of turning a description into issues (TEAM-12): its own, or the default.
+  const asks = server ? activityProvider(server, 'intake') : undefined;
+  const offered = useProviderModels(asks?.provider.id, asks?.provider.apiUrl, asks?.provider.models ?? []);
   // Why the server would refuse the run now; the form says so instead of failing on "Start".
-  const refusal = !server
+  const refusal = !server || !asks
     ? null
-    : server.serverStatus === 'no_key'
+    : !asks.provider.keyConfigured
       ? t('The server has no model key yet. An administrator sets one in Settings → AI agents.')
-      : server.serverStatus !== 'ready'
+      : !asks.ready
         ? t('This month’s spending cap is used up, so nothing more can be handed to the agent until next month, or until an administrator raises the cap in Settings → AI agents.')
         : server.serverKinds.includes('intake')
           ? null
@@ -126,15 +129,17 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
         />
       </Field>
       {server && (
-        <Field label={t('Model')}>
+        <Field label={t('Model')} hint={asks && asks.provider.id !== server.provider ? t('{provider}, as set for this activity in Settings → AI agents.', { provider: asks.provider.name }) : undefined}>
           <ModelPicker
-            provider={server.provider}
+            provider={asks?.provider.id ?? server.provider}
             models={offered.models}
             value={model}
-            orgDefault={server.defaultModel}
+            orgDefault={asks?.model ?? server.defaultModel}
+            defaultLabel={asks?.own ? t('This activity’s default') : undefined}
             onChange={setModel}
             onRefresh={offered.refresh}
             refreshing={offered.refreshing}
+            refreshNote={offered.note}
             label={t('Model')}
           />
           {offered.error && <ErrorNote message={offered.error} />}

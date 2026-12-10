@@ -10,6 +10,7 @@ import { Button } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { useSession } from '@/session.tsx';
 
+import { serverState } from './activities.ts';
 import { RunCard, StartDialog, needsPerson, useAgentSettings, useRuns, type StartPreset } from './runs.tsx';
 
 function presets(): StartPreset[] {
@@ -50,7 +51,7 @@ export function IssuePanel({ issue, reload }: { issue: Issue; reload: () => void
       <div className="section-head">
         <h3>{t('AI agent')}</h3>
       </div>
-      {editable && settings.data?.serverStatus === 'cap_reached' && (
+      {editable && settings.data && serverState(settings.data) === 'cap_reached' && (
         <p className="agents-hold">
           <Icon name="alert" size={14} />
           {t('This month’s spending cap for the server’s agent is used up. What the server carries out waits in the queue until next month, or until an administrator raises the cap in Settings → AI agents.')}

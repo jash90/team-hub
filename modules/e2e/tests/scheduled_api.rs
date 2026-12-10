@@ -15,6 +15,7 @@ use hub_app::services::schedule::{self, NewTask};
 use hub_app::{ApiError, ApiResult, App, KnownModel, ModelPrices, Module, ModuleMeta, OrgModel};
 use hub_core::schedule::{ScheduledTask, TaskFieldType, TaskOption, TaskSlot, TaskState};
 use hub_core::{Id, ProjectRole, Role};
+use hub_mod_e2e::file_chooser::FILE_CHOOSER_HINT;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
@@ -51,6 +52,7 @@ impl Module for ModelKeeper {
                 KnownModel { id: "claude-sonnet-5-5".into(), name: "Claude Sonnet 5.5".into() },
                 KnownModel { id: "claude-opus-5-5".into(), name: "Claude Opus 5.5".into() },
             ],
+            catalog: false,
             api_key: (!*self.no_key.lock().unwrap()).then(|| KEY.to_string()),
             cap_reached: *self.cap_reached.lock().unwrap(),
         }))
@@ -336,7 +338,8 @@ async fn a_scheduled_exploration_is_an_exploration_and_its_task_ends_with_the_fi
     let job_id = job["id"].as_i64().unwrap();
     assert_eq!(
         (job["kind"].as_str(), job["goal"].as_str(), job["session"].as_str(), job["model"].as_str(), job["appUrl"].as_str()),
-        (Some("explore"), Some("Explore the cart like a first-time buyer"), Some("admin"), Some("claude-opus-5-5"), Some(APP_URL))
+        // The runner gets the goal with the file chooser hint after it (TEAM-88).
+        (Some("explore"), Some(format!("Explore the cart like a first-time buyer\n\n{FILE_CHOOSER_HINT}").as_str()), Some("admin"), Some("claude-opus-5-5"), Some(APP_URL))
     );
     // Asked for by the person the task runs as, and remembered as the task's.
     assert_eq!(job["requestedBy"], json!(hub.admin.user.id));

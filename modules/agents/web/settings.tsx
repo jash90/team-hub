@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react';
 
 import { api } from '@/api.ts';
+import type { AgentActivity } from '@/bindings/AgentActivity.ts';
+import type { AgentActivityModel } from '@/bindings/AgentActivityModel.ts';
 import type { AgentInfo } from '@/bindings/AgentInfo.ts';
 import type { AgentProvider } from '@/bindings/AgentProvider.ts';
 import type { AgentProposalKind } from '@/bindings/AgentProposalKind.ts';
@@ -11,12 +13,14 @@ import type { AgentToolInfo } from '@/bindings/AgentToolInfo.ts';
 import type { AgentTrust } from '@/bindings/AgentTrust.ts';
 import type { Project } from '@/bindings/Project.ts';
 import type { JsonValue } from '@/bindings/serde_json/JsonValue.ts';
+import { Icon } from '@/components/icon.tsx';
 import { Button, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, SkeletonRows, SkeletonText, Tag, attempt, copyText, useBusy } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
 
+import { ACTIVITIES, activityChange, activityEntry, assignableProviders, fallbackPhrase, serverState } from './activities.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { hasCatalog } from './models.ts';
 import { BASE, RunnerLine, kindLabel, proposalLabel, useAgentSettings, useProviderModels } from './runs.tsx';
@@ -176,11 +180,11 @@ export function AgentsSettings() {
 const SERVER_KINDS: AgentRunKind[] = ['refine', 'breakdown', 'summarize', 'triage', 'custom', 'intake'];
 
 function statusText(settings: AgentSettings): string {
-  if (settings.serverStatus === 'no_key') {
+  if (serverState(settings) === 'no_key') {
     return t('No model key is set, so runs for the server wait in the queue.');
   }
 
-  if (settings.serverStatus === 'cap_reached') {
+  if (serverState(settings) === 'cap_reached') {
     return t('This month’s spending cap is used up; the server takes no more runs until next month or a higher cap.');
   }
 
@@ -256,7 +260,7 @@ function ServerSettings() {
     <SettingsCard
       title={t('The server’s own agent')}
       lead={t('Work that needs no repository (refining a description, breaking an issue down, summarising, triage) is done by the server itself, with a model of the provider chosen here. It only ever proposes; people decide.')}
-      action={<Tag tone={data.serverStatus === 'ready' ? 'green' : 'amber'}>{data.serverStatus === 'ready' ? t('ready for runs') : t('not taking runs')}</Tag>}
+      action={<Tag tone={serverState(data) === 'ready' ? 'green' : 'amber'}>{serverState(data) === 'ready' ? t('ready for runs') : t('not taking runs')}</Tag>}
     >
       <p className="muted settings-lead">
         {statusText(data)} {t('Spent this month: {spent}', { spent: dollars(data.spentThisMonthUsd) })}
@@ -292,6 +296,7 @@ function ServerSettings() {
               onChange={(defaultModel) => defaultModel !== null && void saveProvider({ defaultModel })}
               onRefresh={offered.refresh}
               refreshing={offered.refreshing}
+              refreshNote={offered.note}
               disabled={busy}
               label={t('Default model')}
             />
@@ -311,15 +316,6 @@ function ServerSettings() {
               </label>
             ))}
           </div>
-          <Field
-            label={t('Explorations')}
-            hint={t('The key goes, in plain text, to the runner of each exploration: the computer of any member who can edit a project, who can then use it outside team-hub and its cap. Leave this off to keep the key on the server.')}
-          >
-            <label className="check">
-              <input type="checkbox" checked={data.exploreKeyToRunners} disabled={busy} onChange={(event) => void save({ exploreKeyToRunners: event.target.checked })} />
-              <span>{t('Hand this key to the runners of explorations')}</span>
-            </label>
-          </Field>
           <Field label={t('Monthly spending cap (US dollars)')} hint={t('Once this month’s runs, and explorations with the organization’s key, have cost this much, the server takes no more runs and no exploration gets the key. Blank means no cap.')}>
             <input className="input input-number" inputMode="decimal" value={cap ?? (data.monthlyCapUsd === null ? '' : String(data.monthlyCapUsd))} onChange={(event) => setCap(event.target.value)} />
           </Field>
@@ -338,7 +334,103 @@ function ServerSettings() {
           </div>
         </form>
       )}
+      <ActivityModels settings={data} admin={admin} onSaved={settings.set} />
     </SettingsCard>
+  );
+}
+
+/** What an activity is called: a kind of run, or explorations. */
+function activityLabel(activity: AgentActivity): string {
+  return activity === 'explore' ? t('Explorations') : kindLabel(activity);
+}
+
+/**
+ * "Model for each activity" (TEAM-12): each activity asks the organization's default, or a
+ * provider of its own with one of its models. Everyone sees whom each asks; owners change it.
+ */
+export function ActivityModels({ settings, admin, onSaved }: { settings: AgentSettings; admin: boolean; onSaved: (settings: AgentSettings) => void }) {
+  return (
+    <section className="agents-activities">
+      <h3>{t('Model for each activity')}</h3>
+      <p className="muted">
+        {t('Each activity asks the organization’s default unless it is given a provider and model of its own. Only a provider with a key can be given; a run that names a model still gets it.')}
+      </p>
+      {ACTIVITIES.map((activity) => (
+        <ActivityRow key={activity} settings={settings} entry={activityEntry(settings, activity)} admin={admin} onSaved={onSaved} />
+      ))}
+    </section>
+  );
+}
+
+function ActivityRow({ settings, entry, admin, onSaved }: { settings: AgentSettings; entry: AgentActivityModel; admin: boolean; onSaved: (settings: AgentSettings) => void }) {
+  const [busy, run] = useBusy();
+  const assigned = entry.provider === null ? undefined : settings.providers.find((provider) => provider.id === entry.provider);
+  const offered = useProviderModels(assigned?.id, assigned?.apiUrl, assigned?.models ?? []);
+  const effective = settings.providers.find((provider) => provider.id === entry.effectiveProvider);
+  const effectiveModel = effective?.models.find((model) => model.id === entry.effectiveModel)?.name ?? entry.effectiveModel;
+  const fallback = fallbackPhrase(entry);
+  const save = (provider: AgentProvider | null, model: string | null) =>
+    run(async () => onSaved(await api.put<AgentSettings>(`${BASE}/settings`, activityChange(entry.activity, provider, model))), t('Saved'));
+  const label = activityLabel(entry.activity);
+  // Only the provider assigned is offered without a key: its key was removed since.
+  const providers = [
+    { value: null, label: t('Organization’s default') },
+    ...assignableProviders(settings, entry).map((provider) => ({ value: provider.id, label: provider.keyConfigured ? provider.name : t('{provider} (no key)', { provider: provider.name }) })),
+  ];
+  const chosen = providers.find((option) => option.value === entry.provider)?.label ?? '';
+
+  return (
+    <div className="agents-activity">
+      <span className="agents-activity-name">{label}</span>
+      <div className="agents-activity-choice">
+        <Picker<AgentProvider | null>
+          value={entry.provider}
+          label={`${t('{activity}: provider', { activity: label })}: ${chosen}`}
+          disabled={!admin || busy}
+          options={providers}
+          onChange={(provider) => void save(provider, null)}
+        />
+        {assigned ? (
+          <ModelPicker
+            provider={assigned.id}
+            models={offered.models}
+            value={entry.model}
+            orgDefault={assigned.defaultModel}
+            defaultLabel={t('{provider}’s default', { provider: assigned.name })}
+            onChange={(model) => void save(assigned.id, model)}
+            onRefresh={offered.refresh}
+            refreshing={offered.refreshing}
+            refreshNote={offered.note}
+            disabled={!admin || busy}
+            label={t('{activity}: model', { activity: label })}
+          />
+        ) : (
+          <span className="muted">{`${effective?.name ?? entry.effectiveProvider} · ${effectiveModel}`}</span>
+        )}
+      </div>
+      {offered.error && <ErrorNote message={offered.error} />}
+      {entry.activity === 'explore' && admin && (
+        // The key handed is that of the provider explorations ask, so the consent names it; once
+        // they ask another, the server reads it as off until an owner agrees again.
+        <Field label={t('Key for explorations')} hint={t('The key goes, in plain text, to the runner of each exploration: the computer of any member who can edit a project, who can then use it outside team-hub and its cap. Leave this off to keep the key on the server.')}>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={settings.exploreKeyToRunners}
+              disabled={busy}
+              onChange={(event) => void run(async () => onSaved(await api.put<AgentSettings>(`${BASE}/settings`, { exploreKeyToRunners: event.target.checked })), t('Saved'))}
+            />
+            <span>{t('Hand the {provider} key to the runners of explorations', { provider: effective?.name ?? entry.effectiveProvider })}</span>
+          </label>
+        </Field>
+      )}
+      {fallback && (
+        <p className="agents-hold">
+          <Icon name="alert" size={14} />
+          {t(fallback, { provider: assigned?.name ?? entry.provider ?? '', model: `${effective?.name ?? entry.effectiveProvider} · ${effectiveModel}` })}
+        </p>
+      )}
+    </div>
   );
 }
 

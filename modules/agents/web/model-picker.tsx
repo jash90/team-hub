@@ -17,9 +17,13 @@ type ModelPickerProps = {
   onChange: (value: string | null) => void;
   /** The organization's default model: the picker then offers it as its first entry, as null. */
   orgDefault?: string;
+  /** What that first entry is called, where its default is not the organization's (TEAM-12). */
+  defaultLabel?: string;
   /** Fetches the list again (a provider with a catalog); without it there is no refresh button. */
   onRefresh?: () => void;
   refreshing?: boolean;
+  /** What the last refresh found, in a few words (TEAM-12): fetched, or why the prices did not change. */
+  refreshNote?: string | null;
   disabled?: boolean;
   label?: string;
 };
@@ -68,10 +72,12 @@ type ModelPickerPanelProps = {
   value: string | null;
   orgDefault?: string;
   defaultName: string;
+  defaultLabel: string;
   query: string;
   view: PickerView;
   onRefresh?: () => void;
   refreshing: boolean;
+  refreshNote?: string | null;
   search: RefObject<HTMLInputElement | null>;
   list: RefObject<HTMLDivElement | null>;
   onQuery: (query: string) => void;
@@ -87,7 +93,7 @@ type ModelPickerPanelProps = {
  * vendor, the orders they can be put in, the count, the date of the prices with a refresh where
  * the list is fetched, and the rows. Its state is the picker's, given in its props.
  */
-export function ModelPickerPanel({ id, provider, models, value, orgDefault, defaultName, query, view, onRefresh, refreshing, search, list, onQuery, onVendor, onSort, onKey, hover, choose }: ModelPickerPanelProps) {
+export function ModelPickerPanel({ id, provider, models, value, orgDefault, defaultName, defaultLabel, query, view, onRefresh, refreshing, refreshNote, search, list, onQuery, onVendor, onSort, onKey, hover, choose }: ModelPickerPanelProps) {
   const { sorts, order, vendors, vendor: chosenVendor, shown, rows, at } = view;
   const asOf = pricesAsOf(models);
 
@@ -143,6 +149,12 @@ export function ModelPickerPanel({ id, provider, models, value, orgDefault, defa
               {refreshing ? t('Refreshing…') : t('Refresh prices')}
             </button>
           )}
+          {/* Kept in place, its text changing: a status that appears with its text may not be read out. */}
+          {onRefresh && (
+            <span className="model-picker-note" role="status">
+              {refreshing ? '' : (refreshNote ?? '')}
+            </span>
+          )}
         </div>
       </div>
       <div ref={list} id={`${id}-list`} className="model-picker-list" role="listbox" aria-label={t('Models')}>
@@ -163,7 +175,7 @@ export function ModelPickerPanel({ id, provider, models, value, orgDefault, defa
               <span className="model-picker-main">
                 <span className="model-picker-name">
                   <span className="model-picker-name-text" title={model?.name}>
-                    {model ? model.name : t('Organization default')}
+                    {model ? model.name : defaultLabel}
                   </span>
                   {model && model.id === orgDefault && <span className="model-picker-default">{t('default')}</span>}
                 </span>
@@ -193,13 +205,16 @@ export function ModelPickerPanel({ id, provider, models, value, orgDefault, defa
  * The keyboard moves through the rows from the search field (arrows, Page Up / Down, Ctrl or Cmd
  * with Home / End), Enter takes one and Escape closes it.
  */
-export function ModelPicker({ provider, models, value, onChange, orgDefault, onRefresh, refreshing = false, disabled, label }: ModelPickerProps) {
+export function ModelPicker({ provider, models, value, onChange, orgDefault, defaultLabel = t('Organization default'), onRefresh, refreshing = false, refreshNote, disabled, label }: ModelPickerProps) {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [query, setQuery] = useState('');
   const [vendor, setVendor] = useState('all');
   const [sort, setSort] = useState<ModelSort>('name');
   const [cursor, setCursor] = useState(0);
+  // A refresh asked while the panel is open: what it found is shown until the panel closes, not
+  // the next time it opens.
+  const [refreshedHere, setRefreshedHere] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const pointer = useRef('');
@@ -209,7 +224,7 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
   const selected = value === null ? undefined : models.find((model) => model.id === value);
   const defaultModel = orgDefault === undefined ? undefined : models.find((model) => model.id === orgDefault);
   const defaultName = defaultModel?.name ?? orgDefault ?? '';
-  const valueText = value === null ? `${t('Organization default')} (${defaultName})` : (selected?.name ?? value);
+  const valueText = value === null ? `${defaultLabel} (${defaultName})` : (selected?.name ?? value);
 
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(`[data-index="${at}"]`)?.scrollIntoView?.({ block: 'nearest' });
@@ -226,6 +241,7 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
     setAnchor(null);
     setQuery('');
     setVendor('all');
+    setRefreshedHere(false);
     // The search field goes with the panel: after a pick or Escape the keyboard goes on from
     // the control, not from the top of the page. A click elsewhere keeps the focus it gave.
     // The control can take it while a pick is saved: it is never `disabled` (see below).
@@ -289,7 +305,7 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
         <span className="picker-value model-picker-value">
           {value === null ? (
             <>
-              <span>{t('Organization default')}</span>
+              <span>{defaultLabel}</span>
               {orgDefault !== undefined && <span className="muted">{defaultName}</span>}
             </>
           ) : (
@@ -311,10 +327,18 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
             value={value}
             orgDefault={orgDefault}
             defaultName={defaultName}
+            defaultLabel={defaultLabel}
             query={query}
             view={view}
-            onRefresh={onRefresh}
+            onRefresh={
+              onRefresh &&
+              (() => {
+                setRefreshedHere(true);
+                onRefresh();
+              })
+            }
             refreshing={refreshing}
+            refreshNote={refreshedHere ? refreshNote : null}
             search={search}
             list={list}
             onQuery={(text) => narrow(() => setQuery(text))}

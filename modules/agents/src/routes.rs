@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::proposals::{self, Decision, Report, Settlement};
 use crate::runs::{self, Claim, Heartbeat, NewEvent, NewRun, RunFilter, RunPatch, AI_LABEL};
 use crate::settings::{self, SettingsInput};
-use crate::types::{AgentModel, AgentProposal, AgentProposalKind, AgentProvider, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunner, AgentSettings, AgentTrust};
+use crate::types::{AgentModel, AgentModelsRefresh, AgentProposal, AgentProposalKind, AgentProvider, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunner, AgentSettings, AgentTrust};
 
 type Reply<T> = ApiResult<Json<T>>;
 
@@ -38,6 +38,7 @@ pub fn router() -> Router<App> {
         .route("/runners/heartbeat", post(heartbeat))
         .route("/settings", get(get_settings).put(put_settings))
         .route("/providers/{id}/models", get(provider_models))
+        .route("/providers/{id}/models/refresh", post(refresh_provider_models))
         .route("/projects/{key}/trust", get(get_trust).put(put_trust))
         .route("/projects/{key}/runs", post(start_project_run))
 }
@@ -144,6 +145,14 @@ async fn provider_models(State(app): State<App>, user: AuthUser, Path(id): Path<
     let provider = AgentProvider::parse(&id).ok_or_else(|| hub_app::ApiError::not_found("Provider"))?;
 
     app.run(move |app| settings::models(app, user.org, provider, query.refresh)).await.map(Json)
+}
+
+/// The pickers' "refresh prices" (TEAM-11, TEAM-12): the models fetched again now, at most once a
+/// minute for each address, with how that went, so that the person is told why nothing changed.
+async fn refresh_provider_models(State(app): State<App>, user: AuthUser, Path(id): Path<String>) -> Reply<AgentModelsRefresh> {
+    let provider = AgentProvider::parse(&id).ok_or_else(|| hub_app::ApiError::not_found("Provider"))?;
+
+    app.run(move |app| settings::refresh_models(app, user.org, provider)).await.map(Json)
 }
 
 async fn get_trust(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<AgentTrust> {
