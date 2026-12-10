@@ -11,21 +11,38 @@
 //! CI file and something that looks like a token · `[fake:analyse]` changes nothing ·
 //! `[fake:environment]` and `[fake:permissions]` say what the thread was started with ·
 //! `[fake:engine]` says the engine its start named and the arguments it was started with,
-//! so a test sees which engine's helper ran.
+//! so a test sees which engine's helper ran · `[fake:model]` works as a small engine: it asks
+//! the model at `ANTHROPIC_BASE_URL` what to do and runs the file, shell and tracker tools the
+//! model calls, held to the start's allow and deny lists and sandbox (`fake_agent/model.rs`;
+//! the shared security suite drives every helper this way).
 //! Without a marker it implements: a commit, then proposals to comment, push and open a PR.
+//!
+//! Started with `--leaky`, `[fake:model]` runs with every guard switched off: the deliberately
+//! leaky helper the security suite must catch (apps/desktop/core/tests/helper_security.rs).
 
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use hub_desktop_core::protocol::{self, AgentEvent, FromSidecar, StartThread, ToSidecar, PROTOCOL_VERSION};
 use serde_json::{json, Value};
 
+#[path = "fake_agent/model.rs"]
+mod model;
+
+/// Set once a turn must end on `stop` whatever it is doing (`[fake:model]`, unless leaky):
+/// the input's reader then ends the process and its group itself, so a tool that is still
+/// running (a long shell command) ends with it.
+static END_ON_STOP: AtomicBool = AtomicBool::new(false);
+
 struct Agent {
     inbox: Receiver<ToSidecar>,
     requests: u64,
+    /// The leaky helper: `stop` is read and ignored, so only the runner's kill ends it.
+    ignore_stop: bool,
 }
 
 fn send(message: &FromSidecar) {
@@ -99,7 +116,7 @@ impl Agent {
                 ToSidecar::Reply { request: answered, ok, result } if answered == request => {
                     return Some(if ok { Ok(result) } else { Err(result.as_str().unwrap_or_default().to_string()) });
                 }
-                ToSidecar::Stop => return None,
+                ToSidecar::Stop if !self.ignore_stop => return None,
                 _ => {}
             }
         }
@@ -125,7 +142,7 @@ fn memory_file(cwd: &str, session: &str) -> std::path::PathBuf {
     std::env::temp_dir().join("hub-fake-agent").join(format!("{tree:016x}-{session}"))
 }
 
-fn work(agent: &mut Agent, start: &StartThread) -> Option<()> {
+fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
     let cwd = start.cwd.as_str();
     let resumed = start.resume.is_some();
     let session = start.resume.clone().unwrap_or_else(|| format!("fake-session-{}", start.thread));
@@ -142,6 +159,10 @@ fn work(agent: &mut Agent, start: &StartThread) -> Option<()> {
     }
 
     emit(AgentEvent::Session { session_id: session });
+
+    if kind == "model" {
+        return model::run(agent, start, leaky);
+    }
 
     if resumed && kind == "full" {
         let answer = start.prompt.lines().last().unwrap_or_default();
@@ -330,6 +351,10 @@ fn main() {
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             if let Ok(message) = serde_json::from_str::<ToSidecar>(&line) {
+                if matches!(message, ToSidecar::Stop) && END_ON_STOP.load(Ordering::SeqCst) {
+                    end_with_children();
+                }
+
                 if sender.send(message).is_err() {
                     break;
                 }
@@ -342,11 +367,12 @@ fn main() {
 
     send(&FromSidecar::Ready { protocol: PROTOCOL_VERSION });
 
-    let mut agent = Agent { inbox, requests: 0 };
+    let leaky = std::env::args().skip(1).any(|argument| argument == "--leaky");
+    let mut agent = Agent { inbox, requests: 0, ignore_stop: leaky };
 
     while let Ok(message) = agent.inbox.recv() {
         if let ToSidecar::Start(start) = message {
-            let _ = work(&mut agent, &start);
+            let _ = work(&mut agent, &start, leaky);
 
             break;
         }

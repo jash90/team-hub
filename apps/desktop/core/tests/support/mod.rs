@@ -1385,6 +1385,8 @@ impl Bench {
 pub fn group_alive(pid: u32) -> bool {
     let listing = Command::new("ps").args(["-eo", "pgid=,stat="]).output().unwrap();
 
+    assert!(listing.status.success(), "ps could not list the processes: {}", String::from_utf8_lossy(&listing.stderr));
+
     String::from_utf8_lossy(&listing.stdout).lines().any(|line| {
         let mut fields = line.split_whitespace();
 

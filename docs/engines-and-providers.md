@@ -62,11 +62,18 @@ documents that contract). What it guarantees, and where each guarantee lives:
 | No settings, hooks or MCP servers from disk | `settingSources: []`, `strictMcpConfig: true` (`main.ts:98-99`) |
 | Tracker access only through proposals | an in-process MCP server `team-hub` that relays to the core (`hub-tools.ts`, `main.ts:100`) |
 | No push or PR without a person | `Bash(git push:*)`, `gh`, … denied (`policy.rs:19-41`); `propose_push` / `propose_pull_request` decided in the app |
-| Key only in one process's environment | on a headless runner the helper's environment is built from nothing plus the key (`core/src/threads.rs:312-328`) |
+| Key only in one process's environment | on a headless runner the helper's environment is built from nothing plus the key (`core/src/threads.rs:312-328`); the commands of an unconfined shell see it, and Claude Code's own `CLAUDE_CODE_MESSAGING_TOKEN` (TEAM-41's Environment check) |
+| A stopped turn ends every process it started | the helper aborts the SDK and kills its process group, the runner kills the group too; **not met** for a program the agent starts in the background, which Claude Code's own session for each command takes out of the group (TEAM-41) |
 | Sessions can be resumed | `resume` option (`main.ts:71`), session id from the `init` message (`main.ts:106-108`) |
 
-A second engine is supported only when it meets every row, and TEAM-41 tests every row for
-every engine.
+A second engine is supported only when it meets every row. The security suite of TEAM-41
+(`apps/desktop/core/tests/helper_security.rs`, docs/sidecar-protocol.md § Testing a helper) runs
+the same checks against every helper: nothing asked of a person, only the allow list and tracker
+access only through proposals (Unknown tool, Settings, Push), file tools in the worktree (Files),
+no network in the shell and its writes only in the worktree (Network, Shell files), nothing from
+disk (Settings), no push or PR without a person (Push), the key and the runner's tokens kept
+(Environment, Credentials) and a stopped turn ending its processes (Stop). Resuming a session is
+not a security check; `core/tests/engines.rs` covers it for a helper per engine.
 
 ## Engine: Claude Code (Claude Agent SDK)
 

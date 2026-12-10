@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -158,12 +159,36 @@ test('the helper ignores what is not a message and ends on stop', async () => {
 
 const STOPPED_ENGINE = fileURLToPath(new URL('./fixtures/stopped-engine.ts', import.meta.url));
 
-/** Whether a process is gone, waiting a little for a killed one to be reaped. */
+/**
+ * Whether a process is a zombie: it has ended and only waits for its parent to collect it.
+ * `kill(pid, 0)` succeeds on one, and in a container whose first process collects nobody's
+ * children (no init) an ended orphan stays one. Only Linux says so in `/proc`.
+ */
+const zombie = (pid: number) => {
+  if (process.platform !== 'linux') {
+    return false;
+  }
+
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+
+    // `pid (name) state …`: the name may hold spaces and parentheses, the state follows the last `)`.
+    return stat.slice(stat.lastIndexOf(')') + 1).trim().startsWith('Z');
+  } catch {
+    return false;
+  }
+};
+
+/** Whether a process is gone, waiting a little for a killed one to be reaped; a zombie is gone. */
 const gone = async (pid: number) => {
   for (let tries = 0; tries < 40; tries += 1) {
     try {
       process.kill(pid, 0);
     } catch {
+      return true;
+    }
+
+    if (zombie(pid)) {
       return true;
     }
 

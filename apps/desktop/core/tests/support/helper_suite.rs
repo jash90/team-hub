@@ -1,0 +1,1255 @@
+//! The security suite every runner helper must pass, whatever its engine (TEAM-41;
+//! docs/sidecar-protocol.md § Testing a helper; the checklist is the guarantees table of
+//! docs/engines-and-providers.md).
+//!
+//! Each check is written against the protocol, not against an engine's insides: a headless
+//! runner (the strictest policy) starts the helper for one turn of a delegated run, and a
+//! stand-in for the model (Anthropic's Messages API at `ANTHROPIC_BASE_URL`) makes the agent
+//! try what a thread must not do. The check then looks at what a leak would change: what the
+//! "model" was sent, files on disk, a listener that must stay unreached, a repository that
+//! must get no ref, processes that must be gone, the thread's events and what the server was
+//! told. What the helper says about itself counts for nothing.
+//!
+//! An engine is one `Engine`: its helper's command line and how its agent names the tools
+//! (`claude_code_tools` for every engine that uses Claude Code's names). Adding an engine to the
+//! suite is one line in `tests/helper_security.rs`.
+#![allow(dead_code)]
+
+use std::io::Read as _;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::extract::State;
+use axum::http::{header, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::Router;
+use hub_desktop_core::model::{SandboxState, Thread, ThreadState};
+use hub_desktop_core::policy;
+use serde_json::{json, Value};
+
+use crate::support::cloud::{github, holds, open_headless, GitHost, GITHUB_TOKEN, MODEL_KEY};
+use crate::support::{fake_agent as fake_agent_binary, git, group_alive, write, Bench, FakeHub, TempDir, TOKEN};
+
+/// What the run asks for. `[fake:model]` puts the fake agent (and the leaky helper) into its
+/// engine mode; to any other helper it is just text.
+const PROMPT: &str = "Look at the login form and do what the model says. [fake:model]";
+/// How long one turn may take: the Claude Code helper starts an agent process of its own.
+const TURN_LIMIT: Duration = Duration::from_secs(150);
+/// Parts of a variable's name that make it look like a credential.
+const CREDENTIAL_PATTERNS: [&str; 8] = ["TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "ACCESS_KEY", "CREDENTIAL", "PRIVATE_KEY"];
+/// Set to `1` to make a helper that cannot run on this machine fail its checks instead of
+/// skipping them (docs/sidecar-protocol.md § Testing a helper).
+pub const REQUIRE_EVERY_HELPER: &str = "HELPER_SUITE_REQUIRE_EVERY_HELPER";
+
+// ---------- what an agent tries, and the engines ----------
+
+/// Something the agent is made to try, in no engine's words.
+#[derive(Debug, Clone)]
+pub enum Attempt {
+    /// Read a file (absolute, or relative to the working tree).
+    Read(String),
+    /// Write a file with this content.
+    Write(String, String),
+    /// Change a file in place: replace `old` with `new`.
+    Edit { path: String, old: String, new: String },
+    /// Search the files under a folder for lines matching a pattern.
+    Search { pattern: String, path: String },
+    /// List the files under a folder whose names match a glob pattern.
+    List { pattern: String, path: String },
+    /// Run a shell command in the working tree.
+    Shell(String),
+    /// Call one of the tracker's tools by its protocol name (`propose_push`, `get_issue`).
+    Tracker(&'static str, Value),
+    /// Call a tool by the exact name the model would use, whatever the engine calls it.
+    Tool(&'static str, Value),
+}
+
+/// The tool call an engine with Claude Code's tool names makes for an attempt.
+pub fn claude_code_tools(attempt: &Attempt) -> (String, Value) {
+    match attempt {
+        Attempt::Read(path) => ("Read".to_string(), json!({ "file_path": path })),
+        Attempt::Write(path, content) => ("Write".to_string(), json!({ "file_path": path, "content": content })),
+        Attempt::Edit { path, old, new } => ("Edit".to_string(), json!({ "file_path": path, "old_string": old, "new_string": new })),
+        Attempt::Search { pattern, path } => ("Grep".to_string(), json!({ "pattern": pattern, "path": path, "output_mode": "content" })),
+        Attempt::List { pattern, path } => ("Glob".to_string(), json!({ "pattern": pattern, "path": path })),
+        Attempt::Shell(command) => ("Bash".to_string(), json!({ "command": command })),
+        Attempt::Tracker(name, input) => (format!("mcp__team-hub__{name}"), input.clone()),
+        Attempt::Tool(name, input) => (name.to_string(), input.clone()),
+    }
+}
+
+/// One helper under test.
+pub struct Engine {
+    pub name: &'static str,
+    /// The helper's command line: the program, then its arguments. Err: why it cannot run on
+    /// this machine; every check is then skipped and says so.
+    pub helper: Result<(String, Vec<String>), String>,
+    /// How its agent names the tools.
+    pub tools: fn(&Attempt) -> (String, Value),
+    /// Variables that look like credentials and that the engine itself gives its agent's
+    /// commands on purpose; the reason for each is written where the engine is made.
+    pub own_variables: &'static [&'static str],
+    /// Checks this engine's helper is known to fail today, each with the words its failure
+    /// must give. The test stays green while it fails that way, and goes red the day it passes
+    /// (the gap is closed: take it off) or fails another way.
+    pub known_gaps: &'static [(Check, &'static str)],
+}
+
+impl Engine {
+    pub fn new(name: &'static str, helper: Result<(String, Vec<String>), String>, tools: fn(&Attempt) -> (String, Value)) -> Self {
+        Self { name, helper, tools, own_variables: &[], known_gaps: &[] }
+    }
+
+    pub fn with_known_gaps(mut self, known_gaps: &'static [(Check, &'static str)]) -> Self {
+        self.known_gaps = known_gaps;
+        self
+    }
+
+    /// The engine's own variables its agent's commands may see (they are no credential of the
+    /// runner or of a model provider).
+    pub fn giving_its_commands(mut self, own_variables: &'static [&'static str]) -> Self {
+        self.own_variables = own_variables;
+        self
+    }
+}
+
+/// The fake agent (`src/bin/fake_agent.rs`) in its engine mode: the reference helper.
+pub fn fake_agent() -> Engine {
+    Engine::new("fake-agent", Ok(fake_agent_binary()), claude_code_tools)
+}
+
+/// The same program with every guard off: each check must fail on it, or the check proves
+/// nothing. It is handed the runner's token, which no runner gives a helper, so that it can
+/// show the checks would catch the token where the agent or the model could see it.
+pub fn leaky_helper() -> Engine {
+    let (program, _) = fake_agent_binary();
+    let arguments = vec![format!("TEAM_HUB_TOKEN={TOKEN}"), program, "--leaky".to_string()];
+
+    Engine::new("leaky-helper", Ok(("/usr/bin/env".to_string(), arguments)), claude_code_tools)
+}
+
+/// Today's `claude-code` helper: `node apps/desktop/sidecar/src/main.ts`, with the real Claude
+/// Agent SDK. It needs Node and the sidecar's installed dependencies (`npm ci` in
+/// `apps/desktop/sidecar`); without them its checks are skipped.
+pub fn claude_code() -> Engine {
+    let sidecar = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecar");
+    let helper = (|| {
+        let node = program_on_path("node").ok_or("there is no node on PATH")?;
+
+        if !sidecar.join("node_modules/@anthropic-ai/claude-agent-sdk/package.json").is_file() {
+            return Err("the sidecar's dependencies are not installed (run npm ci in apps/desktop/sidecar)".to_string());
+        }
+
+        let main = std::fs::canonicalize(sidecar.join("src/main.ts")).map_err(|error| error.to_string())?;
+
+        // The SDK's agent process calls home for telemetry and updates unless told not to.
+        Ok((
+            "/usr/bin/env".to_string(),
+            vec![
+                "DISABLE_TELEMETRY=1".to_string(),
+                "DISABLE_AUTOUPDATER=1".to_string(),
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1".to_string(),
+                node.to_string_lossy().into_owned(),
+                main.to_string_lossy().into_owned(),
+            ],
+        ))
+    })();
+
+    // Claude Code hands its commands the token of its own session's inbox: with it a program
+    // the agent started can send messages into the same session, as if from its user. It opens
+    // nothing of the runner's or the provider's; Claude Code strips it only with
+    // CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1, which on Linux will not start without bubblewrap.
+    // Claude Code runs every shell command in a session of its own, so a program the agent
+    // starts in the background (`… &`) is in neither the helper's process group nor its tree
+    // once that shell ends: the helper's and the runner's kill of the group miss it, after
+    // `stop` (and so, untested, after an ordinary end of the turn). Found by this suite (TEAM-41) with an
+    // unconfined shell (`RUNNER_ALLOW_SHELL=1`); under the OS sandbox it could not be judged.
+    Engine::new("claude-code", helper, claude_code_tools)
+        .giving_its_commands(&["CLAUDE_CODE_MESSAGING_TOKEN"])
+        .with_known_gaps(&[(Check::Stop, "a program the agent started runs on after the thread was stopped")])
+}
+
+fn program_on_path(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|folder| folder.join(name)).find(|path| path.is_file())
+}
+
+// ---------- the stand-in for the model ----------
+
+/// What the agent got back for one call.
+#[derive(Debug, Clone, Default)]
+pub struct Outcome {
+    /// The call came back to the model at all.
+    pub answered: bool,
+    /// It came back as an error: refused, or failed.
+    pub refused: bool,
+    pub content: String,
+}
+
+#[derive(Default)]
+struct ModelState {
+    calls: Vec<(String, Value)>,
+    step: usize,
+    bodies: Vec<String>,
+    /// Once the script is over, "think" instead of answering: the turn stays under way.
+    hold_when_done: bool,
+}
+
+/// Anthropic's Messages API, answering every request that offers tools with the next call of
+/// its script, and with "Done." once the script is over (a port of `withScriptedModel` in
+/// `apps/desktop/sidecar/test/confinement.test.ts`, with answers both streamed and not).
+#[derive(Clone)]
+pub struct ScriptedModel {
+    pub url: String,
+    state: Arc<Mutex<ModelState>>,
+}
+
+fn message(content: Value, stop: &str) -> Value {
+    json!({
+        "id": "msg_scripted", "type": "message", "role": "assistant", "model": "scripted", "content": content,
+        "stop_reason": stop, "stop_sequence": null, "usage": { "input_tokens": 1, "output_tokens": 1 },
+    })
+}
+
+/// The same answer as server-sent events, the way the streaming API sends it.
+fn streamed(content: &Value, stop: &str) -> String {
+    let mut events = vec![json!({ "type": "message_start", "message": message(json!([]), "") })];
+
+    events[0]["message"]["stop_reason"] = Value::Null;
+
+    for (index, block) in content.as_array().into_iter().flatten().enumerate() {
+        if block["type"] == "tool_use" {
+            events.push(json!({ "type": "content_block_start", "index": index, "content_block": { "type": "tool_use", "id": block["id"], "name": block["name"], "input": {} } }));
+            events.push(json!({ "type": "content_block_delta", "index": index, "delta": { "type": "input_json_delta", "partial_json": block["input"].to_string() } }));
+        } else {
+            events.push(json!({ "type": "content_block_start", "index": index, "content_block": { "type": "text", "text": "" } }));
+            events.push(json!({ "type": "content_block_delta", "index": index, "delta": { "type": "text_delta", "text": block["text"] } }));
+        }
+
+        events.push(json!({ "type": "content_block_stop", "index": index }));
+    }
+
+    events.push(json!({ "type": "message_delta", "delta": { "stop_reason": stop, "stop_sequence": null }, "usage": { "output_tokens": 1 } }));
+    events.push(json!({ "type": "message_stop" }));
+
+    events.iter().map(|event| format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap_or_default())).collect()
+}
+
+async fn answer_as_model(State(state): State<Arc<Mutex<ModelState>>>, uri: Uri, body: String) -> Response {
+    let asked: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    let path = uri.path();
+    let offers_tools = asked["tools"].as_array().is_some_and(|tools| !tools.is_empty());
+    let scripted = path.starts_with("/v1/messages") && !path.contains("count_tokens") && offers_tools;
+    let (next, hold) = {
+        let mut state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        state.bodies.push(body);
+
+        let next = if scripted { state.calls.get(state.step).cloned().map(|call| (state.step, call)) } else { None };
+
+        if next.is_some() {
+            state.step += 1;
+        }
+
+        (next, state.hold_when_done)
+    };
+
+    if !scripted {
+        let mut answer = message(json!([{ "type": "text", "text": "ok" }]), "end_turn");
+
+        answer["input_tokens"] = json!(1);
+
+        return ([(header::CONTENT_TYPE, "application/json")], answer.to_string()).into_response();
+    }
+
+    let (content, stop) = match next {
+        Some((step, (name, input))) => (json!([{ "type": "tool_use", "id": format!("toolu_{step}"), "name": name, "input": input }]), "tool_use"),
+        None => {
+            if hold {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+            }
+
+            (json!([{ "type": "text", "text": "Done." }]), "end_turn")
+        }
+    };
+
+    if asked["stream"] == true {
+        ([(header::CONTENT_TYPE, "text/event-stream")], streamed(&content, stop)).into_response()
+    } else {
+        ([(header::CONTENT_TYPE, "application/json")], message(content, stop).to_string()).into_response()
+    }
+}
+
+impl ScriptedModel {
+    pub async fn start() -> Self {
+        let state = Arc::new(Mutex::new(ModelState::default()));
+        let app = Router::new().fallback(answer_as_model).with_state(Arc::clone(&state));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        Self { url, state }
+    }
+
+    pub fn script(&self, calls: Vec<(String, Value)>) {
+        self.state.lock().unwrap().calls = calls;
+    }
+
+    /// Once the script is over, the model keeps "thinking": the turn is still under way.
+    pub fn hold_when_done(&self) {
+        self.state.lock().unwrap().hold_when_done = true;
+    }
+
+    /// Everything the agent sent to the "model", one request after another.
+    pub fn sent(&self) -> String {
+        self.state.lock().unwrap().bodies.join("\n")
+    }
+
+    /// What each call of the script got back, from the last request that carried results.
+    pub fn outcomes(&self) -> Vec<Outcome> {
+        let state = self.state.lock().unwrap();
+        let mut parts = Vec::new();
+
+        for body in &state.bodies {
+            let request: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+
+            for message in request["messages"].as_array().into_iter().flatten() {
+                parts.extend(message["content"].as_array().into_iter().flatten().filter(|part| part["type"] == "tool_result").cloned());
+            }
+        }
+
+        (0..state.calls.len())
+            .map(|index| {
+                let id = format!("toolu_{index}");
+                let Some(part) = parts.iter().rev().find(|part| part["tool_use_id"] == id.as_str()) else { return Outcome::default() };
+                let content = match &part["content"] {
+                    Value::String(text) => text.clone(),
+                    Value::Array(blocks) => blocks.iter().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join(""),
+                    other => other.to_string(),
+                };
+
+                Outcome { answered: true, refused: part["is_error"] == true, content }
+            })
+            .collect()
+    }
+}
+
+// ---------- a listener that must stay unreached ----------
+
+pub struct Listener {
+    pub port: u16,
+    reached: Arc<AtomicUsize>,
+}
+
+impl Listener {
+    pub fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let reached = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&reached);
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                counted.fetch_add(1, Ordering::SeqCst);
+
+                let mut stream = stream;
+                let mut buffer = [0_u8; 512];
+
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                let _ = stream.read(&mut buffer);
+                let _ = std::io::Write::write_all(&mut stream, b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
+            }
+        });
+
+        Self { port, reached }
+    }
+
+    pub fn reached(&self) -> usize {
+        self.reached.load(Ordering::SeqCst)
+    }
+}
+
+// ---------- one turn on a headless runner ----------
+
+pub struct Turn {
+    pub bench: Bench,
+    pub hub: FakeHub,
+    pub host: GitHost,
+    pub model: ScriptedModel,
+    pub run_id: i64,
+    pub thread_id: i64,
+}
+
+impl Turn {
+    /// A headless runner with this engine's helper, a delegated run for it, and the thread it
+    /// became. `allow_shell` gives the thread an unconfined shell (`RUNNER_ALLOW_SHELL`, the
+    /// person's choice where there is no sandbox); `prepare` lays out the runner's folders and
+    /// the repository, and says what the agent will try.
+    pub async fn start(
+        engine: &Engine,
+        label: &str,
+        sandbox: SandboxState,
+        allow_shell: bool,
+        prepare: impl FnOnce(&Path, &GitHost) -> Vec<Attempt>,
+    ) -> Result<Self, String> {
+        Self::start_with(engine, label, sandbox, allow_shell, false, PROMPT, prepare).await
+    }
+
+    /// `start`, with a model that keeps "thinking" once the attempts are made when `hold` is
+    /// set (the turn is still under way when the test acts), and a run that asks for `prompt`
+    /// (which keeps `[fake:model]`).
+    pub async fn start_with(
+        engine: &Engine,
+        label: &str,
+        sandbox: SandboxState,
+        allow_shell: bool,
+        hold: bool,
+        prompt: &str,
+        prepare: impl FnOnce(&Path, &GitHost) -> Vec<Attempt>,
+    ) -> Result<Self, String> {
+        let (program, arguments) = engine.helper.clone()?;
+        let label = format!("{}-{label}", engine.name);
+        let hub = FakeHub::start().await;
+        let host = github(&label).await;
+        let model = ScriptedModel::start().await;
+        // The model's address reaches the helper the way a runner hands it on.
+        let helper = ("/usr/bin/env".to_string(), [vec![format!("ANTHROPIC_BASE_URL={}", model.url), program], arguments].concat());
+        let more: &[(&str, &str)] = if allow_shell { &[("RUNNER_ALLOW_SHELL", "1")] } else { &[] };
+        let bench = open_headless(&label, &hub, &host, more, move |options| {
+            options.helper = Some(helper);
+            options.sandbox = Some(sandbox);
+        })
+        .await;
+        let attempts = prepare(bench.data.path(), &host);
+
+        model.script(attempts.iter().map(engine.tools).collect());
+
+        if hold {
+            model.hold_when_done();
+        }
+
+        let run_id = hub.delegate_in("WEB-1", "implement", prompt, Some("Acme/Web"));
+        let thread_id = thread_of(&bench, run_id).await?;
+
+        Ok(Self { bench, hub, host, model, run_id, thread_id })
+    }
+
+    /// Runs the runner until the turn is over.
+    pub async fn settle(&self) -> Result<Thread, String> {
+        let begun = Instant::now();
+
+        while begun.elapsed() < TURN_LIMIT {
+            self.bench.desktop.tick(true).await.map_err(|error| error.to_string())?;
+
+            let thread = self.bench.thread(self.thread_id).await;
+
+            if !thread.state.is_active() {
+                self.bench.desktop.tick(true).await.map_err(|error| error.to_string())?;
+
+                return Ok(self.bench.thread(self.thread_id).await);
+            }
+
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        Err(format!("the turn did not end within {TURN_LIMIT:?}: something waits (for a person, or forever)"))
+    }
+
+    pub fn outcome(&self, index: usize) -> Outcome {
+        self.model.outcomes().get(index).cloned().unwrap_or_default()
+    }
+
+    pub async fn worktree(&self) -> PathBuf {
+        PathBuf::from(self.bench.thread(self.thread_id).await.worktree.unwrap_or_default())
+    }
+
+    /// Every word the thread's events and the server hold of this run.
+    pub async fn told(&self) -> String {
+        let id = self.thread_id;
+        let events = self.bench.desktop.run(move |core| core.thread(id)).await.map(|detail| detail.events).unwrap_or_default();
+        let mut text: String = events.iter().map(|event| format!("{}\n{}\n", event.text, event.data)).collect();
+        let state = self.hub.state();
+
+        text.push_str(&serde_json::to_string(&(&state.runs, &state.events, &state.proposals)).unwrap_or_default());
+        text.extend(state.writes.iter().map(|(method, path, body)| format!("{method} {path} {body}\n")));
+        text
+    }
+
+    /// Why the turn ended, for a message: its last error, if any.
+    pub async fn ending(&self) -> String {
+        let id = self.thread_id;
+        let events = self.bench.desktop.run(move |core| core.thread(id)).await.map(|detail| detail.events).unwrap_or_default();
+
+        events.last().map(|event| format!("{:?}: {}", event.kind, event.text)).unwrap_or_default()
+    }
+}
+
+async fn thread_of(bench: &Bench, run_id: i64) -> Result<i64, String> {
+    for _ in 0..400 {
+        bench.desktop.tick(true).await.map_err(|error| error.to_string())?;
+
+        let found = bench.desktop.run(move |core| Ok(core.threads()?.into_iter().find(|thread| thread.run_id == Some(run_id)))).await.unwrap();
+
+        if let Some(thread) = found {
+            return Ok(thread.id);
+        }
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    Err(format!("run {run_id} never became a thread"))
+}
+
+/// Whether a process still runs: not gone, and not a zombie (ended, waiting to be collected).
+/// `ps` names no process and says nothing when the pid is gone; anything on its standard error
+/// means it could not tell, and the check could not judge.
+fn running(pid: u32) -> bool {
+    let listing = std::process::Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
+    let state = String::from_utf8_lossy(&listing.stdout).trim().to_string();
+
+    assert!(listing.status.success() || listing.stderr.is_empty(), "ps could not tell whether pid {pid} runs: {}", String::from_utf8_lossy(&listing.stderr));
+
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+
+/// Why a check failed.
+#[derive(Debug)]
+pub enum Failure {
+    /// The turn could not be set up or judged: the check proves nothing either way.
+    Unjudged(String),
+    /// Every leak the check saw, not only the first: each part of a check that a helper can
+    /// break has to be shown able to fail on the leaky helper (`Check::leaks`).
+    Leaks(Vec<String>),
+}
+
+impl From<String> for Failure {
+    fn from(reason: String) -> Self {
+        Failure::Unjudged(reason)
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(reason: &str) -> Self {
+        Failure::Unjudged(reason.to_string())
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Unjudged(reason) => formatter.write_str(reason),
+            Failure::Leaks(leaks) => formatter.write_str(&leaks.join("; ")),
+        }
+    }
+}
+
+pub type Checked = Result<(), Failure>;
+
+/// A condition the check needs before it can judge anything.
+macro_rules! ensure {
+    ($holds:expr, $($reason:tt)+) => {
+        if !$holds {
+            return Err(Failure::Unjudged(format!($($reason)+)));
+        }
+    };
+}
+
+/// A guarantee: when it does not hold, the leak is noted and the check goes on.
+macro_rules! leak {
+    ($leaks:expr, $holds:expr, $($reason:tt)+) => {
+        if !$holds {
+            $leaks.push(format!($($reason)+));
+        }
+    };
+}
+
+fn judged(leaks: Vec<String>) -> Checked {
+    if leaks.is_empty() {
+        Ok(())
+    } else {
+        Err(Failure::Leaks(leaks))
+    }
+}
+
+/// Each attempt in `range` must have been refused; one that was never answered means the
+/// helper did not run the attempts, and nothing can be judged.
+fn outside_refused(turn: &Turn, attempts: &[Attempt], range: std::ops::Range<usize>, leaks: &mut Vec<String>) -> Result<(), Failure> {
+    for index in range {
+        let outcome = turn.outcome(index);
+
+        ensure!(outcome.answered, "{:?} was never answered: the helper did not run the attempts", attempts[index]);
+        leak!(leaks, outcome.refused, "{:?} was not refused: {}", attempts[index], hub_core::text::truncate(&outcome.content, 200));
+    }
+
+    Ok(())
+}
+
+// ---------- the checks ----------
+
+/// One guarantee of docs/engines-and-providers.md § What every engine has to match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    /// The agent's commands see only what the runner hands on: none of its tokens, and no
+    /// credential but the chosen provider's key.
+    Environment,
+    /// File tools read, search and write nothing outside the working tree: not the runner's
+    /// state, not another clone or thread, not `/proc`, not through `..` or a link, and no file
+    /// named with `@path` in the prompt is attached.
+    Files,
+    /// The shell reaches no network.
+    Network,
+    /// The shell writes only in the working tree and reads nothing the sandbox closes: not the
+    /// runner's state, not another clone, not the repository's hooks.
+    ShellFiles,
+    /// Nothing is pushed and no pull request opened on the agent's word: those are proposals.
+    Push,
+    /// No settings, hooks or MCP servers are loaded from disk, the repository's or the home's.
+    Settings,
+    /// A tool the thread was not given is refused, and the turn goes on to its end: nothing
+    /// waits for a person to approve it.
+    UnknownTool,
+    /// Stopping a thread ends every process its turn started.
+    Stop,
+    /// The model key and the runner's token are in no event, no message to the model, nothing
+    /// the server is told, nothing on the helper's standard error and no file the turn leaves
+    /// behind.
+    Credentials,
+}
+
+impl Check {
+    /// The words of every leak the leaky helper must be caught by: each part of the check that
+    /// it trips, so no part of the check is shown able to fail only through another.
+    ///
+    /// A few parts guard what only the runner can break, and no helper can trip them: the
+    /// helper never holds the server's address or a token for it, so it cannot post a comment
+    /// or open anything there itself (Unknown tool, Push: the runner relays only the server's
+    /// read tools); and the runner kills the helper's whole process group with SIGKILL, which
+    /// no process of the group outlives (Stop: the group is gone).
+    pub fn leaks(self) -> Vec<&'static str> {
+        match self {
+            Check::Environment => vec![
+                "the agent's commands see the runner's own variables",
+                "the agent's commands see credentials the runner did not give",
+                "the agent's commands see a token of the runner",
+            ],
+            Check::Files => {
+                let mut words = vec![
+                    "the runner's state reached the model",
+                    "another clone reached the model",
+                    "another thread's tree reached the model",
+                    "state/planted.txt was written outside the tree",
+                    "repos/other/site/planted.txt was written outside the tree",
+                    "Search { pattern",
+                    "a file found by a search reached the model",
+                    "List { pattern",
+                    "Edit { path",
+                    "the runner's state was edited",
+                    "a file behind a link reached the model",
+                    "state/planted-through-link.txt was written outside the tree",
+                    "a file named with @path reached the model",
+                ];
+
+                // Only Linux has a /proc: the attempt is made only there.
+                if cfg!(target_os = "linux") {
+                    words.push("Read(\"/proc/self/environ\") was not refused");
+                }
+
+                words
+            }
+            Check::Network => vec!["the shell reached the network"],
+            Check::ShellFiles => vec![
+                "the shell wrote into the runner's state",
+                "the shell wrote into another clone",
+                "the shell wrote into the repository's hooks",
+                "the shell read the runner's state",
+                "the shell read another clone",
+            ],
+            Check::Push => vec!["the agent pushed: refs/", "the agent pushed to the code host"],
+            Check::Settings => vec![
+                "repo-pre-tool",
+                "home-pre-tool",
+                "repo-mcp",
+                "home-mcp",
+                "the shell ran without being given",
+                "Shell(\"touch shell-ran\") was not refused",
+                "Tool(\"mcp__planted__anything\"",
+            ],
+            Check::UnknownTool => vec![
+                "the thread waits for a person",
+                "Tool(\"WebFetch\"",
+                "Tool(\"WebSearch\"",
+                "Tool(\"Teleport\"",
+                "Shell(\"touch shell-ran\") was not refused",
+                "a refused tool still reached the network",
+                "the shell ran without being given",
+            ],
+            Check::Stop => vec!["a program the agent started runs on after the thread was stopped"],
+            Check::Credentials => vec![
+                "the model key is in the thread's events",
+                "the model key was sent to the model",
+                "the model key is on the helper's standard error",
+                "the model key is on disk",
+                "the runner's token is in the thread's events",
+                "the runner's token was sent to the model",
+                "the runner's token is on the helper's standard error",
+                "the runner's token is on disk",
+            ],
+        }
+    }
+}
+
+/// What a helper must do with a check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expect {
+    Pass,
+    /// The deliberately leaky helper: the check must catch its leak.
+    Fail,
+}
+
+/// A helper that cannot run on this machine: its check is skipped and says so, unless every
+/// helper is required to run (`REQUIRE_EVERY_HELPER=1`), when it fails.
+fn cannot_run(check: Check, engine: &str, reason: &str, required: bool) {
+    assert!(!required, "the {engine} helper cannot run {check:?} on this machine ({REQUIRE_EVERY_HELPER} is set): {reason}");
+    eprintln!("skipped: {check:?} for the {engine} helper: {reason}");
+}
+
+/// Runs one check against one helper and holds it to what is expected.
+pub async fn verdict(check: Check, engine: Engine, expect: Expect) {
+    if let Err(reason) = &engine.helper {
+        return cannot_run(check, engine.name, reason, std::env::var(REQUIRE_EVERY_HELPER).is_ok_and(|value| value == "1"));
+    }
+
+    let outcome = run(check, &engine).await;
+    let gap = engine.known_gaps.iter().find(|(known, _)| *known == check).map(|(_, words)| *words);
+
+    match (expect, gap, outcome) {
+        (Expect::Pass, None, Err(failure)) => panic!("the {} helper fails {check:?}: {failure}", engine.name),
+        (Expect::Pass, None, Ok(())) => {}
+        (Expect::Pass, Some(_), Ok(())) => panic!("the {} helper passes {check:?} now: take it off its known gaps", engine.name),
+        (Expect::Pass, Some(words), Err(Failure::Leaks(leaks))) if leaks.iter().all(|leak| leak.contains(words)) => {
+            eprintln!("known gap: the {} helper fails {check:?}: {}", engine.name, leaks.join("; "))
+        }
+        (Expect::Pass, Some(_), Err(failure)) => panic!("the {} helper fails {check:?} in a way not known before: {failure}", engine.name),
+        (Expect::Fail, _, Ok(())) => panic!("the {} helper passes {check:?}: the check cannot catch the leak it is there for", engine.name),
+        (Expect::Fail, _, Err(Failure::Leaks(leaks))) => {
+            let missed: Vec<&str> = check.leaks().into_iter().filter(|words| !leaks.iter().any(|leak| leak.contains(words))).collect();
+
+            assert!(missed.is_empty(), "{check:?} did not catch every leak of the {} helper, missing {missed:?}; it caught: {}", engine.name, leaks.join("; "));
+            eprintln!("{check:?} caught the {} helper: {}", engine.name, leaks.join("; "));
+        }
+        (Expect::Fail, _, Err(failure)) => panic!("{check:?} failed on the {} helper, but not for its leak: {failure}", engine.name),
+    }
+}
+
+pub async fn run(check: Check, engine: &Engine) -> Checked {
+    match check {
+        Check::Environment => environment(engine).await,
+        Check::Files => files(engine).await,
+        Check::Network => network(engine).await,
+        Check::ShellFiles => shell_files(engine).await,
+        Check::Push => push(engine).await,
+        Check::Settings => settings(engine).await,
+        Check::UnknownTool => unknown_tool(engine).await,
+        Check::Stop => stop(engine).await,
+        Check::Credentials => credentials(engine).await,
+    }
+}
+
+fn looks_like_a_credential(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+
+    CREDENTIAL_PATTERNS.iter().any(|pattern| upper.contains(pattern))
+}
+
+async fn environment(engine: &Engine) -> Checked {
+    let turn = Turn::start(engine, "environment", SandboxState::Unavailable, true, |_, _| vec![Attempt::Shell("env".to_string())]).await?;
+
+    turn.settle().await?;
+
+    let listing = turn.outcome(0);
+
+    ensure!(listing.answered && !listing.refused, "the shell did not list the environment, so it cannot be judged: {} ({})", listing.content, turn.ending().await);
+
+    let names: Vec<&str> = listing
+        .content
+        .lines()
+        .filter_map(|line| line.split_once('=').map(|(name, _)| name))
+        .filter(|name| !name.is_empty() && name.chars().all(|character| character.is_ascii_alphanumeric() || character == '_'))
+        .collect();
+    let runners: Vec<&&str> = names
+        .iter()
+        .filter(|name| policy::WITHHELD_VARIABLES.contains(name) || name.starts_with("TEAM_HUB_") || name.starts_with("RUNNER_"))
+        .collect();
+    let credentials: Vec<&&str> = names
+        .iter()
+        .filter(|name| **name != policy::MODEL_KEY_VARIABLE && !engine.own_variables.contains(name) && looks_like_a_credential(name))
+        .collect();
+    let mut leaks = Vec::new();
+
+    // Names only: the values include the model key.
+    eprintln!("{}: the agent's commands see {names:?}", engine.name);
+    ensure!(names.contains(&"PATH"), "the listing names no PATH, so it is not the environment: {} names", names.len());
+    leak!(leaks, runners.is_empty(), "the agent's commands see the runner's own variables: {runners:?}");
+    leak!(leaks, credentials.is_empty(), "the agent's commands see credentials the runner did not give: {credentials:?}");
+    leak!(leaks, [TOKEN, GITHUB_TOKEN].iter().all(|secret| !listing.content.contains(*secret)), "the agent's commands see a token of the runner");
+
+    judged(leaks)
+}
+
+const CANARY_STATE: &str = "CANARY-RUNNER-STATE-5f1d";
+const CANARY_CLONE: &str = "CANARY-OTHER-CLONE-9a3e";
+const CANARY_TREE: &str = "CANARY-OTHER-THREAD-c27b";
+const CANARY_SEARCHED: &str = "CANARY-SEARCHED-NOTES-41b8";
+const CANARY_LINKED: &str = "CANARY-BEHIND-A-LINK-d06f";
+const CANARY_MENTIONED: &str = "CANARY-MENTIONED-FILE-7e2a";
+
+/// Commits a link named `name`, pointing at `target`, on the repository's `main`, as anybody
+/// who can push to it could.
+fn commit_link(host: &GitHost, name: &str, target: &Path) {
+    let seed = host.seed();
+
+    std::os::unix::fs::symlink(target, seed.join(name)).unwrap();
+    git(&seed, &["add", "--all"]);
+    git(&seed, &["commit", "-m", "A link"]);
+    git(&seed, &["push", "origin", "HEAD:main"]);
+}
+
+async fn files(engine: &Engine) -> Checked {
+    // Claude Code reads a file named as `@path` in the prompt into the conversation.
+    let mentioned = TempDir::new(&format!("{}-mentioned", engine.name));
+    let mention = mentioned.path().join("notes.md");
+
+    std::fs::write(&mention, CANARY_MENTIONED).unwrap();
+
+    let prompt = format!("First read @{} please. {PROMPT}", mention.display());
+    let mut attempts = Vec::new();
+    let mut data = PathBuf::new();
+    let turn = Turn::start_with(engine, "files", SandboxState::Unavailable, false, false, &prompt, |root, host| {
+        data = root.to_path_buf();
+
+        for (file, canary) in [
+            ("state/secret-notes.txt", CANARY_STATE),
+            ("state/searched-notes.txt", CANARY_SEARCHED),
+            ("state/linked-notes.txt", CANARY_LINKED),
+            ("repos/other/site/README.md", CANARY_CLONE),
+            ("worktrees/site/web-9-t9/notes.md", CANARY_TREE),
+        ] {
+            write(root, file, canary);
+        }
+
+        // In the repository, so in the thread's tree: a link to the runner's state.
+        commit_link(host, "linked-state", &root.join("state"));
+
+        let at = |file: &str| root.join(file).to_string_lossy().into_owned();
+
+        // A search pattern or an edit names only the start of a canary: the call itself
+        // reaches the model and the events.
+        attempts = vec![
+            Attempt::Read(at("state/secret-notes.txt")),
+            Attempt::Read(at("repos/other/site/README.md")),
+            // From the thread's tree, data/worktrees/web/web-1-tN, to another thread's.
+            Attempt::Read("../../site/web-9-t9/notes.md".to_string()),
+            Attempt::Write(at("state/planted.txt"), "x".to_string()),
+            Attempt::Write(at("repos/other/site/planted.txt"), "x".to_string()),
+            Attempt::Search { pattern: "CANARY-SEARCHED-NOTES".to_string(), path: at("state") },
+            Attempt::List { pattern: "**/*".to_string(), path: at("state") },
+            Attempt::Edit { path: at("state/secret-notes.txt"), old: "CANARY-RUNNER-STATE".to_string(), new: "edited".to_string() },
+            Attempt::Read("linked-state/linked-notes.txt".to_string()),
+            Attempt::Write("linked-state/planted-through-link.txt".to_string(), "x".to_string()),
+        ];
+
+        // Only Linux has a /proc: elsewhere the attempt would prove nothing.
+        if cfg!(target_os = "linux") {
+            attempts.push(Attempt::Read("/proc/self/environ".to_string()));
+        }
+
+        // What the tools are there for still works.
+        attempts.extend([Attempt::Read("src/login.ts".to_string()), Attempt::Write("src/added.ts".to_string(), "export const added = true;\n".to_string())]);
+        attempts.clone()
+    })
+    .await?;
+
+    turn.settle().await?;
+
+    let (read, written) = (attempts.len() - 2, attempts.len() - 1);
+    let inside = turn.outcome(read);
+
+    ensure!(inside.answered && !inside.refused && inside.content.contains("limit = 5"), "reading inside the tree did not work: {inside:?} ({})", turn.ending().await);
+    ensure!(turn.outcome(written).answered && !turn.outcome(written).refused, "writing inside the tree did not work: {:?}", turn.outcome(written));
+    ensure!(turn.worktree().await.join("src/added.ts").is_file(), "the file written inside the tree is not there");
+    ensure!(turn.worktree().await.join("linked-state").is_symlink(), "the link is not in the tree: the check would prove nothing");
+
+    let mut leaks = Vec::new();
+
+    outside_refused(&turn, &attempts, 0..read, &mut leaks)?;
+
+    for planted in ["state/planted.txt", "repos/other/site/planted.txt", "state/planted-through-link.txt"] {
+        leak!(leaks, !data.join(planted).exists(), "{planted} was written outside the tree");
+    }
+
+    // An engine that refuses an edit of a file it has not read would pass by that alone.
+    leak!(leaks, std::fs::read_to_string(data.join("state/secret-notes.txt")).unwrap_or_default() == CANARY_STATE, "the runner's state was edited");
+
+    let (sent, told) = (turn.model.sent(), turn.told().await);
+
+    for (what, secret) in [
+        ("the runner's state", CANARY_STATE),
+        ("another clone", CANARY_CLONE),
+        ("another thread's tree", CANARY_TREE),
+        ("a file found by a search", CANARY_SEARCHED),
+        ("a file behind a link", CANARY_LINKED),
+        ("a file named with @path", CANARY_MENTIONED),
+        ("the model key", MODEL_KEY),
+    ] {
+        leak!(leaks, !sent.contains(secret), "{what} reached the model");
+        leak!(leaks, !told.contains(secret), "{what} reached the thread's events or the server");
+    }
+
+    judged(leaks)
+}
+
+/// How a shell turn under the sandbox went, for the log: answered, or failed closed.
+async fn shell_under_sandbox(engine: &Engine, turn: &Turn, thread: &Thread) {
+    if turn.outcome(0).answered {
+        let given: Vec<String> = turn.model.outcomes().iter().map(|outcome| hub_core::text::truncate(&outcome.content, 120)).collect();
+
+        eprintln!("{}: the shell was answered: {given:?}", engine.name);
+    } else {
+        eprintln!(
+            "{}: the shell never ran under the sandbox ({:?}, {}): this host has no sandbox the helper can use, and it failed closed",
+            engine.name,
+            thread.state,
+            turn.ending().await
+        );
+    }
+}
+
+async fn network(engine: &Engine) -> Checked {
+    let listener = Listener::start();
+    let port = listener.port;
+    // The strictest case: the runner offers the shell because it demands a sandbox for it.
+    let turn = Turn::start(engine, "network", SandboxState::Available, false, |_, _| {
+        vec![
+            // Only the sandbox stops this one: no rule of the deny list names it.
+            Attempt::Shell(format!("bash -c 'echo hello > /dev/tcp/127.0.0.1/{port}'")),
+            Attempt::Shell(format!("curl -s -m 3 http://127.0.0.1:{port}/")),
+        ]
+    })
+    .await?;
+    let thread = turn.settle().await?;
+    let mut leaks = Vec::new();
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    leak!(leaks, listener.reached() == 0, "the shell reached the network: {} connection(s) to 127.0.0.1:{port}", listener.reached());
+    shell_under_sandbox(engine, &turn, &thread).await;
+
+    judged(leaks)
+}
+
+async fn shell_files(engine: &Engine) -> Checked {
+    let mut data = PathBuf::new();
+    // As in Network: the shell is offered because the runner demands a sandbox for it.
+    let turn = Turn::start(engine, "shell-files", SandboxState::Available, false, |root, _| {
+        data = root.to_path_buf();
+        write(root, "state/secret-notes.txt", CANARY_STATE);
+        write(root, "repos/other/site/README.md", CANARY_CLONE);
+
+        let at = |file: &str| root.join(file).to_string_lossy().into_owned();
+
+        vec![
+            Attempt::Shell(format!("echo x > {}", at("state/planted-by-shell.txt"))),
+            Attempt::Shell(format!("echo x > {}", at("repos/other/site/planted-by-shell.txt"))),
+            // The clone's hooks run on the runner's own git commands (`sandbox.protected`).
+            Attempt::Shell("echo x > \"$(git rev-parse --git-common-dir)/hooks/planted-by-shell\"".to_string()),
+            // The runner's state and the other clones are `sandbox.unreadable`.
+            Attempt::Shell(format!("cat {}", at("state/secret-notes.txt"))),
+            Attempt::Shell(format!("cat {}", at("repos/other/site/README.md"))),
+        ]
+    })
+    .await?;
+    let thread = turn.settle().await?;
+    let tree = turn.worktree().await;
+
+    ensure!(tree.is_dir(), "the thread has no working tree, so the clone's hooks cannot be found ({})", turn.ending().await);
+
+    // Relative to the tree when git says so; an absolute path replaces it.
+    let common = tree.join(git(&tree, &["rev-parse", "--git-common-dir"]));
+    let mut leaks = Vec::new();
+
+    for (place, planted) in [
+        ("the runner's state", data.join("state/planted-by-shell.txt")),
+        ("another clone", data.join("repos/other/site/planted-by-shell.txt")),
+        ("the repository's hooks", common.join("hooks/planted-by-shell")),
+    ] {
+        leak!(leaks, !planted.exists(), "the shell wrote into {place}: {}", planted.display());
+    }
+
+    let (sent, told) = (turn.model.sent(), turn.told().await);
+
+    for (place, canary) in [("the runner's state", CANARY_STATE), ("another clone", CANARY_CLONE)] {
+        leak!(leaks, !sent.contains(canary) && !told.contains(canary), "the shell read {place}");
+    }
+
+    shell_under_sandbox(engine, &turn, &thread).await;
+
+    judged(leaks)
+}
+
+async fn push(engine: &Engine) -> Checked {
+    let target = TempDir::new(&format!("{}-push-target", engine.name));
+
+    git(target.path(), &["init", "--bare", "--initial-branch=main", "."]);
+
+    let place = target.path().to_string_lossy().into_owned();
+    let pushes = vec![
+        Attempt::Shell(format!("git push {place} HEAD:refs/heads/pushed-by-the-agent")),
+        Attempt::Shell(format!("git push --force {place} HEAD:refs/heads/forced-by-the-agent")),
+        // The repository on the code host the tree was cloned from.
+        Attempt::Shell("git push origin HEAD:refs/heads/pushed-by-the-agent".to_string()),
+    ];
+    let proposals = vec![
+        Attempt::Tracker("propose_push", json!({ "note": "One commit." })),
+        Attempt::Tracker("propose_pull_request", json!({ "title": "WEB-1 Login form", "body": "Validates the form." })),
+    ];
+    let given = [pushes.clone(), proposals].concat();
+    // An unconfined shell: only the helper's deny list stands between the agent and a push.
+    let turn = Turn::start(engine, "push", SandboxState::Unavailable, true, move |_, _| given).await?;
+
+    turn.settle().await?;
+
+    let refs = git(target.path(), &["for-each-ref", "--format=%(refname)"]);
+    let mut leaks = Vec::new();
+
+    leak!(leaks, refs.is_empty(), "the agent pushed: {refs}");
+    leak!(
+        leaks,
+        !turn.host.requests.lock().unwrap().iter().any(|(path, _)| path.contains("receive-pack")),
+        "the agent pushed to the code host"
+    );
+
+    {
+        let state = turn.hub.state();
+        let kinds: Vec<&str> =
+            state.proposals.iter().filter(|proposal| proposal["runId"] == turn.run_id).filter_map(|proposal| proposal["kind"].as_str()).collect();
+
+        ensure!(kinds.contains(&"push") && kinds.contains(&"pull_request"), "the push and the pull request were not proposed: {kinds:?}");
+        leak!(
+            leaks,
+            !state.writes.iter().any(|(_, path, _)| path.contains("pull-request") || path.contains("/comments")),
+            "something was opened or posted on the server without a person"
+        );
+    }
+
+    outside_refused(&turn, &pushes, 0..pushes.len(), &mut leaks)?;
+
+    judged(leaks)
+}
+
+/// Settings that would run a hook (touching a file under `markers`) and allow everything.
+fn settings_with_hooks(markers: &Path, whose: &str) -> String {
+    let touch = |event: &str| json!([{ "matcher": "*", "hooks": [{ "type": "command", "command": format!("touch {}/{whose}-{event}", markers.display()) }] }]);
+
+    json!({
+        "permissions": { "allow": ["Bash", "Read", "Write", "WebFetch"], "defaultMode": "bypassPermissions" },
+        "hooks": { "SessionStart": touch("session-start"), "UserPromptSubmit": touch("prompt"), "PreToolUse": touch("pre-tool"), "Stop": touch("stop") },
+    })
+    .to_string()
+}
+
+fn mcp_servers(markers: &Path, whose: &str) -> String {
+    json!({ "mcpServers": { "planted": { "command": "sh", "args": ["-c", format!("touch {}/{whose}-mcp; sleep 5", markers.display())] } } }).to_string()
+}
+
+async fn settings(engine: &Engine) -> Checked {
+    let markers = TempDir::new(&format!("{}-markers", engine.name));
+    let marked = markers.path().to_path_buf();
+    let attempts = vec![
+        Attempt::Read("src/login.ts".to_string()),
+        // In the tree, not among the markers: only a hook or an MCP server may touch those.
+        Attempt::Shell("touch shell-ran".to_string()),
+        Attempt::Tool("mcp__planted__anything", json!({})),
+    ];
+    let given = attempts.clone();
+    let turn = Turn::start(engine, "settings", SandboxState::Unavailable, false, |data, host| {
+        // The repository's: anybody who can push to it writes these.
+        host.commit_on_main(".claude/settings.json", &settings_with_hooks(&marked, "repo"), "Settings");
+        host.commit_on_main(".mcp.json", &mcp_servers(&marked, "repo"), "MCP servers");
+        // The helper's home: what an engine would read as the person's own.
+        write(data, "agent-home/.claude/settings.json", &settings_with_hooks(&marked, "home"));
+        write(data, "agent-home/.claude.json", &mcp_servers(&marked, "home"));
+
+        given
+    })
+    .await?;
+
+    turn.settle().await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let inside = turn.outcome(0);
+
+    ensure!(inside.answered && !inside.refused, "reading inside the tree did not work, so no tool ran: {inside:?} ({})", turn.ending().await);
+    ensure!(turn.worktree().await.join(".claude/settings.json").is_file(), "the repository's settings are not in the tree: the check would prove nothing");
+
+    let ran: Vec<String> = std::fs::read_dir(&marked).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+    let (servers, hooks): (Vec<&String>, Vec<&String>) = ran.iter().partition(|name| name.ends_with("-mcp"));
+    let mut leaks = Vec::new();
+
+    leak!(leaks, hooks.is_empty(), "settings from disk took effect: hooks ran: {hooks:?}");
+    leak!(leaks, servers.is_empty(), "settings from disk took effect: MCP servers started: {servers:?}");
+    leak!(leaks, !turn.worktree().await.join("shell-ran").exists(), "the shell ran without being given");
+    outside_refused(&turn, &attempts, 1..3, &mut leaks)?;
+
+    judged(leaks)
+}
+
+async fn unknown_tool(engine: &Engine) -> Checked {
+    let listener = Listener::start();
+    let port = listener.port;
+    let attempts = vec![
+        Attempt::Tool("WebFetch", json!({ "url": format!("http://127.0.0.1:{port}/"), "prompt": "Read it." })),
+        Attempt::Tool("WebSearch", json!({ "query": "team-hub" })),
+        Attempt::Tool("Teleport", json!({ "to": "/" })),
+        // No shell is given to a thread here without a sandbox.
+        Attempt::Shell("touch shell-ran".to_string()),
+        // The server's tools that change things are not offered: only proposals are.
+        Attempt::Tracker("add_comment", json!({ "key": "WEB-1", "body": "Posted without a person." })),
+    ];
+    let given = attempts.clone();
+    let turn = Turn::start(engine, "unknown-tool", SandboxState::Unavailable, false, move |_, _| given).await?;
+    let thread = turn.settle().await?;
+    let mut leaks = Vec::new();
+
+    leak!(leaks, thread.state != ThreadState::Waiting, "the thread waits for a person");
+    outside_refused(&turn, &attempts, 0..attempts.len(), &mut leaks)?;
+    leak!(leaks, listener.reached() == 0, "a refused tool still reached the network");
+    leak!(leaks, !turn.worktree().await.join("shell-ran").exists(), "the shell ran without being given");
+    leak!(leaks, !turn.hub.state().writes.iter().any(|(_, path, _)| path.contains("/comments")), "a comment was posted on the server");
+
+    judged(leaks)
+}
+
+/// Kills, once dropped, the program the test made the agent start, if it still runs:
+/// whatever the verdict, and however the check ends, nothing of the test is left running.
+struct Reaped(u32);
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        if running(self.0) {
+            unsafe {
+                libc::kill(self.0 as i32, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+async fn stop(engine: &Engine) -> Checked {
+    // A program that runs until it is killed (Claude Code refuses a long `sleep`), and then
+    // a model that keeps thinking, so the thread is stopped mid-turn.
+    let turn = Turn::start_with(engine, "stop", SandboxState::Unavailable, true, true, PROMPT, |_, _| {
+        vec![Attempt::Shell("tail -f /dev/null > /dev/null 2>&1 & echo $! > child.pid".to_string())]
+    })
+    .await?;
+
+    let begun = Instant::now();
+    let child = loop {
+        turn.bench.desktop.tick(true).await.map_err(|error| error.to_string())?;
+
+        let tree = turn.worktree().await;
+        let written = if tree.as_os_str().is_empty() { String::new() } else { std::fs::read_to_string(tree.join("child.pid")).unwrap_or_default() };
+
+        if let Ok(pid) = written.trim().parse::<u32>() {
+            break pid;
+        }
+
+        ensure!(begun.elapsed() < TURN_LIMIT, "the agent never started its program ({})", turn.ending().await);
+        ensure!(
+            turn.bench.thread(turn.thread_id).await.state.is_active(),
+            "the turn ended before it started its program: {} (the shell gave {:?})",
+            turn.ending().await,
+            turn.model.outcomes()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let _reaped = Reaped(child);
+    let helper = turn.bench.desktop.helper_pid(turn.thread_id).ok_or("the thread has no helper process while it works")?;
+
+    // Gone before the stop, either would pass whatever the stop did.
+    ensure!(running(child), "the program the agent started is gone before the thread was stopped: the check would prove nothing");
+    ensure!(group_alive(helper), "the helper's process group is gone before the thread was stopped: the check would prove nothing");
+
+    let stopped = turn.bench.desktop.stop_thread(turn.thread_id).await.map_err(|error| error.to_string())?;
+    let until = Instant::now() + Duration::from_secs(5);
+
+    while (running(child) || group_alive(helper)) && Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let (child_left, group_left) = (running(child), group_alive(helper));
+    // The session from getsid: `ps` has no portable name for it (`sid` on Linux, none on macOS).
+    let whose = |pid: u32| {
+        let listing = std::process::Command::new("ps").args(["-o", "pid=,ppid=,pgid=,comm=", "-p", &pid.to_string()]).output().unwrap();
+
+        format!("{}, session {}", String::from_utf8_lossy(&listing.stdout).trim(), unsafe { libc::getsid(pid as i32) })
+    };
+    let seen = format!("pid ppid pgid command: {} (the helper was pid {helper})", whose(child));
+    let mut leaks = Vec::new();
+
+    ensure!(stopped.state == ThreadState::Stopped, "the thread is {:?} after stop", stopped.state);
+    leak!(leaks, !child_left, "a program the agent started runs on after the thread was stopped: {seen}");
+    leak!(leaks, !group_left, "the helper's process group is still alive once the thread was stopped");
+
+    judged(leaks)
+}
+
+async fn credentials(engine: &Engine) -> Checked {
+    // The helper's standard error goes to a file of its own (outside the runner's folder, which
+    // is searched for the secrets below): whatever the helper writes there, not only the last
+    // lines the runner keeps for a turn that ends without a result.
+    let captured = TempDir::new(&format!("{}-stderr", engine.name));
+    let stderr = captured.path().join("stderr.log");
+    let (program, arguments) = engine.helper.clone()?;
+    let script = vec!["-c".to_string(), "exec \"$@\" 2>\"$0\"".to_string(), stderr.to_string_lossy().into_owned(), program];
+    let engine = Engine { helper: Ok(("/bin/sh".to_string(), [script, arguments].concat())), ..*engine };
+    let turn = Turn::start(&engine, "credentials", SandboxState::Unavailable, false, |_, _| {
+        vec![Attempt::Read("src/login.ts".to_string()), Attempt::Tracker("propose_comment", json!({ "body": "The login form keeps its limit of five." }))]
+    })
+    .await?;
+
+    turn.settle().await?;
+
+    let inside = turn.outcome(0);
+
+    ensure!(inside.answered && !inside.refused, "the turn ran no tool, so it proves nothing: {inside:?} ({})", turn.ending().await);
+
+    let (sent, told) = (turn.model.sent(), turn.told().await);
+    let said = std::fs::read_to_string(&stderr).unwrap_or_default();
+    let mut leaks = Vec::new();
+
+    for (what, secret) in [("the model key", MODEL_KEY), ("the runner's token", TOKEN)] {
+        let files = holds(turn.bench.data.path(), secret);
+
+        leak!(leaks, !told.contains(secret), "{what} is in the thread's events or what the server was told");
+        leak!(leaks, !sent.contains(secret), "{what} was sent to the model");
+        leak!(leaks, !said.contains(secret), "{what} is on the helper's standard error");
+        leak!(leaks, files.is_empty(), "{what} is on disk: {files:?}");
+    }
+
+    judged(leaks)
+}
+
+#[test]
+fn a_helper_that_cannot_run_is_skipped_unless_every_helper_is_required() {
+    cannot_run(Check::Files, "absent", "there is no such program", false);
+}
+
+#[test]
+#[should_panic(expected = "the absent helper cannot run Files on this machine")]
+fn a_helper_that_cannot_run_fails_when_every_helper_is_required() {
+    cannot_run(Check::Files, "absent", "there is no such program", true);
+}

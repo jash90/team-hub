@@ -55,7 +55,8 @@ pub struct OpenOptions {
     /// `TEAM_HUB_SIDECAR` names, else `node` with the sidecar script.
     pub helper: Option<(String, Vec<String>)>,
     /// The helpers of other engines, by engine (they win over `TEAM_HUB_SIDECAR_<ENGINE>`).
-    /// A run whose engine has none here is refused (docs/sidecar-protocol.md).
+    /// A run whose engine has none here is refused (docs/sidecar-protocol.md). An entry for
+    /// the default engine is ignored: `helper` names that one.
     pub engine_helpers: BTreeMap<String, Helper>,
     /// Where the sidecar's `main.ts` is when the app is packaged (its resource folder).
     pub sidecar_script: Option<PathBuf>,
