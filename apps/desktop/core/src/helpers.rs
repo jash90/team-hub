@@ -156,17 +156,104 @@ pub fn codex_cli(variables: &[(String, String)], path: Option<&std::ffi::OsStr>)
     }
 }
 
+/// The Codex CLI version the bundled Codex helper is written against: `CODEX_VERSION` in
+/// `apps/desktop/sidecar/src/codex.ts`, which refuses a turn on any other version.
+pub const CODEX_CLI_VERSION: &str = "0.175.0";
+
+/// How long `codex --version` may take when the runner starts.
+const CODEX_VERSION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The version `codex --version` prints, read the way the helper reads it (`versionIn` in
+/// `codex.ts`): `codex-cli 0.175.0` → `0.175.0`.
+pub fn codex_version_in(said: &str) -> Option<&str> {
+    said.split_whitespace().find_map(|word| {
+        let start = word.find(|c: char| c.is_ascii_digit())?;
+        let version = &word[start..];
+        let mut parts = version.splitn(3, '.');
+        let numeric = |part: &str| part.chars().next().is_some_and(|c| c.is_ascii_digit());
+        let (major, minor, patch) = (parts.next()?, parts.next()?, parts.next()?);
+        let whole = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+
+        (whole(major) && whole(minor) && numeric(patch)).then_some(version)
+    })
+}
+
+/// What `cli --version` says, or why it said nothing; given up on after a deadline.
+pub fn codex_cli_version(cli: &Path) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(cli)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("it did not start: {error}"))?;
+    let began = std::time::Instant::now();
+
+    loop {
+        match child.try_wait().map_err(|error| error.to_string())? {
+            Some(status) if status.success() => break,
+            Some(status) => return Err(format!("`--version` ended with {status}")),
+            None if began.elapsed() > CODEX_VERSION_DEADLINE => {
+                let _ = child.kill();
+                let _ = child.wait();
+
+                return Err(format!("`--version` gave no answer in {} seconds", CODEX_VERSION_DEADLINE.as_secs()));
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+
+    let mut said = String::new();
+
+    if let Some(mut out) = child.stdout.take() {
+        out.read_to_string(&mut said).map_err(|error| error.to_string())?;
+    }
+
+    Ok(said)
+}
+
 /// `helpers` with the bundled Codex helper added for the `codex` engine, when nothing named a
-/// helper for it already, the Codex CLI is here (`cli`), and shell commands can be confined:
-/// Codex reads and writes only through its sandbox, so where there is none it is not offered
-/// (docs/engines-and-providers.md § Engine: Codex CLI). `bundled` makes the helper's command
-/// line for the CLI's path, or none when the helper is not here.
-pub fn with_bundled_codex(helpers: Helpers, cli: Option<PathBuf>, sandboxed: bool, bundled: impl FnOnce(&Path) -> Option<Helper>) -> Helpers {
+/// helper for it already, the Codex CLI is here (`cli`) in the version the helper accepts
+/// (`version` says what it is), and shell commands can be confined: Codex reads and writes
+/// only through its sandbox, so where there is none it is not offered
+/// (docs/engines-and-providers.md § Engine: Codex CLI). A runner then announces Codex only
+/// where its helper can run a turn; why it does not is logged. `bundled` makes the helper's
+/// command line for the CLI's path, or none when the helper is not here.
+pub fn with_bundled_codex(
+    helpers: Helpers,
+    cli: Option<PathBuf>,
+    sandboxed: bool,
+    version: impl FnOnce(&Path) -> Result<String, String>,
+    bundled: impl FnOnce(&Path) -> Option<Helper>,
+) -> Helpers {
     if helpers.by_engine.contains_key(CODEX_ENGINE) || !sandboxed {
         return helpers;
     }
 
-    match cli.as_deref().and_then(bundled) {
+    let Some(cli) = cli else { return helpers };
+
+    match version(&cli) {
+        Ok(said) if codex_version_in(&said) == Some(CODEX_CLI_VERSION) => {}
+        Ok(said) => {
+            tracing::warn!(
+                "Codex is not offered: the Codex CLI at {} is version {}, and the Codex helper needs {CODEX_CLI_VERSION} (npm install --global @openai/codex@{CODEX_CLI_VERSION})",
+                cli.display(),
+                codex_version_in(&said).unwrap_or("unknown"),
+            );
+
+            return helpers;
+        }
+        Err(why) => {
+            tracing::warn!("Codex is not offered: the Codex CLI at {} could not tell its version: {why}", cli.display());
+
+            return helpers;
+        }
+    }
+
+    match bundled(&cli) {
         Some(helper) => helpers.with(CODEX_ENGINE, helper),
         None => helpers,
     }
@@ -280,20 +367,79 @@ mod tests {
     fn the_bundled_codex_helper_is_added_only_with_the_cli_and_a_sandbox_and_never_over_a_named_one() {
         let cli = Some(PathBuf::from("/usr/local/bin/codex"));
         let bundled = |cli: &Path| Some(Helper::new("node", vec!["codex-main.ts".into(), "--codex".into(), cli.to_string_lossy().into_owned()]));
+        let pinned = |_: &Path| Ok(format!("codex-cli {CODEX_CLI_VERSION}\n"));
 
-        let added = with_bundled_codex(Helpers::new(named("sidecar")), cli.clone(), true, bundled);
+        let added = with_bundled_codex(Helpers::new(named("sidecar")), cli.clone(), true, pinned, bundled);
 
         assert_eq!(added.engines(), ["claude-code", "codex"]);
         assert_eq!(added.for_engine(Some("codex")).unwrap().arguments, ["codex-main.ts", "--codex", "/usr/local/bin/codex"]);
         // No CLI, no sandbox, or no helper here: the runner has no Codex and does not announce it.
-        assert_eq!(with_bundled_codex(Helpers::new(named("sidecar")), None, true, bundled).engines(), ["claude-code"]);
-        assert_eq!(with_bundled_codex(Helpers::new(named("sidecar")), cli.clone(), false, bundled).engines(), ["claude-code"]);
-        assert_eq!(with_bundled_codex(Helpers::new(named("sidecar")), cli.clone(), true, |_| None).engines(), ["claude-code"]);
+        assert_eq!(with_bundled_codex(Helpers::new(named("sidecar")), None, true, pinned, bundled).engines(), ["claude-code"]);
+        assert_eq!(with_bundled_codex(Helpers::new(named("sidecar")), cli.clone(), false, pinned, bundled).engines(), ["claude-code"]);
+        assert_eq!(with_bundled_codex(Helpers::new(named("sidecar")), cli.clone(), true, pinned, |_| None).engines(), ["claude-code"]);
 
         // A helper named for Codex (an entry, or TEAM_HUB_SIDECAR_CODEX) stays.
-        let named_one = with_bundled_codex(Helpers::new(named("sidecar")).with("codex", named("codex-given")), cli, true, bundled);
+        let named_one = with_bundled_codex(Helpers::new(named("sidecar")).with("codex", named("codex-given")), cli, true, pinned, bundled);
 
         assert_eq!(named_one.for_engine(Some("codex")).unwrap(), &named("codex-given"));
+    }
+
+    #[test]
+    fn a_codex_cli_in_another_version_or_that_cannot_say_its_version_is_not_offered() {
+        let cli = Some(PathBuf::from("/usr/local/bin/codex"));
+        let bundled = |cli: &Path| Some(Helper::new("node", vec!["codex-main.ts".into(), "--codex".into(), cli.to_string_lossy().into_owned()]));
+        let offered = |version: Result<String, String>| -> Vec<String> {
+            with_bundled_codex(Helpers::new(named("sidecar")), cli.clone(), true, |_| version, bundled).engines().into_iter().map(String::from).collect()
+        };
+
+        // The helper would refuse every turn on these, so the runner does not take Codex runs.
+        assert_eq!(offered(Ok("codex-cli 0.176.0\n".to_string())), ["claude-code"]);
+        assert_eq!(offered(Ok("codex-cli 0.175.1\n".to_string())), ["claude-code"]);
+        assert_eq!(offered(Ok("codex-cli\n".to_string())), ["claude-code"]);
+        assert_eq!(offered(Err("it did not start".to_string())), ["claude-code"]);
+        assert_eq!(offered(Ok(format!("codex-cli {CODEX_CLI_VERSION}\n"))), ["claude-code", "codex"]);
+    }
+
+    #[test]
+    fn the_version_of_a_codex_cli_is_read_the_way_the_helper_reads_it() {
+        assert_eq!(codex_version_in("codex-cli 0.175.0\n"), Some("0.175.0"));
+        assert_eq!(codex_version_in("codex-cli 0.176.0-alpha.1"), Some("0.176.0-alpha.1"));
+        assert_eq!(codex_version_in("codex-cli dev"), None);
+        assert_eq!(codex_version_in(""), None);
+    }
+
+    #[test]
+    fn the_pinned_codex_version_is_the_helpers() {
+        let helper = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecar/src/codex.ts")).unwrap();
+
+        assert!(
+            helper.contains(&format!("export const CODEX_VERSION = '{CODEX_CLI_VERSION}';")),
+            "CODEX_CLI_VERSION ({CODEX_CLI_VERSION}) is not CODEX_VERSION in apps/desktop/sidecar/src/codex.ts"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_cli_is_asked_its_version() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = std::env::temp_dir().join(format!("codex-version-{}", std::process::id()));
+        let says = folder.join("codex");
+        let fails = folder.join("codex-failing");
+
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&says, "#!/bin/sh\necho \"codex-cli 0.175.0\"\n").unwrap();
+        std::fs::write(&fails, "#!/bin/sh\nexit 3\n").unwrap();
+
+        for file in [&says, &fails] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        assert_eq!(codex_cli_version(&says).as_deref(), Ok("codex-cli 0.175.0\n"));
+        assert!(codex_cli_version(&fails).is_err());
+        assert!(codex_cli_version(&folder.join("nowhere")).is_err());
+
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

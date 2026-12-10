@@ -108,9 +108,9 @@ export const versionIn = (said: string) => /(\d+\.\d+\.\d+[^\s]*)/.exec(said)?.[
  * Checks that the Codex CLI is there and is the version this helper expects, or says what to
  * do. A version this helper does not know could read the thread's settings differently.
  */
-export const checkCodex = (command: string) =>
+export const checkCodex = (command: string, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
-    execFile(command, ['--version'], { timeout: 30_000 }, (error, stdout) => {
+    execFile(command, ['--version'], { timeout: 30_000, signal }, (error, stdout) => {
       if (error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
         reject(new Error(`The Codex CLI is not installed on this runner (looked for "${command}"). Install version ${CODEX_VERSION}: ${CODEX_INSTALL}`));
       } else if (error) {
@@ -180,7 +180,9 @@ export const configFor = (start: Start, settings: Settings, tools: HubToolSpec[]
   // Everything outside the folders opened below is closed already (`:root`). A rule for a
   // path in a closed folder would only make the sandbox try to build it there (bubblewrap
   // fails with "Can't mkdir … Read-only file system"), so the narrower rules are written for
-  // what lies inside an open folder, and is there.
+  // what lies inside an open folder: a closed one only for what is there, a read-only one in a
+  // writable folder whether or not it is there (the sandbox masks a missing one, so the agent
+  // cannot make it).
   const writable = [start.cwd, ...sandbox.writable];
   const inside = (path: string, folders: string[]) => folders.some((folder) => path === folder || path.startsWith(`${folder.replace(/\/+$/, '')}/`));
   const opened = [...writable, ...settings.readable];
@@ -201,8 +203,9 @@ export const configFor = (start: Start, settings: Settings, tools: HubToolSpec[]
     filesystem.set(folder, 'write');
   }
 
-  // Kept from being written where it lies in a writable folder; never opened by being named.
-  for (const path of sandbox.protected.filter((path) => inside(path, writable) && exists(path))) {
+  // Kept from being written, or made, where it lies in a writable folder; never opened by
+  // being named.
+  for (const path of sandbox.protected.filter((path) => inside(path, writable))) {
     filesystem.set(path, 'read');
   }
 
@@ -469,6 +472,16 @@ export const translator = (maxTurns: number) => {
 
 // ---------- one turn ----------
 
+/**
+ * The last lines Codex said on its standard error, for a Codex that ended without ending its
+ * turn: a panic's message is above Rust's hint about backtraces, which is left out.
+ */
+export const lastWords = (lines: string[]) =>
+  lines
+    .filter((line) => line.trim() && !line.startsWith('note: run with `RUST_BACKTRACE'))
+    .slice(-3)
+    .join('\n');
+
 /** The thread's own Codex home, in the helper's home: its settings and its sessions. */
 export const codexHome = (thread: number, home = process.env.HOME || homedir()) => join(home, HOMES, `thread-${thread}`);
 
@@ -488,7 +501,8 @@ const run = async (start: Start, turn: Turn) => {
 
   const command = codexCommand();
 
-  await checkCodex(command);
+  // A stop while the CLI is checked ends the check, and Codex is then not started at all.
+  await checkCodex(command, turn.signal);
 
   const home = codexHome(start.thread);
   const folder = mkdtempSync(join(tmpdir(), 'th-codex-'));
@@ -518,14 +532,23 @@ const run = async (start: Start, turn: Turn) => {
     );
     server = await listen(socket, nonce, tools, start, turn.callCore);
 
+    // An abort listener added now would never run for a stop that came already.
+    if (turn.signal.aborted) {
+      return;
+    }
+
     const events = translator(start.max_turns);
     const child = spawn(command, argumentsFor(start), { cwd: start.cwd, env: { ...process.env, CODEX_HOME: home }, stdio: ['pipe', 'pipe', 'pipe'] });
     const complaints: string[] = [];
     const stop = () => child.kill('SIGTERM');
-    const exited = new Promise<number | null>((resolve, reject) => {
-      child.on('error', reject);
-      child.on('close', (code) => resolve(code));
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      child.on('error', (error) => reject(new Error(`Codex could not be started in ${start.cwd} ("${command}"): ${error.message}`)));
+      child.on('close', (code, signal) => resolve({ code, signal }));
     });
+
+    // A Codex that cannot be started says so when it is awaited, after its output has closed;
+    // until then its rejection is not left unhandled (which would end the helper unreported).
+    exited.catch(() => {});
 
     turn.signal.addEventListener('abort', stop, { once: true });
     child.stdin.on('error', () => {});
@@ -556,10 +579,12 @@ const run = async (start: Start, turn: Turn) => {
         }
       }
 
-      const code = await exited;
+      const { code, signal } = await exited;
 
       if (!events.ended && !turn.signal.aborted) {
-        throw new Error(`Codex ended without finishing the turn (exit code ${code}): ${events.lastError || complaints.at(-1) || 'it said nothing'}`);
+        const how = signal ? `killed by ${signal}` : `exit code ${code}`;
+
+        throw new Error(`Codex ended without finishing the turn (${how}): ${events.lastError || lastWords(complaints) || 'it said nothing'}`);
       }
     } finally {
       turn.signal.removeEventListener('abort', stop);

@@ -89,6 +89,16 @@ test('a closed path that is not there is not named, so the sandbox does not make
   assert.doesNotMatch(config, /objects\/pack/);
 });
 
+test('a protected path in a writable folder is read only even before it is there, so it cannot be made', () => {
+  const missing = '/repos/web/.git/worktrees/web-1-t7/config.worktree';
+  const from = start({ sandbox: { writable: ['/repos/web/.git/worktrees/web-1-t7'], protected: [missing, '/repos/web/.git/hooks'], unreadable: [] } });
+  const config = configFor(from, settings, tools(from), (path) => path !== missing);
+
+  assert.match(config, /^"\/repos\/web\/.git\/worktrees\/web-1-t7\/config.worktree" = "read"$/m);
+  // Outside every open folder it is still not named.
+  assert.doesNotMatch(config, /\.git\/hooks/);
+});
+
 test('nothing waits for a person, and nothing reaches past the thread or loads from disk', () => {
   const config = configFor(start(), settings, tools(start()));
 
@@ -205,6 +215,14 @@ test("Codex's events become the protocol's, and a reconnecting error does not en
   ]);
 });
 
+test('a web search Codex makes is said as a tool', () => {
+  const events = translator(40);
+
+  assert.deepEqual(events.take({ type: 'item.started', item: { id: 'w1', type: 'web_search', query: 'codex sandbox' } }), [
+    { kind: 'tool', name: 'web_search', detail: 'codex sandbox' },
+  ]);
+});
+
 test('a failed turn ends with its error, and a turn past its limit is ended', () => {
   const failed = translator(40);
 
@@ -212,6 +230,19 @@ test('a failed turn ends with its error, and a turn past its limit is ended', ()
   assert.deepEqual(failed.take({ type: 'turn.failed', error: { message: 'unexpected status 401 Unauthorized' } }), [
     { kind: 'result', ok: false, summary: 'unexpected status 401 Unauthorized', cost_usd: null, turns: null, input_tokens: null, output_tokens: null },
   ]);
+
+  // A failure without words of its own is said with the last error Codex gave, an error
+  // item's too.
+  const unsaid = translator(40);
+
+  unsaid.take({ type: 'error', message: 'stream disconnected before completion' });
+  assert.equal((unsaid.take({ type: 'turn.failed', error: { message: '' } })[0] as { summary: string }).summary, 'stream disconnected before completion');
+
+  const itemised = translator(40);
+
+  assert.deepEqual(itemised.take({ type: 'item.completed', item: { id: 'e1', type: 'error', message: 'Model metadata not found' } }), []);
+  assert.equal(itemised.lastError, 'Model metadata not found');
+  assert.equal((itemised.take({ type: 'turn.failed' })[0] as { summary: string }).summary, 'Model metadata not found');
 
   const limited = translator(1);
   const command = (id: string) => ({ type: 'item.completed', item: { id, type: 'command_execution', command: 'ls' } });
@@ -331,7 +362,7 @@ test('a turn runs codex exec in its own Codex home with the key, and relays a to
   }
 });
 
-test('a resumed turn continues the thread’s session, and its usage is what Codex reports', async () => {
+test('a resumed turn continues the thread’s session', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'codex-tree-'));
   const turn = JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 30, output_tokens: 6 } });
   const resumed = await runHelper(start({ cwd, resume: 'session-1' }), { FAKE_CODEX_EVENTS: turn });
@@ -378,6 +409,101 @@ test('a turn fails in plain words without a sandbox, without the CLI, and when C
     assert.match(keyless.said.message, /no OpenAI key: the helper reads it from CODEX_API_KEY/);
     assert.ok(!keyless.ran);
   } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+/** What the helper ended with, the `th-codex-*` folders it left, and how long it took. */
+const ending = async (from: Start, env: Record<string, string>) => {
+  const before = new Set(readdirSync(tmpdir()).filter((name) => name.startsWith('th-codex-')));
+  const began = Date.now();
+  const { home, lines, record } = await runHelper(from, env);
+  const took = Date.now() - began;
+
+  rmSync(home, { recursive: true, force: true });
+
+  return {
+    said: (lines.at(-1) as { event: { kind: string; message?: string; ok?: boolean } }).event,
+    ran: record !== undefined,
+    took,
+    left: readdirSync(tmpdir()).filter((name) => name.startsWith('th-codex-') && !before.has(name)),
+  };
+};
+
+test('a Codex that dies says why: the cause of a panic, and the signal that killed it', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'codex-tree-'));
+
+  try {
+    const panicked = await ending(start({ cwd }), {
+      FAKE_CODEX_STDERR: ["thread 'main' panicked at core/src/codex.rs:12:5:", 'no turn context', 'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace'].join('\n'),
+      FAKE_CODEX_EXIT: '101',
+    });
+    const killed = await ending(start({ cwd }), { FAKE_CODEX_SIGNAL: 'SIGKILL' });
+
+    assert.equal(panicked.said.kind, 'error');
+    assert.match(panicked.said.message ?? '', /\(exit code 101\): thread 'main' panicked at core\/src\/codex\.rs:12:5:\nno turn context$/);
+    assert.match(killed.said.message ?? '', /\(killed by SIGKILL\): it said nothing$/);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('a Codex that cannot be started is said as an error, and the bridge folder is gone', async () => {
+  const cwd = join(tmpdir(), `codex-no-tree-${process.pid}`);
+  const failed = await ending(start({ cwd }), {});
+
+  assert.equal(failed.said.kind, 'error');
+  assert.match(failed.said.message ?? '', new RegExp(`Codex could not be started in ${cwd.replaceAll('.', '\\.')} .*ENOENT`));
+  assert.deepEqual(failed.left, []);
+});
+
+test('a failed turn stops Codex: the helper does not wait for it to end by itself', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'codex-tree-'));
+
+  try {
+    const failed = await ending(start({ cwd }), {
+      FAKE_CODEX_EVENTS: JSON.stringify({ type: 'turn.failed', error: { message: 'unexpected status 401 Unauthorized' } }),
+      FAKE_CODEX_HANG_MS: '30000',
+    });
+
+    assert.deepEqual(failed.said, { kind: 'result', ok: false, summary: 'unexpected status 401 Unauthorized', cost_usd: null, turns: null, input_tokens: null, output_tokens: null });
+    assert.ok(failed.took < 10_000, `the helper took ${failed.took} ms`);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('a stop while the CLI is checked never starts Codex', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'codex-tree-'));
+  const home = mkdtempSync(join(tmpdir(), 'codex-helper-'));
+  const record = join(home, 'record.json');
+  const before = new Set(readdirSync(tmpdir()).filter((name) => name.startsWith('th-codex-')));
+  // Shorter than the grace a stopped helper has before its group is ended, so Codex would be
+  // started if the stop were missed.
+  const child = spawn(process.execPath, [MAIN, '--codex', FAKE_CODEX], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+    env: { ...process.env, HOME: home, CODEX_API_KEY: KEY, FAKE_CODEX_RECORD: record, FAKE_CODEX_VERSION_DELAY_MS: '500' },
+  });
+
+  try {
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+
+    assert.equal(JSON.parse((await lines.next()).value).type, 'ready');
+    child.stdin.write(`${JSON.stringify(start({ cwd }))}\n`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    child.stdin.write(`${JSON.stringify({ type: 'stop' })}\n`);
+
+    for (let next = await lines.next(); !next.done; next = await lines.next()) {
+      assert.notEqual(JSON.parse(next.value).event?.kind, 'result');
+    }
+
+    // Long enough for a Codex started anyway to write down that it ran.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    assert.ok(!existsSync(record), 'Codex ran after the stop');
+    assert.deepEqual(readdirSync(tmpdir()).filter((name) => name.startsWith('th-codex-') && !before.has(name)), []);
+  } finally {
+    child.kill('SIGKILL');
+    rmSync(home, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
   }
 });

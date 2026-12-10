@@ -341,6 +341,12 @@ container with user namespaces:
   reads the tree and nothing of the runner's state, other clones or the `/tmp` the tests run in,
   and writes nowhere else. A deny rule for a path inside a closed folder must not be written
   (bubblewrap tries to make the path there and fails every command).
+- `apply_patch` is applied by Codex itself through its sandboxed file system, not in the shell,
+  and writes nothing outside the tree: a patch by an absolute path is refused, and one through a
+  link in the tree to the runner's state fails ("Failed to create parent directories", "Failed to
+  read file to update"), also when the agent says `apply_patch <<EOF` to the shell.
+- A protected path that is not there yet, in a writable folder (`config.worktree` of the tree's
+  git folder), is named `read` all the same: bubblewrap masks it, and the shell cannot make it.
 - Where the sandbox cannot start (a container without user namespaces), each command fails with
   bubblewrap's message; nothing runs unconfined.
 - A top-level `error` event is not the end of a turn (`Reconnecting… n/5`, while Codex falls back

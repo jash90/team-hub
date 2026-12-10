@@ -2891,7 +2891,7 @@ impl Desktop {
             default_helper(&node_command, sidecar_script.as_deref()).into()
         });
         // Codex runs where its CLI is and the shell can be confined (TEAM-37).
-        let helpers = helpers::with_bundled_codex(helpers, codex_cli, sandbox == SandboxState::Available, |cli| {
+        let helpers = helpers::with_bundled_codex(helpers, codex_cli, sandbox == SandboxState::Available, helpers::codex_cli_version, |cli| {
             codex_helper(&node_command, sidecar_script.as_deref(), cli).map(Helper::from)
         });
         let mut private_paths = policy::private_paths(&options.paths.state);

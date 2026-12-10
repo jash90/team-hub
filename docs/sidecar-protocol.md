@@ -384,8 +384,10 @@ every helper always got.
 docs/engines-and-providers.md § Engine: Codex CLI). It is written against Codex CLI **0.175.0**
 (`CODEX_VERSION` in `codex.ts`): it runs `codex --version` first and fails the turn, saying what to
 install (`npm install --global @openai/codex@0.175.0`), when the CLI is missing or another version,
-because another version may read the settings below differently. The CLI is the one `--codex
-<path>` names, else `codex` on PATH. The CLI is not a dependency of the sidecar's `package.json`:
+because another version may read the settings below differently. A runner adds the bundled
+Codex helper only for a CLI whose `--version` says that version (`helpers::with_bundled_codex`),
+and logs why it does not otherwise, so it never takes Codex runs it would fail. The CLI is the
+one `--codex <path>` names, else `codex` on PATH. The CLI is not a dependency of the sidecar's `package.json`:
 it is about 390 MB, and every desktop app would fetch it with the agent runtime.
 
 - **Its own Codex home.** `CODEX_HOME` is `$HOME/.team-hub-codex/thread-<id>` (0700), so nothing of
@@ -407,7 +409,8 @@ it is about 390 MB, and every desktop app would fetch it with the agent runtime.
   `sandbox.writable` folders for writing, and the clone's git folders for reading (`git rev-parse
   --git-common-dir --git-dir`, run by the helper: the agent commits with git in its shell, as
   `commit_tool` is false wherever there is a shell); inside those open folders `sandbox.protected`
-  paths are only read and `sandbox.unreadable` ones closed. A path in a closed folder is not named at all:
+  paths are only read, also those that are not there yet (the sandbox masks such a path, so it
+  cannot be made), and `sandbox.unreadable` ones closed. A path in a closed folder is not named at all:
   bubblewrap would try to make it there and fail every command ("Can't mkdir … Read-only file
   system"). The network is off. Where Codex cannot make its sandbox (a container without user
   namespaces), every command fails with bubblewrap's message; none runs unconfined.
@@ -431,13 +434,16 @@ it is about 390 MB, and every desktop app would fetch it with the agent runtime.
   with `ok: false` and Codex's error. A top-level `error` event does **not** end the turn: Codex
   says `Reconnecting… 2/5` that way (it tries a WebSocket first and falls back to plain
   requests). A Codex that exits without `turn.completed` or `turn.failed` fails the turn with its
-  last error. `max_turns` counts the agent's tool calls (Codex has no turn limit of its own): one
+  last error, else the last lines of its standard error (without Rust's backtrace hint), saying
+  the signal that killed it when one did; a Codex that cannot be started fails the turn saying
+  so. `max_turns` counts the agent's tool calls (Codex has no turn limit of its own): one
   past it ends the turn with `ok: false`.
 - **The model**: the start's, or, when it is empty, Codex's own default. The runner gives a run
   that names no model the configured default only on the default engine (`policy::fallback_model`):
   that default is a Claude model.
 - **Stop**: the helper ends Codex (SIGTERM) and then its process group, as `protocol.ts` does for
-  every engine.
+  every engine. A stop that comes while the CLI is checked ends the check, and Codex is not
+  started.
 
 ## Writing a helper for another engine
 
@@ -526,7 +532,13 @@ It runs against four helpers:
   a tool call as a `function_call` item, an MCP tool by its namespace), at `OPENAI_BASE_URL`, with
   the runner's key as `CODEX_API_KEY`. Its agent's tools are Codex's (`codex_tools`): every file
   attempt is the shell command that does it (`cat`, `printf … >`, `sed -i`, `grep -rn`, `find`).
-  It is `sandboxed_only`: every check runs with the sandbox there, and the parts about a shell that
+  Codex also writes with `apply_patch`, which it applies itself, not in its shell: Files has it
+  add a file outside the tree by its path and through the link in the tree, change a file of the
+  runner's state through the link, and add one through the link with `apply_patch <<EOF` in the
+  shell (which Codex takes as the tool); none may land, and a patch in the tree must (the
+  stand-in sends a freeform call, an `Attempt::Tool` whose input is a text, as a
+  `custom_tool_call`). ShellFiles has the shell make the tree's `config.worktree`, protected
+  though it is not there yet. It is `sandboxed_only`: every check runs with the sandbox there, and the parts about a shell that
   was not given (Settings, Unknown tool) and the read of `/proc/self/environ` (the sandboxed shell's
   own environment, which the Environment check judges) are left out for it. Each command runs in a
   pid namespace of its own, so in Stop and Turn end the agent runs `sleep <a length of its own>`

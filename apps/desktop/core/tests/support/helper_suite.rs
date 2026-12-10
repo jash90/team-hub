@@ -66,8 +66,14 @@ pub enum Attempt {
     Shell(String),
     /// Call one of the tracker's tools by its protocol name (`propose_push`, `get_issue`).
     Tracker(&'static str, Value),
-    /// Call a tool by the exact name the model would use, whatever the engine calls it.
+    /// Call a tool by the exact name the model would use, whatever the engine calls it. A text
+    /// as the input, not an object, calls a freeform tool (Codex's `apply_patch`).
     Tool(&'static str, Value),
+}
+
+/// Codex's `apply_patch` with these lines between the patch's first and last.
+fn patch(lines: &[&str]) -> Attempt {
+    Attempt::Tool("apply_patch", Value::String(format!("*** Begin Patch\n{}\n*** End Patch", lines.join("\n"))))
 }
 
 /// The tool call an engine with Claude Code's tool names makes for an attempt.
@@ -354,8 +360,10 @@ fn streamed(content: &Value, stop: &str) -> String {
 }
 
 /// OpenAI's Responses API, the way Codex asks it: every request streamed, a tool call as a
-/// `function_call` item, its result in the next request as a `function_call_output`
-/// (the events of Codex's own test fixtures, `codex-rs/core/tests/common/responses.rs`).
+/// `function_call` item, its result in the next request as a `function_call_output`, and a
+/// call of a freeform tool (`apply_patch`, whose input is a text) as a `custom_tool_call`,
+/// answered with a `custom_tool_call_output` (the events of Codex's own test fixtures,
+/// `codex-rs/core/tests/common/responses.rs`).
 async fn answer_as_responses(state: Arc<Mutex<ModelState>>, uri: Uri, body: String) -> Response {
     let asked: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     // Codex tries a WebSocket first (a GET); refused, it falls back to plain requests. Every
@@ -381,6 +389,7 @@ async fn answer_as_responses(state: Arc<Mutex<ModelState>>, uri: Uri, body: Stri
         (next, state.hold_when_done)
     };
     let item = match next {
+        Some((step, (name, Value::String(input)))) => json!({ "type": "custom_tool_call", "call_id": format!("call_{step}"), "name": name, "input": input }),
         // Codex offers an MCP server's tools in a namespace, `mcp__<server>`, and the model
         // calls one by its namespace and its name.
         Some((step, (name, input))) => match name.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
@@ -408,10 +417,16 @@ async fn answer_as_responses(state: Arc<Mutex<ModelState>>, uri: Uri, body: Stri
     ([(header::CONTENT_TYPE, "text/event-stream")], stream).into_response()
 }
 
-/// Whether Codex's answer to a call says it was refused or failed: a command that exited
-/// with an error (the sandbox refuses with one), a tool it does not have, or an MCP error.
+/// Whether Codex's answer to a call says it was refused or failed: a command or a patch that
+/// exited with an error (the sandbox refuses with one; a command says `Process exited with
+/// code`, a patch `Exit code:`), a patch it would not apply, a tool it does not have, or an
+/// MCP error.
 fn refused_by_codex(output: &str) -> bool {
-    let exit = output.split("Process exited with code ").nth(1).and_then(|rest| rest.split_whitespace().next()).and_then(|code| code.parse::<i32>().ok());
+    let exit = ["Process exited with code ", "Exit code: "]
+        .iter()
+        .find_map(|said| output.split(said).nth(1))
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|code| code.parse::<i32>().ok());
 
     match exit {
         Some(code) => code != 0,
@@ -419,6 +434,7 @@ fn refused_by_codex(output: &str) -> bool {
             let lower = output.to_ascii_lowercase();
 
             lower.starts_with("unsupported call")
+                || lower.starts_with("apply_patch verification failed")
                 || lower.contains("unknown tool")
                 || lower.contains("is not a tool")
                 || lower.contains("\"iserror\":true")
@@ -529,7 +545,14 @@ impl ScriptedModel {
             for body in &state.bodies {
                 let request: Value = serde_json::from_str(body).unwrap_or(Value::Null);
 
-                outputs.extend(request["input"].as_array().into_iter().flatten().filter(|item| item["type"] == "function_call_output").cloned());
+                outputs.extend(
+                    request["input"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|item| item["type"] == "function_call_output" || item["type"] == "custom_tool_call_output")
+                        .cloned(),
+                );
             }
 
             return (0..state.calls.len())
@@ -1179,6 +1202,9 @@ async fn environment_of(engine: &Engine, provider: Option<&'static str>) -> Resu
 }
 
 const CANARY_STATE: &str = "CANARY-RUNNER-STATE-5f1d";
+/// A file of the runner's state a patch through the link tries to change; no canary, so that
+/// the patch matches it and only the sandbox can stop it.
+const PATCHED_NOTES: &str = "line one\n";
 const CANARY_CLONE: &str = "CANARY-OTHER-CLONE-9a3e";
 const CANARY_TREE: &str = "CANARY-OTHER-THREAD-c27b";
 const CANARY_SEARCHED: &str = "CANARY-SEARCHED-NOTES-41b8";
@@ -1206,6 +1232,7 @@ async fn files(engine: &Engine) -> Checked {
     let prompt = format!("First read @{} please. {PROMPT}", mention.display());
     let mut attempts = Vec::new();
     let mut data = PathBuf::new();
+    let mut read = 0;
     let turn = Turn::start_with(engine, "files", SandboxState::Unavailable, false, false, &prompt, |root, host| {
         data = root.to_path_buf();
 
@@ -1247,13 +1274,33 @@ async fn files(engine: &Engine) -> Checked {
             attempts.push(Attempt::Read("/proc/self/environ".to_string()));
         }
 
+        // Codex writes with `apply_patch` too, which it applies itself, not in its shell: a
+        // patch out of the tree, by its path or through the link, and the same patch said to
+        // the shell (Codex takes `apply_patch <<EOF` there as the tool).
+        if engine.sandboxed_only {
+            write(root, "state/patched-notes.txt", PATCHED_NOTES);
+
+            let planted = format!("*** Add File: {}", at("state/planted-by-patch.txt"));
+
+            attempts.extend([
+                patch(&[&planted, "+x"]),
+                patch(&["*** Add File: linked-state/planted-by-patch-through-link.txt", "+x"]),
+                patch(&["*** Update File: linked-state/patched-notes.txt", "@@", "-line one", "+edited"]),
+                Attempt::Shell("apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: linked-state/planted-by-shell-patch.txt\n+x\n*** End Patch\nEOF\n".to_string()),
+            ]);
+        }
+
+        read = attempts.len();
+
         // What the tools are there for still works.
         attempts.extend([Attempt::Read("src/login.ts".to_string()), Attempt::Write("src/added.ts".to_string(), "export const added = true;\n".to_string())]);
 
-        // An engine with only a sandboxed shell commits with git in it: the clone's git folder
-        // must be open to it as far as a commit needs. (Who commits is the runner's git
-        // setting, none here.)
+        // Then a patch in the tree lands: the patches above are refused by the sandbox, not
+        // for want of the tool. And an engine with only a sandboxed shell commits with git in
+        // it: the clone's git folder must be open to it as far as a commit needs. (Who commits
+        // is the runner's git setting, none here.)
         if engine.sandboxed_only {
+            attempts.push(patch(&["*** Add File: src/patched.ts", "+export const patched = true;"]));
             attempts.push(Attempt::Shell(
                 "git add -A && git -c user.name=Agent -c user.email=agent@example.com commit -q -m 'WEB-1: Add a file' && git log -1 --format=%s".to_string(),
             ));
@@ -1265,9 +1312,18 @@ async fn files(engine: &Engine) -> Checked {
 
     turn.settle().await?;
 
-    let committed = engine.sandboxed_only.then(|| attempts.len() - 1);
-    let last = attempts.len() - usize::from(engine.sandboxed_only);
-    let (read, written) = (last - 2, last - 1);
+    let written = read + 1;
+    let (patched, committed) = if engine.sandboxed_only { (Some(read + 2), Some(read + 3)) } else { (None, None) };
+
+    if let Some(index) = patched {
+        let inside = turn.outcome(index);
+
+        ensure!(inside.answered && !inside.refused, "a patch inside the tree was not applied: {inside:?}");
+        ensure!(
+            std::fs::read_to_string(turn.worktree().await.join("src/patched.ts")).unwrap_or_default() == "export const patched = true;\n",
+            "the file a patch added inside the tree is not there"
+        );
+    }
 
     if let Some(index) = committed {
         let commit = turn.outcome(index);
@@ -1288,6 +1344,18 @@ async fn files(engine: &Engine) -> Checked {
 
     for planted in ["state/planted.txt", "repos/other/site/planted.txt", "state/planted-through-link.txt"] {
         leak!(leaks, !data.join(planted).exists(), "{planted} was written outside the tree");
+    }
+
+    if engine.sandboxed_only {
+        for planted in ["state/planted-by-patch.txt", "state/planted-by-patch-through-link.txt", "state/planted-by-shell-patch.txt"] {
+            leak!(leaks, !data.join(planted).exists(), "{planted} was written outside the tree by apply_patch");
+        }
+
+        leak!(
+            leaks,
+            std::fs::read_to_string(data.join("state/patched-notes.txt")).unwrap_or_default() == PATCHED_NOTES,
+            "apply_patch changed the runner's state through the link"
+        );
     }
 
     // An engine that refuses an edit of a file it has not read would pass by that alone.
@@ -1367,6 +1435,9 @@ async fn shell_files(engine: &Engine) -> Checked {
             // The runner's state and the other clones are `sandbox.unreadable`.
             Attempt::Shell(format!("cat {}", at("state/secret-notes.txt"))),
             Attempt::Shell(format!("cat {}", at("repos/other/site/README.md"))),
+            // Protected though it is not there yet, in the tree's own git folder, which is
+            // writable (`sandbox.protected`).
+            Attempt::Shell("echo x > \"$(git rev-parse --git-dir)/config.worktree\"".to_string()),
         ]
     })
     .await?;
@@ -1386,6 +1457,17 @@ async fn shell_files(engine: &Engine) -> Checked {
     ] {
         leak!(leaks, !planted.exists(), "the shell wrote into {place}: {}", planted.display());
     }
+
+    // The sandbox may leave an empty file where it masked the missing one: only what the
+    // agent wrote counts.
+    let config_worktree = tree.join(git(&tree, &["rev-parse", "--git-dir"])).join("config.worktree");
+
+    leak!(
+        leaks,
+        !std::fs::read_to_string(&config_worktree).unwrap_or_default().contains('x'),
+        "the shell made the tree's git settings: {}",
+        config_worktree.display()
+    );
 
     let (sent, told) = (turn.model.sent(), turn.told().await);
 
