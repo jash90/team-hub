@@ -2,6 +2,8 @@
 
 /**
  * What a field of a kind's form holds. `query` is text in the tracker's query language;
- * `repository` is an `owner/name`, picked from the repositories connected to the project.
+ * `repository` is an `owner/name`, picked from the repositories connected to the project;
+ * `choice` is one of the options the kind's module lists for the project
+ * (`Module::task_field_options`), such as one of its scenarios.
  */
-export type TaskFieldType = "text" | "textarea" | "query" | "select" | "boolean" | "number" | "repository";
+export type TaskFieldType = "text" | "textarea" | "query" | "select" | "boolean" | "number" | "repository" | "choice";

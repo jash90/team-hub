@@ -20,6 +20,6 @@ pub use auth::AuthUser;
 pub use config::Config;
 pub use error::{ApiError, ApiResult};
 pub use module::{
-    FieldSql, FilesPullRequest, IssueDraft, IssueTicket, KeySource, ModelPrices, Module, ModuleMeta, OpenedFilesPullRequest, OrgModel, ProjectRepository,
+    FieldSql, FilesPullRequest, IssueDraft, IssueTicket, KeySource, KnownModel, ModelPrices, Module, ModuleMeta, OpenedFilesPullRequest, OrgModel, ProjectRepository,
     QueryScope, RepositoryBranch, RepositoryBranches, RepositoryToken, ToolSpec, UserToken,
 };

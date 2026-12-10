@@ -1051,6 +1051,8 @@ export const pl: Record<string, string> = {
   'What should run?': 'Co ma się uruchamiać?',
   'No module that is switched on in this project has anything to run on a schedule.': 'Żaden moduł włączony w tym projekcie nie ma niczego do uruchamiania według harmonogramu.',
   'Choose something else': 'Wybierz coś innego',
+  // A saved choice of a task's form that the project no longer offers (TEAM-26).
+  'No longer available': 'Już niedostępne',
   'Morning triage': 'Poranny przegląd zgłoszeń',
   When: 'Kiedy',
   'The task will run with your permissions.': 'Czynność będzie działać z Twoimi uprawnieniami.',

@@ -13,5 +13,5 @@ mod ticker;
 
 pub use running::{finish, run_slot, run_task, Outcome};
 pub use settings::{save_settings, settings};
-pub use tasks::{create, delete, list, task_kinds, update, NewTask, TaskPatch};
+pub use tasks::{create, delete, field_options, list, task_kinds, update, NewTask, TaskPatch};
 pub use ticker::Ticker;

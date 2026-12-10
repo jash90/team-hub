@@ -250,6 +250,23 @@ pub fn project_explorations(connection: &Connection, project_id: Id, before: Opt
     Ok((rows, more))
 }
 
+/// How many findings of kind `issue` and of kind `warning` the record of exploration `run_id`
+/// keeps, and how many it lost past 2 MB (`trimmed.findings`), read as the explorations list reads
+/// them; none for a run that is gone or explored nothing.
+pub(crate) fn exploration_findings(connection: &Connection, run_id: Id) -> ApiResult<Option<(i64, i64, i64)>> {
+    query_one(
+        connection,
+        &format!(
+            "SELECT {issues}, {warnings}, {lost} FROM e2e_run r WHERE r.id = ?1 AND r.explore IS NOT NULL",
+            issues = findings_of_kind("issue"),
+            warnings = findings_of_kind("warning"),
+            lost = count_at("$.trimmed.findings"),
+        ),
+        [run_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+}
+
 fn status_of(text: Option<String>) -> Option<E2eStatus> {
     text.as_deref().and_then(E2eStatus::parse)
 }

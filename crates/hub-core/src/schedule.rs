@@ -22,7 +22,9 @@ string_enum!(
 );
 string_enum!(
     /// What a field of a kind's form holds. `query` is text in the tracker's query language;
-    /// `repository` is an `owner/name`, picked from the repositories connected to the project.
+    /// `repository` is an `owner/name`, picked from the repositories connected to the project;
+    /// `choice` is one of the options the kind's module lists for the project
+    /// (`Module::task_field_options`), such as one of its scenarios.
     #[derive(Default)]
     TaskFieldType {
         #[default]
@@ -33,6 +35,7 @@ string_enum!(
         Boolean => "boolean",
         Number => "number",
         Repository => "repository",
+        Choice => "choice",
     }
 );
 
@@ -102,9 +105,23 @@ pub struct TaskField {
     pub required: bool,
     #[serde(rename = "type")]
     pub kind: TaskFieldType,
-    /// The choices of a `select`.
+    /// The choices of a `select`. Those of a `choice` are the project's, asked for separately.
     #[serde(default)]
     pub options: Vec<TaskOption>,
+    /// What the empty value of a `choice` that is not required stands for, e.g. "No sign-in";
+    /// the form calls it "None" when this is left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub empty_label: Option<String>,
+    /// What a `choice` says under it when the project has none of its options yet, and where they
+    /// are made, e.g. "The project has no test accounts: …"; the field's `hint` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub empty_hint: Option<String>,
+    /// The most characters a text field takes; the schedule's own limit when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub max_chars: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "unknown")]
     pub default: Option<serde_json::Value>,
@@ -476,6 +493,27 @@ mod tests {
         assert_eq!(json, serde_json::json!({ "name": "limit", "label": "Limit", "required": false, "type": "number", "options": [], "default": 5 }));
         assert_eq!(
             serde_json::from_value::<TaskField>(serde_json::json!({ "name": "limit", "label": "Limit", "type": "number", "default": 5 }))
+                .expect("a field"),
+            field
+        );
+    }
+
+    #[test]
+    fn a_choice_names_what_its_empty_value_stands_for_only_when_it_says() {
+        let field = TaskField {
+            name: "session".to_string(),
+            label: "Start signed in as".to_string(),
+            kind: TaskFieldType::Choice,
+            empty_label: Some("No sign-in".to_string()),
+            ..TaskField::default()
+        };
+
+        assert_eq!(
+            serde_json::to_value(&field).expect("json"),
+            serde_json::json!({ "name": "session", "label": "Start signed in as", "required": false, "type": "choice", "options": [], "emptyLabel": "No sign-in" })
+        );
+        assert_eq!(
+            serde_json::from_value::<TaskField>(serde_json::json!({ "name": "session", "label": "Start signed in as", "type": "choice", "emptyLabel": "No sign-in" }))
                 .expect("a field"),
             field
         );

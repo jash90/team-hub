@@ -8,6 +8,7 @@ import type { ScheduledTask } from '../../bindings/ScheduledTask.ts';
 import type { SearchResult } from '../../bindings/SearchResult.ts';
 import type { TaskField } from '../../bindings/TaskField.ts';
 import type { TaskKind } from '../../bindings/TaskKind.ts';
+import type { TaskOption } from '../../bindings/TaskOption.ts';
 import type { TaskSlot } from '../../bindings/TaskSlot.ts';
 import { ProjectRepositoryPicker } from '../../components/project-repository-picker.tsx';
 import { QueryHints, withClause } from '../../components/query-hints.tsx';
@@ -16,6 +17,7 @@ import { t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
 import { useModules, type TaskFieldInput } from '../../modules.ts';
 import { useRemote } from '../../session.tsx';
+import { choiceEmptyHint, choiceOptions, taskOptionsPath } from './choice.ts';
 
 type Values = Record<string, unknown>;
 
@@ -88,8 +90,68 @@ function QueryInput({ value, onChange, required }: { value: string; onChange: (v
   );
 }
 
+/**
+ * A choice from the options the kind's module lists for the project, read when the form opens.
+ * A project with none of them is told where they are made instead of the hint, and a required
+ * field then has nothing to pick from.
+ */
+function ChoiceField({
+  projectKey,
+  kind,
+  field,
+  label,
+  hint,
+  value,
+  onChange,
+}: {
+  projectKey: string;
+  kind: string;
+  field: TaskField;
+  label: string;
+  hint?: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const options = useRemote(() => api.get<TaskOption[]>(taskOptionsPath(projectKey, kind, field.name)), [projectKey, kind, field.name]);
+  const loading = options.data === undefined;
+  const emptyHint = choiceEmptyHint(field, options.data);
+
+  return (
+    <Field label={label} hint={emptyHint ?? hint}>
+      {options.error ? (
+        <span className="field-hint task-field-problem">{translateServer(options.error)}</span>
+      ) : (
+        !(emptyHint && field.required && value === '') && (
+          <Picker
+            value={value}
+            options={choiceOptions(field, options.data, value)}
+            onChange={onChange}
+            label={label}
+            placeholder={loading ? t('Loading…') : undefined}
+            disabled={loading}
+          />
+        )
+      )}
+    </Field>
+  );
+}
+
 /** One field of a kind's form. What the labels say comes from the module, in English. */
-function ConfigField({ projectKey, field, input: Input, value, onChange }: { projectKey: string; field: TaskField; input?: TaskFieldInput; value: unknown; onChange: (value: unknown) => void }) {
+function ConfigField({
+  projectKey,
+  kind,
+  field,
+  input: Input,
+  value,
+  onChange,
+}: {
+  projectKey: string;
+  kind: string;
+  field: TaskField;
+  input?: TaskFieldInput;
+  value: unknown;
+  onChange: (value: unknown) => void;
+}) {
   const label = translateServer(field.label);
   const hint = field.hint ? translateServer(field.hint) : undefined;
   const text = typeof value === 'string' ? value : '';
@@ -124,6 +186,10 @@ function ConfigField({ projectKey, field, input: Input, value, onChange }: { pro
     );
   }
 
+  if (field.type === 'choice') {
+    return <ChoiceField projectKey={projectKey} kind={kind} field={field} label={label} hint={hint} value={text} onChange={onChange} />;
+  }
+
   if (field.type === 'repository') {
     return (
       <Field label={label} hint={hint}>
@@ -135,8 +201,8 @@ function ConfigField({ projectKey, field, input: Input, value, onChange }: { pro
   return (
     <Field label={label} hint={hint}>
       {field.type === 'query' && <QueryInput value={text} onChange={onChange} required={field.required} />}
-      {field.type === 'textarea' && <textarea className="input" rows={3} required={field.required} value={text} onChange={(event) => onChange(event.target.value)} />}
-      {field.type === 'text' && <input className="input" required={field.required} value={text} onChange={(event) => onChange(event.target.value)} />}
+      {field.type === 'textarea' && <textarea className="input" rows={3} required={field.required} maxLength={field.maxChars} value={text} onChange={(event) => onChange(event.target.value)} />}
+      {field.type === 'text' && <input className="input" required={field.required} maxLength={field.maxChars} value={text} onChange={(event) => onChange(event.target.value)} />}
       {field.type === 'number' && <input className="input input-number" type="number" required={field.required} value={text} onChange={(event) => onChange(event.target.value)} />}
     </Field>
   );
@@ -254,7 +320,7 @@ export function TaskDialog({ project, kinds, settings, task, onClose, onSaved }:
           </Field>
         </div>
         {kind.fields.map((field) => (
-          <ConfigField key={field.name} projectKey={project.key} field={field} input={inputs[field.name]} value={values[field.name]} onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))} />
+          <ConfigField key={field.name} projectKey={project.key} kind={kind.id} field={field} input={inputs[field.name]} value={values[field.name]} onChange={(value) => setValues((current) => ({ ...current, [field.name]: value }))} />
         ))}
       </form>
     </Dialog>

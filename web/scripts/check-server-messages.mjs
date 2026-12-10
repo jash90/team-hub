@@ -65,6 +65,8 @@ const FIELD_ROOTS = [
   { struct: 'TaskKind', field: 'description', what: 'task kind' },
   { struct: 'TaskField', field: 'label', what: 'task kind' },
   { struct: 'TaskField', field: 'hint', what: 'task kind' },
+  { struct: 'TaskField', field: 'empty_label', what: 'task kind' },
+  { struct: 'TaskField', field: 'empty_hint', what: 'task kind' },
   { struct: 'TaskOption', field: 'label', what: 'task kind' },
   { struct: 'Done', field: 'summary', what: 'task result' },
 ];

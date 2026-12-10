@@ -8,6 +8,20 @@ export type TaskField = {
  */
 name: string, label: string, hint?: string, required: boolean, type: TaskFieldType, 
 /**
- * The choices of a `select`.
+ * The choices of a `select`. Those of a `choice` are the project's, asked for separately.
  */
-options: Array<TaskOption>, default?: unknown, };
+options: Array<TaskOption>, 
+/**
+ * What the empty value of a `choice` that is not required stands for, e.g. "No sign-in";
+ * the form calls it "None" when this is left out.
+ */
+emptyLabel?: string, 
+/**
+ * What a `choice` says under it when the project has none of its options yet, and where they
+ * are made, e.g. "The project has no test accounts: …"; the field's `hint` otherwise.
+ */
+emptyHint?: string, 
+/**
+ * The most characters a text field takes; the schedule's own limit when left out.
+ */
+maxChars?: number, default?: unknown, };

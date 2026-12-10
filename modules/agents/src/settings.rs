@@ -4,7 +4,7 @@
 use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use hub_app::app::{clear_org_setting, get_org_setting, set_org_setting};
 use hub_app::secrets::{clear_org_secret, get_org_secret, org_secret_hint, set_org_secret};
-use hub_app::{ApiError, ApiResult, App, ModelPrices, OrgModel};
+use hub_app::{ApiError, ApiResult, App, KnownModel, ModelPrices, OrgModel};
 use hub_core::{double_option, Id};
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -427,12 +427,14 @@ pub fn org_model(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Or
 /// The models a request may name: the provider's own list, or for a provider with a catalog
 /// (OpenRouter) the one kept for the address, never fetched here. Empty while none is kept, which
 /// [`OrgModel`] reads as any model.
-fn org_models(app: &App, provider: &ProviderInfo, api_url: &str) -> Vec<String> {
+fn org_models(app: &App, provider: &ProviderInfo, api_url: &str) -> Vec<KnownModel> {
     if !provider.catalog {
-        return provider.models.iter().map(|model| model.id.to_string()).collect();
+        return provider.models.iter().map(|model| KnownModel { id: model.id.to_string(), name: model.name.to_string() }).collect();
     }
 
-    openrouter::cached(app, api_url).map(|catalog| catalog.iter().map(|model| model.id.clone()).collect()).unwrap_or_default()
+    openrouter::cached(app, api_url)
+        .map(|catalog| catalog.iter().map(|model| KnownModel { id: model.id.clone(), name: model.name.clone() }).collect())
+        .unwrap_or_default()
 }
 
 /// What a model of one of the providers costs organization `org_id`: from the provider's own list,

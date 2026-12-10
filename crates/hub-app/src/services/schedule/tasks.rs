@@ -1,13 +1,13 @@
 //! The tasks of a project's schedule: reading them, and making, changing and deleting them.
 //! Every change announces `task.updated` with the project.
 
-use hub_core::schedule::{ScheduledTask, TaskField, TaskFieldType, TaskKind, TaskResult, TaskSlot, TaskState};
+use hub_core::schedule::{ScheduledTask, TaskField, TaskFieldType, TaskKind, TaskOption, TaskResult, TaskSlot, TaskState};
 use hub_core::Id;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use crate::access::{project_access_by_id, ProjectAccess};
+use crate::access::{project_access, project_access_by_id, ProjectAccess};
 use crate::app::{App, Tx};
 use crate::auth::AuthUser;
 use crate::db::{query_all, query_one};
@@ -137,33 +137,75 @@ fn clean_name(name: &str) -> ApiResult<&str> {
     Ok(name)
 }
 
-/// The text of a field, checked: there when it has to be, not endless, and for a query one
-/// the tracker understands, tried as the person saving it.
-fn clean_text(app: &App, connection: &Connection, user: &AuthUser, field: &TaskField, text: &str) -> ApiResult<Value> {
+/// The options of field `field` of `kind` in the project, as `user` may see them: what its
+/// module lists (`Module::task_field_options`), nothing when no module that is on owns the kind.
+fn choice_options(app: &App, connection: &Connection, user: &AuthUser, project: &ProjectAccess, kind: &TaskKind, field: &TaskField) -> ApiResult<Vec<TaskOption>> {
+    let Some(module) = app.enabled_modules().find(|module| module.meta().id == kind.module && owns(module.meta().id, &kind.id)) else {
+        return Ok(Vec::new());
+    };
+
+    module.task_field_options(app, connection, user, project, &kind.id, &field.name).unwrap_or_else(|| Ok(Vec::new()))
+}
+
+/// The options of field `field` (a `choice`) of kind `kind` in project `key`, for the form:
+/// only for somebody who reads the project, and only of a kind the project can run.
+pub fn field_options(app: &App, connection: &Connection, user: &AuthUser, key: &str, kind: &str, field: &str) -> ApiResult<Vec<TaskOption>> {
+    let access = project_access(connection, user, key)?;
+    let kind = kind_in_project(app, connection, access.id, kind)?;
+    let field = kind
+        .fields
+        .iter()
+        .find(|candidate| candidate.name == field && candidate.kind == TaskFieldType::Choice)
+        .ok_or_else(|| ApiError::bad_request("That kind of task has no such field to choose from"))?;
+
+    choice_options(app, connection, user, &access, &kind, field)
+}
+
+/// Where the text of a field is checked: who saves it, in which project, for which kind.
+struct Saving<'a> {
+    app: &'a App,
+    connection: &'a Connection,
+    user: &'a AuthUser,
+    project: &'a ProjectAccess,
+    kind: &'a TaskKind,
+}
+
+/// The text of a field, checked: there when it has to be, not endless, for a query one
+/// the tracker understands, tried as the person saving it, and for a choice one of the
+/// options the project offers that person.
+fn clean_text(saving: &Saving, field: &TaskField, text: &str) -> ApiResult<Value> {
     let label = &field.label;
     let text = text.trim();
+    let max = field.max_chars.map_or(MAX_TEXT, |max| max as usize);
 
     if text.is_empty() && field.required {
         return Err(ApiError::bad_request(format!("\"{label}\" is required")));
     }
 
-    if text.chars().count() > MAX_TEXT {
-        return Err(ApiError::bad_request(format!("\"{label}\" is longer than {MAX_TEXT} characters")));
+    if text.chars().count() > max {
+        return Err(ApiError::bad_request(format!("\"{label}\" is longer than {max} characters")));
     }
 
     if field.kind == TaskFieldType::Select && !text.is_empty() && !field.options.iter().any(|option| option.value == text) {
         return Err(ApiError::bad_request(format!("\"{label}\" has to be one of its options")));
     }
 
+    if field.kind == TaskFieldType::Choice
+        && !text.is_empty()
+        && !choice_options(saving.app, saving.connection, saving.user, saving.project, saving.kind, field)?.iter().any(|option| option.value == text)
+    {
+        return Err(ApiError::bad_request(format!("\"{label}\" has to be one of its options")));
+    }
+
     if field.kind == TaskFieldType::Query && !text.is_empty() {
-        search::compile(app, connection, user, text).map_err(|error| ApiError::bad_request(format!("\"{label}\": {}", error.message)))?;
+        search::compile(saving.app, saving.connection, saving.user, text).map_err(|error| ApiError::bad_request(format!("\"{label}\": {}", error.message)))?;
     }
 
     Ok(Value::String(text.to_string()))
 }
 
 /// One field of a task's settings as it is stored: the value given, else the kind's default.
-fn clean_field(app: &App, connection: &Connection, user: &AuthUser, field: &TaskField, given: Option<&Value>) -> ApiResult<Option<Value>> {
+fn clean_field(saving: &Saving, field: &TaskField, given: Option<&Value>) -> ApiResult<Option<Value>> {
     let label = &field.label;
     let value = given.filter(|value| !value.is_null()).or(field.default.as_ref());
 
@@ -175,19 +217,20 @@ fn clean_field(app: &App, connection: &Connection, user: &AuthUser, field: &Task
         (TaskFieldType::Number, None) => Ok(None),
         (TaskFieldType::Number, Some(Value::Number(number))) => Ok(Some(Value::Number(number.clone()))),
         (TaskFieldType::Number, Some(_)) => Err(ApiError::bad_request(format!("\"{label}\" has to be a number"))),
-        (_, None) => clean_text(app, connection, user, field, "").map(Some),
-        (_, Some(Value::String(text))) => clean_text(app, connection, user, field, text).map(Some),
+        (_, None) => clean_text(saving, field, "").map(Some),
+        (_, Some(Value::String(text))) => clean_text(saving, field, text).map(Some),
         (_, Some(_)) => Err(ApiError::bad_request(format!("\"{label}\" has to be text"))),
     }
 }
 
 /// A task's settings as its kind's form defines them: every field checked, anything the form
 /// does not have left out. What the values mean is checked by the module when the task runs.
-fn clean_config(app: &App, connection: &Connection, user: &AuthUser, kind: &TaskKind, given: &Map<String, Value>) -> ApiResult<Map<String, Value>> {
+fn clean_config(app: &App, connection: &Connection, user: &AuthUser, project: &ProjectAccess, kind: &TaskKind, given: &Map<String, Value>) -> ApiResult<Map<String, Value>> {
+    let saving = Saving { app, connection, user, project, kind };
     let mut config = Map::new();
 
     for field in &kind.fields {
-        if let Some(value) = clean_field(app, connection, user, field, given.get(&field.name))? {
+        if let Some(value) = clean_field(&saving, field, given.get(&field.name))? {
             config.insert(field.name.clone(), value);
         }
     }
@@ -218,7 +261,7 @@ pub fn create(app: &App, tx: &Tx, user: &AuthUser, access: &ProjectAccess, new: 
     access.require_admin()?;
 
     let kind = kind_in_project(app, tx, access.id, &new.kind)?;
-    let config = clean_config(app, tx, user, &kind, &new.config)?;
+    let config = clean_config(app, tx, user, access, &kind, &new.config)?;
 
     tx.execute(
         "INSERT INTO scheduled_task (project_id, kind, name, config, slot, enabled, run_as, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -260,7 +303,7 @@ pub fn update(app: &App, tx: &Tx, user: &AuthUser, id: Id, patch: &TaskPatch) ->
 
     if let Some(config) = &patch.config {
         let kind = kind_in_project(app, tx, row.project_id, &row.task.kind)?;
-        let config = clean_config(app, tx, user, &kind, config)?;
+        let config = clean_config(app, tx, user, &access, &kind, config)?;
 
         tx.execute("UPDATE scheduled_task SET config = ?1, run_as = ?2 WHERE id = ?3", (Value::Object(config).to_string(), user.id, id))?;
     }

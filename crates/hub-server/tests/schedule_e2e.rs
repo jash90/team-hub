@@ -3,7 +3,7 @@
 
 mod common;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use common::{test_app, Client};
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
@@ -150,4 +150,26 @@ async fn a_project_without_a_repository_to_test_fails_the_task_with_where_to_set
 
     assert_eq!(seen["state"], "failed", "{seen}");
     assert!(seen["lastError"].as_str().unwrap().contains("Project settings → Tests"), "{seen}");
+}
+
+/// The form of `e2e.scenario` picks the scenario from the project's list (TEAM-26): the route
+/// answers the project's scenarios, for somebody who reads the project, and nothing of a project
+/// they cannot see.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_scenario_of_a_scheduled_run_is_picked_from_the_projects_scenarios() {
+    let mut scene = scene().await;
+    let kinds = scene.admin.get("/api/task-kinds").await;
+    let ids: Vec<&str> = kinds.as_array().unwrap().iter().filter(|kind| kind["module"] == "e2e").map(|kind| kind["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["e2e.job", "e2e.explore", "e2e.scenario"]);
+    let scenario = kinds.as_array().unwrap().iter().find(|kind| kind["id"] == "e2e.scenario").unwrap()["fields"][0].clone();
+    assert_eq!((&scenario["name"], &scenario["type"], &scenario["required"]), (&json!("scenario"), &json!("choice"), &json!(true)));
+
+    let made = scene.admin.post("/api/m/e2e/projects/WEB/library/scenarios", json!({ "name": "Checkout", "steps": [] })).await;
+    scene.admin.post("/api/projects", json!({ "key": "API", "name": "Api" })).await;
+    scene.admin.post("/api/m/e2e/projects/API/library/scenarios", json!({ "name": "Login", "steps": [] })).await;
+
+    let options = scene.admin.get("/api/projects/WEB/task-kinds/e2e.scenario/fields/scenario/options").await;
+    assert_eq!(options, json!([{ "value": made["id"].as_i64().unwrap().to_string(), "label": "Checkout" }]));
+    assert_eq!(scene.admin.refused(Method::GET, "/api/projects/NOPE/task-kinds/e2e.scenario/fields/scenario/options", None).await, StatusCode::NOT_FOUND);
+    assert_eq!(scene.admin.refused(Method::GET, "/api/projects/WEB/task-kinds/e2e.scenario/fields/onRunner/options", None).await, StatusCode::BAD_REQUEST);
 }

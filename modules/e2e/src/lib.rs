@@ -426,7 +426,19 @@ impl Module for E2eModule {
         task: &hub_core::schedule::ScheduledTask,
         actor: &AuthUser,
     ) -> Option<ApiResult<hub_core::schedule::TaskStarted>> {
-        (task.kind == scheduled::JOB_KIND).then(|| scheduled::start(app, task, actor))
+        scheduled::start(app, task, actor)
+    }
+
+    fn task_field_options(
+        &self,
+        app: &App,
+        connection: &Connection,
+        viewer: &AuthUser,
+        project: &hub_app::access::ProjectAccess,
+        kind: &str,
+        field: &str,
+    ) -> Option<ApiResult<Vec<hub_core::schedule::TaskOption>>> {
+        scheduled::field_options(app, connection, viewer, project, kind, field)
     }
 
     fn runners(&self, connection: &Connection, viewer: &AuthUser, now: chrono::DateTime<chrono::Utc>) -> ApiResult<Vec<hub_core::runners::Runner>> {

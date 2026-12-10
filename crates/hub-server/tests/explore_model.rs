@@ -288,6 +288,12 @@ async fn a_job_names_a_model_of_the_chosen_provider_and_the_runner_speaks_that_p
     let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
     admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "exploreKeyToRunners": true })).await;
 
+    // A scheduled exploration's form offers the provider's models by name, as the explore dialog
+    // does, their ids as the values (TEAM-26).
+    let offered = dev.get("/api/projects/WEB/task-kinds/e2e.explore/fields/model/options").await;
+    let opus = offered.as_array().expect("the options").iter().find(|option| option["value"] == "claude-opus-5-5").expect("Opus is offered").clone();
+    assert_eq!(opus, json!({ "value": "claude-opus-5-5", "label": "Claude Opus 5.5" }));
+
     // A model of another provider than the one the organization chose is refused.
     let (status, message) = refused(&mut dev, json!({ "kind": "explore", "goal": GOAL, "model": "gpt-6.2-sol" })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
