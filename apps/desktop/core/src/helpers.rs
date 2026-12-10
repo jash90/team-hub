@@ -330,6 +330,15 @@ mod tests {
         Helper::new(program, vec![])
     }
 
+    /// The next minor and the next patch version after the pin: never the pin, whatever it is
+    /// bumped to, so bumping it touches no test.
+    fn beside_the_pin() -> [String; 2] {
+        let numbers: Vec<u64> = CODEX_CLI_VERSION.split('.').map(|part| part.parse().expect("CODEX_CLI_VERSION is major.minor.patch")).collect();
+        let [major, minor, patch] = numbers[..] else { panic!("CODEX_CLI_VERSION ({CODEX_CLI_VERSION}) is not major.minor.patch") };
+
+        [format!("{major}.{}.0", minor + 1), format!("{major}.{minor}.{}", patch + 1)]
+    }
+
     #[test]
     fn a_thread_without_an_engine_gets_the_default_helper() {
         let helpers = Helpers::new(named("sidecar")).with("codex", named("codex-helper"));
@@ -456,8 +465,9 @@ mod tests {
         };
 
         // The helper would refuse every turn on these, so the runner does not take Codex runs.
-        assert_eq!(offered(Ok("codex-cli 0.176.0\n".to_string())), ["claude-code"]);
-        assert_eq!(offered(Ok("codex-cli 0.175.1\n".to_string())), ["claude-code"]);
+        for other in beside_the_pin() {
+            assert_eq!(offered(Ok(format!("codex-cli {other}\n"))), ["claude-code"], "{other}");
+        }
         assert_eq!(offered(Ok("codex-cli\n".to_string())), ["claude-code"]);
         assert_eq!(offered(Err("it did not start".to_string())), ["claude-code"]);
         assert_eq!(offered(Ok(format!("codex-cli {CODEX_CLI_VERSION}\n"))), ["claude-code", "codex"]);
@@ -478,7 +488,8 @@ mod tests {
         assert_eq!(why(cli.clone(), true, pinned(Path::new("")), true), "");
         assert_eq!(why(cli.clone(), false, pinned(Path::new("")), true), "there is no working sandbox here, and Codex reads and writes only through one");
         assert!(why(None, true, pinned(Path::new("")), true).starts_with("there is no Codex CLI here"));
-        assert!(why(cli.clone(), true, Ok("codex-cli 0.176.0".into()), true).contains("is version 0.176.0, and the Codex helper needs"));
+        let [next_minor, _] = beside_the_pin();
+        assert!(why(cli.clone(), true, Ok(format!("codex-cli {next_minor}")), true).contains(&format!("is version {next_minor}, and the Codex helper needs {CODEX_CLI_VERSION}")));
         assert!(why(cli.clone(), true, Err("it did not start".into()), true).ends_with("could not tell its version: it did not start"));
         assert!(why(cli.clone(), true, pinned(Path::new("")), false).contains("codex-main.ts"));
 

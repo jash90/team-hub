@@ -93,7 +93,8 @@ they agree:
 3. `ARG CODEX_CLI_VERSION` in `apps/runner/Dockerfile`.
 
 Nothing else needs the new number: the sidecar's stand-in CLI (`test/fixtures/fake-codex.mjs`)
-says `CODEX_VERSION`, and the other docs point here. Only the notes of what was checked with a
+says `CODEX_VERSION`, the Rust tests make their other versions from `CODEX_CLI_VERSION`, and
+the other docs point here. Only the notes of what was checked with a
 version name it (the suite's last run below, `docs/engines-and-providers.md` § Engine: Codex
 CLI, "As built", and `docs/sidecar-protocol.md` § Testing a helper): update them once the
 suite has passed with the new one.
