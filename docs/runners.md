@@ -170,8 +170,9 @@ must be `https://` (plain `http://` only to the runner's own machine), or the ru
 
 The run's model is the provider's own id: a run that names none gets the provider's default
 (`glm-5.4` on Z.AI, `anthropic/claude-sonnet-5.5` on OpenRouter, the server's defaults), and an
-alias (`sonnet`, `opus`, …) means that default too. Every alias, and a subagent's model, resolves to
-the run's model, so nothing reaches Z.AI or OpenRouter as a Claude id. A Claude id on a Z.AI run, and
+alias of Claude Code (`sonnet`, `opus`, `best`, `default`, `opusplan`, …, in any case) means that
+default too. The helper is given that model as the thread's own, every alias and a subagent's model
+resolve to it, so nothing reaches Z.AI or OpenRouter as a Claude id or an alias. A Claude id on a Z.AI run, and
 on OpenRouter anything but an `anthropic/…` (or `~anthropic/…`) id, ends the run with what to ask for
 before any helper starts: Claude Code on OpenRouter is "only guaranteed to work with the Anthropic
 first-party provider". An OpenRouter preset (`anthropic/…@preset/<slug>`) can be named in the run's
@@ -189,11 +190,17 @@ fails before any helper starts: with the person's sign-in, the provider's addres
 their Claude credentials.
 
 What the agent's commands see. Claude Code calls the model itself, so the key is in its own
-environment, and an unconfined shell's commands inherit it, `ANTHROPIC_AUTH_TOKEN` as they inherit
-`ANTHROPIC_API_KEY` for an Anthropic run. Claude Code strips it only with
-`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which on Linux will not start without bubblewrap. The security
-suite checks that the key is there and in no other variable, and that no other credential is
-(`apps/desktop/core/tests/support/helper_suite.rs`, Environment).
+environment. A command under the sandbox does not see it: the helper has Claude Code unset
+`ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_API_KEY` before each sandboxed command
+(`sandbox.credentials.envVars`, mode `deny`, https://code.claude.com/docs/en/sandboxing, "Protect
+credentials"). A command in an unconfined shell inherits it, `ANTHROPIC_AUTH_TOKEN` as it inherits
+`ANTHROPIC_API_KEY` for an Anthropic run: that setting covers sandboxed commands only, and the one
+that covers every command, `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, on Linux will not start without
+bubblewrap, the very thing an unconfined shell stands in for. That shell is the runner owner's choice
+(`RUNNER_ALLOW_SHELL=1`) where there is no sandbox, and is accepted as such. The security suite checks
+that an unconfined shell sees the key there and in no other variable, that no other credential is,
+and that a sandboxed one does not see it (`apps/desktop/core/tests/support/helper_suite.rs`,
+Environment).
 
 Cost: the `costUsd` a runner reports is the Agent SDK's own estimate, from a price table bundled
 with it. It does not know GLM ids, and knows OpenRouter ids only where they match a Claude model,

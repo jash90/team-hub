@@ -16,6 +16,15 @@ import type { CallCore, Engine, Start, Turn } from './protocol.ts';
 
 const DETAIL_LENGTH = 400;
 
+/**
+ * Where a model key reaches the helper: `ANTHROPIC_API_KEY` for Anthropic, `ANTHROPIC_AUTH_TOKEN`
+ * for a gateway (`providers.rs`). Claude Code needs it for its own calls; a sandboxed command does
+ * not, so Claude Code unsets both before each one (https://code.claude.com/docs/en/sandboxing,
+ * "Protect credentials"). An unconfined shell is not covered: docs/runners.md, "What the agent's
+ * commands see".
+ */
+const MODEL_KEY_VARIABLES = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+
 /** The names to put on the allow list, as the agent sees them: `mcp__team-hub__<name>`. */
 export const hubToolNames = (readTools: HubTool[], commitTool = false) =>
   [...readTools.map((known) => known.name), ...PROPOSE_TOOLS.map((known) => known.name), ...(commitTool ? [COMMIT_TOOL.name] : [])].map((name) => `mcp__${HUB_SERVER}__${name}`);
@@ -89,6 +98,7 @@ export const optionsFor = (start: Start, turn: Pick<Turn, 'callCore' | 'signal'>
             autoAllowBashIfSandboxed: true,
             network: { allowedDomains: [], strictAllowlist: true, allowLocalBinding: false },
             filesystem: { allowWrite: start.sandbox.writable, denyWrite: start.sandbox.protected, denyRead: start.sandbox.unreadable },
+            credentials: { envVars: MODEL_KEY_VARIABLES.map((name) => ({ name, mode: 'deny' as const })) },
           },
         }
       : {}),

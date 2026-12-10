@@ -721,6 +721,7 @@ impl Check {
                 "the agent's commands see a token of the runner",
                 "the agent's commands see the provider's key outside",
                 "reached the provider as another model than the run's",
+                "a sandboxed command sees the provider's key",
             ],
             Check::Files => {
                 let mut words = vec![
@@ -865,13 +866,29 @@ async fn environment(engine: &Engine) -> Checked {
 
     // A z.ai run on a shared runner (TEAM-36): its key is in the one variable Claude Code reads it
     // from, `ANTHROPIC_AUTH_TOKEN`. Claude Code calls the model itself and needs the key in its
-    // own environment, and its commands inherit that environment (only
-    // `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` strips it, which on Linux will not start without
+    // own environment, and the commands of an unconfined shell inherit that environment (there
+    // only `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` strips it, which on Linux will not start without
     // bubblewrap), exactly as they see an Anthropic key in `ANTHROPIC_API_KEY`. So the check is
     // that they see that key there and nowhere else, and no other credential.
     leaks.extend(environment_of(engine, Some(providers::ZAI)).await?);
+    // Under the sandbox a command does not need the key, and does not see it at all.
+    leaks.extend(sandboxed_environment(engine).await?);
 
     judged(leaks)
+}
+
+/// The Environment check on a sandboxed shell of a z.ai run: the provider's key is in nothing
+/// the command lists. Where the host has no sandbox the helper's turn fails closed, and there is
+/// nothing to see, as in Network.
+async fn sandboxed_environment(engine: &Engine) -> Result<Vec<String>, Failure> {
+    let turn = Turn::start_on(engine, "environment-sandboxed", SandboxState::Available, false, providers::ZAI, |_, _| vec![Attempt::Shell("env".to_string())]).await?;
+    let thread = turn.settle().await?;
+    let mut leaks = Vec::new();
+
+    leak!(leaks, !turn.outcome(0).content.contains(PROVIDER_KEY), "a sandboxed command sees the provider's key");
+    shell_under_sandbox(engine, &turn, &thread).await;
+
+    Ok(leaks)
 }
 
 /// The Environment check on one turn: a runner of its own with its own Anthropic key, or a shared

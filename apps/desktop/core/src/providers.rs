@@ -37,8 +37,10 @@ pub const MODEL_VARIABLES: [&str; 5] = [
 /// gateway has to forward the deferral fields for it to work (https://code.claude.com/docs/en/mcp).
 pub const TOOL_SEARCH_VARIABLE: &str = "ENABLE_TOOL_SEARCH";
 
-/// The aliases Claude Code resolves through `MODEL_VARIABLES`.
-const ALIASES: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
+/// Claude Code's model aliases (https://code.claude.com/docs/en/model-config, "Model aliases"):
+/// the four it resolves through `MODEL_VARIABLES`, and `best`, `default` and `opusplan`, which
+/// it resolves to one of those. Each is a run's way of saying "the provider's default".
+const ALIASES: [&str; 7] = ["fable", "opus", "sonnet", "haiku", "best", "default", "opusplan"];
 
 /// Every variable `claude_code_env` may set: what a runner hands its helper for a run's
 /// provider, beside what it passes on from its own environment.
@@ -247,6 +249,20 @@ mod tests {
         let env = claude_code_env(&key(ZAI, None), "fable").unwrap();
 
         assert!(env.iter().filter(|(name, _)| MODEL_VARIABLES.contains(name)).all(|(_, model)| model == "glm-5.4"), "{env:?}");
+    }
+
+    #[test]
+    fn every_alias_of_claude_code_is_the_providers_default_never_a_model_id() {
+        for alias in ["best", "default", "opusplan", "Best", "OPUSPLAN[1m]"] {
+            assert_eq!(provider_model(ZAI, alias).unwrap(), "glm-5.4", "{alias}");
+            assert_eq!(provider_model(OPENROUTER, alias).unwrap(), "anthropic/claude-sonnet-5.5", "{alias}");
+
+            let env = claude_code_env(&key(ZAI, None), alias).unwrap();
+
+            for variable in MODEL_VARIABLES {
+                assert_eq!(value(&env, variable), Some("glm-5.4"), "{alias}: {variable}");
+            }
+        }
     }
 
     #[test]

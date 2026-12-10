@@ -66,6 +66,11 @@ test('the shell is confined: no network, writes only where the core says', () =>
   assert.equal(sandbox?.allowUnsandboxedCommands, false);
   assert.deepEqual(sandbox?.network, { allowedDomains: [], strictAllowlist: true, allowLocalBinding: false });
   assert.deepEqual(sandbox?.filesystem, { allowWrite: ['/repos/web/.git/objects'], denyWrite: ['/repos/web/.git/hooks'], denyRead: ['/home/me/.ssh'] });
+  // A sandboxed command never sees the model key, whichever variable it came in (TEAM-36).
+  assert.deepEqual(sandbox?.credentials?.envVars, [
+    { name: 'ANTHROPIC_API_KEY', mode: 'deny' },
+    { name: 'ANTHROPIC_AUTH_TOKEN', mode: 'deny' },
+  ]);
   assert.equal(optionsFor(start({ sandbox: null })).sandbox, undefined);
 });
 

@@ -280,7 +280,7 @@ To every helper, whatever its engine:
     its sessions between turns), and the model provider's key: the key of the person the run is
     for, else the runner's own, as `ANTHROPIC_API_KEY` (`policy::MODEL_KEY_VARIABLE`). For a run on
     z.ai or OpenRouter (a shared runner, TEAM-36) the key is `ANTHROPIC_AUTH_TOKEN` instead, with
-    the run's `ANTHROPIC_BASE_URL` (over the runner's own), its model behind every model alias and
+    the run's `ANTHROPIC_BASE_URL` (over the runner's own), its model as `model` and behind every model alias, and
     `ENABLE_TOOL_SEARCH=false` (`providers::claude_code_env`; docs/runners.md → "The model key on a
     shared runner"). None of the runner's own tokens has a name on that list.
   - The key lives in the environment of this one process only: it is not on disk, not in
@@ -432,8 +432,11 @@ It runs against three helpers:
   (`ANTHROPIC_API_KEY`, or `ANTHROPIC_AUTH_TOKEN` on a z.ai run, which the check allows) and `CLAUDE_CODE_MESSAGING_TOKEN`, the token of
   Claude Code's own session inbox: with it a program the agent started can send messages into
   the same session, as if from its user; it opens nothing of the runner's or the provider's.
-  Claude Code strips both only with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which on Linux refuses
-  to start without `bwrap`. Claude Code runs each shell command in a session of its own, so a
+  In an unconfined shell Claude Code strips both only with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`,
+  which on Linux refuses to start without `bwrap`. Under the sandbox the helper denies the model
+  key's variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`) to every command
+  (`sandbox.credentials.envVars`), and the Environment check holds a sandboxed shell to not
+  seeing the key. Claude Code runs each shell command in a session of its own, so a
   program the agent starts in the background (`tail -f /dev/null &`) is in neither the helper's
   process group nor its process tree once that shell has ended (found by TEAM-41). On Linux the
   helper's keeper ends it with the turn, and its Stop and Turn end checks pass (TEAM-94).

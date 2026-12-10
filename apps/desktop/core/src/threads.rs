@@ -338,7 +338,7 @@ impl Inner {
             .map_err(|error| CoreError::not_possible(format!("This thread cannot start: {error}")))?
             .clone();
         let inner = Arc::clone(self);
-        let start = tokio::task::spawn_blocking(move || inner.prepare(thread_id)).await??;
+        let mut start = tokio::task::spawn_blocking(move || inner.prepare(thread_id)).await??;
         let thread = self.store.thread(thread_id)?;
         let own_key = self.host.model_key(&thread).map_err(CoreError::not_possible)?;
         // The run's provider, key, address and model, as the helper's variables (TEAM-36). Worked
@@ -347,7 +347,17 @@ impl Inner {
         let for_the_run = own_key
             .as_ref()
             .map(|key| match claude_code {
-                true => providers::claude_code_env(key, &thread.model),
+                true => {
+                    let env = providers::claude_code_env(key, &thread.model)?;
+
+                    // A gateway's thread asks for the model every alias was pointed at, never for
+                    // an alias or a spelling Claude Code might pass on as it is.
+                    if key.provider != providers::ANTHROPIC {
+                        start.model = providers::provider_model(&key.provider, &thread.model)?;
+                    }
+
+                    Ok(env)
+                }
                 false => Err(format!("This runner hands a model key only to the Claude Code helper, and this run is for {}.", engine.as_deref().unwrap_or_default())),
             })
             .transpose()
