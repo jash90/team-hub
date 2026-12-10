@@ -4,6 +4,7 @@
 // package: `explore`, `exploreStep`, `exploreFinding`). Pure, so `node --test` checks it
 // (`modules/e2e/tests/web/explore.test.ts`); the report is drawn by `exploration-report.tsx`.
 
+import type { E2eExploration } from '@/bindings/E2eExploration.ts';
 import type { E2eFindingIssue } from '@/bindings/E2eFindingIssue.ts';
 import type { E2eSessionArtifact } from '@/bindings/E2eSessionArtifact.ts';
 import type { E2eSessionStep } from '@/bindings/E2eSessionStep.ts';
@@ -351,4 +352,68 @@ export function findingTypes<T extends { id: number; level: string }>(types: T[]
   const standard = types.filter((type) => type.level === 'standard');
 
   return { types: standard, chosen: bugTypeId !== null && standard.some((type) => type.id === bugTypeId) ? bugTypeId : (standard[0]?.id ?? null) };
+}
+
+// ---------- how explorations improve from run to run (TEAM-29) ----------
+
+/**
+ * One exploration of the trend on the Tests page (`GET /projects/{key}/explorations/trend`, oldest
+ * first): its numbers, and each as a share of the largest in the trend, for its bar.
+ */
+export type TrendPoint = {
+  id: number;
+  startedAt: string;
+  steps: number;
+  durationMs: number | null;
+  costUsd: number | null;
+  newFindings: number;
+  repeatedFindings: number;
+  /** Shares from 0 to 1 of the largest of the trend; 0 for a number not known. */
+  stepsShare: number;
+  durationShare: number;
+  costShare: number;
+  /** Of its findings, the share of new ones; null without findings. */
+  newShare: number | null;
+};
+
+type TrendSource = Pick<E2eExploration, 'id' | 'startedAt' | 'steps' | 'durationMs' | 'costUsd' | 'newFindings' | 'repeatedFindings'>;
+
+/** `value` as a share of `largest`, from 0 to 1. */
+export function shareOf(value: number | null, largest: number): number {
+  return value === null || largest <= 0 ? 0 : Math.min(1, Math.max(0, value / largest));
+}
+
+/** The trend's explorations with the share of each number of the largest one. */
+export function trendOf(explorations: readonly TrendSource[]): TrendPoint[] {
+  const largest = (pick: (item: TrendSource) => number | null) => Math.max(0, ...explorations.map((item) => pick(item) ?? 0));
+  const steps = largest((item) => item.steps);
+  const durations = largest((item) => item.durationMs);
+  const costs = largest((item) => item.costUsd);
+
+  return explorations.map((item) => {
+    const found = item.newFindings + item.repeatedFindings;
+
+    return {
+      id: item.id,
+      startedAt: item.startedAt,
+      steps: item.steps,
+      durationMs: item.durationMs,
+      costUsd: item.costUsd,
+      newFindings: item.newFindings,
+      repeatedFindings: item.repeatedFindings,
+      stepsShare: shareOf(item.steps, steps),
+      durationShare: shareOf(item.durationMs, durations),
+      costShare: shareOf(item.costUsd, costs),
+      newShare: found === 0 ? null : item.newFindings / found,
+    };
+  });
+}
+
+/** How many of an exploration's findings are new and how many repeated, as a sentence and its values. */
+export function foundText(item: Pick<E2eExploration, 'newFindings' | 'repeatedFindings'>): [string, Record<string, number>] | null {
+  if (item.newFindings + item.repeatedFindings === 0) {
+    return null;
+  }
+
+  return ['{new} new, {repeated} repeated', { new: item.newFindings, repeated: item.repeatedFindings }];
 }

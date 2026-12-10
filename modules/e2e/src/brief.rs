@@ -6,7 +6,8 @@
 //!   recently changed first, so that a path an earlier agent worked out (how to sign in, how to
 //!   reach the cart) is followed instead of discovered again. Not the built-in login and upload
 //!   steps every project has (`E2eLibraryStepKind::built_in`): team-hub made them, no run learned
-//!   them, and their titles are templates ("Zaloguj jako {konto}").
+//!   them, and their titles are templates ("Zaloguj jako {konto}"). A step whose last use failed
+//!   (`stale.rs`) is named with `STALE_NOTE`: the path may be broken.
 //! - **Known findings**: the findings of the project's explorations (`e2e_run.explore`), newest run
 //!   first and in the order its report lists them (`report::finding_rank`), each once by its title
 //!   and path, with the instruction not to report them again unless their behaviour changed.
@@ -48,13 +49,17 @@ pub const PATHS_HEADING: &str =
     "Known paths, saved in the project's step library. Where one fits your goal, follow it instead of working it out again; if one no longer works, report that as a finding:";
 /// Before the known findings.
 pub const FINDINGS_HEADING: &str = "Known findings, already reported. Do not report them again unless their behaviour has changed:";
+/// After the title of a known path whose last use failed (`stale.rs`), past the cut of the title to
+/// `MAX_ITEM_CHARS`, so a long title keeps it.
+pub const STALE_NOTE: &str = " (may be broken: it failed the last time it was used)";
 /// Room kept for the line that says how many items of a part were left out.
 const MORE_ROOM: usize = 40;
 
-/// A step of the project's library, as the brief names it.
+/// A step of the project's library, as the brief names it: `stale` when its last use failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownStep {
     pub title: String,
+    pub stale: bool,
 }
 
 /// A finding of an earlier exploration, as the brief names it.
@@ -69,9 +74,9 @@ pub fn for_project(app: &App, connection: &Connection, project_id: Id) -> ApiRes
     let secrets = Secrets::of_project(app, connection, project_id)?;
     let steps = query_all(
         connection,
-        "SELECT title FROM e2e_library_step WHERE project_id = ?1 AND kind = 'act' ORDER BY updated_at DESC, id DESC",
+        "SELECT title, stale_at IS NOT NULL FROM e2e_library_step WHERE project_id = ?1 AND kind = 'act' ORDER BY updated_at DESC, id DESC",
         [project_id],
-        |row| Ok(KnownStep { title: row.get(0)? }),
+        |row| Ok(KnownStep { title: row.get(0)?, stale: row.get(1)? }),
     )?;
     let records: Vec<String> = query_all(
         connection,
@@ -87,22 +92,52 @@ pub fn for_project(app: &App, connection: &Connection, project_id: Id) -> ApiRes
 /// The findings of `records` (newest first), each in the order its report lists them: only those
 /// of kind `issue` or `warning` with a title, as the record keeps them.
 pub fn known_findings(records: &[Value]) -> Vec<KnownFinding> {
-    let text = |value: &Value| value.as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
-
     records
         .iter()
         .flat_map(|record| {
-            let mut findings: Vec<&Value> = record["findings"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|finding| matches!(finding["kind"].as_str(), Some("issue" | "warning")))
-                .collect();
+            let mut findings: Vec<&Value> = record["findings"].as_array().into_iter().flatten().filter(|finding| is_finding(finding)).collect();
             findings.sort_by_key(|finding| finding_rank(finding));
 
-            findings.into_iter().filter_map(|finding| Some(KnownFinding { title: text(&finding["title"])?, path: text(&finding["path"]) })).collect::<Vec<_>>()
+            findings.into_iter().filter_map(known_finding).collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// Whether an item of a record's findings is one: of kind `issue` or `warning`.
+pub fn is_finding(finding: &Value) -> bool {
+    matches!(finding["kind"].as_str(), Some("issue" | "warning"))
+}
+
+/// A finding of a record as the brief names it; none without a title.
+pub fn known_finding(finding: &Value) -> Option<KnownFinding> {
+    let text = |value: &Value| value.as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
+
+    Some(KnownFinding { title: text(&finding["title"])?, path: text(&finding["path"]) })
+}
+
+/// A finding as one line of the brief: its title, and the path it was found at.
+pub fn finding_line(finding: &KnownFinding, secrets: &Secrets) -> String {
+    match finding.path.as_deref() {
+        Some(path) => one_line(&format!("{} (at {path})", finding.title), secrets),
+        None => one_line(&finding.title, secrets),
+    }
+}
+
+/// What tells a finding from another across runs (TEAM-29 metrics): its line in the brief, case
+/// aside, as the brief names each finding once (`lines`). The same title at another path is
+/// another finding.
+pub fn finding_identity(finding: &KnownFinding, secrets: &Secrets) -> String {
+    finding_line(finding, secrets).to_lowercase()
+}
+
+/// A known path as one line of the brief: its title, and `STALE_NOTE` when its last use failed.
+pub fn step_line(step: &KnownStep, secrets: &Secrets) -> String {
+    let title = one_line(&step.title, secrets);
+
+    match step.stale && !title.is_empty() {
+        true => format!("{title}{STALE_NOTE}"),
+        false => title,
+    }
 }
 
 /// A text as one line of the brief: secrets written as their names, every control character and
@@ -148,11 +183,8 @@ fn fitting(lines: &[String], room: usize) -> usize {
 /// takes half the room while the other has items, then what the other left; a part that does not
 /// fit whole ends with how many of its items it left out.
 pub fn compose(steps: &[KnownStep], findings: &[KnownFinding], secrets: &Secrets) -> Option<String> {
-    let paths = lines(steps.iter().map(|step| one_line(&step.title, secrets)));
-    let found = lines(findings.iter().map(|finding| match finding.path.as_deref() {
-        Some(path) => one_line(&format!("{} (at {path})", finding.title), secrets),
-        None => one_line(&finding.title, secrets),
-    }));
+    let paths = lines(steps.iter().map(|step| step_line(step, secrets)));
+    let found = lines(findings.iter().map(|finding| finding_line(finding, secrets)));
 
     if paths.is_empty() && found.is_empty() {
         return None;
@@ -198,7 +230,7 @@ mod tests {
     use super::*;
 
     fn step(title: &str) -> KnownStep {
-        KnownStep { title: title.to_string() }
+        KnownStep { title: title.to_string(), stale: false }
     }
 
     fn finding(title: &str, path: Option<&str>) -> KnownFinding {
@@ -317,5 +349,32 @@ mod tests {
             known_findings(&[newer, json!({ "findings": "not a list" }), older]),
             vec![finding("Newer major issue", None), finding("Newer minor issue", Some("/a")), finding("Newer warning", None), finding("Older issue", Some("/b"))]
         );
+    }
+
+    #[test]
+    fn a_known_path_whose_last_use_failed_is_named_as_maybe_broken_even_with_a_long_title() {
+        let stale = KnownStep { title: "Open the cart".to_string(), stale: true };
+        let brief = compose(&[stale, step("Pay")], &[], &Secrets::default()).unwrap();
+
+        assert!(brief.contains(&format!("- Open the cart{STALE_NOTE}\n- Pay")), "{brief}");
+        assert!(!brief.contains(&format!("Pay{STALE_NOTE}")), "{brief}");
+
+        // A title cut to its longest keeps the note after the cut.
+        let long = step_line(&KnownStep { title: "x".repeat(500), stale: true }, &Secrets::default());
+        assert!(long.ends_with(&format!("...{STALE_NOTE}")), "{long}");
+        assert_eq!(long.chars().count(), MAX_ITEM_CHARS + STALE_NOTE.chars().count());
+    }
+
+    #[test]
+    fn a_finding_is_known_across_runs_by_its_title_and_path_as_the_brief_names_it() {
+        let secrets = Secrets::default();
+        let identity = |title: &str, path: Option<&str>| finding_identity(&finding(title, path), &secrets);
+
+        assert_eq!(identity("Cart total  does not\nupdate", Some("/cart")), identity("cart total does not update", Some("/cart")));
+        assert_ne!(identity("Cart total does not update", Some("/cart")), identity("Cart total does not update", Some("/checkout")));
+        assert_ne!(identity("Cart total does not update", Some("/cart")), identity("Cart total does not update", None));
+        assert_eq!(identity("A", None), finding_line(&finding("A", None), &secrets).to_lowercase());
+        assert_eq!(known_finding(&json!({ "kind": "issue", "title": " A ", "path": " " })), Some(finding("A", None)));
+        assert_eq!(known_finding(&json!({ "kind": "issue", "title": " " })), None);
     }
 }

@@ -1,7 +1,8 @@
 //! Explorations for AI agents (TEAM-29, `docs/e2e-jobs.md` → "Exploring the app"): the MCP tools
 //! `list_explorations` and `get_exploration` give the next agent what earlier explorations of a
 //! project found, read from the record each run keeps (`e2e_run.explore`), the issues filed from
-//! its findings (`e2e_finding_issue`) and the library steps saved from it (`e2e_library_step`).
+//! its findings (`e2e_finding_issue`) and the library steps saved from it (`e2e_library_step`), with
+//! how each did (`metrics.rs`): its steps, duration and model cost, and its findings new or repeated.
 //! Whoever may see the project in their own organization reads them, as the run's page; every text
 //! of a report goes out with each value of a secret and each test account's password written as
 //! its name (`library::redact`, which looks only for values of `MIN_SECRET_CHARS` or more).
@@ -17,7 +18,8 @@ use serde_json::{json, Value};
 
 use crate::findings::{finding_issues, finding_key};
 use crate::library::{redact, Secrets};
-use crate::model::{count_at, findings_of_kind, IS_EXPLORATION};
+use crate::metrics::{project_findings, RunFindings};
+use crate::model::{count_at, findings_of_kind, EXPLORATION_COST, IS_EXPLORATION, NEWEST_JOB};
 use crate::report::finding_rank;
 
 /// How many explorations `list_explorations` returns unless asked for another number.
@@ -75,6 +77,12 @@ pub struct ExplorationItem {
     pub findings_not_kept: i64,
     /// How many of the kept findings were filed as an issue the caller can see.
     pub findings_with_issue: i64,
+    /// What its model cost, in US dollars (`metrics.rs`); none when nothing says.
+    pub cost_usd: Option<f64>,
+    /// Of the kept findings, those no earlier exploration of the project reported (by title and
+    /// path) and those one did.
+    pub new_findings: i64,
+    pub repeated_findings: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -107,6 +115,8 @@ pub struct ExplorationFinding {
     pub step: Option<i64>,
     /// The issue it was filed as, when the caller can see it.
     pub issue_key: Option<String>,
+    /// An earlier exploration of the project reported it already (by title and path).
+    pub repeated: bool,
 }
 
 /// A library step first saved from a step of the exploration.
@@ -133,6 +143,9 @@ pub struct ExplorationDetail {
     pub status: String,
     pub goal: String,
     pub account: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub new_findings: i64,
+    pub repeated_findings: i64,
     /// Why it stopped: `finished`, `skipped`, `step-limit`, `time`, `stuck` or `aborted`.
     pub ended: Option<String>,
     pub summary: Option<String>,
@@ -175,15 +188,13 @@ fn item_columns() -> String {
          CASE json_type(r.explore, '$.goal') WHEN 'text' THEN json_extract(r.explore, '$.goal') ELSE '' END,
          j.session,
          (CASE json_type(r.explore, '$.steps') WHEN 'array' THEN json_array_length(r.explore, '$.steps') ELSE 0 END) + {lost_steps},
-         {issues} + {warnings}, {lost_findings}",
+         {issues} + {warnings}, {lost_findings}, {EXPLORATION_COST}",
         lost_steps = count_at("$.trimmed.steps"),
         issues = findings_of_kind("issue"),
         warnings = findings_of_kind("warning"),
         lost_findings = count_at("$.trimmed.findings"),
     )
 }
-
-const NEWEST_JOB: &str = "LEFT JOIN e2e_job j ON j.id = (SELECT max(x.id) FROM e2e_job x WHERE x.run_id = r.id)";
 
 fn map_item(row: &rusqlite::Row) -> rusqlite::Result<ExplorationItem> {
     let started_at: String = row.get(2)?;
@@ -203,6 +214,9 @@ fn map_item(row: &rusqlite::Row) -> rusqlite::Result<ExplorationItem> {
         findings: row.get(9)?,
         findings_not_kept: row.get(10)?,
         findings_with_issue: 0,
+        cost_usd: row.get(11)?,
+        new_findings: 0,
+        repeated_findings: 0,
     })
 }
 
@@ -215,10 +229,15 @@ fn ended_at(started_at: &str, duration_ms: Option<i64>) -> Option<String> {
 }
 
 /// Fills in what needs the caller and the project: how many findings have an issue the caller
-/// sees, and the goal without a secret's value.
-fn finish_item(connection: &Connection, user: &AuthUser, secrets: &Secrets, item: &mut ExplorationItem) -> ApiResult<()> {
+/// sees, how many are new and repeated, and the goal without a secret's value.
+fn finish_item(connection: &Connection, user: &AuthUser, secrets: &Secrets, findings: &std::collections::HashMap<Id, RunFindings>, item: &mut ExplorationItem) -> ApiResult<()> {
     item.findings_with_issue = finding_issues(connection, user, item.run_id)?.len() as i64;
     item.goal = redact(&item.goal, secrets);
+
+    if let Some(counts) = findings.get(&item.run_id) {
+        item.new_findings = counts.new;
+        item.repeated_findings = counts.repeated;
+    }
 
     Ok(())
 }
@@ -241,8 +260,13 @@ pub fn list(app: &App, connection: &Connection, user: &AuthUser, arguments: &Val
         map_item,
     )?;
 
+    let findings = match items.is_empty() {
+        true => Default::default(),
+        false => project_findings(app, connection, access.id)?,
+    };
+
     for item in &mut items {
-        finish_item(connection, user, &secrets, item)?;
+        finish_item(connection, user, &secrets, &findings, item)?;
     }
 
     Ok(json!({ "projectKey": access.key, "explorations": items }))
@@ -282,21 +306,22 @@ fn steps_of(record: &Value, secrets: &Secrets) -> Vec<ExplorationStep> {
 }
 
 /// The findings of the record, as the report lists them (`finding_rank`), each with the issue it
-/// was filed as among `issues` (finding key, issue key).
-fn findings_of(record: &Value, secrets: &Secrets, issues: &[(String, String)]) -> Vec<ExplorationFinding> {
+/// was filed as among `issues` (finding key, issue key), and whether it is repeated (`repeated_at`,
+/// by its position in the record, `metrics::RunFindings`).
+fn findings_of(record: &Value, secrets: &Secrets, issues: &[(String, String)], repeated_at: &[bool]) -> Vec<ExplorationFinding> {
     let hidden = |value: &Value| text(value).map(|text| redact(text, secrets));
-    let mut findings: Vec<(&Value, String)> = record["findings"]
+    let mut findings: Vec<(&Value, String, bool)> = record["findings"]
         .as_array()
         .into_iter()
         .flatten()
         .enumerate()
-        .filter_map(|(position, finding)| finding_key(finding, position).map(|key| (finding, key)))
+        .filter_map(|(position, finding)| finding_key(finding, position).map(|key| (finding, key, repeated_at.get(position).copied().unwrap_or(false))))
         .collect();
-    findings.sort_by_key(|(finding, _)| finding_rank(finding));
+    findings.sort_by_key(|(finding, _, _)| finding_rank(finding));
 
     findings
         .into_iter()
-        .map(|(finding, key)| ExplorationFinding {
+        .map(|(finding, key, repeated)| ExplorationFinding {
             kind: finding["kind"].as_str().unwrap_or_default().to_string(),
             severity: whole(&finding["severity"], 1).filter(|severity| *severity <= 5),
             title: hidden(&finding["title"]).unwrap_or_default(),
@@ -306,6 +331,7 @@ fn findings_of(record: &Value, secrets: &Secrets, issues: &[(String, String)]) -
             path: hidden(&finding["path"]),
             step: whole(&finding["step"], 1),
             issue_key: issues.iter().find(|(finding, _)| *finding == key).map(|(_, issue)| issue.clone()),
+            repeated,
             key,
         })
         .collect()
@@ -324,13 +350,14 @@ pub fn get(app: &App, connection: &Connection, user: &AuthUser, arguments: &Valu
             columns = item_columns()
         ),
         (run_id, access.id),
-        |row| Ok((map_item(row)?, row.get::<_, String>(11)?)),
+        |row| Ok((map_item(row)?, row.get::<_, String>(12)?)),
     )?;
     let Some((item, record)) = found else {
         return Err(ApiError::not_found("Exploration"));
     };
     let record: Value = serde_json::from_str(&record).unwrap_or(Value::Null);
     let secrets = Secrets::of_project(app, connection, access.id)?;
+    let counts = project_findings(app, connection, access.id)?.remove(&run_id).unwrap_or_default();
 
     let issues: Vec<(String, String)> = finding_issues(connection, user, run_id)?.into_iter().map(|issue| (issue.finding, issue.key)).collect();
     let library_steps = query_all(
@@ -352,11 +379,14 @@ pub fn get(app: &App, connection: &Connection, user: &AuthUser, arguments: &Valu
         status: item.status,
         goal: redact(&item.goal, &secrets),
         account: item.account,
+        cost_usd: item.cost_usd,
+        new_findings: counts.new,
+        repeated_findings: counts.repeated,
         ended: text(&record["ended"]).map(str::to_string),
         summary: text(&record["summary"]).map(|summary| redact(summary, &secrets)),
         trimmed: record.get("trimmed").filter(|trimmed| trimmed.is_object()).cloned(),
         steps: steps_of(&record, &secrets),
-        findings: findings_of(&record, &secrets, &issues),
+        findings: findings_of(&record, &secrets, &issues, &counts.repeated_at),
         library_steps,
     };
 
@@ -398,10 +428,10 @@ mod tests {
         let steps = steps_of(&record, &Secrets::default());
         assert_eq!(steps.iter().map(|step| (step.index, step.title.as_str(), step.status.clone())).collect::<Vec<_>>(), vec![(2, "Two", None)]);
 
-        let findings = findings_of(&record, &Secrets::default(), &[("f".to_string(), "WEB-7".to_string())]);
+        let findings = findings_of(&record, &Secrets::default(), &[("f".to_string(), "WEB-7".to_string())], &[false, true, false]);
         assert_eq!(
-            findings.iter().map(|finding| (finding.key.as_str(), finding.severity, finding.issue_key.as_deref())).collect::<Vec<_>>(),
-            vec![("f", Some(2), Some("WEB-7")), ("#1", None, None)]
+            findings.iter().map(|finding| (finding.key.as_str(), finding.severity, finding.issue_key.as_deref(), finding.repeated)).collect::<Vec<_>>(),
+            vec![("f", Some(2), Some("WEB-7"), false), ("#1", None, None, true)]
         );
     }
 }

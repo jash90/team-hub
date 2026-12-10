@@ -592,6 +592,11 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     ] {
         expected.insert(name.to_string(), sql.to_string());
     }
+    // Known paths that may no longer work (TEAM-29): the steps whose failed use a run was, found by that run.
+    expected.insert(
+        "e2e_library_step_by_stale_run".to_string(),
+        "CREATE INDEX e2e_library_step_by_stale_run ON e2e_library_step (stale_run_id) WHERE stale_run_id IS NOT NULL".to_string(),
+    );
     for name in ["e2e_test_file_counted", "e2e_test_file_uncounted", "e2e_test_file_recounted"] {
         let sql = attached(&connection).remove(name).unwrap_or_else(|| panic!("the trigger {name}"));
         assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")) && sql.contains("e2e_storage"), "{sql}");

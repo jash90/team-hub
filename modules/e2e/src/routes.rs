@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::ingest::{delete_run, delete_test, project_keys, refresh_run_tests, set_manual_link, store_run, RunMeta};
 use crate::model::{bug_type_id, count_tests, latest_suite_run, project_explorations, project_runs, project_tests, run_by_id, run_results, state_of, tests_of_issues, IS_ASIDE, IS_EXPLORATION, IS_EXPLORATION_TEST, IS_SCENARIO_RUN};
 use crate::types::{
-    E2eDashboard, E2eDashboardIssue, E2eExplorations, E2eFileFindings, E2eFindingIssues, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession,
+    E2eDashboard, E2eDashboardIssue, E2eExplorationTrend, E2eExplorations, E2eFileFindings, E2eFindingIssues, E2eIngestResult, E2eIssuePanel, E2eProjectTests, E2eRunDetail, E2eSession,
 };
 use crate::{artifacts, branches, catalog, findings, jobs, library, library_scenarios, report, scenarios, session, settings, test_files};
 
@@ -35,6 +35,7 @@ pub fn routes() -> Router<App> {
         .route("/projects/{key}", get(project_page))
         .route("/projects/{key}/runs", post(post_run).layer(DefaultBodyLimit::max(MAX_REPORT_BYTES)))
         .route("/projects/{key}/explorations", get(explorations))
+        .route("/projects/{key}/explorations/trend", get(exploration_trend))
         .route("/runs/{id}", get(run_detail).delete(remove_run))
         .route("/runs/{id}/finding-issues", post(file_findings))
         .route("/results/{id}", get(result_session))
@@ -109,9 +110,34 @@ async fn explorations(State(app): State<App>, user: AuthUser, Path(key): Path<St
     app.run(move |app| {
         app.read(|connection| {
             let access = project_access(connection, &user, &key)?;
-            let (explorations, more) = project_explorations(connection, access.id, page.before, limit)?;
+            let (mut explorations, more) = project_explorations(connection, access.id, page.before, limit)?;
+            crate::metrics::fill(app, connection, access.id, &mut explorations)?;
 
             Ok(E2eExplorations { explorations, more })
+        })
+    })
+    .await
+    .map(Json)
+}
+
+#[derive(Deserialize)]
+struct TrendQuery {
+    limit: Option<i64>,
+}
+
+/// The project's newest explorations, oldest first (`?limit=` how many, `metrics::TREND_SHOWN`
+/// unless given), for the trend on its Tests page: for anyone who sees the project.
+async fn exploration_trend(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Query(query): Query<TrendQuery>) -> Reply<E2eExplorationTrend> {
+    let limit = crate::metrics::trend_limit(query.limit);
+
+    app.run(move |app| {
+        app.read(|connection| {
+            let access = project_access(connection, &user, &key)?;
+            let (mut explorations, _) = project_explorations(connection, access.id, None, limit)?;
+            crate::metrics::fill(app, connection, access.id, &mut explorations)?;
+            explorations.reverse();
+
+            Ok(E2eExplorationTrend { explorations })
         })
     })
     .await
@@ -208,6 +234,11 @@ async fn post_run(
                 if scenario_run {
                     library_scenarios::record_step_results(tx, job_id, document.as_ref().unwrap_or(&Value::Null))?;
                 }
+            }
+
+            // An exploration's steps that name a path of the library are uses of it (`stale.rs`).
+            if run.explore.is_some() && is_exploration_run(tx, stored.run_id)? {
+                crate::stale::note_exploration(tx, access.id, stored.run_id)?;
             }
 
             Ok(stored)

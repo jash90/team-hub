@@ -16,6 +16,7 @@ import type { Project } from '@/bindings/Project.ts';
 import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, SkeletonRows, Tag, toast, useBusy } from '@/components/ui.tsx';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
+import { Link } from '@/router.tsx';
 import { useRemote } from '@/session.tsx';
 
 import type { ExploreStep } from './exploration.ts';
@@ -32,13 +33,14 @@ import {
   retargeted,
   secretNamesIn,
   secretSegments,
+  staleNote,
   stepBody,
   targetsOf,
   unknownSecrets,
   type Decision,
   type StepDecision,
 } from './library.ts';
-import { BASE } from './shared.tsx';
+import { BASE, runPath } from './shared.tsx';
 
 const libraryPath = (projectKey: string) => `${BASE}/projects/${encodeURIComponent(projectKey)}/library/steps`;
 
@@ -196,13 +198,57 @@ function StepHistory({ step, canEdit, onClose }: { step: E2eLibraryStep; canEdit
   );
 }
 
-function StepRow({ step, known, canEdit, onEdit, onHistory, onDelete }: { step: E2eLibraryStep; known: readonly string[]; canEdit: boolean; onEdit: () => void; onHistory: () => void; onDelete: () => void }) {
+/**
+ * The mark of a step whose last use failed (TEAM-29): "stale", saying when, with the run of that use
+ * while it is kept. Gone once a later use passes.
+ */
+export function StaleMark({ step, projectKey }: { step: Pick<E2eLibraryStep, 'staleAt' | 'staleRunId'>; projectKey: string }) {
+  const note = staleNote(step);
+
+  if (!note) {
+    return null;
+  }
+
+  const text = t(note[0], { date: formatDateTime(note[1].date) });
+
+  return (
+    <span className="e2e-library-stale">
+      <Tag tone="amber" title={text}>
+        {t('stale')}
+      </Tag>
+      {step.staleRunId !== null && (
+        <Link href={runPath(projectKey, step.staleRunId)} title={text}>
+          {t('failed run')}
+        </Link>
+      )}
+    </span>
+  );
+}
+
+export function StepRow({
+  step,
+  projectKey,
+  known,
+  canEdit,
+  onEdit,
+  onHistory,
+  onDelete,
+}: {
+  step: E2eLibraryStep;
+  projectKey: string;
+  known: readonly string[];
+  canEdit: boolean;
+  onEdit: () => void;
+  onHistory: () => void;
+  onDelete: () => void;
+}) {
   return (
     <li className="e2e-library-step">
       <header className="e2e-library-step-head">
         {step.kind === 'sign_in' && <Tag tone="purple">{t('login step')}</Tag>}
         {step.kind === 'upload' && <Tag tone="purple">{t('upload step')}</Tag>}
         <strong className="e2e-library-step-title">{step.title}</strong>
+        <StaleMark step={step} projectKey={projectKey} />
         <span className="muted">
           {[t('version {version}', { version: step.version }), step.usedIn > 0 ? t('used in {count} scenarios', { count: step.usedIn }) : '', step.updatedBy, timeAgo(step.updatedAt)]
             .filter(Boolean)
@@ -267,6 +313,7 @@ export function LibraryView({ project }: { project: Project }) {
             <StepRow
               key={step.id}
               step={step}
+              projectKey={project.key}
               known={secretNames}
               canEdit={canEdit}
               onEdit={() => setEditing(step)}

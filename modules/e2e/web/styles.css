@@ -3047,6 +3047,54 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
   }
 }
 
+/* ---------- how explorations change from run to run (TEAM-29) ---------- */
+
+.e2e-trend {
+  margin-bottom: 12px;
+}
+
+.e2e-trend-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 10px 12px 0;
+}
+
+.e2e-trend-cell {
+  display: grid;
+  gap: 3px;
+  min-width: 64px;
+}
+
+.e2e-trend-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* A number against the largest in the table. */
+.e2e-trend-bar {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.e2e-trend-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--blue);
+}
+
+/* New findings against repeated ones: the new part green, the rest amber. */
+.e2e-trend-found {
+  background: var(--amber-soft);
+}
+
+.e2e-trend-found > span {
+  background: var(--green);
+}
+
 /* ---------- the step library of a project (TEAM-84) ---------- */
 
 .e2e-explore-step-line {
@@ -3097,6 +3145,14 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
   margin: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+/* A step whose last use failed (TEAM-29): its mark and the run of that use. */
+.e2e-library-stale {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
 }
 
 .e2e-library-step-head,

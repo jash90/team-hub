@@ -602,7 +602,21 @@ test('a past exploration in the list opens its report on its run’s page and sa
   const row = render(
     h(ExplorationRow, {
       projectKey: 'WEB',
-      item: { id: 12, startedAt: '2026-12-08T10:00:00.000Z', goal: 'Explore the cart', ended: 'stuck', issues: 2, warnings: 0, findingsNotKept: 3, steps: 7, status: 'failed', costUsd: 0.5 },
+      item: {
+        id: 12,
+        startedAt: '2026-12-08T10:00:00.000Z',
+        goal: 'Explore the cart',
+        ended: 'stuck',
+        issues: 2,
+        warnings: 0,
+        findingsNotKept: 3,
+        steps: 7,
+        status: 'failed',
+        durationMs: 240_000,
+        costUsd: 0.5,
+        newFindings: 1,
+        repeatedFindings: 1,
+      },
     }),
   );
 
@@ -610,7 +624,9 @@ test('a past exploration in the list opens its report on its run’s page and sa
   assert.match(row, /Explore the cart/);
   assert.match(row, /2 issues/);
   assert.match(row, /3 not kept/);
-  assert.match(row, /The agent got stuck\. · 7 steps · \$0\.50/);
+  // Its steps, time and cost, and its findings new or repeated (TEAM-29).
+  assert.match(row, /The agent got stuck\. · 7 steps · 4 min 0 s · \$0\.50/);
+  assert.match(row, /1 new, 1 repeated/);
 });
 
 test('a project with only explorations lists them under its empty state; one with a run of the suite has its tabs', () => {

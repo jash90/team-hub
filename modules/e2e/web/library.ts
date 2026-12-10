@@ -240,3 +240,12 @@ export function stepBody(title: string, instruction: string, base: number | null
 export function changedMeanwhile(step: Pick<E2eLibraryStep, 'version'> | null, base: number | null): boolean {
   return step !== null && base !== null && step.version !== base;
 }
+
+/**
+ * What the library says of a step whose last use, in a scenario's run or an exploration, failed
+ * (TEAM-29, `stale.rs`): the sentence and when; null for a step whose last use passed, or that no
+ * use failed.
+ */
+export function staleNote(step: Pick<E2eLibraryStep, 'staleAt'>): [string, { date: string }] | null {
+  return step.staleAt ? ['It failed the last time it was used, on {date}: the path may no longer work. The mark goes once a later use passes.', { date: step.staleAt }] : null;
+}
