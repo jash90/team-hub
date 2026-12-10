@@ -39,7 +39,7 @@ const SCENARIO_RUN_FROM_SCENARIO: &str = "A scenario is run from the scenario it
 const NO_SCENARIO_REPORT: &str = "the runner finished without sending the report of the scenario's run";
 /// The goal of an exploration: what `e2e explore` takes (`docs/reference/cli.mdx`, the `[goal]` of
 /// `e2e explore`; `schema/report-v1.schema.json`, `explore.goal` has at most 2000 characters).
-const MAX_GOAL_CHARS: usize = 2000;
+pub const MAX_GOAL_CHARS: usize = 2000;
 const NO_APP_URL: &str =
     "This project has no app to explore: a project administrator sets its address in Project settings → Tests (App to explore)";
 const RUNNER_FAILED: &str = "the runner could not run the suite";

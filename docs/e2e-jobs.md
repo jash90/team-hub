@@ -1210,6 +1210,37 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
   differs (the server's texts, put into Polish by `web/src/i18n/server.pl.ts`) and links to the
   downloaded artifact and the expected file.
 
+## On the schedule
+
+The project's schedule (`docs/schedule.md`) runs three kinds of the e2e module (TEAM-26), in its
+two daily slots or from a task's button; there is no other cadence. A job a task starts is the job a
+person would start by hand, asked for by the person the task runs as (the journal says
+"Schedule"), with the same checks, the same report, and the same cost: the organization's monthly
+cap stops it as it stops a manual one (the task fails with the reason). The job remembers its task
+(`e2e_job.task_id`), and when the job ends the task ends with it: well with a summary and a link,
+or failed with the job's error (`The browser crashed`, a cancellation). A task that is switched off
+is left out when its group runs.
+
+- **`e2e.job`**, "Run the test suite": the branch, a filter, the recording and the runner. Ends with
+  how many tests failed, linked to the job.
+- **`e2e.explore`**, "Explore the app": the goal (required, at most 2000 characters), "Start signed
+  in as" (one of the project's test accounts, or no sign-in), the model (one of the organization's
+  provider's models while it has a key runners may have, or the provider's default) and the runner,
+  as the explore dialog offers them. When it runs, the account must still be one of the project's
+  (it is renamed or removed in Project settings → Tests), else the task fails and says so. Ends
+  with the findings of the report, `6 findings: 4 issues, 2 warnings` (with `, N more not kept` for
+  a record trimmed past 2 MB; `The exploration found nothing to report` for none), the findings of
+  this exploration as the explorations list counts them, linked to the report, the run's page
+  (`/p/{key}/tests?run={id}`).
+- **`e2e.scenario`**, "Run a scenario": a scenario picked from the project's list (the field is a
+  `choice`; `GET /api/projects/{key}/task-kinds/e2e.scenario/fields/scenario/options` answers the
+  project's scenarios by name, their ids as the values, to anyone who reads the project) and the
+  runner. Only a scenario of the task's project runs: one of another project, or one deleted since,
+  is not found and the task fails. The run is the scenario's as "Run" makes it (its history shows
+  it, with the copy of its steps and the expected result's check), and ends with how many of its
+  steps passed, `1 of 3 steps passed`, linked to the session of its test (else its run, else its job).
+  A run whose steps failed is still a result: the task fails only when the job does.
+
 ## What the runner does with a job
 
 1. Clone or fetch `repo`, check `ref` out into a directory of its own; report `commit`. Find

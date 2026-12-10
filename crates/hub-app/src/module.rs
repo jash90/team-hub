@@ -7,7 +7,7 @@ use axum::Router;
 use chrono::{DateTime, Utc};
 use hub_core::query::{Clause, QueryFieldInfo};
 use hub_core::runners::{PersonalKey, Runner};
-use hub_core::schedule::{ScheduledTask, TaskKind, TaskStarted};
+use hub_core::schedule::{ScheduledTask, TaskKind, TaskOption, TaskStarted};
 use hub_core::templates::ProjectTemplate;
 use hub_core::{DemoLanguage, Id, IssueRow, QuickHit};
 use rusqlite::types::Value;
@@ -527,6 +527,15 @@ pub trait Module: Send + Sync + 'static {
     /// long is handed on, the answer is `TaskStarted::Running`, and the module reports the
     /// end with `services::schedule::finish`.
     fn start_task(&self, _app: &App, _task: &ScheduledTask, _actor: &AuthUser) -> Option<ApiResult<TaskStarted>> {
+        None
+    }
+
+    /// The options of field `field` (of type `choice`) of one of this module's kinds, `kind`, in
+    /// `project`, as `viewer` may see them: what the form offers, and what a saved value must be
+    /// one of. None when the field is not the module's. The core has checked that `viewer` reads
+    /// the project, that the module is on for it, and that the kind has such a field. An option
+    /// whose value is empty is not listed: the field's `empty_label` names that one.
+    fn task_field_options(&self, _app: &App, _connection: &Connection, _viewer: &AuthUser, _project: &ProjectAccess, _kind: &str, _field: &str) -> Option<ApiResult<Vec<TaskOption>>> {
         None
     }
 

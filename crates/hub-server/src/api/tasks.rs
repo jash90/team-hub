@@ -7,7 +7,7 @@ use axum::{Json, Router};
 use hub_app::access::project_access;
 use hub_app::services::schedule::{self, NewTask, TaskPatch};
 use hub_app::{App, AuthUser};
-use hub_core::schedule::{ScheduleSettings, ScheduledTask, TaskKind, TaskSlot};
+use hub_core::schedule::{ScheduleSettings, ScheduledTask, TaskKind, TaskOption, TaskSlot};
 use hub_core::Id;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,6 +18,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/task-kinds", get(task_kinds))
         .route("/projects/{key}/tasks", get(list_tasks).post(create_task))
+        .route("/projects/{key}/task-kinds/{kind}/fields/{field}/options", get(field_options))
         .route("/projects/{key}/tasks/run", post(run_slot))
         .route("/tasks/{id}", patch(update_task).delete(delete_task))
         .route("/tasks/{id}/run", post(run_task))
@@ -27,6 +28,12 @@ pub fn routes() -> Router<App> {
 
 async fn task_kinds(State(app): State<App>, _user: AuthUser) -> Reply<Vec<TaskKind>> {
     Ok(Json(schedule::task_kinds(&app)))
+}
+
+/// The options of a `choice` field of a kind, in the project: for the form, so only for
+/// somebody who reads the project.
+async fn field_options(State(app): State<App>, user: AuthUser, Path((key, kind, field)): Path<(String, String, String)>) -> Reply<Vec<TaskOption>> {
+    app.run(move |app| app.read(|connection| schedule::field_options(app, connection, &user, &key, &kind, &field))).await.map(Json)
 }
 
 async fn list_tasks(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Vec<ScheduledTask>> {

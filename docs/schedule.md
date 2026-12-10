@@ -35,8 +35,10 @@ type TaskKind = {
 };
 type TaskField = {
   name: string; label: string; hint?: string; required: boolean;
-  type: 'text' | 'textarea' | 'query' | 'select' | 'boolean' | 'number';
+  type: 'text' | 'textarea' | 'query' | 'select' | 'boolean' | 'number' | 'repository' | 'choice';
   options: { value: string; label: string }[];    // for select; empty otherwise
+  emptyLabel?: string;          // a choice that is not required: what its empty value stands for ("No sign-in"); "None" otherwise
+  maxChars?: number;            // a text field's limit; 8000 when left out
   default?: unknown;
 };
 type ScheduleSettings = {
@@ -50,6 +52,7 @@ type ScheduleSettings = {
 |---|---|
 | `GET /api/task-kinds` | `TaskKind[]` of the enabled modules |
 | `GET /api/projects/{key}/tasks` | `ScheduledTask[]` (kinds of modules switched off in the project are `kindAvailable: false`) |
+| `GET /api/projects/{key}/task-kinds/{kind}/fields/{field}/options` | `{ value, label }[]`: the options of a `choice` field in the project (anyone who reads the project; 404 for a project they do not see, 400 for a field that is no choice or a kind the project cannot run) |
 | `POST /api/projects/{key}/tasks` `{ kind, name, config, slot, enabled? }` | `ScheduledTask` (project administrators) |
 | `PATCH /api/tasks/{id}` `{ name?, config?, slot?, enabled? }` | `ScheduledTask` (project administrators) |
 | `DELETE /api/tasks/{id}` | `{ ok: true }` (project administrators) |
@@ -62,8 +65,10 @@ project. `change` is `"created"`, `"changed"` or `"deleted"` for what a person d
 task, which is what the activity feed shows, and null for a run starting or ending. Saved
 settings are announced as `schedule.settings`, to everyone.
 
-What is saved is checked against the kind's form: required fields, the right type, one of
-a select's options, and for a `query` field that the tracker understands the text. A
+What is saved is checked against the kind's form: required fields, the right type, no longer
+than the field's `maxChars`, one of a select's options, one of the options a `choice` offers
+the person saving it in the project, and for a `query` field that the tracker understands the
+text. A
 `PATCH` that carries `config` makes the caller the person the task runs as: they are the
 one who last decided what it does, and it is how a task outlives the person who made it.
 A task whose kind is not available cannot be run (409) and its `config` cannot be changed
@@ -95,6 +100,21 @@ fn task_kinds(&self) -> Vec<TaskKind>;                 // what it can run
 fn start_task(&self, app: &App, task: &ScheduledTask, actor: &AuthUser)
     -> Option<ApiResult<TaskStarted>>;                 // None: not this module's kind
 ```
+
+A field of type `choice` has options that depend on the project (its scenarios, its test
+accounts): the module lists them with
+
+```rust
+fn task_field_options(&self, app: &App, connection: &Connection, viewer: &AuthUser,
+    project: &ProjectAccess, kind: &str, field: &str) -> Option<ApiResult<Vec<TaskOption>>>;
+```
+
+after the core has checked that `viewer` reads the project, that the module is on for it and
+that the kind has such a field. The form reads them from the route above when it opens; a
+saved value must be one of them, as the person saving it sees them. The empty value is never
+listed: a field that is not required offers it as its `emptyLabel`. The options are the
+project's own names and are shown as they are, not translated; the module checks the value
+again when the task runs, since a scenario can be deleted after the task was saved.
 
 `actor` is the person the task runs as, acting through the module, so the usual access
 checks apply. `TaskStarted` is either `Done { summary, link }` (the work is over, or was

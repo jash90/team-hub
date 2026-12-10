@@ -944,6 +944,34 @@ export const exact: Record<string, string> = {
   'The suite ran': 'Testy zostały uruchomione',
   'The test job was cancelled': 'Uruchomienie testów zostało anulowane',
   'The test job failed': 'Uruchomienie testów nie powiodło się',
+  // Explorations and scenario runs on the schedule (TEAM-26).
+  'That kind of task has no such field to choose from': 'Ten rodzaj czynności nie ma takiego pola do wyboru',
+  'Explore the app': 'Eksploruj aplikację',
+  'An AI agent explores the app at the project\'s address toward a goal on a runner, as "Explore the app" on the Tests page does, and reports what it found.':
+    'Agent AI eksploruje na runnerze aplikację pod adresem projektu zgodnie z celem, tak jak „Eksploruj aplikację” na stronie Testy, i raportuje, co znalazł.',
+  Goal: 'Cel',
+  'What to explore and how, in a sentence or a few. Never write a password into it: the model reads it and the job list shows it.':
+    'Co i jak eksplorować, w jednym lub kilku zdaniach. Nigdy nie wpisuj tu hasła: model je przeczyta, a lista zadań je pokaże.',
+  'Start signed in as': 'Zacznij zalogowany jako',
+  "One of the project's test accounts: its setup test signs in first.": 'Jedno z kont testowych projektu: najpierw loguje się jego test przygotowujący.',
+  'No sign-in': 'bez logowania',
+  Model: 'Model',
+  "One of the models of the organization's provider, with its key, as an owner set it in Settings → AI agents. A model the suite sets itself is used instead.":
+    'Jeden z modeli dostawcy organizacji, z jej kluczem, tak jak ustawił je właściciel w Ustawienia → Agenci AI. Model ustawiony przez same testy ma pierwszeństwo.',
+  "The provider's default": 'Domyślny model dostawcy',
+  'Run a scenario': 'Uruchom scenariusz',
+  'Runs one of the project\'s scenarios on a runner, with the latest version of each of its steps, as "Run" on the scenario does, and keeps the result of each step.':
+    'Uruchamia na runnerze jeden ze scenariuszy projektu, z najnowszą wersją każdego kroku, tak jak „Uruchom” przy scenariuszu, i zachowuje wynik każdego kroku.',
+  'Scenario to run': 'Scenariusz do uruchomienia',
+  "One of the scenarios of the project's step library.": 'Jeden ze scenariuszy z biblioteki kroków projektu.',
+  "The task names no scenario: edit it and pick one of the project's scenarios": 'Czynność nie wskazuje scenariusza: edytuj ją i wybierz jeden ze scenariuszy projektu',
+  'Exploration queued for a runner': 'Eksploracja czeka w kolejce na runner',
+  'The exploration was cancelled': 'Eksploracja została anulowana',
+  'The exploration failed': 'Eksploracja nie powiodła się',
+  'The exploration ended without a report': 'Eksploracja zakończyła się bez raportu',
+  'The exploration found nothing to report': 'Eksploracja nie znalazła niczego do zgłoszenia',
+  "The scenario's run was cancelled": 'Uruchomienie scenariusza zostało anulowane',
+  "The scenario's run failed": 'Uruchomienie scenariusza nie powiodło się',
 };
 
 export const patterns: Record<string, string> = {
@@ -1457,4 +1485,13 @@ export const patterns: Record<string, string> = {
   'Started {count} runs: {keys}; skipped {skipped} with an unfinished run': 'Utworzone zlecenia ({count}): {keys}; pominięte zadania z niezakończonym zleceniem: {skipped}',
   "This month's spending cap for the server's agent is used up, so the runs wait in the queue. {text}":
     'Miesięczny limit wydatków agenta serwera został wyczerpany, więc zlecenia czekają w kolejce. {t:text}',
+  // Explorations and scenario runs on the schedule (TEAM-26).
+  'Exploration queued for {runner}': 'Eksploracja czeka w kolejce na runner „{runner}”',
+  'Run of {name} queued for a runner': 'Uruchomienie scenariusza „{name}” czeka w kolejce na runner',
+  'Run of {name} queued for {runner}': 'Uruchomienie scenariusza „{name}” czeka w kolejce na runner „{runner}”',
+  '{total} findings: {issues} issues, {warnings} warnings': 'Znaleziska: {total} (błędy: {issues}, ostrzeżenia: {warnings})',
+  '{total} findings: {issues} issues, {warnings} warnings, {lost} more not kept': 'Znaleziska: {total} (błędy: {issues}, ostrzeżenia: {warnings}, niezachowane: {lost})',
+  '{passed} of {total} steps passed': 'Przeszło {passed} z {total} kroków',
+  "{session} is no longer one of the project's test accounts: edit the task and pick another, or no sign-in":
+    '{session} nie jest już kontem testowym projektu: edytuj czynność i wybierz inne konto albo bez logowania',
 };

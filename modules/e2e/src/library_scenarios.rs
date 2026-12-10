@@ -420,35 +420,51 @@ pub fn scenario_code(app: &App, user: &AuthUser, id: Id) -> ApiResult<E2eLibrary
 /// it is now, its run's step that downloads the result waiting for the download (`result_check`).
 /// All of it or nothing: a run that is refused leaves no job.
 pub fn start_run(app: &App, user: &AuthUser, id: Id, input: &E2eLibraryScenarioRunInput) -> ApiResult<E2eLibraryScenarioStarted> {
-    app.write(user.actor(), |tx| {
-        let (scenario, access) = scenario_for(tx, user, id, true)?;
-        let saved = scenario_of(tx, id)?;
-        let steps = saved.steps.clone();
-        let download = download_step(&saved);
-        let on_runner = match input.runner.as_deref().map(str::trim).filter(|runner| !runner.is_empty()) {
-            Some(runner_id) => Some(PinnedRunner::checked(tx, user, &access, runner_id)?),
-            None => None,
-        };
-        let job_id = start_scenario_run_downloading(tx, scenario.project_id, &scenario.name, &resolved(&steps), user.id, on_runner.as_ref(), download)?;
+    app.write(user.actor(), |tx| start_run_in(tx, user, id, input, None))
+}
 
-        if let (Some(expected_file_id), Some(download)) = (saved.expected_file_id, download) {
-            crate::result_check::snapshot(tx, job_id, expected_file_id, download)?;
-        }
+/// The scheduled task a scenario's run is started for (`scheduled.rs`), and the task's project.
+#[derive(Debug, Clone, Copy)]
+pub struct ForTask {
+    pub task_id: Id,
+    pub project_id: Id,
+}
 
-        tx.execute("INSERT INTO e2e_library_scenario_run (job_id, scenario_id) VALUES (?1, ?2)", (job_id, scenario.id))?;
-        let mut insert =
-            tx.prepare("INSERT INTO e2e_library_run_step (job_id, position, step_id, step_version, title, account, test_file) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
+/// `start_run` in `tx`. With `for_task` the job remembers the task, so the task hears how the run
+/// ended, and only a scenario of the task's project is run: one of another project is not found.
+pub fn start_run_in(tx: &Tx, user: &AuthUser, id: Id, input: &E2eLibraryScenarioRunInput, for_task: Option<ForTask>) -> ApiResult<E2eLibraryScenarioStarted> {
+    let (scenario, access) = scenario_for(tx, user, id, true)?;
 
-        for (index, step) in steps.iter().enumerate() {
-            let title = step_title(&step.title, step.account.as_deref(), step.test_file.as_deref());
+    if for_task.is_some_and(|task| task.project_id != scenario.project_id) {
+        return Err(ApiError::not_found("Scenario"));
+    }
 
-            insert.execute(rusqlite::params![job_id, index as i64 + 1, step.step_id, step.version, title, step.account, step.test_file])?;
-        }
+    let saved = scenario_of(tx, id)?;
+    let steps = saved.steps.clone();
+    let download = download_step(&saved);
+    let on_runner = match input.runner.as_deref().map(str::trim).filter(|runner| !runner.is_empty()) {
+        Some(runner_id) => Some(PinnedRunner::checked(tx, user, &access, runner_id)?),
+        None => None,
+    };
+    let job_id = start_scenario_run_downloading(tx, scenario.project_id, &scenario.name, &resolved(&steps), user.id, on_runner.as_ref(), download, for_task.map(|task| task.task_id))?;
 
-        announce(tx, scenario.project_id, scenario.id)?;
+    if let (Some(expected_file_id), Some(download)) = (saved.expected_file_id, download) {
+        crate::result_check::snapshot(tx, job_id, expected_file_id, download)?;
+    }
 
-        Ok(E2eLibraryScenarioStarted { job_id })
-    })
+    tx.execute("INSERT INTO e2e_library_scenario_run (job_id, scenario_id) VALUES (?1, ?2)", (job_id, scenario.id))?;
+    let mut insert =
+        tx.prepare("INSERT INTO e2e_library_run_step (job_id, position, step_id, step_version, title, account, test_file) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
+
+    for (index, step) in steps.iter().enumerate() {
+        let title = step_title(&step.title, step.account.as_deref(), step.test_file.as_deref());
+
+        insert.execute(rusqlite::params![job_id, index as i64 + 1, step.step_id, step.version, title, step.account, step.test_file])?;
+    }
+
+    announce(tx, scenario.project_id, scenario.id)?;
+
+    Ok(E2eLibraryScenarioStarted { job_id })
 }
 
 /// The runs of a scenario, newest first: each job, the run and result its report became, and
