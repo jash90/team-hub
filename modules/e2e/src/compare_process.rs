@@ -403,6 +403,15 @@ mod tests {
     }
 
     #[test]
+    fn an_allocation_that_fails_quietly_is_noted() {
+        // This test binary's allocator is `WatchedAllocator`; no allocation of that size succeeds.
+        let mut bytes: Vec<u8> = Vec::new();
+
+        assert!(bytes.try_reserve_exact(isize::MAX as usize - 1).is_err());
+        assert!(ALLOCATION_FAILED_HERE.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn a_reader_that_panics_makes_the_files_unreadable() {
         assert_eq!(guarded(|| panic!("a reader failed")), Comparison::unreadable(READER_FAILED));
         assert_eq!(guarded(|| compare::compare(b"a", b"a")).outcome, Outcome::Matches);
@@ -427,7 +436,8 @@ mod tests {
         let file = std::env::temp_dir();
         let comparison = compare_in(&child, LIMITS, &file, &file, "x", false);
 
-        // Where the system tells it (macOS); on Linux the child may only fail once started.
+        // Spawning says so where the system reports the failed exec (macOS); in an emulated Linux
+        // container it was only seen as a child that failed once started.
         assert!([Comparison::unreadable(NOT_STARTED), Comparison::unreadable(READER_FAILED)].contains(&comparison), "{comparison:?}");
     }
 }
