@@ -12,30 +12,26 @@ one team-hub instance, the two kinds of work that need code on disk.
   report, the videos, the screenshots and the trace pages go back to the project's Tests page.
 
 It is the desktop app's core (`apps/desktop/core`) started headless (`hub-runner`), with the
-agent helper (`apps/desktop/sidecar`) beside it. It connects outwards only: to the team-hub
-server, to GitHub, to the model provider. What it is built to is in
+agent helpers (`apps/desktop/sidecar`) beside it: Claude Code's, and Codex's with the Codex CLI.
+It connects outwards only: to the team-hub server, to GitHub, to the model provider. What it is built to is in
 [`docs/cloud-runner.md`](../../docs/cloud-runner.md), [`docs/agent-runs.md`](../../docs/agent-runs.md)
 § Headless runners, [`docs/e2e-jobs.md`](../../docs/e2e-jobs.md) and [`docs/runners.md`](../../docs/runners.md).
 
 ## Variables
 
+Every variable, with what the image sets, is in one table:
+[`docs/cloud-runner.md` → Configuration](../../docs/cloud-runner.md#configuration-environment).
+The ones a deployment usually sets:
+
 | Variable | Meaning |
 |---|---|
 | `TEAM_HUB_URL` | The server: its private address (`http://team-hub.railway.internal:8080`) or the public one |
 | `TEAM_HUB_TOKEN` | An API token the runner signs in with (team-hub → Settings → API tokens). For a shared runner: an administrator's, made for the runner alone |
-| `RUNNER_SHARED` | `1` (the default when `ANTHROPIC_API_KEY` is not set): the team's runner, which works with each person's own model key. `0`: its owner's, with the key below |
-| `ANTHROPIC_API_KEY` | Only for a runner that is not shared: the model key for agent runs. Without it such a runner takes test jobs only |
 | `RUNNER_NAME` | Shown on runs, jobs and the Runners list; default `Cloud runner` |
-| `RUNNER_KINDS` | Agent run kinds it takes, comma-separated; default `implement,review,custom` |
-| `RUNNER_PROJECTS` | Project keys it works for, comma-separated; default: every project the person can edit |
-| `RUNNER_MAX_RUNNING` | Agent threads at once (1–16); default 2 |
-| `RUNNER_TEST_JOBS` | `0` to take no test jobs |
-| `RUNNER_ALLOW_SHELL` | `1` gives agent threads a shell where the sandbox does not work. Off by default; read Safety first |
-| `RUNNER_DATA_DIR` | Clones, working trees, browsers, state; `/data` in the image. Mount a volume there |
-| `RUNNER_JOB_USER` | The user test jobs run as when the runner is root; `job` in the image |
-| `RUNNER_GIT_BASE` | Where `owner/name` is cloned from when team-hub says no address with the work; default `https://github.com` (a GitHub Enterprise address, or a test's stand-in) |
+| `RUNNER_ENGINES` | The agent engines it announces, comma-separated (`claude-code`, `codex`); default: every one it can run here (below) |
+| `ANTHROPIC_API_KEY` | Only for a runner that is not shared (`RUNNER_SHARED=0`): its own model key |
 
-A runner needs only the first two and a volume at `/data`. It has no GitHub token of its
+A runner needs only `TEAM_HUB_URL`, `TEAM_HUB_TOKEN` and a volume at `/data`. It has no GitHub token of its
 own: git access, and where the work's repository is cloned from, come from team-hub with
 each run and job, through the instance's GitHub App (see below). `GITHUB_TOKEN` is not read
 any more: one left in the environment is removed from it all the same, and the log says to
@@ -44,6 +40,17 @@ remove it.
 With `TEAM_HUB_URL` or `TEAM_HUB_TOKEN` missing the runner stays up, says once a minute what
 is missing and does nothing else. A value it cannot use (a number that is not one, a kind it
 does not carry out) is replaced by the default and named in the log.
+
+## Engines
+
+The image carries Claude Code and Codex (the Codex CLI at the one version the Codex helper
+accepts). A shared runner announces Claude Code, and Codex wherever the sandbox works: Codex
+reads and writes only through it, so on a platform without user namespaces (Railway, at the time
+of writing) the runner carries Codex and does not announce it. A runner of somebody's own has
+only its Anthropic key and announces Claude Code alone. `RUNNER_ENGINES` narrows what it
+announces and never widens it; a name it does not know is refused at start, and the log says so.
+At start the log says `Engines announced: …` and why an engine is left out. Details, and how to
+update the Codex CLI: [`docs/cloud-runner.md` → Engines](../../docs/cloud-runner.md#engines).
 
 ## Shared, or somebody's own
 
@@ -86,7 +93,7 @@ asks team-hub for a new git token for each.
 4. Service → **Variables**: `TEAM_HUB_URL=http://${{team-hub.RAILWAY_PRIVATE_DOMAIN}}:8080`
    (the server's service name in place of `team-hub`; the port is the one the server listens
    on) and `TEAM_HUB_TOKEN` (an administrator's, for a shared runner), plus `RUNNER_NAME` and
-   whatever else from the table. `ANTHROPIC_API_KEY` only for a runner that is not shared;
+   whatever else from the table in `docs/cloud-runner.md`. `ANTHROPIC_API_KEY` only for a runner that is not shared;
    no `GITHUB_TOKEN`.
    Private networking keeps the traffic inside the project; the public address works too.
 5. No domain and no port: the runner listens on nothing. One replica: two would share
@@ -124,7 +131,10 @@ RUNNER_DATA_DIR=$HOME/.team-hub-runner target/release/hub-runner        # shared
 ```
 
 Needs git and Node 22.18 or newer on the PATH. Not being root, it runs test jobs as itself
-and says so.
+and says so. For Codex as well: the Codex CLI the helper pins
+(`npm install --global @openai/codex@<version>`, with the version `ARG CODEX_CLI_VERSION` in
+`apps/runner/Dockerfile` names, or `TEAM_HUB_CODEX_CLI` naming it) and a working
+bubblewrap.
 
 ## Safety
 
@@ -144,7 +154,8 @@ and says so.
   you trust.
 - **The helper holds the model key and none of the runner's tokens.** Its environment is
   made from nothing: where programs are, proxy and certificate settings, a home of its own,
-  `ANTHROPIC_API_KEY` (on a shared runner: the key of the person that run is for). The runner removes `TEAM_HUB_TOKEN`, `GITHUB_TOKEN` (not used, but removed should one be set) and
+  and the model key of that run: `ANTHROPIC_API_KEY` (on a shared runner: the key of the person
+  that run is for), or `CODEX_API_KEY` for a Codex run. The runner removes `TEAM_HUB_TOKEN`, `GITHUB_TOKEN` (not used, but removed should one be set) and
   `ANTHROPIC_API_KEY` from its own environment at start, also from what the kernel shows of
   it, and closes itself to inspection by its children.
 - **The GitHub token that came with the work goes to git for one command at a time**, through that command's
@@ -176,5 +187,7 @@ and says so.
   `--locked`, `npm ci --omit=dev` for the helper and a start of it), the runner as a process
   against a real team-hub server (a real suite with a real Chromium, as another user, its
   report and files arriving; a shared runner taken by the server), and everything else
-  against stand-ins (`cargo test -p hub-desktop-core`). Not checked: the image itself, a
-  real model, real GitHub, Railway.
+  against stand-ins (`cargo test -p hub-desktop-core`). The image itself was built and started
+  with TEAM-40 (the Codex CLI in it, and what it announces with and without a sandbox), and the
+  Codex helper passes the security suite with the pinned CLI (`scripts/codex-security-suite.sh`).
+  Not checked: a real model, real GitHub, Railway.

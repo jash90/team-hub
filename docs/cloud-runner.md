@@ -16,24 +16,32 @@ exploration with the organization's model needs, kept in `RUNNER_DATA_DIR/model-
 
 ## Configuration (environment)
 
-| Variable | Meaning |
-|---|---|
-| `TEAM_HUB_URL` | The server, e.g. `http://team-hub.railway.internal:8080` or the public address |
-| `TEAM_HUB_TOKEN` | An API token the runner signs in with (Settings → API tokens). For a shared runner: an administrator's, made for the runner alone. The runner works for the token's organization only: one runner per organization (`apps/runner/README.md`) |
-| `RUNNER_SHARED` | `1` (the default when `ANTHROPIC_API_KEY` is not set): the runner is the team's and works with each person's own model key (`docs/runners.md` → Shared runners). `0`: it is its owner's and uses the key below |
-| `ANTHROPIC_API_KEY` | Only for a runner that is not shared: the model key for agent runs; without it such a runner takes test jobs only |
-| `RUNNER_NAME` | Shown on runs and jobs; default `Cloud runner` |
-| `RUNNER_KINDS` | Agent run kinds it takes, comma-separated; default `implement,review,custom` |
-| `RUNNER_PROJECTS` | Project keys it works for, comma-separated; default: every project the person can edit |
-| `RUNNER_MAX_RUNNING` | Agent threads at once; default 2 |
-| `RUNNER_TEST_JOBS` | `0` to take no test jobs |
-| `RUNNER_ALLOW_SHELL` | `1` lets agent threads use a shell where no OS sandbox is available. Off by default: see Safety |
-| `RUNNER_DATA_DIR` | Clones, working trees, state; default `/data` (mount a volume) |
-| `RUNNER_JOB_USER` | The user test jobs run as when the runner is root; default `job` (the image has it). Root without such a user runs no jobs |
-| `RUNNER_GIT_BASE` | Where `owner/name` is cloned from when the server says no address with the work; default `https://github.com` |
-| `TEAM_HUB_SIDECAR_<ENGINE>` | The helper program of another agent engine, e.g. `TEAM_HUB_SIDECAR_CODEX`: the program, then its arguments. A run for an engine the runner has no helper for is refused with the reason. The image's `TEAM_HUB_SIDECAR` is the default engine's (`claude-code`) helper. See `docs/sidecar-protocol.md` |
-| `TEAM_HUB_CODEX_CLI` | The Codex CLI the bundled Codex helper runs, when it is not `codex` on PATH. With the CLI there and a working sandbox, a runner started from the source has the Codex helper without `TEAM_HUB_SIDECAR_CODEX`; the helper needs Codex CLI 0.175.0 (`npm install --global @openai/codex@0.175.0`): a runner whose CLI says another version, or none, does not offer Codex and logs why. The image gets Codex with TEAM-40 |
-| `OPENAI_BASE_URL` | Where the Codex helper reaches OpenAI instead of `https://api.openai.com/v1` (a proxy); handed to the helper like `ANTHROPIC_BASE_URL` |
+Every variable the runner reads, in one table; "In the image" is what `apps/runner/Dockerfile`
+sets. `apps/runner/README.md` points here.
+
+| Variable | Meaning | In the image |
+|---|---|---|
+| `TEAM_HUB_URL` | The server, e.g. `http://team-hub.railway.internal:8080` or the public address. Required | |
+| `TEAM_HUB_TOKEN` | An API token the runner signs in with (Settings → API tokens). For a shared runner: an administrator's, made for the runner alone. The runner works for the token's organization only: one runner per organization (`apps/runner/README.md`). Required | |
+| `RUNNER_SHARED` | `1` (the default when `ANTHROPIC_API_KEY` is not set): the runner is the team's and works with each person's own model key (`docs/runners.md` → Shared runners). `0`: it is its owner's and uses the key below | |
+| `ANTHROPIC_API_KEY` | Only for a runner that is not shared: the model key for agent runs; without it such a runner takes test jobs only | |
+| `RUNNER_ENGINES` | The agent engines it announces, comma-separated: `claude-code`, `codex`. Default: every engine it can run here (Engines, below). It only narrows that list: a name it does not know is refused at start, with a line in the log saying so, and an engine it cannot run is not announced for being named | |
+| `RUNNER_NAME` | Shown on runs and jobs; default `Cloud runner` | |
+| `RUNNER_KINDS` | Agent run kinds it takes, comma-separated; default `implement,review,custom` | |
+| `RUNNER_PROJECTS` | Project keys it works for, comma-separated; default: every project the person can edit | |
+| `RUNNER_MAX_RUNNING` | Agent threads at once (1–16); default 2 | |
+| `RUNNER_TEST_JOBS` | `0` to take no test jobs | |
+| `RUNNER_ALLOW_SHELL` | `1` lets agent threads use a shell where no OS sandbox is available. Off by default: see Safety | |
+| `RUNNER_DATA_DIR` | Clones, working trees, browsers, state; default `/data` (mount a volume) | `/data` |
+| `RUNNER_JOB_USER` | The user test jobs run as when the runner is root; default `job`. Root without such a user runs no jobs | `job` |
+| `RUNNER_GIT_BASE` | Where `owner/name` is cloned from when the server says no address with the work; default `https://github.com` | |
+| `TEAM_HUB_SIDECAR` | The default engine's (`claude-code`) helper: the program, then its arguments. The bundled Codex helper is looked for beside the `main.ts` it names (`codex-main.ts`) | `node /app/sidecar/src/main.ts` |
+| `TEAM_HUB_SIDECAR_<ENGINE>` | The helper program of another agent engine, e.g. `TEAM_HUB_SIDECAR_CODEX`: the program, then its arguments. A run for an engine the runner has no helper for is refused with the reason. A helper named this way is used as it is: for Codex, the runner then skips its own checks of the CLI's version and of the sandbox. See `docs/sidecar-protocol.md` | |
+| `TEAM_HUB_CODEX_CLI` | The Codex CLI the bundled Codex helper runs, when it is not `codex` on PATH. The helper needs the Codex CLI version it pins (below, Updating the Codex CLI): a runner whose CLI says another version, or none, does not offer Codex and says why | `codex` on PATH, the version `ARG CODEX_CLI_VERSION` names |
+| `ANTHROPIC_BASE_URL` | Where Claude Code reaches Anthropic instead of its own address (a proxy); handed to the helper | |
+| `OPENAI_BASE_URL` | Where the Codex helper reaches OpenAI instead of `https://api.openai.com/v1` (a proxy); handed to the helper like `ANTHROPIC_BASE_URL` | |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` (and their lowercase forms), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` | Proxy and certificate settings, handed to the helper as they are | |
+| `GITHUB_TOKEN` | Not read any more (below); one that is set is removed from the environment all the same, and the log says to remove it | |
 
 A runner needs only `TEAM_HUB_URL`, `TEAM_HUB_TOKEN` and a volume. It has no GitHub token of
 its own: git access, and where the work's repository is cloned from, come from the server
@@ -49,6 +57,57 @@ with each heartbeat.
 
 The runner's id is made once and kept in `RUNNER_DATA_DIR/state`, so a runner is the same
 one after a restart on the same volume, and two runners with a volume each are two.
+
+## Engines
+
+The image carries both agent engines (`docs/engines-and-providers.md`): Claude Code, through the
+sidecar, and Codex, through the Codex helper with the Codex CLI at the version the helper pins.
+What the runner announces with its heartbeat decides which runs it is offered:
+
+- **Claude Code** always, with Anthropic, Z.AI and OpenRouter on a shared runner.
+- **Codex**, with OpenAI, on a shared runner, where shell commands can be confined: Codex reads
+  and writes only through its sandbox (bubblewrap, tried at start). Where the platform gives a
+  container no user namespaces (Railway, at the time of writing), the image carries Codex and
+  does not announce it. Under plain Docker the runner, as root, gets a working bubblewrap with
+  `--privileged`, not with the default profile (checked with TEAM-40). A runner of somebody's own has only its own Anthropic key, so it
+  announces Claude Code alone.
+- `RUNNER_ENGINES` narrows that list, e.g. `RUNNER_ENGINES=claude-code` for a runner that should
+  take no Codex runs although it could, or `codex` for one that takes Codex runs only. It never
+  widens it. A name the runner does not know is refused at start and named in the log; a runner
+  left with no engine announces none and is offered no agent runs (it still takes test jobs).
+
+At start the runner says what it announces (`Engines announced: claude-code, codex.`) and, for
+an engine it leaves out, why: `Codex is not announced: there is no working sandbox here, …`,
+`… the Codex CLI at … is version …`, `RUNNER_ENGINES names codex, but this runner is not shared …`.
+
+### Updating the Codex CLI
+
+The Codex helper accepts one Codex CLI version, the one its settings were checked against, and
+refuses a turn on any other. The version is written in three places, and a test
+(`the_runner_image_installs_the_pinned_codex_cli_beside_the_sidecar` and
+`the_pinned_codex_version_is_the_helpers` in `apps/desktop/core/src/helpers.rs`) fails until
+they agree:
+
+1. `CODEX_VERSION` in `apps/desktop/sidecar/src/codex.ts`;
+2. `CODEX_CLI_VERSION` in `apps/desktop/core/src/helpers.rs`;
+3. `ARG CODEX_CLI_VERSION` in `apps/runner/Dockerfile`.
+
+Nothing else needs the new number: the sidecar's stand-in CLI (`test/fixtures/fake-codex.mjs`)
+says `CODEX_VERSION`, the Rust tests make their other versions from `CODEX_CLI_VERSION`, and
+the other docs point here. Only the notes of what was checked with a
+version name it (the suite's last run below, `docs/engines-and-providers.md` § Engine: Codex
+CLI, "As built", and `docs/sidecar-protocol.md` § Testing a helper): update them once the
+suite has passed with the new one.
+
+Then read the new version's release notes for changes to `codex exec`, its JSON events, its
+configuration keys and its sandbox (`docs/engines-and-providers.md` § Engine: Codex CLI), and
+run the security suite against it: `scripts/codex-security-suite.sh` on a Linux machine with
+Docker. It builds the suite in a Debian 12 container with bubblewrap, installs the sidecar's
+dependencies and the pinned CLI, and runs every Codex check with
+`HELPER_SUITE_REQUIRE_EVERY_HELPER=1`, so that a check that cannot run fails instead of being
+skipped. With Codex CLI 0.175.0 it passed all ten Codex checks, none skipped (TEAM-40). No CI
+workflow runs it: no workflow has the CLI or a sandbox. No bot proposes the bump either: the
+repository has no Dependabot or Renovate configuration.
 
 ## Repositories
 

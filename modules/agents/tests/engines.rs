@@ -211,6 +211,26 @@ async fn a_codex_run_waits_with_the_reason_until_a_runner_that_announces_codex_t
     assert_eq!(world.run(&next["id"]).await["engineUnserved"], true, "and a runner gone silent serves nothing");
 }
 
+/// TEAM-40: a cloud runner whose `RUNNER_ENGINES` left it no engine sends an empty list. That is
+/// not the absent list of a runner from before engines: it is offered no run, not even Claude Code's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_that_announces_an_empty_list_of_engines_is_offered_no_run() {
+    let world = world();
+    world.beat(&world.token, beat_with("no-engine", json!([]))).await;
+
+    let run = world.start("WEB-1", json!({ "kind": "implement", "repo": "acme/shop" })).await;
+
+    assert_eq!(world.claim(&world.token, "no-engine").await, Value::Null);
+    assert_eq!(world.run(&run["id"]).await["state"], "queued");
+
+    let runners = world.ok(&world.token, Method::GET, "/runners", None).await;
+    assert_eq!(runners[0]["engines"], json!([]), "{runners}");
+
+    // The same runner announcing Claude Code again takes it.
+    world.beat(&world.token, beat_with("no-engine", json!(["claude-code"]))).await;
+    assert_eq!(world.claim(&world.token, "no-engine").await["run"]["id"], run["id"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_runner_that_announces_the_engine_but_would_never_be_given_the_run_does_not_serve_it() {
     let world = world();

@@ -22,6 +22,11 @@ pub const MODEL_KEY_VARIABLE: &str = crate::policy::MODEL_KEY_VARIABLE;
 pub const DEFAULT_NAME: &str = "Cloud runner";
 pub const DEFAULT_DATA_DIR: &str = "/data";
 pub const DEFAULT_JOB_USER: &str = "job";
+/// Names the engines the runner announces (docs/cloud-runner.md).
+pub const ENGINES_VARIABLE: &str = "RUNNER_ENGINES";
+/// The engines a cloud runner can announce: those whose helper the image carries
+/// (docs/engines-and-providers.md). `RUNNER_ENGINES` names some of them.
+pub const CLOUD_ENGINES: [&str; 2] = [crate::protocol::DEFAULT_ENGINE, crate::policy::CODEX_ENGINE];
 
 /// The variables that hold a secret. The runner reads them once and then removes them from
 /// its own environment, so no process it starts can find them there. `GITHUB_TOKEN` is no
@@ -91,6 +96,8 @@ pub struct Headless {
     /// Where `owner/name` is cloned from.
     pub git_base: String,
     pub folders: Folders,
+    /// The engines `RUNNER_ENGINES` names; none: every engine it can run (`announcement`).
+    pub engines: Option<Vec<String>>,
 }
 
 impl Headless {
@@ -126,6 +133,8 @@ pub struct RunnerEnv {
     pub data_dir: PathBuf,
     pub git_base: String,
     pub job_user: String,
+    /// The engines `RUNNER_ENGINES` names, known ones only, each once; none when it is not set.
+    pub engines: Option<Vec<String>>,
     /// Values that could not be used as written, each with what is used instead.
     pub remarks: Vec<String>,
 }
@@ -193,6 +202,19 @@ impl RunnerEnv {
             None => 2,
         };
 
+        let engines = text(ENGINES_VARIABLE).map(|wanted| list(&wanted.to_lowercase())).filter(|named| !named.is_empty()).map(|named| {
+            let unknown: Vec<&str> = named.iter().map(String::as_str).filter(|name| !CLOUD_ENGINES.contains(name)).collect();
+
+            if !unknown.is_empty() {
+                remarks.push(format!(
+                    "{ENGINES_VARIABLE} names engines a runner does not have ({}); those are refused and not announced. A runner has {}",
+                    unknown.join(", "),
+                    CLOUD_ENGINES.join(" and "),
+                ));
+            }
+
+            CLOUD_ENGINES.iter().filter(|engine| named.iter().any(|name| name == *engine)).map(|engine| engine.to_string()).collect::<Vec<_>>()
+        });
         let model_key = secret(MODEL_KEY_VARIABLE);
         // Shared unless it was given a model key of its own, or told otherwise.
         let shared = text("RUNNER_SHARED").map_or(model_key.is_none(), |value| switched_on(&value));
@@ -221,6 +243,7 @@ impl RunnerEnv {
             data_dir: PathBuf::from(text("RUNNER_DATA_DIR").unwrap_or_else(|| DEFAULT_DATA_DIR.to_string())),
             git_base: text("RUNNER_GIT_BASE").unwrap_or_else(|| repos::GITHUB.to_string()),
             job_user: text("RUNNER_JOB_USER").unwrap_or_else(|| DEFAULT_JOB_USER.to_string()),
+            engines,
             remarks,
         }
     }
@@ -280,6 +303,7 @@ impl RunnerEnv {
             shared: self.shared,
             git_base: self.git_base.clone(),
             folders: self.folders(),
+            engines: self.engines.clone(),
         });
 
         Some(options)
@@ -289,6 +313,61 @@ impl RunnerEnv {
     pub fn job_user(&self) -> JobUser {
         JobUser::for_runner(&self.job_user)
     }
+}
+
+/// What a headless runner announces, and what it says about the engines it leaves out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Announcement {
+    /// The engines it announces, in the order of `present`.
+    pub engines: Vec<String>,
+    /// Lines for the log: why an engine it could run, or one `RUNNER_ENGINES` names, is not announced.
+    pub remarks: Vec<String>,
+}
+
+/// The engines a headless runner announces: of those it has a helper for (`present`), the ones
+/// whose key it can give the helper, narrowed to what `RUNNER_ENGINES` names (`wanted`).
+///
+/// A shared runner is handed each requester's key for the run's provider, so it announces
+/// Claude Code and Codex; one of somebody's own has only its own Anthropic key, which only
+/// Claude Code takes. `wanted` only ever narrows that: it never adds an engine the runner has
+/// no helper for, nor one it could not key. `codex_note` says why Codex has no helper here,
+/// when it has none (`helpers::bundled_codex`).
+pub fn announcement(present: &[String], shared: bool, wanted: Option<&[String]>, codex_note: Option<&str>) -> Announcement {
+    use crate::policy::CODEX_ENGINE;
+    use crate::protocol::DEFAULT_ENGINE;
+
+    let keyable = |engine: &str| engine == DEFAULT_ENGINE || (shared && engine == CODEX_ENGINE);
+    let is_wanted = |engine: &str| wanted.is_none_or(|wanted| wanted.iter().any(|name| name == engine));
+    let engines: Vec<String> = present.iter().filter(|engine| keyable(engine) && is_wanted(engine)).cloned().collect();
+    let mut remarks = Vec::new();
+    let codex_missing = || {
+        let why = codex_note.unwrap_or("no helper for it was found");
+
+        format!("Codex is not announced: {why}")
+    };
+
+    match wanted {
+        Some(wanted) => {
+            for engine in wanted.iter().filter(|engine| !engines.contains(engine)) {
+                remarks.push(match engine.as_str() {
+                    _ if present.contains(engine) => format!(
+                        "{ENGINES_VARIABLE} names {engine}, but this runner is not shared: it works with its own Anthropic key, which only {DEFAULT_ENGINE} takes, so {engine} is not announced"
+                    ),
+                    CODEX_ENGINE => format!("{ENGINES_VARIABLE} names {CODEX_ENGINE}, but {}", codex_missing()),
+                    _ => format!("{ENGINES_VARIABLE} names {engine}, but this runner has no helper for it, so it is not announced"),
+                });
+            }
+        }
+        // Without RUNNER_ENGINES a shared runner announces Codex wherever it can: say why it cannot.
+        None if shared && !present.iter().any(|engine| engine == CODEX_ENGINE) => remarks.push(codex_missing()),
+        None => {}
+    }
+
+    if engines.is_empty() {
+        remarks.push("This runner announces no engine, so it is offered no agent runs".to_string());
+    }
+
+    Announcement { engines, remarks }
 }
 
 /// Takes the secrets out of this process's environment once they have been read: out of
@@ -366,9 +445,11 @@ mod tests {
             ("RUNNER_TEST_JOBS", "0"),
             ("RUNNER_ALLOW_SHELL", "1"),
             ("RUNNER_DATA_DIR", "/srv/runner"),
+            ("RUNNER_ENGINES", "codex"),
         ]);
 
         assert!(full.missing().is_empty() && full.remarks.is_empty());
+        assert_eq!(full.engines, Some(vec!["codex".to_string()]));
         assert_eq!(full.url.as_deref(), Some("http://team-hub.railway.internal:8080"));
         assert_eq!(full.token.as_ref().map(Secret::expose), Some("th_abc"));
         assert_eq!(full.kinds, vec![RunKind::Implement, RunKind::Review]);
@@ -379,6 +460,7 @@ mod tests {
         let headless = full.open_options().unwrap().headless.unwrap();
 
         assert_eq!((headless.name.as_str(), headless.max_running, headless.allow_shell), ("Railway", 4, true));
+        assert_eq!(headless.engines, Some(vec!["codex".to_string()]));
         assert!(!format!("{full:?} {headless:?}").contains("th_abc") && !format!("{full:?} {headless:?}").contains("sk-ant-x"));
     }
 
@@ -437,5 +519,91 @@ mod tests {
         assert!(!headless.settings(config::default_settings()).runner_enabled);
         assert!(headless.settings(config::default_settings()).runner_id.starts_with("runner-"));
         assert_eq!(jobs_only.limits().len(), 1);
+    }
+
+    fn names(engines: &[&str]) -> Vec<String> {
+        engines.iter().map(|engine| engine.to_string()).collect()
+    }
+
+    #[test]
+    fn runner_engines_keeps_the_engines_a_runner_has_each_once_and_refuses_the_others_with_a_remark() {
+        // Not set, blank, or naming nothing: every engine the runner can run, as before TEAM-40.
+        for unset in [&[][..], &[("RUNNER_ENGINES", "  ")][..], &[("RUNNER_ENGINES", " , ,")][..]] {
+            let read = env(unset);
+
+            assert_eq!(read.engines, None);
+            assert!(read.remarks.is_empty(), "{:?}", read.remarks);
+        }
+
+        // Any case and spacing, repeated: each engine once, in the order a runner has them.
+        let both = env(&[("RUNNER_ENGINES", " Codex , CLAUDE-CODE,codex ")]);
+
+        assert_eq!(both.engines, Some(names(&["claude-code", "codex"])));
+        assert!(both.remarks.is_empty(), "{:?}", both.remarks);
+
+        // A name it does not know is refused and said so; the known ones are kept.
+        let odd = env(&[("RUNNER_ENGINES", "claude-code, gemini,cursor")]);
+
+        assert_eq!(odd.engines, Some(names(&["claude-code"])));
+        assert_eq!(odd.remarks.len(), 1, "{:?}", odd.remarks);
+        assert!(odd.remarks[0].starts_with("RUNNER_ENGINES names engines a runner does not have (gemini, cursor)"), "{:?}", odd.remarks);
+        assert!(odd.remarks[0].contains("claude-code and codex"), "{:?}", odd.remarks);
+
+        // Only unknown names: nothing is announced, never every engine (a typo does not widen it).
+        let typo = env(&[("RUNNER_ENGINES", "codx")]);
+
+        assert_eq!(typo.engines, Some(vec![]));
+        assert_eq!(typo.remarks.len(), 1);
+    }
+
+    #[test]
+    fn the_announcement_narrows_what_the_runner_can_run_and_never_widens_it() {
+        let present = names(&["claude-code", "codex", "gemini"]);
+        let wanted = |engines: &[&str]| Some(names(engines));
+        let announced = |present: &[String], shared: bool, wanted: Option<Vec<String>>, note: Option<&str>| announcement(present, shared, wanted.as_deref(), note);
+
+        // Without RUNNER_ENGINES: a shared runner announces Claude Code and Codex (the engines it
+        // can key), one of somebody's own Claude Code alone; the third engine is never announced.
+        assert_eq!(announced(&present, true, None, None), Announcement { engines: names(&["claude-code", "codex"]), remarks: vec![] });
+        assert_eq!(announced(&present, false, None, None), Announcement { engines: names(&["claude-code"]), remarks: vec![] });
+
+        // RUNNER_ENGINES picks among them.
+        assert_eq!(announced(&present, true, wanted(&["codex"]), None).engines, names(&["codex"]));
+        assert_eq!(announced(&present, true, wanted(&["claude-code"]), None), Announcement { engines: names(&["claude-code"]), remarks: vec![] });
+
+        // An engine it could not key is not announced for being named, and the log says why.
+        let own = announced(&present, false, wanted(&["claude-code", "codex"]), None);
+
+        assert_eq!(own.engines, names(&["claude-code"]));
+        assert_eq!(own.remarks.len(), 1, "{:?}", own.remarks);
+        assert!(own.remarks[0].contains("RUNNER_ENGINES names codex, but this runner is not shared"), "{:?}", own.remarks);
+
+        // Nor one it has no helper for: Codex without its CLI or a sandbox, with the reason.
+        let without_codex = names(&["claude-code"]);
+        let note = Some("there is no working sandbox here, and Codex reads and writes only through one");
+        let named = announced(&without_codex, true, wanted(&["codex"]), note);
+
+        assert!(named.engines.is_empty());
+        assert_eq!(
+            named.remarks,
+            [
+                "RUNNER_ENGINES names codex, but Codex is not announced: there is no working sandbox here, and Codex reads and writes only through one",
+                "This runner announces no engine, so it is offered no agent runs",
+            ]
+        );
+
+        // A shared runner without RUNNER_ENGINES says why it does not announce Codex; one of
+        // somebody's own would not announce it anyway and says nothing.
+        let shared = announced(&without_codex, true, None, note);
+
+        assert_eq!(shared.engines, names(&["claude-code"]));
+        assert_eq!(shared.remarks, [format!("Codex is not announced: {}", note.unwrap())]);
+        assert!(announced(&without_codex, false, None, note).remarks.is_empty());
+
+        // RUNNER_ENGINES that kept no name: nothing is announced.
+        let none = announced(&present, true, Some(vec![]), None);
+
+        assert!(none.engines.is_empty());
+        assert_eq!(none.remarks, ["This runner announces no engine, so it is offered no agent runs"]);
     }
 }

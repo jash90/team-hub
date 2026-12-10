@@ -1930,7 +1930,10 @@ fn a_codex_cli_of_another_version_cannot_run_the_codex_checks() {
 
     assert_eq!(codex_cli_can_run(&codex_cli_saying(folder.path(), pinned)), Ok(()));
 
-    let why = codex_cli_can_run(&codex_cli_saying(folder.path(), "0.173.0")).unwrap_err();
+    // The next patch version: never the pin, whatever it is bumped to.
+    let (release, patch) = pinned.rsplit_once('.').expect("CODEX_CLI_VERSION is major.minor.patch");
+    let other = format!("{release}.{}", patch.parse::<u64>().expect("CODEX_CLI_VERSION ends in a patch number") + 1);
+    let why = codex_cli_can_run(&codex_cli_saying(folder.path(), &other)).unwrap_err();
 
-    assert!(why.contains("is version 0.173.0") && why.contains(pinned), "{why}");
+    assert!(why.contains(&format!("is version {other}")) && why.contains(&format!("needs {pinned}")), "{why}");
 }

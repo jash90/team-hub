@@ -128,6 +128,14 @@ fn status_line(desktop: &Desktop) -> String {
     }
 }
 
+/// The engines a runner announces, for its log.
+fn engines_line(engines: &[String]) -> String {
+    match engines {
+        [] => "Engines announced: none.".to_string(),
+        engines => format!("Engines announced: {}.", engines.join(", ")),
+    }
+}
+
 /// The headless runner: opens the core as the environment says, keeps its rounds and the
 /// live stream going, runs test jobs beside them, and ends within seconds of being asked to,
 /// leaving its runs to be continued when it comes back.
@@ -158,6 +166,11 @@ pub async fn headless(env: &RunnerEnv, adjust: impl FnOnce(&mut OpenOptions, &mu
         }
         (SandboxState::Unavailable, false) => "Agent threads work without a shell: there is no working sandbox here and RUNNER_ALLOW_SHELL is off.",
     });
+
+    if let Some(announcement) = desktop.core().engine_announcement() {
+        say(&engines_line(&announcement.engines));
+        announcement.remarks.iter().for_each(|remark| say(remark));
+    }
 
     // The first round at once: what was interrupted goes on without waiting for a poll.
     let _ = desktop.tick(true).await;

@@ -773,6 +773,52 @@ mod shared {
         assert_eq!(holds(bench.data.path(), OPENROUTER_KEY), Vec::<PathBuf>::new());
     }
 
+    /// TEAM-40: `RUNNER_ENGINES` picks which of the engines the runner can run it announces. It
+    /// only narrows them: an unknown name or an engine the runner could not key is not announced
+    /// for being named, and a runner left with none announces an empty list, which the hub
+    /// offers no run (an absent list would read as Claude Code).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn runner_engines_picks_the_engines_the_runner_announces_and_only_narrows_them() {
+        async fn announced(label: &str, more: &[(&str, &str)]) -> (serde_json::Value, Vec<String>) {
+            let hub = FakeHub::start().await;
+            let host = github(label).await;
+            let bench = open_headless(label, &hub, &host, more, |options| {
+                options.engine_helpers.insert("codex".to_string(), hub_desktop_core::helpers::Helper::from(super::support::fake_agent()));
+            })
+            .await;
+
+            bench.desktop.tick(true).await.unwrap();
+
+            let remarks = bench.desktop.core().engine_announcement().expect("a headless runner").remarks;
+            let engines = hub.state().runners[0]["engines"].clone();
+
+            (engines, remarks)
+        }
+
+        let claude_code = json!({ "id": "claude-code", "providers": ["anthropic", "zai", "openrouter"] });
+        let codex = json!({ "id": "codex", "providers": ["openai"] });
+        let shared = |engines: &'static str| [NO_KEYS[0], NO_KEYS[1], ("RUNNER_ENGINES", engines)];
+
+        // Not set: every engine it can run, as before.
+        assert_eq!(announced("engines-unset", &NO_KEYS).await, (json!([claude_code, codex]), vec![]));
+        // One of them, in any case.
+        assert_eq!(announced("engines-codex", &shared("Codex")).await, (json!([codex]), vec![]));
+        assert_eq!(announced("engines-claude", &shared("claude-code")).await, (json!([claude_code]), vec![]));
+
+        // Nothing it knows: nothing announced, not everything.
+        let (engines, remarks) = announced("engines-typo", &shared("codx")).await;
+
+        assert_eq!(engines, json!([]));
+        assert_eq!(remarks, ["This runner announces no engine, so it is offered no agent runs"]);
+
+        // A runner of somebody's own has only its Anthropic key: naming Codex does not announce it.
+        let (engines, remarks) = announced("engines-own", &[("RUNNER_SHARED", "0"), ("RUNNER_ENGINES", "codex,claude-code")]).await;
+
+        assert_eq!(engines, json!(["claude-code"]));
+        assert_eq!(remarks.len(), 1, "{remarks:?}");
+        assert!(remarks[0].starts_with("RUNNER_ENGINES names codex, but this runner is not shared"), "{remarks:?}");
+    }
+
     /// TEAM-37: a runner that is not shared has only its own key, an Anthropic one. It announces
     /// only Claude Code, and a Codex run that reaches it anyway is never handed that key, under
     /// Codex's variable or Anthropic's; it gets no Claude model either.

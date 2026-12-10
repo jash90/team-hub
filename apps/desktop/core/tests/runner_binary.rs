@@ -100,10 +100,16 @@ fn the_runner_binary_holds_the_keepers_entry() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_half_configured_runner_stays_up_says_what_is_missing_and_leaves_when_asked() {
     let runner =
-        start(&[("TEAM_HUB_URL".to_string(), "https://hub.example.com".to_string()), ("RUNNER_MAX_RUNNING".to_string(), "lots".to_string())]);
+        start(&[
+            ("TEAM_HUB_URL".to_string(), "https://hub.example.com".to_string()),
+            ("RUNNER_MAX_RUNNING".to_string(), "lots".to_string()),
+            ("RUNNER_ENGINES".to_string(), "claude-code,gemini".to_string()),
+        ]);
 
     eventually("the runner says what is missing", &runner, || runner.said("Not configured: set TEAM_HUB_TOKEN.")).await;
     assert!(runner.said("RUNNER_MAX_RUNNING is a number between 1 and 16"));
+    // A name RUNNER_ENGINES has no engine for is refused at start, and the log says so.
+    assert!(runner.said("RUNNER_ENGINES names engines a runner does not have (gemini)"));
 
     let nothing = start(&[]);
 
@@ -139,6 +145,8 @@ async fn the_runner_leaves_within_seconds_of_sigterm_keeps_its_run_and_continues
 
     assert_eq!((&announced["interactive"], &announced["name"]), (&serde_json::json!(false), &serde_json::json!("Test container")));
     assert!(runner.said("Connected to") && runner.said("as Ada Nowak"));
+    // A runner with an Anthropic key of its own announces Claude Code, and says so.
+    eventually("the engines it announces", &runner, || runner.said("Engines announced: claude-code.")).await;
 
     // The secrets were read and are gone from what the kernel shows of the process's
     // environment: a process of the same user that looks there finds names without values.

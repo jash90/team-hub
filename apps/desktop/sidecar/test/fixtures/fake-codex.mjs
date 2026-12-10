@@ -4,14 +4,16 @@
 // prompt, whether it was given the key) to FAKE_CODEX_RECORD, then prints the JSON lines of
 // FAKE_CODEX_EVENTS (one event per line; `{"call": …}` lines call a tool of the tracker
 // through the bridge the settings name, the way Codex would, and print its answer as a
-// message). FAKE_CODEX_VERSION changes the version it says it is, FAKE_CODEX_VERSION_DELAY_MS
-// makes it take that long to say it. After the events it prints FAKE_CODEX_STDERR on its
-// standard error, waits FAKE_CODEX_HANG_MS, and ends with FAKE_CODEX_EXIT, or is killed by the
-// signal FAKE_CODEX_SIGNAL names.
+// message). It says it is the version the helper pins (CODEX_VERSION), or the one
+// FAKE_CODEX_VERSION names; FAKE_CODEX_VERSION_DELAY_MS makes it take that long to say it.
+// After the events it prints FAKE_CODEX_STDERR on its standard error, waits FAKE_CODEX_HANG_MS,
+// and ends with FAKE_CODEX_EXIT, or is killed by the signal FAKE_CODEX_SIGNAL names.
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+
+import { CODEX_VERSION } from '../../src/codex.ts';
 
 const args = process.argv.slice(2);
 
@@ -19,7 +21,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 if (args[0] === '--version') {
   await sleep(Number(process.env.FAKE_CODEX_VERSION_DELAY_MS ?? 0));
-  process.stdout.write(`codex-cli ${process.env.FAKE_CODEX_VERSION ?? '0.175.0'}\n`);
+  process.stdout.write(`codex-cli ${process.env.FAKE_CODEX_VERSION ?? CODEX_VERSION}\n`);
   process.exit(0);
 }
 

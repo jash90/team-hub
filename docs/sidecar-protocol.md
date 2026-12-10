@@ -393,9 +393,10 @@ every helper always got.
 ## The Codex helper
 
 `codex-main.ts` runs one turn through the Codex CLI, `codex exec --json` (TEAM-37;
-docs/engines-and-providers.md § Engine: Codex CLI). It is written against Codex CLI **0.175.0**
-(`CODEX_VERSION` in `codex.ts`): it runs `codex --version` first and fails the turn, saying what to
-install (`npm install --global @openai/codex@0.175.0`), when the CLI is missing or another version,
+docs/engines-and-providers.md § Engine: Codex CLI). It is written against one Codex CLI
+version, `CODEX_VERSION` in `codex.ts` (docs/cloud-runner.md § Updating the Codex CLI): it runs
+`codex --version` first and fails the turn, saying what to install
+(`npm install --global @openai/codex@<that version>`), when the CLI is missing or another version,
 because another version may read the settings below differently. A runner adds the bundled
 Codex helper only for a CLI whose `--version` says that version (`helpers::with_bundled_codex`),
 and logs why it does not otherwise, so it never takes Codex runs it would fail. The CLI is the
@@ -540,6 +541,12 @@ It runs against four helpers:
   Codex CLI, as the helper of the `codex` engine for a run that asks for it. It needs Node, the
   sidecar's installed dependencies, the Codex CLI at the version the helper pins (`TEAM_HUB_CODEX_CLI`, or `codex` on PATH) and a
   sandbox Codex can make (`codex sandbox -- true` succeeds); without them its checks are skipped.
+  `scripts/codex-security-suite.sh` gives it all of them on a Linux machine with Docker and runs
+  its checks with `HELPER_SUITE_REQUIRE_EVERY_HELPER=1` (docs/cloud-runner.md → Updating the
+  Codex CLI). On Linux, Codex makes `codex-linux-sandbox`, the link through which it starts its
+  sandbox, in `CODEX_HOME`, and refuses to make it under the temporary folder, where the suite
+  keeps the threads' homes: the script puts that link on `PATH` instead. A runner keeps the
+  homes under its data folder and needs none.
   Its stand-in model speaks OpenAI's Responses API (`ModelApi::OpenAiResponses`: streamed events,
   a tool call as a `function_call` item, an MCP tool by its namespace), at `OPENAI_BASE_URL`, with
   the runner's key as `CODEX_API_KEY`. Its agent's tools are Codex's (`codex_tools`): every file
