@@ -546,6 +546,33 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_on_the_sign_in_is_given_its_codex_home_and_none_of_what_would_outrank_or_redirect_the_sign_in() {
+        let folder = Folder::new("apply");
+        let codex = signed_in(&folder);
+        let lease = codex.lend(3).unwrap();
+        let mut command = tokio::process::Command::new("true");
+
+        // What the person's environment, or the app's, may hold: set before the lease applies.
+        for name in WITHHELD {
+            command.env(name, "from-the-environment");
+        }
+
+        lease.apply(&mut command);
+
+        let given: std::collections::BTreeMap<String, Option<String>> = command
+            .as_std()
+            .get_envs()
+            .map(|(name, value)| (name.to_string_lossy().into_owned(), value.map(|value| value.to_string_lossy().into_owned())))
+            .collect();
+
+        for name in WITHHELD {
+            assert_eq!(given.get(name), Some(&None), "{name} is removed, not passed on");
+        }
+
+        assert_eq!(given.get(HOME_VARIABLE), Some(&Some(lease.home().to_string_lossy().into_owned())));
+    }
+
+    #[test]
     fn without_a_chatgpt_sign_in_a_thread_gets_nothing_and_is_told_where_to_sign_in() {
         let folder = Folder::new("none");
         let codex = Arc::new(CodexSignIn::new(&folder.0, Some(PathBuf::from("codex"))));
