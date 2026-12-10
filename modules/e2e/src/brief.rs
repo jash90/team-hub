@@ -107,9 +107,11 @@ pub fn known_findings(records: &[Value]) -> Vec<KnownFinding> {
 
 /// A text as one line of the brief: secrets written as their names, every control character and
 /// run of white space one space, at most `MAX_ITEM_CHARS` characters (the last three `...` when cut).
+/// Redacted before the white space is made one space, and again after: a value with a space in it
+/// (a password such as "correct horse battery") written across a line break is whole only then.
 pub fn one_line(text: &str, secrets: &Secrets) -> String {
-    let hidden = redact(text, secrets);
-    let line = hidden.split(|character: char| character.is_whitespace() || character.is_control()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    let flat = |text: &str| text.split(|character: char| character.is_whitespace() || character.is_control()).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    let line = redact(&flat(&redact(text, secrets)), secrets);
 
     match line.chars().count() > MAX_ITEM_CHARS {
         true => format!("{}...", line.chars().take(MAX_ITEM_CHARS - 3).collect::<String>().trim_end()),
@@ -264,6 +266,13 @@ mod tests {
         assert!(brief.contains("- Pay with {{SHOP_PASSWORD}}"), "{brief}");
         assert!(brief.contains("- Sign-in fails for owner@example.com with <secret:owner.password> (at /login?p={{SHOP_PASSWORD}})"), "{brief}");
         assert!(!brief.to_lowercase().contains("tajne-haslo-42") && !brief.contains("Inne-Haslo-77"), "{brief}");
+
+        // A value with spaces in it, written across a line break or with two spaces, is found once
+        // the white space is one space.
+        let secrets = Secrets::new([], [], [("owner".to_string(), "correct horse battery".to_string())]);
+        let brief = compose(&[step("Type correct\nhorse  battery")], &[finding("Typed correct horse\tbattery", None)], &secrets).unwrap();
+        assert!(brief.contains("- Type <secret:owner.password>") && brief.contains("- Typed <secret:owner.password>"), "{brief}");
+        assert!(!brief.contains("horse"), "{brief}");
     }
 
     #[test]
