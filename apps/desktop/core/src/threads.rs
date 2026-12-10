@@ -75,7 +75,11 @@ pub struct Unattended {
 
 struct Running {
     to_helper: mpsc::UnboundedSender<ToSidecar>,
+    /// The process the core started: on Linux the helper's keeper (`process_tree`), elsewhere
+    /// the helper itself.
     pid: Option<u32>,
+    /// The helper's own process group (its pid).
+    group: Option<u32>,
     stopping: Arc<AtomicBool>,
     exited: watch::Receiver<bool>,
 }
@@ -349,10 +353,15 @@ impl Inner {
         #[cfg(unix)]
         command.process_group(0);
 
+        // Whatever the turn starts stays below the keeper, wherever its session or group, and
+        // ends with the turn (TEAM-94).
+        let keeper = crate::process_tree::keep_the_tree(&mut command)
+            .map_err(|error| CoreError::not_possible(format!("The agent helper could not be started ({}): {error}", helper.program)))?;
         let mut child = command
             .spawn()
             .map_err(|error| CoreError::not_possible(format!("The agent helper could not be started ({}): {error}", helper.program)))?;
         let pid = child.id();
+        let group = tokio::task::spawn_blocking(move || keeper.helper()).await.ok().flatten().or(pid);
         let mut stdin = child.stdin.take().ok_or_else(|| CoreError::not_possible("The agent helper has no input"))?;
         let stdout = child.stdout.take().ok_or_else(|| CoreError::not_possible("The agent helper has no output"))?;
         let stderr = child.stderr.take();
@@ -393,7 +402,7 @@ impl Inner {
 
         let _ = to_helper.send(ToSidecar::Start(Box::new(start)));
         let _ = self.store.set_next_prompt(thread_id, None);
-        self.running().insert(thread_id, Running { to_helper: to_helper.clone(), pid, stopping: Arc::clone(&stopping), exited });
+        self.running().insert(thread_id, Running { to_helper: to_helper.clone(), pid, group, stopping: Arc::clone(&stopping), exited });
 
         let inner = Arc::clone(self);
 
@@ -422,10 +431,20 @@ impl Inner {
             }
 
             if let Some(pid) = pid {
-                kill_group(pid);
+                crate::process_tree::end(pid, group.unwrap_or(pid));
             }
 
-            let status = child.wait().await.ok();
+            // The keeper ends what is left of the turn and exits; one that does not is killed.
+            let status = match tokio::time::timeout(crate::process_tree::KEEPER_WAIT, child.wait()).await {
+                Ok(status) => status.ok(),
+                Err(_) => {
+                    if let Some(pid) = pid {
+                        kill_group(pid);
+                    }
+
+                    child.wait().await.ok()
+                }
+            };
 
             // What the helper wrote last is still on its way through the pipe.
             if let Some(complaining) = complaining {
@@ -651,8 +670,9 @@ impl Runtime {
         Ok(thread)
     }
 
-    /// The process id of the thread's helper while it works. The helper leads a process group
-    /// of its own, so this is also the group's id.
+    /// The process id of the thread's helper while it works: on Linux its keeper, which leads
+    /// a process group of its own and ends only once every process of the turn is gone
+    /// (`process_tree`); elsewhere the helper, which leads a process group of its own.
     pub fn helper_pid(&self, thread_id: i64) -> Option<u32> {
         self.inner.running().get(&thread_id).and_then(|running| running.pid)
     }
@@ -662,16 +682,16 @@ impl Runtime {
     }
 
     /// Stops a thread. Returns once its process is gone: asked first, killed after the grace
-    /// period, together with everything it started.
+    /// period, together with everything it started (on Linux: everything below its keeper).
     pub async fn stop(&self, thread_id: i64) -> CoreResult<Thread> {
         let inner = &self.inner;
         let handle = inner
             .running()
             .get(&thread_id)
-            .map(|running| (running.to_helper.clone(), running.pid, Arc::clone(&running.stopping), running.exited.clone()));
+            .map(|running| (running.to_helper.clone(), running.pid, running.group, Arc::clone(&running.stopping), running.exited.clone()));
 
         match handle {
-            Some((to_helper, pid, stopping, mut exited)) => {
+            Some((to_helper, pid, group, stopping, mut exited)) => {
                 stopping.store(true, Ordering::SeqCst);
 
                 let _ = to_helper.send(ToSidecar::Stop);
@@ -679,7 +699,7 @@ impl Runtime {
 
                 if !ended {
                     if let Some(pid) = pid {
-                        kill_group(pid);
+                        crate::process_tree::end(pid, group.unwrap_or(pid));
                     }
 
                     let _ = tokio::time::timeout(Duration::from_secs(10), exited.wait_for(|gone| *gone)).await;
