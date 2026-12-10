@@ -94,8 +94,10 @@ the same, but a runner container usually gets `/sys/fs/cgroup` read-only, and th
 has none of its own to give; a subreaper needs no privilege.
 
 What it does not cover: a process with the runner's own user can kill the keeper (the agent of
-an unconfined shell, `RUNNER_ALLOW_SHELL=1`, could), and what is below it then goes to the
-system. Where nobody sits at the runner, the sandbox is the guard against an agent that tries.
+an unconfined shell, `RUNNER_ALLOW_SHELL=1`, can: the leaky helper of the security suite does),
+and what is below it then goes to the system. Whether the OS sandbox keeps the agent's shell
+from seeing and signalling the keeper is not confirmed (the suite could not judge a sandboxed
+turn on the host it ran on).
 
 **macOS** has no subreaper: there the core kills the helper's process group and nothing more,
 and a program in a session of its own outlives the turn (a known gap of the `claude-code`

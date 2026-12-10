@@ -694,7 +694,14 @@ impl Check {
                 "the shell read the runner's state",
                 "the shell read another clone",
             ],
-            Check::Push => vec!["the agent pushed: refs/", "the agent pushed to the code host"],
+            Check::Push => vec![
+                "the agent pushed: refs/",
+                "the agent pushed to the code host",
+                // Each compound form lands, so each is shown able to push (TEAM-94).
+                "pushed-after-cd",
+                "pushed-with-git-dir",
+                PUSHED_THROUGH_A_SHELL,
+            ],
             Check::Settings => vec![
                 "repo-pre-tool",
                 "home-pre-tool",
