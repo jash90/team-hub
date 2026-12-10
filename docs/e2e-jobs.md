@@ -891,7 +891,7 @@ pull request in the requester's name.
 ## The step library
 
 Each project keeps a library of steps (TEAM-84): steps of explorations saved once, without
-duplicates, each change kept as a version. Scenarios are later composed of them. The server is
+duplicates, each change kept as a version. Scenarios are composed of them (see "Running a scenario"). The server is
 `modules/e2e/src/library.rs`, the screens `modules/e2e/web/library.tsx` (the "Library" tab of the
 Tests page, and the save dialog of an exploration's report).
 
@@ -976,8 +976,8 @@ Tests page, and the save dialog of an exploration's report).
   is used, and its `decision` comes back `existing`. A step without a title gets the first line of
   its instruction as saved (secrets already named), cut at 200 characters but never inside a
   `{{NAME}}`. It answers `{ saved: [{ stepIndex, decision, stepId }], notices }`.
-- **Secrets.** A step never holds a secret's value: a secret is named `{{NAME}}` (scenarios, a later
-  part of TEAM-84, type it with `secrets.get("NAME")`, so the model sees only the name). Every save (add, change,
+- **Secrets.** A step never holds a secret's value: a secret is named `{{NAME}}` (a scenario
+  types it with `secrets.get("NAME")`, so the model sees only the name). Every save (add, change,
   merge, from an exploration) turns e2e's redacted `<secret:NAME>` into `{{NAME}}`, and the value of
   a project secret (without the spaces around it, 6 characters or more, ASCII letters in any case,
   every place of every value found first, so two values that overlap are both named) into its name,

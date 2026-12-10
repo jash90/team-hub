@@ -31,11 +31,13 @@ A runner is **online** while it was heard from in the last two minutes.
 engines it runs, `engines: ["claude-code", "codex"]` or `[{ id, providers }]`, and it is offered
 only runs for an engine and provider it announced. A runner that announces none, as every runner
 from before engines, runs Claude Code with Anthropic, and takes exactly the runs it took before.
-The desktop app and the headless runner announce each engine they have a helper for
-(`TEAM_HUB_SIDECAR_<ENGINE>`, docs/sidecar-protocol.md), each with its own provider (Claude Code:
-Anthropic, Codex: OpenAI), except a shared runner, which announces Claude Code with Anthropic, Z.AI
-and OpenRouter (`{ "id": "claude-code", "providers": ["anthropic", "zai", "openrouter"] }`, TEAM-36;
-see "The model key on a shared runner"). A cloud runner's `RUNNER_ENGINES` narrows that list
+The desktop app announces each engine it has a helper for (`TEAM_HUB_SIDECAR_<ENGINE>`,
+docs/sidecar-protocol.md), by id alone, each with its own provider (Claude Code: Anthropic, Codex:
+OpenAI). A headless runner of somebody's own announces only Claude Code, whatever helpers it has:
+its own key is an Anthropic one. A shared runner announces Claude Code with Anthropic, Z.AI and
+OpenRouter (`{ "id": "claude-code", "providers": ["anthropic", "zai", "openrouter"] }`, TEAM-36)
+and, where it has the Codex helper, Codex with OpenAI (`{ "id": "codex", "providers": ["openai"] }`,
+TEAM-37; see "The model key on a shared runner"). A cloud runner's `RUNNER_ENGINES` narrows that list
 (docs/cloud-runner.md → Engines, TEAM-40); one left with no engine sends an empty list, which is
 not the absent one of a runner from before engines: it is offered no agent run. A run for an
 engine that no connected runner announces stays queued, and its page says so.
@@ -98,6 +100,7 @@ type RunnerWork = {
   pinnedOnly: boolean;
   online: boolean; lastSeenAt: string;
   active: { title: string; href: string }[];   // what it is carrying out now, with a page to open
+  engines: string[];            // agents: what it runs, as `engine/provider` pairs (TEAM-39); empty for work without engines
 };
 ```
 

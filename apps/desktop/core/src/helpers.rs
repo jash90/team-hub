@@ -233,7 +233,8 @@ pub fn codex_cli_version(cli: &Path) -> Result<String, String> {
 /// only through its sandbox, so where there is none it is not offered
 /// (docs/engines-and-providers.md § Engine: Codex CLI). A runner then announces Codex only
 /// where its helper can run a turn; why it does not is logged. `bundled` makes the helper's
-/// command line for the CLI's path, or none when the helper is not here. Also returned: why
+/// command line for the CLI's path, or none when the helper is not here; it is asked before
+/// `version`, which is not called at all where there is no helper. Also returned: why
 /// Codex is not offered, when it is not (`bundled_codex`), for a headless runner's log.
 pub fn with_bundled_codex(
     helpers: Helpers,
@@ -275,8 +276,15 @@ pub fn bundled_codex(
         return (helpers, Some(format!("there is no Codex CLI here (codex on PATH, or the file {CODEX_CLI_VARIABLE} names)")));
     };
 
+    // The helper first: asking the CLI its version can take up to CODEX_VERSION_DEADLINE, and a
+    // desktop app where no Codex helper can be found (an installed one before its agent runtime's
+    // helper folder is placed) would wait for it for nothing (TEAM-106).
+    let Some(helper) = bundled(&cli) else {
+        return (helpers, Some("the Codex helper (codex-main.ts) is not beside the agent helper's script".to_string()));
+    };
+
     match version(&cli) {
-        Ok(said) if codex_version_in(&said) == Some(CODEX_CLI_VERSION) => {}
+        Ok(said) if codex_version_in(&said) == Some(CODEX_CLI_VERSION) => (helpers.with(CODEX_ENGINE, helper), None),
         Ok(said) => {
             let why = format!(
                 "the Codex CLI at {} is version {}, and the Codex helper needs {CODEX_CLI_VERSION} (npm install --global @openai/codex@{CODEX_CLI_VERSION})",
@@ -284,14 +292,9 @@ pub fn bundled_codex(
                 codex_version_in(&said).unwrap_or("unknown"),
             );
 
-            return (helpers, Some(why));
+            (helpers, Some(why))
         }
-        Err(why) => return (helpers, Some(format!("the Codex CLI at {} could not tell its version: {why}", cli.display()))),
-    }
-
-    match bundled(&cli) {
-        Some(helper) => (helpers.with(CODEX_ENGINE, helper), None),
-        None => (helpers, Some("the Codex helper (codex-main.ts) is not beside the agent helper's script".to_string())),
+        Err(why) => (helpers, Some(format!("the Codex CLI at {} could not tell its version: {why}", cli.display()))),
     }
 }
 
@@ -483,6 +486,40 @@ mod tests {
     }
 
     #[test]
+    fn the_codex_cli_is_not_asked_its_version_where_there_is_no_codex_helper() {
+        let cli = Some(PathBuf::from("/usr/local/bin/codex"));
+        let bundled = |cli: &Path| Some(Helper::new("node", vec!["codex-main.ts".into(), "--codex".into(), cli.to_string_lossy().into_owned()]));
+        let asked = std::cell::Cell::new(0);
+        let counted = |answer: Result<String, String>| {
+            let asked = &asked;
+
+            move |_: &Path| {
+                asked.set(asked.get() + 1);
+                answer
+            }
+        };
+
+        // No Codex helper found: `codex --version`, which may take its whole
+        // deadline, is never run, and the reason told is the missing helper.
+        let (helpers, why) = bundled_codex(Helpers::new(named("sidecar")), cli.clone(), true, counted(Ok(format!("codex-cli {CODEX_CLI_VERSION}\n"))), |_| None);
+
+        assert_eq!((asked.get(), helpers.engines()), (0, vec!["claude-code"]));
+        assert!(why.unwrap().contains("codex-main.ts"));
+
+        // No helper and a CLI in another version: still not asked, still the helper is the reason.
+        let [next_minor, _] = beside_the_pin();
+        let (_, why) = bundled_codex(Helpers::new(named("sidecar")), cli.clone(), true, counted(Ok(format!("codex-cli {next_minor}\n"))), |_| None);
+
+        assert_eq!(asked.get(), 0);
+        assert!(why.unwrap().contains("codex-main.ts"));
+
+        // The helper is here: asked once.
+        let (helpers, why) = bundled_codex(Helpers::new(named("sidecar")), cli, true, counted(Ok(format!("codex-cli {CODEX_CLI_VERSION}\n"))), bundled);
+
+        assert_eq!((asked.get(), helpers.engines(), why), (1, vec!["claude-code", "codex"], None));
+    }
+
+    #[test]
     fn a_codex_cli_in_another_version_or_that_cannot_say_its_version_is_not_offered() {
         let cli = Some(PathBuf::from("/usr/local/bin/codex"));
         let bundled = |cli: &Path| Some(Helper::new("node", vec!["codex-main.ts".into(), "--codex".into(), cli.to_string_lossy().into_owned()]));
@@ -541,6 +578,10 @@ mod tests {
         std::fs::write(folder.join("codex-main.ts"), "").unwrap();
 
         assert_eq!(codex_script_beside(&image_like), Some(folder.join("codex-main.ts")));
+        // An installed desktop app's helper: its launcher, told the runtime's helper-<hash>/main.ts.
+        let launcher_like = Helper::new("node", vec!["/app/sidecar/launch.mjs".into(), main.to_string_lossy().into_owned()]);
+
+        assert_eq!(codex_script_beside(&launcher_like), Some(folder.join("codex-main.ts")));
         // A helper that is not the sidecar's main.ts (a fake agent, another program): none.
         assert_eq!(codex_script_beside(&Helper::new(main.to_string_lossy(), vec!["--quiet".into()])), None);
         assert_eq!(codex_script_beside(&Helper::new("node", vec![folder.join("other.ts").to_string_lossy().into_owned()])), None);

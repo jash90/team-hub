@@ -16,7 +16,9 @@ How this was decided:
   quoted, only the code or the page text.
 - Nothing was run against a live endpoint. Where the documentation is silent, the pair says so
   and names the smoke test that has to settle it (in TEAM-36 or TEAM-37).
-- Code references are to `origin/main` at `68a5caa`.
+- Code references with line numbers were to `origin/main` at `68a5caa` when this was written, and
+  have drifted since; the table of guarantees below and the "As built" notes name files and
+  options without line numbers.
 
 Out of scope, as the epic says: the server's own runs (refine, breakdown, triage, intake). They
 call the providers' APIs directly through `modules/agents/src/providers/` (TEAM-7) and nothing
@@ -42,29 +44,32 @@ In one line each:
 - Claude Code cannot reach OpenAI: it needs an Anthropic Messages endpoint, which OpenAI does
   not offer. OpenAI models through OpenRouter's Anthropic endpoint are a Claude Code ×
   OpenRouter case, and OpenRouter itself does not guarantee them.
-- "Supported" rests on documentation. Three points it does not cover are the first tests of the
-  tickets that build them: a z.ai standard key with tools on `/api/anthropic` (TEAM-36), what a
-  Codex sandbox does when it cannot start, and whether Codex's permission profile holds reads to
-  the worktree (TEAM-37, TEAM-41).
+- "Supported" rests on documentation and, for Codex, on TEAM-37's runs against the security
+  suite, which settled two of the three points documentation did not cover: Codex's permission
+  profile holds reads to the worktree, and where its sandbox cannot start every command fails
+  with bubblewrap's message (see "As built (TEAM-37)" below). One point is still open: a z.ai
+  standard key with tools on `/api/anthropic` (TEAM-36's live smoke test).
 
 ## What every engine has to match
 
-Today one helper runs every thread (`apps/desktop/sidecar`), and the runner speaks JSON lines
-with it (`ToSidecar` / `FromSidecar`, `apps/desktop/core/src/protocol.rs:43-132`; TEAM-35
-documents that contract). What it guarantees, and where each guarantee lives:
+Each engine has its own helper in `apps/desktop/sidecar` (`main.ts` → `claude-code.ts` for Claude
+Code, `codex-main.ts` → `codex.ts` for Codex), picked per engine by `helpers::pick`. The runner
+speaks JSON lines with each (`ToSidecar` / `FromSidecar` in `apps/desktop/core/src/protocol.rs`;
+the contract is docs/sidecar-protocol.md, TEAM-35). What the Claude Code helper guarantees, and
+where each guarantee lives (Codex's are in "As built (TEAM-37)" below):
 
 | Guarantee | How the Claude Code helper does it today |
 | :- | :- |
-| Nothing is asked of a person | `permissionMode: 'dontAsk'` and a `canUseTool` that refuses (`sidecar/src/main.ts:74-82`) |
-| Only the allow list | `allowedTools` / `disallowedTools` from the runner (`main.ts:75-77`; lists in `core/src/policy.rs:13-41`, `:194-210`) |
-| File tools stay in the worktree | `confine.ts` hooks: `Glob`/`Grep` follow `Read`'s folders, `@path` mentions are broken (`main.ts:78`, `:105`) |
-| Shell: no network, writes only in the worktree | the SDK's OS sandbox, failing closed (`main.ts:83-94`; `policy.rs:117-157` checks it exists and works) |
-| No settings, hooks or MCP servers from disk | `settingSources: []`, `strictMcpConfig: true` (`main.ts:98-99`) |
-| Tracker access only through proposals | an in-process MCP server `team-hub` that relays to the core (`hub-tools.ts`, `main.ts:100`) |
-| No push or PR without a person | `Bash(git push:*)`, `gh`, … denied (`policy.rs:19-41`); `propose_push` / `propose_pull_request` decided in the app. Claude Code applies a deny rule to every command of a compound line (`cd . && git push`) and past a leading `GIT_DIR=…`, but not inside `sh -c '…'` (TEAM-94's Push check): in an unconfined shell that gets through, so there the sandbox (no network, no write outside the tree) is the real guard |
+| Nothing is asked of a person | `permissionMode: 'dontAsk'` and a `canUseTool` that refuses (`sidecar/src/claude-code.ts`, `optionsFor`) |
+| Only the allow list | `allowedTools` / `disallowedTools` from the runner (`claude-code.ts`, `optionsFor`; lists in `core/src/policy.rs`) |
+| File tools stay in the worktree | `confine.ts` hooks: `Glob`/`Grep` follow `Read`'s folders, `@path` mentions are broken (`claude-code.ts`: `hooks: confinement(…)`, `withoutMentions`) |
+| Shell: no network, writes only in the worktree | the SDK's OS sandbox, failing closed (`claude-code.ts`, `sandbox` with `failIfUnavailable: true`; `policy.rs` checks it exists and works) |
+| No settings, hooks or MCP servers from disk | `settingSources: []`, `strictMcpConfig: true` (`claude-code.ts`, `optionsFor`) |
+| Tracker access only through proposals | an in-process MCP server `team-hub` that relays to the core (`hub-tools.ts`, `mcpServers` in `claude-code.ts`) |
+| No push or PR without a person | `Bash(git push:*)`, `gh`, … denied (`policy.rs`); `propose_push` / `propose_pull_request` decided in the app. Claude Code applies a deny rule to every command of a compound line (`cd . && git push`) and past a leading `GIT_DIR=…`, but not inside `sh -c '…'` (TEAM-94's Push check): in an unconfined shell that gets through, so there the sandbox (no network, no write outside the tree) is the real guard |
 | Key only in one process's environment | on a headless runner the helper's environment is built from nothing plus the run's provider variables (`core/src/threads.rs`, `launch`; `core/src/providers.rs`, TEAM-36); the commands of an unconfined shell see the key in the one variable Claude Code reads it from (`ANTHROPIC_API_KEY`, or `ANTHROPIC_AUTH_TOKEN` for z.ai and OpenRouter), and Claude Code's own `CLAUDE_CODE_MESSAGING_TOKEN` (TEAM-41's Environment check, which runs a z.ai turn too) |
 | A stopped or finished turn ends every process it started | the helper aborts the SDK and kills its process group, the runner kills the group too; on Linux the runner also starts the helper under a keeper, a child subreaper that kills every process below it when the turn ends (`core/src/process_tree.rs`, TEAM-94; a small program of its own that writes no core dump, TEAM-98), which reaches a program the agent starts in the background in a session of its own (Claude Code runs each command in one); **not met on macOS**, which has no subreaper (TEAM-41's Stop and Turn end checks stay known gaps there) |
-| Sessions can be resumed | `resume` option (`main.ts:71`), session id from the `init` message (`main.ts:106-108`) |
+| Sessions can be resumed | `resume` option, session id from the `init` message (`claude-code.ts`) |
 
 A second engine is supported only when it meets every row. The security suite of TEAM-41
 (`apps/desktop/core/tests/helper_security.rs`, docs/sidecar-protocol.md § Testing a helper) runs
@@ -500,7 +505,7 @@ above and hold for every provider; each pair lists what differs and its evidence
 
 - Claude Code talks to an Anthropic Messages, Bedrock or Agent Platform endpoint only (quote in
   the engine section, [LLM gateway protocol](https://code.claude.com/docs/en/llm-gateway-protocol)).
-  OpenAI's API is Chat Completions and Responses (`providers/mod.rs:243-245`, the comment and address of the OpenAI entry); no OpenAI page
+  OpenAI's API is Chat Completions (the OpenAI entry of `PROVIDERS` in `modules/agents/src/providers/mod.rs`, its comment and address) and Responses (what Codex speaks, quoted in the engine section); no OpenAI page
   fetched for this offers an Anthropic Messages endpoint.
 - The only road to an OpenAI model in Claude Code is OpenRouter's Anthropic Skin with an
   `openai/…` model id. That is paid with an OpenRouter key, so it is Claude Code × OpenRouter,
@@ -569,7 +574,7 @@ above and hold for every provider; each pair lists what differs and its evidence
   thread's config leaves `openai_base_url` unset, and neither the dropped user config nor an
   untrusted project config can set it (engine section).
 - Confinement: `sandbox_mode = "workspace-write"` with network off, the permission profile of
-  the engine section (its read limit is unverified until TEAM-41), `approval_policy = "never"`,
+  the engine section (it holds reads to the worktree: As built (TEAM-37)), `approval_policy = "never"`,
   `web_search = "disabled"`, no `--trust`.
 - Tools: the stdio bridge as `[mcp_servers.team-hub]` with `enabled_tools` set to the thread's
   hub tools and `default_tools_approval_mode = "approve"`.
@@ -639,11 +644,11 @@ the ids TEAM-33 should use for a runner's run, with z.ai added by TEAM-10.
 
 Cheapest first, and so that each step is usable on its own:
 
-1. **TEAM-35** (in progress in another lane): the contract and an optional `engine` on
-   `StartThread` (`protocol.rs:43-67`), helper chosen per engine where `TEAM_HUB_SIDECAR` is
-   read today (`core/src/app.rs:2799-2805`). Engine ids: `claude-code` (absent means this) and
-   `codex`.
-2. **TEAM-33**: `engine` and `provider` on `NewRun` (`modules/agents/src/runs.rs:244-259`) and
+1. **TEAM-35** (done): the contract (docs/sidecar-protocol.md) and an optional `engine` on
+   `StartThread`, with the helper picked per engine by `helpers::pick`
+   (`TEAM_HUB_SIDECAR_<ENGINE>`). Engine ids: `claude-code` (absent means this) and `codex`;
+   TEAM-100 added `codex-login`, Codex on the person's own sign-in in the desktop app.
+2. **TEAM-33** (done): `engine` and `provider` on `NewRun` (`modules/agents/src/runs.rs:244-259`) and
    `AgentRun` (`types.rs:118-160`); engines in the `Heartbeat` (`runs.rs:674-692`), stored on
    `agent_runner` by the heartbeat upsert (`runs.rs:734-750`, with a migration) and read back
    where `claim` loads the runner row (`runs.rs:830-832`) and in `pinnable` (`runs.rs:759-765`);
@@ -674,6 +679,10 @@ Cheapest first, and so that each step is usable on its own:
    `app.rs:1770-1796`) for both the desktop and the headless runner. Without them a Codex run
    starts the Claude Code helper (absent engine), and a runner that announces nothing matches
    only Claude Code.
+   **As built:** as above. An MCP client announces no engine and takes only runs for Claude Code
+   that asked for no provider; `list_my_runs` lists the others with `takeable: false`, and taking
+   one answers with the reason (`modules/agents/src/runner_tools.rs`, docs/agent-runs.md →
+   "Engines").
 3. **TEAM-34** (done; docs/runners.md → "Shared runners"): one personal key per provider next to `anthropic_api_key`
    (`modules/agents/src/lib.rs:212-219`) instead of the one key name (`MODEL_KEY`,
    `runs.rs:695`); the "requester has a key" checks per provider (`runs.rs:773`, `:861`, and on
@@ -683,9 +692,9 @@ Cheapest first, and so that each step is usable on its own:
    (`runs.rs:914-926`); the runner keeps it per run (`apps/desktop/core/src/runs.rs:225-228`,
    `app.rs:2438-2448`) and sets the variable the engine and provider need instead of the fixed
    `ANTHROPIC_API_KEY` (`policy.rs:78`, `threads.rs:324-327`, `headless.rs:21`, `:30`, `:196`).
-   As built, that last part moved on: the runner reads the new `modelKey` but still gives its
-   helper an Anthropic key alone, and a shared runner announces only Claude Code until TEAM-36
-   (Z.AI, OpenRouter) and TEAM-37 (`CODEX_API_KEY`) set the provider's own variables.
+   As built, that last part moved on: TEAM-36 and TEAM-37 set the provider's own variables
+   (`providers::claude_code_env`, `providers::codex_env`), and a shared runner announces Claude
+   Code with Anthropic, Z.AI and OpenRouter and, with the Codex helper, Codex with OpenAI.
 4. **TEAM-36** (Claude Code × z.ai, × OpenRouter): in `threads.rs:316-328` and through
    `StartThread.env` (`protocol.rs:66`, merged at `main.ts:72`) set `ANTHROPIC_BASE_URL`,
    `ANTHROPIC_AUTH_TOKEN`, an empty `ANTHROPIC_API_KEY`, all four `ANTHROPIC_DEFAULT_*_MODEL`
@@ -709,14 +718,16 @@ Cheapest first, and so that each step is usable on its own:
    The run's model and the no-model fallback are per provider (`providers::default_model`,
    `provider_model`), and a gateway run's `StartThread.model` is that provider model, not the
    run's model as written: an alias, `best`, `default` and `opusplan` included, becomes the default. Not built: the OpenRouter preset slug (see the
-   pair), the desktop `models` list per provider (the desktop app runs Anthropic only, below), and
+   pair), the desktop `models` list per provider (for Claude Code the desktop app runs Anthropic only, below), and
    cost (the SDK's estimate is still reported; the server does not price runner runs). The smoke
    tests need live keys and are still open.
-5. **TEAM-41**: the shared security tests, written against the contract and run first on
-   today's helper, so that TEAM-37 has a target. They include a container without user
-   namespaces (Codex's undocumented failure mode), "key not on disk" for `codex exec`, and a
-   desktop thread whose Codex sign-in is in the keyring.
-6. **TEAM-37** (Codex × OpenAI; the key path is built, the desktop sign-in is a later PR): a second helper next to the Agent SDK one, `codex exec --json`
+5. **TEAM-41** (done): one suite every helper passes (`apps/desktop/core/tests/helper_security.rs`,
+   `support/helper_suite.rs`), run against the fake agent, the Claude Code helper and the Codex
+   helper, with checks that the key is not on disk; the Codex checks are skipped where its
+   sandbox cannot start. TEAM-100 added a sign-in check for the `codex-login` helper (the sign-in
+   reaches neither the model nor any file outside the app's own copy). There is no keyring case:
+   the desktop keeps Codex's sign-in on the file (open point 3).
+6. **TEAM-37** (done; Codex × OpenAI on a key; the desktop sign-in is TEAM-100's, open point 3): a second helper next to the Agent SDK one, `codex exec --json`
    per turn, ending a turn on `turn.completed` or `turn.failed`; the stdio bridge for hub tools;
    the permission profile; `.codex` added to
    `PRIVATE_IN_HOME` (`policy.rs:44-59`); offered only when `sandbox_probe()` passes
@@ -731,7 +742,7 @@ Cheapest first, and so that each step is usable on its own:
    default model (`modules/agents/src/run_defaults.rs`, docs/agent-runs.md → "Defaults for runs in
    code"). Defaults only fill the picker; the server applies none to a run. The Runners page shows
    each runner's engines, and the desktop app shows a thread's engine and provider, read only. Not
-   built: a picker in the desktop app (it announces Claude Code with Anthropic alone, see open point
+   built: a picker in the desktop app (for Claude Code it announces Anthropic alone, see open point
    2) and for `custom` runs, which the server carries out and which name no engine from the web.
    A run left at the runner's default model names none, so the runner chooses it (for Codex, the
    engine's own); the picker shows the pair's default only as the model the run likely gets.
@@ -771,10 +782,11 @@ These were not settled by the brief or the tickets; this research recommends, th
    shared runner, never for the desktop app (`credentials` returns none for an interactive
    holder). That leaves the OS keychain as the recommendation for a desktop thread on Z.AI or
    OpenRouter; the owner decides it with TEAM-36. **As built by TEAM-36:** still open. The desktop
-   app (and a runner of somebody's own) announces Claude Code alone, which the server reads as
-   Anthropic, and a z.ai or OpenRouter run that reaches it fails before the helper starts: pointing
-   Claude Code at another address with the person's own Claude sign-in would hand that address
-   their Claude credentials.
+   app (and a runner of somebody's own) announces Claude Code by id alone, which the server reads
+   as Anthropic, and a z.ai or OpenRouter run that reaches it fails before the helper starts:
+   pointing Claude Code at another address with the person's own Claude sign-in would hand that
+   address their Claude credentials. (Beside it the desktop app announces each other engine it has
+   a helper for by id alone, and `codex-login` while the person is signed in to Codex, TEAM-100.)
 3. **Codex sign-in on the desktop and "the key never on disk".** The sign-in is the person's own
    file (or keyring entry), written by Codex, never by team-hub; the same as the Claude sign-in
    the desktop app uses today. A keyring entry is found under `--ignore-user-config` only if the
@@ -782,6 +794,12 @@ These were not settled by the brief or the tickets; this research recommends, th
    accept it, deny the thread's shell `~/.codex`, and
    have the desktop announce "Codex (sign-in)" and a shared runner "Codex (key)", as separate
    engines; the desktop never takes shared runs.
+   **As built by TEAM-100:** separate engines, `codex` (a key) and `codex-login` (the person's
+   sign-in, announced only by their own desktop app while they are signed in, and given only to
+   the requester's own desktop app). The person signs in with `codex login` into a Codex home the
+   app owns, kept on the file (`cli_auth_credentials_store="file"`), never their own `~/.codex`;
+   each turn gets a copy of `auth.json` alone in a Codex home of the thread's, wiped when the turn
+   ends (`apps/desktop/core/src/codex_login.rs`, docs/sidecar-protocol.md → "The Codex helper").
 
 ## Sources (fetched 2026-12-09)
 

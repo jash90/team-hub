@@ -239,11 +239,11 @@ fn default_helper(node: &str, packaged: Option<&Path>) -> (String, Vec<String>) 
 }
 
 /// The bundled Codex helper beside the sidecar's `main.ts`, told where the Codex CLI is; none
-/// when the sidecar here has no Codex helper (an installed app runs `launch.mjs`, which starts
-/// the Claude Code helper only). Where neither the packaged script nor the source tree is
+/// when no Codex helper can be found. Where neither the packaged script nor the source tree is
 /// here, the one `beside` the default engine's helper script (`helpers::codex_script_beside`),
 /// run by the same program and as it is, like that helper: the runner image's
-/// `TEAM_HUB_SIDECAR` names `/app/sidecar/src/main.ts`.
+/// `TEAM_HUB_SIDECAR` names `/app/sidecar/src/main.ts`, and an installed app's launcher is
+/// given `<runtime>/helper-<hash>/main.ts`, which has `codex-main.ts` beside it once placed.
 fn codex_helper(node: &str, packaged: Option<&Path>, beside: Option<(String, PathBuf)>, cli: &Path) -> Option<(String, Vec<String>)> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecar/src/main.ts");
     let (program, script) = match helpers::codex_script(packaged, &source, beside)? {
@@ -3049,14 +3049,17 @@ impl Desktop {
             pairing: Mutex::new(None),
             codex_sign_in,
         });
-        let runtime = Runtime::new(Arc::clone(&store), runtime_config, Arc::new(Bridge(Arc::downgrade(&core))), events);
-
-        runtime.recover()?;
-
-        // A turn the app did not see end may have left its copy of the Codex sign-in behind.
+        // A turn the app did not see end may have left its copy of the Codex sign-in behind. Swept
+        // before the runtime exists: `recover` starts the queued threads, and a sweep after it
+        // could wipe the copy just lent to one of them (TEAM-106). Handing a renewed copy back
+        // first also gives those threads the refresh token that works now.
         if let Some(sign_in) = &core.codex_sign_in {
             sign_in.sweep();
         }
+
+        let runtime = Runtime::new(Arc::clone(&store), runtime_config, Arc::new(Bridge(Arc::downgrade(&core))), events);
+
+        runtime.recover()?;
 
         if let Some(headless) = &core.headless {
             // Stopped without the server having been told: the runner stopped under them.
