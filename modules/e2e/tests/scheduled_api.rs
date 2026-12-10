@@ -12,7 +12,7 @@ use axum::http::{Method, StatusCode};
 use common::{member, person, person_in, project, test_app_also, Client};
 use hub_app::access::project_access;
 use hub_app::services::schedule::{self, NewTask};
-use hub_app::{ApiError, ApiResult, App, ModelPrices, Module, ModuleMeta, OrgModel};
+use hub_app::{ApiError, ApiResult, App, KnownModel, ModelPrices, Module, ModuleMeta, OrgModel};
 use hub_core::schedule::{ScheduledTask, TaskFieldType, TaskOption, TaskSlot, TaskState};
 use hub_core::{Id, ProjectRole, Role};
 use rusqlite::Connection;
@@ -47,7 +47,10 @@ impl Module for ModelKeeper {
             max_tokens_field: None,
             api_url: "https://api.anthropic.com".into(),
             default_model: "claude-sonnet-5-5".into(),
-            models: vec!["claude-sonnet-5-5".into(), "claude-opus-5-5".into()],
+            models: vec![
+                KnownModel { id: "claude-sonnet-5-5".into(), name: "Claude Sonnet 5.5".into() },
+                KnownModel { id: "claude-opus-5-5".into(), name: "Claude Opus 5.5".into() },
+            ],
             api_key: (!*self.no_key.lock().unwrap()).then(|| KEY.to_string()),
             cap_reached: *self.cap_reached.lock().unwrap(),
         }))
@@ -206,6 +209,25 @@ async fn report(hub: &Hub, id: i64, report: Vec<u8>) -> Value {
     posted
 }
 
+/// The exploration of six findings as run `run_id`, changed by `change`.
+fn exploration_report(run_id: &str, change: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut report: Value = serde_json::from_str(FINDINGS_REPORT).expect("the fixture");
+    report["run"]["id"] = json!(run_id);
+    change(&mut report);
+
+    report.to_string().into_bytes()
+}
+
+/// Presses the task's button, cancels the job it queued once a runner has it, and lets the runner
+/// stop: the task's attempt is over.
+async fn cancelled(hub: &Hub, id: Id) -> ScheduledTask {
+    let job_id = claimed(hub, id).await["job"]["id"].as_i64().unwrap();
+    assert_eq!(hub.dev.post(&format!("/jobs/{job_id}/cancel"), json!({})).await["cancelRequested"], true);
+    assert_eq!(hub.runner.post(&format!("/jobs/{job_id}/finish"), json!({})).await["state"], "cancelled");
+
+    task(hub, id)
+}
+
 fn scenario_report() -> Vec<u8> {
     std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/report-scenario-run.json")).expect("the fixture")
 }
@@ -228,10 +250,20 @@ async fn an_exploration_and_a_scenario_run_are_kinds_whose_choices_are_the_proje
     );
     assert_eq!(fields("e2e.scenario"), [("scenario".to_string(), TaskFieldType::Choice, true), ("onRunner".to_string(), TaskFieldType::Text, false)]);
 
-    // The project's test accounts, the models of the organization's provider, and only the
-    // project's own scenarios, by name.
+    // A project with no accounts or no scenarios is told where they are made.
+    let empty_hint = |id: &str, name: &str| -> Option<String> {
+        kinds.iter().find(|kind| kind.id == id).expect("the kind").fields.iter().find(|field| field.name == name).expect("the field").empty_hint.clone()
+    };
+    assert_eq!(
+        empty_hint("e2e.explore", "session").as_deref(),
+        Some("The project has no test accounts: a project administrator adds them in Project settings → Tests.")
+    );
+    assert_eq!(empty_hint("e2e.scenario", "scenario").as_deref(), Some("The project has no scenarios yet: add one in Tests → Scenarios from steps."));
+
+    // The project's test accounts, the models of the organization's provider (by name, their ids
+    // as the values, as the explore dialog shows them), and only the project's own scenarios, by name.
     assert_eq!(values(&options(&hub, &hub.dev, "WEB", "e2e.explore", "session").unwrap()), [("admin", "admin")]);
-    assert_eq!(values(&options(&hub, &hub.dev, "WEB", "e2e.explore", "model").unwrap()), [("claude-sonnet-5-5", "claude-sonnet-5-5"), ("claude-opus-5-5", "claude-opus-5-5")]);
+    assert_eq!(values(&options(&hub, &hub.dev, "WEB", "e2e.explore", "model").unwrap()), [("claude-sonnet-5-5", "Claude Sonnet 5.5"), ("claude-opus-5-5", "Claude Opus 5.5")]);
     let address = hub.address.to_string();
     let checkout = hub.checkout.to_string();
     assert_eq!(values(&options(&hub, &hub.dev, "WEB", "e2e.scenario", "scenario").unwrap()), [(address.as_str(), "address"), (checkout.as_str(), "Checkout")]);
@@ -331,6 +363,36 @@ async fn a_scheduled_exploration_is_an_exploration_and_its_task_ends_with_the_fi
         (failed.state, failed.last_error.as_deref(), failed.result.map(|result| result.summary)),
         (TaskState::Failed, Some("The browser crashed"), Some("6 findings: 4 issues, 2 warnings".to_string()))
     );
+
+    // So is one that was cancelled, in words of its own.
+    let failed = cancelled(&hub, id).await;
+    assert_eq!((failed.state, failed.last_error.as_deref()), (TaskState::Failed, Some("The exploration was cancelled")));
+
+    // A report of no findings, of findings some of which were not kept, and of no exploration.
+    let reports: [(&str, fn(&mut Value), &str); 3] = [
+        ("scheduled-nothing", |report| report["run"]["explore"]["findings"] = json!([]), "The exploration found nothing to report"),
+        (
+            "scheduled-trimmed",
+            |report| report["run"]["explore"]["trimmed"] = json!({ "steps": 0, "findings": 3 }),
+            "9 findings: 4 issues, 2 warnings, 3 more not kept",
+        ),
+        (
+            "scheduled-no-record",
+            |report| {
+                report["run"].as_object_mut().unwrap().remove("explore");
+            },
+            "The exploration ended without a report",
+        ),
+    ];
+
+    for (run, change, summary) in reports {
+        let job_id = claimed(&hub, id).await["job"]["id"].as_i64().unwrap();
+        let run_id = report(&hub, job_id, exploration_report(run, change)).await["run"]["id"].as_i64().unwrap();
+        let done = task(&hub, id);
+        assert_eq!(done.state, TaskState::Ok, "{run}: {:?}", done.last_error);
+        let result = done.result.expect("a result");
+        assert_eq!((result.summary.as_str(), result.link), (summary, Some(format!("/p/WEB/tests?run={run_id}"))), "{run}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -355,6 +417,17 @@ async fn a_scheduled_scenario_runs_the_picked_scenario_and_its_task_ends_with_ho
     assert!(posted["run"]["id"].as_i64().is_some());
     let result = done.result.expect("a result");
     assert_eq!((result.summary.as_str(), result.link), ("1 of 3 steps passed", Some(format!("/p/WEB/tests/results/{result_id}"))));
+
+    // A run the runner could not carry out fails the task with why; a cancelled one in words of its own.
+    let job_id = claimed(&hub, id).await["job"]["id"].as_i64().unwrap();
+    hub.runner.post(&format!("/jobs/{job_id}/finish"), json!({ "error": "The runner lost the browser" })).await;
+    let failed = task(&hub, id);
+    assert_eq!((failed.state, failed.last_error.as_deref()), (TaskState::Failed, Some("The runner lost the browser")));
+    let failed = cancelled(&hub, id).await;
+    assert_eq!(
+        (failed.state, failed.last_error.as_deref(), failed.result.map(|result| result.summary)),
+        (TaskState::Failed, Some("The scenario's run was cancelled"), Some("1 of 3 steps passed".to_string()))
+    );
 
     // A scenario deleted since fails the task, with why.
     hub.dev.delete(&format!("/library/scenarios/{}", hub.checkout)).await;

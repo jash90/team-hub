@@ -953,17 +953,20 @@ export const exact: Record<string, string> = {
   'What to explore and how, in a sentence or a few. Never write a password into it: the model reads it and the job list shows it.':
     'Co i jak eksplorować, w jednym lub kilku zdaniach. Nigdy nie wpisuj tu hasła: model je przeczyta, a lista zadań je pokaże.',
   'Start signed in as': 'Zacznij zalogowany jako',
-  "One of the project's test accounts: its setup test signs in first.": 'Jedno z kont testowych projektu: najpierw loguje się jego test przygotowujący.',
+  "One of the project's test accounts: its setup test signs in first.": 'Jedno z kont testowych projektu: najpierw loguje się jego test przygotowawczy.',
+  'The project has no test accounts: a project administrator adds them in Project settings → Tests.':
+    'Projekt nie ma kont testowych: administrator projektu dodaje je w Ustawienia projektu → Testy.',
   'No sign-in': 'bez logowania',
   Model: 'Model',
   "One of the models of the organization's provider, with its key, as an owner set it in Settings → AI agents. A model the suite sets itself is used instead.":
     'Jeden z modeli dostawcy organizacji, z jej kluczem, tak jak ustawił je właściciel w Ustawienia → Agenci AI. Model ustawiony przez same testy ma pierwszeństwo.',
   "The provider's default": 'Domyślny model dostawcy',
   'Run a scenario': 'Uruchom scenariusz',
-  'Runs one of the project\'s scenarios on a runner, with the latest version of each of its steps, as "Run" on the scenario does, and keeps the result of each step.':
-    'Uruchamia na runnerze jeden ze scenariuszy projektu, z najnowszą wersją każdego kroku, tak jak „Uruchom” przy scenariuszu, i zachowuje wynik każdego kroku.',
+  'Runs one of the project\'s scenarios on a runner, with the latest version of each of its steps, as "Run the scenario" does, and keeps the result of each step.':
+    'Uruchamia na runnerze jeden ze scenariuszy projektu, z najnowszą wersją każdego kroku, tak jak „Uruchom scenariusz”, i zachowuje wynik każdego kroku.',
   'Scenario to run': 'Scenariusz do uruchomienia',
   "One of the scenarios of the project's step library.": 'Jeden ze scenariuszy z biblioteki kroków projektu.',
+  'The project has no scenarios yet: add one in Tests → Scenarios from steps.': 'Projekt nie ma jeszcze scenariuszy: dodaj je w Testy → Scenariusze z kroków.',
   "The task names no scenario: edit it and pick one of the project's scenarios": 'Czynność nie wskazuje scenariusza: edytuj ją i wybierz jeden ze scenariuszy projektu',
   'Exploration queued for a runner': 'Eksploracja czeka w kolejce na runner',
   'The exploration was cancelled': 'Eksploracja została anulowana',
@@ -1491,7 +1494,7 @@ export const patterns: Record<string, string> = {
   'Run of {name} queued for {runner}': 'Uruchomienie scenariusza „{name}” czeka w kolejce na runner „{runner}”',
   '{total} findings: {issues} issues, {warnings} warnings': 'Znaleziska: {total} (błędy: {issues}, ostrzeżenia: {warnings})',
   '{total} findings: {issues} issues, {warnings} warnings, {lost} more not kept': 'Znaleziska: {total} (błędy: {issues}, ostrzeżenia: {warnings}, niezachowane: {lost})',
-  '{passed} of {total} steps passed': 'Przeszło {passed} z {total} kroków',
+  '{passed} of {total} steps passed': 'Udane kroki: {passed} z {total}',
   "{session} is no longer one of the project's test accounts: edit the task and pick another, or no sign-in":
     '{session} nie jest już kontem testowym projektu: edytuj czynność i wybierz inne konto albo bez logowania',
 };

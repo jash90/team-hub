@@ -17,6 +17,11 @@ options: Array<TaskOption>,
  */
 emptyLabel?: string, 
 /**
+ * What a `choice` says under it when the project has none of its options yet, and where they
+ * are made, e.g. "The project has no test accounts: …"; the field's `hint` otherwise.
+ */
+emptyHint?: string, 
+/**
  * The most characters a text field takes; the schedule's own limit when left out.
  */
 maxChars?: number, default?: unknown, };

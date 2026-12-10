@@ -209,7 +209,7 @@ pub struct OrgModel {
     /// The model a request takes unless it names one of `models`.
     pub default_model: String,
     /// The models a request may name; empty where the provider's list is not known ahead.
-    pub models: Vec<String>,
+    pub models: Vec<KnownModel>,
     /// The organization's key for the provider; none while nobody has set one, or while an owner
     /// has not let explorations' runners have it.
     pub api_key: Option<String>,
@@ -236,8 +236,21 @@ impl OrgModel {
     /// The model a request takes: `named` when it is one of the provider's (or the provider's list
     /// is not known ahead), else the default.
     pub fn model_for(&self, named: Option<&str>) -> String {
-        named.filter(|named| self.models.is_empty() || self.models.iter().any(|model| model == named)).unwrap_or(&self.default_model).to_string()
+        named.filter(|named| self.models.is_empty() || self.knows(named)).unwrap_or(&self.default_model).to_string()
     }
+
+    /// Whether `id` is one of the provider's models.
+    pub fn knows(&self, id: &str) -> bool {
+        self.models.iter().any(|model| model.id == id)
+    }
+}
+
+/// One of the models of the organization's provider: its id, as a request names it, and its name
+/// as people read it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KnownModel {
+    pub id: String,
+    pub name: String,
 }
 
 /// What a model costs, in US dollars per million tokens.

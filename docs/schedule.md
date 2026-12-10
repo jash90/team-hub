@@ -38,6 +38,7 @@ type TaskField = {
   type: 'text' | 'textarea' | 'query' | 'select' | 'boolean' | 'number' | 'repository' | 'choice';
   options: { value: string; label: string }[];    // for select; empty otherwise
   emptyLabel?: string;          // a choice that is not required: what its empty value stands for ("No sign-in"); "None" otherwise
+  emptyHint?: string;           // a choice: what it says instead of its hint while the project has none of its options, and where they are made
   maxChars?: number;            // a text field's limit; 8000 when left out
   default?: unknown;
 };
@@ -112,8 +113,11 @@ fn task_field_options(&self, app: &App, connection: &Connection, viewer: &AuthUs
 after the core has checked that `viewer` reads the project, that the module is on for it and
 that the kind has such a field. The form reads them from the route above when it opens; a
 saved value must be one of them, as the person saving it sees them. The empty value is never
-listed: a field that is not required offers it as its `emptyLabel`. The options are the
-project's own names and are shown as they are, not translated; the module checks the value
+listed: a field that is not required offers it as its `emptyLabel`. While the options are read,
+the form shows the saved value as loading, not as gone; once read, a project with none of them
+gets the field's `emptyHint` (where they are made) in place of its hint, and a required field no
+picker. The options are the project's own names (a model's name, its id the value) and are
+shown as they are, not translated; the module checks the value
 again when the task runs, since a scenario can be deleted after the task was saved.
 
 `actor` is the person the task runs as, acting through the module, so the usual access

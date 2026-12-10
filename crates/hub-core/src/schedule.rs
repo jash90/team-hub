@@ -113,6 +113,11 @@ pub struct TaskField {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub empty_label: Option<String>,
+    /// What a `choice` says under it when the project has none of its options yet, and where they
+    /// are made, e.g. "The project has no test accounts: …"; the field's `hint` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub empty_hint: Option<String>,
     /// The most characters a text field takes; the schedule's own limit when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

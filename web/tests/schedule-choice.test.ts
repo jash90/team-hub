@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 import './render.ts';
 
-const { choiceOptions, taskOptionsPath } = await import('../src/views/schedule/choice.ts');
+const { choiceEmptyHint, choiceOptions, taskOptionsPath } = await import('../src/views/schedule/choice.ts');
 
 const scenarios = [
   { value: '12', label: 'address' },
@@ -34,4 +34,20 @@ test('a choice that may be left empty offers the empty one first, named as the s
 
 test('a saved value the project no longer offers is shown as gone, not as another one', () => {
   assert.deepEqual(choiceOptions({ required: true }, scenarios, '99'), [{ value: '99', label: 'No longer available' }, ...scenarios]);
+});
+
+test('while the options are read, a saved value is not called gone', () => {
+  assert.deepEqual(choiceOptions({ required: true }, undefined, '7'), []);
+  assert.deepEqual(choiceOptions({ required: false, emptyLabel: 'No sign-in' }, undefined, 'admin'), [{ value: '', label: 'No sign-in' }]);
+});
+
+test('a project with none of the options is told where they are made, once they are read', () => {
+  const field = { emptyHint: 'The project has no scenarios yet: add one in Tests → Scenarios from steps.' };
+
+  assert.equal(choiceEmptyHint(field, []), 'The project has no scenarios yet: add one in Tests → Scenarios from steps.');
+  // An empty option from the server is no option of the project's.
+  assert.equal(choiceEmptyHint(field, [{ value: '', label: 'Whatever' }]), 'The project has no scenarios yet: add one in Tests → Scenarios from steps.');
+  assert.equal(choiceEmptyHint(field, undefined), null);
+  assert.equal(choiceEmptyHint(field, scenarios), null);
+  assert.equal(choiceEmptyHint({}, []), null);
 });

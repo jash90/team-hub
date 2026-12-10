@@ -17,7 +17,7 @@ import { t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
 import { useModules, type TaskFieldInput } from '../../modules.ts';
 import { useRemote } from '../../session.tsx';
-import { choiceOptions, taskOptionsPath } from './choice.ts';
+import { choiceEmptyHint, choiceOptions, taskOptionsPath } from './choice.ts';
 
 type Values = Record<string, unknown>;
 
@@ -90,16 +90,50 @@ function QueryInput({ value, onChange, required }: { value: string; onChange: (v
   );
 }
 
-/** A choice from the options the kind's module lists for the project, read when the form opens. */
-function ChoiceInput({ projectKey, kind, field, value, onChange }: { projectKey: string; kind: string; field: TaskField; value: string; onChange: (value: string) => void }) {
+/**
+ * A choice from the options the kind's module lists for the project, read when the form opens.
+ * A project with none of them is told where they are made instead of the hint, and a required
+ * field then has nothing to pick from.
+ */
+function ChoiceField({
+  projectKey,
+  kind,
+  field,
+  label,
+  hint,
+  value,
+  onChange,
+}: {
+  projectKey: string;
+  kind: string;
+  field: TaskField;
+  label: string;
+  hint?: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
   const options = useRemote(() => api.get<TaskOption[]>(taskOptionsPath(projectKey, kind, field.name)), [projectKey, kind, field.name]);
-  const label = translateServer(field.label);
+  const loading = options.data === undefined;
+  const emptyHint = choiceEmptyHint(field, options.data);
 
-  if (options.error) {
-    return <span className="field-hint task-field-problem">{translateServer(options.error)}</span>;
-  }
-
-  return <Picker value={value} options={choiceOptions(field, options.data ?? [], value)} onChange={onChange} label={label} disabled={options.data === undefined} />;
+  return (
+    <Field label={label} hint={emptyHint ?? hint}>
+      {options.error ? (
+        <span className="field-hint task-field-problem">{translateServer(options.error)}</span>
+      ) : (
+        !(emptyHint && field.required && value === '') && (
+          <Picker
+            value={value}
+            options={choiceOptions(field, options.data, value)}
+            onChange={onChange}
+            label={label}
+            placeholder={loading ? t('Loading…') : undefined}
+            disabled={loading}
+          />
+        )
+      )}
+    </Field>
+  );
 }
 
 /** One field of a kind's form. What the labels say comes from the module, in English. */
@@ -153,11 +187,7 @@ function ConfigField({
   }
 
   if (field.type === 'choice') {
-    return (
-      <Field label={label} hint={hint}>
-        <ChoiceInput projectKey={projectKey} kind={kind} field={field} value={text} onChange={onChange} />
-      </Field>
-    );
+    return <ChoiceField projectKey={projectKey} kind={kind} field={field} label={label} hint={hint} value={text} onChange={onChange} />;
   }
 
   if (field.type === 'repository') {

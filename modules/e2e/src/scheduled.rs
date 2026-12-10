@@ -105,6 +105,7 @@ pub fn kinds() -> Vec<TaskKind> {
                     hint: Some("One of the project's test accounts: its setup test signs in first.".to_string()),
                     kind: TaskFieldType::Choice,
                     empty_label: Some("No sign-in".to_string()),
+                    empty_hint: Some("The project has no test accounts: a project administrator adds them in Project settings → Tests.".to_string()),
                     ..TaskField::default()
                 },
                 TaskField {
@@ -122,7 +123,7 @@ pub fn kinds() -> Vec<TaskKind> {
             id: SCENARIO_KIND.to_string(),
             module: MODULE.to_string(),
             name: "Run a scenario".to_string(),
-            description: "Runs one of the project's scenarios on a runner, with the latest version of each of its steps, as \"Run\" on the scenario does, and keeps the result of each step."
+            description: "Runs one of the project's scenarios on a runner, with the latest version of each of its steps, as \"Run the scenario\" does, and keeps the result of each step."
                 .to_string(),
             fields: vec![
                 TaskField {
@@ -131,6 +132,7 @@ pub fn kinds() -> Vec<TaskKind> {
                     hint: Some("One of the scenarios of the project's step library.".to_string()),
                     required: true,
                     kind: TaskFieldType::Choice,
+                    empty_hint: Some("The project has no scenarios yet: add one in Tests → Scenarios from steps.".to_string()),
                     ..TaskField::default()
                 },
                 runner_field(),
@@ -166,7 +168,7 @@ fn account_names(connection: &Connection, project_id: Id) -> ApiResult<Vec<Strin
 /// provider's list is not known ahead: the exploration then takes the provider's default.
 fn models(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Vec<TaskOption>> {
     Ok(match app.org_model(connection, org_id)? {
-        Some(org) if org.api_key.is_some() => org.models.iter().map(|model| option(model, model)).collect(),
+        Some(org) if org.api_key.is_some() => org.models.iter().map(|model| option(&model.id, &model.name)).collect(),
         _ => Vec::new(),
     })
 }
@@ -241,7 +243,7 @@ fn start_exploration(app: &App, task: &ScheduledTask, actor: &AuthUser) -> ApiRe
     })
 }
 
-/// A run of the scenario the task names, as "Run" on the scenario starts one; only a scenario of
+/// A run of the scenario the task names, as "Run the scenario" starts one; only a scenario of
 /// the task's project.
 fn start_scenario(app: &App, task: &ScheduledTask, actor: &AuthUser) -> ApiResult<TaskStarted> {
     let scenario_id: Id = text(&task.config, "scenario").and_then(|id| id.parse().ok()).ok_or_else(|| ApiError::bad_request(NO_SCENARIO))?;

@@ -1225,7 +1225,7 @@ is left out when its group runs.
   how many tests failed, linked to the job.
 - **`e2e.explore`**, "Explore the app": the goal (required, at most 2000 characters), "Start signed
   in as" (one of the project's test accounts, or no sign-in), the model (one of the organization's
-  provider's models while it has a key runners may have, or the provider's default) and the runner,
+  provider's models by name while it has a key runners may have, or the provider's default) and the runner,
   as the explore dialog offers them. When it runs, the account must still be one of the project's
   (it is renamed or removed in Project settings → Tests), else the task fails and says so. Ends
   with the findings of the report, `6 findings: 4 issues, 2 warnings` (with `, N more not kept` for
@@ -1236,7 +1236,7 @@ is left out when its group runs.
   `choice`; `GET /api/projects/{key}/task-kinds/e2e.scenario/fields/scenario/options` answers the
   project's scenarios by name, their ids as the values, to anyone who reads the project) and the
   runner. Only a scenario of the task's project runs: one of another project, or one deleted since,
-  is not found and the task fails. The run is the scenario's as "Run" makes it (its history shows
+  is not found and the task fails. The run is the scenario's as "Run the scenario" makes it (its history shows
   it, with the copy of its steps and the expected result's check), and ends with how many of its
   steps passed, `1 of 3 steps passed`, linked to the session of its test (else its run, else its job).
   A run whose steps failed is still a result: the task fails only when the job does.
