@@ -876,11 +876,11 @@
 
 /* The panel does not scroll (TEAM-95): it holds the controls, which stay in view, and the list,
    the one box that scrolls. A popover scrolls of its own, and with the list inside it that made
-   two scrollbars, and scrolling to the model chosen took the controls out of view. */
+   two scrollbars, and scrolling to the model chosen took the controls out of view. It keeps the
+   popover's height, which the popover's placement on screen counts on. */
 .popover.model-picker-popover {
   display: flex;
   flex-direction: column;
-  max-height: min(520px, 70vh);
   overflow: hidden;
 }
 

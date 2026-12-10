@@ -81,7 +81,7 @@ test('the search field, the filter, the orders and the refresh stay above the li
   // and the toolbar keeps its height.
   const popover = rule(styles, '.popover.model-picker-popover');
   assert.match(popover, /overflow: hidden;/);
-  assert.match(popover, /max-height: min\(520px, 70vh\);/);
+  assert.doesNotMatch(popover, /max-height/, 'the popover’s own height, which its placement on screen counts on');
   assert.match(rule(styles, '.model-picker-list'), /min-height: 0;\n\s+overflow-y: auto;/);
   assert.match(rule(styles, '.model-picker-toolbar'), /flex: none;/);
   for (const box of ['.model-picker', '.model-picker-toolbar']) {
