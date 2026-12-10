@@ -9,10 +9,12 @@ type PopoverProps = {
   children: ReactNode;
   align?: 'start' | 'end';
   width?: number;
+  /** A class of its own beside `popover`, for a panel that lays out its content itself. */
+  className?: string;
 };
 
 /** A panel attached to an element; closes on a click elsewhere or Escape, and stays on screen. */
-export function Popover({ anchor, onClose, children, align = 'start', width }: PopoverProps) {
+export function Popover({ anchor, onClose, children, align = 'start', width, className }: PopoverProps) {
   const panel = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   useEscape(onClose);
@@ -52,7 +54,7 @@ export function Popover({ anchor, onClose, children, align = 'start', width }: P
   }, [anchor, onClose]);
 
   return createPortal(
-    <div ref={panel} className="popover" style={{ top: position?.top ?? -9999, left: position?.left ?? -9999, width, visibility: position ? 'visible' : 'hidden' }}>
+    <div ref={panel} className={className ? `popover ${className}` : 'popover'} style={{ top: position?.top ?? -9999, left: position?.left ?? -9999, width, visibility: position ? 'visible' : 'hidden' }}>
       {children}
     </div>,
     document.body,

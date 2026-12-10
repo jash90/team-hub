@@ -874,14 +874,26 @@
   gap: 10px;
 }
 
-.model-picker {
+/* The panel does not scroll (TEAM-95): it holds the controls, which stay in view, and the list,
+   the one box that scrolls. A popover scrolls of its own, and with the list inside it that made
+   two scrollbars, and scrolling to the model chosen took the controls out of view. */
+.popover.model-picker-popover {
   display: flex;
   flex-direction: column;
   max-height: min(520px, 70vh);
+  overflow: hidden;
+}
+
+.model-picker {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
 }
 
 .model-picker-toolbar {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 6px;
   padding: 6px;
@@ -976,7 +988,10 @@
 }
 
 .model-picker-list {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
 }
 
@@ -987,6 +1002,18 @@
   padding: 6px 9px;
   border-radius: var(--radius-sm);
   cursor: pointer;
+}
+
+/* The row under the keyboard's cursor (TEAM-95): a ring in the accent, which stands out from the
+   panel in both themes as a background alone does not, over the accent's soft tint. Its grey
+   texts turn to the text's colour, which reads on that tint in both themes. */
+.model-picker-row.picker-cursor {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.model-picker-row.picker-cursor :is(.model-picker-id, .model-picker-price, .model-picker-context) {
+  color: var(--ink);
 }
 
 .model-picker-main {

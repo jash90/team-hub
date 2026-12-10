@@ -95,8 +95,9 @@ text_enum!(
 text_enum!(
     /// How a refresh of a provider's catalog went (`POST /providers/{id}/models/refresh`):
     /// fetched now; not asked, because it was less than a minute ago (`throttled`) or another
-    /// reader is fetching it right now (`busy`); or asked and not answered, so the catalog kept is
-    /// served (`unreachable`). A provider without a catalog lists its own models: `listed`.
+    /// reader is fetching it right now (`busy`); or asked and not answered, now or less than a
+    /// minute ago, so the catalog kept is served (`unreachable`). A provider without a catalog
+    /// lists its own models: `listed`.
     AgentCatalogRefresh {
         Fetched => "fetched",
         Throttled => "throttled",
