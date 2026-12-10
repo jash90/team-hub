@@ -35,8 +35,10 @@ The desktop app and the headless runner announce each engine they have a helper 
 (`TEAM_HUB_SIDECAR_<ENGINE>`, docs/sidecar-protocol.md), each with its own provider (Claude Code:
 Anthropic, Codex: OpenAI), except a shared runner, which announces Claude Code with Anthropic, Z.AI
 and OpenRouter (`{ "id": "claude-code", "providers": ["anthropic", "zai", "openrouter"] }`, TEAM-36;
-see "The model key on a shared runner"). A run for an engine that no connected runner announces
-stays queued, and its page says so.
+see "The model key on a shared runner"). A cloud runner's `RUNNER_ENGINES` narrows that list
+(docs/cloud-runner.md → Engines, TEAM-40); one left with no engine sends an empty list, which is
+not the absent one of a runner from before engines: it is offered no agent run. A run for an
+engine that no connected runner announces stays queued, and its page says so.
 
 ## The list
 

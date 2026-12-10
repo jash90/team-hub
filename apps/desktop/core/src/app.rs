@@ -135,6 +135,10 @@ struct HeadlessState {
     /// Set when the runner is told to stop: from then on the server hears nothing about
     /// threads, so that stopping for a redeploy does not read as cancelling them.
     suspended: AtomicBool,
+    /// The engines `RUNNER_ENGINES` names; none: every engine it can run.
+    engines: Option<Vec<String>>,
+    /// Why Codex has no helper here, when it has none (`helpers::bundled_codex`).
+    codex_note: Option<String>,
 }
 
 /// The logic. Its methods block (network, git, disk); `Desktop` gives them a thread.
@@ -229,15 +233,23 @@ fn default_helper(node: &str, packaged: Option<&Path>) -> (String, Vec<String>) 
 
 /// The bundled Codex helper beside the sidecar's `main.ts`, told where the Codex CLI is; none
 /// when the sidecar here has no Codex helper (an installed app runs `launch.mjs`, which starts
-/// the Claude Code helper only).
-fn codex_helper(node: &str, packaged: Option<&Path>, cli: &Path) -> Option<(String, Vec<String>)> {
+/// the Claude Code helper only). Where neither the packaged script nor the source tree is
+/// here, the one `beside` the default engine's helper script (`helpers::codex_script_beside`),
+/// run by the same program and as it is, like that helper: the runner image's
+/// `TEAM_HUB_SIDECAR` names `/app/sidecar/src/main.ts`.
+fn codex_helper(node: &str, packaged: Option<&Path>, beside: Option<(String, PathBuf)>, cli: &Path) -> Option<(String, Vec<String>)> {
+    let with_cli = |program: String, script: &Path| (program, vec![script.to_string_lossy().into_owned(), "--codex".to_string(), cli.to_string_lossy().into_owned()]);
     let script = packaged
         .filter(|script| script.exists())
         .map(Path::to_path_buf)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecar/src/main.ts"))
         .with_file_name("codex-main.ts");
 
-    script.is_file().then(|| (node.to_string(), vec![frozen_copy(&script).to_string_lossy().into_owned(), "--codex".to_string(), cli.to_string_lossy().into_owned()]))
+    if script.is_file() {
+        return Some(with_cli(node.to_string(), &frozen_copy(&script)));
+    }
+
+    beside.map(|(program, script)| with_cli(program, &script))
 }
 
 /// A copy of the helper's scripts taken when this process starts, so that editing or updating
@@ -1782,11 +1794,19 @@ impl Core {
 
     // ---------- the runner: docs/agent-runs.md ----------
 
+    /// What a headless runner announces and what it says about the engines it leaves out; none
+    /// for the desktop app (docs/cloud-runner.md → Engines).
+    pub fn engine_announcement(&self) -> Option<crate::headless::Announcement> {
+        let headless = self.headless.as_ref()?;
+
+        Some(crate::headless::announcement(&self.runtime().engines(), headless.shared, headless.engines.as_deref(), headless.codex_note.as_deref()))
+    }
+
     fn identity(&self) -> CoreResult<RunnerIdentity> {
         let settings = self.settings();
         let version = env!("CARGO_PKG_VERSION").to_string();
         // The engines it has a helper for: only runs for one of them are offered to it.
-        let mut engines = self.runtime().engines();
+        let engines = self.runtime().engines();
 
         // A headless runner clones what a run names, so it works for the projects it was
         // told to, or for all of them; the desktop app works for those it has a clone of.
@@ -1798,13 +1818,9 @@ impl Core {
             // it. One of somebody's own has only its own key, an Anthropic one, so it announces
             // only the default engine; the desktop app works with the person's own sign-ins and
             // announces the engines alone (each with its own provider).
-            if headless.shared {
-                engines.retain(|engine| engine == crate::protocol::DEFAULT_ENGINE || engine == policy::CODEX_ENGINE);
-            } else {
-                engines.retain(|engine| engine == crate::protocol::DEFAULT_ENGINE);
-            }
-
-            let engines = engines
+            // `RUNNER_ENGINES` narrows that further (TEAM-40): `headless::announcement`.
+            let engines = crate::headless::announcement(&engines, headless.shared, headless.engines.as_deref(), headless.codex_note.as_deref())
+                .engines
                 .into_iter()
                 .map(|engine| match (headless.shared, engine.as_str()) {
                     (true, crate::protocol::DEFAULT_ENGINE) => AnnouncedEngine::with_providers(engine, &crate::providers::CLAUDE_CODE_PROVIDERS),
@@ -2890,10 +2906,17 @@ impl Desktop {
         let helpers = helpers::pick(options.helper.map(Helper::from), options.engine_helpers, variables, || {
             default_helper(&node_command, sidecar_script.as_deref()).into()
         });
-        // Codex runs where its CLI is and the shell can be confined (TEAM-37).
-        let helpers = helpers::with_bundled_codex(helpers, codex_cli, sandbox == SandboxState::Available, helpers::codex_cli_version, |cli| {
-            codex_helper(&node_command, sidecar_script.as_deref(), cli).map(Helper::from)
+        // Codex runs where its CLI is and the shell can be confined (TEAM-37). Why it does not is
+        // kept for a headless runner's log (TEAM-40).
+        let beside = helpers.for_engine(None).ok().and_then(|default| Some((default.program.clone(), helpers::codex_script_beside(default)?)));
+        let codex_meant = codex_cli.is_some() && sandbox == SandboxState::Available;
+        let (helpers, codex_note) = helpers::bundled_codex(helpers, codex_cli, sandbox == SandboxState::Available, helpers::codex_cli_version, |cli| {
+            codex_helper(&node_command, sidecar_script.as_deref(), beside, cli).map(Helper::from)
         });
+
+        if let Some(note) = codex_note.as_deref().filter(|_| codex_meant) {
+            tracing::warn!("Codex is not offered: {note}");
+        }
         let mut private_paths = policy::private_paths(&options.paths.state);
         let unattended = options.headless.as_ref().map(|headless| {
             let folders = &headless.folders;
@@ -2932,6 +2955,8 @@ impl Desktop {
             interrupted: Mutex::new(Vec::new()),
             orphans_adopted: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
+            engines: headless.engines,
+            codex_note,
         });
         let core = Arc::new_cyclic(|this| Core {
             this: this.clone(),

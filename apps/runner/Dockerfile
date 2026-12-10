@@ -1,5 +1,6 @@
-# The cloud runner as one image: the headless core (hub-runner), the agent helper it starts
-# for each thread, and what test jobs need to run a browser.
+# The cloud runner as one image: the headless core (hub-runner), the agent helpers it starts
+# for each thread (Claude Code's and Codex's, with the Codex CLI), and what test jobs need to
+# run a browser. RUNNER_ENGINES picks the engines it announces (docs/cloud-runner.md).
 #
 #   docker build -f apps/runner/Dockerfile -t team-hub-runner .      # from the repository root
 #   docker run -v team-hub-runner-data:/data \
@@ -46,6 +47,15 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     # Test jobs run a repository's own code: as this user, never as the runner's (root).
     && useradd --system --create-home --home-dir /home/job --shell /usr/sbin/nologin job
+# The Codex CLI the Codex helper drives (`codex exec`), at the one version the helper accepts:
+# CODEX_VERSION in apps/desktop/sidecar/src/codex.ts and CODEX_CLI_VERSION in
+# apps/desktop/core/src/helpers.rs, which a test holds to this line. Bumping it is
+# docs/cloud-runner.md → Updating the Codex CLI. The runner offers Codex only where the sandbox
+# works (bubblewrap, above); elsewhere it carries the CLI and does not announce Codex.
+ARG CODEX_CLI_VERSION=0.175.0
+RUN npm install --global @openai/codex@${CODEX_CLI_VERSION} \
+    && npm cache clean --force \
+    && codex --version
 WORKDIR /app
 COPY --from=runner /src/target/release/hub-runner /app/hub-runner
 COPY --from=sidecar /sidecar /app/sidecar

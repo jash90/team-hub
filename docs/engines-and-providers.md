@@ -715,9 +715,10 @@ Cheapest first, and so that each step is usable on its own:
    2) and for `custom` runs, which the server carries out and which name no engine from the web.
    A run left at the runner's default model names none, so the runner chooses it (for Codex, the
    engine's own); the picker shows the pair's default only as the model the run likely gets.
-8. **TEAM-40**: the cloud runner image gets Codex next to the sidecar
-   (`apps/runner/Dockerfile:25-29`, `:54`), keeps bubblewrap (`:40`), and a variable lists the
-   engines it announces; without it, Claude Code only.
+8. **TEAM-40** (done): the cloud runner image installs the Codex CLI the helper pins next to the
+   sidecar, keeps bubblewrap, and `RUNNER_ENGINES` narrows the engines it announces. Without
+   it the runner announces every engine it can run: Claude Code, and Codex on a shared runner
+   where the sandbox works (docs/cloud-runner.md → Engines).
 9. **TEAM-38**: close (next section).
 
 ## TEAM-38: close it once the smoke tests pass

@@ -229,34 +229,71 @@ pub fn with_bundled_codex(
     version: impl FnOnce(&Path) -> Result<String, String>,
     bundled: impl FnOnce(&Path) -> Option<Helper>,
 ) -> Helpers {
-    if helpers.by_engine.contains_key(CODEX_ENGINE) || !sandboxed {
-        return helpers;
+    // Without a CLI or a sandbox Codex was never meant to be offered here: nothing to warn about.
+    let meant = cli.is_some() && sandboxed;
+    let (helpers, why_not) = bundled_codex(helpers, cli, sandboxed, version, bundled);
+
+    if let Some(why_not) = why_not.filter(|_| meant) {
+        tracing::warn!("Codex is not offered: {why_not}");
     }
 
-    let Some(cli) = cli else { return helpers };
+    helpers
+}
+
+/// `with_bundled_codex`, telling why Codex is not offered when it is not: none when it is, or
+/// when a helper was named for it. A headless runner says the reason in its log, which is
+/// where somebody running a container reads it (`headless::announcement`).
+pub fn bundled_codex(
+    helpers: Helpers,
+    cli: Option<PathBuf>,
+    sandboxed: bool,
+    version: impl FnOnce(&Path) -> Result<String, String>,
+    bundled: impl FnOnce(&Path) -> Option<Helper>,
+) -> (Helpers, Option<String>) {
+    if helpers.by_engine.contains_key(CODEX_ENGINE) {
+        return (helpers, None);
+    }
+
+    if !sandboxed {
+        return (helpers, Some("there is no working sandbox here, and Codex reads and writes only through one".to_string()));
+    }
+
+    let Some(cli) = cli else {
+        return (helpers, Some(format!("there is no Codex CLI here (codex on PATH, or the file {CODEX_CLI_VARIABLE} names)")));
+    };
 
     match version(&cli) {
         Ok(said) if codex_version_in(&said) == Some(CODEX_CLI_VERSION) => {}
         Ok(said) => {
-            tracing::warn!(
-                "Codex is not offered: the Codex CLI at {} is version {}, and the Codex helper needs {CODEX_CLI_VERSION} (npm install --global @openai/codex@{CODEX_CLI_VERSION})",
+            let why = format!(
+                "the Codex CLI at {} is version {}, and the Codex helper needs {CODEX_CLI_VERSION} (npm install --global @openai/codex@{CODEX_CLI_VERSION})",
                 cli.display(),
                 codex_version_in(&said).unwrap_or("unknown"),
             );
 
-            return helpers;
+            return (helpers, Some(why));
         }
-        Err(why) => {
-            tracing::warn!("Codex is not offered: the Codex CLI at {} could not tell its version: {why}", cli.display());
-
-            return helpers;
-        }
+        Err(why) => return (helpers, Some(format!("the Codex CLI at {} could not tell its version: {why}", cli.display()))),
     }
 
     match bundled(&cli) {
-        Some(helper) => helpers.with(CODEX_ENGINE, helper),
-        None => helpers,
+        Some(helper) => (helpers.with(CODEX_ENGINE, helper), None),
+        None => (helpers, Some("the Codex helper (codex-main.ts) is not beside the agent helper's script".to_string())),
     }
+}
+
+/// The Codex helper's script beside the script a helper runs: `node /app/sidecar/src/main.ts`
+/// → `/app/sidecar/src/codex-main.ts`, when that file is there. This is how a runner started
+/// with `TEAM_HUB_SIDECAR` (the image's `node /app/sidecar/src/main.ts`) finds the Codex
+/// helper of the same sidecar.
+pub fn codex_script_beside(helper: &Helper) -> Option<PathBuf> {
+    helper
+        .arguments
+        .iter()
+        .map(Path::new)
+        .filter(|argument| argument.file_name().is_some_and(|name| name == "main.ts"))
+        .map(|script| script.with_file_name("codex-main.ts"))
+        .find(|script| script.is_file())
 }
 
 #[cfg(test)]
@@ -398,6 +435,75 @@ mod tests {
         assert_eq!(offered(Ok("codex-cli\n".to_string())), ["claude-code"]);
         assert_eq!(offered(Err("it did not start".to_string())), ["claude-code"]);
         assert_eq!(offered(Ok(format!("codex-cli {CODEX_CLI_VERSION}\n"))), ["claude-code", "codex"]);
+    }
+
+    #[test]
+    fn why_codex_is_not_offered_is_told_and_nothing_is_told_when_it_is() {
+        let cli = Some(PathBuf::from("/usr/local/bin/codex"));
+        let bundled = |cli: &Path| Some(Helper::new("node", vec!["codex-main.ts".into(), "--codex".into(), cli.to_string_lossy().into_owned()]));
+        let pinned = |_: &Path| Ok(format!("codex-cli {CODEX_CLI_VERSION}\n"));
+        let why = |cli: Option<PathBuf>, sandboxed: bool, version: Result<String, String>, here: bool| {
+            let (helpers, why) = bundled_codex(Helpers::new(named("sidecar")), cli, sandboxed, |_| version, |cli| bundled(cli).filter(|_| here));
+
+            assert_eq!(helpers.engines().contains(&CODEX_ENGINE), why.is_none(), "{why:?}");
+            why.unwrap_or_default()
+        };
+
+        assert_eq!(why(cli.clone(), true, pinned(Path::new("")), true), "");
+        assert_eq!(why(cli.clone(), false, pinned(Path::new("")), true), "there is no working sandbox here, and Codex reads and writes only through one");
+        assert!(why(None, true, pinned(Path::new("")), true).starts_with("there is no Codex CLI here"));
+        assert!(why(cli.clone(), true, Ok("codex-cli 0.176.0".into()), true).contains("is version 0.176.0, and the Codex helper needs"));
+        assert!(why(cli.clone(), true, Err("it did not start".into()), true).ends_with("could not tell its version: it did not start"));
+        assert!(why(cli.clone(), true, pinned(Path::new("")), false).contains("codex-main.ts"));
+
+        // A helper named for Codex: offered, nothing to tell.
+        let (named_one, why) = bundled_codex(Helpers::new(named("sidecar")).with("codex", named("given")), None, false, pinned, bundled);
+
+        assert_eq!((named_one.engines(), why), (vec!["claude-code", "codex"], None));
+    }
+
+    #[test]
+    fn the_codex_helper_is_found_beside_the_script_the_default_helper_runs() {
+        let folder = std::env::temp_dir().join(format!("codex-beside-{}", std::process::id()));
+        let main = folder.join("main.ts");
+
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&main, "").unwrap();
+
+        let image_like = Helper::new("node", vec![main.to_string_lossy().into_owned()]);
+
+        // Only main.ts: no Codex helper there.
+        assert_eq!(codex_script_beside(&image_like), None);
+
+        std::fs::write(folder.join("codex-main.ts"), "").unwrap();
+
+        assert_eq!(codex_script_beside(&image_like), Some(folder.join("codex-main.ts")));
+        // A helper that is not the sidecar's main.ts (a fake agent, another program): none.
+        assert_eq!(codex_script_beside(&Helper::new(main.to_string_lossy(), vec!["--quiet".into()])), None);
+        assert_eq!(codex_script_beside(&Helper::new("node", vec![folder.join("other.ts").to_string_lossy().into_owned()])), None);
+
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// The runner image (apps/runner/Dockerfile) installs the Codex CLI the helper pins, and
+    /// runs the sidecar's `main.ts` from the folder that holds `codex-main.ts` too, where a
+    /// runner started with its `TEAM_HUB_SIDECAR` finds the Codex helper. Bumping the version is
+    /// docs/cloud-runner.md → Updating the Codex CLI: this test fails until all three places agree.
+    #[test]
+    fn the_runner_image_installs_the_pinned_codex_cli_beside_the_sidecar() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let dockerfile = std::fs::read_to_string(root.join("apps/runner/Dockerfile")).unwrap();
+
+        assert!(
+            dockerfile.contains(&format!("ARG CODEX_CLI_VERSION={CODEX_CLI_VERSION}\n")),
+            "apps/runner/Dockerfile does not pin the Codex CLI at CODEX_CLI_VERSION ({CODEX_CLI_VERSION})"
+        );
+        assert!(dockerfile.contains("npm install --global @openai/codex@${CODEX_CLI_VERSION}"), "{dockerfile}");
+        assert!(dockerfile.contains("COPY apps/desktop/sidecar/src ./src") && dockerfile.contains("COPY --from=sidecar /sidecar /app/sidecar"), "{dockerfile}");
+        assert!(dockerfile.contains("TEAM_HUB_SIDECAR=\"node /app/sidecar/src/main.ts\""), "{dockerfile}");
+        assert!(root.join("apps/desktop/sidecar/src/codex-main.ts").is_file());
+        // No helper is named for Codex: a named one would be offered without the version and sandbox checks.
+        assert!(!dockerfile.contains("TEAM_HUB_SIDECAR_CODEX"), "{dockerfile}");
     }
 
     #[test]

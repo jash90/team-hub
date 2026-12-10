@@ -540,6 +540,12 @@ It runs against four helpers:
   Codex CLI, as the helper of the `codex` engine for a run that asks for it. It needs Node, the
   sidecar's installed dependencies, the Codex CLI at the version the helper pins (`TEAM_HUB_CODEX_CLI`, or `codex` on PATH) and a
   sandbox Codex can make (`codex sandbox -- true` succeeds); without them its checks are skipped.
+  `scripts/codex-security-suite.sh` gives it all of them on a Linux machine with Docker and runs
+  its checks with `HELPER_SUITE_REQUIRE_EVERY_HELPER=1` (docs/cloud-runner.md → Updating the
+  Codex CLI). On Linux, Codex makes `codex-linux-sandbox`, the link through which it starts its
+  sandbox, in `CODEX_HOME`, and refuses to make it under the temporary folder, where the suite
+  keeps the threads' homes: the script puts that link on `PATH` instead. A runner keeps the
+  homes under its data folder and needs none.
   Its stand-in model speaks OpenAI's Responses API (`ModelApi::OpenAiResponses`: streamed events,
   a tool call as a `function_call` item, an MCP tool by its namespace), at `OPENAI_BASE_URL`, with
   the runner's key as `CODEX_API_KEY`. Its agent's tools are Codex's (`codex_tools`): every file
