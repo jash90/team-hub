@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import type { AgentRun } from '../../../../web/src/bindings/AgentRun.ts';
 import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
 import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
-import { asksEngine, engineLine, retryBody } from '../../web/engines.ts';
+import { asksEngine, engineLine, retryBody, showsEngine } from '../../web/engines.ts';
 import { polish } from '../../web/pl.ts';
 
 const server = serverTranslator(exact, patterns);
@@ -56,6 +56,27 @@ test('a run names its engine with the provider it asked for, else the engine’s
   assert.equal(engineLine(run({ engine: 'codex', provider: 'openai' })), 'Codex · OpenAI');
   assert.equal(engineLine(run({ provider: 'zai' })), 'Claude Code · Z.AI');
   assert.equal(engineLine(run({ provider: 'openrouter' })), 'Claude Code · OpenRouter');
+});
+
+test('the run page names an engine for a run a runner took or waits for, never for one an MCP client holds (TEAM-104)', () => {
+  // A runner took it, or it waits for one: what the runner carries it out with.
+  assert.equal(showsEngine(run({ runnerId: 'r-mac', runnerName: 'Mac', state: 'running' })), true);
+  assert.equal(showsEngine(run({ runnerId: 'r-mac', engine: 'codex', provider: 'openai', state: 'running' })), true);
+  assert.equal(showsEngine(run({ repo: 'acme/shop' })), true, 'a queued run in a repository waits for a runner');
+  assert.equal(showsEngine(run({ repo: null, engine: 'codex', provider: 'openai' })), true, 'a queued run asking for an engine waits for a runner');
+  // The server's run, and a plain one the server will take, name none.
+  assert.equal(showsEngine(run({ runnerId: 'server', runnerName: 'Server', repo: null, provider: 'zai' })), false);
+  assert.equal(showsEngine(run({ repo: null })), false);
+  // An MCP client may be any agent: the page cannot say which engine ran it, repository or not.
+  assert.equal(showsEngine(run({ runnerId: 'mcp-3', runnerName: 'MCP · Ala', state: 'running' })), false);
+  assert.equal(showsEngine(run({ runnerId: 'mcp-3', runnerName: 'MCP · Ala', repo: null, state: 'succeeded' })), false);
+  // Only the id the MCP hold writes counts, `mcp-` and a person's id: a runner's own id may look alike.
+  assert.equal(showsEngine(run({ runnerId: 'mcp-laptop', runnerName: 'Laptop', state: 'running' })), true);
+  assert.equal(showsEngine(run({ runnerId: 'desktop-mcp-3', runnerName: 'Mac', state: 'running' })), true);
+
+  // The run page asks this, not a condition of its own.
+  const source = readFileSync(new URL('../../web/runs.tsx', import.meta.url), 'utf8');
+  assert.ok(source.includes("{showsEngine(run) && (\n            <p className=\"muted\">\n              {t('Engine')}: {engineLine(run)}"), 'the engine line is shown by showsEngine');
 });
 
 test('only a run that asked for an engine or a provider is one the server leaves to a runner', () => {

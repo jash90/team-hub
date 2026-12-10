@@ -312,8 +312,8 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, def
       event.preventDefault();
       setCursor(moved);
     } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-      // Enter is the picker's alone, row or none: it takes the row under the cursor, else the
-      // first row shown, and with no row it does nothing (TEAM-95).
+      // Enter is the picker's alone, row or none: it takes the row under the cursor, and with no
+      // row it does nothing (TEAM-95).
       event.preventDefault();
       const taken = enterRow(rows, at);
 
