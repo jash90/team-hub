@@ -3049,14 +3049,17 @@ impl Desktop {
             pairing: Mutex::new(None),
             codex_sign_in,
         });
-        let runtime = Runtime::new(Arc::clone(&store), runtime_config, Arc::new(Bridge(Arc::downgrade(&core))), events);
-
-        runtime.recover()?;
-
-        // A turn the app did not see end may have left its copy of the Codex sign-in behind.
+        // A turn the app did not see end may have left its copy of the Codex sign-in behind. Swept
+        // before the runtime exists: `recover` starts the queued threads, and a sweep after it
+        // could wipe the copy just lent to one of them (TEAM-106). Handing a renewed copy back
+        // first also gives those threads the refresh token that works now.
         if let Some(sign_in) = &core.codex_sign_in {
             sign_in.sweep();
         }
+
+        let runtime = Runtime::new(Arc::clone(&store), runtime_config, Arc::new(Bridge(Arc::downgrade(&core))), events);
+
+        runtime.recover()?;
 
         if let Some(headless) = &core.headless {
             // Stopped without the server having been told: the runner stopped under them.

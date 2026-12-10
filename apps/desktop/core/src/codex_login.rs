@@ -24,7 +24,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -84,8 +83,9 @@ pub struct CodexSignIn {
     /// Held while a sign-in file is copied in or back, so that two threads ending at once do not
     /// both write the app's copy.
     copies: Mutex<()>,
-    /// How many turns hold a copy now.
-    lent: AtomicUsize,
+    /// The Codex homes of the turns that hold a copy now, one entry per lease: the start-up
+    /// sweep leaves these alone (TEAM-106).
+    lent: Mutex<Vec<PathBuf>>,
 }
 
 #[derive(Debug, Default)]
@@ -109,7 +109,7 @@ impl CodexSignIn {
             cli,
             login: Arc::new(Mutex::new(Login::default())),
             copies: Mutex::new(()),
-            lent: AtomicUsize::new(0),
+            lent: Mutex::new(Vec::new()),
         }
     }
 
@@ -129,7 +129,7 @@ impl CodexSignIn {
 
     /// Whether a turn holds a copy of the sign-in now: another turn on it waits until it is back.
     pub fn lent(&self) -> bool {
-        self.lent.load(Ordering::SeqCst) > 0
+        !lock(&self.lent).is_empty()
     }
 
     /// Where `codex login` signs in, before the sign-in is moved over the app's.
@@ -358,7 +358,7 @@ impl CodexSignIn {
         let sign_in = std::fs::read(self.home.join(AUTH_FILE)).ok().filter(|bytes| is_chatgpt_sign_in(bytes)).ok_or(NOT_SIGNED_IN)?;
 
         write_private(&home.join(AUTH_FILE), &sign_in).map_err(|error| format!("The Codex sign-in could not be given to the thread: {error}"))?;
-        self.lent.fetch_add(1, Ordering::SeqCst);
+        lock(&self.lent).push(home.clone());
 
         Ok(Lease { home, owner: Arc::clone(self) })
     }
@@ -390,6 +390,9 @@ impl CodexSignIn {
 
     /// When the app starts: what a turn the app did not see end left behind is handed back and
     /// wiped, in every thread's Codex home, and a sign-in the app closed in the middle of goes.
+    /// The copy of a turn that holds one now is not touched: it is that turn's, and is wiped when
+    /// the turn ends (TEAM-106). The app sweeps before it starts any thread, so this holds also
+    /// should a sweep ever run beside a turn.
     pub fn sweep(&self) {
         if let Err(error) = remove_folder(&self.signing_in_home()) {
             tracing::warn!("A Codex sign-in given up could not be deleted: {error}");
@@ -397,8 +400,18 @@ impl CodexSignIn {
 
         let Ok(entries) = std::fs::read_dir(&self.threads) else { return };
 
-        for entry in entries.flatten().filter(|entry| entry.path().is_dir()) {
-            self.give_back(&entry.path());
+        for home in entries.flatten().map(|entry| entry.path()).filter(|path| path.is_dir()) {
+            // Under `copies`, like `lend`: a turn cannot be lent this home between the check and
+            // the wipe.
+            let _guard = lock(&self.copies);
+
+            if lock(&self.lent).contains(&home) {
+                continue;
+            }
+
+            if let Err(error) = self.hand_back(&home) {
+                tracing::warn!("A thread's copy of the Codex sign-in could not be deleted from {}: {error}", home.display());
+            }
         }
     }
 
@@ -454,7 +467,12 @@ impl Lease {
 impl Drop for Lease {
     fn drop(&mut self) {
         self.owner.give_back(&self.home);
-        self.owner.lent.fetch_sub(1, Ordering::SeqCst);
+
+        let mut lent = lock(&self.owner.lent);
+
+        if let Some(index) = lent.iter().position(|home| *home == self.home) {
+            lent.swap_remove(index);
+        }
     }
 }
 
@@ -761,6 +779,37 @@ mod tests {
 
         assert!(!home.exists());
         reopened.forget(5);
+    }
+
+    #[test]
+    fn the_sweep_leaves_the_copy_of_a_turn_that_holds_one_and_wipes_what_others_left() {
+        let folder = Folder::new("sweep-lent");
+        let codex = signed_in(&folder);
+        // A crash left thread 6 a copy; thread 7's turn holds one now (a queued thread the app
+        // started as it opened).
+        let left = codex.lend(6).unwrap();
+        let left_home = left.home().to_path_buf();
+
+        // The app died: the lease was never dropped. It opens again and starts thread 7.
+        std::mem::forget(left);
+
+        let codex = Arc::new(CodexSignIn::new(&folder.0, Some(PathBuf::from("codex"))));
+        let lease = codex.lend(7).unwrap();
+
+        codex.sweep();
+
+        assert_eq!(files(lease.home()), [AUTH_FILE], "the turn's own copy stays");
+        assert_eq!(mode(&lease.home().join(AUTH_FILE)), 0o600);
+        assert!(files(&left_home).is_empty(), "{:?}", files(&left_home));
+        assert!(codex.lent());
+
+        // Once the turn ends, its copy goes as always, and the next sweep has nothing to keep.
+        let home = lease.home().to_path_buf();
+
+        drop(lease);
+
+        assert!(!codex.lent());
+        assert!(files(&home).is_empty());
     }
 
     /// A stand-in for the Codex CLI: `login` clears the sign-in of its home first and says the

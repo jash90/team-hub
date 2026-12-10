@@ -4,7 +4,9 @@ An MCP (Model Context Protocol) server, so coding agents such as Claude Code can
 change issues from inside a repository.
 
 Crate `hub-mod-agents`, `pub struct AgentsModule;`, id `agents`, enabled by default.
-No tables, no background work.
+Tables `agent_run`, `agent_run_event`, `agent_proposal`, `agent_run_changes`, `agent_runner`
+(with their `_kept`/`_next` companions of a rebuild, `schema.rs`). Background work (`worker.rs`): the
+server's own runs and the sweep for silent runners.
 
 Callers authenticate like everywhere else (`AuthUser`): an agent sends an API token as
 `Authorization: Bearer th_…`, and every tool then runs as that person, with their permissions.
@@ -111,7 +113,7 @@ Tool work runs on the Rayon pool (`app.run`).
 
 The server side of `docs/agent-runs.md`: people hand work on an issue to an agent, runners
 carry it out, and what the agent wants to change comes back as proposals a person decides.
-Tables `agent_run`, `agent_run_event`, `agent_proposal`, `agent_runner`. Every change to a
+Tables `agent_run`, `agent_run_event`, `agent_proposal`, `agent_run_changes`, `agent_runner`. Every change to a
 run announces `agent.run` (`{ runId, state, key }`, with project and issue) on the live stream.
 
 Types are the contract's with an `Agent` prefix in `web/src/bindings/` (`AgentRun`,
@@ -121,7 +123,7 @@ Types are the contract's with an `Agent` prefix in `web/src/bindings/` (`AgentRu
 
 | Request | Answer |
 |---|---|
-| `POST /issues/{key}/runs` `{ kind, instructions?, model?, repo?, shared? }` | `AgentRun`; needs edit access |
+| `POST /issues/{key}/runs` `{ kind, instructions?, model?, repo?, shared?, engine?, provider?, onRunner? }` | `AgentRun`; needs edit access; 400 for an engine and provider that do not work together, or an `onRunner` that does not announce them (docs/agent-runs.md → "Engines") |
 | `POST /projects/{key}/runs` `{ kind: 'intake', instructions, model?, parentKey? }` | `AgentRun`; needs edit access; 409 when the server would not carry it out |
 | `GET /issues/{key}/runs` | `AgentRun[]`, newest first |
 | `GET /runs?state=a,b&mine=true&project=KEY&limit=` | `AgentRun[]` in projects the caller sees |
@@ -133,6 +135,10 @@ Types are the contract's with an `Agent` prefix in `web/src/bindings/` (`AgentRu
 | `GET /settings` | `AgentSettings` (everyone; the keys' hints only for owners) |
 | `PUT /settings` `{ provider?, providers?: [{ id, apiKey?, clearApiKey?, apiUrl?, defaultModel? }], apiKey?, clearApiKey?, apiUrl?, defaultModel?, serverKinds?, monthlyCapUsd? }` | `AgentSettings`; owners. The top-level `apiKey` … `defaultModel` are Anthropic's, as before there were providers. An OpenRouter `defaultModel` must be in its catalog: 400 when it is not, 502 when the catalog cannot be had |
 | `GET /providers/{id}/models?refresh=` | `AgentModel[]` (everyone): Anthropic's, OpenAI's or Z.AI's list, or OpenRouter's catalog; 502 when OpenRouter cannot be reached and no catalog is kept, 404 for an unknown provider. `refresh=true` has OpenRouter's catalog fetched again (the picker's "refresh prices"), unless a fetch of that address began less than a minute ago: then the one kept is served |
+| `POST /providers/{id}/models/refresh` | `AgentModelsRefresh` `{ models, outcome }` (TEAM-12): the models as `refresh=true` gives them, and how the refresh went (docs/agent-runs.md) |
+| `GET /run-defaults?project=` | `AgentRunDefaults` `{ personal, project, resolved, source, pairs }` (TEAM-39): the caller's own default engine, provider and model for runs in code, the project's, and the one that wins |
+| `PUT /run-defaults/personal` `{ engine, provider, model? }` or `null` | `AgentRunDefaults`; 400 for a pair that does not work together or a model the engine cannot use with the provider |
+| `PUT /projects/{key}/run-default` `{ engine, provider, model? }` or `null` | `AgentRunDefaults`; project administrators; 400 as above |
 | `GET /projects/{key}/trust` | `AgentTrust` `{ kinds: ProposalKind[] }` |
 | `PUT /projects/{key}/trust` `{ kinds }` | `AgentTrust`; project administrators |
 
@@ -196,7 +202,8 @@ with `POST /issues/{key}/runs` and gets the run already claimed; `POST /runs/cla
 - **Cancel.** A queued run, or a server run waiting for a person, is cancelled at once; any
   other gets `cancelRequested` and the runner stops. Cancelling rejects undecided proposals.
 - **Claim** is one transaction (transactions are serialised), offers the oldest queued run of
-  a wanted kind in a project the caller can see, requested by the caller or `shared`.
+  a wanted kind in a project the caller can see, requested by the caller or `shared`, and only
+  one whose engine and provider the runner's last heartbeat announced.
 - **Silence.** A `claimed` or `running` run whose runner has neither written to it nor sent a
   heartbeat for ten minutes returns to `queued` (a sweep every 30 s). A run that waits for a
   person is left alone. Runs the server was working on when it stopped are requeued at start.
@@ -268,8 +275,9 @@ the run goes ahead with the id it has. An OpenRouter answer says what it cost (`
 `cost_details.upstream_inference_cost` when the key is the organization's own at the upstream
 provider, `is_byok`), and the run is charged that; the catalog's prices are the fallback.
 Requests carry `X-Title: TeamHub`, and `HTTP-Referer` with the instance's address when
-`TEAM_HUB_BASE_URL` is an https one. A runner, whose engine is Claude's, drops a model with a `/`
-in its id when it takes a run, as it drops OpenAI's.
+`TEAM_HUB_BASE_URL` is an https one. A runner that takes a run keeps the provider the run asked
+for and the run's model when it can be that provider's (an OpenRouter id is `vendor/model`, a GLM
+id is Z.AI's). A model of another provider is dropped, and the runner picks its own.
 
 Z.AI (`providers::ZAI_MODELS`) offers GLM-5.4 (the default), GLM-5.3 and GLM-5.3-Flash, the
 models its GLM Coding Plan may call too; Z.AI documents no list of models to fetch, so they are
@@ -281,8 +289,9 @@ on by default from GLM-5.4), never shown on the run. A 429 with Z.AI's code 1113
 1308–1321 (a limit of its plan reached, an expired plan, a model the plan lacks) is not retried;
 its rate limit (1302) and overload (1305) are. `finish_reason: sensitive` is a refusal. The
 address stays editable: an organization on the GLM Coding Plan sets
-`https://api.z.ai/api/coding/paas/v4`. A runner drops a GLM model when it takes a run, as it
-drops OpenAI's.
+`https://api.z.ai/api/coding/paas/v4`. A runner that takes a run keeps the provider the run
+asked for and the run's model when it can be that provider's (an OpenRouter id is `vendor/model`,
+a GLM id is Z.AI's). A model of another provider is dropped, and the runner picks its own.
 
 A further provider that speaks Chat Completions is one more entry in `providers::PROVIDERS` with
 its own `ChatDialect`, key secret, settings and models.
@@ -324,7 +333,9 @@ a block cannot be closed from inside (`<` is escaped).
 `list_my_runs`, `get_run { runId }`, `report_progress { runId, text }`,
 `ask_question { runId, text }`, `propose { runId, kind, payload }`,
 `finish_run { runId, summary, state?, branch?, pullRequestUrl? }`. The first write to a queued
-run the caller may take claims it (runner id `mcp-<userId>`). The run page names no engine for
+run the caller may take claims it (runner id `mcp-<userId>`). An MCP client announces no engine
+and takes only runs for Claude Code that asked for no provider (Anthropic); `list_my_runs` lists the
+others with `takeable: false`, and writing to one answers with the reason. The run page names no engine for
 such a run: an MCP client may be any agent (TEAM-104).
 
 ### What other screens get
@@ -360,4 +371,8 @@ runs (`withoutIssue=true`) with the issues' runs.
 - `catalog.rs`: built-in tools plus the modules' tools.
 - `builtin.rs`: the built-in tools.
 - `names.rs`: names ↔ ids.
+- `run_defaults.rs`: a person's and a project's default engine, provider and model for runs in code.
+- `providers/`: the model providers the server's runs call.
+- `scheduled.rs`: scheduled runs.
+- `schema.rs`: the module's tables.
 - `tests/mcp.rs`: everything through the module's router.

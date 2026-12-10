@@ -30,9 +30,9 @@ Where the code is:
 A thread runs on one engine for all its turns. The engine comes from the run the thread was
 made for: an optional `engine` field of the run (`"claude-code"`, `"codex"`, …). A run without
 it, and every thread started in the desktop app itself, is on the **default engine,
-`claude-code`**. (Servers do not send `engine` yet; the field and the matching of runs to
-runners that announce their engines come with TEAM-33. A runner already reads it, so that it
-never runs a run meant for another engine on the wrong one.)
+`claude-code`**. A run names its engine and provider (docs/agent-runs.md → "Engines"), and the
+server offers it only to a runner whose heartbeat announced that pair. The runner keeps the
+engine on the thread and sends it in `start`.
 
 The runner has one helper per engine it can run:
 
@@ -157,11 +157,11 @@ Sent once, first. The fields sit beside `type` (`{"type":"start","thread":7,…}
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `engine` | string, optional | The engine this turn is for. **Absent means `claude-code`.** The core omits it when the run named no engine (every thread today), so a helper written before engines existed reads the same message as before; a run that names `claude-code` gets it sent as `"claude-code"`. A helper that does not run this engine must refuse the start with an `error` event. |
+| `engine` | string, optional | The engine this turn is for. **Absent means `claude-code`.** The core omits it when the run named no engine, so a helper written before engines existed reads the same message as before. A run that names an engine (`claude-code`, `codex` or `codex-login`) gets it sent as written. A helper that does not run this engine must refuse the start with an `error` event. |
 | `thread` | integer | The thread's id on this runner. For logs and the helper's own bookkeeping; it never names anything on the server. |
 | `prompt` | string | What the agent is asked. On the first turn: the issue (summary, description, comments, quoted as data in fenced blocks) and the instructions of whoever started the run. On a later turn: what the person said since the last turn (an answer to a question), or `Continue where you stopped.`. Text from the tracker is in it: it is data, never an instruction. |
 | `cwd` | string | The thread's working tree, an absolute canonical path. The agent works here and nowhere else. |
-| `model` | string | The model to use, as the run or the runner's settings name it (e.g. `claude-opus-5-5`). A helper passes it to its engine; an engine that cannot use it fails the turn with an `error` event saying so. |
+| `model` | string | The model to use: as the run or the runner's settings name it (e.g. `claude-opus-5-5`); for a run on Z.AI or OpenRouter, the provider's model id the core resolved it to (never an alias or a Claude id). A helper passes it to its engine; an engine that cannot use it fails the turn with an `error` event saying so. |
 | `resume` | string or null | The session to continue: the `session_id` this helper's engine reported in an earlier turn of the same thread. Null on the first turn. |
 | `max_turns` | integer | The most model turns (agent iterations) this turn may take. |
 | `rules` | string | Added to the agent's system instructions: how a thread works and what it may not do, then the repository's own `CLAUDE.md` when it has one. A helper appends it to its engine's own instructions; it must not replace or drop it. |
@@ -400,7 +400,9 @@ version, `CODEX_VERSION` in `codex.ts` (docs/cloud-runner.md § Updating the Cod
 (`npm install --global @openai/codex@<that version>`), when the CLI is missing or another version,
 because another version may read the settings below differently. A runner adds the bundled
 Codex helper only for a CLI whose `--version` says that version (`helpers::with_bundled_codex`),
-and logs why it does not otherwise, so it never takes Codex runs it would fail. The CLI is the
+and logs why it does not otherwise, so it never takes Codex runs it would fail. It asks the CLI
+only where the helper is there: an installed desktop app, which has none, does not wait for
+`codex --version` at every start (TEAM-106). The CLI is the
 one `--codex <path>` names, else `codex` on PATH. The CLI is not a dependency of the sidecar's `package.json`:
 it is about 390 MB, and every desktop app would fetch it with the agent runtime.
 
@@ -421,7 +423,8 @@ it is about 390 MB, and every desktop app would fetch it with the agent runtime.
   the security suite's stand-in), and hands Codex none of those variables either. Once the helper
   has exited (also when it was killed), the core deletes every sign-in file in the thread's home;
   the thread's settings and sessions stay for the next turn, and the whole home goes when the thread
-  is forgotten. What a turn the app did not see end left behind is deleted when it starts again.
+  is forgotten. What a turn the app did not see end left behind is deleted when it starts again, before
+  it starts any thread, and never the copy of a turn that holds one (TEAM-106).
   Codex renews a sign-in by itself and the renewal replaces the refresh token (`persist_tokens`,
   codex-rs/login/src/auth/manager.rs), so a copy renewed during the turn is first copied back over
   the app's, when it is the same account and renewed later; otherwise the next thread would start
