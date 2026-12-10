@@ -209,12 +209,13 @@ export const polish: Record<string, string> = {
   'No key is stored. Create one in the OpenAI dashboard.': 'Nie zapisano klucza. Utwórz go w panelu OpenAI.',
   'No key is stored. Create one in the OpenRouter settings.': 'Nie zapisano klucza. Utwórz go w ustawieniach OpenRouter.',
   'No key is stored. Create one among the API keys of your Z.AI account.': 'Nie zapisano klucza. Utwórz go wśród kluczy API swojego konta Z.AI.',
-  'Each run can choose another. The list comes from OpenRouter and holds its models that can call tools; type to find one by name or id. Prices are per million tokens, input / output, then how many tokens the model reads at once.':
-    'Każde zlecenie może wybrać inny. Lista pochodzi z OpenRouter i obejmuje jego modele, które potrafią wywoływać narzędzia; wpisz nazwę albo identyfikator, by znaleźć model. Ceny są za milion tokenów, wejście / wyjście, a dalej liczba tokenów, które model czyta naraz.',
+  'Each run can choose another. The list comes from OpenRouter and holds its models that can call tools; search by name, id or vendor, filter by vendor and sort. Prices are per million tokens, input / output, then how many tokens the model reads at once; refresh them from OpenRouter in the list.':
+    'Każde zlecenie może wybrać inny. Lista pochodzi z OpenRouter i obejmuje jego modele, które potrafią wywoływać narzędzia; szukaj po nazwie, identyfikatorze lub producencie, filtruj po producencie i sortuj. Ceny są za milion tokenów, wejście / wyjście, a dalej liczba tokenów, które model czyta naraz; odświeżysz je z OpenRouter na liście.',
   'A key ending in {hint} is stored, encrypted. Leave blank to keep it.': 'Zapisany jest zaszyfrowany klucz kończący się na {hint}. Zostaw puste, żeby go zachować.',
   'No key is stored. Create one in the Claude Console.': 'Nie zapisano klucza. Utwórz go w Claude Console.',
   'Default model': 'Model domyślny',
-  'Each run can choose another. Prices are per million tokens, input / output.': 'Każde zlecenie może wybrać inny. Ceny za milion tokenów, wejście / wyjście.',
+  'Each run can choose another. Prices are per million tokens, input / output, as of the date shown in the list, then how many tokens the model reads at once where its provider says.':
+    'Każde zlecenie może wybrać inny. Ceny za milion tokenów, wejście / wyjście, według daty podanej na liście, a dalej liczba tokenów, które model czyta naraz, jeśli dostawca ją podaje.',
   'What the server may do': 'Co serwer może wykonywać',
   Explorations: 'Eksploracje',
   'The key goes, in plain text, to the runner of each exploration: the computer of any member who can edit a project, who can then use it outside team-hub and its cap. Leave this off to keep the key on the server.':
@@ -331,4 +332,20 @@ export const polish: Record<string, string> = {
   'Complete and run again': 'Uzupełnij i uruchom ponownie',
   'The steps of this run were removed: they are kept for 90 days after a run ends.':
     'Kroki tego uruchomienia usunięto: są przechowywane przez 90 dni od jego zakończenia.',
+  // The model picker (TEAM-11), after openrouter-model-picker's own Polish labels (src/labels.ts).
+  Cheapest: 'Najtańsze',
+  Newest: 'Najnowsze',
+  'Context size': 'Kontekst',
+  'USD per 1M tokens: input / output': 'USD za 1M tokenów: wejście / wyjście',
+  'How many tokens the model reads at once': 'Liczba tokenów, które model czyta naraz',
+  'Organization default': 'Domyślny model organizacji',
+  default: 'domyślny',
+  'Search by name, id or vendor': 'Szukaj po nazwie, identyfikatorze lub producencie',
+  Vendor: 'Producent',
+  'All vendors ({count})': 'Wszyscy producenci ({count})',
+  '{shown} of {total}': '{shown} z {total}',
+  'prices as of {date}': 'ceny z {date}',
+  'Refresh prices': 'Odśwież ceny',
+  'Refreshing…': 'Odświeżam…',
+  Models: 'Modele',
 };

@@ -7,10 +7,22 @@ export type AgentModel = { id: string, name: string,
  */
 inputPrice: number | null, outputPrice: number | null, 
 /**
- * The most tokens the model reads at once, where the provider says (OpenRouter's catalog).
+ * The most tokens the model reads at once, where the provider says: OpenRouter's catalog, or
+ * the documentation of a provider's own models.
  */
 contextLength: number | null, 
 /**
  * Whether the model can call tools; every model offered for runs can.
  */
-supportsTools: boolean, };
+supportsTools: boolean, 
+/**
+ * When the provider added the model, in Unix seconds, where it says (OpenRouter's catalog);
+ * null for the providers' own lists.
+ */
+created: number | null, 
+/**
+ * What the prices are as of: the day they were written down for a provider's own list
+ * (`2026-12-08`), the moment the catalog was fetched for OpenRouter (RFC 3339, UTC); null
+ * for an OpenRouter model known by its id alone.
+ */
+pricesAsOf: string | null, };

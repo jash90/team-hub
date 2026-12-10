@@ -19,6 +19,11 @@
 //!   catalog kept. An address whose name leads to the server's own network is refused before
 //!   anything is sent ([`hub_app::outbound`]); with nothing kept, callers are told that, not
 //!   that OpenRouter cannot be reached, for the same five minutes.
+//! - `created` (Unix seconds, https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties)
+//!   is kept where it is a positive number, for the pickers' "newest" order, and the time of each
+//!   fetch with the catalog ([`Fetched::at`]), which the pickers show as the date of its prices.
+//! - A person may have the catalog fetched again at once ([`refresh`]), for the latest prices,
+//!   but each address is asked at most once a minute that way: anyone in an organization may ask.
 //! - One caller at a time fetches each address; while it does, the others are served what is
 //!   kept. When nothing is kept yet, the model pickers are told at once that the catalog is
 //!   being fetched (503, [`FETCHING`]), not that OpenRouter cannot be reached; a save that
@@ -27,11 +32,13 @@
 //!   never inside a write transaction.
 
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+use chrono::{DateTime, Utc};
 use hub_app::{outbound, ApiError, ApiResult, App};
 use serde_json::Value;
 
@@ -42,12 +49,30 @@ const FRESH_FOR: Duration = Duration::from_secs(6 * 60 * 60);
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long an old catalog is served without asking again, once fetching it again failed.
 const RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
+/// How long after a fetch of an address began a person's [`refresh`] may start another.
+const REFRESH_AFTER: Duration = Duration::from_secs(60);
 /// What a person is told when there is no catalog to show: OpenRouter's own words go to the log.
 pub const UNREACHABLE: &str = "OpenRouter could not be reached, so its models cannot be listed; try again later";
 /// What a person is told while the first fetch of the catalog is under way and none is kept yet.
 pub const FETCHING: &str = "OpenRouter's models are being fetched; try again shortly";
 
-pub type Catalog = Arc<Vec<Model>>;
+/// A catalog as it was fetched: its models, in OpenRouter's order, and when.
+#[derive(Debug, PartialEq)]
+pub struct Fetched {
+    pub models: Vec<Model>,
+    /// When it was fetched: what its prices are as of.
+    pub at: DateTime<Utc>,
+}
+
+impl Deref for Fetched {
+    type Target = Vec<Model>;
+
+    fn deref(&self) -> &Vec<Model> {
+        &self.models
+    }
+}
+
+pub type Catalog = Arc<Fetched>;
 
 struct Kept {
     /// None while no catalog was ever fetched for the address.
@@ -61,11 +86,14 @@ struct Kept {
     fetching: u32,
     /// The last fetch was refused because the address leads to the server's own network.
     refused: bool,
+    /// When a caller last began to fetch it, well or not: a [`refresh`] begins another only a
+    /// minute later.
+    asked_at: Option<Instant>,
 }
 
 impl Kept {
     fn new(now: Instant) -> Self {
-        Kept { models: None, fresh_until: now, fetching: 0, refused: false }
+        Kept { models: None, fresh_until: now, fetching: 0, refused: false, asked_at: None }
     }
 
     /// What a caller is told when no catalog is kept.
@@ -152,6 +180,7 @@ fn model(entry: &Value) -> Option<Model> {
         effort: "",
         context_length: entry["context_length"].as_i64().filter(|length| *length > 0),
         tools: true,
+        created: entry["created"].as_i64().filter(|created| *created > 0),
     })
 }
 
@@ -232,6 +261,26 @@ pub fn catalog_waiting(app: &App, api_url: &str) -> ApiResult<Catalog> {
     get(app, api_url, true)
 }
 
+/// The catalog fetched again now, for a person who asks for the latest prices; as [`catalog`]
+/// otherwise. When a fetch of this address began less than [`REFRESH_AFTER`] ago, this one
+/// does not ask OpenRouter and serves what [`catalog`] serves: anyone in an organization may
+/// ask, and OpenRouter is not asked on each click.
+pub fn refresh(app: &App, api_url: &str) -> ApiResult<Catalog> {
+    {
+        let mut catalogs = lock()?;
+        let now = Instant::now();
+
+        if let Some(entry) = catalogs.get_mut(&key(app, api_url)) {
+            // A fetch under way began less than a minute ago too: it is never started twice.
+            if entry.asked_at.is_none_or(|asked| now.duration_since(asked) >= REFRESH_AFTER) {
+                entry.fresh_until = now;
+            }
+        }
+    }
+
+    get(app, api_url, false)
+}
+
 fn get(app: &App, api_url: &str, wait: bool) -> ApiResult<Catalog> {
     let key = key(app, api_url);
 
@@ -247,6 +296,7 @@ fn get(app: &App, api_url: &str, wait: bool) -> ApiResult<Catalog> {
                 // This caller fetches it: until it is done, or could no longer be, the others do not.
                 entry.fresh_until = now + FETCH_TIMEOUT;
                 entry.fetching += 1;
+                entry.asked_at = Some(now);
                 break;
             }
 
@@ -275,7 +325,7 @@ fn get(app: &App, api_url: &str, wait: bool) -> ApiResult<Catalog> {
 
     match fetched {
         Ok(models) => {
-            let models = Arc::new(models);
+            let models = Arc::new(Fetched { models, at: Utc::now() });
             entry.models = Some(models.clone());
             entry.fresh_until = Instant::now() + FRESH_FOR;
             entry.refused = false;
@@ -303,6 +353,19 @@ pub fn expire(app: &App) {
 
         for (_, kept) in catalogs.iter_mut().filter(|((path, _), _)| *path == database) {
             kept.fresh_until = now;
+            kept.asked_at = None;
+        }
+    }
+}
+
+/// Makes the last fetch of this instance's catalogs as long ago as a [`refresh`] needs, while
+/// they stay fresh: a plain read still serves the one kept. For tests.
+pub fn allow_refresh(app: &App) {
+    if let Ok(mut catalogs) = CATALOGS.lock() {
+        let database = app.config.database_path();
+
+        for (_, kept) in catalogs.iter_mut().filter(|((path, _), _)| *path == database) {
+            kept.asked_at = None;
         }
     }
 }
@@ -316,11 +379,11 @@ mod tests {
     fn only_models_that_call_tools_and_have_a_price_are_kept_at_prices_per_million_tokens() {
         let answer = json!({ "data": [
             {
-                "id": "anthropic/claude-sonnet-5.5", "name": "Anthropic: Claude Sonnet 5.5", "context_length": 1_000_000,
+                "id": "anthropic/claude-sonnet-5.5", "name": "Anthropic: Claude Sonnet 5.5", "context_length": 1_000_000, "created": 1_765_000_000,
                 "pricing": { "prompt": "0.000002", "completion": "0.00001", "input_cache_read": "0.0000001", "input_cache_write": "0.0000025", "request": "0" },
                 "supported_parameters": ["max_tokens", "tools", "tool_choice"],
             },
-            { "id": "free/model:free", "name": "", "pricing": { "prompt": "0", "completion": "0" }, "supported_parameters": ["tools"] },
+            { "id": "free/model:free", "name": "", "created": 0, "pricing": { "prompt": "0", "completion": "0" }, "supported_parameters": ["tools"] },
             { "id": "chat/no-tools", "name": "No tools", "pricing": { "prompt": "0.000001", "completion": "0.000001" }, "supported_parameters": ["max_tokens"] },
             { "id": "openrouter/auto", "name": "Auto Router", "pricing": { "prompt": "-1", "completion": "-1" }, "supported_parameters": ["tools"] },
             { "id": "broken/price", "name": "Broken", "pricing": { "prompt": "abc", "completion": "0.000001" }, "supported_parameters": ["tools"] },
@@ -339,6 +402,7 @@ mod tests {
             ("free/model:free", Some((0.0, 0.0)), None),
             "a model without a name is called by its id"
         );
+        assert_eq!((sonnet.created, free.created), (Some(1_765_000_000), None), "a date of 0 is no date");
         assert!(parse(&json!({ "error": "x" })).is_empty());
     }
 

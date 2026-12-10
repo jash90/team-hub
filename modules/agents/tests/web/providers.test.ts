@@ -5,11 +5,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { matching } from '../../../../web/src/components/ui/picker-filter.ts';
 import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
 import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
 import { pl } from '../../../../web/src/i18n/pl.ts';
-import { CATALOG_RETRY_MS, catalogSource, contextText, hasCatalog, modelOptions, readCatalog } from '../../web/models.ts';
+import { CATALOG_RETRY_MS, catalogSource, contextText, hasCatalog, perMillion, readCatalog, shownModels } from '../../web/models.ts';
 import { polish } from '../../web/pl.ts';
 import { serverSave } from '../../web/server-save.ts';
 
@@ -72,26 +71,25 @@ test('what goes wrong with OpenRouter comes out in Polish', () => {
   assert.equal(polish['No key is stored. Create one in the OpenRouter settings.'], 'Nie zapisano klucza. Utwórz go w ustawieniach OpenRouter.');
 });
 
+const priced = { supportsTools: true, created: null, pricesAsOf: '2026-12-10T08:00:00Z' };
 const catalog = [
-  { id: 'anthropic/claude-sonnet-5.5', name: 'Anthropic: Claude Sonnet 5.5', inputPrice: 2, outputPrice: 10, contextLength: 1_000_000, supportsTools: true },
-  { id: 'openai/gpt-6-luna', name: 'OpenAI: GPT-6 Luna', inputPrice: 0.05, outputPrice: 0.25, contextLength: 1_050_000, supportsTools: true },
-  { id: 'z-ai/glm-6', name: 'Z.AI: GLM 6', inputPrice: 0, outputPrice: 0, contextLength: 202_752, supportsTools: true },
-  { id: 'anthropic/claude-fable-5.2', name: 'Anthropic: Claude Fable 5.2', inputPrice: null, outputPrice: null, contextLength: null, supportsTools: true },
+  { ...priced, id: 'anthropic/claude-sonnet-5.5', name: 'Anthropic: Claude Sonnet 5.5', inputPrice: 2, outputPrice: 10, contextLength: 1_000_000 },
+  { ...priced, id: 'openai/gpt-6-luna', name: 'OpenAI: GPT-6 Luna', inputPrice: 0.05, outputPrice: 0.25, contextLength: 1_050_000 },
+  { ...priced, id: 'z-ai/glm-6', name: 'Z.AI: GLM 6', inputPrice: 0, outputPrice: 0, contextLength: 202_752 },
+  { ...priced, id: 'anthropic/claude-fable-5.2', name: 'Anthropic: Claude Fable 5.2', inputPrice: null, outputPrice: null, contextLength: null },
 ];
 
 test('OpenRouter models are offered with their prices and context, and found by name or id', () => {
-  const detailed = modelOptions(catalog, true);
-
+  // The picker's rows show these prices per million tokens and this context (TEAM-11).
   assert.deepEqual(
-    detailed.map((option) => option.label),
-    ['Anthropic: Claude Sonnet 5.5 · $2 / $10 · 1M', 'OpenAI: GPT-6 Luna · $0.05 / $0.25 · 1.05M', 'Z.AI: GLM 6 · $0 / $0 · 202.75K', 'Anthropic: Claude Fable 5.2 · ? / ?'],
+    catalog.map((model) => `${perMillion(model.inputPrice)} / ${perMillion(model.outputPrice)}`),
+    ['$2.00 / $10.00', '$0.05 / $0.25', '$0 / $0', '? / ?'],
   );
-  assert.deepEqual(modelOptions(catalog, false)[0], { value: 'anthropic/claude-sonnet-5.5', label: 'Anthropic: Claude Sonnet 5.5', keywords: 'anthropic/claude-sonnet-5.5' });
 
-  const found = (filter: string) => matching(modelOptions(catalog, false), filter).map((option) => option.value);
+  const found = (query: string) => shownModels(catalog, 'openrouter', { query, vendor: 'all', sort: 'name' }).map((model) => model.id);
   assert.deepEqual(found('sonnet'), ['anthropic/claude-sonnet-5.5']);
-  assert.deepEqual(found('GPT-6-LUNA'), ['openai/gpt-6-luna'], 'by the id, which the label does not show');
-  assert.deepEqual(found('anthropic/'), ['anthropic/claude-sonnet-5.5', 'anthropic/claude-fable-5.2']);
+  assert.deepEqual(found('GPT-6-LUNA'), ['openai/gpt-6-luna'], 'by the id, which the name does not show');
+  assert.deepEqual(found('anthropic/'), ['anthropic/claude-fable-5.2', 'anthropic/claude-sonnet-5.5']);
   assert.deepEqual(found('mistral'), []);
   assert.equal(found('').length, 4, 'nothing typed keeps every model');
 
@@ -170,12 +168,12 @@ test('Z.AI has a card of its own: where its key is made, its Coding Plan address
   assert.equal(hasCatalog('zai'), false);
   assert.equal(catalogSource('zai', 'https://api.z.ai/api/paas/v4'), null);
   const glm = [
-    { id: 'glm-5.4', name: 'GLM-5.4', inputPrice: 1.4, outputPrice: 4.4, contextLength: null, supportsTools: true },
-    { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', inputPrice: 0.15, outputPrice: 0.5, contextLength: null, supportsTools: true },
+    { id: 'glm-5.4', name: 'GLM-5.4', inputPrice: 1.4, outputPrice: 4.4, contextLength: null, supportsTools: true, created: null, pricesAsOf: '2026-12-10' },
+    { id: 'glm-5.3-flash', name: 'GLM-5.3-Flash', inputPrice: 0.15, outputPrice: 0.5, contextLength: null, supportsTools: true, created: null, pricesAsOf: '2026-12-10' },
   ];
   assert.deepEqual(
-    modelOptions(glm, true).map((option) => option.label),
-    ['GLM-5.4 · $1.4 / $4.4', 'GLM-5.3-Flash · $0.15 / $0.5'],
+    shownModels(glm, 'zai', { query: '', vendor: 'all', sort: 'cheapest' }).map((model) => `${model.name} · ${perMillion(model.inputPrice)} / ${perMillion(model.outputPrice)}`),
+    ['GLM-5.3-Flash · $0.15 / $0.50', 'GLM-5.4 · $1.40 / $4.40'],
   );
 });
 

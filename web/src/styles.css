@@ -1314,11 +1314,12 @@ td > .picker-field {
   min-height: 28px;
 }
 
-.picker:hover:not(:disabled) {
+.picker:hover:not(:disabled, [aria-disabled='true']) {
   background: var(--sunk);
 }
 
-.picker:disabled {
+.picker:disabled,
+.picker[aria-disabled='true'] {
   cursor: default;
 }
 

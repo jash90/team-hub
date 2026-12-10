@@ -1,7 +1,7 @@
 //! How the server carries out runs itself: which model provider, its key and model, which
 //! kinds of run, and how much it may spend in a month.
 
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, SecondsFormat, Utc};
 use hub_app::app::{clear_org_setting, get_org_setting, set_org_setting};
 use hub_app::secrets::{clear_org_secret, get_org_secret, org_secret_hint, set_org_secret};
 use hub_app::{ApiError, ApiResult, App, ModelPrices, OrgModel};
@@ -9,7 +9,7 @@ use hub_core::{double_option, Id};
 use rusqlite::Connection;
 use serde::Deserialize;
 
-use crate::providers::openrouter::{self, Catalog};
+use crate::providers::openrouter::{self, Catalog, Fetched};
 use crate::providers::{provider, Model, ProviderInfo, Wire, PROVIDERS};
 use crate::runs::SERVER_RUNNER;
 use crate::types::{AgentModel, AgentProvider, AgentProviderSettings, AgentRunKind, AgentSettings};
@@ -66,7 +66,7 @@ fn chosen_provider(connection: &Connection, org_id: Id) -> ApiResult<AgentProvid
     Ok(get_org_setting::<String>(connection, org_id, PROVIDER_SETTING)?.as_deref().and_then(AgentProvider::parse).unwrap_or(AgentProvider::Anthropic))
 }
 
-fn agent_model(model: &Model) -> AgentModel {
+fn agent_model(model: &Model, prices_as_of: Option<&str>) -> AgentModel {
     AgentModel {
         id: model.id.clone(),
         name: model.name.clone(),
@@ -74,7 +74,21 @@ fn agent_model(model: &Model) -> AgentModel {
         output_price: model.prices.map(|prices| prices.output),
         context_length: model.context_length,
         supports_tools: model.tools,
+        created: model.created,
+        prices_as_of: prices_as_of.map(str::to_string),
     }
+}
+
+/// The models a provider lists itself, with the day their prices were written down.
+fn listed_models(provider: &ProviderInfo) -> Vec<AgentModel> {
+    provider.models.iter().map(|info| agent_model(&Model::from(info), Some(provider.prices_as_of))).collect()
+}
+
+/// A catalog's models, with the moment it was fetched as the time of their prices.
+fn catalog_models(catalog: &Fetched) -> Vec<AgentModel> {
+    let at = catalog.at.to_rfc3339_opts(SecondsFormat::Secs, true);
+
+    catalog.iter().map(|model| agent_model(model, Some(&at))).collect()
 }
 
 fn api_url(connection: &Connection, org_id: Id, provider: &ProviderInfo) -> ApiResult<String> {
@@ -91,9 +105,9 @@ fn provider_settings(connection: &Connection, org_id: Id, provider: &ProviderInf
         .filter(|id| provider.catalog || provider.model(id).is_some())
         .unwrap_or_else(|| provider.default_model.to_string());
     let models = if provider.catalog {
-        vec![AgentModel { id: default_model.clone(), name: default_model.clone(), input_price: None, output_price: None, context_length: None, supports_tools: true }]
+        vec![agent_model(&Model::unpriced(&default_model), None)]
     } else {
-        provider.models.iter().map(|info| agent_model(&Model::from(info))).collect()
+        listed_models(provider)
     };
 
     Ok(AgentProviderSettings {
@@ -112,7 +126,7 @@ fn provider_settings(connection: &Connection, org_id: Id, provider: &ProviderInf
 pub fn with_cached_catalogs(app: &App, mut settings: AgentSettings) -> AgentSettings {
     for entry in settings.providers.iter_mut().filter(|entry| provider(entry.id).catalog) {
         if let Some(catalog) = openrouter::cached(app, &entry.api_url) {
-            entry.models = catalog.iter().map(agent_model).collect();
+            entry.models = catalog_models(&catalog);
 
             if entry.id == settings.provider {
                 settings.models = entry.models.clone();
@@ -124,17 +138,19 @@ pub fn with_cached_catalogs(app: &App, mut settings: AgentSettings) -> AgentSett
 }
 
 /// The models of one provider for the pickers: its own list, or its catalog, fetched if the one
-/// kept is old (OpenRouter's needs no key). Fails only when the catalog cannot be had at all.
-pub fn models(app: &App, org_id: Id, id: AgentProvider) -> ApiResult<Vec<AgentModel>> {
+/// kept is old (OpenRouter's needs no key), or with `refresh` fetched again now unless it was
+/// a minute ago ([`openrouter::refresh`]). Fails only when the catalog cannot be had at all.
+pub fn models(app: &App, org_id: Id, id: AgentProvider, refresh: bool) -> ApiResult<Vec<AgentModel>> {
     let provider = provider(id);
 
     if !provider.catalog {
-        return Ok(provider.models.iter().map(|info| agent_model(&Model::from(info))).collect());
+        return Ok(listed_models(provider));
     }
 
     let url = app.read(|connection| api_url(connection, org_id, provider))?;
+    let catalog = if refresh { openrouter::refresh(app, &url)? } else { openrouter::catalog(app, &url)? };
 
-    Ok(openrouter::catalog(app, &url)?.iter().map(agent_model).collect())
+    Ok(catalog_models(&catalog))
 }
 
 /// The settings of one organization: every organization brings its own keys and pays for its own

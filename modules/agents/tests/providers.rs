@@ -320,7 +320,7 @@ async fn catalog(State(fake): State<Arc<Fake>>, headers: HeaderMap, RawQuery(que
 
     Json(json!({ "data": [
         {
-            "id": "anthropic/claude-sonnet-5.5", "name": "Anthropic: Claude Sonnet 5.5", "context_length": 1_000_000,
+            "id": "anthropic/claude-sonnet-5.5", "name": "Anthropic: Claude Sonnet 5.5", "context_length": 1_000_000, "created": 1_765_000_000,
             "pricing": { "prompt": "0.000002", "completion": "0.00001", "input_cache_read": "0.0000001", "input_cache_write": "0.0000025" },
             "supported_parameters": ["max_tokens", "tool_choice", "tools"],
         },
@@ -1122,7 +1122,7 @@ async fn openrouters_catalog_leaves_out_models_without_tools_or_a_price_and_sett
     assert_eq!(before["providers"][2]["defaultModel"], "anthropic/claude-sonnet-5.5");
     assert_eq!(
         before["providers"][2]["models"],
-        json!([{ "id": "anthropic/claude-sonnet-5.5", "name": "anthropic/claude-sonnet-5.5", "inputPrice": null, "outputPrice": null, "contextLength": null, "supportsTools": true }])
+        json!([{ "id": "anthropic/claude-sonnet-5.5", "name": "anthropic/claude-sonnet-5.5", "inputPrice": null, "outputPrice": null, "contextLength": null, "supportsTools": true, "created": null, "pricesAsOf": null }])
     );
     assert!(fake.catalog_requests().is_empty(), "reading the settings never asks OpenRouter");
 
@@ -1130,11 +1130,16 @@ async fn openrouters_catalog_leaves_out_models_without_tools_or_a_price_and_sett
     let (status, models) = world.send(&member, Method::GET, "/providers/openrouter/models", None).await;
     assert_eq!(status, StatusCode::OK, "{models}");
     assert_eq!(models.as_array().unwrap().iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), ["anthropic/claude-sonnet-5.5", "openai/gpt-6-luna"]);
+    // Its prices are as of the moment it was fetched (TEAM-11), the same for every model of it.
+    let fetched_at = models[0]["pricesAsOf"].as_str().expect("the time of the prices").to_string();
+    let at = chrono::DateTime::parse_from_rfc3339(&fetched_at).expect("RFC 3339");
+    assert!((chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds().abs() < 60, "{fetched_at}");
     assert_eq!(
         models[0],
-        json!({ "id": "anthropic/claude-sonnet-5.5", "name": "Anthropic: Claude Sonnet 5.5", "inputPrice": 2.0, "outputPrice": 10.0, "contextLength": 1_000_000, "supportsTools": true })
+        json!({ "id": "anthropic/claude-sonnet-5.5", "name": "Anthropic: Claude Sonnet 5.5", "inputPrice": 2.0, "outputPrice": 10.0, "contextLength": 1_000_000, "supportsTools": true, "created": 1_765_000_000, "pricesAsOf": fetched_at })
     );
     assert_eq!((&models[1]["inputPrice"], &models[1]["outputPrice"]), (&json!(0.05), &json!(0.25)));
+    assert_eq!((&models[1]["created"], &models[1]["pricesAsOf"]), (&Value::Null, &json!(fetched_at)), "a model without a date has none");
 
     // The settings now list the catalog kept, still without asking again.
     let after = world.ok(Method::GET, "/settings", None).await;
@@ -1144,6 +1149,10 @@ async fn openrouters_catalog_leaves_out_models_without_tools_or_a_price_and_sett
 
     let openai = world.ok(Method::GET, "/providers/openai/models", None).await;
     assert_eq!(openai.as_array().unwrap().iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"]);
+    // A provider's own list has the day its prices were written down, and no dates of the models.
+    assert!(openai.as_array().unwrap().iter().all(|model| model["pricesAsOf"] == "2026-12-08" && model["created"].is_null()), "{openai}");
+    let anthropic = world.ok(Method::GET, "/providers/anthropic/models", None).await;
+    assert_eq!(anthropic[0]["pricesAsOf"], "2026-12-08");
     assert_eq!(world.send(&world.token, Method::GET, "/providers/mistral/models", None).await.0, StatusCode::NOT_FOUND);
 }
 
@@ -1173,11 +1182,54 @@ async fn a_stale_catalog_is_served_while_openrouter_is_down_and_two_instances_do
     let (status, error) = second.send(&second.token, Method::GET, "/providers/openrouter/models", None).await;
     assert_eq!((status, &error["error"]["message"]), (StatusCode::BAD_GATEWAY, &json!(openrouter::UNREACHABLE)), "{error}");
 
-    // Five minutes later OpenRouter is asked again.
+    // Five minutes later OpenRouter is asked again: the same models, fetched at another moment.
     fake.catalog_down.store(false, Ordering::SeqCst);
     openrouter::expire(&second.app);
-    assert_eq!(second.ok(Method::GET, "/providers/openrouter/models", None).await, fetched);
+    let without_time = |models: Value| models.as_array().unwrap().iter().map(|model| json!({ "id": model["id"], "inputPrice": model["inputPrice"], "created": model["created"] })).collect::<Vec<_>>();
+    assert_eq!(without_time(second.ok(Method::GET, "/providers/openrouter/models", None).await), without_time(fetched));
     assert_eq!(fake.catalog_requests().len(), 4);
+}
+
+/// TEAM-11: the pickers' "refresh prices" has OpenRouter's catalog fetched again while the one
+/// kept is still fresh, but each address at most once a minute, whoever asks; and a refresh
+/// that fails serves the one kept, with the time of its own prices.
+#[tokio::test(flavor = "multi_thread")]
+async fn refreshing_the_catalog_fetches_it_again_at_most_once_a_minute_and_keeps_the_old_one_when_that_fails() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    let member = user(&world.app, FIRST_ORG, "Maria Member", "maria@example.com", OrgRole::Member);
+    world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openrouter", "apiUrl": format!("{address}/api/v1") }] }))).await;
+
+    // Nothing kept yet: a refresh is a first fetch.
+    let (status, first) = world.send(&member, Method::GET, "/providers/openrouter/models?refresh=true", None).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(fake.catalog_requests().len(), 1);
+
+    // Asked again within the minute, by anyone: OpenRouter is not asked, the one kept is served.
+    assert_eq!(world.send(&member, Method::GET, "/providers/openrouter/models?refresh=true", None).await.1, first);
+    assert_eq!(world.ok(Method::GET, "/providers/openrouter/models?refresh=true", None).await, first);
+    assert_eq!(fake.catalog_requests().len(), 1, "at most once a minute");
+
+    // A minute on, the catalog is still fresh: a plain read serves it, a refresh fetches it.
+    openrouter::allow_refresh(&world.app);
+    assert_eq!(world.ok(Method::GET, "/providers/openrouter/models", None).await, first);
+    assert_eq!(fake.catalog_requests().len(), 1, "a plain read never fetches a fresh catalog");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let refreshed = world.ok(Method::GET, "/providers/openrouter/models?refresh=true", None).await;
+    assert_eq!(fake.catalog_requests().len(), 2, "the refresh fetched it");
+    assert_ne!(refreshed[0]["pricesAsOf"], first[0]["pricesAsOf"], "the prices are as of the new fetch");
+    assert_eq!(world.ok(Method::GET, "/settings", None).await["providers"][2]["models"], refreshed, "the settings list the new one");
+
+    // OpenRouter is down: a refresh serves the one kept, with the time of its prices.
+    fake.catalog_down.store(true, Ordering::SeqCst);
+    openrouter::allow_refresh(&world.app);
+    assert_eq!(world.ok(Method::GET, "/providers/openrouter/models?refresh=true", None).await, refreshed);
+    assert_eq!(fake.catalog_requests().len(), 3, "it was asked");
+
+    // A refresh of a provider without a catalog lists its own models and asks nothing.
+    let zai = world.ok(Method::GET, "/providers/zai/models?refresh=true", None).await;
+    assert_eq!(zai.as_array().map(Vec::len), Some(3));
+    assert_eq!(fake.catalog_requests().len(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1534,7 +1586,7 @@ async fn zai_offers_its_glm_models_without_asking_it_and_takes_the_coding_plan_a
     assert_eq!(status, StatusCode::OK, "{models}");
     assert_eq!(models, zai["models"], "the same list as the settings");
     assert_eq!(models.as_array().unwrap().iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), ["glm-5.4", "glm-5.3", "glm-5.3-flash"]);
-    assert_eq!(models[0], json!({ "id": "glm-5.4", "name": "GLM-5.4", "inputPrice": 1.4, "outputPrice": 4.4, "contextLength": null, "supportsTools": true }));
+    assert_eq!(models[0], json!({ "id": "glm-5.4", "name": "GLM-5.4", "inputPrice": 1.4, "outputPrice": 4.4, "contextLength": 1_000_000, "supportsTools": true, "created": null, "pricesAsOf": "2026-12-10" }));
     assert_eq!((&models[2]["inputPrice"], &models[2]["outputPrice"]), (&json!(0.15), &json!(0.5)));
     assert!(fake.requests().is_empty() && fake.catalog_requests().is_empty(), "nothing is fetched: Z.AI has no list of models to ask for");
 

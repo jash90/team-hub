@@ -132,7 +132,7 @@ Types are the contract's with an `Agent` prefix in `web/src/bindings/` (`AgentRu
 | `GET /runners` | `AgentRunner[]`: the caller's own, and other people's that are online |
 | `GET /settings` | `AgentSettings` (everyone; the keys' hints only for owners) |
 | `PUT /settings` `{ provider?, providers?: [{ id, apiKey?, clearApiKey?, apiUrl?, defaultModel? }], apiKey?, clearApiKey?, apiUrl?, defaultModel?, serverKinds?, monthlyCapUsd? }` | `AgentSettings`; owners. The top-level `apiKey` … `defaultModel` are Anthropic's, as before there were providers. An OpenRouter `defaultModel` must be in its catalog: 400 when it is not, 502 when the catalog cannot be had |
-| `GET /providers/{id}/models` | `AgentModel[]` (everyone): Anthropic's, OpenAI's or Z.AI's list, or OpenRouter's catalog; 502 when OpenRouter cannot be reached and no catalog is kept, 404 for an unknown provider |
+| `GET /providers/{id}/models?refresh=` | `AgentModel[]` (everyone): Anthropic's, OpenAI's or Z.AI's list, or OpenRouter's catalog; 502 when OpenRouter cannot be reached and no catalog is kept, 404 for an unknown provider. `refresh=true` has OpenRouter's catalog fetched again (the picker's "refresh prices"), unless a fetch of that address began less than a minute ago: then the one kept is served |
 | `GET /projects/{key}/trust` | `AgentTrust` `{ kinds: ProposalKind[] }` |
 | `PUT /projects/{key}/trust` `{ kinds }` | `AgentTrust`; project administrators |
 
@@ -150,10 +150,26 @@ AgentSettings = {
 AgentModel = {
   id, name,
   inputPrice: number | null, outputPrice: number | null,  // USD per million tokens; null: not known yet
-  contextLength: number | null,                           // OpenRouter's catalog says it
+  contextLength: number | null,                           // OpenRouter's catalog or the provider's docs say it
   supportsTools: boolean,
+  created: number | null,       // Unix seconds when OpenRouter added it; null for the providers' own lists
+  pricesAsOf: string | null,    // '2026-12-08' for a provider's own list, the fetch (RFC 3339) for OpenRouter's catalog
 }
 ```
+
+### The model picker
+
+The AI settings (each provider's default model), the run dialog and the intake form pick a model
+with one picker (`web/model-picker.tsx`, TEAM-11), after
+[openrouter-model-picker](https://github.com/jash90/openrouter-model-picker), for every provider:
+search by id, name or vendor; a vendor filter (the prefix of an OpenRouter id, else the provider's
+own vendor; shown only with more than one vendor); orders by name, cheapest (three input tokens to
+one output, unknown prices last), newest (only where models have a date: OpenRouter) and context
+size (only where models have one); each model's prices per million tokens, input / output, and
+context; "prices as of" the list's date, with "Refresh prices" where the list is fetched
+(OpenRouter); and, in the run dialog and the intake form, the organization's default as the first
+entry, which sends no model. The keyboard works from the search field: arrows, Page Up / Down,
+Home, End, Enter, Escape. Its logic is in `web/models.ts`, tested without a page.
 
 ### For runners
 

@@ -11,7 +11,7 @@ import { epicTypesKey, loadEpics } from '@/epics.ts';
 import { t } from '@/i18n/index.ts';
 import { useRemote, useSession } from '@/session.tsx';
 
-import { modelOptions } from './models.ts';
+import { ModelPicker } from './model-picker.tsx';
 import { BASE, RunCard, useAgentSettings, useProviderModels } from './runs.tsx';
 
 const MAX_TEXT = 8000;
@@ -127,7 +127,16 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
       </Field>
       {server && (
         <Field label={t('Model')}>
-          <Picker value={model ?? server.defaultModel} options={modelOptions(offered.models, false)} onChange={(value) => setModel(value)} />
+          <ModelPicker
+            provider={server.provider}
+            models={offered.models}
+            value={model}
+            orgDefault={server.defaultModel}
+            onChange={setModel}
+            onRefresh={offered.refresh}
+            refreshing={offered.refreshing}
+            label={t('Model')}
+          />
           {offered.error && <ErrorNote message={offered.error} />}
         </Field>
       )}

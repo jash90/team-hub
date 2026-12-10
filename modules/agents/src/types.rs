@@ -335,10 +335,18 @@ pub struct AgentModel {
     /// fetched, when only its id is known.
     pub input_price: Option<f64>,
     pub output_price: Option<f64>,
-    /// The most tokens the model reads at once, where the provider says (OpenRouter's catalog).
+    /// The most tokens the model reads at once, where the provider says: OpenRouter's catalog, or
+    /// the documentation of a provider's own models.
     pub context_length: Option<i64>,
     /// Whether the model can call tools; every model offered for runs can.
     pub supports_tools: bool,
+    /// When the provider added the model, in Unix seconds, where it says (OpenRouter's catalog);
+    /// null for the providers' own lists.
+    pub created: Option<i64>,
+    /// What the prices are as of: the day they were written down for a provider's own list
+    /// (`2026-12-08`), the moment the catalog was fetched for OpenRouter (RFC 3339, UTC); null
+    /// for an OpenRouter model known by its id alone.
+    pub prices_as_of: Option<String>,
 }
 
 /// One model provider of an organization: its key (never the key itself; its hint only to

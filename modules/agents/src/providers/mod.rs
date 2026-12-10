@@ -54,6 +54,9 @@ pub struct ModelInfo {
     pub fallbacks: bool,
     /// How hard the model thinks before it answers; empty where the request names no effort.
     pub effort: &'static str,
+    /// The most tokens the model reads at once, as the provider documents it; None where it does
+    /// not. Shown in the model picker (TEAM-11), never used to cut a conversation.
+    pub context_length: Option<i64>,
 }
 
 /// The model a run is carried out with: one of a provider's own list ([`ModelInfo`]), or one of
@@ -68,10 +71,14 @@ pub struct Model {
     pub long_prompt: Option<(i64, Prices)>,
     pub fallbacks: bool,
     pub effort: &'static str,
-    /// The most tokens the model reads at once, where the provider says (OpenRouter's catalog).
+    /// The most tokens the model reads at once, where the provider says: its catalog
+    /// (OpenRouter's) or its documentation ([`ModelInfo::context_length`]).
     pub context_length: Option<i64>,
     /// Whether the model can call tools, which every run does: a catalog keeps only such models.
     pub tools: bool,
+    /// When the provider added the model, in Unix seconds, where it says (OpenRouter's catalog):
+    /// for the pickers' "newest" order.
+    pub created: Option<i64>,
 }
 
 impl From<&'static ModelInfo> for Model {
@@ -83,8 +90,9 @@ impl From<&'static ModelInfo> for Model {
             long_prompt: info.long_prompt,
             fallbacks: info.fallbacks,
             effort: info.effort,
-            context_length: None,
+            context_length: info.context_length,
             tools: true,
+            created: None,
         }
     }
 }
@@ -94,7 +102,7 @@ impl Model {
     /// are unknown, so what a request to it costs is what the provider reports
     /// ([`Reply::reported_cost`]), and nothing else.
     pub fn unpriced(id: &str) -> Self {
-        Self { id: id.to_string(), name: id.to_string(), prices: None, long_prompt: None, fallbacks: false, effort: "", context_length: None, tools: true }
+        Self { id: id.to_string(), name: id.to_string(), prices: None, long_prompt: None, fallbacks: false, effort: "", context_length: None, tools: true, created: None }
     }
 }
 
@@ -139,6 +147,10 @@ pub struct ProviderInfo {
     pub models: &'static [ModelInfo],
     /// Whether the models are fetched from the provider ([`openrouter`]) rather than listed here.
     pub catalog: bool,
+    /// The day the prices of the models listed here were last written down (ISO 8601), which
+    /// the pickers show as the date of the prices; empty for a provider with a catalog, whose
+    /// prices are as of the moment it was fetched.
+    pub prices_as_of: &'static str,
 }
 
 impl ProviderInfo {
@@ -156,7 +168,8 @@ impl ProviderInfo {
 }
 
 /// Anthropic's cache reads cost a tenth of the input price and its writes a quarter more; the
-/// server marks nothing for the cache, so its requests report neither.
+/// server marks nothing for the cache, so its requests report neither. Each of these models reads
+/// 1M tokens at once (https://platform.claude.com/docs/en/build-with-claude/context-windows).
 pub static ANTHROPIC_MODELS: [ModelInfo; 4] = [
     ModelInfo {
         id: "claude-sonnet-5-5",
@@ -165,6 +178,7 @@ pub static ANTHROPIC_MODELS: [ModelInfo; 4] = [
         long_prompt: None,
         fallbacks: true,
         effort: "medium",
+        context_length: Some(1_000_000),
     },
     ModelInfo {
         id: "claude-opus-5-5",
@@ -173,6 +187,7 @@ pub static ANTHROPIC_MODELS: [ModelInfo; 4] = [
         long_prompt: None,
         fallbacks: true,
         effort: "medium",
+        context_length: Some(1_000_000),
     },
     ModelInfo {
         id: "claude-haiku-5-5",
@@ -181,6 +196,7 @@ pub static ANTHROPIC_MODELS: [ModelInfo; 4] = [
         long_prompt: Some((100_000, Prices { input: 0.5, cached_input: 0.05, cache_write: 0.625, output: 2.5 })),
         fallbacks: false,
         effort: "medium",
+        context_length: Some(1_000_000),
     },
     ModelInfo {
         id: "claude-fable-5-2",
@@ -189,6 +205,7 @@ pub static ANTHROPIC_MODELS: [ModelInfo; 4] = [
         long_prompt: None,
         fallbacks: true,
         effort: "medium",
+        context_length: Some(1_000_000),
     },
 ];
 
@@ -198,6 +215,7 @@ pub static ANTHROPIC_MODELS: [ModelInfo; 4] = [
 /// (https://developers.openai.com/api/docs/guides/prompt-caching), so from a run's second step
 /// on most of the conversation is read from the cache. Each model takes function calling on Chat
 /// Completions (https://developers.openai.com/api/docs/models/gpt-6.2-sol, …/gpt-6.2-astra,
+/// …/gpt-6-luna). All three read 1,050,000 tokens at once (…/gpt-6.2-sol, …/gpt-6.2-astra,
 /// …/gpt-6-luna). Sol and Astra reject the effort `none`; Luna, on Chat Completions, "supports
 /// function calling only with `reasoning_effort` set to `none`".
 pub static OPENAI_MODELS: [ModelInfo; 3] = [
@@ -208,6 +226,7 @@ pub static OPENAI_MODELS: [ModelInfo; 3] = [
         long_prompt: Some((272_000, Prices { input: 4.0, cached_input: 0.2, cache_write: 5.0, output: 15.0 })),
         fallbacks: false,
         effort: "medium",
+        context_length: Some(1_050_000),
     },
     ModelInfo {
         id: "gpt-6.2-astra",
@@ -216,6 +235,7 @@ pub static OPENAI_MODELS: [ModelInfo; 3] = [
         long_prompt: Some((272_000, Prices { input: 16.0, cached_input: 0.8, cache_write: 20.0, output: 60.0 })),
         fallbacks: false,
         effort: "medium",
+        context_length: Some(1_050_000),
     },
     ModelInfo {
         id: "gpt-6-luna",
@@ -224,6 +244,7 @@ pub static OPENAI_MODELS: [ModelInfo; 3] = [
         long_prompt: Some((272_000, Prices { input: 0.2, cached_input: 0.02, cache_write: 0.25, output: 0.75 })),
         fallbacks: false,
         effort: "none",
+        context_length: Some(1_050_000),
     },
 ];
 
@@ -245,6 +266,7 @@ pub static ZAI_MODELS: [ModelInfo; 3] = [
         long_prompt: None,
         fallbacks: false,
         effort: "high",
+        context_length: Some(1_000_000),
     },
     ModelInfo {
         id: "glm-5.3",
@@ -253,6 +275,7 @@ pub static ZAI_MODELS: [ModelInfo; 3] = [
         long_prompt: None,
         fallbacks: false,
         effort: "high",
+        context_length: Some(1_000_000),
     },
     ModelInfo {
         id: "glm-5.3-flash",
@@ -261,6 +284,7 @@ pub static ZAI_MODELS: [ModelInfo; 3] = [
         long_prompt: None,
         fallbacks: false,
         effort: "high",
+        context_length: Some(1_000_000),
     },
 ];
 
@@ -278,6 +302,7 @@ pub static PROVIDERS: [ProviderInfo; 4] = [
         default_model: "claude-sonnet-5-5",
         models: &ANTHROPIC_MODELS,
         catalog: false,
+        prices_as_of: "2026-12-08",
     },
     ProviderInfo {
         id: AgentProvider::OpenAi,
@@ -291,6 +316,7 @@ pub static PROVIDERS: [ProviderInfo; 4] = [
         default_model: "gpt-6.2-sol",
         models: &OPENAI_MODELS,
         catalog: false,
+        prices_as_of: "2026-12-08",
     },
     // https://openrouter.ai/docs/api_reference/overview: Chat Completions at
     // `https://openrouter.ai/api/v1/chat/completions` with a Bearer key, the instructions as a
@@ -308,6 +334,7 @@ pub static PROVIDERS: [ProviderInfo; 4] = [
         default_model: "anthropic/claude-sonnet-5.5",
         models: &[],
         catalog: true,
+        prices_as_of: "",
     },
     // https://docs.z.ai/api-reference/introduction: `https://api.z.ai/api/paas/v4` with a Bearer
     // key; https://docs.z.ai/api-reference/llm/chat-completion: Chat Completions with `system`
@@ -326,6 +353,7 @@ pub static PROVIDERS: [ProviderInfo; 4] = [
         default_model: "glm-5.4",
         models: &ZAI_MODELS,
         catalog: false,
+        prices_as_of: "2026-12-10",
     },
 ];
 
@@ -580,6 +608,24 @@ mod tests {
 
     fn used(input_tokens: i64, cached_tokens: i64, cache_write_tokens: i64, output_tokens: i64) -> Reply {
         Reply { parts: Vec::new(), stop: Stop::EndTurn, input_tokens, cached_tokens, cache_write_tokens, output_tokens, reported_cost: None, echo: Value::Null }
+    }
+
+    #[test]
+    fn the_listed_models_read_as_many_tokens_as_their_providers_document() {
+        let context = |provider: AgentProvider, id: &str| Model::from(super::provider(provider).model(id).expect("listed")).context_length;
+
+        for id in ["claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2"] {
+            assert_eq!(context(AgentProvider::Anthropic, id), Some(1_000_000), "{id}");
+        }
+        assert_eq!(
+            [context(AgentProvider::OpenAi, "gpt-6.2-sol"), context(AgentProvider::OpenAi, "gpt-6.2-astra"), context(AgentProvider::OpenAi, "gpt-6-luna")],
+            [Some(1_050_000), Some(1_050_000), Some(1_050_000)],
+            "each model's page names 1,050,000"
+        );
+        for id in ["glm-5.4", "glm-5.3", "glm-5.3-flash"] {
+            assert_eq!(context(AgentProvider::Zai, id), Some(1_000_000), "{id}");
+        }
+        assert_eq!(Model::unpriced("vendor/model").context_length, None);
     }
 
     #[test]
