@@ -263,9 +263,12 @@ queue a connected runner that works on the project and the kind and takes the re
 needs their key for the provider (Settings → My keys). Claude Code with Anthropic can always be
 picked for the queue, where such a run waits for a runner as before. A pair that cannot be picked is
 shown with why. The model list holds what the engine can use with the provider (on Z.AI no Claude
-model, on OpenRouter only `anthropic/…` ones, as the desktop runner checks); left at its default,
-the run names the pair's default model (`AgentRunPair.defaultModel`: the organization's default of
-the provider when the engine can use it, else the provider's own).
+model, on OpenRouter only `anthropic/…` ones, as the desktop runner checks). Left at its default
+entry, shown as the runner's default with the model it likely gets (`AgentRunPair.defaultModel`:
+the organization's default of the provider when the engine can use it, else the provider's own),
+the run names no model, and the runner chooses it as before: the provider's default, for Anthropic
+the runner's own setting, for Codex the engine's own. A model picked, or named by the default the
+picker started from, is named on the run.
 
 The picker starts with the person's own default, else the project's, else Claude Code with
 Anthropic and the organization's default model, passing over a default that cannot be picked now

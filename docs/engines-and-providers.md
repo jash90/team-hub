@@ -713,10 +713,8 @@ Cheapest first, and so that each step is usable on its own:
    each runner's engines, and the desktop app shows a thread's engine and provider, read only. Not
    built: a picker in the desktop app (it announces Claude Code with Anthropic alone, see open point
    2) and for `custom` runs, which the server carries out and which name no engine from the web.
-   Open for TEAM-37: a Codex run left at its default model names the organization's OpenAI default
-   (`gpt-6.2-sol` unless changed), a model of the server's own API calls; Codex keeps a catalog of
-   its own (`model/list` in `codex-rs/app-server`), and its smoke test has to show that it takes
-   that model, or the pair's default becomes Codex's own.
+   A run left at the runner's default model names none, so the runner chooses it (for Codex, the
+   engine's own); the picker shows the pair's default only as the model the run likely gets.
 8. **TEAM-40**: the cloud runner image gets Codex next to the sidecar
    (`apps/runner/Dockerfile:25-29`, `:54`), keeps bubblewrap (`:40`), and a variable lists the
    engines it announces; without it, Claude Code only.

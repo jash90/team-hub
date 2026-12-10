@@ -1,8 +1,8 @@
 // The engine and provider picker of a run in code (TEAM-39): which pairs can be picked, from what the
 // runners announce and the keys the person stored, with the reason for each that cannot; what it
 // starts with (the person's default, else the project's, else Claude Code with Anthropic); the models
-// it lists; what the run is ordered with; the Runners page naming each runner's engines; and the
-// Polish of all of it.
+// it lists; what the run is ordered with (no model when left at the runner's default); the Runners
+// page naming each runner's engines; and the Polish of all of it.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -212,12 +212,20 @@ const defaults: AgentRunDefaults = {
   ],
 };
 
-test('the run is ordered with the engine, the provider and the model the picker showed', () => {
-  assert.deepEqual(choiceBody(FALLBACK_CHOICE, defaults), { engine: 'claude-code', provider: 'anthropic', model: 'claude-sonnet-5-5' });
-  assert.deepEqual(choiceBody(zaiChoice, defaults), { engine: 'claude-code', provider: 'zai', model: 'glm-5.4' });
-  assert.deepEqual(choiceBody(codexChoice, defaults), { engine: 'codex', provider: 'openai', model: 'gpt-6.2-sol' });
-  // Before the server's list comes, the runner picks the model.
-  assert.deepEqual(choiceBody(codexChoice, undefined), { engine: 'codex', provider: 'openai', model: null });
+test('a run left at the runner’s default model names none, so the runner keeps choosing its own; a model picked is named', () => {
+  // Left at the default entry: no model, even with the server's pair defaults loaded in the dialog
+  // (passed as the dialog once did), so the runner's own default (its setting for Anthropic, the
+  // engine's own for Codex) is not overridden by the organization's.
+  const withPairs = choiceBody as (choice: typeof FALLBACK_CHOICE, loaded?: AgentRunDefaults) => ReturnType<typeof choiceBody>;
+  assert.deepEqual(withPairs(FALLBACK_CHOICE, defaults), { engine: 'claude-code', provider: 'anthropic', model: null });
+  assert.deepEqual(withPairs(codexChoice, defaults), { engine: 'codex', provider: 'openai', model: null });
+  assert.deepEqual(withPairs({ engine: 'claude-code', provider: 'zai', model: null }, defaults), { engine: 'claude-code', provider: 'zai', model: null });
+  // A model picked in the dialog is named.
+  assert.deepEqual(choiceBody({ ...FALLBACK_CHOICE, model: 'claude-opus-5-5' }), { engine: 'claude-code', provider: 'anthropic', model: 'claude-opus-5-5' });
+  // A saved default that names a model is honoured: the picker starts from it, and the run names it.
+  const everything = options({ runners: [cloud], keys: keys('anthropic_api_key', 'openai_api_key', 'zai_api_key', 'openrouter_api_key') });
+  const { choice } = seedChoice({ personal: zaiChoice, project: null }, everything);
+  assert.deepEqual(choiceBody(choice), { engine: 'claude-code', provider: 'zai', model: 'glm-5.4' });
   assert.deepEqual(
     pickablePairs(defaults).map((pair) => `${pair.engine}/${pair.provider}`),
     ['claude-code/anthropic', 'claude-code/openrouter', 'claude-code/zai', 'codex/openai'],
@@ -242,7 +250,8 @@ test('the dialog shows a pair that cannot be picked greyed out with the reason, 
   assert.match(markup, />Codex</);
   assert.match(markup, /agents-where agents-where-off/);
   assert.match(markup, /The team’s runner offers it with your own Z\.AI key, which you have not stored yet\./);
-  assert.match(markup, /Organization default \(claude-sonnet-5-5\)/);
+  // The default entry is the runner's, with the model it likely gets.
+  assert.match(markup, /The runner’s default \(claude-sonnet-5-5\)/);
   // The pair picked stays selectable; the others that cannot be picked are disabled.
   assert.equal((markup.match(/type="radio"[^>]*disabled=""/g) ?? []).length, 2, markup);
 });
@@ -334,6 +343,7 @@ test('every phrase of the picker and of the defaults has its Polish, with the sa
     'Default removed',
     'Engine',
     'Model provider',
+    'The runner’s default',
   ];
   const holes = (text: string) => [...text.matchAll(/\{\w+\}/g)].map((found) => found[0]).sort();
 
@@ -361,8 +371,8 @@ test('the launch form orders the run with the pair picked, holds Start for one t
   const dialog = readFileSync(new URL('../../web/runs.tsx', import.meta.url), 'utf8');
   const module = readFileSync(new URL('../../web/index.tsx', import.meta.url), 'utf8');
 
-  // What the run is ordered with is what the picker shows: the engine, the provider and the model.
-  assert.ok(dialog.includes('...(inCode ? choiceBody(choice, defaults.data ?? undefined) : {})'));
+  // What the run is ordered with is what the picker shows: the engine, the provider, and the model when one is picked.
+  assert.ok(dialog.includes('...(inCode ? choiceBody(choice) : {})'));
   // A pair that cannot be picked (no runner offers it, or the key is missing) keeps Start disabled.
   assert.ok(dialog.includes('const blocked = inCode && pickedOption !== undefined && !pickedOption.available;'));
   assert.ok(dialog.includes('disabled={busy || needsInstructions || blocked}'));

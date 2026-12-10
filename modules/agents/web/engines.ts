@@ -92,7 +92,7 @@ const SUPPORTED: { engine: AgentEngine; provider: AgentProvider }[] = [
   { engine: 'codex', provider: 'openai' },
 ];
 
-/** What a run that asks for nothing is: Claude Code with Anthropic, with the pair's default model. */
+/** What a run that asks for nothing is: Claude Code with Anthropic, with the runner's default model. */
 export const FALLBACK_CHOICE: AgentRunChoice = { engine: 'claude-code', provider: 'anthropic', model: null };
 
 /** The pairs to pick from: the server's, or the supported ones until they come. */
@@ -251,17 +251,22 @@ export function engineModels(engine: AgentEngine, provider: AgentProvider, model
   return models.filter((model) => engineTakesModel(engine, provider, model.id));
 }
 
-/** The model a run for the pair gets when none is picked (`AgentRunPair::default_model`). */
+/**
+ * The model a run for the pair likely gets when none is picked (`AgentRunPair::default_model`), shown
+ * by the picker; the run names none, and the runner picks it.
+ */
 export function pairDefaultModel(defaults: Pick<AgentRunDefaults, 'pairs'> | undefined, choice: Pick<AgentRunChoice, 'engine' | 'provider'>): string | undefined {
   return defaults?.pairs.find((pair) => samePair(pair, choice))?.defaultModel;
 }
 
 /**
- * What the run is ordered with: the engine and provider picked, and the model picked, else the
- * pair's default, written out so that the run names the model the picker showed.
+ * What the run is ordered with: the engine and provider picked, and the model only when one was
+ * picked, or named by the default the picker started from. Left at the runner's default, the run
+ * names none, so the runner chooses it as for every run before TEAM-39: the provider's default, for
+ * Anthropic the runner's own, for Codex the engine's.
  */
-export function choiceBody(choice: AgentRunChoice, defaults: Pick<AgentRunDefaults, 'pairs'> | undefined): { engine: AgentEngine; provider: AgentProvider; model: string | null } {
-  return { engine: choice.engine, provider: choice.provider, model: choice.model ?? pairDefaultModel(defaults, choice) ?? null };
+export function choiceBody(choice: AgentRunChoice): { engine: AgentEngine; provider: AgentProvider; model: string | null } {
+  return { engine: choice.engine, provider: choice.provider, model: choice.model ?? null };
 }
 
 /** The engines a runner announced, for a line about it: "Claude Code (Anthropic, Z.AI), Codex (OpenAI)". */

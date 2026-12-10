@@ -463,7 +463,7 @@ text_enum!(
 );
 
 /// An engine, a provider and a model to order a run in code with (TEAM-39). A null model is the
-/// pair's default (`AgentRunPair::default_model`).
+/// runner's default: the run names none (`AgentRunPair::default_model` is the one it likely gets).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]

@@ -17,7 +17,7 @@ type EngineFieldsProps = {
   options?: PairOption[];
   value: AgentRunChoice;
   onChange: (choice: AgentRunChoice) => void;
-  /** The model the pair gets when none is picked. */
+  /** The model the pair likely gets when none is picked: the run then names none, and the runner picks it. */
   defaultModel: string | undefined;
   /** The provider's models, before they are narrowed to what the engine can use. */
   models: AgentModel[];
@@ -112,6 +112,7 @@ export function EngineFields({ pairs, options, value, onChange, defaultModel, mo
           models={engineModels(value.engine, value.provider, models)}
           value={value.model}
           orgDefault={defaultModel}
+          defaultLabel={t('The runner’s default')}
           onChange={(model) => onChange({ ...value, model })}
           onRefresh={onRefresh}
           refreshing={refreshing}

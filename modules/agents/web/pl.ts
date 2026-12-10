@@ -346,6 +346,7 @@ export const polish: Record<string, string> = {
   'USD per 1M tokens: input / output': 'USD za 1M tokenów: wejście / wyjście',
   'How many tokens the model reads at once': 'Liczba tokenów, które model czyta naraz',
   'Organization default': 'Domyślny model organizacji',
+  'The runner’s default': 'Domyślny model runnera',
   default: 'domyślny',
   'Search by name, id or vendor': 'Szukaj po nazwie, identyfikatorze lub producencie',
   Vendor: 'Producent',

@@ -1277,7 +1277,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
         repo: inCode ? repository : null,
         shared: inCode && shared && !chosen,
         onRunner: inCode ? (chosen?.id ?? null) : null,
-        ...(inCode ? choiceBody(choice, defaults.data ?? undefined) : {}),
+        ...(inCode ? choiceBody(choice) : {}),
       });
       onStarted();
       onClose();
