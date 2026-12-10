@@ -1084,6 +1084,7 @@ impl Core {
             run_id: None,
             prompt: policy::first_prompt(new.kind, Some((&view.issue, project)), &key, &view.issue.row.summary, &new.instructions),
             engine: None,
+            provider: None,
         };
         let run = self.create_run(&key, new.kind, &seed.instructions, &model, &Self::repo_name(&repo));
         let thread = self.runtime().enqueue(&seed)?;
@@ -1771,6 +1772,8 @@ impl Core {
     fn identity(&self) -> CoreResult<RunnerIdentity> {
         let settings = self.settings();
         let version = env!("CARGO_PKG_VERSION").to_string();
+        // The engines it has a helper for: only runs for one of them are offered to it.
+        let engines = self.runtime().engines();
 
         // A headless runner clones what a run names, so it works for the projects it was
         // told to, or for all of them; the desktop app works for those it has a clone of.
@@ -1784,6 +1787,7 @@ impl Core {
                 interactive: false,
                 pinned_only: false,
                 shared: headless.shared,
+                engines,
             });
         }
 
@@ -1801,6 +1805,7 @@ impl Core {
             interactive: true,
             pinned_only: false,
             shared: false,
+            engines,
         })
     }
 
@@ -2016,6 +2021,7 @@ impl Core {
             run_id: Some(run.id),
             prompt: policy::first_prompt(kind, Some((&issue, project.as_ref())), &issue.row.key, &issue.row.summary, &run.instructions),
             engine: run.engine.clone().filter(|engine| !engine.trim().is_empty()),
+            provider: run.provider.clone().filter(|provider| !provider.trim().is_empty()),
         };
         let thread = self.runtime().enqueue(&seed)?;
 

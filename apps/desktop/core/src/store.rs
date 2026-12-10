@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS thread (
     created_at TEXT NOT NULL,
     started_at TEXT,
     finished_at TEXT,
-    engine TEXT
+    engine TEXT,
+    provider TEXT
 );
 CREATE TABLE IF NOT EXISTS thread_event (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -200,6 +201,9 @@ pub struct ThreadSeed {
     pub prompt: String,
     /// The engine the run names; none: the default engine (`protocol::DEFAULT_ENGINE`).
     pub engine: Option<String>,
+    /// The provider the run asked its engine to use (docs/agent-runs.md); none: the engine's own.
+    /// Kept so that every turn is started with it once the helper takes a provider (TEAM-36).
+    pub provider: Option<String>,
 }
 
 /// The parts of a thread only the core needs.
@@ -216,10 +220,12 @@ pub struct ThreadPrivate {
     pub answers_seen: i64,
     /// The engine every turn of the thread runs on; none: the default engine.
     pub engine: Option<String>,
+    /// The provider every turn of the thread uses; none: the engine's own.
+    pub provider: Option<String>,
 }
 
 /// Columns newer than the first files: (table, column, definition).
-const ADDED_COLUMNS: &[(&str, &str, &str)] = &[("thread", "wanted_base", "TEXT"), ("thread", "engine", "TEXT")];
+const ADDED_COLUMNS: &[(&str, &str, &str)] = &[("thread", "wanted_base", "TEXT"), ("thread", "engine", "TEXT"), ("thread", "provider", "TEXT")];
 
 pub struct Store {
     connection: Mutex<Connection>,
@@ -306,8 +312,8 @@ impl Store {
 
             db.execute(
                 "INSERT INTO thread (issue_key, issue_summary, issue_type, project_key, kind, instructions, model, repo_id, repo_path, wanted_branch,
-                                     wanted_base, state, origin, run_id, first_prompt, created_at, engine)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12, ?13, ?14, ?15, ?16)",
+                                     wanted_base, state, origin, run_id, first_prompt, created_at, engine, provider)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'queued', ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     seed.issue_key,
                     seed.issue_summary,
@@ -325,6 +331,7 @@ impl Store {
                     seed.prompt,
                     now(),
                     seed.engine,
+                    seed.provider,
                 ],
             )?;
             db.last_insert_rowid()
@@ -372,7 +379,7 @@ impl Store {
 
     pub fn thread_private(&self, id: i64) -> CoreResult<ThreadPrivate> {
         Ok(self.db().query_row(
-            "SELECT issue_type, wanted_branch, wanted_base, first_prompt, next_prompt, run_sent, answers_seen, engine FROM thread WHERE id = ?1",
+            "SELECT issue_type, wanted_branch, wanted_base, first_prompt, next_prompt, run_sent, answers_seen, engine, provider FROM thread WHERE id = ?1",
             [id],
             |row| {
                 Ok(ThreadPrivate {
@@ -384,6 +391,7 @@ impl Store {
                     run_sent: json_column(row.get(5)?),
                     answers_seen: row.get(6)?,
                     engine: row.get(7)?,
+                    provider: row.get(8)?,
                 })
             },
         )?)
@@ -629,13 +637,14 @@ mod tests {
             run_id: None,
             prompt: "Do it".to_string(),
             engine: None,
+            provider: None,
         }
     }
 
     #[test]
     fn a_thread_keeps_the_engine_its_run_named_also_in_a_file_from_before_engines() {
         let connection = Connection::open_in_memory().unwrap();
-        let older = SCHEMA.replace("    finished_at TEXT,\n    engine TEXT\n", "    finished_at TEXT\n");
+        let older = SCHEMA.replace("    finished_at TEXT,\n    engine TEXT,\n    provider TEXT\n", "    finished_at TEXT\n");
 
         assert_ne!(older, SCHEMA);
         connection.execute_batch(&older).unwrap();
@@ -650,6 +659,28 @@ mod tests {
 
         assert_eq!(store.thread_private(plain.id).unwrap().engine, None);
         assert_eq!(store.thread_private(named.id).unwrap().engine.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn a_thread_keeps_the_provider_its_run_asked_for_also_in_a_file_from_before_providers() {
+        let connection = Connection::open_in_memory().unwrap();
+        let older = SCHEMA.replace("    engine TEXT,\n    provider TEXT\n", "    engine TEXT\n");
+
+        assert_ne!(older, SCHEMA);
+        connection.execute_batch(&older).unwrap();
+
+        let store = Store::prepared(connection).unwrap();
+        let plain = store.add_thread(&seed(&store, "WEB-1")).unwrap();
+        let mut asked = seed(&store, "WEB-2");
+
+        asked.engine = Some("codex".to_string());
+        asked.provider = Some("openai".to_string());
+
+        let asked = store.add_thread(&asked).unwrap();
+        let kept = store.thread_private(asked.id).unwrap();
+
+        assert_eq!(store.thread_private(plain.id).unwrap().provider, None);
+        assert_eq!((kept.engine.as_deref(), kept.provider.as_deref()), (Some("codex"), Some("openai")));
     }
 
     #[test]

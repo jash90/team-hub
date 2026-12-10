@@ -98,6 +98,11 @@ export function vendorLabel(vendor: string): string {
   return VENDOR_LABELS[vendor] ?? vendor.replace(/-/g, ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
+/** A provider's name, as it writes itself ("OpenAI", "Z.AI"). */
+export function providerLabel(provider: AgentProvider): string {
+  return vendorLabel(PROVIDER_VENDORS[provider]);
+}
+
 /** The vendors of the models, each with how many models it has, the one with most first. */
 export function vendorsOf(models: AgentModel[], provider: AgentProvider): { vendor: string; label: string; count: number }[] {
   const counts = new Map<string, number>();

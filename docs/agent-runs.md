@@ -31,6 +31,9 @@ type RunKind =
 type RunState = 'queued' | 'claimed' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled';
 // waiting = the run needs a person: a question to answer or a proposal to decide.
 
+type Engine = 'claude-code' | 'codex';                     // what a runner carries a run out with
+type Provider = 'anthropic' | 'openai' | 'openrouter' | 'zai'; // whose models it uses
+
 type AgentRun = {
   id: number;
   issueKey: string | null;     // null: a project's run (intake) until it is given the issue it made
@@ -45,7 +48,11 @@ type AgentRun = {
   runnerId: string | null;     // who carries it out: "server", or a runner's id
   runnerName: string | null;   // "Server", "Desktop · Bartek's MacBook"
   model: string | null;
-  provider: 'anthropic' | 'openai' | 'openrouter' | 'zai' | null; // whose model the server asked; null for a runner's run
+  engine: Engine;              // 'claude-code' for a run that asked for none
+  provider: Provider | null;   // the server's run: whom the server asked; else the provider the run
+                               // asked its engine to use; null: none asked (Claude Code: Anthropic)
+  engineUnserved: boolean;     // queued for an engine and provider that no connected runner it
+                               // would be given to announces
   repo: string | null;         // "owner/name", for work in code
   branch: string | null;
   pullRequestUrl: string | null;
@@ -100,6 +107,7 @@ type AgentRunner = {
   version: string;
   lastSeenAt: string;
   online: boolean;             // seen in the last two minutes
+  engines: { engine: Engine; providers: Provider[] }[]; // what it announced; see "Engines"
 };
 ```
 
@@ -138,8 +146,8 @@ nothing and records a `tool` event "Found existing issues" with
 
 | Request | Answer |
 |---|---|
-| `POST /issues/{key}/runs` `{ kind, instructions?, model?, repo?, shared? }` | `AgentRun` (needs edit access to the project); 400 for `intake` |
-| `POST /projects/{key}/runs` `{ kind: 'intake', instructions, model?, parentKey? }` | `AgentRun` (needs edit access to the project); 400 for a kind that works on an issue, empty instructions, or a `parentKey` that is not an epic of the project; 409 when the provider of `intake` (its own, else the default: see "A provider and model per activity") has no key, the server has spent its cap, or does not take `intake` (an administrator turned it off) |
+| `POST /issues/{key}/runs` `{ kind, instructions?, model?, repo?, shared?, engine?, provider?, onRunner? }` | `AgentRun` (needs edit access to the project); 400 for `intake`, for an engine and provider that do not work together (see "Engines"), and for an `onRunner` that does not announce them |
+| `POST /projects/{key}/runs` `{ kind: 'intake', instructions, model?, parentKey? }` | `AgentRun` (needs edit access to the project); 400 for a kind that works on an issue, empty instructions, a `parentKey` that is not an epic of the project, or an engine or provider (the server runs none); 409 when the provider of `intake` (its own, else the default: see "A provider and model per activity") has no key, the server has spent its cap, or does not take `intake` (an administrator turned it off) |
 | `GET /issues/{key}/runs` | `AgentRun[]`, newest first |
 | `GET /runs?state=&mine=true&project=&withoutIssue=true&limit=` | `AgentRun[]` the caller may see: runs on issues, or with `withoutIssue=true` only a project's runs |
 | `GET /runs/{id}` | `AgentRunDetail` |
@@ -182,19 +190,65 @@ A runner authenticates with an API token and acts as that person.
 
 | Request | Answer |
 |---|---|
-| `POST /runners/heartbeat` `{ runnerId, name, kinds, projects?, version }` | `{ ok: true }`; call every 30–60 s |
-| `POST /runs/claim` `{ runnerId, kinds, projects?, runId? }` | `AgentRunDetail` of the oldest matching queued run, now `claimed` by this runner; `null` when there is none. With `runId`, that run or nothing. A run is offered to the requester's own runners, or to anyone's when it is `shared`. A project's run (no issue) is never offered. |
-| `POST /issues/{key}/runs` `{ …, runnerId }` | `AgentRun` created already `claimed` by the caller's own runner (which must have sent a heartbeat), for a runner that starts its own work: no other runner can take it in between. |
+| `POST /runners/heartbeat` `{ runnerId, name, kinds, projects?, version, engines? }` | `{ ok: true }`; call every 30–60 s. `engines`: see "Engines" |
+| `POST /runs/claim` `{ runnerId, kinds, projects?, runId? }` | `AgentRunDetail` of the oldest matching queued run, now `claimed` by this runner; `null` when there is none. With `runId`, that run or nothing. A run is offered to the requester's own runners, or to anyone's when it is `shared`, and only when the runner's last heartbeat announced the run's engine with its provider. A project's run (no issue) is never offered. |
+| `POST /issues/{key}/runs` `{ …, runnerId }` | `AgentRun` created already `claimed` by the caller's own runner (which must have sent a heartbeat announcing the run's engine and provider; 400 otherwise), for a runner that starts its own work: no other runner can take it in between. |
 | `POST /runs/{id}/events` `{ kind, text, data? }` | `{ id }` — a `question` puts the run in `waiting`. An `answer` is what the person said to the agent in the runner's own app, recorded as said by them; it answers no pending question (409 then: use `POST /runs/{id}/answer`). |
 | `POST /runs/{id}/proposals` `{ kind, payload }` | `AgentProposal` |
 | `PATCH /runs/{id}` `{ state?, summary?, branch?, pullRequestUrl?, model?, inputTokens?, outputTokens?, costUsd? }` | `AgentRun` — read `cancelRequested` from the answer and stop when it is set |
 | `POST /proposals/{id}/settle` `{ approve, note?, result? }` | `AgentRunDetail` — for a `push` or `pull_request` of a run this runner holds: done (with `{ commit }` or `{ url }`) or declined, recorded as the person's decision. Allowed after the run has ended. |
 | `GET /runs/{id}` | `AgentRunDetail` — where answers and decisions show up |
 
+The claimed run's `engine` and `provider` say what to start: the runner starts the engine's
+helper (`StartThread.engine`, docs/sidecar-protocol.md) and keeps both for every turn.
+
 Only the runner that claimed a run may write to it. A claimed run whose runner has not been
 heard from for ten minutes goes back to `queued`. Once a run has ended, writes answer 409,
 with one exception: its runner may still `PATCH` `branch` and `pullRequestUrl`, because the
 push and the pull request usually happen after a person has looked at the result.
+
+## Engines
+
+A run asks for an `engine`, the program a runner carries it out with, and a `provider`, whose
+models that engine uses (TEAM-33). Both are optional: a run that asks for neither is Claude Code
+with Anthropic, which is what every run was before engines, and a run that names only the engine
+gets the engine's own provider (Codex: OpenAI). The pairs that work are those
+docs/engines-and-providers.md supports: Claude Code with Anthropic, Z.AI or OpenRouter, and Codex
+with OpenAI; any other is refused with 400 when the run is started, because no runner could take
+it. Retry starts a run again with the engine and provider it asked for.
+
+A runner announces on its heartbeat what it runs: `engines` is a list whose entries are an
+engine's id (`"codex"`: with the engine's own provider) or `{ id, providers }`. Entries this
+server does not know are dropped, not refused. A runner whose heartbeat has no `engines`, a runner
+from before engines, runs Claude Code with Anthropic; every heartbeat replaces what the last one
+said. `AgentRunner.engines` shows what was announced. A shared runner works with the requester's
+own model key, and the only one a person stores is for Anthropic, so it is taken to announce
+Claude Code with Anthropic alone, whatever else it says, until there is a key per provider
+(TEAM-34).
+
+Every way a queued run is taken checks the pair:
+
+- `POST /runs/claim` offers a runner only runs whose engine and provider its last heartbeat
+  announced;
+- a run sent to a runner by name (`onRunner`), and one started already claimed by the caller's own
+  runner (`runnerId`), are refused with 400 when that runner does not announce them;
+- the server runs no engine: it carries out only runs that asked for none;
+- an MCP client announces no engine either: it takes only runs that asked for none.
+  `list_my_runs` lists the others with `takeable: false`, and taking one answers with the reason.
+
+A queued run for an engine and provider that no runner connected now announces (seen in the last
+two minutes) among those a claim would hand it to (not one that takes only runs sent to it by name,
+somebody else's for a run not shared, one of other kinds or projects; for a run sent by name, that
+runner, also for Claude Code with Anthropic) has `engineUnserved: true`, and the web says
+"No runner supports the Codex engine with OpenAI right now", or for a run sent by name to a
+connected runner, that this runner does not announce the engine. It stays queued and is taken as
+soon as such a runner claims.
+
+`provider` on a run the server carried out is still whom the server asked; while the server holds
+a run, and after, that is what it shows. A runner that takes a run keeps the provider the run asked
+for, and the run's model when it can be that provider's (an OpenRouter id is `vendor/model`, one
+another provider lists is that provider's); a model of another provider is dropped and the runner
+picks its own.
 
 ## Live
 
@@ -211,8 +265,8 @@ a coding agent can use directly.
 ## Headless runners
 
 A runner that has nobody at it (a container, a server) says so on every heartbeat:
-`{ runnerId, name, kinds, projects?, version, interactive: false }` (`interactive` defaults
-to true: the desktop app). `AgentRunner.interactive` reports it.
+`{ runnerId, name, kinds, projects?, version, engines?, interactive: false }` (`interactive`
+defaults to true: the desktop app). `AgentRunner.interactive` reports it.
 
 For a run held by a headless runner, the web is where things are decided:
 

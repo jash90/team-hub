@@ -67,13 +67,18 @@ pub struct RunnerIdentity {
     pub pinned_only: bool,
     /// True: the team's runner, which works with each person's own keys.
     pub shared: bool,
+    /// The engines it has a helper for (docs/agent-runs.md): the server offers it only runs for
+    /// one of them, each with the engine's own provider (Claude Code with Anthropic, Codex with
+    /// OpenAI) until the helpers take others (TEAM-36).
+    pub engines: Vec<String>,
 }
 
 impl RunnerIdentity {
-    /// The heartbeat's body. What the desktop app sends stays as it always was; `interactive`
-    /// is said only when it is false, and `projects` is left out when there is no list.
+    /// The heartbeat's body. What the desktop app sends stays as it always was, with its engines
+    /// added; `interactive` is said only when it is false, and `projects` is left out when there
+    /// is no list.
     fn announcement(&self) -> Value {
-        let mut body = json!({ "runnerId": self.id, "name": self.name, "kinds": self.kinds, "version": self.version });
+        let mut body = json!({ "runnerId": self.id, "name": self.name, "kinds": self.kinds, "version": self.version, "engines": self.engines });
 
         if let Some(projects) = &self.projects {
             body["projects"] = json!(projects);

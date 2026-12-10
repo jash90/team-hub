@@ -27,7 +27,8 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "list_my_runs",
             description: "List the agent runs waiting for you: work on issues that someone asked an AI agent to do and that you can take, and \
-                          runs you have taken and not finished. Each has the issue key, the kind of work and the requester's instructions.",
+                          runs you have taken and not finished. Each has the issue key, the kind of work and the requester's instructions. \
+                          A queued run with takeable false is for another engine or provider than Claude Code with Anthropic: leave it to a runner.",
             input_schema: schema(json!({}), &[]),
             read_only: true,
         },
@@ -99,6 +100,8 @@ fn brief(run: &AgentRun, caller: &AuthUser) -> Value {
         "state": run.state,
         "instructions": run.instructions,
         "repo": run.repo,
+        "engine": run.engine,
+        "provider": run.provider,
         "takenBy": run.runner_name,
         "requestedByYou": run.requested_by == caller.id,
         "cancelRequested": run.cancel_requested,
@@ -111,6 +114,18 @@ fn mine(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<RunRow> {
 
     // A project's run is the server's; an MCP client does not take it over.
     if row.run.state == AgentRunState::Queued && row.issue_id.is_some() && (row.run.requested_by == user.id || row.run.shared) {
+        // An MCP client announces no engine: like a runner from before engines, it takes only
+        // runs for Claude Code with Anthropic (TEAM-33).
+        if !row.asks_default_engine() {
+            let (engine, provider) = row.engine();
+
+            return Err(ApiError::conflict(format!(
+                "This run is for the {} engine with {}; an MCP client takes only runs for Claude Code with Anthropic",
+                engine.name(),
+                runs::provider_name(provider)
+            )));
+        }
+
         runs::hold(tx, id, &format!("mcp-{}", user.id), &format!("MCP · {}", user.name), Some(user.id))?;
     }
 
@@ -156,7 +171,21 @@ fn list_my_runs(app: &App, user: &AuthUser) -> ApiResult<Value> {
          ORDER BY r.id LIMIT 50"
     );
 
-    app.read(|connection| Ok(runs::rows(connection, &tail, params)?.iter().map(|row| brief(&row.run, user)).collect()))
+    app.read(|connection| {
+        Ok(runs::rows(connection, &tail, params)?
+            .iter()
+            .map(|row| {
+                let mut brief = brief(&row.run, user);
+
+                // A queued run for another engine or provider is listed, but not this client's to take.
+                if row.run.state == AgentRunState::Queued {
+                    brief["takeable"] = json!(row.asks_default_engine());
+                }
+
+                brief
+            })
+            .collect())
+    })
 }
 
 fn get_run(app: &App, user: &AuthUser, input: RunInput) -> ApiResult<Value> {

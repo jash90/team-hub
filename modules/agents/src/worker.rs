@@ -104,7 +104,9 @@ impl Dispatcher {
     /// and cap, and each kind of run may have a provider of its own (TEAM-12), so a kind whose
     /// provider has no key, an organization with its cap spent, or one whose settings cannot be
     /// read, waits without holding up the others; one with a run in progress waits for it to end.
-    /// The runs of an organization that is to be deleted (TEAM-63) wait: it can only be read.
+    /// The runs of an organization that is to be deleted (TEAM-63) wait: it can only be read. The
+    /// server runs no engine: a run that asked for one, or for a provider (`RunRow::asks_default_engine`),
+    /// waits for a runner that announces it (TEAM-33).
     /// Choosing and claiming happen under one lock, so two slots never take runs of one organization.
     fn take(&self) -> ApiResult<Option<(RunRow, ServerSetup, Slot<'_>)>> {
         let app = &self.app;
@@ -118,7 +120,8 @@ impl Dispatcher {
             query_all(
                 connection,
                 "SELECT DISTINCT p.org_id FROM agent_run r JOIN project p ON p.id = r.project_id
-                 WHERE r.state = 'queued' AND r.repo IS NULL AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL)",
+                 WHERE r.state = 'queued' AND r.repo IS NULL AND r.engine = 'claude-code' AND r.engine_provider IS NULL
+                   AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL)",
                 [],
                 |row| row.get(0),
             )
@@ -148,7 +151,8 @@ impl Dispatcher {
                     connection,
                     &format!(
                         "SELECT r.id, r.kind FROM agent_run r JOIN project p ON p.id = r.project_id
-                         WHERE r.state = 'queued' AND r.repo IS NULL AND p.org_id = ? AND r.kind IN ({}) ORDER BY r.id LIMIT 1",
+                         WHERE r.state = 'queued' AND r.repo IS NULL AND r.engine = 'claude-code' AND r.engine_provider IS NULL
+                           AND p.org_id = ? AND r.kind IN ({}) ORDER BY r.id LIMIT 1",
                         hub_app::db::placeholders(kinds.len())
                     ),
                     rusqlite::params_from_iter(params),

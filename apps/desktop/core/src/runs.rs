@@ -145,6 +145,11 @@ pub struct AgentRun {
     /// no engines: the default one. This runner refuses a run for an engine it has no helper for.
     #[serde(default)]
     pub engine: Option<String>,
+    /// The provider the run asked its engine to use (docs/agent-runs.md); none, as from a server
+    /// that knows no engines or for a run that asked none: the engine's own (Anthropic for Claude
+    /// Code). The thread keeps it for its turns.
+    #[serde(default)]
+    pub provider: Option<String>,
     #[serde(default)]
     pub repo: Option<String>,
     #[serde(default)]
