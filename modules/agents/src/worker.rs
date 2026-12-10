@@ -281,7 +281,7 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
     // merely because another caller is fetching it right now.
     let catalog = if setup.provider.catalog { openrouter::catalog_waiting(app, &setup.api_url).ok() } else { None };
     let chosen: Model = setup.model_for(row.run.model.as_deref(), catalog.as_ref().map(|catalog| catalog.as_slice()))?;
-    let client = ModelClient::new(setup.provider, &setup.api_url, &setup.api_key, model::timeout(kind)).with_referer(setup.referer.clone());
+    let client = ModelClient::new(setup.provider, &setup.api_url, &setup.api_key, model::timeout(kind), &app.config.outbound).with_referer(setup.referer.clone());
     let max_steps = model::max_steps(kind);
 
     app.write(actor(), |tx| {

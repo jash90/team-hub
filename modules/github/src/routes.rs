@@ -99,9 +99,16 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(input): Json<
     require_operator(&user)?;
 
     app.run(move |app| {
+        // Checked before the transaction: it may wait for the name to be looked up.
+        let api_url = input.api_url.as_deref().filter(|url| !url.trim().is_empty()).map(clean_api_url).transpose()?;
+
+        if let Some(url) = &api_url {
+            app.config.outbound.check_url(url)?;
+        }
+
         app.db.write(|tx| {
-            if let Some(url) = input.api_url.as_deref().filter(|url| !url.trim().is_empty()) {
-                set_setting(tx, API_URL_SETTING, &clean_api_url(url)?)?;
+            if let Some(url) = &api_url {
+                set_setting(tx, API_URL_SETTING, url)?;
             }
 
             settings(tx)

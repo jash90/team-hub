@@ -75,6 +75,8 @@ async fn put_settings(State(app): State<App>, user: AuthUser, Json(update): Json
 
     app.run(move |app| {
         let base_url = if update.base_url.trim().is_empty() { String::new() } else { clean_base_url(&update.base_url)? };
+        // Before the transaction: it may wait for the name to be looked up.
+        app.config.outbound.check_url(&base_url)?;
         let email = update.email.as_deref().unwrap_or("").trim().to_string();
         let token = update.token.as_deref().map(str::trim).filter(|token| !token.is_empty());
 

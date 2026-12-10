@@ -100,3 +100,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 http-body-util = { version = "0.1", features = ["channel"] }
 base64 = "0.23"
 ring = "0.17"
+
+[[test]]
+name = "private_addresses"
+required-features = ["github", "jira", "confluence", "agents"]

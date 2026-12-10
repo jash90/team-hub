@@ -23,6 +23,7 @@ pub mod openrouter;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use hub_app::outbound::{self, Outbound};
 use hub_app::{ApiError, ApiResult};
 use serde_json::Value;
 
@@ -447,15 +448,17 @@ fn too_slow(timeout: Duration) -> ApiError {
 }
 
 impl ModelClient {
-    pub fn new(provider: &'static ProviderInfo, api_url: &str, key: &str, timeout: Duration) -> Self {
-        let config = ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).build();
+    /// Every connection, redirects included, goes only where `outbound` lets it: never to the
+    /// server's own network unless the operator allows it.
+    pub fn new(provider: &'static ProviderInfo, api_url: &str, key: &str, timeout: Duration, outbound: &Outbound) -> Self {
+        let config = ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false);
         let base = api_url.trim_end_matches('/');
         let url = match provider.wire {
             Wire::Messages => format!("{base}/v1/messages"),
             Wire::ChatCompletions(_) => format!("{base}/chat/completions"),
         };
 
-        Self { agent: ureq::Agent::new_with_config(config), url, key: key.to_string(), timeout, wire: &provider.wire, referer: None }
+        Self { agent: outbound.agent(config), url, key: key.to_string(), timeout, wire: &provider.wire, referer: None }
     }
 
     /// The instance's public address, for a provider that is told where requests come from.
@@ -521,6 +524,11 @@ impl ModelClient {
                 Ok(response) => response,
                 Err(ureq::Error::Timeout(_)) => return Err(too_slow(self.timeout)),
                 Err(error) => {
+                    // Refused before it was sent: asking again would be refused again.
+                    if let Some(refused) = outbound::refusal(&error) {
+                        return Err(refused);
+                    }
+
                     failure = format!("unreachable: {error}");
                     std::thread::sleep(base * 2u32.pow(attempt));
                     continue;
@@ -662,6 +670,23 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_on_the_servers_own_network_is_refused_at_once_and_not_reached() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        listener.set_nonblocking(true).expect("non-blocking");
+        let address = format!("http://{}", listener.local_addr().expect("an address"));
+
+        for provider in &PROVIDERS {
+            let client = ModelClient::new(provider, &address, "sk-test", Duration::from_secs(5), &Outbound::strict());
+            let started = std::time::Instant::now();
+            let error = client.send(&provider.fallback_model(), "system", &[], &[Message::user("hello")], 100).err().expect("refused");
+
+            assert_eq!(error.message, hub_app::outbound::INTERNAL_ADDRESS, "{}", provider.name);
+            assert!(started.elapsed() < Duration::from_secs(1), "{}: not tried again", provider.name);
+            assert!(listener.accept().is_err(), "{}: nothing connected", provider.name);
+        }
+    }
+
+    #[test]
     fn an_answer_that_does_not_come_in_time_is_not_asked_for_again() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let address = format!("http://{}", listener.local_addr().expect("an address"));
@@ -680,7 +705,7 @@ mod tests {
 
         for provider in &PROVIDERS {
             let before = accepted.load(Ordering::SeqCst);
-            let client = ModelClient::new(provider, &address, "sk-test", Duration::from_secs(1));
+            let client = ModelClient::new(provider, &address, "sk-test", Duration::from_secs(1), &Outbound::for_tests());
             let error = client.send(&provider.fallback_model(), "system", &[], &[Message::user("hello")], 100).err().expect("no answer");
 
             assert_eq!(error.message, "The model did not answer within 1 seconds");

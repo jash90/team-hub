@@ -9,6 +9,7 @@ use std::time::Duration;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc};
 use hub_app::app::get_setting;
 use hub_app::db::now_iso;
+use hub_app::outbound::{self, Outbound};
 use hub_app::services::orgs::project_org;
 use hub_app::{Actor, ApiError, ApiResult, App};
 use hub_core::dev::CheckState;
@@ -248,10 +249,12 @@ fn run_state(run: &Value) -> CheckState {
 }
 
 impl GithubClient {
-    pub fn new(api_url: String, token: Option<String>) -> Self {
-        let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build();
+    /// Every connection, redirects included, goes only where `outbound` lets it: never to the
+    /// server's own network unless the operator allows it.
+    pub fn new(api_url: String, token: Option<String>, outbound: &Outbound) -> Self {
+        let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false);
 
-        Self { agent: ureq::Agent::new_with_config(config), api_url, token, holder: None }
+        Self { agent: outbound.agent(config), api_url, token, holder: None }
     }
 
     /// The same client, its answers kept for `identity` and its calls held back while that
@@ -266,12 +269,12 @@ impl GithubClient {
     /// As the person `user_id`, with the token of the GitHub account they linked
     /// (`link::user_token`): what is done through it is theirs on GitHub.
     pub fn for_user(app: &App, user_id: Id, token: String) -> ApiResult<Self> {
-        Ok(Self::new(api_url(app)?, Some(token)).held_by(app, TokenIdentity::User(user_id)))
+        Ok(Self::new(api_url(app)?, Some(token), &app.config.outbound).held_by(app, TokenIdentity::User(user_id)))
     }
 
     pub fn for_repo(app: &App, repo: &GithubRepo) -> ApiResult<Self> {
         match app.read(|connection| installation_of(connection, repo))? {
-            Some(installation) => Ok(Self::new(api_url(app)?, Some(crate::app::installation_token(app, installation)?))
+            Some(installation) => Ok(Self::new(api_url(app)?, Some(crate::app::installation_token(app, installation)?), &app.config.outbound)
                 .held_by(app, TokenIdentity::Installation(installation))),
             None => Err(ApiError::conflict(format!("No GitHub App installation of this organization reaches {}", repo.full_name))),
         }
@@ -333,7 +336,7 @@ impl GithubClient {
                     std::thread::sleep(Duration::from_millis(300 * u64::from(attempt)));
                     continue;
                 }
-                Err(error) => return Err(ApiError::upstream(format!("GitHub is unreachable: {error}"))),
+                Err(error) => return Err(outbound::refusal(&error).unwrap_or_else(|| ApiError::upstream(format!("GitHub is unreachable: {error}")))),
             };
             let status = response.status().as_u16();
             let answered = AnswerHeaders::read(response.headers());
@@ -860,6 +863,17 @@ mod tests {
 
     fn at(text: &str) -> DateTime<Utc> {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn a_github_address_on_the_servers_own_network_is_refused_and_not_reached() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let error = GithubClient::new(address, Some("ghp_token".to_string()), &Outbound::strict()).get("/user").unwrap_err();
+
+        assert_eq!(error.message, outbound::INTERNAL_ADDRESS);
+        assert!(listener.accept().is_err(), "nothing connected");
     }
 
     /// The e2e module (`scenarios::UNCONFIRMED_BY_GITHUB`) recognises this text on a pull request of

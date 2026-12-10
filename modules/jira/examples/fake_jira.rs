@@ -9,6 +9,8 @@
 //! Cloud accepts the e-mail `admin@example.com` with the token `demo-token-1234`; Server
 //! accepts `demo-token-1234` as a personal access token (no e-mail).
 //! With `kanban` the project is a team-managed one whose board has a backlog and no sprints.
+//! The team-hub that imports from it must be allowed to call this machine:
+//! `TEAM_HUB_ALLOWED_PRIVATE_HOSTS=127.0.0.1,::1`.
 
 #[path = "../tests/common/fake.rs"]
 mod fake;

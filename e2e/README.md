@@ -68,7 +68,8 @@ not launch itself.
 - They change the instance a little and put it back: an issue is created and deleted, `WEB-16`
   moves to In Progress and back. Run them against a demo instance, not one people work in.
 - `tests/intake.e2e.ts` needs no model either: `support/fake-model.ts` answers the server's
-  calls from the test process on `127.0.0.1`, so the server must run on the same machine. The
+  calls from the test process on `127.0.0.1`, so the server must run on the same machine and be
+  allowed to call it (`TEAM_HUB_ALLOWED_PRIVATE_HOSTS=127.0.0.1,::1`). The
   test points the server's agent at it (a dummy key, `intake` switched on) and puts the settings
   back after each test; an instance with a model key of its own skips it, since the key would be
   lost. The issues it makes are deleted again; its runs stay on the *AI agents* page.

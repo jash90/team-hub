@@ -11,6 +11,7 @@ use base64::Engine;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use hub_app::app::get_setting;
 use hub_app::db::{query_all, query_one};
+use hub_app::outbound;
 use hub_app::secrets::get_secret;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
@@ -142,7 +143,7 @@ pub fn as_app(app: &App) -> ApiResult<GithubClient> {
     let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
     let pem = secret(app, APP_KEY_SECRET)?;
 
-    Ok(GithubClient::new(api_url(app)?, Some(app_jwt(&pem, &registration.client_id)?)))
+    Ok(GithubClient::new(api_url(app)?, Some(app_jwt(&pem, &registration.client_id)?), &app.config.outbound))
 }
 
 type TokenCache = HashMap<(PathBuf, i64), (String, DateTime<Utc>)>;
@@ -189,7 +190,7 @@ pub fn fetch_installation(app: &App, installation: i64) -> ApiResult<Installatio
 
 /// Every repository the installation reaches, page by page.
 pub fn fetch_installation_repos(app: &App, installation: i64) -> ApiResult<Vec<InstallationRepo>> {
-    let client = GithubClient::new(api_url(app)?, Some(installation_token(app, installation)?));
+    let client = GithubClient::new(api_url(app)?, Some(installation_token(app, installation)?), &app.config.outbound);
     let mut repos = Vec::new();
 
     for page in 1..=REPO_PAGES {
@@ -227,8 +228,8 @@ pub struct UserGrant {
 pub fn revoke_grant(app: &App, access_token: &str) -> ApiResult<()> {
     let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
     let basic = STANDARD.encode(format!("{}:{}", registration.client_id, secret(app, APP_CLIENT_SECRET)?));
-    let config = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(20))).http_status_as_error(false).build();
-    let agent = ureq::Agent::new_with_config(config);
+    let config = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(20))).http_status_as_error(false);
+    let agent = app.config.outbound.agent(config);
     let response = agent
         .delete(format!("{}/applications/{}/grant", api_url(app)?, registration.client_id))
         .header("Authorization", format!("Basic {basic}"))
@@ -237,7 +238,7 @@ pub fn revoke_grant(app: &App, access_token: &str) -> ApiResult<()> {
         .header("User-Agent", "team-hub")
         .force_send_body()
         .send_json(json!({ "access_token": access_token }))
-        .map_err(|error| ApiError::upstream(format!("GitHub is unreachable: {error}")))?;
+        .map_err(|error| outbound::refusal(&error).unwrap_or_else(|| ApiError::upstream(format!("GitHub is unreachable: {error}"))))?;
 
     match response.status().as_u16() {
         204 | 404 => Ok(()),
@@ -249,14 +250,14 @@ fn token_grant(app: &App, mut body: Value) -> ApiResult<Result<UserGrant, (Strin
     let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
     body["client_id"] = json!(registration.client_id);
     body["client_secret"] = json!(secret(app, APP_CLIENT_SECRET)?);
-    let config = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(20))).http_status_as_error(false).build();
-    let agent = ureq::Agent::new_with_config(config);
+    let config = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(20))).http_status_as_error(false);
+    let agent = app.config.outbound.agent(config);
     let mut response = agent
         .post(format!("{}/login/oauth/access_token", web_url(app)?))
         .header("Accept", "application/json")
         .header("User-Agent", "team-hub")
         .send_json(body)
-        .map_err(|error| ApiError::upstream(format!("GitHub is unreachable: {error}")))?;
+        .map_err(|error| outbound::refusal(&error).unwrap_or_else(|| ApiError::upstream(format!("GitHub is unreachable: {error}"))))?;
     let status = response.status();
     let value: Value = serde_json::from_str(&response.body_mut().read_to_string().unwrap_or_default()).unwrap_or(Value::Null);
 
@@ -297,7 +298,7 @@ pub fn refresh_user_token(app: &App, refresh_token: &str) -> ApiResult<Option<Us
 
 /// The GitHub account a user token belongs to: its id and login.
 pub fn fetch_user(app: &App, user_token: &str) -> ApiResult<(i64, String)> {
-    let value = GithubClient::new(api_url(app)?, Some(user_token.to_string())).get("/user")?;
+    let value = GithubClient::new(api_url(app)?, Some(user_token.to_string()), &app.config.outbound).get("/user")?;
 
     match (value["id"].as_i64(), value["login"].as_str().filter(|login| !login.is_empty())) {
         (Some(id), Some(login)) => Ok((id, login.to_string())),
@@ -307,7 +308,7 @@ pub fn fetch_user(app: &App, user_token: &str) -> ApiResult<(i64, String)> {
 
 /// The installations of this app a person's user token can reach.
 pub fn user_installation_ids(app: &App, user_token: &str) -> ApiResult<Vec<i64>> {
-    let client = GithubClient::new(api_url(app)?, Some(user_token.to_string()));
+    let client = GithubClient::new(api_url(app)?, Some(user_token.to_string()), &app.config.outbound);
     let mut ids = Vec::new();
 
     for page in 1..=REPO_PAGES {
@@ -333,7 +334,7 @@ pub fn user_installation_ids(app: &App, user_token: &str) -> ApiResult<Vec<i64>>
 pub fn check_manages(app: &App, user_token: &str, github_user_id: i64, info: &InstallationInfo) -> ApiResult<()> {
     match info.account_type.as_str() {
         "Organization" => {
-            let client = GithubClient::new(api_url(app)?, Some(user_token.to_string()));
+            let client = GithubClient::new(api_url(app)?, Some(user_token.to_string()), &app.config.outbound);
             let path = format!("/user/memberships/orgs/{}", crate::app_routes::encode(&info.account_login));
             let answer = client.send("GET", &path, None, &[])?;
 

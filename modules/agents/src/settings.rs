@@ -202,6 +202,18 @@ pub struct SettingsInput {
     pub explore_key_to_runners: Option<bool>,
 }
 
+/// Refuses an address the save sets that leads to the server's own network, unless the operator
+/// allows it. Called before the save's transaction: it may wait for a name to be looked up.
+pub fn check_addresses(app: &App, input: &SettingsInput) -> ApiResult<()> {
+    let entered = input.api_url.iter().chain(input.providers.iter().filter_map(|change| change.api_url.as_ref()));
+
+    for url in entered.map(|url| url.trim()).filter(|url| !url.is_empty()) {
+        app.config.outbound.check_url(&clean_api_url(url)?)?;
+    }
+
+    Ok(())
+}
+
 /// The catalog a save checks a model against: fetched before the save's transaction, from the
 /// address the same save sets, if it sets one, or waited for while another caller fetches it.
 /// None when the save chooses no such model, or when the catalog cannot be had, which the save

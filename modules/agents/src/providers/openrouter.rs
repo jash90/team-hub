@@ -16,7 +16,9 @@
 //!   minutes later, so no caller waits on an OpenRouter that is down. So it is when none was
 //!   ever fetched: for five minutes every caller is told at once that OpenRouter cannot be
 //!   reached. An answer without a single usable model is a failure too: it never replaces the
-//!   catalog kept.
+//!   catalog kept. An address whose name leads to the server's own network is refused before
+//!   anything is sent ([`hub_app::outbound`]); with nothing kept, callers are told that, not
+//!   that OpenRouter cannot be reached, for the same five minutes.
 //! - One caller at a time fetches each address; while it does, the others are served what is
 //!   kept. When nothing is kept yet, the model pickers are told at once that the catalog is
 //!   being fetched (503, [`FETCHING`]), not that OpenRouter cannot be reached; a save that
@@ -30,7 +32,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
-use hub_app::{ApiError, ApiResult, App};
+use hub_app::{outbound, ApiError, ApiResult, App};
 use serde_json::Value;
 
 use super::{Model, Prices};
@@ -57,11 +59,45 @@ struct Kept {
     /// caller took over. Heeded only before `fresh_until`, so a fetch that never ended does not
     /// keep the others waiting.
     fetching: u32,
+    /// The last fetch was refused because the address leads to the server's own network.
+    refused: bool,
 }
 
 impl Kept {
     fn new(now: Instant) -> Self {
-        Kept { models: None, fresh_until: now, fetching: 0 }
+        Kept { models: None, fresh_until: now, fetching: 0, refused: false }
+    }
+
+    /// What a caller is told when no catalog is kept.
+    fn missing(&self) -> ApiError {
+        if self.refused {
+            ApiError::bad_request(outbound::INTERNAL_ADDRESS)
+        } else {
+            ApiError::upstream(UNREACHABLE)
+        }
+    }
+}
+
+/// Why a fetch failed.
+enum Failure {
+    /// The address leads to the server's own network, so nothing was sent.
+    Refused,
+    /// Anything else, in words for the log.
+    Other(String),
+}
+
+impl From<String> for Failure {
+    fn from(failure: String) -> Self {
+        Failure::Other(failure)
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Failure::Refused => f.write_str("refused, it leads to the server's internal network"),
+            Failure::Other(failure) => f.write_str(failure),
+        }
     }
 }
 
@@ -124,28 +160,32 @@ pub fn parse(answer: &Value) -> Vec<Model> {
     answer["data"].as_array().into_iter().flatten().filter_map(model).collect()
 }
 
-fn fetch(api_url: &str) -> Result<Vec<Model>, String> {
-    let config = ureq::Agent::config_builder().timeout_global(Some(FETCH_TIMEOUT)).http_status_as_error(false).build();
-    let agent = ureq::Agent::new_with_config(config);
+/// Only where the instance lets requests go ([`hub_app::Config::outbound`]).
+fn fetch(app: &App, api_url: &str) -> Result<Vec<Model>, Failure> {
+    let config = ureq::Agent::config_builder().timeout_global(Some(FETCH_TIMEOUT)).http_status_as_error(false);
+    let agent = app.config.outbound.agent(config);
     let url = format!("{}/models", api_url.trim_end_matches('/'));
-    let mut response = agent.get(&url).query("supported_parameters", "tools").call().map_err(|error| format!("unreachable: {error}"))?;
+    let mut response = agent.get(&url).query("supported_parameters", "tools").call().map_err(|error| match outbound::refusal(&error) {
+        Some(_) => Failure::Refused,
+        None => Failure::Other(format!("unreachable: {error}")),
+    })?;
     let status = response.status().as_u16();
 
     if !(200..300).contains(&status) {
-        return Err(format!("status {status}"));
+        return Err(format!("status {status}").into());
     }
 
     let text = response.body_mut().read_to_string().map_err(|error| format!("the answer broke off: {error}"))?;
     let answer: Value = serde_json::from_str(&text).map_err(|error| format!("not JSON: {error}"))?;
 
     if !answer["data"].is_array() {
-        return Err("no list of models".to_string());
+        return Err("no list of models".to_string().into());
     }
 
     let models = parse(&answer);
 
     if models.is_empty() {
-        return Err("no model that calls tools and has a price".to_string());
+        return Err("no model that calls tools and has a price".to_string().into());
     }
 
     Ok(models)
@@ -215,7 +255,7 @@ fn get(app: &App, api_url: &str, wait: bool) -> ApiResult<Catalog> {
             }
 
             if entry.fetching == 0 {
-                return Err(ApiError::upstream(UNREACHABLE));
+                return Err(entry.missing());
             }
 
             if !wait || now >= until {
@@ -227,7 +267,7 @@ fn get(app: &App, api_url: &str, wait: bool) -> ApiResult<Catalog> {
     }
 
     // Not under the lock: the request may take a while, and other addresses need not wait.
-    let fetched = fetch(api_url);
+    let fetched = fetch(app, api_url);
     let mut catalogs = lock()?;
     let entry = catalogs.entry(key).or_insert_with(|| Kept::new(Instant::now()));
     entry.fetching = entry.fetching.saturating_sub(1);
@@ -238,15 +278,17 @@ fn get(app: &App, api_url: &str, wait: bool) -> ApiResult<Catalog> {
             let models = Arc::new(models);
             entry.models = Some(models.clone());
             entry.fresh_until = Instant::now() + FRESH_FOR;
+            entry.refused = false;
 
             Ok(models)
         }
         Err(failure) => {
             tracing::warn!("OpenRouter's model list at {api_url}: {failure}");
+            entry.refused = matches!(failure, Failure::Refused);
             // Another caller may have fetched it meanwhile: its freshness stands.
             entry.fresh_until = entry.fresh_until.max(Instant::now() + RETRY_AFTER);
 
-            entry.models.clone().ok_or_else(|| ApiError::upstream(UNREACHABLE))
+            entry.models.clone().ok_or_else(|| entry.missing())
         }
     }
 }

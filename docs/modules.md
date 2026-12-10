@@ -227,8 +227,16 @@ interface then asks for the list of projects again.
   shared `link` table (`from_kind, from_id, to_kind, to_id, relation`).
 - **Types that cross the API** derive `serde::Serialize` with `rename_all = "camelCase"` and
   `ts_rs::TS` with `#[ts(export)]`; `cargo test` writes them to `web/src/bindings/`.
+- **Requests to an address an organization or the administrator sets** (an integration's base
+  URL, a provider's API address) go through an agent made by `app.config.outbound.agent(…)`,
+  never `ureq::Agent::new…`: it refuses a host that leads to the server's own network (loopback,
+  private, link-local) at every connection, redirects included. A save of such an address calls
+  `app.config.outbound.check_url(…)` before its transaction, and the module's mapping of
+  `ureq::Error` asks `hub_app::outbound::refusal` first, so the owner reads one clear message. Only
+  the operator allows such hosts (`TEAM_HUB_ALLOWED_PRIVATE_HOSTS`).
 - **Tests use no network**: build the app with `App::new(Config::for_tests(dir), vec![…])`,
-  serve fake upstreams from `127.0.0.1:0`.
+  serve fake upstreams from `127.0.0.1:0` (`Config::for_tests` allows this machine; a test of
+  the refusal sets `outbound: Outbound::strict()`).
 
 ## The web half
 

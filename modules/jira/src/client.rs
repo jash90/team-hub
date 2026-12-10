@@ -10,6 +10,7 @@ use base64::Engine;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use hub_app::app::get_org_setting;
+use hub_app::outbound::{self, Outbound};
 use hub_app::secrets::get_org_secret;
 use hub_app::services::atlassian::{self, CloudAccess};
 use hub_app::{ApiError, ApiResult, App};
@@ -88,7 +89,7 @@ fn ambiguous(message: impl Into<String>) -> ApiError {
 }
 
 fn unreached(error: ureq::Error) -> ApiError {
-    not_answered(format!("Could not reach Jira: {error}"))
+    outbound::refusal(&error).unwrap_or_else(|| not_answered(format!("Could not reach Jira: {error}")))
 }
 
 /// Jira's words for what was wrong, those about single fields included.
@@ -289,7 +290,7 @@ pub fn connect(app: &App, org_id: Id) -> ApiResult<Client> {
         // Without a token of its own, a connection that lacks scopes says so rather than "set the
         // address and token".
         Reach::Token { settings, missing } if !settings.has_token() && !missing.is_empty() => Err(reconnect_to_grant(&missing)),
-        Reach::Server(settings) | Reach::Token { settings, .. } => Client::new(&settings),
+        Reach::Server(settings) | Reach::Token { settings, .. } => Client::new(&settings, &app.config.outbound),
         Reach::Atlassian(_) => Client::through_atlassian(app, org_id, &atlassian::access(app, org_id)?),
     }
 }
@@ -435,7 +436,9 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(settings: &Settings) -> ApiResult<Self> {
+    /// Requests go only where `outbound` lets them: never to the server's own network unless the
+    /// operator allows it, whatever address the settings hold.
+    pub fn new(settings: &Settings, outbound: &Outbound) -> ApiResult<Self> {
         let token = settings.token.as_deref().filter(|token| !token.is_empty());
         let (false, Some(token)) = (settings.base_url.is_empty(), token) else {
             return Err(ApiError::conflict(NOT_SET_UP));
@@ -443,7 +446,7 @@ impl Client {
         let base = clean_base_url(&settings.base_url)?;
 
         // An e-mail means Jira Cloud; `detect` settles it by asking the server.
-        Ok(Self::at(base.clone(), base, Auth::Fixed(authorization(&settings.email, token)), !settings.email.trim().is_empty()))
+        Ok(Self::at(base.clone(), base, Auth::Fixed(authorization(&settings.email, token)), !settings.email.trim().is_empty(), outbound))
     }
 
     /// Jira Cloud through the organization's Atlassian connection: the API at
@@ -452,21 +455,18 @@ impl Client {
         let base = clean_base_url(&atlassian::api_base(app, "jira", &access.cloud_id))?;
         let site = access.site_url.trim().trim_end_matches('/').to_string();
 
-        Ok(Self::at(base, site, Auth::Atlassian { app: app.clone(), org_id, cloud_id: access.cloud_id.clone() }, true))
+        Ok(Self::at(base, site, Auth::Atlassian { app: app.clone(), org_id, cloud_id: access.cloud_id.clone() }, true, &app.config.outbound))
     }
 
-    fn at(base: String, site: String, auth: Auth, cloud: bool) -> Self {
-        let mut config = ureq::Agent::config_builder()
+    /// Every connection, redirects and file downloads included, is checked by `outbound`.
+    fn at(base: String, site: String, auth: Auth, cloud: bool, outbound: &Outbound) -> Self {
+        let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .https_only(base.starts_with("https://"))
             .timeout_global(Some(TIMEOUT))
             .user_agent("team-hub");
 
-        if is_loopback(&base) {
-            config = config.proxy(None);
-        }
-
-        Self { agent: config.build().new_agent(), base, site, auth, cloud, time_zone: None, server_time: None, account: None }
+        Self { agent: outbound.agent(config), base, site, auth, cloud, time_zone: None, server_time: None, account: None }
     }
 
     /// Where the API is.

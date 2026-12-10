@@ -9,6 +9,7 @@ pub mod config;
 pub mod db;
 pub mod error;
 pub mod module;
+pub mod outbound;
 pub mod schema;
 pub mod secrets;
 pub mod seed;

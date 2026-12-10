@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::error::{ApiError, ApiResult};
+use crate::outbound::{Outbound, ALLOWED_PRIVATE_HOSTS_VAR};
 
 /// How much room is left on the disk that holds a path, in bytes; `None` when that cannot be told.
 /// Uploads ask it before they take a file (`services::storage`), so a full disk never stops the
@@ -122,6 +123,10 @@ pub struct Config {
     pub disk_reserve_bytes: i64,
     /// Tells how much disk is free.
     pub free_space: FreeSpace,
+    /// Where requests to the addresses organizations set (Jira, Confluence, the AI provider,
+    /// GitHub) may go: nowhere on the server's own network, except the hosts and ranges the
+    /// operator lists in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`.
+    pub outbound: Outbound,
 }
 
 fn env(name: &str) -> Option<String> {
@@ -197,6 +202,7 @@ impl Config {
             org_quota_bytes: env("TEAM_HUB_ORG_QUOTA").and_then(|value| parse_size(&value)).filter(|bytes| *bytes > 0).unwrap_or(DEFAULT_ORG_QUOTA_BYTES),
             disk_reserve_bytes: env("TEAM_HUB_DISK_RESERVE").and_then(|value| parse_size(&value)).unwrap_or(DEFAULT_DISK_RESERVE_BYTES),
             free_space: FreeSpace::of_disk(),
+            outbound: Outbound::parse(&env(ALLOWED_PRIVATE_HOSTS_VAR).unwrap_or_default()).map_err(ApiError::internal)?,
         })
     }
 
@@ -222,6 +228,8 @@ impl Config {
             disk_reserve_bytes: DEFAULT_DISK_RESERVE_BYTES,
             // The machine the tests run on decides nothing: a test that needs a full disk says so.
             free_space: FreeSpace::unknown(),
+            // The stand-ins tests run for Jira, GitHub and the model listen on this machine.
+            outbound: Outbound::for_tests(),
         }
     }
 
