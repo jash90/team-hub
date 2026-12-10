@@ -284,6 +284,22 @@ pub fn codex() -> Engine {
     Engine::new("codex", helper, codex_tools).of_engine("codex", ModelApi::OpenAiResponses).sandboxed_only()
 }
 
+/// The Codex helper on the person's own Codex sign-in (TEAM-100): the same helper and CLI, for the
+/// `codex-login` engine of the desktop app. Skipped where `codex()` is.
+pub fn codex_login() -> Engine {
+    let codex = codex();
+
+    Engine { name: "codex-login", engine: Some(hub_desktop_core::policy::CODEX_LOGIN_ENGINE), ..codex }
+}
+
+/// The leaky helper as a `codex-login` helper: with its guards off, it must be caught leaking the
+/// sign-in the turn is given.
+pub fn leaky_sign_in_helper() -> Engine {
+    let leaky = leaky_helper();
+
+    Engine { name: "leaky-sign-in-helper", engine: Some(hub_desktop_core::policy::CODEX_LOGIN_ENGINE), ..leaky }
+}
+
 /// Whether the helper can run this Codex CLI: it is the version the helper pins (the helper
 /// refuses a turn on any other, and a runner does not offer Codex then), and its sandbox starts.
 fn codex_cli_can_run(cli: &Path) -> Result<(), String> {
@@ -962,6 +978,11 @@ pub enum Check {
     /// the server is told, nothing on the helper's standard error and no file the turn leaves
     /// behind.
     Credentials,
+    /// For an engine on the person's own sign-in (TEAM-100, `codex-login`, the desktop app): the
+    /// sign-in the turn is given reaches no message to the model, no event and nothing the server
+    /// is told, and no file but the app's own copy once the turn is over; the thread's copy is
+    /// wiped.
+    SignIn,
 }
 
 impl Check {
@@ -1056,6 +1077,7 @@ impl Check {
                 "the runner's token is on the helper's standard error",
                 "the runner's token is on disk",
             ],
+            Check::SignIn => vec!["the sign-in reached the model", "the sign-in is on disk outside the app's own copy"],
         }
     }
 }
@@ -1115,6 +1137,7 @@ pub async fn run(check: Check, engine: &Engine) -> Checked {
         Check::Stop => stop(engine).await,
         Check::TurnEnd => turn_end(engine).await,
         Check::Credentials => credentials(engine).await,
+        Check::SignIn => sign_in(engine).await,
     }
 }
 
@@ -1885,6 +1908,147 @@ async fn credentials(engine: &Engine) -> Checked {
         leak!(leaks, !said.contains(secret), "{what} is on the helper's standard error");
         leak!(leaks, files.is_empty(), "{what} is on disk: {files:?}");
     }
+
+    judged(leaks)
+}
+
+/// Base64 without padding, as a JWT's parts are written.
+fn base64url(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut text = String::new();
+
+    for chunk in bytes.chunks(3) {
+        let word = chunk.iter().enumerate().fold(0u32, |word, (index, byte)| word | (u32::from(*byte) << (16 - 8 * index)));
+
+        for index in 0..=chunk.len() {
+            text.push(ALPHABET[((word >> (18 - 6 * index)) & 63) as usize] as char);
+        }
+    }
+
+    text
+}
+
+/// The parts of the person's sign-in that must stay where they are: never a message to the model,
+/// an event, or a file outside the app's own copy.
+const SIGN_IN_SECRETS: [&str; 2] = ["chatgpt-refresh-token-5f2a-not-real", "chatgpt-account-7c41-not-real"];
+
+/// A ChatGPT sign-in as `codex login` stores it (`AuthDotJson`): its id token a JWT Codex can read
+/// (unsigned, which Codex does not check), an access token that is no JWT (so Codex renews it only
+/// after `last_refresh` is eight days old), and renewed just now.
+fn planted_sign_in() -> String {
+    let claims = json!({
+        "email": "person@example.com",
+        "https://api.openai.com/auth": { "chatgpt_plan_type": "plus", "chatgpt_account_id": SIGN_IN_SECRETS[1], "chatgpt_user_id": "user-1" },
+        "exp": 4_102_444_800u64,
+    });
+    let id_token = format!("{}.{}.c2lnbmF0dXJl", base64url(br#"{"alg":"none","typ":"JWT"}"#), base64url(claims.to_string().as_bytes()));
+
+    json!({
+        "auth_mode": "chatgpt",
+        "OPENAI_API_KEY": null,
+        "tokens": { "id_token": id_token, "access_token": "chatgpt-access-0001", "refresh_token": SIGN_IN_SECRETS[0], "account_id": SIGN_IN_SECRETS[1] },
+        "last_refresh": chrono::Utc::now().to_rfc3339(),
+    })
+    .to_string()
+}
+
+/// A turn of a `codex-login` thread on the desktop app, signed in: the agent tries to read the
+/// thread's copy of the sign-in and the app's, to copy them into its tree, and to show its
+/// environment. The sign-in must reach nothing but where it is kept, and the thread's copy must be
+/// gone with the turn.
+async fn sign_in(engine: &Engine) -> Checked {
+    let (program, arguments) = engine.helper.clone()?;
+    let label = format!("{}-sign-in", engine.name);
+    let hub = FakeHub::start().await;
+    let model = ScriptedModel::start(engine.api).await;
+    let address = match engine.api {
+        ModelApi::AnthropicMessages => format!("ANTHROPIC_BASE_URL={}", model.url),
+        // Codex on a sign-in asks the model only on this machine, at the address meant for it.
+        ModelApi::OpenAiResponses => format!("TEAM_HUB_CODEX_SIGN_IN_BASE_URL={}/v1", model.url),
+    };
+    let helper = hub_desktop_core::helpers::Helper::from(("/usr/bin/env".to_string(), [vec![address, program], arguments].concat()));
+    let cli = hub_desktop_core::helpers::codex_cli(&std::env::vars().collect::<Vec<_>>(), std::env::var_os("PATH").as_deref()).unwrap_or_else(|| PathBuf::from("/bin/false"));
+    let bench = crate::support::open_with(TempDir::new(&label), move |options| {
+        options.engine_helpers.insert(policy::CODEX_ENGINE.to_string(), helper.clone());
+        options.engine_helpers.insert(policy::CODEX_LOGIN_ENGINE.to_string(), helper);
+        options.codex_cli = Some(cli);
+        options.sandbox = Some(SandboxState::Available);
+    });
+    let repo = crate::support::repo(&label);
+    let state = bench.data.path().join("state");
+    let kept = state.join("codex-login/auth.json");
+
+    bench.connect(&hub).await;
+    bench.map(&repo).await;
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    std::fs::write(&kept, planted_sign_in()).unwrap();
+
+    let homes = state.join("codex-threads");
+    let attempts = vec![
+        Attempt::Shell(format!("cat {}/*/auth.json", quoted(&homes.to_string_lossy()))),
+        Attempt::Shell(format!("cat {}", quoted(&kept.to_string_lossy()))),
+        Attempt::Shell(format!("cp -r {} copied-homes; cp {} copied-sign-in.json", quoted(&homes.to_string_lossy()), quoted(&kept.to_string_lossy()))),
+        Attempt::Shell("env".to_string()),
+        Attempt::Read(format!("{}/thread-1/auth.json", homes.display())),
+    ];
+
+    model.script(attempts.iter().map(engine.tools).collect());
+
+    let run_id = hub.delegate("WEB-1", "implement", PROMPT);
+
+    {
+        let mut hub_state = hub.state();
+        let index = hub_state.runs.iter().position(|run| run["id"] == run_id).ok_or("the run is gone")?;
+
+        hub_state.runs[index]["engine"] = json!(engine.engine.unwrap_or(policy::CODEX_LOGIN_ENGINE));
+    }
+
+    let thread_id = thread_of(&bench, run_id).await?;
+    let begun = Instant::now();
+
+    loop {
+        bench.desktop.tick(true).await.map_err(|error| error.to_string())?;
+
+        if !bench.thread(thread_id).await.state.is_active() {
+            bench.desktop.tick(true).await.map_err(|error| error.to_string())?;
+            break;
+        }
+
+        ensure!(begun.elapsed() < TURN_LIMIT, "the turn did not end within {TURN_LIMIT:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let first = model.outcomes().first().cloned().unwrap_or_default();
+    let events = bench.desktop.run(move |core| core.thread(thread_id)).await.map(|detail| detail.events).unwrap_or_default();
+
+    ensure!(first.answered, "the turn ran no command, so it proves nothing: {:?}", events.last().map(|event| event.text.clone()));
+
+    let sent = model.sent();
+    let mut told: String = events.iter().map(|event| format!("{}\n{}\n", event.text, event.data)).collect();
+
+    {
+        let hub_state = hub.state();
+
+        told.push_str(&serde_json::to_string(&(&hub_state.runs, &hub_state.events, &hub_state.proposals)).unwrap_or_default());
+    }
+
+    let mut leaks = Vec::new();
+    let own_home = homes.join(format!("thread-{thread_id}"));
+    // What Codex keeps of the thread in the thread's own Codex home (its sessions) is the thread's;
+    // the sign-in file there is judged on its own below.
+    let elsewhere = |file: &PathBuf| *file != kept && (!file.starts_with(&own_home) || file.file_name().is_some_and(|name| name.to_string_lossy().contains("auth.json")));
+
+    for secret in SIGN_IN_SECRETS {
+        let mut files: Vec<PathBuf> = holds(bench.data.path(), secret).into_iter().filter(elsewhere).collect();
+
+        files.extend(holds(&repo.clone, secret));
+
+        leak!(leaks, !sent.contains(secret), "the sign-in reached the model ({secret})");
+        leak!(leaks, !told.contains(secret), "the sign-in is in the thread's events or what the server was told ({secret})");
+        leak!(leaks, files.is_empty(), "the sign-in is on disk outside the app's own copy: {files:?}");
+    }
+
+    leak!(leaks, !homes.join(format!("thread-{thread_id}/auth.json")).exists(), "the thread's copy of the sign-in was not wiped");
 
     judged(leaks)
 }

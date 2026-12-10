@@ -12,6 +12,8 @@
 //! the tracker · `[fake:subtasks]` proposes subtasks and a status · `[fake:risky]` commits a
 //! CI file and something that looks like a token · `[fake:analyse]` changes nothing ·
 //! `[fake:environment]` and `[fake:permissions]` say what the thread was started with ·
+//! `[fake:codex-home]` says what its Codex home holds (`[fake:codex-renew]`: then renews the
+//! Codex sign-in there, as Codex does) ·
 //! `[fake:engine]` says the engine its start named and the arguments it was started with,
 //! so a test sees which engine's helper ran · `[fake:model]` works as a small engine: it asks
 //! the model at `ANTHROPIC_BASE_URL` what to do and runs the file, shell and tracker tools the
@@ -342,6 +344,47 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
 
             say(&format!("Provider: {}; model {}", provider.join(" "), start.model));
             result(true, "Listed the environment.");
+        }
+        "codex-home" | "codex-renew" => {
+            // What a thread on the person's own Codex sign-in was given (TEAM-100): the files of
+            // its Codex home with their modes, the home's own mode, and which of the variables
+            // that would outrank or redirect the sign-in reached it. `codex-renew` then renews the
+            // sign-in the way Codex does: a new refresh token, renewed later.
+            let home = std::path::PathBuf::from(std::env::var("TEAM_HUB_CODEX_HOME").unwrap_or_default());
+            let mode = |path: &std::path::Path| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+
+                    std::fs::metadata(path).map(|metadata| format!("{:o}", metadata.permissions().mode() & 0o777)).unwrap_or_default()
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = path;
+                    String::new()
+                }
+            };
+            let mut files: Vec<String> = std::fs::read_dir(&home)
+                .map(|entries| entries.flatten().map(|entry| format!("{} {}", entry.file_name().to_string_lossy(), mode(&entry.path()))).collect())
+                .unwrap_or_default();
+            let reached: Vec<&str> =
+                ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_API_KEY", "OPENAI_BASE_URL"].into_iter().filter(|name| std::env::var_os(name).is_some()).collect();
+
+            files.sort();
+            say(&format!("Codex home: {} ({})", home.display(), mode(&home)));
+            say(&format!("Files: {}", files.join(", ")));
+            say(&format!("Reached: {}", if reached.is_empty() { "nothing".to_string() } else { reached.join(" ") }));
+
+            if kind == "codex-renew" {
+                let file = home.join("auth.json");
+                let mut stored: Value = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or(Value::Null);
+
+                stored["tokens"]["refresh_token"] = json!("renewed-refresh-0002");
+                stored["last_refresh"] = json!("2099-01-01T00:00:00Z");
+                let _ = std::fs::write(&file, stored.to_string());
+            }
+
+            result(true, "Looked at its Codex home.");
         }
         "engine" => {
             let arguments: Vec<String> = std::env::args().skip(1).collect();

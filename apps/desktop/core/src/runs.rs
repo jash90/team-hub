@@ -231,7 +231,7 @@ pub struct AgentRunDetail {
 pub fn run_provider(engine: Option<&str>, provider: Option<&str>) -> String {
     match provider.map(str::trim).filter(|provider| !provider.is_empty()) {
         Some(provider) => provider.to_string(),
-        None if engine.map(str::trim) == Some("codex") => "openai".to_string(),
+        None if matches!(engine.map(str::trim), Some(crate::policy::CODEX_ENGINE | crate::policy::CODEX_LOGIN_ENGINE)) => "openai".to_string(),
         None => "anthropic".to_string(),
     }
 }
@@ -505,6 +505,7 @@ mod tests {
         assert_eq!(run_provider(None, None), "anthropic");
         assert_eq!(run_provider(Some("claude-code"), None), "anthropic");
         assert_eq!(run_provider(Some("codex"), None), "openai");
+        assert_eq!(run_provider(Some("codex-login"), None), "openai", "Codex on the person's own sign-in is OpenAI too");
         assert_eq!(run_provider(Some("claude-code"), Some("zai")), "zai");
         assert_eq!(run_provider(Some("claude-code"), Some(" ")), "anthropic");
     }

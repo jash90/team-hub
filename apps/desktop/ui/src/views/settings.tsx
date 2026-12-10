@@ -3,7 +3,8 @@ import { useEffect, useState } from 'react';
 import { Button, ConfirmDialog, ErrorNote, Field, Spinner, Tag, useBusy } from '@web/components/ui.tsx';
 import { currentLanguage, setLanguage, t, timeAgo } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
-import { web } from '../bridge.ts';
+import { openExternal, web } from '../bridge.ts';
+import type { CodexSignInView } from '../bindings/CodexSignInView.ts';
 import type { ConnectionStatus } from '../bindings/ConnectionStatus.ts';
 import type { Settings } from '../bindings/Settings.ts';
 import { useRemote } from '../live.ts';
@@ -58,6 +59,85 @@ function Appearance() {
           {t('Dark')}
         </Button>
       </div>
+    </section>
+  );
+}
+
+/**
+ * Codex on the person's own Codex (ChatGPT) sign-in (TEAM-100): signed in here once, in a Codex
+ * folder of the app's own, and each thread gets a copy of the sign-in for its turn alone.
+ */
+function CodexSignIn() {
+  const loaded = useRemote(() => core.codexSignIn(), []);
+  const [view, setView] = useState<CodexSignInView | undefined>();
+  const [leaving, setLeaving] = useState(false);
+  const [busy, run] = useBusy();
+
+  useEffect(() => setView(loaded.data), [loaded.data]);
+
+  if (!view || !view.available) {
+    return null;
+  }
+
+  async function signIn(): Promise<void> {
+    const started = await run(() => core.codexSignInStart());
+
+    if (started) {
+      setView(started);
+      // Codex opens the browser by itself; until the person is back, the page waits.
+      setView(await core.codexSignInWait().catch(() => started));
+    }
+  }
+
+  async function cancel(): Promise<void> {
+    setView(await core.codexSignInCancel());
+  }
+
+  return (
+    <section className="panel settings-card">
+      <header className="panel-head">
+        <h2>Codex</h2>
+        <Tag tone={view.signedIn ? 'green' : 'amber'}>{view.signedIn ? t('signed in') : t('not signed in')}</Tag>
+      </header>
+      <p className="muted">
+        {t('Sign in to Codex with your ChatGPT account to run Codex (ChatGPT) on this computer. The sign-in is kept in the app’s own folder, not in your ~/.codex; each thread gets a copy for its turn alone, deleted when the turn ends.')}
+      </p>
+      {view.signingIn ? (
+        <div className="list-row">
+          <Spinner />
+          <span>{t('Finish signing in in your browser.')}</span>
+          {view.url && (
+            <Button size="sm" onClick={() => void openExternal(view.url as string)}>
+              {t('Open the sign-in page')}
+            </Button>
+          )}
+          <Button size="sm" onClick={cancel}>
+            {t('Cancel')}
+          </Button>
+        </div>
+      ) : (
+        <div className="list-row">
+          <Button variant={view.signedIn ? 'default' : 'primary'} disabled={busy} onClick={signIn}>
+            {view.signedIn ? t('Sign in to Codex again') : t('Sign in to Codex')}
+          </Button>
+          {view.signedIn && (
+            <Button variant="danger" disabled={busy} onClick={() => setLeaving(true)}>
+              {t('Sign out of Codex')}
+            </Button>
+          )}
+        </div>
+      )}
+      {view.error && <ErrorNote message={view.error} />}
+      {leaving && (
+        <ConfirmDialog
+          title={t('Sign out of Codex?')}
+          body={t('The app’s copy of your Codex sign-in is deleted, and this computer stops offering Codex (ChatGPT) to runs. Threads working now finish their turn.')}
+          confirm={t('Sign out of Codex')}
+          danger
+          onConfirm={async () => setView(await core.codexSignOut())}
+          onClose={() => setLeaving(false)}
+        />
+      )}
     </section>
   );
 }
@@ -173,6 +253,7 @@ export function SettingsView({ onStatus }: { onStatus: (status: ConnectionStatus
           {t('Where the operating system has a sandbox, a thread’s shell has no network and can write only inside its working tree. Where it has none, threads work without a shell unless you allow it here; then only the deny list stands between the agent and this computer. Takes effect after a restart.')}
         </p>
       </section>
+      <CodexSignIn />
       <div className="row-end">
         <span className="muted">TeamHub desktop {status.appVersion}</span>
         <Button variant="primary" disabled={!dirty || busy} onClick={save}>

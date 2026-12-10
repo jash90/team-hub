@@ -292,6 +292,12 @@ computer's processor, memory and disk. The same list and the same work as on the
   that fits. Work sent elsewhere starts nothing here; the app follows the run (what the
   agent said, its proposals) and can decide what the web can decide: changes to the issue,
   and the push or pull request of a runner nobody sits at.
+- **Codex on your own sign-in** (Settings → Codex, TEAM-100): *Sign in to Codex* runs `codex
+  login` in a Codex folder of the app's own (not your `~/.codex`), which opens the browser at
+  ChatGPT's sign-in page. While signed in, this computer offers *Codex (ChatGPT)* to runs: your own
+  runs only, never other people's. Each turn of such a thread gets a copy of the sign-in alone in a
+  Codex folder of the thread's own, readable by you only, and the copy is deleted when the turn
+  ends. It needs the Codex CLI the Codex helper pins and a shell sandbox.
 - **My work**, the tracker's start page, lists your runs wherever they are carried out, each
   with its runner's name.
 - **Tests** in the tracker's sidebar is the project's page of test jobs: it starts the suite

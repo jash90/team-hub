@@ -62,6 +62,10 @@ pub struct RuntimeConfig {
     pub env: BTreeMap<String, String>,
     /// Set for a runner nobody sits at.
     pub unattended: Option<Unattended>,
+    /// The person's Codex sign-in, on the desktop app where Codex can run (TEAM-100): a
+    /// `codex-login` thread gets a copy of it for each turn. None elsewhere, and such a thread
+    /// then does not start.
+    pub codex_sign_in: Option<Arc<crate::codex_login::CodexSignIn>>,
 }
 
 /// How threads are held where nobody watches them (docs/cloud-runner.md § Safety): their
@@ -370,6 +374,9 @@ impl Inner {
             })
             .transpose()
             .map_err(CoreError::not_possible)?;
+        // Codex on the person's own sign-in gets a copy of it for this turn alone, wiped once the
+        // helper has exited (TEAM-100, `codex_login`).
+        let sign_in = crate::codex_login::lease_for(self.config.codex_sign_in.as_ref(), engine_id, thread_id).map_err(CoreError::not_possible)?;
         let mut command = Command::new(&helper.program);
 
         // On unix a turn task that is dropped ends the turn through `Started` instead: a killed
@@ -419,6 +426,10 @@ impl Inner {
                 // Claude sign-in (`Core::model_key_of`).
                 command.envs(for_the_run.into_iter().flatten());
             }
+        }
+
+        if let Some(lease) = &sign_in {
+            lease.apply(&mut command);
         }
 
         #[cfg(unix)]
@@ -518,6 +529,9 @@ impl Inner {
                     started.child.wait().await.ok()
                 }
             };
+
+            // Nothing of the turn runs any more: its copy of the sign-in is handed back and wiped.
+            drop(sign_in);
 
             // What the helper wrote last is still on its way through the pipe.
             if let Some(complaining) = complaining {

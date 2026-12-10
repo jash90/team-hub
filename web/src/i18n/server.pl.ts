@@ -995,6 +995,8 @@ export const patterns: Record<string, string> = {
   // ---- engines and providers of runs (TEAM-33) ----
   'The {engine} engine does not work with {provider}': 'Silnik {engine} nie działa z dostawcą {provider}',
   'That runner does not announce the {engine} engine with {provider}': 'Ten runner nie ogłasza silnika {engine} z dostawcą {provider}',
+  // ---- Codex on the person's own sign-in (TEAM-100) ----
+  'The {engine} engine runs only on your own desktop app, with your own sign-in': 'Silnik {engine} działa tylko w Twojej aplikacji desktopowej, na Twoim własnym logowaniu',
   // ---- defaults for runs in code (TEAM-39) ----
   '{model} is not a model the {engine} engine can use with {provider}': '{model} nie jest modelem, którego silnik {engine} może użyć u dostawcy {provider}',
   // ---- a model key per provider (TEAM-34) ----

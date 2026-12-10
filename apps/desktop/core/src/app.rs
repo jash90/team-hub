@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, watch, Notify};
 
 use crate::api::{AnnouncedEngine, HubClient, LiveEvent, PairingStarted, ProjectRepository, RunnerIdentity, WebSession};
+use crate::codex_login::CodexSignIn;
 use crate::config::{self, Paths};
 use crate::error::{CoreError, CoreResult};
 use crate::git;
@@ -23,7 +24,7 @@ use crate::headless::Headless;
 use crate::helpers::{self, Helper};
 use crate::jobs::{JobOptions, JobRunner};
 use crate::model::{
-    AppEvent, CacheMode, ConnectionStatus, DashboardView, Delegation, EventKind, IssueView, NewTestJob, NewThread, PairingView, Proposal,
+    AppEvent, CacheMode, CodexSignInView, ConnectionStatus, DashboardView, Delegation, EventKind, IssueView, NewTestJob, NewThread, PairingView, Proposal,
     ProposalKind, ProposalState, PullRequestPreview, PullRequestResult, PushPreview, PushResult, RepoCheck, RepoMapping, RepoStatus, RunnerStatus,
     SandboxState, SearchView, Settings, Thread, ThreadDetail, ThreadDiff, ThreadKind, ThreadOrigin, ThreadState, WorkspaceView, WorktreeInfo,
 };
@@ -73,6 +74,9 @@ pub struct OpenOptions {
     /// for it. None: GitHub (`https://github.com`); tests name a folder of bare repositories
     /// instead.
     pub clone_base: Option<String>,
+    /// The Codex CLI the app signs the person in to Codex with (TEAM-100). None: the one the
+    /// runner finds (`TEAM_HUB_CODEX_CLI`, else `codex` on PATH); tests name a stand-in.
+    pub codex_cli: Option<PathBuf>,
 }
 
 impl OpenOptions {
@@ -89,6 +93,7 @@ impl OpenOptions {
             github_cli: None,
             headless: None,
             clone_base: None,
+            codex_cli: None,
         }
     }
 }
@@ -169,6 +174,8 @@ pub struct Core {
     closing: Arc<AtomicBool>,
     /// The request to connect that waits for its person, when there is one.
     pairing: Mutex<Option<Pairing>>,
+    /// The person's Codex sign-in, on the desktop app where Codex can run (TEAM-100).
+    codex_sign_in: Option<Arc<CodexSignIn>>,
 }
 
 /// A request to connect, as the app holds it: with the secret that collects the token.
@@ -520,6 +527,55 @@ impl Core {
     /// Gives up the request that waits; whoever waits for it is told so.
     pub fn pair_cancel(&self) {
         *lock(&self.pairing) = None;
+    }
+
+    // ---------- Codex on the person's own sign-in (TEAM-100) ----------
+
+    /// The person's Codex sign-in on this computer, as Settings → Codex shows it.
+    pub fn codex_sign_in(&self) -> CodexSignInView {
+        match &self.codex_sign_in {
+            Some(sign_in) => sign_in.view(),
+            None => CodexSignInView { available: false, signed_in: false, signing_in: false, url: None, error: None },
+        }
+    }
+
+    fn codex(&self) -> CoreResult<&Arc<CodexSignIn>> {
+        self.codex_sign_in
+            .as_ref()
+            .ok_or_else(|| CoreError::not_possible(format!("Codex cannot run on this computer: it needs the Codex CLI {} and a shell sandbox", helpers::CODEX_CLI_VERSION)))
+    }
+
+    /// Starts signing in to Codex: Codex opens the browser at its sign-in page.
+    pub fn codex_sign_in_start(&self) -> CoreResult<CodexSignInView> {
+        self.codex()?.start().map_err(CoreError::not_possible)
+    }
+
+    /// Waits until the sign-in under way ends, and has the server told what this runner offers now.
+    pub fn codex_sign_in_wait(&self) -> CoreResult<CodexSignInView> {
+        let view = self.codex()?.wait();
+
+        self.announce_soon();
+
+        Ok(view)
+    }
+
+    pub fn codex_sign_in_cancel(&self) -> CoreResult<CodexSignInView> {
+        Ok(self.codex()?.cancel())
+    }
+
+    /// Signs out of Codex on this computer; the runner stops offering Codex on the sign-in.
+    pub fn codex_sign_out(&self) -> CoreResult<CodexSignInView> {
+        let view = self.codex()?.sign_out().map_err(CoreError::not_possible)?;
+
+        self.announce_soon();
+
+        Ok(view)
+    }
+
+    /// The next round of the runner sends a heartbeat, with what it offers now.
+    fn announce_soon(&self) {
+        lock(&self.runner).last_beat = None;
+        self.wake.notify_one();
     }
 
     fn pairing_is(&self, id: &str) -> bool {
@@ -1842,6 +1898,9 @@ impl Core {
         projects.sort();
         projects.dedup();
 
+        // Codex on the person's own sign-in only while they are signed in (TEAM-100).
+        engines.retain(|engine| engine != policy::CODEX_LOGIN_ENGINE || self.codex_sign_in.as_ref().is_some_and(|sign_in| sign_in.signed_in()));
+
         Ok(RunnerIdentity {
             id: settings.runner_id,
             name: settings.runner_name,
@@ -2897,7 +2956,8 @@ impl Desktop {
             std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
         let sidecar_script = options.sidecar_script.clone();
         let node_command = settings.node_command.clone();
-        let codex_cli = helpers::codex_cli(&variables, std::env::var_os("PATH").as_deref());
+        let codex_cli = options.codex_cli.clone().or_else(|| helpers::codex_cli(&variables, std::env::var_os("PATH").as_deref()));
+        let sign_in_cli = codex_cli.clone();
         let helpers = helpers::pick(options.helper.map(Helper::from), options.engine_helpers, variables, || {
             default_helper(&node_command, sidecar_script.as_deref()).into()
         });
@@ -2907,6 +2967,15 @@ impl Desktop {
         let (helpers, codex_note) = helpers::with_bundled_codex(helpers, codex_cli, sandbox == SandboxState::Available, helpers::codex_cli_version, |cli| {
             codex_helper(&node_command, sidecar_script.as_deref(), beside, cli).map(Helper::from)
         });
+        // On the desktop app the person can sign in to Codex, and Codex then runs on that sign-in
+        // too, through the same helper (TEAM-100). A runner nobody sits at never has a sign-in.
+        let codex_sign_in = match options.headless {
+            None if helpers.for_engine(Some(policy::CODEX_ENGINE)).is_ok() && sign_in_cli.is_some() => {
+                Some(Arc::new(CodexSignIn::new(&options.paths.state, sign_in_cli)))
+            }
+            _ => None,
+        };
+        let helpers = if codex_sign_in.is_some() { helpers::with_codex_sign_in(helpers) } else { helpers };
         let mut private_paths = policy::private_paths(&options.paths.state);
         let unattended = options.headless.as_ref().map(|headless| {
             let folders = &headless.folders;
@@ -2930,6 +2999,7 @@ impl Desktop {
             allow_unsandboxed_shell: settings.allow_unsandboxed_shell,
             env: BTreeMap::new(),
             unattended,
+            codex_sign_in: codex_sign_in.clone(),
         };
         let is_headless = options.headless.is_some();
         let job_options = JobOptions::for_desktop(&options.paths, sandbox);
@@ -2971,10 +3041,16 @@ impl Desktop {
             wake: Arc::new(Notify::new()),
             closing: Arc::new(AtomicBool::new(false)),
             pairing: Mutex::new(None),
+            codex_sign_in,
         });
         let runtime = Runtime::new(Arc::clone(&store), runtime_config, Arc::new(Bridge(Arc::downgrade(&core))), events);
 
         runtime.recover()?;
+
+        // A turn the app did not see end may have left its copy of the Codex sign-in behind.
+        if let Some(sign_in) = &core.codex_sign_in {
+            sign_in.sweep();
+        }
 
         if let Some(headless) = &core.headless {
             // Stopped without the server having been told: the runner stopped under them.
@@ -3038,6 +3114,11 @@ impl Desktop {
 
         if thread.state.is_active() || thread.worktree.is_some() {
             return Err(CoreError::not_possible("Stop the thread and remove its working tree first"));
+        }
+
+        // Its Codex home (settings and sessions, never a sign-in once the turn is over) goes too.
+        if let Some(sign_in) = &self.core.codex_sign_in {
+            sign_in.forget(thread_id);
         }
 
         self.core.store.delete_thread(thread_id)
@@ -3108,6 +3189,12 @@ impl Desktop {
     /// Ends the background work. Threads that are working keep working until `shutdown`.
     pub fn close(&self) {
         self.core.closing.store(true, Ordering::SeqCst);
+
+        // A `codex login` under way ends with the app.
+        if let Some(sign_in) = &self.core.codex_sign_in {
+            sign_in.cancel();
+        }
+
         self.core.wake.notify_one();
         self.jobs_stop.send_replace(true);
     }

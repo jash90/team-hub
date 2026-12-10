@@ -31,7 +31,7 @@ type RunKind =
 type RunState = 'queued' | 'claimed' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'cancelled';
 // waiting = the run needs a person: a question to answer or a proposal to decide.
 
-type Engine = 'claude-code' | 'codex';                     // what a runner carries a run out with
+type Engine = 'claude-code' | 'codex' | 'codex-login';     // what a runner carries a run out with
 type Provider = 'anthropic' | 'openai' | 'openrouter' | 'zai'; // whose models it uses
 
 type AgentRun = {
@@ -233,6 +233,14 @@ Codex helper it announces Codex with OpenAI too, and gives that helper the OpenA
 `CODEX_API_KEY` (TEAM-37). No other provider's key reaches Codex, and no OpenAI key reaches Claude
 Code. The desktop app and a runner of somebody's own are handed no key, and announce their engines
 by id alone (a runner of somebody's own announces Claude Code alone: its own key is an Anthropic one).
+
+`codex-login` (TEAM-100) is Codex with OpenAI run on the person's own Codex (ChatGPT) sign-in, as
+the desktop app does it once they signed in there; `codex` is Codex with an OpenAI key. A run asks
+for one or the other. The server counts `codex-login` only in the heartbeat of a person's desktop
+app (`interactive`, not `shared`), and offers a `codex-login` run only to its requester's own
+desktop app (in `claim`, sent by name, started with `runnerId`, and in `engineUnserved`), whatever
+the run's `shared` says: anyone else's computer would run it on their own sign-in. Such a run needs
+no stored key.
 
 Every way a queued run is taken checks the pair:
 

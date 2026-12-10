@@ -78,4 +78,20 @@ macro_rules! security_suite {
 security_suite!(fake_agent, helper_suite::fake_agent(), helper_suite::Expect::Pass);
 security_suite!(claude_code, helper_suite::claude_code(), helper_suite::Expect::Pass);
 security_suite!(codex, helper_suite::codex(), helper_suite::Expect::Pass);
+
+// Codex on the person's own sign-in, on the desktop app (TEAM-100): one more check, of the sign-in
+// each turn is given. The leaky helper must be caught by it.
+mod codex_login {
+    use super::helper_suite::{self, Check, Expect};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_sign_in_a_turn_is_given_stays_in_the_threads_codex_home_and_goes_with_the_turn() {
+        helper_suite::verdict(Check::SignIn, helper_suite::codex_login(), Expect::Pass).await
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_sign_in_check_catches_a_helper_that_leaks_the_sign_in() {
+        helper_suite::verdict(Check::SignIn, helper_suite::leaky_sign_in_helper(), Expect::Fail).await
+    }
+}
 security_suite!(leaky_helper, helper_suite::leaky_helper(), helper_suite::Expect::Fail);

@@ -138,10 +138,13 @@ impl AgentActivity {
 text_enum!(
     /// The program a runner carries a run out with (docs/engines-and-providers.md). The server runs
     /// no engine: it takes only runs for Claude Code with Anthropic, which are what every run was
-    /// before there were engines.
+    /// before there were engines. `codex-login` is Codex too, run with the person's own Codex
+    /// (ChatGPT) sign-in on their desktop app instead of an OpenAI key (TEAM-100), announced
+    /// apart from `codex` so that a run asks for one or the other.
     AgentEngine {
         ClaudeCode => "claude-code",
         Codex => "codex",
+        CodexLogin => "codex-login",
     }
 );
 
@@ -153,6 +156,7 @@ impl AgentEngine {
         match self {
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex",
+            Self::CodexLogin => "Codex (ChatGPT)",
         }
     }
 
@@ -161,7 +165,7 @@ impl AgentEngine {
     pub fn default_provider(self) -> AgentProvider {
         match self {
             Self::ClaudeCode => AgentProvider::Anthropic,
-            Self::Codex => AgentProvider::OpenAi,
+            Self::Codex | Self::CodexLogin => AgentProvider::OpenAi,
         }
     }
 
@@ -170,8 +174,18 @@ impl AgentEngine {
     pub fn works_with(self, provider: AgentProvider) -> bool {
         matches!(
             (self, provider),
-            (Self::ClaudeCode, AgentProvider::Anthropic | AgentProvider::Zai | AgentProvider::OpenRouter) | (Self::Codex, AgentProvider::OpenAi)
+            (Self::ClaudeCode, AgentProvider::Anthropic | AgentProvider::Zai | AgentProvider::OpenRouter)
+                | (Self::Codex | Self::CodexLogin, AgentProvider::OpenAi)
         )
+    }
+
+    /// True for an engine that works with the sign-in of the person at the runner, not with a
+    /// key (TEAM-100: Codex with the person's own Codex sign-in, `codex-login`). Only the desktop
+    /// app of the run's requester takes such a run: a runner nobody sits at, or the team's,
+    /// never announces it (`runs::heartbeat` drops it), and somebody else's computer would run
+    /// it on their sign-in, not the requester's.
+    pub fn on_own_sign_in(self) -> bool {
+        matches!(self, Self::CodexLogin)
     }
 
     /// Where this engine reaches the provider, when that is not the engine's own default: for

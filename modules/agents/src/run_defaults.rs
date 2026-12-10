@@ -39,7 +39,9 @@ pub fn engine_takes_model(engine: AgentEngine, provider: AgentProvider, model: &
     match (engine, provider) {
         (AgentEngine::ClaudeCode, AgentProvider::Zai) => !plain.starts_with("claude") && !plain.contains('/'),
         (AgentEngine::ClaudeCode, AgentProvider::OpenRouter) => plain.starts_with("anthropic/") || plain.starts_with("~anthropic/"),
-        (AgentEngine::ClaudeCode, AgentProvider::Anthropic) | (AgentEngine::Codex, AgentProvider::OpenAi) => model_of(model.trim(), provider),
+        (AgentEngine::ClaudeCode, AgentProvider::Anthropic) | (AgentEngine::Codex | AgentEngine::CodexLogin, AgentProvider::OpenAi) => {
+            model_of(model.trim(), provider)
+        }
         _ => false,
     }
 }

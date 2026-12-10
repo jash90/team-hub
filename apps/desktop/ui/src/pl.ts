@@ -197,6 +197,19 @@ export const polish: Record<string, string> = {
   'Threads working at once': 'Wątki pracujące naraz',
   'The rest wait their turn.': 'Pozostałe czekają na swoją kolej.',
   'shell sandbox available': 'piaskownica powłoki dostępna',
+  // Codex on the person's own sign-in (TEAM-100)
+  'signed in': 'zalogowano',
+  'not signed in': 'nie zalogowano',
+  'Sign in to Codex with your ChatGPT account to run Codex (ChatGPT) on this computer. The sign-in is kept in the app’s own folder, not in your ~/.codex; each thread gets a copy for its turn alone, deleted when the turn ends.':
+    'Zaloguj się do Codex kontem ChatGPT, aby uruchamiać Codex (ChatGPT) na tym komputerze. Logowanie jest przechowywane we własnym folderze aplikacji, nie w Twoim ~/.codex; każdy wątek dostaje jego kopię tylko na swoją turę, usuwaną, gdy tura się kończy.',
+  'Finish signing in in your browser.': 'Dokończ logowanie w przeglądarce.',
+  'Open the sign-in page': 'Otwórz stronę logowania',
+  'Sign in to Codex': 'Zaloguj do Codex',
+  'Sign in to Codex again': 'Zaloguj do Codex ponownie',
+  'Sign out of Codex': 'Wyloguj z Codex',
+  'Sign out of Codex?': 'Wylogować z Codex?',
+  'The app’s copy of your Codex sign-in is deleted, and this computer stops offering Codex (ChatGPT) to runs. Threads working now finish their turn.':
+    'Kopia Twojego logowania do Codex w aplikacji zostanie usunięta, a ten komputer przestanie oferować uruchomieniom Codex (ChatGPT). Wątki, które teraz pracują, dokończą swoją turę.',
   'no shell sandbox here': 'brak piaskownicy powłoki',
   'Default model': 'Model domyślny',
   'Turns per run': 'Tury na jedno uruchomienie',

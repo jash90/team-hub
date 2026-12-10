@@ -174,7 +174,7 @@ fn answer<T: Serialize>(value: CoreResult<T>) -> CoreResult<Value> {
 }
 
 /// Every command the interface may call.
-pub const COMMANDS: [&str; 42] = [
+pub const COMMANDS: [&str; 47] = [
     "status",
     "connect",
     "sign_in",
@@ -182,6 +182,11 @@ pub const COMMANDS: [&str; 42] = [
     "pair_start",
     "pair_wait",
     "pair_cancel",
+    "codex_sign_in",
+    "codex_sign_in_start",
+    "codex_sign_in_wait",
+    "codex_sign_in_cancel",
+    "codex_sign_out",
     "settings",
     "save_settings",
     "models",
@@ -262,6 +267,12 @@ async fn dispatch(desktop: &Desktop, command: &str, args: Value) -> CoreResult<V
                 })
                 .await
         }
+        // Codex on the person's own sign-in (TEAM-100): Settings → Codex.
+        "codex_sign_in" => desktop.run(|core| answer(Ok(core.codex_sign_in()))).await,
+        "codex_sign_in_start" => desktop.run(|core| answer(core.codex_sign_in_start())).await,
+        "codex_sign_in_wait" => desktop.run(|core| answer(core.codex_sign_in_wait())).await,
+        "codex_sign_in_cancel" => desktop.run(|core| answer(core.codex_sign_in_cancel())).await,
+        "codex_sign_out" => desktop.run(|core| answer(core.codex_sign_out())).await,
         "settings" => desktop.run(|core| answer(Ok(core.settings()))).await,
         "save_settings" => {
             let settings: Settings = arguments(command, args)?;

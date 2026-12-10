@@ -383,6 +383,8 @@ export const polish: Record<string, string> = {
   'Only other people’s runners offer it. Tick “Let anyone’s runner take it, not only mine” to let one of them take it.':
     'Oferują to tylko runnery innych osób. Zaznacz „Pozwól podjąć je runnerowi dowolnej osoby, nie tylko mojemu”, aby mógł je podjąć któryś z nich.',
   'No connected runner that works on this project offers {engine} with {provider}.': 'Żaden połączony runner, który pracuje dla tego projektu, nie oferuje silnika {engine} z dostawcą {provider}.',
+  '{engine} runs only on your own desktop app, once you sign in to Codex there (Settings → Codex).':
+    'Silnik {engine} działa tylko w Twojej aplikacji desktopowej, gdy zalogujesz się w niej do Codex (Ustawienia → Codex).',
   'Your default, {pair}, cannot be picked right now, so the next one is filled in.': 'Twojego domyślnego wyboru ({pair}) nie da się teraz wybrać, więc wpisano następny.',
   'This project’s default, {pair}, cannot be picked right now, so the next one is filled in.': 'Domyślnego wyboru projektu ({pair}) nie da się teraz wybrać, więc wpisano następny.',
   'Filled in from your default.': 'Wpisano Twój domyślny wybór.',

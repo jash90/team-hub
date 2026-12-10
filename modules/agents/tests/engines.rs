@@ -501,6 +501,75 @@ async fn a_shared_runner_takes_every_pair_it_announces_for_a_requester_with_that
     assert_eq!(json!(take()), codex["id"]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_on_the_persons_own_codex_sign_in_goes_only_to_their_own_desktop_app() {
+    let world = world();
+    let (_, piotr) = person(&world.app, "Piotr Runner", "piotr@example.com", Role::Member);
+    let sign_in = json!(["claude-code", "codex-login"]);
+    world.beat(&world.token, beat_with("admin-desk", sign_in.clone())).await;
+    world.beat(&piotr, beat_with("piotr-desk", sign_in.clone())).await;
+    // A runner nobody sits at, and the team's, announce it in vain: they have nobody's sign-in.
+    let mut service = beat_with("admin-service", sign_in.clone());
+    service["interactive"] = json!(false);
+    world.beat(&world.token, service).await;
+    let mut cloud = beat_with("cloud", json!(["claude-code", "codex", "codex-login"]));
+    cloud["interactive"] = json!(false);
+    cloud["shared"] = json!(true);
+    world.beat(&world.token, cloud).await;
+
+    let runners = world.ok(&world.token, Method::GET, "/runners", None).await;
+    let engines_of = |id: &str| runners.as_array().unwrap().iter().find(|runner| runner["id"] == id).unwrap()["engines"].clone();
+    assert_eq!(engines_of("admin-desk"), json!([{ "engine": "claude-code", "providers": ["anthropic"] }, { "engine": "codex-login", "providers": ["openai"] }]));
+    assert_eq!(engines_of("admin-service"), json!([{ "engine": "claude-code", "providers": ["anthropic"] }]), "{runners}");
+    assert_eq!(engines_of("cloud"), json!([{ "engine": "claude-code", "providers": ["anthropic"] }, { "engine": "codex", "providers": ["openai"] }]));
+
+    // Even a run that lets anyone's runner take it waits for its requester's own desktop app.
+    let run = world.start("WEB-1", json!({ "kind": "implement", "engine": "codex-login", "shared": true })).await;
+    assert_eq!((&run["engine"], &run["provider"], &run["engineUnserved"]), (&json!("codex-login"), &json!("openai"), &json!(false)), "{run}");
+    assert_eq!(world.claim(&piotr, "piotr-desk").await, Value::Null, "somebody else's computer would run it on their own sign-in");
+    assert_eq!(world.claim(&world.token, "admin-service").await, Value::Null);
+    assert_eq!(world.claim(&world.token, "cloud").await, Value::Null);
+    assert_eq!(world.claim(&world.token, "admin-desk").await["run"]["id"], run["id"]);
+
+    // With the requester's own desktop gone silent, nobody else serves it.
+    let next = world.start("WEB-2", json!({ "kind": "implement", "engine": "codex-login", "shared": true })).await;
+    world.app.db.write(|tx| Ok(tx.execute("UPDATE agent_runner SET last_seen_at = '2020-01-01T00:00:00.000Z' WHERE id = 'admin-desk'", [])?)).unwrap();
+    assert_eq!(world.run(&next["id"]).await["engineUnserved"], true, "only other people's computers announce it");
+
+    // Sent by name, or started on one's own runner: only one's own desktop app.
+    let refused = "That runner does not announce the Codex (ChatGPT) engine with OpenAI";
+    assert_eq!(
+        world.refusal(Method::POST, "/issues/WEB-3/runs", json!({ "kind": "implement", "engine": "codex-login", "onRunner": "admin-service" })).await,
+        (StatusCode::BAD_REQUEST, refused.to_string())
+    );
+    assert_eq!(
+        world.refusal(Method::POST, "/issues/WEB-3/runs", json!({ "kind": "implement", "engine": "codex-login", "runnerId": "admin-service" })).await,
+        (StatusCode::BAD_REQUEST, refused.to_string())
+    );
+    assert_eq!(
+        world.refusal(Method::POST, "/issues/WEB-3/runs", json!({ "kind": "implement", "engine": "codex-login", "onRunner": "piotr-desk" })).await.0,
+        StatusCode::FORBIDDEN
+    );
+
+    // What a runner nobody sits at stored some other way does not count either.
+    world
+        .app
+        .db
+        .write(|tx| Ok(tx.execute("UPDATE agent_runner SET engines = '[\"claude-code/anthropic\",\"codex-login/openai\"]' WHERE id = 'admin-service'", [])?))
+        .unwrap();
+    assert_eq!(
+        world.refusal(Method::POST, "/issues/WEB-3/runs", json!({ "kind": "implement", "engine": "codex-login", "onRunner": "admin-service" })).await,
+        (StatusCode::BAD_REQUEST, "The Codex (ChatGPT) engine runs only on your own desktop app, with your own sign-in".to_string())
+    );
+    assert_eq!(world.claim(&world.token, "admin-service").await, Value::Null);
+    assert_eq!(world.run(&next["id"]).await["engineUnserved"], true);
+
+    world.beat(&world.token, beat_with("admin-desk", sign_in)).await;
+    assert_eq!(world.run(&next["id"]).await["engineUnserved"], false);
+    let own = world.start("WEB-3", json!({ "kind": "implement", "engine": "codex-login", "runnerId": "admin-desk" })).await;
+    assert_eq!((&own["state"], &own["engine"]), (&json!("claimed"), &json!("codex-login")));
+}
+
 /// The module as it was before engines.
 struct Before;
 

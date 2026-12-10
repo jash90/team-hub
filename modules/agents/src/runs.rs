@@ -49,6 +49,7 @@ const SELECT: &str =
             WHERE n.org_id = p.org_id
               AND n.last_seen_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-120 seconds')
               AND e.value = r.engine || '/' || coalesce(r.engine_provider, 'anthropic')
+              AND (r.engine NOT IN ('codex-login') OR (n.interactive AND NOT n.shared AND n.user_id = r.requested_by))
               AND (n.id = r.on_runner OR (r.on_runner IS NULL AND NOT n.pinned_only AND (n.shared OR n.user_id = r.requested_by OR r.shared)
                 AND EXISTS (SELECT 1 FROM json_each(n.kinds) k WHERE k.value = r.kind)
                 AND (coalesce(json_array_length(n.projects), 0) = 0 OR EXISTS (SELECT 1 FROM json_each(n.projects) j WHERE trim(j.value) = p.key COLLATE NOCASE))))
@@ -56,8 +57,13 @@ const SELECT: &str =
     FROM agent_run r LEFT JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = r.project_id";
 // `SELECT` counts a runner as connected for `ONLINE_FOR_SECONDS`, written out there, and as
 // serving a run only when `claim` would hand it the run: sent to it by name, or offered to it
-// (`offered` there) with a kind and a project it announced.
+// (`offered` there) with a kind and a project it announced. A run on its requester's own sign-in
+// is served only by their own desktop app (`SIGN_IN_ENGINES`, written out there too).
 const _: () = assert!(ONLINE_FOR_SECONDS == 120);
+
+/// The engines that work with the sign-in of the person at the runner
+/// (`AgentEngine::on_own_sign_in`), as an SQL list: `SELECT` spells it out, `claim` uses it.
+const SIGN_IN_ENGINES: &str = "('codex-login')";
 
 /// The pair a runner from before engines runs, and a run that asks for none: Claude Code with
 /// Anthropic. `SELECT`, `claim` and `docs/agent-runs.md` spell it out too.
@@ -129,6 +135,18 @@ fn require_engine(pairs: &[String], wanted: (AgentEngine, AgentProvider)) -> Api
     }
 
     Err(ApiError::bad_request(format!("That runner does not announce the {} engine with {}", wanted.0.name(), provider_name(wanted.1))))
+}
+
+/// Refuses a run on its requester's own sign-in (`AgentEngine::on_own_sign_in`) for a runner that
+/// is not a person's desktop app: such a runner never announces the engine (`heartbeat`), and this
+/// holds even for what it stored before. Whose desktop it is, is checked where the run is given:
+/// only its owner sends work to it, or has it take a run.
+fn require_sign_in_runner(wanted: (AgentEngine, AgentProvider), interactive: bool, shared: bool) -> ApiResult<()> {
+    if !wanted.0.on_own_sign_in() || (interactive && !shared) {
+        return Ok(());
+    }
+
+    Err(ApiError::bad_request(format!("The {} engine runs only on your own desktop app, with your own sign-in", wanted.0.name())))
 }
 
 fn iso(instant: DateTime<Utc>) -> String {
@@ -410,17 +428,18 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
             let runner = runner_id(runner)?;
             let name = own_runner(tx, user, runner)?
                 .ok_or_else(|| ApiError::bad_request("That runner has not announced itself yet; send a heartbeat first"))?;
-            let (engines, shared): (Option<String>, bool) = query_one(
+            let (engines, shared, interactive): (Option<String>, bool, bool) = query_one(
                 tx,
-                "SELECT engines, shared FROM agent_runner WHERE id = ?1 AND org_id = ?2",
+                "SELECT engines, shared, interactive FROM agent_runner WHERE id = ?1 AND org_id = ?2",
                 (runner, user.org),
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?
-            .unwrap_or((None, false));
+            .unwrap_or((None, false, true));
 
             // The caller's own runner takes the run at once, so it must run what the run asks for,
             // and when it is the team's, with the caller's key for the run's provider.
             require_engine(&stored_pairs(engines), wanted)?;
+            require_sign_in_runner(wanted, interactive, shared)?;
 
             if shared {
                 require_model_key(tx, user.id, wanted.1)?;
@@ -832,8 +851,11 @@ pub enum AnnouncedEngine {
     },
 }
 
-/// The `engine/provider` pairs announced that a run can ask for, each once.
-fn announced_pairs(engines: &[AnnouncedEngine]) -> Vec<String> {
+/// The `engine/provider` pairs announced that a run can ask for, each once. An engine on the
+/// sign-in of the person at the runner (`AgentEngine::on_own_sign_in`) counts only from a
+/// person's desktop app (`own_sign_in`): a runner nobody sits at, or the team's, has nobody's
+/// sign-in to run it with, and is never handed one.
+fn announced_pairs(engines: &[AnnouncedEngine], own_sign_in: bool) -> Vec<String> {
     let mut pairs: Vec<String> = Vec::new();
 
     for entry in engines {
@@ -841,7 +863,7 @@ fn announced_pairs(engines: &[AnnouncedEngine]) -> Vec<String> {
             AnnouncedEngine::Id(id) => (id, None),
             AnnouncedEngine::WithProviders { id, providers } => (id, providers.as_ref()),
         };
-        let Some(engine) = AgentEngine::parse(id.trim()) else { continue };
+        let Some(engine) = AgentEngine::parse(id.trim()).filter(|engine| own_sign_in || !engine.on_own_sign_in()) else { continue };
         let providers: Vec<AgentProvider> = match providers {
             Some(named) => named.iter().filter_map(|provider| AgentProvider::parse(provider.trim())).collect(),
             None => vec![engine.default_provider()],
@@ -928,7 +950,7 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
     // Replaced on every heartbeat: a runner that goes back to a version without engines runs
     // Claude Code with Anthropic again. A shared runner takes every pair it announces, each
     // with the requester's key for the run's provider (TEAM-34): `claim` checks it is stored.
-    let engines = beat.engines.as_deref().map(|engines| json!(announced_pairs(engines)).to_string());
+    let engines = beat.engines.as_deref().map(|engines| json!(announced_pairs(engines, beat.interactive && !beat.shared)).to_string());
 
     tx.execute(
         "INSERT INTO agent_runner (id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, org_id, engines) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
@@ -983,6 +1005,7 @@ fn pinnable(tx: &Tx, user: &AuthUser, runner: &str, kind: AgentRunKind, project_
     }
 
     require_engine(&stored_pairs(engines), wanted)?;
+    require_sign_in_runner(wanted, interactive, shared)?;
 
     // After the engine: a runner that cannot run the pair at all is no reason to add a key.
     if shared {
@@ -1031,13 +1054,13 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         (&tx.now, runner, user.org, user.is_operator()),
     )?;
 
-    let (pinned_only, shared, engines): (bool, bool, Option<String>) = query_one(
+    let (pinned_only, shared, engines, interactive): (bool, bool, Option<String>, bool) = query_one(
         tx,
-        "SELECT pinned_only, shared, engines FROM agent_runner WHERE id = ?1 AND org_id = ?2",
+        "SELECT pinned_only, shared, engines, interactive FROM agent_runner WHERE id = ?1 AND org_id = ?2",
         (runner, user.org),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?
-    .unwrap_or((false, false, None));
+    .unwrap_or((false, false, None, true));
     // What it announced with its last heartbeat; one that never sent one runs Claude Code.
     let pairs = stored_pairs(engines);
 
@@ -1080,6 +1103,15 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
     // Only a run whose engine it runs, with the provider the run asked for.
     conditions.push(format!("(r.engine || '/' || coalesce(r.engine_provider, 'anthropic')) IN ({})", placeholders(pairs.len())));
     params.extend(pairs.into_iter().map(SqlValue::Text));
+
+    // A run on its requester's own sign-in only on their own desktop app: not on another person's
+    // computer, even when the run lets anyone's runner take it, and never on a runner nobody sits at.
+    if interactive && !shared {
+        conditions.push(format!("(r.engine NOT IN {SIGN_IN_ENGINES} OR r.requested_by = ?)"));
+        params.push(SqlValue::Integer(user.id));
+    } else {
+        conditions.push(format!("r.engine NOT IN {SIGN_IN_ENGINES}"));
+    }
 
     if let Some(projects) = wanted.projects.as_ref().filter(|projects| !projects.is_empty()) {
         conditions.push(format!("p.key COLLATE NOCASE IN ({})", placeholders(projects.len())));
@@ -1444,4 +1476,30 @@ pub fn runners(connection: &Connection, user: &AuthUser, now: DateTime<Utc>) -> 
     )?;
 
     Ok(all.into_iter().filter(|runner| runner.user_id == user.id || runner.online).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sql_lists_of_engines_on_ones_own_sign_in_are_the_engines_that_are() {
+        let engines: Vec<String> = AgentEngine::ALL.iter().filter(|engine| engine.on_own_sign_in()).map(|engine| format!("'{}'", engine.as_str())).collect();
+        let listed = format!("({})", engines.join(", "));
+
+        assert_eq!(SIGN_IN_ENGINES, listed);
+        assert!(SELECT.contains(&format!("r.engine NOT IN {listed}")), "SELECT spells the list out");
+    }
+
+    #[test]
+    fn an_engine_on_ones_own_sign_in_counts_only_from_a_persons_desktop_app() {
+        let announced = [AnnouncedEngine::Id("codex".into()), AnnouncedEngine::Id("codex-login".into())];
+
+        assert_eq!(announced_pairs(&announced, true), vec!["codex/openai".to_string(), "codex-login/openai".to_string()]);
+        assert_eq!(announced_pairs(&announced, false), vec!["codex/openai".to_string()]);
+        assert!(require_sign_in_runner((AgentEngine::CodexLogin, AgentProvider::OpenAi), true, false).is_ok());
+        assert!(require_sign_in_runner((AgentEngine::CodexLogin, AgentProvider::OpenAi), false, false).is_err());
+        assert!(require_sign_in_runner((AgentEngine::CodexLogin, AgentProvider::OpenAi), true, true).is_err());
+        assert!(require_sign_in_runner((AgentEngine::Codex, AgentProvider::OpenAi), false, true).is_ok());
+    }
 }

@@ -43,6 +43,31 @@ export const KEY_VARIABLE = 'CODEX_API_KEY';
  * helper writes it into the thread's settings as `openai_base_url`.
  */
 export const BASE_URL_VARIABLE = 'OPENAI_BASE_URL';
+/**
+ * Set by the core for a thread on the person's own Codex (ChatGPT) sign-in (TEAM-100, engine
+ * `codex-login`): the thread's own Codex home, into which the core copied the sign-in
+ * (`auth.json`) alone for this turn, and which it wipes once the helper has exited.
+ */
+export const SIGN_IN_HOME_VARIABLE = 'TEAM_HUB_CODEX_HOME';
+/**
+ * Where a sign-in thread's Codex asks the model instead of its own address for the sign-in, and
+ * only when it is on this machine (the security suite's stand-in for the model): the tokens of a
+ * person's sign-in are never sent anywhere else, whatever the environment says.
+ */
+export const SIGN_IN_BASE_URL_VARIABLE = 'TEAM_HUB_CODEX_SIGN_IN_BASE_URL';
+/**
+ * What a sign-in thread's Codex is never given: what Codex reads ahead of `auth.json` (an OpenAI
+ * key, an access token), an OpenAI key, an address the sign-in's tokens would go to, and the
+ * helper's own variables.
+ */
+export const WITHHELD_FROM_SIGN_IN = [
+  KEY_VARIABLE,
+  'CODEX_ACCESS_TOKEN',
+  'OPENAI_API_KEY',
+  BASE_URL_VARIABLE,
+  SIGN_IN_HOME_VARIABLE,
+  SIGN_IN_BASE_URL_VARIABLE,
+] as const;
 /** The permission profile the thread's settings define and select. */
 export const PROFILE = 'team-hub-thread';
 /** The folder in the helper's home that holds one Codex home per thread. */
@@ -163,6 +188,8 @@ export type Settings = {
   readable: string[];
   /** `openai_base_url`, from the runner's environment; none: OpenAI's own address. */
   baseUrl?: string;
+  /** The thread runs on the person's own sign-in in its Codex home, kept in the file there. */
+  signIn?: boolean;
 };
 
 /**
@@ -227,6 +254,8 @@ export const configFor = (start: Start, settings: Settings, tools: HubToolSpec[]
     'allow_login_shell = false',
     `developer_instructions = ${quoted(start.rules)}`,
     ...(settings.baseUrl ? [`openai_base_url = ${quoted(settings.baseUrl)}`] : []),
+    // The sign-in is the copy in this home, never one in the system's keyring.
+    ...(settings.signIn ? ['cli_auth_credentials_store = "file"'] : []),
     '',
     '[history]',
     'persistence = "none"',
@@ -485,6 +514,38 @@ export const lastWords = (lines: string[]) =>
 /** The thread's own Codex home, in the helper's home: its settings and its sessions. */
 export const codexHome = (thread: number, home = process.env.HOME || homedir()) => join(home, HOMES, `thread-${thread}`);
 
+/** The thread's Codex home holding the person's sign-in, when the core gave it one (TEAM-100). */
+export const signInHome = (env: NodeJS.ProcessEnv = process.env) => env[SIGN_IN_HOME_VARIABLE]?.trim() || undefined;
+
+/** An address on this machine alone: plain http to the loopback, or nothing. */
+export const loopback = (url: string | undefined) => {
+  const given = url?.trim();
+
+  try {
+    const parsed = given ? new URL(given) : undefined;
+
+    return parsed && parsed.protocol === 'http:' && !parsed.username && !parsed.password && ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname) ? given : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Codex's environment for a turn: the helper's, with the thread's Codex home. On the person's
+ * sign-in, without anything Codex would use ahead of it or send it elsewhere with.
+ */
+export const codexEnvironment = (home: string, signIn: boolean, env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv => {
+  const given: NodeJS.ProcessEnv = { ...env, CODEX_HOME: home };
+
+  if (signIn) {
+    for (const name of WITHHELD_FROM_SIGN_IN) {
+      delete given[name];
+    }
+  }
+
+  return given;
+};
+
 /** One turn: settings written, Codex run, its events said as the protocol's. */
 const run = async (start: Start, turn: Turn) => {
   if (!start.sandbox) {
@@ -493,9 +554,20 @@ const run = async (start: Start, turn: Turn) => {
     );
   }
 
-  if (!process.env[KEY_VARIABLE]?.trim()) {
+  const signedIn = signInHome();
+
+  // A thread on the person's sign-in never falls back to a key, whatever the environment holds.
+  if (start.engine?.trim() === SIGN_IN_ENGINE && !signedIn) {
+    throw new Error(`This Codex thread runs on your own Codex sign-in, and the runner gave it none (${SIGN_IN_HOME_VARIABLE} is not set): sign in under Settings → Codex in the desktop app.`);
+  }
+
+  if (signedIn && !existsSync(join(signedIn, 'auth.json'))) {
+    throw new Error('This Codex thread runs on your own Codex sign-in, and it was given none: sign in under Settings → Codex in the desktop app, then start the run again.');
+  }
+
+  if (!signedIn && !process.env[KEY_VARIABLE]?.trim()) {
     throw new Error(
-      `This Codex thread has no OpenAI key: the helper reads it from ${KEY_VARIABLE}. On a shared runner it is the key you store in TeamHub under Settings → My keys; elsewhere set ${KEY_VARIABLE} for the runner.`,
+      `This Codex thread has no OpenAI key: the helper reads it from ${KEY_VARIABLE}. On a shared runner it is the key you store in TeamHub under Settings → My keys; elsewhere set ${KEY_VARIABLE} for the runner, or sign in to Codex in the desktop app and pick Codex (ChatGPT).`,
     );
   }
 
@@ -504,7 +576,7 @@ const run = async (start: Start, turn: Turn) => {
   // A stop while the CLI is checked ends the check, and Codex is then not started at all.
   await checkCodex(command, turn.signal);
 
-  const home = codexHome(start.thread);
+  const home = signedIn ?? codexHome(start.thread);
   const folder = mkdtempSync(join(tmpdir(), 'th-codex-'));
   let server: Server | undefined;
 
@@ -524,7 +596,8 @@ const run = async (start: Start, turn: Turn) => {
         {
           bridge: { command: process.execPath, args: [BRIDGE], nonce, socket },
           readable: [...(program ? [codexFolder(program)] : []), ...gitFolders(start.cwd)],
-          baseUrl: process.env[BASE_URL_VARIABLE]?.trim() || undefined,
+          baseUrl: signedIn ? loopback(process.env[SIGN_IN_BASE_URL_VARIABLE]) : process.env[BASE_URL_VARIABLE]?.trim() || undefined,
+          signIn: Boolean(signedIn),
         },
         tools,
       ),
@@ -538,7 +611,7 @@ const run = async (start: Start, turn: Turn) => {
     }
 
     const events = translator(start.max_turns);
-    const child = spawn(command, argumentsFor(start), { cwd: start.cwd, env: { ...process.env, CODEX_HOME: home }, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(command, argumentsFor(start), { cwd: start.cwd, env: codexEnvironment(home, Boolean(signedIn)), stdio: ['pipe', 'pipe', 'pipe'] });
     const complaints: string[] = [];
     const stop = () => child.kill('SIGTERM');
     const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
@@ -595,4 +668,7 @@ const run = async (start: Start, turn: Turn) => {
   }
 };
 
-export const codex: Engine = { name: 'codex', run };
+/** The engine of a thread on the person's own Codex sign-in: the same helper, given a sign-in. */
+export const SIGN_IN_ENGINE = 'codex-login';
+
+export const codex: Engine = { name: 'codex', also: [SIGN_IN_ENGINE], run };
