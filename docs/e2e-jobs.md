@@ -1458,7 +1458,8 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
     page, decoded to at most 16 MB; and the pages of all the PDFs of one comparison decode to at most
     500 MB, a page's content and the `ToUnicode` CMaps of its fonts charged for each page (those
     many pages share too; a CMap that fails to decode charged what it may have decoded first,
-    up to 16 MB); their images and forms, each decoded once, to at most another 500 MB; the pages of all
+    16 MB, once for the file: it is not decoded again, and lopdf reads the font by its `/Encoding`
+    on every page, as it does after the failure); their images and forms, each decoded once, to at most another 500 MB; the pages of all
     the PDFs of one comparison name at most a million images and forms, counted for each page and
     form that names them; and the fonts they name have at most 20 million entries, each font and
     each entry of its `/Differences`, counted for each page that names it.

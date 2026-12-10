@@ -308,6 +308,7 @@ fn pdf_pages(bytes: &[u8], budget: &mut Budget) -> Result<Vec<Page>, String> {
     }
 
     let mut digests: HashMap<ObjectId, [u8; 32]> = HashMap::new();
+    let mut failed_cmaps = BTreeSet::new();
     let mut read = Vec::with_capacity(pages.len());
 
     for (number, page_id) in pages {
@@ -321,13 +322,14 @@ fn pdf_pages(bytes: &[u8], budget: &mut Budget) -> Result<Vec<Page>, String> {
         budget.decoded(content.len());
         drop(content);
 
-        let resources = page_resources(&document, page_id);
-        charge_fonts(&document, page_id, &resources, unreadable, budget)?;
-        let text = document.extract_text_with_limit(&[number], MAX_PDF_STREAM_BYTES).map_err(unreadable)?;
+        charge_fonts(&document, page_id, &page_resources(&document, page_id), unreadable, &mut failed_cmaps, budget)?;
+        // lopdf reads a font whose CMap failed to decode by its `/Encoding`, as it does when the font
+        // has none: hidden, the CMap is not decoded again for each page (`charge_fonts`).
+        let text = with_hidden(&mut document, &failed_cmaps, |document| document.extract_text_with_limit(&[number], MAX_PDF_STREAM_BYTES)).map_err(unreadable)?;
         let mut drawn = Vec::new();
         let mut seen = BTreeSet::new();
 
-        for resources in resources {
+        for resources in page_resources(&document, page_id) {
             drawn_by(&document, resources, 1, &mut seen, &mut digests, &mut drawn, budget)?;
         }
 
@@ -336,6 +338,19 @@ fn pdf_pages(bytes: &[u8], budget: &mut Budget) -> Result<Vec<Page>, String> {
     }
 
     Ok(read)
+}
+
+/// What `read` returns from `document` with the objects `hidden` names taken out (`Null` in their
+/// place); they are put back before it returns, whatever `read` returned.
+fn with_hidden<T>(document: &mut Document, hidden: &BTreeSet<ObjectId>, read: impl FnOnce(&Document) -> T) -> T {
+    let taken: Vec<(ObjectId, Object)> = hidden.iter().filter_map(|id| document.objects.get_mut(id).map(|object| (*id, std::mem::replace(object, Object::Null)))).collect();
+    let result = read(document);
+
+    for (id, object) in taken {
+        document.objects.insert(id, object);
+    }
+
+    result
 }
 
 /// The resource dictionaries of a page, its own or inherited, nearest first.
@@ -350,9 +365,12 @@ fn page_resources(document: &Document, page_id: ObjectId) -> Vec<&Dictionary> {
 /// and each font's `ToUnicode` CMap, decoded here to be measured, to what its pages may decode.
 /// lopdf reads the fonts again for each page, as it reads the page's text, so a font many pages
 /// share is charged for each. A CMap that fails to decode may have been decoded up to the limit
-/// first, and lopdf tries again for each page: it is charged that limit. A CMap that decodes past
+/// first: it is charged that limit, once for the file, and added to `failed`, which `pdf_pages`
+/// hides from lopdf as it reads the text, so neither decodes it again (lopdf then reads the font by
+/// its `/Encoding`, as it would after the failure). A CMap the font does not name by reference
+/// cannot be hidden, and is charged the limit for each page. A CMap that decodes past
 /// `MAX_PDF_STREAM_BYTES` fails the page, as it does in lopdf (`unreadable`).
-fn charge_fonts(document: &Document, page_id: ObjectId, resources: &[&Dictionary], unreadable: impl Fn(lopdf::Error) -> String, budget: &mut Budget) -> Result<(), String> {
+fn charge_fonts(document: &Document, page_id: ObjectId, resources: &[&Dictionary], unreadable: impl Fn(lopdf::Error) -> String, failed: &mut BTreeSet<ObjectId>, budget: &mut Budget) -> Result<(), String> {
     for resources in resources {
         if let Ok(fonts) = resources.get(b"Font").and_then(|object| document.dereference(object)).and_then(|(_, object)| object.as_dict()) {
             budget.font_entries(fonts.len())?;
@@ -366,14 +384,24 @@ fn charge_fonts(document: &Document, page_id: ObjectId, resources: &[&Dictionary
         budget.font_entries(differences)?;
 
         let Ok(cmap) = font.get_deref(b"ToUnicode", document).and_then(Object::as_stream) else { continue };
+        let id = font.get(b"ToUnicode").and_then(Object::as_reference).ok();
+
+        if id.is_some_and(|id| failed.contains(&id)) {
+            continue;
+        }
+
         let limit = budget.stream_limit();
 
         match cmap.get_plain_content_with_limit(limit) {
             Ok(content) => budget.decoded(content.len()),
             Err(error) if past_limit(&error) && limit < MAX_PDF_STREAM_BYTES => return Err(PDF_TOO_LARGE.to_string()),
             Err(error) if past_limit(&error) => return Err(unreadable(error)),
-            // lopdf then reads the font by its `/Encoding`.
-            Err(_) => budget.decoded(limit),
+            // lopdf then reads the font by its `/Encoding`. It fails the same way past this limit:
+            // each layer is refused at the limit before anything else can fail in it.
+            Err(_) => {
+                budget.decoded(limit);
+                failed.extend(id);
+            }
         }
     }
 
@@ -738,6 +766,15 @@ mod tests {
         Stream::new(dictionary! {}, (0..length).map(|index| if index == 0 { b'%' } else { b'x' }).collect())
     }
 
+    /// A `ToUnicode` CMap that fails to decode after its first filter inflated it: its second
+    /// filter is one lopdf does not know.
+    fn failing_cmap() -> Stream {
+        let mut failing = cmap(1000);
+        failing.compress().unwrap();
+        failing.dict.set("Filter", vec![Object::Name(b"FlateDecode".to_vec()), Object::Name(b"Unknown".to_vec())]);
+        failing
+    }
+
     /// An image XObject of one grey pixel.
     fn image(document: &mut Document, grey: u8) -> ObjectId {
         document.add_object(Stream::new(
@@ -927,11 +964,12 @@ mod tests {
         let mut short = Budget { decoded_left: used(cmap(1000)) - 1, ..Budget::new() };
         assert_eq!(pdf_pages(&pdf_sharing(3, 1, cmap(1000)), &mut short), Err(PDF_TOO_LARGE.to_string()));
 
-        // A CMap that fails to decode after it was inflated is charged the limit, for each page.
-        let mut failing = cmap(1000);
-        failing.compress().unwrap();
-        failing.dict.set("Filter", vec![Object::Name(b"FlateDecode".to_vec()), Object::Name(b"Unknown".to_vec())]);
-        assert_eq!(used(failing) - used(cmap(0)), 3 * MAX_PDF_STREAM_BYTES as u64);
+        // A CMap that fails to decode after it was inflated is charged the limit, once for the file
+        // however many pages and fonts name it (TEAM-102).
+        assert_eq!(used(failing_cmap()) - used(cmap(0)), MAX_PDF_STREAM_BYTES as u64);
+        let mut budget = Budget::new();
+        pdf_pages(&pdf_sharing(3, 2, failing_cmap()), &mut budget).unwrap();
+        assert_eq!(MAX_DECODED_PDF_BYTES - budget.decoded_left, used(failing_cmap()));
 
         // One that decodes past the limit fails the page, before a second font shares it.
         let mut bomb = Stream::new(dictionary! {}, vec![0; MAX_PDF_STREAM_BYTES + 1]);
@@ -940,6 +978,48 @@ mod tests {
         let failed = pdf_pages(&pdf_sharing(1, 2, bomb), &mut budget).unwrap_err();
         assert!(failed.starts_with("page 1 of the PDF cannot be read: "), "{failed}");
         assert_eq!(MAX_PDF_FONT_ENTRIES - budget.font_entries_left, 2 + 3, "the fonts, and the first font's /Differences only");
+    }
+
+    #[test]
+    fn a_pdf_whose_font_cmap_fails_to_decode_is_read_by_the_font_encoding_on_every_page_within_the_budget() {
+        // Charged the limit for each page, 40 pages of both files were past the 500 MB (TEAM-102).
+        let forty = pdf_sharing(40, 1, failing_cmap());
+        assert_eq!(compare(&forty, &forty).outcome, Outcome::Matches);
+
+        // Hidden from lopdf, the font is read as lopdf reads it with the CMap in place: by `/Encoding`.
+        let pages = pdf_pages(&forty, &mut Budget::new()).unwrap();
+        let in_place = Document::load_mem(&forty).unwrap();
+        for (number, page) in (1..).zip(&pages) {
+            assert_eq!(page.text, collapsed(&in_place.extract_text(&[number]).unwrap()), "page {number}");
+        }
+        assert_eq!(pages[0].text, "Total");
+
+        // A failed CMap the pages also draw as an XObject is drawn by its digest on every page.
+        let mut drawing = Document::load_mem(&pdf_sharing(3, 1, failing_cmap())).unwrap();
+        let font = drawing.objects.values().find_map(|object| object.as_dict().ok().filter(|dict| dict.has(b"ToUnicode"))).unwrap();
+        let cmap_id = font.get(b"ToUnicode").and_then(Object::as_reference).unwrap();
+        let resources = drawing.objects.values_mut().find_map(|object| object.as_dict_mut().ok().filter(|dict| dict.has(b"XObject"))).unwrap();
+        resources.get_mut(b"XObject").and_then(Object::as_dict_mut).unwrap().set("Cm", cmap_id);
+        let mut bytes = Vec::new();
+        drawing.save_to(&mut bytes).unwrap();
+        let pages = pdf_pages(&bytes, &mut Budget::new()).unwrap();
+        assert!(pages.iter().all(|page| page.drawn.len() == 3), "{:?}", pages.iter().map(|page| page.drawn.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn objects_hidden_for_a_reading_are_put_back_after_it_whatever_it_returned() {
+        let mut document = Document::load_mem(&pdf(&["Total"], "x")).unwrap();
+        let font_id = document.objects.iter().find(|(_, object)| object.as_dict().is_ok_and(|dict| dict.has_type(b"Font"))).map(|(id, _)| *id).unwrap();
+        let before = document.objects.clone();
+        let hidden = BTreeSet::from([font_id, (999_999, 0)]);
+
+        let failed: Result<(), &str> = with_hidden(&mut document, &hidden, |document| {
+            assert_eq!(document.get_object(font_id).ok(), Some(&Object::Null));
+            assert!(document.get_object((999_999, 0)).is_err(), "an object the file does not have is not made");
+            Err("failed")
+        });
+        assert_eq!(failed, Err("failed"));
+        assert_eq!(document.objects, before);
     }
 
     #[test]
