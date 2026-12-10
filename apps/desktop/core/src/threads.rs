@@ -352,9 +352,15 @@ impl Inner {
                     let env = providers::claude_code_env(key, &thread.model)?;
 
                     // A gateway's thread asks for the model every alias was pointed at, never for
-                    // an alias or a spelling Claude Code might pass on as it is.
+                    // an alias or a spelling Claude Code might pass on as it is. The thread keeps
+                    // that model, so that its run tells the server the model the gateway was
+                    // really asked for, not the alias (TEAM-99); mapping it again is a no-op.
                     if key.provider != providers::ANTHROPIC {
                         start.model = providers::provider_model(&key.provider, &thread.model)?;
+
+                        if start.model != thread.model {
+                            self.store.set_model(thread_id, &start.model).map_err(|error| error.to_string())?;
+                        }
                     }
 
                     Ok(env)

@@ -51,6 +51,8 @@ getrandom = "0.3"
 sha2.workspace = true
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
+# A model provider's address is parsed as the helper's runtime parses it (TEAM-99).
+url = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

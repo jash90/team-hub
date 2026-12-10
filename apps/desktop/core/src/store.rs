@@ -442,6 +442,12 @@ impl Store {
         self.update("UPDATE thread SET session_id = ?2 WHERE id = ?1", params![id, session_id])
     }
 
+    /// The model the thread's helper was really pointed at, where it differs from the one the
+    /// thread asked for (a gateway's own id for an alias, TEAM-99): what its run reports.
+    pub fn set_model(&self, id: i64, model: &str) -> CoreResult<()> {
+        self.update("UPDATE thread SET model = ?2 WHERE id = ?1", params![id, model])
+    }
+
     pub fn set_next_prompt(&self, id: i64, prompt: Option<&str>) -> CoreResult<()> {
         self.update("UPDATE thread SET next_prompt = ?2 WHERE id = ?1", params![id, prompt])
     }
