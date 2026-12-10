@@ -1,12 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 
-import { api } from '@/api.ts';
+import { ApiError, api } from '@/api.ts';
 import type { E2eAccount } from '@/bindings/E2eAccount.ts';
 import type { E2eAccountInput } from '@/bindings/E2eAccountInput.ts';
 import type { E2eSettings } from '@/bindings/E2eSettings.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { RepositoryInput } from '@/components/repository-input.tsx';
-import { Button, ErrorNote, Field, SettingsCard, SkeletonForm, Tag, useBusy } from '@/components/ui.tsx';
+import { Button, ErrorNote, Field, SettingsCard, SkeletonForm, Tag, toast, useBusy } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 
 import { BranchInput } from './branch-input.tsx';
@@ -35,6 +35,42 @@ function plainOf(settings: E2eSettings): Plain {
     timeoutMinutes: String(settings.timeoutMinutes),
     appUrl: settings.appUrl ?? '',
   };
+}
+
+/** The code of the server's refusal of a repository no GitHub App installation reaches (TEAM-96, `settings::UNREACHABLE_REPO`). */
+export const UNREACHABLE_REPO = 'repo_unreachable';
+
+/** The server's message when a save was refused for a repository no GitHub App installation of the organization reaches; null for any other failure. */
+export function repoRefusal(error: unknown): string | null {
+  return error instanceof ApiError && error.code === UNREACHABLE_REPO ? error.message : null;
+}
+
+/**
+ * The refusal of a repository no installation reaches, with the server's message, which names the
+ * fix, and the way to keep it anyway: for people's own runners and the desktop app, which clone
+ * it as a person, it is a working setup.
+ */
+export function RepoRefusal({ message, disabled, onKeep }: { message: string; disabled?: boolean; onKeep: () => void }) {
+  return (
+    <div className="e2e-repo-refusal">
+      <ErrorNote message={message} />
+      <div className="e2e-repo-refusal-keep">
+        <span className="muted">{t('People’s own runners and the desktop app clone it as the person who runs them, so they can still test it.')}</span>
+        <Button size="sm" disabled={disabled} onClick={onKeep}>
+          {t('Save anyway, for our own runners')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** A repository saved before, or kept anyway, that no installation reaches: what that means for the runners. */
+export function RepoUnreachableNote({ repo }: { repo: string }) {
+  return (
+    <div className="note" role="status">
+      {t('No GitHub App installation of the organization reaches {repo}: a shared runner cannot clone it, only people’s own runners and the desktop app can. Connect the repository in the project’s GitHub settings, or leave the field empty.', { repo })}
+    </div>
+  );
 }
 
 /** Plain variables as rows of name and value. */
@@ -241,6 +277,8 @@ export function TestSettings({ project }: { project: Project }) {
   const [env, setEnv] = useState<Variable[]>([]);
   const [secrets, setSecrets] = useState<Record<string, string | null>>({});
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
+  // The server's refusal of the repository typed (TEAM-96), until it is changed or kept anyway.
+  const [refused, setRefused] = useState<string | null>(null);
   const [busy, run] = useBusy();
   const loaded = settings.data;
 
@@ -258,27 +296,55 @@ export function TestSettings({ project }: { project: Project }) {
     return settings.error ? <ErrorNote message={settings.error} /> : <SkeletonForm fields={4} />;
   }
 
-  const set = (change: Partial<Plain>) => setPlain({ ...plain, ...change });
+  const set = (change: Partial<Plain>) => {
+    setPlain({ ...plain, ...change });
 
-  function save(event: FormEvent): void {
-    event.preventDefault();
+    if (change.repo !== undefined) {
+      setRefused(null);
+    }
+  };
 
+  function save(ownRunnersOnly: boolean): void {
     if (!plain) {
       return;
     }
 
     void run(async () => {
-      const saved = await api.put<E2eSettings>(`${BASE}/projects/${project.key}/settings`, {
-        ...plain,
-        repo: plain.repo.trim() || null,
-        appUrl: plain.appUrl.trim() || null,
-        timeoutMinutes: Number(plain.timeoutMinutes) || 0,
-        env: Object.fromEntries(env.filter((row) => row.name.trim()).map((row) => [row.name.trim(), row.value])),
-        secrets,
-        accounts: accountsToSave(accounts),
-      });
+      let saved: E2eSettings;
+
+      try {
+        saved = await api.put<E2eSettings>(`${BASE}/projects/${project.key}/settings`, {
+          ...plain,
+          repo: plain.repo.trim() || null,
+          appUrl: plain.appUrl.trim() || null,
+          timeoutMinutes: Number(plain.timeoutMinutes) || 0,
+          env: Object.fromEntries(env.filter((row) => row.name.trim()).map((row) => [row.name.trim(), row.value])),
+          secrets,
+          accounts: accountsToSave(accounts),
+          ownRunnersOnly,
+        });
+      } catch (error) {
+        const refusal = repoRefusal(error);
+
+        // Shown at the field, with the way to keep it; any other failure is toasted.
+        if (refusal === null) {
+          throw error;
+        }
+
+        setRefused(refusal);
+
+        return;
+      }
+
+      setRefused(null);
       settings.set(saved);
-    }, t('Test settings saved'));
+      toast(t('Test settings saved'));
+    });
+  }
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+    save(false);
   }
 
   return (
@@ -286,7 +352,7 @@ export function TestSettings({ project }: { project: Project }) {
       title={t('Running the tests')}
       lead={t('A runner checks the repository out, installs the suite and runs it with recording on. Set the repository to let members start test jobs from the Tests page. An app to explore needs no repository and no suite: team-hub’s own suite explores it.')}
     >
-      <form className="form e2e-settings" onSubmit={save}>
+      <form className="form e2e-settings" onSubmit={submit}>
         <div className="form-row e2e-settings-row">
           <Field
             label={t('Repository')}
@@ -302,6 +368,11 @@ export function TestSettings({ project }: { project: Project }) {
             <BranchInput projectKey={project.key} savedRepo={loaded.repo ?? loaded.projectRepo} value={plain.ref} disabled={!admin} onChange={(ref) => set({ ref })} />
           </Field>
         </div>
+        {refused !== null ? (
+          <RepoRefusal message={refused} disabled={busy || !admin} onKeep={() => save(true)} />
+        ) : (
+          loaded.repoUnreachable && loaded.repo && <RepoUnreachableNote repo={loaded.repo} />
+        )}
         <div className="form-row e2e-settings-row">
           <Field
             label={t('Directory of the suite')}

@@ -62,4 +62,11 @@ formerAccountSecrets: Array<string>,
  * project has no repository, or nothing shows that the repository tested has an e2e suite
  * (`jobs::known_suite`). Such a job goes only to a runner that makes a suite of its own.
  */
-mayNeedOwnSuite: boolean, };
+mayNeedOwnSuite: boolean, 
+/**
+ * The repository saved here (`repo`) is one no GitHub App installation of the organization
+ * reaches in this project (`App::repository_reachable`, TEAM-96): a shared runner, or anybody
+ * else's, gets nothing to clone it with, and only people's own runners and the desktop app,
+ * which clone it as a person, can test it. False without a saved repository.
+ */
+repoUnreachable: boolean, };

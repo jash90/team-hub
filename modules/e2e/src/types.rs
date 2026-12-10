@@ -565,6 +565,12 @@ pub struct E2eSettings {
     /// (`jobs::known_suite`). Such a job goes only to a runner that makes a suite of its own.
     #[serde(default)]
     pub may_need_own_suite: bool,
+    /// The repository saved here (`repo`) is one no GitHub App installation of the organization
+    /// reaches in this project (`App::repository_reachable`, TEAM-96): a shared runner, or anybody
+    /// else's, gets nothing to clone it with, and only people's own runners and the desktop app,
+    /// which clone it as a person, can test it. False without a saved repository.
+    #[serde(default)]
+    pub repo_unreachable: bool,
 }
 
 /// A named test account of a project (TEAM-89): its login, plain text that people, the model and

@@ -500,6 +500,22 @@ impl App {
         Ok(None)
     }
 
+    /// Whether a module switched on for the project could give a token for `repo` there
+    /// (`Module::repository_reachable`), so that a runner without a person's own git access can
+    /// clone it: false when none could, as `repository_token` then gives none. Never asks the
+    /// code host.
+    pub fn repository_reachable(&self, connection: &Connection, project_id: Id, repo: &str) -> ApiResult<bool> {
+        let disabled = crate::services::project_modules::disabled_modules(connection, project_id)?;
+
+        for module in self.enabled_modules().filter(|module| !disabled.iter().any(|id| id == module.meta().id)) {
+            if module.repository_reachable(connection, project_id, repo).transpose()? == Some(true) {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
+
     /// Where the project's repositories are cloned from, from the first module switched on for
     /// it that says (`Module::git_base`); `None` when none does.
     pub fn git_base(&self, project_id: Id) -> ApiResult<Option<String>> {

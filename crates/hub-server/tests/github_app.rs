@@ -700,7 +700,9 @@ async fn whoever_holds_somebody_elses_run_never_opens_its_pull_request_in_their_
 async fn the_branches_to_test_are_listed_through_the_app_for_anybody_who_sees_the_project() {
     let mut hub = web().await;
     hub.register().await;
-    hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web" })).await;
+    // No installation reaches it yet, but it is connected to the project: saved, with a warning (TEAM-96).
+    let kept = hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web" })).await;
+    assert_eq!(kept["repoUnreachable"], true, "{kept}");
     let (mut anna, _) = hub.admin.member("Anna Nowak", "anna@example.com").await;
 
     // No installation yet: the branch is typed.
@@ -715,6 +717,56 @@ async fn the_branches_to_test_are_listed_through_the_app_for_anybody_who_sees_th
     assert_eq!(names, ["trunk", "feature/WEB-1-sync"]);
     let tokens: Vec<String> = hub.github.calls().into_iter().map(|call| call.authorization).collect();
     assert!(!tokens.is_empty() && tokens.iter().all(|token| token.starts_with("Bearer ghs_")), "{tokens:?}");
+}
+
+/// The Tests settings take a new repository only when a shared runner could be given a token
+/// for it at claim (TEAM-96): connected to the project and reached by an installation of the
+/// project's organization, as the stored installations say, without asking GitHub.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tests_settings_take_only_a_repository_an_installation_of_the_organization_reaches_in_the_project() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.github.state().installation_repos.push(json!({ "id": 103, "full_name": "acme/other", "default_branch": "main" }));
+    hub.claim(5).await;
+    hub.github.forget_calls();
+
+    // acme/web is connected to WEB and installation 5 reaches it: saved, in any case.
+    let saved = hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "ACME/Web" })).await;
+    assert_eq!((saved["repo"].as_str(), saved["repoUnreachable"].as_bool()), (Some("ACME/Web"), Some(false)), "{saved}");
+
+    // Reached by the installation but not connected to WEB (as the repository PDF had saved), or
+    // neither: each is refused with the fix, and the one saved stays.
+    for repo in ["acme/other", "evil/elsewhere"] {
+        let (status, body) = hub.admin.send(Method::PUT, "/api/m/e2e/projects/WEB/settings", Some(json!({ "repo": repo }))).await;
+        assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("repo_unreachable")), "{repo}: {body}");
+        assert!(body["error"]["message"].as_str().unwrap().contains(&format!("reaches {repo} in this project")), "{repo}: {body}");
+    }
+    assert_eq!(hub.admin.get("/api/m/e2e/projects/WEB/settings").await["repo"], "ACME/Web");
+
+    // The project's own connected repository keeps working even while no installation reaches it:
+    // saved, and the page warns.
+    let connected = hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/api" })).await;
+    assert_eq!((connected["repo"].as_str(), connected["repoUnreachable"].as_bool()), (Some("acme/api"), Some(true)), "{connected}");
+    assert!(hub.github.calls().is_empty(), "GitHub is not asked: {:?}", hub.github.calls());
+    hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web" })).await;
+
+    // A suspended installation reaches nothing: the repository saved is still kept, and the page warns.
+    let mut suspended = installation(5, "suspend");
+    suspended["installation"]["suspended_at"] = json!("2026-12-01T00:00:00Z");
+    assert_eq!(hub.event("installation", suspended).await, "installation suspended");
+    let stale = hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web", "timeoutMinutes": 50 })).await;
+    assert_eq!((stale["timeoutMinutes"].as_i64(), stale["repoUnreachable"].as_bool()), (Some(50), Some(true)), "{stale}");
+
+    // Another organization's installation never counts for this one, even when it reaches the
+    // repository: the connected one is saved, and the page warns that nothing reaches it.
+    let mut other = web().await;
+    other.register().await;
+    let app = other.app.clone();
+    let github = other.github.clone();
+    let (mut second, _) = common::other_org(&app, &mut other.admin, "Olga Other", "olga@other.example").await;
+    Hub::claim_as(&github, &mut second, 5).await;
+    let saved = other.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/web" })).await;
+    assert_eq!(saved["repoUnreachable"], true, "{saved}");
 }
 
 /// What organization 1's audit log says about GitHub (TEAM-63), oldest first: kind, who, target.

@@ -27,7 +27,8 @@ async fn scene() -> Scene {
     let mut admin = Client::new(build_router(app));
     admin.setup(false).await;
     admin.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
-    admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/shop", "ref": "main" })).await;
+    // No GitHub App installation reaches it here: kept for people's own runners (TEAM-96).
+    admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/shop", "ref": "main", "ownRunnersOnly": true })).await;
     let token = admin.post("/api/me/tokens", json!({ "name": "runner" })).await["token"].as_str().unwrap().to_string();
     let mut runner = Client::new(admin.router.clone());
     runner.bearer = Some(token);

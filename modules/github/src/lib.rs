@@ -246,6 +246,12 @@ impl Module for GithubModule {
         app::repository_token(app, project_id, repo).transpose()
     }
 
+    /// Connected to the project and reached by an installation of its organization: what
+    /// `repository_token` gives a token for, from the stored rows alone.
+    fn repository_reachable(&self, connection: &Connection, project_id: Id, repo: &str) -> Option<ApiResult<bool>> {
+        Some(app::reaching_installation(connection, project_id, repo).map(|found| found.is_some()))
+    }
+
     fn repository_branches(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<hub_app::RepositoryBranches>> {
         branches::list(app, project_id, repo)
     }

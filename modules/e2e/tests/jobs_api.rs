@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
-use common::{events, member, person, project, switch_module, test_app, test_app_with, Client, CodeHost};
+use common::{bare_app, events, member, person, project, switch_module, test_app, test_app_with, Client, CodeHost};
 use hub_app::{App, Module};
 use hub_core::{Id, ProjectRole, Role};
 use hub_mod_e2e::{artifacts, jobs, E2eModule};
@@ -107,7 +107,7 @@ async fn settings_start_from_defaults_and_only_an_administrator_changes_them() {
     assert_eq!(
         fresh,
         json!({ "repo": null, "projectRepo": null, "ref": "main", "directory": "", "installCommand": "", "runArgs": "", "video": "on", "trace": "on",
-                "env": {}, "secretNames": [], "timeoutMinutes": 30, "appUrl": null, "accounts": [], "formerAccountSecrets": [], "mayNeedOwnSuite": true })
+                "env": {}, "secretNames": [], "timeoutMinutes": 30, "appUrl": null, "accounts": [], "formerAccountSecrets": [], "mayNeedOwnSuite": true, "repoUnreachable": false })
     );
 
     assert_eq!(dev.refused(Method::PUT, "/projects/NEW/settings", Some(json!({ "repo": "acme/shop" }))).await.0, StatusCode::FORBIDDEN);
@@ -124,7 +124,7 @@ async fn settings_start_from_defaults_and_only_an_administrator_changes_them() {
         saved,
         json!({ "repo": "acme/shop", "projectRepo": null, "ref": "release/2", "directory": "e2e", "installCommand": "pnpm install --frozen-lockfile",
                 "runArgs": "--workers 2", "video": "retain-on-failure", "trace": "off", "env": { "APP_URL": "https://staging.example.com" },
-                "secretNames": [], "timeoutMinutes": 45, "appUrl": null, "accounts": [], "formerAccountSecrets": [], "mayNeedOwnSuite": true })
+                "secretNames": [], "timeoutMinutes": 45, "appUrl": null, "accounts": [], "formerAccountSecrets": [], "mayNeedOwnSuite": true, "repoUnreachable": false })
     );
 
     // What a request leaves out stays as it is; `repo: null` takes the repository away.
@@ -156,6 +156,58 @@ async fn settings_start_from_defaults_and_only_an_administrator_changes_them() {
     project(&app, &admin, "SEC", true);
     assert_eq!(dev.refused(Method::GET, "/projects/SEC/settings", None).await.0, StatusCode::NOT_FOUND);
     assert_eq!(dev.refused(Method::PUT, "/projects/SEC/settings", Some(json!({}))).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repository_no_installation_reaches_is_refused_unless_kept_for_peoples_own_runners() {
+    let Hub { app, admin, dev, .. } = hub().await;
+    project(&app, &admin, "NEW", false);
+    let refusal = "No GitHub App installation of the organization reaches other/shop in this project, so a shared runner gets nothing to clone it with; connect the repository in the project's GitHub settings, or leave the field empty";
+
+    // A repository nothing reaches: refused with the fix, under its own code for the page, and nothing is stored.
+    let (status, body) = admin.send(Method::PUT, "/projects/NEW/settings", Some(json!({ "repo": "other/shop", "timeoutMinutes": 50 }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!((body["error"]["code"].as_str(), body["error"]["message"].as_str()), (Some("repo_unreachable"), Some(refusal)));
+    let untouched = dev.get("/projects/NEW/settings").await;
+    assert_eq!((untouched["repo"].clone(), untouched["timeoutMinutes"].clone()), (Value::Null, json!(30)));
+
+    // One an installation reaches is saved, in any case; so is an empty field (the project's own repository).
+    let reached = admin.put_json("/projects/NEW/settings", json!({ "repo": "Acme/Shop" })).await;
+    assert_eq!((reached["repo"].as_str(), reached["repoUnreachable"].as_bool()), (Some("Acme/Shop"), Some(false)));
+    let empty = admin.put_json("/projects/NEW/settings", json!({ "repo": null })).await;
+    assert_eq!((empty["repo"].clone(), empty["repoUnreachable"].as_bool()), (Value::Null, Some(false)));
+    assert_eq!(admin.put_json("/projects/NEW/settings", json!({ "repo": "" })).await["repo"], Value::Null);
+
+    // Kept for people's own runners, which clone it as a person: saved, and the settings say nothing reaches it.
+    let kept = admin.put_json("/projects/NEW/settings", json!({ "repo": "other/shop", "ownRunnersOnly": true })).await;
+    assert_eq!((kept["repo"].as_str(), kept["repoUnreachable"].as_bool()), (Some("other/shop"), Some(true)));
+    assert_eq!(dev.get("/projects/NEW/settings").await["repoUnreachable"], true);
+
+    // Saved before, it does not stop a save that leaves it as it is, sent again by the form or left out.
+    let again = admin.put_json("/projects/NEW/settings", json!({ "repo": "Other/Shop", "timeoutMinutes": 60 })).await;
+    assert_eq!((again["repo"].as_str(), again["timeoutMinutes"].as_i64()), (Some("Other/Shop"), Some(60)));
+    assert_eq!(admin.put_json("/projects/NEW/settings", json!({ "timeoutMinutes": 70 })).await["timeoutMinutes"], 70);
+
+    // Another one nothing reaches is refused again; the keeping went with that one save.
+    let (status, message) = admin.refused(Method::PUT, "/projects/NEW/settings", Some(json!({ "repo": "other/admin" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.contains("reaches other/admin"), "{message}");
+    assert_eq!(dev.get("/projects/NEW/settings").await["repo"], "Other/Shop");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_module_that_reaches_repositories_a_repository_is_kept_only_for_peoples_own_runners() {
+    let app = bare_app();
+    let admin = person(&app, "Ada Admin", Role::Admin);
+    project(&app, &admin, "WEB", false);
+
+    let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "repo": "acme/shop" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.starts_with("No GitHub App installation of the organization reaches acme/shop"), "{message}");
+
+    let kept = admin.put_json("/projects/WEB/settings", json!({ "repo": "acme/shop", "ownRunnersOnly": true })).await;
+    assert_eq!((kept["repo"].as_str(), kept["repoUnreachable"].as_bool()), (Some("acme/shop"), Some(true)));
+    assert_eq!(admin.put_json("/projects/WEB/settings", json!({ "repo": null })).await["repoUnreachable"], false);
 }
 
 #[tokio::test(flavor = "multi_thread")]

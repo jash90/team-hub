@@ -21,7 +21,8 @@ async fn scene() -> Scene {
     first.setup(false).await;
     first.post("/api/projects", json!({ "key": "WEB", "name": "Web shop" })).await;
     first.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Checkout fails" })).await;
-    first.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/shop" })).await;
+    // No GitHub App installation reaches it here: kept for people's own runners (TEAM-96).
+    first.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/shop", "ownRunnersOnly": true })).await;
 
     let (mut second, _) = other_org(&app, &mut first, "Olga Other", "olga@other.example").await;
     second.post("/api/projects", json!({ "key": "OTH", "name": "Other things" })).await;

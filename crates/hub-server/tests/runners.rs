@@ -83,7 +83,8 @@ async fn a_runner_that_does_both_kinds_of_work_is_listed_once_and_shows_what_it_
     admin.setup(false).await;
     admin.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
     admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Login fails on Safari" })).await;
-    admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/shop" })).await;
+    // No GitHub App installation reaches it here: kept for people's own runners (TEAM-96).
+    admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/shop", "ownRunnersOnly": true })).await;
     let (mut anna, anna_id) = admin.member("Anna Nowak", "anna@example.com").await;
     let mut cloud = with_token(&mut admin).await;
     let mut laptop = with_token(&mut anna).await;

@@ -1,0 +1,61 @@
+// Project settings → Tests (`modules/e2e/web/settings.tsx`), TEAM-96: a repository no GitHub App
+// installation of the organization reaches is refused at save, the form shows the server's message
+// with the way to keep it for people's own runners, and the page warns while one is saved.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
+import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
+import { render } from '../../../../web/tests/render.ts';
+
+Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
+
+const { ApiError } = await import('../../../../web/src/api.ts');
+const { repoRefusal, RepoRefusal, RepoUnreachableNote, UNREACHABLE_REPO } = await import('../../web/settings.tsx');
+const { createElement: h } = await import('react');
+const { polish } = await import('../../web/pl.ts');
+
+const REFUSAL =
+  "No GitHub App installation of the organization reaches acme/pdf in this project, so a shared runner gets nothing to clone it with; connect the repository in the project's GitHub settings, or leave the field empty";
+
+test('only the refusal of an unreachable repository is shown at the field; any other failure is not', () => {
+  assert.equal(UNREACHABLE_REPO, 'repo_unreachable');
+  assert.equal(repoRefusal(new ApiError(400, 'repo_unreachable', REFUSAL)), REFUSAL);
+  assert.equal(repoRefusal(new ApiError(400, 'bad_request', 'Write the repository as owner/name, for example acme/shop')), null);
+  assert.equal(repoRefusal(new Error(REFUSAL)), null);
+  assert.equal(repoRefusal(null), null);
+});
+
+test('the form shows the server’s message, which names the fix, and offers to keep the repository for own runners', () => {
+  const html = render(h(RepoRefusal, { message: REFUSAL, onKeep: () => undefined }));
+
+  assert.ok(html.includes('role="alert"'), html);
+  assert.ok(html.includes('reaches acme/pdf in this project'), html);
+  assert.ok(html.includes('connect the repository in the project&#x27;s GitHub settings, or leave the field empty'), html);
+  assert.ok(html.includes('Save anyway, for our own runners'), html);
+  assert.ok(render(h(RepoRefusal, { message: REFUSAL, disabled: true, onKeep: () => undefined })).includes('disabled=""'), 'not while a save is going');
+});
+
+test('a saved repository nothing reaches is named in a warning on the page', () => {
+  const html = render(h(RepoUnreachableNote, { repo: 'acme/pdf' }));
+
+  assert.ok(html.includes('role="status"'), html);
+  assert.ok(html.includes('No GitHub App installation of the organization reaches acme/pdf'), html);
+});
+
+test('the refusal and the page’s words are in Polish too', () => {
+  const pl = serverTranslator(exact, patterns);
+
+  assert.equal(
+    pl.translate(REFUSAL),
+    'Żadna instalacja aplikacji GitHub organizacji nie sięga do acme/pdf w tym projekcie, więc wspólny runner nie ma czym go sklonować; połącz repozytorium w ustawieniach GitHub projektu albo zostaw pole puste',
+  );
+
+  for (const phrase of [
+    'People’s own runners and the desktop app clone it as the person who runs them, so they can still test it.',
+    'Save anyway, for our own runners',
+    'No GitHub App installation of the organization reaches {repo}: a shared runner cannot clone it, only people’s own runners and the desktop app can. Connect the repository in the project’s GitHub settings, or leave the field empty.',
+  ]) {
+    assert.ok(phrase in polish, phrase);
+  }
+});

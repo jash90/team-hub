@@ -446,25 +446,30 @@ pub fn installation_for(connection: &Connection, org_id: Id, owner: &str, name: 
     )
 }
 
+/// The installation `repository_token` makes a token for `repo` with, and the repository's name
+/// as stored: only for a repository connected to the project and reached by an active
+/// installation of the project's organization; `None` otherwise. Read from what is stored, so it
+/// also tells, without asking GitHub, whether a runner could be given a token for it (TEAM-96).
+pub fn reaching_installation(connection: &Connection, project_id: Id, repo: &str) -> ApiResult<Option<(i64, String)>> {
+    let Some((owner, name)) = repo.trim().split_once('/') else { return Ok(None) };
+    let connected: Option<(String, String)> = query_one(
+        connection,
+        "SELECT owner, name FROM gh_repo WHERE project_id = ?1 AND owner = ?2 AND name = ?3",
+        (project_id, owner, name),
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let Some((owner, name)) = connected else { return Ok(None) };
+    let org_id = hub_app::services::orgs::project_org(connection, project_id)?;
+
+    Ok(installation_for(connection, org_id, &owner, &name)?.map(|installation| (installation, name)))
+}
+
 /// A token for a runner's work in `repo`: it reaches that one repository and may only read and
 /// write its contents. Given only for a repository connected to the project and reached by an
 /// installation of the project's organization; `None` otherwise, as for one that is not
 /// connected at all. Never cached: each piece of work gets a token of its own.
 pub fn repository_token(app: &App, project_id: Id, repo: &str) -> ApiResult<Option<hub_app::RepositoryToken>> {
-    let Some((owner, name)) = repo.trim().split_once('/') else { return Ok(None) };
-    let found = app.read(|connection| {
-        let connected: Option<(String, String)> = query_one(
-            connection,
-            "SELECT owner, name FROM gh_repo WHERE project_id = ?1 AND owner = ?2 AND name = ?3",
-            (project_id, owner, name),
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let Some((owner, name)) = connected else { return Ok(None) };
-        let org_id = hub_app::services::orgs::project_org(connection, project_id)?;
-
-        Ok(installation_for(connection, org_id, &owner, &name)?.map(|installation| (installation, name)))
-    })?;
-    let Some((installation, name)) = found else { return Ok(None) };
+    let Some((installation, name)) = app.read(|connection| reaching_installation(connection, project_id, repo))? else { return Ok(None) };
 
     let body = json!({ "repositories": [name], "permissions": { "contents": "write" } });
     let answer = as_app(app)?.request("POST", &format!("/app/installations/{installation}/access_tokens"), Some(&body))?;

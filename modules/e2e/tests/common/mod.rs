@@ -18,6 +18,7 @@ use hub_app::{
 };
 use hub_core::{Id, IssuePatch, NewIssue, ProjectRole, Role};
 use hub_mod_e2e::E2eModule;
+use rusqlite::Connection;
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -68,6 +69,12 @@ impl Module for CodeHost {
 
     fn repository_token(&self, _app: &App, _project_id: Id, repo: &str) -> Option<ApiResult<RepositoryToken>> {
         repo.starts_with("acme/").then(|| Ok(RepositoryToken { token: format!("ghs_{repo}"), expires_at: "2030-01-01T01:00:00Z".to_string() }))
+    }
+
+    /// What `repository_token` gives a token for, as the GitHub module tells it from its stored
+    /// installations (TEAM-96): any repository of `acme`, in any case, as GitHub's names are.
+    fn repository_reachable(&self, _connection: &Connection, _project_id: Id, repo: &str) -> Option<ApiResult<bool>> {
+        Some(Ok(repo.to_ascii_lowercase().starts_with("acme/")))
     }
 
     fn open_files_pull_request(&self, _app: &App, project_id: Id, request: &FilesPullRequest) -> Option<ApiResult<OpenedFilesPullRequest>> {

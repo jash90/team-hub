@@ -940,7 +940,8 @@ async fn tests_check_out_the_repository_connected_in_the_github_settings() {
     assert_eq!(hub.admin.get("/api/m/e2e/projects/WEB/settings").await["ref"], "trunk");
     assert_eq!(hub.admin.post("/api/m/e2e/projects/WEB/jobs", json!({})).await["ref"], "trunk");
 
-    hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/e2e-suite" })).await;
+    // No GitHub App installation reaches it here: kept for people's own runners (TEAM-96).
+    hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": "acme/e2e-suite", "ownRunnersOnly": true })).await;
     assert_eq!(hub.admin.post("/api/m/e2e/projects/WEB/jobs", json!({})).await["repo"], "acme/e2e-suite", "one typed here wins");
 
     hub.admin.put("/api/m/e2e/projects/WEB/settings", json!({ "repo": null })).await;
