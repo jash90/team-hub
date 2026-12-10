@@ -1862,7 +1862,7 @@ impl Core {
         let settings = self.settings();
         let version = env!("CARGO_PKG_VERSION").to_string();
         // The engines it has a helper for: only runs for one of them are offered to it.
-        let engines = self.runtime().engines();
+        let mut engines = self.runtime().engines();
 
         // A headless runner clones what a run names, so it works for the projects it was
         // told to, or for all of them; the desktop app works for those it has a clone of.
