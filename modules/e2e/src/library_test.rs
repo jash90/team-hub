@@ -219,7 +219,8 @@ fn params(names: &[String], extra: &[(&str, &str)]) -> Option<String> {
 /// (the number `step_results` gives each one's result):
 ///
 /// - an agent step: `agent.act(<its instruction>)`, each `{{NAME}}` in it as `the secret NAME`
-///   with the param `NAME: secrets.get("NAME")`;
+///   with the param `NAME: secrets.get("NAME")`, and after it the hint about the file chooser
+///   (`file_chooser::act_instruction`, TEAM-88), which a sign-in and an upload do not get;
 /// - a sign-in: `credentials.user(<account>)`, and `agent.act` given its login and password (the
 ///   password a handle, the login a plain string the model and the reports may show);
 /// - an upload: `agent.act(<its instruction> The file is fixtures/<name>.)`, the path added after
@@ -286,10 +287,16 @@ pub fn library_test_downloading(name: &str, steps: &[ResolvedStep], secrets: &Se
         };
 
         let inner = match step.kind {
-            StepKind::Act => match params(&names, &[]) {
-                Some(params) => action(format!("agent.act({}, {params})", ts_string(&text))),
-                None => action(format!("agent.act({})", ts_string(&text))),
-            },
+            // With the hint about the file chooser (TEAM-88), added after the secrets are named, so
+            // nothing in it is taken for one.
+            StepKind::Act => {
+                let text = crate::file_chooser::act_instruction(&text);
+
+                match params(&names, &[]) {
+                    Some(params) => action(format!("agent.act({}, {params})", ts_string(&text))),
+                    None => action(format!("agent.act({})", ts_string(&text))),
+                }
+            }
             StepKind::Upload => {
                 let file = step.file.as_deref().map(str::trim).filter(|file| !file.is_empty()).ok_or_else(|| format!("Step {number} uploads a file, but names no test file"))?;
                 let text = format!("{} The file is {FIXTURES}/{file}.", text.trim_end());
@@ -700,6 +707,26 @@ mod tests {
         assert_eq!(library_test("x", &[upload(1, Some("  "))], &facts(), &accounts()).unwrap_err(), "Step 1 uploads a file, but names no test file");
     }
 
+    /// TEAM-88: a tap on a control that opens the system file chooser shows nothing in the runner's
+    /// browser, so an agent step tells the model to upload instead; a sign-in and an upload, which
+    /// say what to do themselves, do not.
+    #[test]
+    fn only_agent_steps_tell_the_model_to_upload_instead_of_tapping_a_control_that_opens_the_file_chooser() {
+        use crate::file_chooser::FILE_CHOOSER_HINT;
+
+        let steps = [sign_in(1, Some("admin")), act(2, "Merge", "Click \"Merge PDFs now\" and pick two files"), upload(3, Some("faktura.pdf")), act(4, "Pay", "Pay with {{CARD}}")];
+        let test = library_test("Merge", &steps, &facts(), &accounts()).unwrap();
+        let hint = format!("\\n\\n{FILE_CHOOSER_HINT}");
+
+        assert!(test.code.contains(&format!("    await agent.act(\"Click \\\"Merge PDFs now\\\" and pick two files{hint}\");\n")), "{}", test.code);
+        assert!(test.code.contains(&format!("    await agent.act(\"Pay with the secret CARD{hint}\", {{ params: {{ \"CARD\": secrets.get(\"CARD\") }} }});\n")), "{}", test.code);
+        assert_eq!(test.code.matches(FILE_CHOOSER_HINT).count(), 2, "{}", test.code);
+        assert!(test.code.contains(&format!("    await agent.act({}, {{ params: {{ username: account.username, password: account.password }} }});\n", ts_string(SIGN_IN_INSTRUCTION))), "{}", test.code);
+        assert!(test.code.contains("    await agent.act(\"Upload the given file into the page's file input The file is fixtures/faktura.pdf.\");\n"), "{}", test.code);
+        // Never in a step's title, which the results of the run are shown under.
+        assert!(test.code.contains("await test.step(\"2. Merge\", async () => {\n"), "{}", test.code);
+    }
+
     #[test]
     fn only_the_step_that_downloads_the_result_waits_for_the_download_and_it_is_one_of_the_steps() {
         let steps = [sign_in(1, Some("admin")), act(2, "Pay", "Pay with {{CARD}}"), act(3, "Receipt", "Download the receipt")];
@@ -716,7 +743,8 @@ mod tests {
 
         // A step with a secret: the params stay inside the action that waits.
         let test = library_test_downloading("Receipt", &steps, &facts(), &accounts(), Some(2)).unwrap();
-        assert!(test.code.contains("    await browser.waitForDownload(() => agent.act(\"Pay with the secret CARD\", { params: { \"CARD\": secrets.get(\"CARD\") } }), { timeout: 0 });\n"), "{}", test.code);
+        let pay = ts_string(&crate::file_chooser::act_instruction("Pay with the secret CARD"));
+        assert!(test.code.contains(&format!("    await browser.waitForDownload(() => agent.act({pay}, {{ params: {{ \"CARD\": secrets.get(\"CARD\") }} }}), {{ timeout: 0 }});\n")), "{}", test.code);
         assert_eq!(test.secrets, ["CARD"]);
 
         // Without a step that downloads, the test is the one `library_test` writes.
@@ -753,13 +781,14 @@ mod tests {
              \x20 });\n\
              \n\
              \x20 await test.step(\"2. Pay\", async () => {\n\
-             \x20   await agent.act(\"Pay with the card the secret CARD and check that the secret CARD is masked\", { params: { \"CARD\": secrets.get(\"CARD\") } });\n\
+             \x20   await agent.act(\"Pay with the card the secret CARD and check that the secret CARD is masked\\n\\nTHE_HINT\", { params: { \"CARD\": secrets.get(\"CARD\") } });\n\
              \x20 });\n\
              \n\
              \x20 await test.step(\"3. Look\", async () => {\n\
-             \x20   await agent.act(\"Open the {{ not a name }} and {{1X}} page\");\n\
+             \x20   await agent.act(\"Open the {{ not a name }} and {{1X}} page\\n\\nTHE_HINT\");\n\
              \x20 });\n\
              });\n"
+                .replace("THE_HINT", crate::file_chooser::FILE_CHOOSER_HINT)
         );
 
         for value in [CARD, ADMIN_EMAIL, ADMIN_PASSWORD] {
@@ -774,7 +803,7 @@ mod tests {
 
         assert!(test.code.contains("test(\"Scenario\", async"), "{}", test.code);
         assert!(test.code.find("\"1. Step 1\"").unwrap() < test.code.find("\"2. Second \\\"step\\\"\"").unwrap(), "{}", test.code);
-        assert!(test.code.contains("await agent.act(\"Close it\\\"); process.exit(1); (\\\"\");"), "{}", test.code);
+        assert!(test.code.contains("await agent.act(\"Close it\\\"); process.exit(1); (\\\"\\n\\n"), "{}", test.code);
         assert!(test.secrets.is_empty());
     }
 

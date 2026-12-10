@@ -389,6 +389,8 @@ export default {
         assert_eq!(scaffold.files[1].path, "e2e.config.ts");
         assert_eq!(scaffold.files[1].content, EXPLORE_CONFIG);
         assert!(scaffold.files.iter().all(|file| !file.content.contains("secrets:")));
+        // The hint about the file chooser (TEAM-88) rides with the goal, never in the sign-in a setup test does.
+        assert!(scaffold.files.iter().all(|file| !file.content.contains(crate::file_chooser::FILE_CHOOSER_HINT)));
     }
 
     #[test]

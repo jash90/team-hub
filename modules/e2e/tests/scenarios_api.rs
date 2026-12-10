@@ -12,6 +12,7 @@ use axum::http::{Method, StatusCode};
 use common::{member, person, person_in, project, test_app_with, with_suite, Client, CodeHost};
 use hub_app::App;
 use hub_core::{ProjectRole, Role};
+use hub_mod_e2e::file_chooser::FILE_CHOOSER_HINT;
 use serde_json::{json, Value};
 
 const GOAL: &str = "Explore the cart like a first-time buyer and stop before paying";
@@ -46,17 +47,21 @@ fn claim(runner_id: &str) -> Value {
     json!({ "runnerId": runner_id, "runnerName": "Cloud runner", "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios"] })
 }
 
-/// What `e2e explore` writes: a step that worked, one that did not, an issue and a warning.
+/// What `e2e explore` writes: a step that worked, one that did not, an issue and a warning. Its goal,
+/// and the title of its result, are the goal the runner was handed: `GOAL` with the hint about the
+/// file chooser after it (TEAM-88), which no test, file or pull request made from it carries.
 fn explore_report() -> String {
+    let handed = format!("{GOAL}\n\n{FILE_CHOOSER_HINT}");
+
     json!({ "schemaVersion": "report-1", "run": {
         "id": "explore-run-1", "status": "failed", "startedAt": "2026-12-08T10:00:00.000Z", "finishedAt": "2026-12-08T10:04:00.000Z",
         "runner": { "name": "e2e", "version": "0.26.1" }, "serialGroups": [], "errors": [],
         "results": [
             { "id": "a0000000000000000000000000000000", "kind": "setup", "titlePath": ["sign in as the owner"], "file": "setup/owner.setup.e2e.ts", "targetId": "web", "status": "passed", "attempts": [] },
-            { "id": "0123456789abcdef0123456789abcdef", "titlePath": [GOAL], "file": "explore", "targetId": "web", "status": "failed", "attempts": [] }
+            { "id": "0123456789abcdef0123456789abcdef", "titlePath": [handed], "file": "explore", "targetId": "web", "status": "failed", "attempts": [] }
         ],
         "explore": {
-            "goal": GOAL, "budgets": { "maxSteps": 8, "timeoutMs": 600000 }, "ended": "finished", "summary": "The cart total lags.",
+            "goal": handed, "budgets": { "maxSteps": 8, "timeoutMs": 600000 }, "ended": "finished", "summary": "The cart total lags.",
             "steps": [
                 { "index": 1, "title": "Cart quantities", "instruction": "Change the quantities in the cart", "status": "passed",
                   "summary": "The quantities change.", "startedAt": "2026-12-08T10:00:10.000Z", "durationMs": 19470 },
@@ -81,7 +86,8 @@ fn explore_report() -> String {
 async fn explored(dev: &Client, runner: &Client) -> i64 {
     let job = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL, "session": "owner" })).await;
     let id = job["id"].as_i64().unwrap();
-    assert_eq!(runner.post("/jobs/claim", claim("cloud")).await["job"]["id"], json!(id));
+    let claimed = runner.post("/jobs/claim", claim("cloud")).await;
+    assert_eq!((claimed["job"]["id"].clone(), claimed["job"]["goal"].as_str()), (json!(id), Some(format!("{GOAL}\n\n{FILE_CHOOSER_HINT}").as_str())));
     runner.patch(&format!("/jobs/{id}"), json!({ "state": "running", "step": "exploring", "commit": COMMIT })).await;
     let (status, posted) = runner.send_raw(Method::POST, &format!("/projects/WEB/runs?job={id}"), Some("application/json"), explore_report().into_bytes()).await;
     assert_eq!(status, StatusCode::OK, "{posted}");
@@ -234,6 +240,11 @@ async fn an_exploration_becomes_tests_a_runner_verifies_and_the_verified_ones_op
     assert!(regression_text.contains("test(\"Cart quantities\", { session: \"owner\", tags: [\"exploration\"] }"), "{regression_text}");
     assert!(preview["files"][1]["content"].as_str().unwrap().contains("tags: [\"bugbash\", \"exploration\"]"));
     assert_eq!(preview["tests"].as_array().unwrap().iter().map(|test| test["verdict"].as_str().unwrap()).collect::<Vec<_>>(), ["pending"; 3]);
+    // The head of each file names the goal as typed, without the hint its runner was handed.
+    for file in preview["files"].as_array().unwrap() {
+        let text = file["content"].as_str().unwrap();
+        assert!(text.contains(GOAL) && !text.contains(FILE_CHOOSER_HINT), "{text}");
+    }
 
     // Starting it queues a scenarios job that checks out the commit the exploration ran on.
     let started = dev.post(&format!("/runs/{run}/scenarios"), choice).await;
@@ -243,6 +254,7 @@ async fn an_exploration_becomes_tests_a_runner_verifies_and_the_verified_ones_op
         (job["kind"].as_str(), job["state"].as_str(), job["ref"].as_str(), job["branch"].as_str(), job["sourceRunId"].clone()),
         (Some("scenarios"), Some("queued"), Some(COMMIT), Some("main"), json!(run))
     );
+    assert_eq!(job["goal"], GOAL, "the job made from the exploration keeps its goal as typed");
 
     // A runner that does not say it verifies scenarios is never handed the job.
     let older = json!({ "runnerId": "older", "kinds": ["run", "list", "suites", "explore", "org-model"] });
@@ -290,6 +302,8 @@ async fn an_exploration_becomes_tests_a_runner_verifies_and_the_verified_ones_op
     assert!(request.body.contains("### Left out") && request.body.contains("It passed, so it does not reproduce the finding"), "{}", request.body);
     assert!(!request.body.contains("@everyone"), "no mention reaches GitHub: {}", request.body);
     assert!(request.body.contains("npx e2e run --exclude-tag bugbash"));
+    assert!(request.body.contains(&format!("**Goal:** {GOAL}")), "{}", request.body);
+    assert!(!request.body.contains(FILE_CHOOSER_HINT) && request.files.iter().all(|(_, text)| !text.contains(FILE_CHOOSER_HINT)), "{}", request.body);
 
     // The report and the job page show each verdict and the pull request.
     let shown = viewer.get(&format!("/runs/{run}/scenarios")).await;
