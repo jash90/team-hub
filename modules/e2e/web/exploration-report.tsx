@@ -259,11 +259,6 @@ function trimmedText({ steps, findings }: { steps: number; findings: number }): 
 }
 
 /**
- * The report of an exploration: its goal, why it ended and the agent's summary with the budgets and
- * the cost; the steps the agent ran, each of which seeks the recording to its moment; and the
- * findings, issues before warnings and the most severe first, each with its evidence.
- */
-/**
  * “Wiedza z poprzednich przebiegów” (TEAM-29): what the agent was handed of earlier runs of the
  * project, as its instructions, folded until opened. Nothing when it was handed none.
  */
@@ -281,6 +276,11 @@ export function BriefNote({ brief }: { brief: string | null }) {
   );
 }
 
+/**
+ * The report of an exploration: its goal, why it ended and the agent's summary with the budgets and
+ * the cost; the steps the agent ran, each of which seeks the recording to its moment; and the
+ * findings, issues before warnings and the most severe first, each with its evidence.
+ */
 export function ExplorationReportView({
   report,
   run,

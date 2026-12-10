@@ -863,6 +863,13 @@ test('an exploration starts with what earlier runs left unless “Without knowle
   assert.match(unticked, /library steps and the findings earlier explorations reported/);
   assert.match(render(h(WithoutBriefField, { value: true, onChange: () => undefined })), /<input type="checkbox" checked=""\/>/);
   assert.equal(polish['Without knowledge from earlier runs'], 'Bez wiedzy z poprzednich przebiegów');
+
+  // The dialog shows the field and posts what it holds. It opens in a portal, which no markup
+  // render reaches, so its source is read.
+  const dialog = readFileSync(new URL('../../web/explore-dialog.tsx', import.meta.url), 'utf8');
+  const body = dialog.slice(dialog.indexOf('function ExploreDialog('), dialog.indexOf('export function ExploreButton('));
+  assert.match(body, /<WithoutBriefField value=\{withoutBrief\} onChange=\{setWithoutBrief\} \/>/);
+  assert.match(body, /explorePayload\(goal, [^;]*, session, withoutBrief\)/);
 });
 
 test('the report shows what the agent was handed of earlier runs, folded, and nothing when it was handed none (TEAM-29)', () => {
@@ -875,4 +882,24 @@ test('the report shows what the agent was handed of earlier runs, folded, and no
   assert.equal(render(h(BriefNote, { brief: null })), '');
   assert.equal(render(h(BriefNote, { brief: '  ' })), '');
   assert.equal(polish['Knowledge from earlier runs'], 'Wiedza z poprzednich przebiegów');
+
+  // The report shows it with the rest, and nothing of it without one.
+  type Props = Parameters<typeof ExplorationReportView>[0];
+  const page = (handed: string | null) =>
+    render(
+      h(ExplorationReportView, {
+        report: reportOf(explored) as Report,
+        run: { id: 9, explored: true, durationMs: 1000, costUsd: null } as Props['run'],
+        results: [],
+        brief: handed,
+        project: project('viewer'),
+        data: undefined,
+        act: () => undefined,
+      }),
+    );
+  assert.match(page(brief), /<details class="e2e-brief"><summary>Knowledge from earlier runs<\/summary>/);
+  assert.doesNotMatch(page(null), /e2e-brief/);
+  // The run's page hands the report the brief of its detail.
+  const runPage = readFileSync(new URL('../../web/run.tsx', import.meta.url), 'utf8');
+  assert.match(runPage, /<ExplorationReportView [^>]*brief=\{detail\.data\.brief \?\? null\}/);
 });

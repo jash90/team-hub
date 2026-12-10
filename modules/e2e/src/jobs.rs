@@ -854,7 +854,9 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             // holds the project's steps and explorations as they are now, redacted with its secrets as
             // they are now, and kept with the job as handed, for the report. None for an exploration
             // asked without it, and for a runner that does not name "explore-brief": an older one would
-            // drop it, and the report would show knowledge the agent never had.
+            // drop it, and the report would show knowledge the agent never had. For the same reason a
+            // runner whose suite's agent has an executor of its own, which takes no instructions, says
+            // so (`Patch::brief_dropped`), and the job keeps none.
             let brief = match job.kind {
                 E2eJobKind::Explore => {
                     let without: bool = tx.query_row("SELECT without_brief FROM e2e_job WHERE id = ?1", [id], |row| row.get(0))?;
@@ -994,6 +996,10 @@ struct Patch {
     /// it, not in team-hub's (TEAM-63): the repository has a suite (`known_suite`).
     #[serde(rename = "repoSuite")]
     repo_suite: bool,
+    /// An exploration's runner handed its config the brief (TEAM-29), but the suite's agent has an
+    /// executor of its own, which takes no instructions: the agent explored without it.
+    #[serde(rename = "briefDropped")]
+    brief_dropped: bool,
 }
 
 /// The runner says what it is doing; the answer tells it whether to stop (`cancelRequested`).
@@ -1017,6 +1023,11 @@ async fn patch_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, J
 
             if patch.repo_suite && matches!(held.job.kind, E2eJobKind::Explore | E2eJobKind::Scenarios) {
                 tx.execute("UPDATE e2e_job SET repo_suite = 1 WHERE id = ?1", [id])?;
+            }
+
+            // The agent never had the brief: the report does not show it as handed (`brief`).
+            if patch.brief_dropped {
+                tx.execute("UPDATE e2e_job SET brief = NULL WHERE id = ?1", [id])?;
             }
 
             if held.job.cancel_requested {

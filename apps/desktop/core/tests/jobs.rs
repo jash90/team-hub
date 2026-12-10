@@ -76,6 +76,8 @@ if (args[0] === 'explore') {
   console.log(`model key ${process.env.TEAM_HUB_MODEL_KEY}`);
   // What the runner's config prints when the suite's own model wins.
   if (process.env.SUITE_OWN_MODEL) console.log("[runner] Model: the suite's own model");
+  // What it prints when the suite's agent has an executor of its own and takes no brief (TEAM-29).
+  if (process.env.SUITE_OWN_EXECUTOR) console.log("[runner] The suite's agent has an executor of its own, which takes no instructions: it explores without what team-hub knows from earlier explorations");
 }
 
 if (mode === 'no-report') {
@@ -701,6 +703,32 @@ async fn an_exploration_hands_its_agent_what_earlier_runs_left_as_instructions_a
     assert!(config.contains(&format!("const brief = {};", serde_json::to_string(brief).unwrap())), "{config}");
     assert!(config.contains("system: [suiteAgent?.system, brief]"), "{config}");
     assert!(config.contains("const url = \"http://127.0.0.1:4173\";"), "{config}");
+    // Handed: the server keeps it for the report.
+    assert!(said_brief_dropped(&hub, job).is_empty());
+}
+
+/// The bodies of the job's writes that said the suite's agent explored without the brief.
+fn said_brief_dropped(hub: &FakeHub, job: i64) -> Vec<Value> {
+    let path = format!("/jobs/{job}");
+
+    hub.state().writes.iter().filter(|(method, to, body)| method == "PATCH" && *to == path && body["briefDropped"] == true).map(|(_, _, body)| body.clone()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn when_the_suites_agent_has_an_executor_of_its_own_the_server_hears_that_it_explored_without_the_brief() {
+    let (bench, hub, _host) = ready("explore-own-executor", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    hub.state().e2e.brief = json!("What team-hub knows about this app.");
+    // The suite's default agent has an executor, so the generated config says it keeps the suite as it is.
+    hub.state().e2e.settings["env"]["SUITE_OWN_EXECUTOR"] = json!("1");
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    assert_eq!(hub.job(job)["state"], "succeeded");
+    // Once e2e said it, with the words after: the step to uploading, before the report is sent.
+    let told = said_brief_dropped(&hub, job);
+    assert_eq!(told.last().map(|body| body["step"].clone()), Some(json!("uploading")), "{told:#?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

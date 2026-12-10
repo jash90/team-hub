@@ -122,6 +122,11 @@ async fn the_next_exploration_starts_with_the_projects_library_steps_and_known_f
     })
     .await;
     olga.post("/projects/WEB/library/steps", json!({ "title": "A step of another organization", "instruction": "Elsewhere" })).await;
+    // "Open the cart" was written first but changed last: it comes first. Both are dated back, so
+    // that the change is the newest whatever the clock's resolution.
+    let cart: i64 = app.read(|connection| Ok(connection.query_row("SELECT id FROM e2e_library_step WHERE title = 'Open the cart'", [], |row| row.get(0))?)).unwrap();
+    app.db.write(|tx| Ok(tx.execute("UPDATE e2e_library_step SET updated_at = '2026-12-01T09:00:00.000Z' WHERE kind = 'act'", [])?)).unwrap();
+    dev.put_json(&format!("/library/steps/{cart}"), json!({ "title": "Open the cart", "instruction": "Open /cart from the header, then wait for the total" })).await;
 
     let id = explore(&dev, json!({})).await;
     // Nothing is made before a runner claims it.
@@ -144,7 +149,7 @@ async fn the_next_exploration_starts_with_the_projects_library_steps_and_known_f
         .map(|step| step["title"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(built_in.len(), 2, "the library has its login and upload steps");
-    assert_eq!(titles, ["Apply a discount code", "Open the cart"], "{brief}");
+    assert_eq!(titles, ["Open the cart", "Apply a discount code"], "{brief}");
     // The known findings: the newest exploration's first, each once, with where it was found.
     let findings: Vec<&str> = brief.split(FINDINGS_HEADING).nth(1).expect("the findings").lines().filter_map(|line| line.strip_prefix("- ")).collect();
     assert_eq!(
@@ -179,6 +184,28 @@ async fn the_next_exploration_starts_with_the_projects_library_steps_and_known_f
     // A run posted without a job was handed nothing.
     let posted = exploration(&dev, "/projects/WEB/runs", "no-job", "2026-12-10T10:00:00.000Z", |_| {}).await;
     assert_eq!(dev.get(&format!("/runs/{posted}")).await["brief"], Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_brief_the_suites_agent_explored_without_is_not_kept_for_the_report() {
+    let Hub { app, dev, runner, .. } = hub().await;
+    exploration(&dev, "/projects/WEB/runs", "known", "2026-12-08T09:00:00.000Z", |_| {}).await;
+
+    let id = explore(&dev, json!({})).await;
+    let claimed = runner.post("/jobs/claim", claim("explorer", &TODAY)).await;
+    assert_eq!(claimed["job"]["id"], json!(id));
+    assert!(claimed["brief"].as_str().is_some(), "{claimed}");
+    assert!(stored_brief(&app, id).is_some());
+
+    // The suite's default agent has an executor of its own, which takes no instructions: the
+    // runner says the agent explored without the brief.
+    runner.patch(&format!("/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+    runner.patch(&format!("/jobs/{id}"), json!({ "step": "uploading", "briefDropped": true })).await;
+    assert_eq!(stored_brief(&app, id), None);
+
+    let run = exploration(&runner, &format!("/projects/WEB/runs?job={id}"), "unbriefed", "2026-12-10T09:00:00.000Z", |_| {}).await;
+    assert_eq!(runner.post(&format!("/jobs/{id}/finish"), json!({})).await["state"], "succeeded");
+    assert_eq!(dev.get(&format!("/runs/{run}")).await["brief"], Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread")]

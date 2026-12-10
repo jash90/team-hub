@@ -106,7 +106,7 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 | Request | Answer |
 |---|---|
 | `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[], brief?: string }` (`model` only for an `explore` job: "Exploring the app"; `brief` only for an `explore` job, to a runner that names `"explore-brief"`: "What the next exploration starts with"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; no `credentials` for a job without a `repo`); `null` when there is none |
-| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job") |
+| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite?, briefDropped? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job"). `briefDropped: true`: an exploration's suite explored without the brief it was handed, and the job keeps none (see "What the next exploration starts with") |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
 | `PUT /runs/{runId}/artifacts?path=<path>` (raw body, `content-type` set) | `{ id }` — `path` is the artifact's path exactly as the report names it |
@@ -653,7 +653,10 @@ discovered again, and a finding already reported is not reported again.
   of the e2e package), and which `e2e explore` joins before its own rules (`dist/explore/executor.js`).
   The goal, the job, the run's record and its result keep the person's goal. A suite whose default
   agent has an executor of its own keeps it as it is (e2e refuses `system` beside `executor`,
-  `INVALID_CONFIG`), and the config says in the job's log that it explores without the brief.
+  `INVALID_CONFIG`), and the config says in the job's log that it explores without the brief. The
+  runner reads that line and tells the server (`PATCH /jobs/{id}` with `briefDropped: true`, by the
+  step to `uploading` at the latest), which clears `e2e_job.brief`: the report never shows knowledge
+  the agent did not have.
 - **Opting out**: "Without knowledge from earlier runs" ("Bez wiedzy z poprzednich przebiegów") in
   the explore dialog and on a scheduled exploration's form, unticked by default, sends
   `withoutBrief: true`: the job remembers it (`e2e_job.without_brief`), and its claim carries no

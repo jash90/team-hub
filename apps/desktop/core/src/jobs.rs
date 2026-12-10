@@ -504,6 +504,10 @@ pub struct JobPatch {
     /// repository's: the server learns that the repository has a suite.
     #[serde(rename = "repoSuite", skip_serializing_if = "std::ops::Not::not")]
     pub repo_suite: bool,
+    /// An exploration was handed the brief of earlier runs (TEAM-29), but the suite's agent has an
+    /// executor of its own and explored without it: the server keeps no brief the agent never had.
+    #[serde(rename = "briefDropped", skip_serializing_if = "std::ops::Not::not")]
+    pub brief_dropped: bool,
 }
 
 /// Who a job's processes run as.
@@ -646,6 +650,9 @@ struct Session {
     /// The job was handed team-hub's own suite but found the repository's and runs in it. Every
     /// word to the server says so, so that it learns the repository has a suite.
     repo_suite: bool,
+    /// The config said the suite's agent explores without the brief it was handed (TEAM-29,
+    /// `BRIEF_NOT_HANDED_SAID`). Every word to the server says so, so that the report does not show it.
+    brief_dropped: bool,
 }
 
 /// A line of e2e's that names an error by its code: `MODEL_UNAVAILABLE: explore runs …`.
@@ -672,6 +679,10 @@ impl Session {
 
             if said == SUITE_MODEL_SAID {
                 self.suite_model = true;
+            }
+
+            if said == BRIEF_NOT_HANDED_SAID {
+                self.brief_dropped = true;
             }
         }
 
@@ -991,6 +1002,7 @@ impl JobRunner {
             unknown_command: false,
             suite_model: false,
             repo_suite: false,
+            brief_dropped: false,
         };
 
         say(&match job.has_repository() {
@@ -1033,7 +1045,14 @@ impl JobRunner {
     async fn step(&self, session: &mut Session, step: &'static str, starting: bool) -> Result<(), Failure> {
         session.step = step;
 
-        let (id, patch) = (session.id, JobPatch { state: starting.then_some("running"), step: Some(step), commit: None, suite_model: session.suite_model, repo_suite: session.repo_suite });
+        let (id, patch) = (session.id, JobPatch {
+            state: starting.then_some("running"),
+            step: Some(step),
+            commit: None,
+            suite_model: session.suite_model,
+            repo_suite: session.repo_suite,
+            brief_dropped: session.brief_dropped,
+        });
         match self.api(move |client| client.patch_job(id, &patch)).await {
             Ok(job) if job.is_called_off() => Err(Failure::Cancelled),
             Ok(_) => Ok(()),
@@ -1059,7 +1078,7 @@ impl JobRunner {
 
     /// Whether a person cancelled the job. A server that cannot be asked right now has not said so.
     async fn cancelled(&self, session: &Session) -> bool {
-        let (id, patch) = (session.id, JobPatch { step: Some(session.step), suite_model: session.suite_model, repo_suite: session.repo_suite, ..Default::default() });
+        let (id, patch) = (session.id, JobPatch { step: Some(session.step), suite_model: session.suite_model, repo_suite: session.repo_suite, brief_dropped: session.brief_dropped, ..Default::default() });
 
         match self.api(move |client| client.patch_job(id, &patch)).await {
             Ok(job) => job.is_called_off(),
@@ -3171,6 +3190,7 @@ mod tests {
             unknown_command: false,
             suite_model: false,
             repo_suite: false,
+            brief_dropped: false,
         };
 
         // Only the command of the exploration is listened to.
@@ -3728,6 +3748,7 @@ mod tests {
             unknown_command: false,
             suite_model: false,
             repo_suite: false,
+            brief_dropped: false,
         };
 
         session.push("\u{1b}[32m✓\u{1b}[0m signed in with hunter2hunter2");

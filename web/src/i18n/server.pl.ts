@@ -964,7 +964,7 @@ export const exact: Record<string, string> = {
   // The next exploration starts with what earlier runs left (TEAM-29).
   'Without knowledge from earlier runs': 'Bez wiedzy z poprzednich przebiegów',
   "Otherwise the agent starts with the titles of the project's library steps and the findings earlier explorations reported, so that it does not work them out or report them again.":
-    'W przeciwnym razie agent zaczyna od tytułów kroków z biblioteki projektu i od błędów zgłoszonych przez wcześniejsze eksploracje, żeby nie odkrywał ich ani nie zgłaszał ponownie.',
+    'W przeciwnym razie agent zaczyna, znając tytuły kroków z biblioteki projektu i znaleziska wcześniejszych eksploracji, żeby nie szukał tych ścieżek od nowa ani nie zgłaszał tych samych znalezisk ponownie.',
   'Run a scenario': 'Uruchom scenariusz',
   'Runs one of the project\'s scenarios on a runner, with the latest version of each of its steps, as "Run the scenario" does, and keeps the result of each step.':
     'Uruchamia na runnerze jeden ze scenariuszy projektu, z najnowszą wersją każdego kroku, tak jak „Uruchom scenariusz”, i zachowuje wynik każdego kroku.',

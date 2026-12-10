@@ -526,10 +526,10 @@ export const polish: Record<string, string> = {
   // What the next exploration starts with (TEAM-29).
   'Without knowledge from earlier runs': 'Bez wiedzy z poprzednich przebiegów',
   'Otherwise the agent starts with the titles of the project’s library steps and the findings earlier explorations reported, so that it does not work them out or report them again.':
-    'W przeciwnym razie agent zaczyna od tytułów kroków z biblioteki projektu i od błędów zgłoszonych przez wcześniejsze eksploracje, żeby nie odkrywał ich ani nie zgłaszał ponownie.',
+    'W przeciwnym razie agent zaczyna, znając tytuły kroków z biblioteki projektu i znaleziska wcześniejszych eksploracji, żeby nie szukał tych ścieżek od nowa ani nie zgłaszał tych samych znalezisk ponownie.',
   'Knowledge from earlier runs': 'Wiedza z poprzednich przebiegów',
   'The agent was handed this as its instructions, beside the goal: the titles of the project’s library steps and the findings earlier explorations reported.':
-    'Agent dostał to jako instrukcje, obok celu: tytuły kroków z biblioteki projektu i błędy zgłoszone przez wcześniejsze eksploracje.',
+    'Agent dostał to jako instrukcje, razem z celem: tytuły kroków z biblioteki projektu i znaleziska wcześniejszych eksploracji.',
   'A test account’s setup test signs in first.': 'Najpierw loguje się test przygotowawczy konta testowego.',
   'The session must be saved in the repository’s suite under the account’s name.': 'Sesja musi być zapisana w zestawie testów repozytorium pod nazwą konta.',
   'The project has no test accounts: a project administrator adds them in Project settings → Tests.':
