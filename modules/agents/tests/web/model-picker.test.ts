@@ -183,6 +183,10 @@ test('the picker the AI settings disable while they save a pick stays focusable,
   assert.match(saving, /aria-disabled="true"/);
   assert.doesNotMatch(saving, /\sdisabled=""/);
   assert.doesNotMatch(picker({}), /aria-disabled/);
+
+  // Still, a click does not open it while it is unavailable.
+  const source = readFileSync(new URL('../../web/model-picker.tsx', import.meta.url), 'utf8');
+  assert.match(source, /onClick=\{\(event\) => disabled \|\| \(anchor \? close\(\) : open\(event\.currentTarget\)\)\}/);
 });
 
 // The open picker with nothing typed, as `ModelPicker` gives it to its panel.
