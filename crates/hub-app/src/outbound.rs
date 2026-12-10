@@ -221,8 +221,12 @@ impl Outbound {
     }
 
     /// This machine is allowed, where tests run their stand-ins for Jira, GitHub and the rest.
+    /// Only `localhost` is looked up; any other name is unknown, so tests never ask the network.
     pub fn for_tests() -> Self {
-        Self::parse("127.0.0.0/8 ::1").expect("the loopback ranges parse")
+        Self::parse("127.0.0.0/8 ::1").expect("the loopback ranges parse").with_lookup(|name, port| match name {
+            "localhost" => Ok(vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)]),
+            _ => Err(io::Error::new(io::ErrorKind::NotFound, "tests look up no names but localhost")),
+        })
     }
 
     /// The same rules, with names looked up by `lookup` instead of the system's resolver.

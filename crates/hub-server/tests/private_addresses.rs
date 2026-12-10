@@ -157,6 +157,36 @@ async fn the_operator_allows_named_hosts_and_ranges_and_nothing_else() {
     }
 }
 
+/// The catalog of OpenRouter models is fetched from the organization's address with the same
+/// rules: a name that leads to this machine by then is not asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_catalog_is_not_fetched_from_the_servers_own_network() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let counted = lookups.clone();
+    let rebinding = Outbound::strict().with_lookup(move |name, port| {
+        if name != "models.example.com" {
+            return lookup(name, port);
+        }
+
+        let address = if counted.fetch_add(1, Ordering::SeqCst) == 0 { "93.184.215.14" } else { "127.0.0.1" };
+
+        Ok(vec![SocketAddr::new(address.parse().unwrap(), port)])
+    });
+    let mut admin = signed_in(rebinding).await;
+    let port = listener.local_addr().unwrap().port();
+    let url = format!("https://models.example.com:{port}/api/v1");
+
+    let (status, body) = save(&mut admin, Method::PUT, "/api/m/agents/settings", json!({ "providers": [{ "id": "openrouter", "apiUrl": url }] })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _) = admin.send(Method::GET, "/api/m/agents/providers/openrouter/models", None).await;
+    assert_ne!(status, StatusCode::OK);
+    assert!(lookups.load(Ordering::SeqCst) >= 2, "the fetch looked the name up again");
+    assert!(listener.accept().is_err(), "nothing connected to this machine");
+}
+
 /// A name that led to a public address when it was saved leads to this machine by the time
 /// of the request: the connection test is refused, and nothing reaches the listener there.
 #[tokio::test(flavor = "multi_thread")]

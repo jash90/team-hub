@@ -670,6 +670,23 @@ mod tests {
     }
 
     #[test]
+    fn a_provider_on_the_servers_own_network_is_refused_at_once_and_not_reached() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        listener.set_nonblocking(true).expect("non-blocking");
+        let address = format!("http://{}", listener.local_addr().expect("an address"));
+
+        for provider in &PROVIDERS {
+            let client = ModelClient::new(provider, &address, "sk-test", Duration::from_secs(5), &Outbound::strict());
+            let started = std::time::Instant::now();
+            let error = client.send(&provider.fallback_model(), "system", &[], &[Message::user("hello")], 100).err().expect("refused");
+
+            assert_eq!(error.message, hub_app::outbound::INTERNAL_ADDRESS, "{}", provider.name);
+            assert!(started.elapsed() < Duration::from_secs(1), "{}: not tried again", provider.name);
+            assert!(listener.accept().is_err(), "{}: nothing connected", provider.name);
+        }
+    }
+
+    #[test]
     fn an_answer_that_does_not_come_in_time_is_not_asked_for_again() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let address = format!("http://{}", listener.local_addr().expect("an address"));

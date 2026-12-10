@@ -865,6 +865,17 @@ mod tests {
         text.parse().unwrap()
     }
 
+    #[test]
+    fn a_github_address_on_the_servers_own_network_is_refused_and_not_reached() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let error = GithubClient::new(address, Some("ghp_token".to_string()), &Outbound::strict()).get("/user").unwrap_err();
+
+        assert_eq!(error.message, outbound::INTERNAL_ADDRESS);
+        assert!(listener.accept().is_err(), "nothing connected");
+    }
+
     /// The e2e module (`scenarios::UNCONFIRMED_BY_GITHUB`) recognises this text on a pull request of
     /// files that failed: it may have been opened, so it is not opened again (TEAM-63).
     #[test]
