@@ -220,7 +220,8 @@ export const polish: Record<string, string> = {
   Explorations: 'Eksploracje',
   'The key goes, in plain text, to the runner of each exploration: the computer of any member who can edit a project, who can then use it outside team-hub and its cap. Leave this off to keep the key on the server.':
     'Klucz trafia jawnym tekstem do runnera każdej eksploracji: na komputer każdego członka, który może edytować projekt, a ten może go potem użyć poza team-hub i jego limitem. Zostaw wyłączone, by klucz został na serwerze.',
-  'Hand this key to the runners of explorations': 'Przekazuj ten klucz runnerom eksploracji',
+  'Hand the {provider} key to the runners of explorations': 'Przekazuj klucz {provider} runnerom eksploracji',
+  'Key for explorations': 'Klucz dla eksploracji',
   'Monthly spending cap (US dollars)': 'Miesięczny limit wydatków (dolary USA)',
   'Once this month’s runs, and explorations with the organization’s key, have cost this much, the server takes no more runs and no exploration gets the key. Blank means no cap.':
     'Gdy zlecenia z tego miesiąca i eksploracje z kluczem organizacji osiągną ten koszt, serwer nie podejmie kolejnych zleceń, a żadna eksploracja nie dostanie klucza. Puste pole oznacza brak limitu.',
@@ -360,7 +361,7 @@ export const polish: Record<string, string> = {
   '{provider}’s default': 'Domyślny model dostawcy {provider}',
   'This activity’s default': 'Domyślny model tej czynności',
   '{provider} has no key any more, so this uses the organization’s default: {model}.': 'Dostawca {provider} nie ma już klucza, więc ta czynność korzysta z domyślnego modelu organizacji: {model}.',
-  '{provider}, as set for this activity in Settings → AI agents.': '{provider}, jak ustawiono dla tej czynności w Ustawieniach → Agenci AI.',
+  '{provider}, as set for this activity in Settings → AI agents.': '{provider}, jak ustawiono dla tej czynności w Ustawienia → Agenci AI.',
   'Prices refreshed just now': 'Ceny odświeżone przed chwilą',
   'Prices were refreshed less than a minute ago; try again in a minute': 'Ceny odświeżono mniej niż minutę temu; spróbuj ponownie za minutę',
   'Someone else is refreshing the prices right now; these are the latest kept': 'Ktoś inny właśnie odświeża ceny; to najnowsze zapisane',

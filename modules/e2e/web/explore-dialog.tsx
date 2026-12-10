@@ -117,17 +117,28 @@ export function sessionHint(settings: E2eSettings): string {
  */
 function explorationProvider(settings: AgentSettings): { name: string; keyConfigured: boolean; models: AgentSettings['models']; defaultModel: string; capReached: boolean } {
   const entry = settings.activityModels?.find((each) => each.activity === 'explore');
+  const asks = (() => {
+    if (!entry || entry.effectiveProvider === settings.provider) {
+      const name = settings.providers.find((each) => each.id === settings.provider)?.name ?? settings.provider;
 
-  if (!entry || entry.effectiveProvider === settings.provider) {
-    const name = settings.providers.find((each) => each.id === settings.provider)?.name ?? settings.provider;
+      return { name, keyConfigured: settings.keyConfigured, models: settings.models, defaultModel: entry?.effectiveModel ?? settings.defaultModel, capReached: settings.serverStatus === 'cap_reached' };
+    }
 
-    return { name, keyConfigured: settings.keyConfigured, models: settings.models, defaultModel: entry?.effectiveModel ?? settings.defaultModel, capReached: settings.serverStatus === 'cap_reached' };
+    const provider = settings.providers.find((each) => each.id === entry.effectiveProvider);
+    const keyConfigured = provider?.keyConfigured ?? false;
+
+    return { name: provider?.name ?? entry.effectiveProvider, keyConfigured, models: provider?.models ?? [], defaultModel: entry.effectiveModel, capReached: keyConfigured && !entry.ready };
+  })();
+
+  // A catalog provider (OpenRouter) lists only its own default until its catalog is kept: the
+  // model explorations were given is offered by its id, or the picker would show another one.
+  if (asks.models.length > 0 && !asks.models.some((model) => model.id === asks.defaultModel)) {
+    const given = { id: asks.defaultModel, name: asks.defaultModel, inputPrice: null, outputPrice: null, contextLength: null, supportsTools: true, created: null, pricesAsOf: null };
+
+    return { ...asks, models: [given, ...asks.models] };
   }
 
-  const provider = settings.providers.find((each) => each.id === entry.effectiveProvider);
-  const keyConfigured = provider?.keyConfigured ?? false;
-
-  return { name: provider?.name ?? entry.effectiveProvider, keyConfigured, models: provider?.models ?? [], defaultModel: entry.effectiveModel, capReached: keyConfigured && !entry.ready };
+  return asks;
 }
 
 /**

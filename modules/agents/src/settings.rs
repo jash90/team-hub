@@ -25,6 +25,10 @@ const CAP_SETTING: &str = "agents:monthly_cap_usd";
 /// Whether an exploration's runner is handed the organization's key (TEAM-27). Unset means no:
 /// the key then reaches the computer of any member who may edit a project, so an owner says so.
 const KEY_TO_RUNNERS_SETTING: &str = "agents:explore_key_to_runners";
+/// Whose key that consent is for (TEAM-12): explorations' own provider when an owner agreed while
+/// explorations asked one other than the default. Unset means the organization's default, as
+/// before explorations could have a provider of their own.
+const KEY_TO_RUNNERS_PROVIDER_SETTING: &str = "agents:explore_key_to_runners_provider";
 /// The provider and model an owner gave each activity (TEAM-12), by the activity's name; an
 /// activity left out uses the organization's default.
 const ACTIVITY_MODELS_SETTING: &str = "agents:activity_models";
@@ -41,8 +45,18 @@ fn assignments(connection: &Connection, org_id: Id) -> ApiResult<BTreeMap<String
     Ok(get_org_setting(connection, org_id, ACTIVITY_MODELS_SETTING)?.unwrap_or_default())
 }
 
-fn key_to_runners(connection: &Connection, org_id: Id) -> ApiResult<bool> {
-    Ok(get_org_setting::<bool>(connection, org_id, KEY_TO_RUNNERS_SETTING)?.unwrap_or(false))
+/// The provider whose key an owner lets explorations' runners have, if any: the one named when
+/// they agreed, else the organization's default. A key of any other provider stays on the server
+/// until an owner agrees again.
+fn key_to_runners(connection: &Connection, org_id: Id) -> ApiResult<Option<AgentProvider>> {
+    if !get_org_setting::<bool>(connection, org_id, KEY_TO_RUNNERS_SETTING)?.unwrap_or(false) {
+        return Ok(None);
+    }
+
+    match get_org_setting::<String>(connection, org_id, KEY_TO_RUNNERS_PROVIDER_SETTING)?.as_deref().and_then(AgentProvider::parse) {
+        Some(agreed) => Ok(Some(agreed)),
+        None => chosen_provider(connection, org_id).map(Some),
+    }
 }
 
 /// The key is sent to this address, so it must be HTTPS (or this machine, for tests).
@@ -293,7 +307,8 @@ pub fn load(app: &App, connection: &Connection, org_id: Id, owner: bool, now: Da
         monthly_cap_usd,
         spent_this_month_usd: (spent_this_month_usd * 10_000.0).round() / 10_000.0,
         server_status: server_status.to_string(),
-        explore_key_to_runners: key_to_runners(connection, org_id)?,
+        explore_key_to_runners: key_to_runners(connection, org_id)?
+            .is_some_and(|agreed| activity_models.iter().any(|entry| entry.activity == AgentActivity::Explore && entry.effective_provider == agreed)),
         activity_models,
     })
 }
@@ -492,6 +507,15 @@ pub fn save(app: &App, connection: &Connection, org_id: Id, input: &SettingsInpu
 
     if let Some(hand) = input.explore_key_to_runners {
         set_org_setting(connection, org_id, KEY_TO_RUNNERS_SETTING, &hand)?;
+        // The consent is for the key of explorations' provider as this save leaves it.
+        let settings = load(app, connection, org_id, true, Utc::now())?;
+        let explore = activity_model(&settings, AgentActivity::Explore).effective_provider;
+
+        if hand && explore != settings.provider {
+            set_org_setting(connection, org_id, KEY_TO_RUNNERS_PROVIDER_SETTING, &explore.as_str())?;
+        } else {
+            clear_org_setting(connection, org_id, KEY_TO_RUNNERS_PROVIDER_SETTING)?;
+        }
     }
 
     Ok(())
@@ -642,8 +666,8 @@ pub fn org_model(app: &App, connection: &Connection, org_id: Id, activity: Optio
         models,
         catalog: provider.catalog,
         api_key: match key_to_runners(connection, org_id)? {
-            true => get_org_secret(connection, &app.config.secret_key, org_id, provider.key_secret)?,
-            false => None,
+            Some(agreed) if agreed == provider.id => get_org_secret(connection, &app.config.secret_key, org_id, provider.key_secret)?,
+            _ => None,
         },
         cap_reached,
     })

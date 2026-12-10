@@ -455,7 +455,9 @@ pub struct AgentSettings {
     /// "ready", "no_key" or "cap_reached": why the server does or does not take runs.
     pub server_status: String,
     /// An owner lets an exploration's runner have the organization's key (TEAM-27): it then goes,
-    /// in plain text, to the computer of whoever runs the job. Off until an owner turns it on.
+    /// in plain text, to the computer of whoever runs the job. Off until an owner turns it on, and
+    /// (TEAM-12) for the key of the provider explorations asked then: once they ask another, it
+    /// reads off and no key goes until an owner agrees again.
     pub explore_key_to_runners: bool,
     /// Each activity's provider and model (TEAM-12), in the order of `AgentActivity::ALL`.
     pub activity_models: Vec<AgentActivityModel>,

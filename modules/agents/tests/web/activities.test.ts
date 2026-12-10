@@ -121,6 +121,24 @@ test('the settings row of an activity whose provider lost its key says so, and i
   assert.equal(polish['This activity’s default'], 'Domyślny model tej czynności');
 });
 
+test('the consent to hand runners a key sits on the Explorations row and names the provider whose key goes (TEAM-12)', () => {
+  const toOpenAi = settings({
+    exploreKeyToRunners: true,
+    activityModels: settings().activityModels.map((entry) => (entry.activity === 'explore' ? { ...entry, provider: 'openai', effectiveProvider: 'openai', effectiveModel: 'gpt-6-luna' } : entry)),
+  });
+  const section = render(h(ActivityModels, { settings: toOpenAi, admin: true, onSaved: () => undefined }));
+  const toggles = [...section.matchAll(/<label class="check">.*?<\/label>/g)].map((match) => match[0]);
+
+  assert.equal(toggles.length, 1, section);
+  assert.match(toggles[0], /type="checkbox"[^>]*checked/);
+  assert.match(toggles[0], /Hand the OpenAI key to the runners of explorations/);
+  assert.match(section, /in plain text, to the runner of each exploration/);
+  // Only an owner agrees; the server's own panel no longer holds it.
+  assert.doesNotMatch(render(h(ActivityModels, { settings: toOpenAi, admin: false, onSaved: () => undefined })), /runners of explorations/);
+  assert.doesNotMatch(readFileSync(new URL('../../web/settings.tsx', import.meta.url), 'utf8'), /Hand this key/);
+  assert.equal(polish['Hand the {provider} key to the runners of explorations'].replace('{provider}', 'OpenAI'), 'Przekazuj klucz OpenAI runnerom eksploracji');
+});
+
 test('a change of one activity saves only it; the organization’s default takes no model', () => {
   assert.deepEqual(activityChange('triage', 'openai', 'gpt-6-luna'), { activityModels: [{ activity: 'triage', provider: 'openai', model: 'gpt-6-luna' }] });
   assert.deepEqual(activityChange('triage', 'openai', null), { activityModels: [{ activity: 'triage', provider: 'openai', model: null }] });

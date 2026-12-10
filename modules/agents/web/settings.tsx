@@ -316,15 +316,6 @@ function ServerSettings() {
               </label>
             ))}
           </div>
-          <Field
-            label={t('Explorations')}
-            hint={t('The key goes, in plain text, to the runner of each exploration: the computer of any member who can edit a project, who can then use it outside team-hub and its cap. Leave this off to keep the key on the server.')}
-          >
-            <label className="check">
-              <input type="checkbox" checked={data.exploreKeyToRunners} disabled={busy} onChange={(event) => void save({ exploreKeyToRunners: event.target.checked })} />
-              <span>{t('Hand this key to the runners of explorations')}</span>
-            </label>
-          </Field>
           <Field label={t('Monthly spending cap (US dollars)')} hint={t('Once this month’s runs, and explorations with the organization’s key, have cost this much, the server takes no more runs and no exploration gets the key. Blank means no cap.')}>
             <input className="input input-number" inputMode="decimal" value={cap ?? (data.monthlyCapUsd === null ? '' : String(data.monthlyCapUsd))} onChange={(event) => setCap(event.target.value)} />
           </Field>
@@ -418,6 +409,21 @@ function ActivityRow({ settings, entry, admin, onSaved }: { settings: AgentSetti
         )}
       </div>
       {offered.error && <ErrorNote message={offered.error} />}
+      {entry.activity === 'explore' && admin && (
+        // The key handed is that of the provider explorations ask, so the consent names it; once
+        // they ask another, the server reads it as off until an owner agrees again.
+        <Field label={t('Key for explorations')} hint={t('The key goes, in plain text, to the runner of each exploration: the computer of any member who can edit a project, who can then use it outside team-hub and its cap. Leave this off to keep the key on the server.')}>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={settings.exploreKeyToRunners}
+              disabled={busy}
+              onChange={(event) => void run(async () => onSaved(await api.put<AgentSettings>(`${BASE}/settings`, { exploreKeyToRunners: event.target.checked })), t('Saved'))}
+            />
+            <span>{t('Hand the {provider} key to the runners of explorations', { provider: effective?.name ?? entry.effectiveProvider })}</span>
+          </label>
+        </Field>
+      )}
       {fallback && (
         <p className="agents-hold">
           <Icon name="alert" size={14} />

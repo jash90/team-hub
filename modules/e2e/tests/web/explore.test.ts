@@ -144,6 +144,22 @@ test('an exploration takes the provider and model an owner gave explorations, an
   assert.deepEqual(organizationModel(fallback), { provider: 'Anthropic', models: agents.models, defaultModel: 'claude-sonnet-5-5' });
 });
 
+test('the model explorations were given is offered though OpenRouter’s catalog is not kept, so the dialog shows the model that runs (TEAM-12)', () => {
+  // Until a picker fetched OpenRouter's catalog, the server lists only OpenRouter's own default.
+  const stored = { id: 'anthropic/claude-sonnet-5.5', name: 'anthropic/claude-sonnet-5.5', inputPrice: null, outputPrice: null };
+  const given = { id: 'openai/gpt-6-luna', name: 'openai/gpt-6-luna', inputPrice: null, outputPrice: null, contextLength: null, supportsTools: true, created: null, pricesAsOf: null };
+  const openrouter = { id: 'openrouter' as const, name: 'OpenRouter', keyConfigured: true, keyHint: null, apiUrl: 'https://openrouter.ai/api/v1', defaultModel: stored.id, models: [stored] };
+  const entry = { activity: 'explore' as const, provider: 'openrouter' as const, model: given.id, effectiveProvider: 'openrouter' as const, effectiveModel: given.id, fallsBack: false, ready: true };
+
+  // Explorations given OpenRouter while Anthropic stays the default.
+  const assigned = { ...agents, providers: [...agents.providers, openrouter], activityModels: [entry] };
+  assert.deepEqual(organizationModel(assigned), { provider: 'OpenRouter', models: [given, stored], defaultModel: given.id });
+
+  // OpenRouter is the default too: the same.
+  const chosen = { ...assigned, provider: 'openrouter' as const, defaultModel: stored.id, models: [stored] };
+  assert.deepEqual(organizationModel(chosen), { provider: 'OpenRouter', models: [given, stored], defaultModel: given.id });
+});
+
 test('a member starts an exploration once the app is set; until then an administrator is sent to set it', () => {
   assert.match(render(h(ExploreButton, { project: project('member'), settings })), /<button[^>]*>.*Explore the app<\/button>/);
   assert.doesNotMatch(render(h(ExploreButton, { project: project('member'), settings })), /disabled/);

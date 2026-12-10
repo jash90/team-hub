@@ -575,9 +575,48 @@ async fn explorations_may_have_a_provider_and_model_of_their_own_charged_at_its_
         (&entry["provider"], &entry["effectiveProvider"], &entry["effectiveModel"], &entry["fallsBack"], &entry["ready"]),
         (&json!("openai"), &json!("anthropic"), &json!("claude-sonnet-5-5"), &json!(true), &json!(true))
     );
+    // The owner agreed to hand OpenAI's key, not Anthropic's: none goes until they agree again.
+    assert_eq!(cleared["exploreKeyToRunners"], false);
+    explore(&mut dev, json!({})).await;
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!(claimed.get("model"), Some(&Value::Null), "{claimed}");
+    assert!(!claimed.to_string().contains(KEY), "{claimed}");
+
+    assert_eq!(admin.put("/api/m/agents/settings", json!({ "exploreKeyToRunners": true })).await["exploreKeyToRunners"], true);
     explore(&mut dev, json!({})).await;
     let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
     assert_eq!((&claimed["model"]["provider"], &claimed["model"]["model"], &claimed["model"]["apiKey"]), (&json!("anthropic"), &json!("claude-sonnet-5-5"), &json!(KEY)));
+}
+
+/// The consent to hand runners a key is for the key of the provider explorations asked when it was
+/// given (TEAM-12): giving explorations another provider does not hand that one's key unasked.
+#[tokio::test(flavor = "multi_thread")]
+async fn giving_explorations_another_provider_withholds_its_key_until_an_owner_agrees_again() {
+    let Scene { app, mut admin, mut dev, mut runner } = scene().await;
+    // Agreed while explorations ask the default, Anthropic; OpenAI has a key for other activities.
+    let agreed = admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "exploreKeyToRunners": true, "providers": [{ "id": "openai", "apiKey": OPENAI_KEY }] })).await;
+    assert_eq!(agreed["exploreKeyToRunners"], true);
+
+    // Explorations are given OpenAI: the consent reads off, and the runner gets no key at all.
+    let assigned = admin.put("/api/m/agents/settings", json!({ "activityModels": [{ "activity": "explore", "provider": "openai" }] })).await;
+    assert_eq!(assigned["exploreKeyToRunners"], false);
+    explore(&mut dev, json!({})).await;
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!(claimed.get("model"), Some(&Value::Null), "{claimed}");
+    assert!(!claimed.to_string().contains(OPENAI_KEY) && !claimed.to_string().contains(KEY), "{claimed}");
+    assert!(audited(&app, "secret.handed").is_empty());
+
+    // An owner agrees for OpenAI: its key goes.
+    assert_eq!(admin.put("/api/m/agents/settings", json!({ "exploreKeyToRunners": true })).await["exploreKeyToRunners"], true);
+    explore(&mut dev, json!({})).await;
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!((&claimed["model"]["provider"], &claimed["model"]["apiKey"]), (&json!("openai"), &json!(OPENAI_KEY)));
+
+    // Back on the default: that consent was for OpenAI, so Anthropic's key waits for another.
+    let back = admin.put("/api/m/agents/settings", json!({ "activityModels": [{ "activity": "explore", "provider": null }] })).await;
+    assert_eq!(back["exploreKeyToRunners"], false);
+    explore(&mut dev, json!({})).await;
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await.get("model"), Some(&Value::Null));
 }
 
 #[tokio::test(flavor = "multi_thread")]

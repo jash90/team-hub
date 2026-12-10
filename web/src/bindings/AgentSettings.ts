@@ -21,7 +21,9 @@ serverKinds: Array<AgentRunKind>, monthlyCapUsd: number | null, spentThisMonthUs
 serverStatus: string, 
 /**
  * An owner lets an exploration's runner have the organization's key (TEAM-27): it then goes,
- * in plain text, to the computer of whoever runs the job. Off until an owner turns it on.
+ * in plain text, to the computer of whoever runs the job. Off until an owner turns it on, and
+ * (TEAM-12) for the key of the provider explorations asked then: once they ask another, it
+ * reads off and no key goes until an owner agrees again.
  */
 exploreKeyToRunners: boolean, 
 /**
