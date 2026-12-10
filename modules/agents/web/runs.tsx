@@ -32,7 +32,7 @@ import { useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { activityOfKind, activityProvider } from './activities.ts';
 import { EngineFields, PairReasonNote } from './engine-fields.tsx';
-import { asksEngine, choiceBody, choiceLine, engineLabel, engineLine, engineProvider, enginesText, pairDefaultModel, pairOptions, pickablePairs, retryBody, samePair, seedChoice, skippedPhrase, worksOn } from './engines.ts';
+import { asksEngine, choiceBody, choiceLine, engineLabel, engineLine, engineProvider, enginesText, pairDefaultModel, pairOptions, pickablePairs, retryBody, samePair, seedChoice, showsEngine, skippedPhrase, worksOn } from './engines.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { catalogError, catalogSource, providerLabel, readCatalog, refreshPhrase } from './models.ts';
 
@@ -1098,8 +1098,9 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
               {t('Repository')}: <code>{run.repo}</code>
             </p>
           )}
-          {/* What a runner carries it out with, as picked when the run was ordered (TEAM-39). */}
-          {run.runnerId !== 'server' && (asksEngine(run) || run.runnerId !== null || !!run.repo) && (
+          {/* What a runner carries it out with, as picked when the run was ordered (TEAM-39); none
+              for a run an MCP client holds (TEAM-104). */}
+          {showsEngine(run) && (
             <p className="muted">
               {t('Engine')}: {engineLine(run)}
             </p>

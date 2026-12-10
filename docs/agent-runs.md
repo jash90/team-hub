@@ -283,6 +283,10 @@ waits for the key.
 
 The Runners page shows each runner's engines with their providers (`RunnerWork.engines`, as
 `engine/provider` pairs), and the desktop app shows the engine and provider of a thread's run.
+The run page names the engine and provider of a run a runner took or waits for (it asked for an
+engine, or works in a repository); not of the server's run, nor of one an MCP client holds (runner
+id `mcp-<userId>`): that client may be any agent, so the page cannot say which engine ran it
+(TEAM-104).
 
 `provider` on a run the server carried out is still whom the server asked; while the server holds
 a run, and after, that is what it shows. A runner that takes a run keeps the provider the run asked

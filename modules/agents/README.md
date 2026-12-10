@@ -170,7 +170,7 @@ size (only where models have one); each model's prices per million tokens, input
 context; "prices as of" the list's date, with "Refresh prices" where the list is fetched
 (OpenRouter); and, in the run dialog and the intake form, the organization's default as the first
 entry, which sends no model. The keyboard works from the search field: arrows, Page Up / Down,
-Home, End, Enter (the row under the cursor, else the first row shown; nothing with no row),
+Home, End, Enter (the row under the cursor; nothing with no row),
 Escape; the row under the cursor has a ring in the accent colour. The search field, the filter,
 the orders and the refresh stay above the list, which alone scrolls, to the model chosen when the
 picker opens (TEAM-95). Its logic is in `web/models.ts`, tested without a page.
@@ -324,7 +324,8 @@ a block cannot be closed from inside (`<` is escaped).
 `list_my_runs`, `get_run { runId }`, `report_progress { runId, text }`,
 `ask_question { runId, text }`, `propose { runId, kind, payload }`,
 `finish_run { runId, summary, state?, branch?, pullRequestUrl? }`. The first write to a queued
-run the caller may take claims it (runner id `mcp-<userId>`).
+run the caller may take claims it (runner id `mcp-<userId>`). The run page names no engine for
+such a run: an MCP client may be any agent (TEAM-104).
 
 ### What other screens get
 

@@ -249,16 +249,13 @@ export function movedCursor(cursor: number, count: number, key: string, jump = f
 }
 
 /**
- * The row Enter takes (TEAM-95): the one under the cursor, else the first row shown; undefined
- * when no row is shown, and Enter then does nothing. A row is a model's id, or null for the
- * organization's default.
+ * The row Enter takes (TEAM-95): the one under the cursor; undefined when there is none, and Enter
+ * then does nothing. `pickerView` keeps the cursor on a row while any is shown, so there is none
+ * only when no row is shown (`at` is -1). A row is a model's id, or null for the organization's
+ * default.
  */
 export function enterRow(rows: (string | null)[], at: number): { row: string | null } | undefined {
-  if (rows.length === 0) {
-    return undefined;
-  }
-
-  return { row: rows[at >= 0 && at < rows.length ? at : 0] };
+  return at >= 0 && at < rows.length ? { row: rows[at] } : undefined;
 }
 
 /**

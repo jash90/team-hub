@@ -181,12 +181,32 @@ test('a vendor with two prefixes is listed once: Meta’s meta/ and meta-llama/ 
   assert.equal(new Set(LIVE_VENDORS.map((prefix) => vendorOf(model(`${prefix}/x`, 'x', 0, 0, null, null), 'openrouter'))).size, LIVE_VENDORS.length - 1, 'meta and meta-llama are one');
 });
 
-test('Enter takes the row under the cursor, else the first row shown, and with no row does nothing', () => {
+test('Enter takes the row under the cursor, and with no row does nothing', () => {
   assert.deepEqual(enterRow(['a', 'b', 'c'], 1), { row: 'b' });
   assert.deepEqual(enterRow([null, 'a'], 0), { row: null }, 'the default’s row is a row');
-  assert.deepEqual(enterRow(['a', 'b'], -1), { row: 'a' }, 'no row under the cursor: the first');
-  assert.deepEqual(enterRow(['a', 'b'], 5), { row: 'a' }, 'a cursor past the rows: the first');
   assert.equal(enterRow([], -1), undefined, 'no row: nothing');
+  // No row under the cursor takes no row, not the first (TEAM-104): the picker never gets there, see below.
+  assert.equal(enterRow(['a', 'b'], -1), undefined);
+  assert.equal(enterRow(['a', 'b'], 2), undefined);
+
+  // The cursor the picker keeps (0 or more: opening, a search, a vendor, the pointer, a key) is on
+  // a row whenever a row is shown, however far past the rows it went; -1 is only for no row.
+  for (const state of [
+    { query: '', vendor: 'all' },
+    { query: '', vendor: 'openai' },
+    { query: 'gpt', vendor: 'all' },
+    { query: 'gemini', vendor: 'openai' },
+  ]) {
+    for (const offersDefault of [true, false]) {
+      for (const cursor of [0, 1, 6, 50]) {
+        const view = pickerView(catalog, 'openrouter', offersDefault, { ...state, sort: 'name', cursor });
+        const where = `${JSON.stringify(state)} default ${offersDefault} cursor ${cursor}`;
+
+        assert.equal(view.at, view.rows.length === 0 ? -1 : Math.min(cursor, view.rows.length - 1), where);
+        assert.equal(enterRow(view.rows, view.at) === undefined, view.rows.length === 0, where);
+      }
+    }
+  }
 
   // With a vendor chosen after the cursor went far down the whole list, the cursor is on a row of that vendor.
   const narrowed = pickerView(catalog, 'openrouter', true, { query: '', vendor: 'openai', sort: 'name', cursor: 6 });

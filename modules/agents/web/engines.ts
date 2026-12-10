@@ -64,6 +64,28 @@ export function hasKeyFor(keys: Pick<PersonalKeyState, 'name' | 'set'>[] | undef
   return keys?.some((key) => key.name === name && key.set) ?? true;
 }
 
+/**
+ * Whether the run page names the engine (TEAM-104): for a run a runner took, or one that waits for
+ * a runner (it asked for an engine, or works in a repository). Never for the server's run, nor for
+ * one an MCP client holds (runner id `mcp-<userId>`, `runner_tools.rs`): that client may be any
+ * agent, so the page cannot say which engine ran it.
+ */
+export function showsEngine(run: Pick<AgentRun, 'engine' | 'provider' | 'runnerId' | 'repo'>): boolean {
+  if (run.runnerId === 'server' || heldByMcp(run.runnerId)) {
+    return false;
+  }
+
+  return asksEngine(run) || run.runnerId !== null || !!run.repo;
+}
+
+/**
+ * Whether an MCP client holds the run: `mine` in `runner_tools.rs` holds it for `mcp-<userId>`, a
+ * number. A runner's own id of another shape that starts with `mcp-` is a runner's.
+ */
+function heldByMcp(runnerId: string | null): boolean {
+  return runnerId !== null && /^mcp-\d+$/.test(runnerId);
+}
+
 /** How the run page names what a runner carries the run out with: "Codex · OpenAI". */
 export function engineLine(run: Pick<AgentRun, 'engine' | 'provider'>): string {
   return `${engineLabel(run.engine)} · ${providerLabel(engineProvider(run))}`;
