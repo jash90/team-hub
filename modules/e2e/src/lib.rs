@@ -6,6 +6,7 @@ pub mod artifacts;
 pub mod branches;
 pub mod catalog;
 pub mod compare;
+pub mod explorations;
 pub mod findings;
 pub mod ingest;
 pub mod jobs;
@@ -369,6 +370,18 @@ impl Module for E2eModule {
                 input_schema: json!({ "type": "object", "properties": { "projectKey": { "type": "string", "description": "Project key, e.g. WEB" } }, "required": ["projectKey"] }),
                 read_only: true,
             },
+            ToolSpec {
+                name: "list_explorations",
+                description: "Past explorations of a project's app by an AI agent, newest first: each one's run id, job id, when it started and finished, its status and goal, the test account it signed in as (name only), how many steps it ran, how many findings it made and how many of those were already filed as issues. Use it to learn what earlier explorations covered before starting another; read one in full with get_exploration.",
+                input_schema: explorations::list_tool_schema(),
+                read_only: true,
+            },
+            ToolSpec {
+                name: "get_exploration",
+                description: "One past exploration of a project's app: its goal, the test account it signed in as, how it ended and the agent's summary, every step with how it went, every finding (title, kind, severity, what was expected and what happened, the steps to reproduce it, the issue it was filed as) and the library steps saved from it. Secret values and test-account passwords of 6 characters or more are shown as their names; a shorter one, and one that is a test account's login, are not hidden.",
+                input_schema: explorations::get_tool_schema(),
+                read_only: true,
+            },
         ]
     }
 
@@ -396,6 +409,8 @@ impl Module for E2eModule {
                     "flaky": with(E2eStatus::Flaky),
                 }))
             })),
+            "list_explorations" => Some(app.read(|connection| explorations::list(app, connection, user, arguments))),
+            "get_exploration" => Some(app.read(|connection| explorations::get(app, connection, user, arguments))),
             _ => None,
         }
     }

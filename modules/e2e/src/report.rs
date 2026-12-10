@@ -823,7 +823,7 @@ fn kept_explore(explore: &Value) -> Option<String> {
 /// Where a finding of `run.explore` ranks, as the report lists them (`orderFindings` of the web
 /// app): issues, then warnings, then anything else; the most severe first, a severity outside 1 to
 /// 5 counting as none, as the web app reads it; then by `index`.
-fn finding_rank(finding: &Value) -> (u8, std::cmp::Reverse<i64>, i64) {
+pub(crate) fn finding_rank(finding: &Value) -> (u8, std::cmp::Reverse<i64>, i64) {
     let kind = match finding.get("kind").and_then(Value::as_str) {
         Some("issue") => 0,
         Some("warning") => 1,

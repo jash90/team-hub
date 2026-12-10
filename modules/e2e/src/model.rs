@@ -189,7 +189,7 @@ pub fn latest_suite_run(connection: &Connection, project_id: Id) -> ApiResult<Op
 /// How many findings of `kind` the record of the run aliased `r` keeps, as SQL. The record is the
 /// framework's as it came: anything in `findings` that is not an object counts as nothing, and is
 /// never read as one (a `CASE`, since SQL does not promise the order of an `AND`).
-fn findings_of_kind(kind: &str) -> String {
+pub(crate) fn findings_of_kind(kind: &str) -> String {
     format!(
         "(SELECT count(*) FROM json_each(r.explore, '$.findings') f
           WHERE json_type(r.explore, '$.findings') = 'array'
@@ -198,7 +198,7 @@ fn findings_of_kind(kind: &str) -> String {
 }
 
 /// A whole number the record of the run aliased `r` holds at `path`, else 0, as SQL.
-fn count_at(path: &str) -> String {
+pub(crate) fn count_at(path: &str) -> String {
     format!("(CASE json_type(r.explore, '{path}') WHEN 'integer' THEN max(0, json_extract(r.explore, '{path}')) ELSE 0 END)")
 }
 
