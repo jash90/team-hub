@@ -709,13 +709,15 @@ exploration in the list, the trend and the MCP tools says
 - **`durationMs`**: how long the run took;
 - **`costUsd`**: what its model cost: what its job's model cost the organization
   (`e2e_job.model_cost_usd`, the report's tokens at the provider's prices, `jobs::charge_model`),
-  else what the report says (`e2e_run.cost_usd`), else nothing. The job's charge comes first because
-  e2e reads the cost of an OpenRouter call from `usage.cost` alone (`readCost`,
-  `dist/agent/model/sdk.js` of `@e2e-dev/core` 0.26.1), which with the customer's own key at the
-  provider (BYOK, `is_byok`) is only OpenRouter's fee: OpenRouter's usage accounting adds the
-  provider's charge, `cost_details.upstream_inference_cost`, for the whole cost
-  (https://openrouter.ai/docs/cookbook/administration/usage-accounting,
-  https://openrouter.ai/docs/cookbook/evaluate-and-optimize/replay-production-prompts);
+  else what the report says (`e2e_run.cost_usd`), else nothing; a charge of nothing (no step ran on
+  the organization's model, the suite's own did) gives way to the report's figure. The job's charge
+  comes first because e2e reads the cost of an OpenRouter call from `usage.cost` alone (`readCost`,
+  `dist/agent/model/sdk.js` of `@e2e-dev/core` 0.26.1), while OpenRouter counts a call made with the
+  customer's own key at the provider (BYOK, `is_byok: true`) as that cost plus
+  `upstream_inference_cost` (https://openrouter.ai/docs/cookbook/evaluate-and-optimize/replay-production-prompts;
+  the usage object's fields: https://openrouter.ai/docs/cookbook/administration/usage-accounting), so
+  the report's figure can leave the provider's charge out. The run's own page still shows the run's
+  `costUsd` (the report's figure, else the charge, `jobs::tie_run`);
 - **`newFindings` and `repeatedFindings`**: of the findings the record keeps (kind `issue` or
   `warning`), those no earlier exploration of the project reported and those one did. A finding is
   known across runs as the brief names it (`brief::finding_identity`): its title and path as one line
@@ -998,6 +1000,9 @@ A step of the library whose last use failed is marked, until a later use passes 
   `not-run` change nothing. Each use counts at the time it started (else its run's or job's start),
   and one older than the newest verdict kept changes nothing, so a report that arrives late cannot
   undo a newer one.
+- **Before the marks were kept**: the migration that adds them marks each step by the newest use of
+  it in a scenario's run that passed or failed (`stale::BACKFILL`); explorations from before are not
+  read again.
 - **Kept on the step**: `e2e_library_step.verdict_at` (the newest verdict's time), `stale_at` (when
   the failed use was, while it is the newest) and `stale_run_id` (its run; `ON DELETE SET NULL`: the
   mark stays when the run goes). The mark is no change of the step: its `version` and `updatedAt`

@@ -661,6 +661,8 @@ ALTER TABLE e2e_library_step ADD COLUMN stale_run_id INTEGER REFERENCES e2e_run 
 -- A run deleted sets `stale_run_id` of the steps whose failed use it was to NULL: found by this index.
 CREATE INDEX e2e_library_step_by_stale_run ON e2e_library_step (stale_run_id) WHERE stale_run_id IS NOT NULL;
 "#,
+    // The scenarios' runs before the marks were kept leave theirs (`stale::BACKFILL`).
+    crate::stale::BACKFILL,
 ];
 
 #[cfg(test)]

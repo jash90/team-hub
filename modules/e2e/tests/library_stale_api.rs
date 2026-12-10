@@ -215,18 +215,59 @@ async fn a_step_whose_last_use_in_a_scenarios_run_failed_is_marked_until_a_later
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_scenarios_runs_from_before_the_marks_were_kept_leave_theirs() {
+    let hub = hub().await;
+    let pay = new_step(&hub.dev, "WEB", "Pay", "Pay with the card").await;
+    let receipt = new_step(&hub.dev, "WEB", "Receipt", "Open the receipt").await;
+    let library = hub.dev.get("/projects/WEB/library/steps").await;
+    let sign_in = library["steps"].as_array().unwrap().iter().find(|step| step["kind"] == "sign_in").unwrap()["id"].as_i64().unwrap();
+    let scenario = hub
+        .dev
+        .post(
+            "/projects/WEB/library/scenarios",
+            json!({ "name": "Checkout", "description": "", "steps": [{ "stepId": sign_in, "account": "admin" }, { "stepId": pay }, { "stepId": receipt }] }),
+        )
+        .await["id"]
+        .as_i64()
+        .unwrap();
+    // The newest use failed, at 10:00 UTC written with an offset; one that passed, run later but
+    // used earlier, is older.
+    let failed = run_scenario(&hub, scenario, &scenario_report("scenario-1", "failed", "2026-12-09T11:00:00+01:00")).await;
+    run_scenario(&hub, scenario, &scenario_report("scenario-2", "passed", "2026-12-09T09:30:00.000Z")).await;
+
+    // As a database from before: no marks, then the migration's backfill.
+    hub.app.db.write(|tx| Ok(tx.execute("UPDATE e2e_library_step SET verdict_at = NULL, stale_at = NULL, stale_run_id = NULL", [])?)).unwrap();
+    assert_eq!(mark(&hub.dev, "WEB", pay).await, (None, None));
+    hub.app.db.write(|tx| Ok(tx.execute_batch(hub_mod_e2e::stale::BACKFILL)?)).unwrap();
+
+    assert_eq!(mark(&hub.dev, "WEB", pay).await, (Some("2026-12-09T10:00:00.000Z".to_string()), Some(failed)));
+    assert_eq!(mark(&hub.dev, "WEB", sign_in).await, (None, None));
+    let verdicts: Vec<(i64, Option<String>)> = hub
+        .app
+        .read(|connection| hub_app::db::query_all(connection, "SELECT id, verdict_at FROM e2e_library_step WHERE id IN (?1, ?2) ORDER BY id", [sign_in, receipt], |row| Ok((row.get(0)?, row.get(1)?))))
+        .unwrap();
+    // Signing in passed in both, the receipt never ran.
+    assert_eq!(verdicts, vec![(sign_in, Some("2026-12-09T10:00:01.600Z".to_string())), (receipt, None)]);
+
+    // A use after it passes, as with marks kept all along.
+    run_scenario(&hub, scenario, &scenario_report("scenario-3", "passed", "2026-12-09T12:00:00.000Z")).await;
+    assert_eq!(mark(&hub.dev, "WEB", pay).await, (None, None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_exploration_step_named_as_a_step_of_the_library_is_a_use_of_it() {
     let hub = hub().await;
-    let discount = new_step(&hub.dev, "WEB", "Discount code", "Apply the code SAVE10").await;
-    let checkout = new_step(&hub.dev, "WEB", "checkout!", "Go through the checkout").await;
+    // Named in another case and with punctuation: folded, the title of the step that failed.
+    let discount = new_step(&hub.dev, "WEB", "discount CODE!", "Apply the code SAVE10").await;
+    let checkout = new_step(&hub.dev, "WEB", "Checkout", "Go through the checkout").await;
     let account = new_step(&hub.dev, "WEB", "Saved account", "Open the saved account").await;
     let unused = new_step(&hub.dev, "WEB", "Apply a discount code", "Like the failed one, but not it").await;
     // Another project's step of the same title is none of WEB's.
     let elsewhere = new_step(&hub.dev, "APP", "Discount code", "Apply the code SAVE10").await;
     let before = step(&hub.dev, "WEB", discount).await;
 
-    // "Discount code" failed, "Checkout" passed (named in another case and punctuation),
-    // "Saved account" was blocked; a step only like a library step is no use of it.
+    // "Discount code" failed, "Checkout" passed, "Saved account" was blocked; a step only like a
+    // library step is no use of it.
     let first = explored(&hub.dev, "WEB", "explore-1", 10, "failed").await;
     assert_eq!(mark(&hub.dev, "WEB", discount).await, (Some("2026-12-08T10:01:00.000Z".to_string()), Some(first)));
     for id in [checkout, account, unused] {
@@ -236,7 +277,7 @@ async fn an_exploration_step_named_as_a_step_of_the_library_is_a_use_of_it() {
     let after = step(&hub.dev, "WEB", discount).await;
     assert_eq!((&after["version"], &after["updatedAt"]), (&before["version"], &before["updatedAt"]));
     let told = brief(&hub, "WEB").await;
-    assert!(told.contains(&format!("- Discount code{STALE_NOTE}")), "{told}");
+    assert!(told.contains(&format!("- discount CODE!{STALE_NOTE}")), "{told}");
     assert!(!told.contains(&format!("- Apply a discount code{STALE_NOTE}")), "{told}");
 
     // An exploration that started earlier, posted late, changes nothing.

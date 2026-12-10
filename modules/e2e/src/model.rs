@@ -207,8 +207,9 @@ pub(crate) const NEWEST_JOB: &str = "LEFT JOIN e2e_job j ON j.id = (SELECT max(x
 
 /// What an exploration's model cost, as SQL over `r` and its newest job `j` (`NEWEST_JOB`): what the
 /// job's model cost the organization at the provider's prices (`jobs::charge_model`), else what the
-/// report says (`metrics.rs` tells why).
-pub(crate) const EXPLORATION_COST: &str = "coalesce(j.model_cost_usd, r.cost_usd)";
+/// report says (`metrics.rs` tells why). A charge of nothing (no step ran on the organization's
+/// model: the suite's own ran) gives way to the report's figure, and stays when there is none.
+pub(crate) const EXPLORATION_COST: &str = "coalesce(nullif(j.model_cost_usd, 0), r.cost_usd, j.model_cost_usd)";
 
 /// A page of a project's explorations, as the runs list orders them (newest first): at most
 /// `limit`, those before the run `before` when one is given, and whether older ones are left.

@@ -14,9 +14,13 @@
 //! reported twice that no earlier run had. Findings a record over 2 MB did not keep are neither.
 //!
 //! The cost is what the job's model cost the organization (`e2e_job.model_cost_usd`, its tokens at
-//! the provider's prices, `jobs::charge_model`), else what the report says (`e2e_run.cost_usd`): e2e
-//! reads OpenRouter's `usage.cost` alone (`readCost` in `@e2e-dev/core`), which with the customer's
-//! own key at the provider (BYOK) is only OpenRouter's fee.
+//! the provider's prices, `jobs::charge_model`), else what the report says (`e2e_run.cost_usd`); a
+//! charge of nothing (no step ran on the organization's model) gives way to the report's figure. e2e
+//! reads an OpenRouter call's cost from `usage.cost` alone (`readCost` in `@e2e-dev/core`), and
+//! OpenRouter's docs count a call made with the customer's own key at the provider (BYOK,
+//! `is_byok`) as that `cost` plus `upstream_inference_cost`
+//! (https://openrouter.ai/docs/cookbook/evaluate-and-optimize/replay-production-prompts), so the
+//! report's figure can leave the provider's charge out.
 
 use std::collections::{HashMap, HashSet};
 

@@ -31,6 +31,29 @@ use serde_json::Value;
 
 use crate::library::{fold, normalise, Secrets};
 
+/// The marks of the scenarios' runs that reported before marks were kept (a migration of the
+/// module, run once): each library step takes the newest use of it in a scenario's run that passed
+/// or failed, at the time it started (else its job's start, else when the job was queued), written
+/// as `utc` writes a time (SQLite's `strftime` reads `Z` and an offset, and writes UTC). The
+/// explorations before are not read again: their steps would have to be matched in Rust.
+pub const BACKFILL: &str = r#"
+UPDATE e2e_library_step
+SET verdict_at = u.at,
+    stale_at = CASE WHEN u.status = 'failed' THEN u.at END,
+    stale_run_id = CASE WHEN u.status = 'failed' THEN u.run_id END
+FROM (
+    SELECT step_id, status, run_id, at, row_number() OVER (PARTITION BY step_id ORDER BY at DESC, job_id DESC) AS newest
+    FROM (
+        SELECT rs.step_id, rs.status, rs.job_id, j.run_id,
+               coalesce(strftime('%Y-%m-%dT%H:%M:%fZ', rs.started_at), strftime('%Y-%m-%dT%H:%M:%fZ', j.started_at), strftime('%Y-%m-%dT%H:%M:%fZ', j.created_at)) AS at
+        FROM e2e_library_run_step rs JOIN e2e_job j ON j.id = rs.job_id
+        WHERE rs.step_id IS NOT NULL AND rs.status IN ('passed', 'failed')
+    )
+    WHERE at IS NOT NULL
+) u
+WHERE u.step_id = e2e_library_step.id AND u.newest = 1;
+"#;
+
 /// Whether a step's outcome is a verdict on its path: `Some(true)` when it failed, `Some(false)`
 /// when it passed, none for any other outcome.
 pub fn verdict(status: &str) -> Option<bool> {

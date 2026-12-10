@@ -131,24 +131,40 @@ async fn an_exploration_costs_what_its_job_was_charged_else_what_its_report_says
     let Hub { app, dev, viewer, .. } = hub().await;
     let charged = exploration(&dev, "/projects/WEB/runs", "charged", "2026-12-08T10:00:00.000Z", None).await;
     let reported = exploration(&dev, "/projects/WEB/runs", "reported", "2026-12-08T11:00:00.000Z", None).await;
-    let job = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": "Explore the cart" })).await["id"].as_i64().unwrap();
+    let own_model = exploration(&dev, "/projects/WEB/runs", "own-model", "2026-12-08T07:00:00.000Z", None).await;
+    let unknown = exploration(&dev, "/projects/WEB/runs", "unknown", "2026-12-08T06:00:00.000Z", None).await;
     // The job's charge, at the model's prices, is what the organization paid; the report's own
-    // figure (OpenRouter's fee alone with a key of the customer's own) is used only without one.
+    // figure (which can leave out the provider's charge of a call with the customer's own key at
+    // OpenRouter) is used only without one. A charge of nothing (no step on the organization's
+    // model) gives way to the report's figure, and stays when there is none.
+    let job_of = |tx: &rusqlite::Transaction, run: i64, charge: f64| -> rusqlite::Result<usize> {
+        tx.execute(
+            "INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at, kind, run_id, model_cost_usd)
+             SELECT project_id, 'succeeded', 'acme/web', 'main', 'on', 'on', 1, '2026-12-08T00:00:00.000Z', 'explore', id, ?2 FROM e2e_run WHERE id = ?1",
+            (run, charge),
+        )
+    };
     app.db
         .write(|tx| {
-            tx.execute("UPDATE e2e_job SET run_id = ?1, model_cost_usd = 0.42 WHERE id = ?2", (charged, job))?;
+            job_of(tx, charged, 0.42)?;
+            job_of(tx, own_model, 0.0)?;
+            job_of(tx, unknown, 0.0)?;
             tx.execute("UPDATE e2e_run SET cost_usd = 0.01 WHERE id IN (?1, ?2)", (charged, reported))?;
+            tx.execute("UPDATE e2e_run SET cost_usd = 0.03 WHERE id = ?1", [own_model])?;
+            tx.execute("UPDATE e2e_run SET cost_usd = NULL WHERE id = ?1", [unknown])?;
             Ok(())
         })
         .unwrap();
 
     let list = viewer.get("/projects/WEB/explorations").await;
     let cost = |id: i64| list["explorations"].as_array().unwrap().iter().find(|item| item["id"] == json!(id)).unwrap()["costUsd"].as_f64();
-    assert_eq!((cost(charged), cost(reported)), (Some(0.42), Some(0.01)));
+    assert_eq!((cost(charged), cost(reported), cost(own_model), cost(unknown)), (Some(0.42), Some(0.01), Some(0.03), Some(0.0)));
     let trend = viewer.get("/projects/WEB/explorations/trend").await;
-    assert_eq!(trend["explorations"][0]["costUsd"], json!(0.42));
+    let costs: Vec<Option<f64>> = trend["explorations"].as_array().unwrap().iter().map(|item| item["costUsd"].as_f64()).collect();
+    assert_eq!(costs, [Some(0.0), Some(0.03), Some(0.42), Some(0.01)]);
     let tools = mcp(&app, &viewer, "list_explorations", json!({ "projectKey": "WEB" }));
-    assert_eq!((tools["explorations"][0]["costUsd"].as_f64(), tools["explorations"][1]["costUsd"].as_f64()), (Some(0.01), Some(0.42)));
+    let costs: Vec<Option<f64>> = tools["explorations"].as_array().unwrap().iter().map(|item| item["costUsd"].as_f64()).collect();
+    assert_eq!(costs, [Some(0.01), Some(0.42), Some(0.03), Some(0.0)]);
     assert_eq!(mcp(&app, &viewer, "get_exploration", json!({ "projectKey": "WEB", "runId": charged }))["costUsd"], json!(0.42));
 }
 
