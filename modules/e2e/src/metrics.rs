@@ -17,7 +17,9 @@
 //! when either changed since: a run posted, posted late, deleted or told an exploration (its job tied
 //! to it), a secret or a test account's password set. A run's record never changes once stored
 //! (`ingest::store_run` writes it only with the run), so the stamp leaves it out. Kept in the
-//! server's memory per database and project, for at most `MAX_KEPT_PROJECTS` projects.
+//! server's memory per database and project, for at most `MAX_KEPT_PROJECTS` projects. Requests that
+//! find a project's counts out of date at the same time (the list and the trend after a run is
+//! posted) count them once: the others wait for that count and use it when their stamp is its.
 //!
 //! Each finding a record keeps (of kind `issue` or `warning`) is new or repeated, so the two add up
 //! to its findings: one without a title, which nothing can match, is new, and so is one the same run
@@ -34,7 +36,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::hash::Hash;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use hub_app::db::query_all;
 use hub_app::{ApiResult, App};
@@ -115,9 +118,12 @@ struct Kept {
     findings: Arc<HashMap<Id, RunFindings>>,
 }
 
+/// A project's counts, if counted yet, behind the lock a request holds while it counts them anew.
+type Slot = Arc<Mutex<Option<Kept>>>;
+
 /// Keyed by the database too, so two applications in one process (tests) never share one, as
 /// `CATALOGS` of the agents module.
-static KEPT: LazyLock<Mutex<HashMap<(PathBuf, Id), Kept>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static KEPT: LazyLock<Mutex<HashMap<(PathBuf, Id), Slot>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The explorations of project `project_id` in the order they are counted (`started_at`, then id),
 /// as `Stamp` names them, with `columns` after them (none: "").
@@ -138,27 +144,55 @@ pub fn project_findings(app: &App, connection: &Connection, project_id: Id) -> A
     let key = (app.config.database_path(), project_id);
     let stamp = Stamp { runs: stamped_runs(connection, project_id, "", |_| Ok(()))?.into_iter().map(|(run, ())| run).collect(), secrets: secrets.fingerprint() };
 
-    if let Some(findings) = KEPT.lock().ok().and_then(|kept| kept.get(&key).filter(|kept| kept.stamp == stamp).map(|kept| kept.findings.clone())) {
-        return Ok(findings);
+    kept_or_counted(&KEPT, key, &stamp, MAX_KEPT_PROJECTS, || {
+        // Stamped from the rows counted, not from those asked about above: a run stored in between
+        // is counted under a stamp that has it.
+        let rows = stamped_runs(connection, project_id, &format!(", {RUN_FINDINGS}"), |row| row.get::<_, Option<String>>(4))?;
+        let counted = Stamp { runs: rows.iter().map(|(run, _)| run.clone()).collect(), secrets: stamp.secrets };
+        let runs: Vec<(Id, Value)> = rows.into_iter().map(|((id, ..), findings)| (id, findings.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null))).collect();
+
+        Ok((counted, classify(&runs, &secrets)))
+    })
+}
+
+/// The counts kept under `key` (among at most `most` kept) while counted from `stamp`, else those
+/// `count` gives (with what they were counted from), then kept. The key's lock is held while
+/// counting, so requests asking at the same time wait for one count instead of each counting.
+/// A lock poisoned by a count that panicked still holds whole counts, checked against the stamp.
+fn kept_or_counted<K: Eq + Hash>(
+    slots: &Mutex<HashMap<K, Slot>>,
+    key: K,
+    stamp: &Stamp,
+    most: usize,
+    count: impl FnOnce() -> ApiResult<(Stamp, HashMap<Id, RunFindings>)>,
+) -> ApiResult<Arc<HashMap<Id, RunFindings>>> {
+    let slot = {
+        let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
+        match slots.get(&key) {
+            Some(slot) => slot.clone(),
+            None => {
+                let slot = Slot::default();
+                keep(&mut slots, key, slot.clone(), most);
+                slot
+            }
+        }
+    };
+    let mut kept = slot.lock().unwrap_or_else(PoisonError::into_inner);
+
+    if let Some(kept) = kept.as_ref().filter(|kept| &kept.stamp == stamp) {
+        return Ok(kept.findings.clone());
     }
 
-    // Stamped from the rows counted, not from those asked about above: a run stored in between is
-    // counted under a stamp that has it.
-    let rows = stamped_runs(connection, project_id, &format!(", {RUN_FINDINGS}"), |row| row.get::<_, Option<String>>(4))?;
-    let stamp = Stamp { runs: rows.iter().map(|(run, _)| run.clone()).collect(), secrets: stamp.secrets };
-    let runs: Vec<(Id, Value)> = rows.into_iter().map(|((id, ..), findings)| (id, findings.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or(Value::Null))).collect();
-    let findings = Arc::new(classify(&runs, &secrets));
-
-    if let Ok(mut kept) = KEPT.lock() {
-        keep(&mut kept, key, Kept { stamp, findings: findings.clone() }, MAX_KEPT_PROJECTS);
-    }
+    let (stamp, findings) = count()?;
+    let findings = Arc::new(findings);
+    *kept = Some(Kept { stamp, findings: findings.clone() });
 
     Ok(findings)
 }
 
 /// Keeps `value` under `key` among at most `most` kept: when another key would be one too many, all
 /// kept before are dropped first.
-fn keep<K: Eq + std::hash::Hash, V>(kept: &mut HashMap<K, V>, key: K, value: V, most: usize) {
+fn keep<K: Eq + Hash, V>(kept: &mut HashMap<K, V>, key: K, value: V, most: usize) {
     if kept.len() >= most && !kept.contains_key(&key) {
         kept.clear();
     }
@@ -263,6 +297,43 @@ mod tests {
         // A fourth project: the three kept before are dropped.
         keep(&mut kept, 3, "counted", 3);
         assert_eq!(kept, HashMap::from([(3, "counted")]));
+    }
+
+    #[test]
+    fn requests_finding_the_counts_out_of_date_at_the_same_time_count_them_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Barrier;
+        use std::time::Duration;
+
+        let slots: Mutex<HashMap<&str, Slot>> = Mutex::new(HashMap::new());
+        let stamp = Stamp { runs: vec![(1, "2026-12-08T10:00:00.000Z".into(), "2026-12-08T10:05:00.000Z".into(), None)], secrets: 0 };
+        let counts = AtomicUsize::new(0);
+        let count = |stamp: &Stamp| -> ApiResult<(Stamp, HashMap<Id, RunFindings>)> {
+            counts.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(100));
+            Ok((stamp.clone(), HashMap::from([(1, RunFindings { new: 1, repeated: 0, repeated_at: vec![false] })])))
+        };
+        let together = Barrier::new(4);
+
+        let found: Vec<_> = std::thread::scope(|scope| {
+            let asking: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        together.wait();
+                        kept_or_counted(&slots, "WEB", &stamp, MAX_KEPT_PROJECTS, || count(&stamp)).unwrap()
+                    })
+                })
+                .collect();
+            asking.into_iter().map(|asked| asked.join().unwrap()).collect()
+        });
+
+        assert_eq!(counts.load(Ordering::SeqCst), 1, "the others waited for the one count");
+        assert!(found.iter().all(|findings| Arc::ptr_eq(findings, &found[0])));
+
+        // Asked with another stamp (a run posted since), counted anew.
+        let later = Stamp { secrets: 1, ..stamp.clone() };
+        kept_or_counted(&slots, "WEB", &later, MAX_KEPT_PROJECTS, || count(&later)).unwrap();
+        assert_eq!(counts.load(Ordering::SeqCst), 2);
     }
 
     #[test]
