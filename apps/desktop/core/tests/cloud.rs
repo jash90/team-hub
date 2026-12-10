@@ -500,8 +500,10 @@ async fn a_runner_with_a_person_at_it_announces_and_decides_as_before() {
     let mut fields: Vec<&str> = runner.as_object().unwrap().keys().map(String::as_str).collect();
 
     fields.sort_unstable();
-    assert_eq!(fields, vec!["kinds", "name", "projects", "runnerId", "version"]);
+    // As before, with the engines it has a helper for added (TEAM-33): the default one at least.
+    assert_eq!(fields, vec!["engines", "kinds", "name", "projects", "runnerId", "version"]);
     assert_eq!(runner["projects"], json!(["WEB"]));
+    assert!(runner["engines"].as_array().unwrap().contains(&json!("claude-code")), "{runner}");
 
     // Nothing is uploaded, the web cannot decide its push, and the app settles it itself.
     assert!(hub.state().changes.is_empty());

@@ -74,6 +74,9 @@ export const polish: Record<string, string> = {
   Save: 'Zapisz',
   Saved: 'Zapisano',
   Repository: 'Repozytorium',
+  Engine: 'Silnik',
+  'No runner supports the {engine} engine with {provider} right now; the run waits until one that does connects.':
+    'Żaden runner nie obsługuje teraz silnika {engine} z dostawcą {provider}; run czeka, aż połączy się taki, który go obsługuje.',
   Result: 'Wynik',
   'API address': 'Adres API',
 

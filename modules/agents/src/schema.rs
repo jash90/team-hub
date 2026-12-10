@@ -205,4 +205,16 @@ ALTER TABLE agent_runner_next RENAME TO agent_runner;
 -- from before, which were all Anthropic's, and for runs a runner carries out with its own engine.
 ALTER TABLE agent_run ADD COLUMN provider TEXT;
 "#,
+    r#"
+-- Engines (TEAM-33): the engine a runner carries a run out with, and the provider that engine was
+-- asked to use (`docs/agent-runs.md`). Runs from before were all Claude Code with Anthropic: the
+-- default engine, and no provider asked, which means the engine's default one. `provider` keeps
+-- what it meant: whom the server asked.
+ALTER TABLE agent_run ADD COLUMN engine TEXT NOT NULL DEFAULT 'claude-code';
+ALTER TABLE agent_run ADD COLUMN engine_provider TEXT;
+
+-- What a runner announced it can run, as `engine/provider` pairs in a JSON array; null for a runner
+-- from before engines, which runs Claude Code with Anthropic.
+ALTER TABLE agent_runner ADD COLUMN engines TEXT;
+"#,
 ];

@@ -19,7 +19,10 @@ use serde_json::{json, Value};
 use crate::proposals;
 use crate::providers::PROVIDERS;
 use crate::settings;
-use crate::types::{AgentEventKind, AgentProvider, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunEvent, AgentRunKind, AgentRunState, AgentRunner};
+use crate::types::{
+    AgentEngine, AgentEventKind, AgentProvider, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunEvent, AgentRunKind, AgentRunState, AgentRunner,
+    AgentRunnerEngine,
+};
 
 /// The runner id of the server itself.
 pub const SERVER_RUNNER: &str = "server";
@@ -39,8 +42,21 @@ const SELECT: &str =
         (SELECT count(*) FROM agent_proposal a WHERE a.run_id = r.id AND a.state = 'pending'),
         r.question_pending, r.created_at, r.started_at, r.finished_at, r.issue_id, r.project_id, r.runner_user_id,
         coalesce((SELECT n.interactive FROM agent_runner n WHERE n.id = r.runner_id AND n.org_id = p.org_id), 1),
-        EXISTS (SELECT 1 FROM agent_run_changes c WHERE c.run_id = r.id), r.on_runner, r.on_runner_name, r.parent_key, r.provider
+        EXISTS (SELECT 1 FROM agent_run_changes c WHERE c.run_id = r.id), r.on_runner, r.on_runner_name, r.parent_key, r.provider,
+        r.engine, r.engine_provider,
+        CASE WHEN r.state = 'queued' AND (r.engine != 'claude-code' OR r.engine_provider IS NOT NULL) THEN NOT EXISTS (
+            SELECT 1 FROM agent_runner n, json_each(coalesce(n.engines, '[\"claude-code/anthropic\"]')) e
+            WHERE n.org_id = p.org_id AND (r.on_runner IS NULL OR n.id = r.on_runner)
+              AND n.last_seen_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-120 seconds')
+              AND e.value = r.engine || '/' || coalesce(r.engine_provider, 'anthropic')
+        ) ELSE 0 END
     FROM agent_run r LEFT JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = r.project_id";
+// `SELECT` counts a runner as connected for `ONLINE_FOR_SECONDS`, written out there.
+const _: () = assert!(ONLINE_FOR_SECONDS == 120);
+
+/// The pair a runner from before engines runs, and a run that asks for none: Claude Code with
+/// Anthropic. `SELECT`, `claim` and `docs/agent-runs.md` spell it out too.
+const DEFAULT_PAIR: &str = "claude-code/anthropic";
 
 /// A run with what the contract's shape leaves out.
 pub struct RunRow {
@@ -50,6 +66,9 @@ pub struct RunRow {
     pub project_id: Id,
     /// Whose token the runner that holds the run uses; none for the server.
     pub runner_user_id: Option<Id>,
+    /// The provider the run asked its engine to use; none: the engine's default. Not the
+    /// server's choice, which `run.provider` shows for a run the server carried out.
+    pub engine_provider: Option<AgentProvider>,
 }
 
 impl RunRow {
@@ -66,6 +85,45 @@ impl RunRow {
     pub fn on_server(&self) -> bool {
         self.run.runner_id.as_deref() == Some(SERVER_RUNNER)
     }
+
+    /// The engine the run is for, and the provider it uses there.
+    pub fn engine(&self) -> (AgentEngine, AgentProvider) {
+        (self.run.engine, self.engine_provider.unwrap_or_else(|| self.run.engine.default_provider()))
+    }
+
+    /// True for a run that asked for no engine and no provider: Claude Code with Anthropic, what
+    /// every run was before engines, and the only runs the server and an MCP client take.
+    pub fn asks_default_engine(&self) -> bool {
+        self.run.engine == AgentEngine::DEFAULT && self.engine_provider.is_none()
+    }
+}
+
+/// The name a provider goes by.
+pub fn provider_name(provider: AgentProvider) -> &'static str {
+    PROVIDERS.iter().find(|info| info.id == provider).map_or("", |info| info.name)
+}
+
+/// How a runner's announcement and a run's engine meet: `engine/provider`.
+fn pair_text((engine, provider): (AgentEngine, AgentProvider)) -> String {
+    format!("{}/{}", engine.as_str(), provider.as_str())
+}
+
+/// The pairs a runner stored with its heartbeat; a runner from before engines runs Claude Code
+/// with Anthropic.
+fn stored_pairs(engines: Option<String>) -> Vec<String> {
+    match engines {
+        Some(text) => serde_json::from_str(&text).unwrap_or_default(),
+        None => vec![DEFAULT_PAIR.to_string()],
+    }
+}
+
+/// Refuses to give a run to a runner that does not announce its engine with its provider.
+fn require_engine(pairs: &[String], wanted: (AgentEngine, AgentProvider)) -> ApiResult<()> {
+    if pairs.contains(&pair_text(wanted)) {
+        return Ok(());
+    }
+
+    Err(ApiError::bad_request(format!("That runner does not announce the {} engine with {}", wanted.0.name(), provider_name(wanted.1))))
 }
 
 fn iso(instant: DateTime<Utc>) -> String {
@@ -75,6 +133,16 @@ fn iso(instant: DateTime<Utc>) -> String {
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
     let kind: String = row.get(4)?;
     let state: String = row.get(6)?;
+    let engine_provider = row.get::<_, Option<String>>(35)?.as_deref().and_then(AgentProvider::parse);
+    let runner_id: Option<String> = row.get(9)?;
+    // Whom the server asked, while it holds the run or since it carried it out; else whom the run
+    // asked its engine for. A run the server let go of when it restarted is queued again, and what
+    // it chose then is no longer the run's.
+    let provider = if runner_id.as_deref() == Some(SERVER_RUNNER) {
+        row.get::<_, Option<String>>(33)?.as_deref().and_then(AgentProvider::parse)
+    } else {
+        engine_provider
+    };
 
     Ok(RunRow {
         run: AgentRun {
@@ -92,10 +160,12 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
             state: AgentRunState::parse(&state).unwrap_or(AgentRunState::Failed),
             requested_by: row.get(7)?,
             shared: row.get(8)?,
-            runner_id: row.get(9)?,
+            runner_id,
             runner_name: row.get(10)?,
             model: row.get(11)?,
-            provider: row.get::<_, Option<String>>(33)?.as_deref().and_then(AgentProvider::parse),
+            engine: AgentEngine::parse(&row.get::<_, String>(34)?).unwrap_or(AgentEngine::DEFAULT),
+            provider,
+            engine_unserved: row.get(36)?,
             repo: row.get(12)?,
             branch: row.get(13)?,
             pull_request_url: row.get(14)?,
@@ -117,6 +187,7 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
         issue_id: row.get(25)?,
         project_id: row.get(26)?,
         runner_user_id: row.get(27)?,
+        engine_provider,
     })
 }
 
@@ -256,6 +327,29 @@ pub struct NewRun {
     pub on_runner: Option<String>,
     /// For a project's run: an epic of the project that what it proposes goes under.
     pub parent_key: Option<String>,
+    /// The engine a runner carries the run out with; none: Claude Code.
+    pub engine: Option<AgentEngine>,
+    /// The provider the engine uses; none: the engine's default (Anthropic for Claude Code,
+    /// OpenAI for Codex).
+    pub provider: Option<AgentProvider>,
+}
+
+impl NewRun {
+    /// The engine the run asks for, and the provider to store: none for Claude Code with
+    /// Anthropic, which is what a run that asks for nothing gets. A pair
+    /// docs/engines-and-providers.md does not support is refused: no runner could take it.
+    fn engine(&self) -> ApiResult<(AgentEngine, Option<AgentProvider>)> {
+        let engine = self.engine.unwrap_or(AgentEngine::DEFAULT);
+        let provider = self.provider.unwrap_or_else(|| engine.default_provider());
+
+        if !engine.works_with(provider) {
+            return Err(ApiError::bad_request(format!("The {} engine does not work with {}", engine.name(), provider_name(provider))));
+        }
+
+        let asked = engine != AgentEngine::DEFAULT || provider != engine.default_provider();
+
+        Ok((engine, asked.then_some(provider)))
+    }
 }
 
 fn optional(text: Option<&str>, what: &str, max: usize) -> ApiResult<Option<String>> {
@@ -281,8 +375,11 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
         return Err(ApiError::bad_request(format!("The instructions are longer than {MAX_INSTRUCTIONS} characters")));
     }
 
+    let (engine, engine_provider) = new.engine()?;
+    let wanted = (engine, engine_provider.unwrap_or_else(|| engine.default_provider()));
+
     tx.execute(
-        "INSERT INTO agent_run (issue_id, project_id, kind, instructions, requested_by, shared, model, repo, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO agent_run (issue_id, project_id, kind, instructions, requested_by, shared, model, repo, created_at, engine, engine_provider) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         (
             issue_id,
             access.id,
@@ -293,6 +390,8 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
             optional(new.model.as_deref(), "model", 80)?,
             optional(new.repo.as_deref(), "repository", 140)?,
             &tx.now,
+            engine.as_str(),
+            engine_provider.map(AgentProvider::as_str),
         ),
     )?;
     let id = tx.last_insert_rowid();
@@ -305,11 +404,15 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
             let runner = runner_id(runner)?;
             let name = own_runner(tx, user, runner)?
                 .ok_or_else(|| ApiError::bad_request("That runner has not announced itself yet; send a heartbeat first"))?;
+            let engines: Option<String> =
+                query_one(tx, "SELECT engines FROM agent_runner WHERE id = ?1 AND org_id = ?2", (runner, user.org), |row| row.get(0))?.flatten();
 
+            // The caller's own runner takes the run at once, so it must run what the run asks for.
+            require_engine(&stored_pairs(engines), wanted)?;
             hold(tx, id, runner, &name, Some(user.id))?;
         }
         (None, Some(runner)) => {
-            let name = pinnable(tx, user, runner_id(runner)?, new.kind, &access.key)?;
+            let name = pinnable(tx, user, runner_id(runner)?, new.kind, &access.key, wanted)?;
 
             tx.execute("UPDATE agent_run SET on_runner = ?1, on_runner_name = ?2 WHERE id = ?3", (runner.trim(), &name, id))?;
             add_event(tx, id, AgentEventKind::Status, &format!("Sent to {name}"), None, None)?;
@@ -332,6 +435,11 @@ pub fn create_for_project(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> 
 
     if new.repo.is_some() || new.runner_id.is_some() || new.on_runner.is_some() {
         return Err(ApiError::bad_request("The server carries out a project's run; it takes no repository and no runner"));
+    }
+
+    // The server runs no engine (`AgentEngine`): it takes only runs that ask for none.
+    if new.engine()?.1.is_some() {
+        return Err(ApiError::bad_request("The server carries out a project's run; it takes no engine and no provider"));
     }
 
     // Only the server carries such a run out: it must be able to, or the run would wait forever.
@@ -688,6 +796,51 @@ pub struct Heartbeat {
     /// (`docs/runners.md`). Only an administrator's runner with nobody at it can be.
     #[serde(default)]
     pub shared: bool,
+    /// The engines it runs. Absent, as from a runner from before engines: Claude Code with
+    /// Anthropic.
+    #[serde(default)]
+    pub engines: Option<Vec<AnnouncedEngine>>,
+}
+
+/// An engine a runner announces: its id alone (with the engine's default provider), or with the
+/// providers it can use there. Free text, so that a runner that knows an engine or provider this
+/// server does not still announces itself: what the server does not know is dropped.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum AnnouncedEngine {
+    Id(String),
+    WithProviders {
+        id: String,
+        #[serde(default)]
+        providers: Option<Vec<String>>,
+    },
+}
+
+/// The `engine/provider` pairs announced that a run can ask for, each once.
+fn announced_pairs(engines: &[AnnouncedEngine]) -> Vec<String> {
+    let mut pairs: Vec<String> = Vec::new();
+
+    for entry in engines {
+        let (id, providers) = match entry {
+            AnnouncedEngine::Id(id) => (id, None),
+            AnnouncedEngine::WithProviders { id, providers } => (id, providers.as_ref()),
+        };
+        let Some(engine) = AgentEngine::parse(id.trim()) else { continue };
+        let providers: Vec<AgentProvider> = match providers {
+            Some(named) => named.iter().filter_map(|provider| AgentProvider::parse(provider.trim())).collect(),
+            None => vec![engine.default_provider()],
+        };
+
+        for provider in providers.into_iter().filter(|provider| engine.works_with(*provider)) {
+            let pair = pair_text((engine, provider));
+
+            if !pairs.contains(&pair) {
+                pairs.push(pair);
+            }
+        }
+    }
+
+    pairs
 }
 
 /// The model key a person stores for their runs on a shared runner.
@@ -729,10 +882,13 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
     }
 
     let kinds: Vec<&str> = beat.kinds.iter().map(|kind| kind.as_str()).collect();
+    // Replaced on every heartbeat: a runner that goes back to a version without engines runs
+    // Claude Code with Anthropic again.
+    let engines = beat.engines.as_deref().map(|engines| json!(announced_pairs(engines)).to_string());
 
     tx.execute(
-        "INSERT INTO agent_runner (id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT (org_id, id) DO UPDATE SET name = ?2, kinds = ?4, projects = ?5, version = ?6, last_seen_at = ?7, interactive = ?8, pinned_only = ?9, shared = ?10",
+        "INSERT INTO agent_runner (id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, org_id, engines) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ON CONFLICT (org_id, id) DO UPDATE SET name = ?2, kinds = ?4, projects = ?5, version = ?6, last_seen_at = ?7, interactive = ?8, pinned_only = ?9, shared = ?10, engines = ?12",
         (
             id,
             name,
@@ -745,23 +901,25 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
             beat.pinned_only,
             beat.shared,
             user.org,
+            engines,
         ),
     )?;
 
     Ok(())
 }
 
-/// The name of the runner a run of this kind in this project may be sent to by name.
-/// Somebody's computer takes such work from its owner only; a service from anyone who may
-/// start the run.
-fn pinnable(tx: &Tx, user: &AuthUser, runner: &str, kind: AgentRunKind, project_key: &str) -> ApiResult<String> {
-    let found: Option<(Id, String, String, Option<String>, bool, bool)> = query_one(
+/// The name of the runner a run of this kind in this project, for this engine and provider, may
+/// be sent to by name. Somebody's computer takes such work from its owner only; a service from
+/// anyone who may start the run.
+fn pinnable(tx: &Tx, user: &AuthUser, runner: &str, kind: AgentRunKind, project_key: &str, wanted: (AgentEngine, AgentProvider)) -> ApiResult<String> {
+    type Found = (Id, String, String, Option<String>, bool, bool, Option<String>);
+    let found: Option<Found> = query_one(
         tx,
-        "SELECT user_id, name, kinds, projects, interactive, shared FROM agent_runner WHERE id = ?1 AND org_id = ?2",
+        "SELECT user_id, name, kinds, projects, interactive, shared, engines FROM agent_runner WHERE id = ?1 AND org_id = ?2",
         (runner, user.org),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
     )?;
-    let Some((owner, name, kinds, projects, interactive, shared)) = found else {
+    let Some((owner, name, kinds, projects, interactive, shared, engines)) = found else {
         return Err(ApiError::bad_request("That runner has not connected to this server"));
     };
 
@@ -783,6 +941,8 @@ fn pinnable(tx: &Tx, user: &AuthUser, runner: &str, kind: AgentRunKind, project_
     if projects.is_some_and(|projects| !projects.iter().any(|key| key.trim().eq_ignore_ascii_case(project_key))) {
         return Err(ApiError::bad_request("That runner does not work for this project"));
     }
+
+    require_engine(&stored_pairs(engines), wanted)?;
 
     Ok(name)
 }
@@ -826,9 +986,20 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         (&tx.now, runner, user.org, user.is_operator()),
     )?;
 
-    let (pinned_only, shared): (bool, bool) =
-        query_one(tx, "SELECT pinned_only, shared FROM agent_runner WHERE id = ?1 AND org_id = ?2", (runner, user.org), |row| Ok((row.get(0)?, row.get(1)?)))?
-            .unwrap_or((false, false));
+    let (pinned_only, shared, engines): (bool, bool, Option<String>) = query_one(
+        tx,
+        "SELECT pinned_only, shared, engines FROM agent_runner WHERE id = ?1 AND org_id = ?2",
+        (runner, user.org),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?
+    .unwrap_or((false, false, None));
+    // What it announced with its last heartbeat; one that never sent one runs Claude Code.
+    let pairs = stored_pairs(engines);
+
+    if pairs.is_empty() {
+        return Ok(None);
+    }
+
     let (visible, mut params) = visible_projects(user, "r.project_id");
     // Sent to this runner by name; or to nobody, and then its requester's own or one marked
     // as shared. The team's runner takes anyone's.
@@ -861,6 +1032,9 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
     }
 
     params.extend(wanted.kinds.iter().map(|kind| SqlValue::Text(kind.as_str().to_string())));
+    // Only a run whose engine it runs, with the provider the run asked for.
+    conditions.push(format!("(r.engine || '/' || coalesce(r.engine_provider, 'anthropic')) IN ({})", placeholders(pairs.len())));
+    params.extend(pairs.into_iter().map(SqlValue::Text));
 
     if let Some(projects) = wanted.projects.as_ref().filter(|projects| !projects.is_empty()) {
         conditions.push(format!("p.key COLLATE NOCASE IN ({})", placeholders(projects.len())));
@@ -1020,16 +1194,16 @@ pub fn hold(tx: &Tx, id: Id, runner: &str, name: &str, user_id: Option<Id>) -> A
         (runner, name, user_id, &tx.now, id),
     )?;
 
-    // A runner asks no provider of the server's, and its own engine cannot use a model of another
-    // provider than Anthropic: one the server started the run with before it went back to the
-    // queue, or one the person picked when the organization was on another provider. OpenRouter's
-    // models are not listed here, but their ids are always `vendor/model`, and Claude's never
-    // hold a slash.
+    // A runner asks no provider of the server's (`provider`), and its engine uses the provider the
+    // run asked for (`engine_provider`, which stays): no model of another provider, such as one the
+    // server started the run with before it went back to the queue, or one the person picked when
+    // the organization was on another provider.
     if runner != SERVER_RUNNER {
-        let model: Option<String> = query_one(tx, "SELECT model FROM agent_run WHERE id = ?1", [id], |row| row.get(0))?.flatten();
-        let foreign = model.as_deref().is_some_and(|model| {
-            model.contains('/') || PROVIDERS.iter().any(|provider| provider.id != AgentProvider::Anthropic && provider.model(model).is_some())
-        });
+        let (model, engine, asked): (Option<String>, String, Option<String>) =
+            tx.query_row("SELECT model, engine, engine_provider FROM agent_run WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        let engine = AgentEngine::parse(&engine).unwrap_or(AgentEngine::DEFAULT);
+        let provider = asked.as_deref().and_then(AgentProvider::parse).unwrap_or_else(|| engine.default_provider());
+        let foreign = model.as_deref().is_some_and(|model| !model_of(model, provider));
 
         tx.execute("UPDATE agent_run SET model = CASE WHEN ?1 THEN NULL ELSE model END, provider = NULL WHERE id = ?2", (foreign, id))?;
     }
@@ -1037,6 +1211,34 @@ pub fn hold(tx: &Tx, id: Id, runner: &str, name: &str, user_id: Option<Id>) -> A
     add_event(tx, id, AgentEventKind::Status, &format!("Taken by {name}"), None, None)?;
 
     announce(tx, id)
+}
+
+/// Whether a model id can be `provider`'s, as far as it can be told without a catalog: OpenRouter's
+/// models are not listed here, but their ids are always `vendor/model`, and no other provider's
+/// ever holds a slash; a model another provider lists is that one's.
+fn model_of(model: &str, provider: AgentProvider) -> bool {
+    if provider == AgentProvider::OpenRouter {
+        return model.contains('/');
+    }
+
+    !model.contains('/') && !PROVIDERS.iter().any(|other| other.id != provider && other.model(model).is_some())
+}
+
+/// The engines and providers of stored `engine/provider` pairs, each engine once.
+fn runner_engines(pairs: &[String]) -> Vec<AgentRunnerEngine> {
+    let mut engines: Vec<AgentRunnerEngine> = Vec::new();
+
+    for pair in pairs {
+        let Some((engine, provider)) = pair.split_once('/') else { continue };
+        let (Some(engine), Some(provider)) = (AgentEngine::parse(engine), AgentProvider::parse(provider)) else { continue };
+
+        match engines.iter_mut().find(|known| known.engine == engine) {
+            Some(known) => known.providers.push(provider),
+            None => engines.push(AgentRunnerEngine { engine, providers: vec![provider] }),
+        }
+    }
+
+    engines
 }
 
 /// The runners as the list every module contributes to shows them (`docs/runners.md`), each
@@ -1141,7 +1343,7 @@ pub fn runners(connection: &Connection, user: &AuthUser, now: DateTime<Utc>) -> 
     let online_since = iso(now - Duration::seconds(ONLINE_FOR_SECONDS));
     let all = query_all(
         connection,
-        "SELECT id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared FROM agent_runner WHERE org_id = ?1 ORDER BY last_seen_at DESC",
+        "SELECT id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, engines FROM agent_runner WHERE org_id = ?1 ORDER BY last_seen_at DESC",
         [user.org],
         |row| {
             let kinds: String = row.get(3)?;
@@ -1160,6 +1362,7 @@ pub fn runners(connection: &Connection, user: &AuthUser, now: DateTime<Utc>) -> 
                 interactive: row.get(7)?,
                 pinned_only: row.get(8)?,
                 shared: row.get(9)?,
+                engines: runner_engines(&stored_pairs(row.get(10)?)),
             })
         },
     )?;

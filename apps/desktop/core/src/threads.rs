@@ -636,6 +636,11 @@ impl Runtime {
         self.inner.config.helpers.for_engine(engine)
     }
 
+    /// The engines this runner has a helper for, the default one among them.
+    pub fn engines(&self) -> Vec<String> {
+        self.inner.config.helpers.engines().into_iter().map(String::from).collect()
+    }
+
     /// A new thread, queued. It starts as soon as a slot is free.
     pub fn enqueue(&self, seed: &ThreadSeed) -> CoreResult<Thread> {
         let thread = self.inner.store.add_thread(seed)?;

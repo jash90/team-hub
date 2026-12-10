@@ -18,7 +18,7 @@ server, and the server announces every change.
 
 | Work | How a runner says it is there |
 |---|---|
-| Agent runs | `POST /api/m/agents/runners/heartbeat` (as before) with `interactive`, `pinnedOnly` |
+| Agent runs | `POST /api/m/agents/runners/heartbeat` (as before) with `interactive`, `pinnedOnly`, `engines` |
 | Test jobs | Every `POST /api/m/e2e/jobs/claim` counts; it carries `runnerId`, `runnerName`, `interactive`, `version`, `pinnedOnly` |
 
 `pinnedOnly: true` means "give me only what was sent to me by name". The desktop app takes
@@ -26,6 +26,15 @@ test jobs this way unless its owner turns on taking the team's queue: running a 
 running a repository's code on that person's computer, so it happens when they asked for it.
 
 A runner is **online** while it was heard from in the last two minutes.
+
+**Engines** (TEAM-33, `docs/agent-runs.md` → "Engines"). An agent runner's heartbeat lists the
+engines it runs, `engines: ["claude-code", "codex"]` or `[{ id, providers }]`, and it is offered
+only runs for an engine and provider it announced. A runner that announces none, as every runner
+from before engines, runs Claude Code with Anthropic, and takes exactly the runs it took before.
+The desktop app and the headless runner announce each engine they have a helper for
+(`TEAM_HUB_SIDECAR_<ENGINE>`, docs/sidecar-protocol.md), each with its own provider (Claude Code:
+Anthropic, Codex: OpenAI) until the helpers take others (TEAM-36). A run for an engine that no
+connected runner announces stays queued, and its page says so.
 
 ## The list
 
@@ -84,7 +93,8 @@ Both `POST /api/m/agents/issues/{key}/runs` and `POST /api/m/e2e/projects/{key}/
 optional **`onRunner`**: a runner's id. The run or job then waits for that runner and is
 offered to nobody else; without it, any runner that fits takes it, as before.
 
-- The runner must be known to that module and take that work in that project, else 400.
+- The runner must be known to that module and take that work in that project, else 400; an
+  agent runner must also announce the run's engine with its provider.
 - A person's computer (`interactive`) takes work by name only from its owner: 403 for
   anyone else. A service takes it from anyone who may start that work in the project.
 - The runner being offline is not an error: the work waits, and the page says for whom.

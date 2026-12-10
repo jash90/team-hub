@@ -69,8 +69,8 @@ text_enum!(AgentProposalKind {
 });
 text_enum!(AgentProposalState { Pending => "pending", Approved => "approved", Rejected => "rejected", Failed => "failed" });
 text_enum!(
-    /// Whom the server asks when it carries out a run itself (`providers/`). Runners on people's
-    /// machines bring their own engine and are not one of these.
+    /// A model provider: whom the server asks when it carries out a run itself (`providers/`), and
+    /// whose models a runner's engine uses for a run (`AgentEngine`, docs/engines-and-providers.md).
     AgentProvider {
         Anthropic => "anthropic",
         OpenAi => "openai",
@@ -118,6 +118,45 @@ impl AgentActivity {
             AgentRunKind::Intake => Some(Self::Intake),
             AgentRunKind::Implement | AgentRunKind::Review => None,
         }
+    }
+}
+text_enum!(
+    /// The program a runner carries a run out with (docs/engines-and-providers.md). The server runs
+    /// no engine: it takes only runs for Claude Code with Anthropic, which are what every run was
+    /// before there were engines.
+    AgentEngine {
+        ClaudeCode => "claude-code",
+        Codex => "codex",
+    }
+);
+
+impl AgentEngine {
+    /// The engine of a run that names none, and of a runner that announces none.
+    pub const DEFAULT: AgentEngine = AgentEngine::ClaudeCode;
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
+        }
+    }
+
+    /// The provider a run on this engine uses when it names none, and a runner announcing the
+    /// engine without its providers runs it with.
+    pub fn default_provider(self) -> AgentProvider {
+        match self {
+            Self::ClaudeCode => AgentProvider::Anthropic,
+            Self::Codex => AgentProvider::OpenAi,
+        }
+    }
+
+    /// The pairs docs/engines-and-providers.md supports ("The decision"); the others are "not" or
+    /// "later", and a run for one would wait for a runner that can never come.
+    pub fn works_with(self, provider: AgentProvider) -> bool {
+        matches!(
+            (self, provider),
+            (Self::ClaudeCode, AgentProvider::Anthropic | AgentProvider::Zai | AgentProvider::OpenRouter) | (Self::Codex, AgentProvider::OpenAi)
+        )
     }
 }
 
@@ -178,8 +217,18 @@ pub struct AgentRun {
     pub runner_id: Option<String>,
     pub runner_name: Option<String>,
     pub model: Option<String>,
-    /// Whose model the server asked, for a run the server carried out; null for a runner's run.
+    /// The engine a runner carries the run out with; only runners that announce it (with the
+    /// provider) take the run. `claude-code` for a run that named none.
+    pub engine: AgentEngine,
+    /// Whose models the run uses: for a run the server holds or carried out, the provider the
+    /// server asked; otherwise the provider the run asked its engine to use. Null for a run that
+    /// asked none (on a runner: its engine's default provider, Anthropic for Claude Code) and for
+    /// a run the server has not got to a model with.
     pub provider: Option<AgentProvider>,
+    /// True while the run is queued for an engine and provider that no runner connected now
+    /// announces: it waits until one does. Always false for a run of Claude Code with Anthropic,
+    /// which the server or any runner may take.
+    pub engine_unserved: bool,
     /// "owner/name", for work in code.
     pub repo: Option<String>,
     pub branch: Option<String>,
@@ -365,6 +414,18 @@ pub struct AgentRunner {
     pub pinned_only: bool,
     /// The team's: it takes anyone's runs and works on each with its requester's own keys.
     pub shared: bool,
+    /// The engines it runs, each with the providers it can use there; Claude Code with Anthropic
+    /// for a runner from before engines.
+    pub engines: Vec<AgentRunnerEngine>,
+}
+
+/// An engine a runner announced, and the providers it can use with it.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AgentRunnerEngine {
+    pub engine: AgentEngine,
+    pub providers: Vec<AgentProvider>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]

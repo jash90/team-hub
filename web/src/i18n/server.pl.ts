@@ -80,6 +80,7 @@ export const exact: Record<string, string> = {
   // ---- agents: runs on a project, searches ----
   'This run works on its project, not on an issue': 'Ten run dotyczy projektu, a nie zgłoszenia',
   "The server carries out a project's run; it takes no repository and no runner": 'Run projektu wykonuje serwer; nie przyjmuje repozytorium ani runnera',
+  "The server carries out a project's run; it takes no engine and no provider": 'Run projektu wykonuje serwer; nie przyjmuje silnika ani dostawcy',
   'The server has no key for the model, so nothing would carry this run out': 'Serwer nie ma klucza do modelu, więc nikt nie wykonałby tego runu',
   "The server has spent this month's budget for the model": 'Serwer wyczerpał miesięczny budżet na model',
   "The server does not take this kind of run; an administrator can turn it on in the agents' settings":
@@ -982,6 +983,11 @@ export const exact: Record<string, string> = {
 };
 
 export const patterns: Record<string, string> = {
+  // ---- engines and providers of runs (TEAM-33) ----
+  'The {engine} engine does not work with {provider}': 'Silnik {engine} nie działa z dostawcą {provider}',
+  'That runner does not announce the {engine} engine with {provider}': 'Ten runner nie ogłasza silnika {engine} z dostawcą {provider}',
+  'This run is for the {engine} engine with {provider}; an MCP client takes only runs for Claude Code with Anthropic':
+    'Ten run jest dla silnika {engine} z dostawcą {provider}; klient MCP bierze tylko runy dla Claude Code z Anthropic',
   // ---- requests to join an organization ----
   '{name} asks to join the organization': '{name} prosi o dołączenie do organizacji',
   'Your request to join {organization} was accepted': 'Twoja prośba o dołączenie do organizacji „{organization}” została przyjęta',

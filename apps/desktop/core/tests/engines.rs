@@ -114,6 +114,40 @@ async fn a_run_for_another_engine_runs_on_that_engines_helper_for_every_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_runner_announces_its_engines_and_a_claimed_run_starts_on_its_engine_with_its_provider_kept() {
+    let (bench, hub, _repo) = runner("engine-announced", fake_as("default"), &[("codex", fake_as("codex"))]).await;
+    let run_id = delegate(&hub, "[fake:engine]", Some("codex"));
+
+    {
+        let mut state = hub.state();
+        let index = state.runs.iter().position(|run| run["id"] == run_id).unwrap();
+
+        state.runs[index]["provider"] = json!("openai");
+    }
+
+    let id = thread_of(&bench, run_id).await;
+
+    bench.until_state(id, ThreadState::Done).await;
+
+    // The server offers it only runs for an engine it announced (docs/agent-runs.md): each one it
+    // has a helper for, the default among them. Other TEAM_HUB_SIDECAR_<ENGINE> variables of the
+    // shell may add more.
+    let engines = hub.state().runners.last().expect("a heartbeat")["engines"].clone();
+    let engines: Vec<&str> = engines.as_array().expect("engines").iter().filter_map(|engine| engine.as_str()).collect();
+
+    assert!(engines.contains(&"claude-code") && engines.contains(&"codex"), "{engines:?}");
+    // The start names the run's engine, and the thread keeps the provider for every turn.
+    assert!(said(&bench, id).await.contains(&"Engine: codex; arguments: --as codex".to_string()), "{:?}", said(&bench, id).await);
+
+    let kept: (Option<String>, Option<String>) = rusqlite::Connection::open(bench.data.path().join("state/desktop.db"))
+        .unwrap()
+        .query_row("SELECT engine, provider FROM thread WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap();
+
+    assert_eq!(kept, (Some("codex".to_string()), Some("openai".to_string())));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_run_for_an_engine_without_a_helper_goes_back_with_the_reason_and_starts_nothing() {
     let (bench, hub, _repo) = runner("engine-unknown", fake_as("default"), &[]).await;
     let run_id = delegate(&hub, "[fake:engine]", Some(UNHELPED));

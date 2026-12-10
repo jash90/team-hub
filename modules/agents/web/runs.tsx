@@ -29,8 +29,9 @@ import { Link } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { activityOfKind, activityProvider } from './activities.ts';
+import { asksEngine, engineLabel, engineLine, engineProvider, retryBody } from './engines.ts';
 import { ModelPicker } from './model-picker.tsx';
-import { catalogError, catalogSource, readCatalog, refreshPhrase } from './models.ts';
+import { catalogError, catalogSource, providerLabel, readCatalog, refreshPhrase } from './models.ts';
 
 export const BASE = '/api/m/agents';
 const SERVER_KINDS: AgentRunKind[] = ['refine', 'breakdown', 'summarize', 'triage', 'custom'];
@@ -309,7 +310,8 @@ function StateTag({ run }: { run: AgentRun }) {
 
 /** Why a queued run has not started, as far as the page can tell. */
 function QueueNote({ run, settings }: { run: AgentRun; settings: AgentSettings | undefined }) {
-  const forServer = SERVER_KINDS.includes(run.kind) && !run.repo;
+  // The server runs no engine: a run that asked for one waits for a runner that announces it.
+  const forServer = SERVER_KINDS.includes(run.kind) && !run.repo && !asksEngine(run);
 
   if (!settings) {
     return null;
@@ -317,6 +319,18 @@ function QueueNote({ run, settings }: { run: AgentRun; settings: AgentSettings |
 
   if (run.onRunner) {
     return <SentToNote run={run} />;
+  }
+
+  if (run.engineUnserved) {
+    return (
+      <p className="agents-hold">
+        <Icon name="alert" size={14} />
+        {t('No runner supports the {engine} engine with {provider} right now; the run waits until one that does connects.', {
+          engine: engineLabel(run.engine),
+          provider: providerLabel(engineProvider(run)),
+        })}
+      </p>
+    );
   }
 
   if (!forServer || !settings.serverKinds.includes(run.kind)) {
@@ -1060,16 +1074,7 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
             icon="refresh"
             disabled={busy}
             onClick={() =>
-              void work(() =>
-                act(run.issueKey ? `/issues/${run.issueKey}/runs` : `/projects/${run.projectKey}/runs`, {
-                  kind: run.kind,
-                  instructions: run.instructions,
-                  model: run.model,
-                  repo: run.repo,
-                  shared: run.shared,
-                  parentKey: run.issueKey ? null : run.parentKey,
-                }),
-              )
+              void work(() => act(run.issueKey ? `/issues/${run.issueKey}/runs` : `/projects/${run.projectKey}/runs`, retryBody(run)))
             }
           >
             {t('Retry')}
@@ -1088,6 +1093,12 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
           {run.repo && (
             <p className="muted">
               {t('Repository')}: <code>{run.repo}</code>
+            </p>
+          )}
+          {/* What a runner carries it out with; read-only until there is a picker (TEAM-39). */}
+          {run.runnerId !== 'server' && (asksEngine(run) || run.runnerId !== null || !!run.repo) && (
+            <p className="muted">
+              {t('Engine')}: {engineLine(run)}
             </p>
           )}
           {run.state === 'queued' && <QueueNote run={run} settings={settings} />}

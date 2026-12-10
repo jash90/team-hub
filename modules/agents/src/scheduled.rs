@@ -156,6 +156,9 @@ fn wanted(config: &Map<String, Value>) -> ApiResult<Wanted> {
             runner_id: None,
             on_runner: Some(text(config, "onRunner")).filter(|runner| !runner.is_empty()),
             parent_key: None,
+            // A scheduled task's runs are Claude Code's until a picker offers engines (TEAM-39).
+            engine: None,
+            provider: None,
         },
     })
 }
