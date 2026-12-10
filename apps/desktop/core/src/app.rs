@@ -238,18 +238,13 @@ fn default_helper(node: &str, packaged: Option<&Path>) -> (String, Vec<String>) 
 /// run by the same program and as it is, like that helper: the runner image's
 /// `TEAM_HUB_SIDECAR` names `/app/sidecar/src/main.ts`.
 fn codex_helper(node: &str, packaged: Option<&Path>, beside: Option<(String, PathBuf)>, cli: &Path) -> Option<(String, Vec<String>)> {
-    let with_cli = |program: String, script: &Path| (program, vec![script.to_string_lossy().into_owned(), "--codex".to_string(), cli.to_string_lossy().into_owned()]);
-    let script = packaged
-        .filter(|script| script.exists())
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecar/src/main.ts"))
-        .with_file_name("codex-main.ts");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecar/src/main.ts");
+    let (program, script) = match helpers::codex_script(packaged, &source, beside)? {
+        helpers::CodexScript::Bundled(script) => (node.to_string(), frozen_copy(&script)),
+        helpers::CodexScript::Beside { program, script } => (program, script),
+    };
 
-    if script.is_file() {
-        return Some(with_cli(node.to_string(), &frozen_copy(&script)));
-    }
-
-    beside.map(|(program, script)| with_cli(program, &script))
+    Some((program, vec![script.to_string_lossy().into_owned(), "--codex".to_string(), cli.to_string_lossy().into_owned()]))
 }
 
 /// A copy of the helper's scripts taken when this process starts, so that editing or updating
@@ -2909,14 +2904,9 @@ impl Desktop {
         // Codex runs where its CLI is and the shell can be confined (TEAM-37). Why it does not is
         // kept for a headless runner's log (TEAM-40).
         let beside = helpers.for_engine(None).ok().and_then(|default| Some((default.program.clone(), helpers::codex_script_beside(default)?)));
-        let codex_meant = codex_cli.is_some() && sandbox == SandboxState::Available;
-        let (helpers, codex_note) = helpers::bundled_codex(helpers, codex_cli, sandbox == SandboxState::Available, helpers::codex_cli_version, |cli| {
+        let (helpers, codex_note) = helpers::with_bundled_codex(helpers, codex_cli, sandbox == SandboxState::Available, helpers::codex_cli_version, |cli| {
             codex_helper(&node_command, sidecar_script.as_deref(), beside, cli).map(Helper::from)
         });
-
-        if let Some(note) = codex_note.as_deref().filter(|_| codex_meant) {
-            tracing::warn!("Codex is not offered: {note}");
-        }
         let mut private_paths = policy::private_paths(&options.paths.state);
         let unattended = options.headless.as_ref().map(|headless| {
             let folders = &headless.folders;
