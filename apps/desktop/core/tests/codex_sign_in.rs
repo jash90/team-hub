@@ -86,6 +86,19 @@ async fn delegated(bench: &Bench, hub: &FakeHub, instructions: &str) -> (i64, i6
     (run_id, thread.map_or(-1, |thread| thread.id))
 }
 
+/// Waits until the thread's helper has exited: its copy of the sign-in is wiped then.
+async fn helper_gone(bench: &Bench, id: i64) {
+    for _ in 0..200 {
+        if bench.desktop.helper_pid(id).is_none() {
+            return;
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    panic!("the helper of thread {id} never exited");
+}
+
 async fn said(bench: &Bench, id: i64) -> Vec<String> {
     let detail = bench.desktop.run(move |core| core.thread(id)).await.unwrap();
 
@@ -135,6 +148,7 @@ async fn a_thread_on_the_sign_in_gets_the_sign_in_file_alone_owner_only_and_it_i
     let (run_id, id) = delegated(&bench, &hub, "[fake:codex-home]").await;
 
     bench.until_state(id, ThreadState::Done).await;
+    helper_gone(&bench, id).await;
 
     let home = thread_home(&bench, id);
     let words = said(&bench, id).await;
@@ -164,6 +178,7 @@ async fn a_sign_in_codex_renewed_during_the_turn_is_kept_for_the_next_turn() {
     let (_, id) = delegated(&bench, &hub, "[fake:codex-renew]").await;
 
     bench.until_state(id, ThreadState::Done).await;
+    helper_gone(&bench, id).await;
 
     let kept = std::fs::read_to_string(login_home(&bench).join(AUTH_FILE)).unwrap();
 
@@ -189,7 +204,9 @@ async fn a_run_on_the_sign_in_when_nobody_is_signed_in_goes_back_with_the_reason
     let run = hub.run(run_id);
 
     assert_eq!(run["run"]["state"], "failed", "{run}");
-    assert!(run["run"]["summary"].as_str().unwrap_or_default().contains("not signed in to Codex"), "{run}");
+    let told = run["events"].as_array().unwrap().iter().filter(|event| event["kind"] == "error").filter_map(|event| event["text"].as_str()).collect::<Vec<_>>().join("\n");
+
+    assert!(told.contains("not signed in to Codex. Sign in under Settings → Codex"), "{run}");
     assert!(!thread_home(&bench, id).join(AUTH_FILE).exists());
 }
 

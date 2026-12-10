@@ -391,6 +391,7 @@ test('a turn on the person’s own Codex sign-in runs in the home the core gave 
     // The sign-in stays in the file, and the thread's settings send it nowhere but OpenAI's own address.
     assert.match(record.config, /^cli_auth_credentials_store = "file"$/m);
     assert.doesNotMatch(record.config, /openai_base_url/);
+    assert.doesNotMatch(record.config, /enable_request_compression/, 'Codex talks to its own backend as it always does');
     assert.doesNotMatch(record.config, /chatgpt-(access|refresh)/);
     // The helper leaves the sign-in where it is: the core hands it back and wipes it after the turn.
     assert.deepEqual(record.files, ['auth.json', 'config.toml']);
@@ -431,6 +432,14 @@ test('a sign-in thread’s model address is this machine’s or none, and its en
   for (const elsewhere of ['https://api.openai.com/v1', 'http://localhost@evil.example/', 'http://127.0.0.1.evil.example/', 'http://user:pass@127.0.0.1/', 'ftp://127.0.0.1/', ' ', undefined]) {
     assert.equal(loopback(elsewhere), undefined, String(elsewhere));
   }
+
+  // Pointed at a model on this machine (the security suite's), the sign-in's requests are sent as
+  // plain JSON: the stand-in is not Codex's backend, which takes them compressed.
+  const local = configFor(start(), { ...settings, baseUrl: 'http://127.0.0.1:4100/v1', signIn: true }, tools(start()));
+
+  assert.match(local, /^openai_base_url = "http:\/\/127\.0\.0\.1:4100\/v1"$/m);
+  assert.match(local, /^enable_request_compression = false$/m);
+  assert.doesNotMatch(configFor(start(), { ...settings, baseUrl: 'http://127.0.0.1:4100/v1' }, tools(start())), /enable_request_compression/);
 
   const env = { PATH: '/bin', CODEX_API_KEY: 'k', CODEX_ACCESS_TOKEN: 't', OPENAI_API_KEY: 'o', OPENAI_BASE_URL: 'u', TEAM_HUB_CODEX_HOME: '/h' };
 

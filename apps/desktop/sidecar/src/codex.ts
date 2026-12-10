@@ -268,6 +268,9 @@ export const configFor = (start: Start, settings: Settings, tools: HubToolSpec[]
     '',
     '[features]',
     ...FEATURES_OFF.map((feature) => `${feature} = false`),
+    // On a sign-in Codex compresses what it sends to its backend ("Compress request bodies (zstd)
+    // when sending streaming requests to codex-backend"); a model on this machine is not that.
+    ...(settings.signIn && settings.baseUrl ? ['enable_request_compression = false'] : []),
     '',
     // The agent's commands get the helper's environment without anything that looks like a
     // key, a secret or a token (Codex's own exclusions), and the start's `env` on top.

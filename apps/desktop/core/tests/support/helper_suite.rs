@@ -2009,7 +2009,9 @@ async fn sign_in(engine: &Engine) -> Checked {
     loop {
         bench.desktop.tick(true).await.map_err(|error| error.to_string())?;
 
-        if !bench.thread(thread_id).await.state.is_active() {
+        // Over once the helper is gone too: the thread's state says the turn's result came, and
+        // the copy of the sign-in is wiped when the helper has exited.
+        if !bench.thread(thread_id).await.state.is_active() && bench.desktop.helper_pid(thread_id).is_none() {
             bench.desktop.tick(true).await.map_err(|error| error.to_string())?;
             break;
         }
