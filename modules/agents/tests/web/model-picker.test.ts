@@ -34,10 +34,10 @@ const catalog = [
   model('anthropic/claude-fable-5.2', 'Anthropic: Claude Fable 5.2', null, null, null, null),
 ];
 
-// Anthropic's own list: ids without a vendor, no dates, no contexts, prices as of a day.
+// Anthropic's own list: ids without a vendor, contexts from its docs, no dates, prices as of a day.
 const anthropic = [
-  { ...model('claude-sonnet-5-5', 'Claude Sonnet 5.5', 2, 10, null, null), pricesAsOf: '2026-12-08' },
-  { ...model('claude-haiku-5-5', 'Claude Haiku 5.5', 0.1, 0.5, null, null), pricesAsOf: '2026-12-08' },
+  { ...model('claude-sonnet-5-5', 'Claude Sonnet 5.5', 2, 10, 1_000_000, null), pricesAsOf: '2026-12-08' },
+  { ...model('claude-haiku-5-5', 'Claude Haiku 5.5', 0.1, 0.5, 1_000_000, null), pricesAsOf: '2026-12-08' },
 ];
 
 const ids = (models: AgentModel[]) => models.map((each) => each.id);
@@ -88,7 +88,8 @@ test('the orders: by name, cheapest at three input tokens to one output, newest,
 
 test('only the orders the models can be put in are offered', () => {
   assert.deepEqual(sortsFor(catalog), ['name', 'cheapest', 'newest', 'context']);
-  assert.deepEqual(sortsFor(anthropic), ['name', 'cheapest'], 'no dates and no contexts in a provider’s own list');
+  assert.deepEqual(sortsFor(anthropic), ['name', 'cheapest', 'context'], 'no dates in a provider’s own list');
+  assert.deepEqual(sortsFor(anthropic.map((each) => ({ ...each, contextLength: null }))), ['name', 'cheapest'], 'nor a context where none is known');
   // OpenRouter's default, known by its id alone while the catalog cannot be had.
   assert.deepEqual(sortsFor([{ ...catalog[5], pricesAsOf: null }]), ['name']);
 });
@@ -172,6 +173,11 @@ test('the AI settings, the run dialog and the intake form all pick the model wit
   assert.match(dialog, /value=\{model\}\n\s+orgDefault=\{settings\.data\.defaultModel\}\n\s+onChange=\{setModel\}/);
   assert.match(dialog, /model: inCode \? null : model,/);
   assert.match(intake, /value=\{model\}\n\s+orgDefault=\{server\.defaultModel\}\n\s+onChange=\{setModel\}/);
+
+  // Closing hands the focus back to the control, unless a click gave it to something else.
+  const picker = readFileSync(new URL('../../web/model-picker.tsx', import.meta.url), 'utf8');
+  const close = picker.slice(picker.indexOf('function close()'), picker.indexOf('function choose('));
+  assert.match(close, /document\.activeElement === document\.body\) \{\n\s+control\?\.focus\(\);/);
 
   // The refresh asks the server to fetch the catalog again, and only a catalog has one.
   const hook = runs.slice(runs.indexOf('export function useProviderModels'), runs.indexOf('function money('));

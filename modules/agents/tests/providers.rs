@@ -1586,7 +1586,7 @@ async fn zai_offers_its_glm_models_without_asking_it_and_takes_the_coding_plan_a
     assert_eq!(status, StatusCode::OK, "{models}");
     assert_eq!(models, zai["models"], "the same list as the settings");
     assert_eq!(models.as_array().unwrap().iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), ["glm-5.4", "glm-5.3", "glm-5.3-flash"]);
-    assert_eq!(models[0], json!({ "id": "glm-5.4", "name": "GLM-5.4", "inputPrice": 1.4, "outputPrice": 4.4, "contextLength": null, "supportsTools": true, "created": null, "pricesAsOf": "2026-12-10" }));
+    assert_eq!(models[0], json!({ "id": "glm-5.4", "name": "GLM-5.4", "inputPrice": 1.4, "outputPrice": 4.4, "contextLength": 1_000_000, "supportsTools": true, "created": null, "pricesAsOf": "2026-12-10" }));
     assert_eq!((&models[2]["inputPrice"], &models[2]["outputPrice"]), (&json!(0.15), &json!(0.5)));
     assert!(fake.requests().is_empty() && fake.catalog_requests().is_empty(), "nothing is fetched: Z.AI has no list of models to ask for");
 

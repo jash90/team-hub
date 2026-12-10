@@ -95,9 +95,18 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
   }
 
   function close(): void {
+    const control = anchor;
+
     setAnchor(null);
     setQuery('');
     setVendor('all');
+    // The search field goes with the panel: after a pick or Escape the keyboard goes on from
+    // the control, not from the top of the page. A click elsewhere keeps the focus it gave.
+    window.setTimeout(() => {
+      if (document.activeElement === null || document.activeElement === document.body) {
+        control?.focus();
+      }
+    }, 0);
   }
 
   function choose(chosen: string | null): void {

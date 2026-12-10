@@ -214,8 +214,8 @@ export const polish: Record<string, string> = {
   'A key ending in {hint} is stored, encrypted. Leave blank to keep it.': 'Zapisany jest zaszyfrowany klucz kończący się na {hint}. Zostaw puste, żeby go zachować.',
   'No key is stored. Create one in the Claude Console.': 'Nie zapisano klucza. Utwórz go w Claude Console.',
   'Default model': 'Model domyślny',
-  'Each run can choose another. Prices are per million tokens, input / output, as of the date shown in the list.':
-    'Każde zlecenie może wybrać inny. Ceny za milion tokenów, wejście / wyjście, według daty podanej na liście.',
+  'Each run can choose another. Prices are per million tokens, input / output, as of the date shown in the list, then how many tokens the model reads at once where its provider says.':
+    'Każde zlecenie może wybrać inny. Ceny za milion tokenów, wejście / wyjście, według daty podanej na liście, a dalej liczba tokenów, które model czyta naraz, jeśli dostawca ją podaje.',
   'What the server may do': 'Co serwer może wykonywać',
   Explorations: 'Eksploracje',
   'The key goes, in plain text, to the runner of each exploration: the computer of any member who can edit a project, who can then use it outside team-hub and its cap. Leave this off to keep the key on the server.':

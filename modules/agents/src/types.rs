@@ -335,7 +335,8 @@ pub struct AgentModel {
     /// fetched, when only its id is known.
     pub input_price: Option<f64>,
     pub output_price: Option<f64>,
-    /// The most tokens the model reads at once, where the provider says (OpenRouter's catalog).
+    /// The most tokens the model reads at once, where the provider says: OpenRouter's catalog, or
+    /// the documentation of a provider's own models.
     pub context_length: Option<i64>,
     /// Whether the model can call tools; every model offered for runs can.
     pub supports_tools: bool,

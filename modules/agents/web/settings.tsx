@@ -282,7 +282,7 @@ function ServerSettings() {
             hint={
               hasCatalog(active.id)
                 ? t('Each run can choose another. The list comes from OpenRouter and holds its models that can call tools; search by name, id or vendor, filter by vendor and sort. Prices are per million tokens, input / output, then how many tokens the model reads at once; refresh them from OpenRouter in the list.')
-                : t('Each run can choose another. Prices are per million tokens, input / output, as of the date shown in the list.')
+                : t('Each run can choose another. Prices are per million tokens, input / output, as of the date shown in the list, then how many tokens the model reads at once where its provider says.')
             }
           >
             <ModelPicker

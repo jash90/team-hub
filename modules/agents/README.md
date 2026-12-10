@@ -150,7 +150,7 @@ AgentSettings = {
 AgentModel = {
   id, name,
   inputPrice: number | null, outputPrice: number | null,  // USD per million tokens; null: not known yet
-  contextLength: number | null,                           // OpenRouter's catalog says it
+  contextLength: number | null,                           // OpenRouter's catalog or the provider's docs say it
   supportsTools: boolean,
   created: number | null,       // Unix seconds when OpenRouter added it; null for the providers' own lists
   pricesAsOf: string | null,    // '2026-12-08' for a provider's own list, the fetch (RFC 3339) for OpenRouter's catalog

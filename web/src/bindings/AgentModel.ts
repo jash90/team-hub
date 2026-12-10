@@ -7,7 +7,8 @@ export type AgentModel = { id: string, name: string,
  */
 inputPrice: number | null, outputPrice: number | null, 
 /**
- * The most tokens the model reads at once, where the provider says (OpenRouter's catalog).
+ * The most tokens the model reads at once, where the provider says: OpenRouter's catalog, or
+ * the documentation of a provider's own models.
  */
 contextLength: number | null, 
 /**
