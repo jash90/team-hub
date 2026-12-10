@@ -486,6 +486,8 @@ impl Module for E2eModule {
 
                     // Scenario runs that ended and whose result was not compared with the expected
                     // file yet (TEAM-89): after a restart, or a job ended for a runner gone quiet.
+                    // Started on threads of their own, as many as there are free slots (TEAM-97):
+                    // this thread never waits for a comparison.
                     if let Err(error) = result_check::compare_pending(&app) {
                         tracing::warn!("could not compare the results of scenario runs: {}", error.message);
                     }

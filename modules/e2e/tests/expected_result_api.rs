@@ -14,6 +14,7 @@ use axum::http::{Method, StatusCode};
 use common::{person, project, test_app_also, Client};
 use hub_app::{ApiResult, App, Module, ModuleMeta, OrgModel};
 use hub_core::{Id, Role};
+use hub_mod_e2e::compare_process::Gate;
 use hub_mod_e2e::file_chooser::FILE_CHOOSER_HINT;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -149,6 +150,16 @@ async fn run(hub: &Hub, id: Id, name: &str, downloads: &[&str], uploads: &[(&str
     hub.runner.post(&format!("/jobs/{job}/finish"), json!({})).await;
 
     job
+}
+
+/// The background thread's pass (`compare_pending`), through a gate of this test's own (the server's
+/// is shared by the tests that run at the same time), waited for.
+fn pending(hub: &Hub) {
+    let gate = Gate::new(4);
+
+    for started in hub_mod_e2e::result_check::compare_pending_through(&hub.app, &gate).unwrap() {
+        started.join().unwrap();
+    }
 }
 
 /// The check of the newest run of scenario `id`, once it has an outcome (it is compared after the
@@ -298,15 +309,107 @@ async fn a_check_left_behind_is_compared_by_the_background_work_and_written_once
 
     // Comparing again leaves a decided check as it is.
     hub.app.db.write(|tx| Ok(tx.execute("UPDATE e2e_scenario_run_check SET differences = '[\"kept\"]' WHERE job_id = ?1", [job])?)).unwrap();
-    hub_mod_e2e::result_check::compare_pending(&hub.app).unwrap();
+    pending(&hub);
     hub_mod_e2e::result_check::compare_job(&hub.app, job).unwrap();
     assert_eq!(checked(&hub, id).await["differences"], json!(["kept"]));
 
     // A job that ended with a report and was never compared (the server stopped in between) is.
     hub.app.db.write(|tx| Ok(tx.execute("UPDATE e2e_scenario_run_check SET outcome = NULL, differences = '[]', download_artifact_id = NULL, compare_started_at = NULL WHERE job_id = ?1", [job])?)).unwrap();
-    hub_mod_e2e::result_check::compare_pending(&hub.app).unwrap();
+    pending(&hub);
     let runs = hub.dev.get(&format!("/library/scenarios/{id}/runs")).await;
     assert_eq!(runs[0]["resultCheck"]["outcome"], json!("matches"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_background_pass_starts_no_more_comparisons_than_free_slots_and_never_waits_for_one() {
+    let hub = hub().await;
+    let id = scenario(&hub, Some(hub.expected), None).await["id"].as_i64().unwrap();
+    let first = run(&hub, id, "run-1", &[DOWNLOAD], &[(DOWNLOAD, ORDERS)]).await;
+    let second = run(&hub, id, "run-2", &[DOWNLOAD], &[(DOWNLOAD, ORDERS)]).await;
+    let undecided = |job: Id| {
+        hub.app.db.write(|tx| Ok(tx.execute("UPDATE e2e_scenario_run_check SET outcome = NULL, differences = '[]', download_artifact_id = NULL, compare_started_at = NULL WHERE job_id = ?1", [job])?)).unwrap();
+    };
+    let outcomes = || {
+        hub.app
+            .db
+            .read(|connection| hub_app::db::query_all(connection, "SELECT outcome FROM e2e_scenario_run_check WHERE job_id IN (?1, ?2) ORDER BY job_id", [first, second], |row| row.get::<_, Option<String>>(0)))
+            .unwrap()
+    };
+    // The first run's own comparison may still be on its way.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while outcomes().contains(&None) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    // Both await a comparison, as after a restart; the server's comparisons hold every slot but one.
+    undecided(first);
+    undecided(second);
+    let gate = Gate::new(2);
+    let busy = gate.try_take().unwrap();
+
+    // One is started, the other left for the next pass: nothing waits for a slot.
+    let started = hub_mod_e2e::result_check::compare_pending_through(&hub.app, &gate).unwrap();
+    assert_eq!(started.len(), 1);
+    started.into_iter().for_each(|thread| thread.join().unwrap());
+    assert_eq!(outcomes(), vec![Some("matches".to_string()), None]);
+
+    // With no slot free the pass starts none and returns at once; the check is not counted as started.
+    let other = gate.try_take().unwrap();
+    let begun = Instant::now();
+    assert!(hub_mod_e2e::result_check::compare_pending_through(&hub.app, &gate).unwrap().is_empty());
+    assert!(begun.elapsed() < Duration::from_secs(5));
+    let started_at: Option<String> =
+        hub.app.db.read(|connection| hub_app::db::query_one(connection, "SELECT compare_started_at FROM e2e_scenario_run_check WHERE job_id = ?1", [second], |row| row.get(0))).unwrap().flatten();
+    assert_eq!(started_at, None);
+
+    // Once one is given back, the next pass compares the rest.
+    drop((busy, other));
+    let started = hub_mod_e2e::result_check::compare_pending_through(&hub.app, &gate).unwrap();
+    assert_eq!(started.len(), 1);
+    started.into_iter().for_each(|thread| thread.join().unwrap());
+    assert_eq!(outcomes(), vec![Some("matches".to_string()), Some("matches".to_string())]);
+    assert_eq!(gate.free(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_comparison_at_the_end_of_a_job_waits_for_a_free_slot_before_it_counts_as_started() {
+    let hub = hub().await;
+    let id = scenario(&hub, Some(hub.expected), None).await["id"].as_i64().unwrap();
+    let job = run(&hub, id, "run-1", &[DOWNLOAD], &[(DOWNLOAD, ORDERS)]).await;
+    checked(&hub, id).await;
+    hub.app.db.write(|tx| Ok(tx.execute("UPDATE e2e_scenario_run_check SET outcome = NULL, differences = '[]', download_artifact_id = NULL, compare_started_at = NULL WHERE job_id = ?1", [job])?)).unwrap();
+    let state = || {
+        hub.app
+            .db
+            .read(|connection| {
+                hub_app::db::query_one(connection, "SELECT outcome, compare_started_at FROM e2e_scenario_run_check WHERE job_id = ?1", [job], |row| {
+                    Ok((row.get::<_, Option<String>>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+            })
+            .unwrap()
+            .unwrap()
+    };
+    // Every slot is held by other comparisons.
+    let gate = Gate::new(1);
+    let busy = gate.try_take().unwrap();
+    let comparing = {
+        let (app, gate) = (hub.app.clone(), gate.clone());
+        std::thread::spawn(move || hub_mod_e2e::result_check::compare_job_through(&app, job, &gate).unwrap())
+    };
+
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!comparing.is_finished(), "it compared past a full gate");
+    // Waiting is not comparing: a restart now would compare it, not call it stopped mid-comparison.
+    assert_eq!(state(), (None, None));
+
+    drop(busy);
+    comparing.join().unwrap();
+    assert_eq!(state().0.as_deref(), Some("matches"));
+    assert_eq!(gate.free(), 1);
+
+    // A job with nothing left to compare takes no slot, however full the gate.
+    let _busy = gate.try_take().unwrap();
+    hub_mod_e2e::result_check::compare_job_through(&hub.app, job, &gate).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -365,7 +468,7 @@ async fn a_comparison_the_server_stopped_in_is_not_started_again_and_is_unreadab
         .db
         .write(|tx| Ok(tx.execute("UPDATE e2e_scenario_run_check SET outcome = NULL, differences = '[]', download_artifact_id = NULL, compare_started_at = '2026-12-09T10:00:00Z' WHERE job_id = ?1", [job])?))
         .unwrap();
-    hub_mod_e2e::result_check::compare_pending(&hub.app).unwrap();
+    pending(&hub);
     hub_mod_e2e::result_check::compare_job(&hub.app, job).unwrap();
     assert_eq!(hub.dev.get(&format!("/library/scenarios/{id}/runs")).await[0]["resultCheck"]["outcome"], Value::Null);
 

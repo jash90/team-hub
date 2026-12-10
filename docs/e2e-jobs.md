@@ -1392,9 +1392,12 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
 - **In a child process** (TEAM-92, `modules/e2e/src/compare_process.rs`). The server never reads the
   two files itself: it only checks that both are still there, then starts its own binary again as
   `team-hub compare-files` (a command for this alone, so the image needs no other program), with an
-  empty environment. The child is told both paths, the download's name and whether e2e masked it, as
-  one JSON line on stdin, and answers the comparison as one JSON line on stdout; it runs before the
-  server's log and threads are set up. Its limits (`compare_process::LIMITS`):
+  empty environment. On Linux the binary is started from `/proc/self/exe` (`compare_process::own_binary`,
+  TEAM-97): the very file the server runs, even when a deploy has replaced or removed the file at its
+  path since the server started; elsewhere from `current_exe()`. The child is told both paths, the
+  download's name, whether e2e masked it and the server's process id, as one JSON line on stdin, and
+  answers the comparison as one JSON line on stdout; it runs before the server's log and threads are
+  set up. Its limits (`compare_process::LIMITS`):
   - **memory: 2 GB of address space** (`RLIMIT_AS`, soft and hard, which the child sets on itself
     before it reads the files). An allocation past it fails and the child aborts: "The files could
     not be compared: reading them needed more than 2048 MB of memory". Some allocations may fail
@@ -1408,12 +1411,38 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
     limited.
   - **time: 60 seconds**, then the server kills it: "The files could not be compared: comparing them
     took longer than 60 seconds".
+  - **processor time: 70 seconds** (`RLIMIT_CPU`, soft; the hard limit 5 seconds later), which the
+    child sets on itself with the memory limit (TEAM-97). The child compares on one thread, so while
+    the server waits for it the 60 seconds above always come first; the processor limit stops a child
+    nobody waits for any more (the server stopped mid-comparison) on every Unix. Stopped by it
+    (`SIGXCPU`), a child reads "…took longer than 70 seconds". Core dumps are off (`RLIMIT_CORE` 0),
+    so neither `SIGXCPU` nor an abort for memory writes one the size of the memory limit.
+  - **it dies with the server** (Linux, TEAM-97): before it reads anything the child asks the kernel
+    for `SIGKILL` when its parent exits (`PR_SET_PDEATHSIG`); then, from the request, it checks that
+    its parent is still the server that started it, and stops if not (the server went before it
+    asked). Not "is the parent process 1": in the container the server is process 1. The kernel
+    sends the signal when the parent's *thread* that started the child exits, so the server starts and
+    waits for each child on one thread (`compare_in`).
   - A child that cannot be started ("…the comparison could not be started"), that fails otherwise or
     answers what cannot be read ("The files could not be compared: reading one of them failed") makes
     the check `unreadable` too. At most 1 MB of its answer is read.
   Every comparison has a child of its own, and comparisons of runs that end at the same time run at
-  the same time: the limit is each child's, not the server's. Under `cargo test` the child is the test
-  binary itself, restricted to one test that calls `compare_process::serve_in_test`.
+  the same time, **at most `TEAM_HUB_COMPARISONS` at once** (default 2; `Config::comparisons_at_once`,
+  `result_check::gate`, TEAM-97). The memory limit is each child's, so the cap decides what they take
+  together: 2 x 2 GB = 4 GB at most. Railway lets the team-hub service use 32 GB
+  (`serviceInstanceLimits` of its production instance: `memoryBytes` 32000000000, 32 vCPU, 1000
+  processes, read on 2026-12-10), and the server itself used at most 787 MB in the week before
+  (`railway metrics --memory --since 7d`), so two comparisons at their limit take an eighth of it; 2
+  also fits a self-hosted server of 8 GB. Raise it on a large machine, lower it to 1 on a small one: N
+  x 2 GB plus the server's own memory must fit. A comparison takes its place before it notes that it
+  started (`compare_started_at`), so one waiting for a place is not "stopped while it compared" after
+  a restart. The comparison when a job ends waits for a place on its own thread (a job with nothing
+  to compare takes none, `compare_job_through`). The module's
+  background pass never waits: it starts as many waiting checks as there are free places, each on a
+  thread of its own, and leaves the rest for its next pass 30 seconds later; before TEAM-97 it compared
+  up to 20 checks one after another on the module's thread, up to 20 minutes during which stale jobs
+  were not failed. Under `cargo test` the child is the test binary itself, restricted to one test that
+  calls `compare_process::serve_in_test`.
 - **By type** (told by the first bytes, never the name; files of two types differ by that alone,
   "file type: ZIP instead of PDF"; the same bytes always match):
   - PDF (lopdf): the number of pages ("pages: 2 instead of 3", the pages both have still compared),
