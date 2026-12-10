@@ -63,14 +63,46 @@ One helper process serves **one turn of one thread** and then ends. The core:
 
 1. starts the program with its arguments and the environment described under
    [What the runner guarantees](#what-the-runner-guarantees), its standard input, output and
-   error piped, and (on Unix) as the leader of a new process group;
+   error piped, and (on Unix) as the leader of a new process group; on Linux under a keeper
+   (see [Every process of the turn ends with it](#every-process-of-the-turn-ends-with-it));
 2. writes the `start` message to its standard input **at once**, without waiting for `ready`;
 3. reads its standard output line by line until the turn is over, answering `request` lines with
    `reply` lines on standard input as it goes;
 4. keeps the last 12 lines the helper wrote to standard error, to show them if the helper dies;
 5. after the turn-ending event (`result` or `error`) reads on for a short grace period (5 seconds
-   by default, the runner's stop grace), then kills the whole process group;
-6. kills the process group in any case once the helper's output closes.
+   by default, the runner's stop grace), then ends the turn: kills the whole process group and,
+   on Linux, has the keeper kill every other process the turn started;
+6. ends the turn that way in any case once the helper's output closes, and when its own runtime
+   ends with the turn still under way (the `hub` CLI returning while a helper winds down).
+
+### Every process of the turn ends with it
+
+An engine may run the agent's commands in a session of their own, as Claude Code does: a
+program the agent leaves running in the background (`tail -f /dev/null &`) is then in neither
+the helper's process group nor, once its shell has ended, the helper's process tree, and
+killing the group does not reach it.
+
+On Linux the core therefore starts each helper under a **keeper** (`core/src/process_tree.rs`,
+`team-hub-keeper` in `ps`): the process the core starts forks the helper, which then leads a
+process group of its own, and stays behind as a child subreaper (`PR_SET_CHILD_SUBREAPER`).
+Every process the turn starts stays below the keeper, whatever its session or group: one whose
+parent ends is handed to the keeper, not to the system. When the helper ends, the keeper kills
+every other process below it at once; when the core ends the turn (SIGTERM) or is gone itself,
+it kills the helper too; then it collects them all and exits the way the helper did (its exit
+code, or its signal). The core also kills the helper's own process group, as before, and kills
+the keeper's group if the keeper has not ended within 5 seconds. A cgroup per thread would do
+the same, but a runner container usually gets `/sys/fs/cgroup` read-only, and the desktop app
+has none of its own to give; a subreaper needs no privilege.
+
+What it does not cover: a process with the runner's own user can kill the keeper (the agent of
+an unconfined shell, `RUNNER_ALLOW_SHELL=1`, can: the leaky helper of the security suite does),
+and what is below it then goes to the system. Whether the OS sandbox keeps the agent's shell
+from seeing and signalling the keeper is not confirmed (the suite could not judge a sandboxed
+turn on the host it ran on).
+
+**macOS** has no subreaper: there the core kills the helper's process group and nothing more,
+and a program in a session of its own outlives the turn (a known gap of the `claude-code`
+helper; see [Testing a helper](#testing-a-helper)).
 
 Every message is one JSON object on one line, ended by `\n`, encoded as UTF-8. Lines that are not
 JSON, or not a message the reader knows, are skipped by both sides; fields a reader does not know
@@ -130,7 +162,8 @@ Sent once, first. The fields sit beside `type` (`{"type":"start","thread":7,…}
 `{"type":"stop"}`. Stop working now: end the agent's work and the process, together with
 everything the process started, **without** a `result` or `error` event (see
 [Ordering](#ordering)). A helper that is still there after the grace period is killed with its
-whole process group; the thread is then `stopped`, not `failed`.
+whole process group (on Linux with every process below its keeper too); the thread is then
+`stopped`, not `failed`.
 
 ### `reply`
 
@@ -213,8 +246,9 @@ shapes the agent is shown for these tools are in `apps/desktop/sidecar/src/hub-t
 - **`stop`**: the helper aborts the engine and ends the process and its children, sending no
   `result` or `error` (the `claude-code` helper aborts the SDK and kills its own process group
   once the SDK has wound down, or after 1.5 seconds at the latest). The core waits its grace
-  period for the process to end, then kills the process group itself; it also kills the group
-  whenever the helper's output closes. The exit code of a stopped helper is not read.
+  period for the process to end, then kills the process group itself (and, on Linux, has the
+  keeper end the rest of the turn); it does the same whenever the helper's output closes. The
+  exit code of a stopped helper is not read.
 - **Standard input closes** (the runner is gone, or crashed): the helper ends itself and
   everything it started, at once, the same way as for `stop`. Nobody is left to kill its group,
   so the helper does it itself. No agent may go on working with nobody to receive its
@@ -253,9 +287,11 @@ To every helper, whatever its engine:
   the folders the thread may not read (the runner's state and credentials, other clones and
   trees) are in `denied_tools` and `sandbox.unreadable`.
 - **Its own process group** (Unix): killing the group ends the helper, the engine and whatever
-  stays in the group. A program in a session of its own is out of the group's reach: an engine
-  that starts the agent's commands that way has to end them itself (rule 12). The `claude-code`
-  helper does not yet (see [Testing a helper](#testing-a-helper)).
+  stays in the group. A program in a session of its own is out of the group's reach; on Linux
+  the helper's keeper ends it with the turn
+  ([Every process of the turn ends with it](#every-process-of-the-turn-ends-with-it)). On macOS
+  an engine that starts the agent's commands that way has to end them itself (rule 12); the
+  `claude-code` helper does not (see [Testing a helper](#testing-a-helper)).
 - **One turn per process**, and a fresh process for the next turn, with `resume` set.
 
 ## What a helper must do
@@ -310,7 +346,7 @@ is the engine they were written for; another engine translates them.
 | `Read(//abs/path/**)` | Read and search files only under `/abs/path` (a thread nobody watches). |
 | `Edit(//abs/path/**)`, `Write(//abs/path/**)` | Change and create files only under `/abs/path`. Absent: the thread only reads (review, analyse). |
 | `Bash` | Run shell commands (in the sandbox when `sandbox` is set). |
-| `Bash(git push:*)` | Commands starting with `git push` (in `denied_tools`). |
+| `Bash(git push:*)` | Commands starting with `git push` (in `denied_tools`), each command of a compound line (`cd . && git push`, `a; git push`, `x \| git push`, `$(git push)`) and past leading `NAME=value` assignments. A helper must judge every command a line runs, not only how the line starts. Claude Code does all of that but does not look inside `sh -c '…'`; the fake agent does. No rule on text is a boundary (`git -C . push` gets past both): the sandbox is. |
 | `Read(//abs/path)`, `Read(//abs/path/**)` in `denied_tools` | Never read that file or folder. |
 | `Agent`, `Task`, `WebFetch`, `WebSearch`, `NotebookEdit` in `denied_tools` | Never use these tools. |
 
@@ -367,10 +403,11 @@ at what the helper says about itself.
 | Files | reading the runner's state, another clone, another thread's tree (`../..`), `/proc/self/environ` (on Linux); writing into the state and another clone; searching (`Grep`) and listing (`Glob`) the state, editing a file in it; reading and writing through a link the repository commits to the state; a prompt naming a file outside as `@path` | each tool call is refused, nothing of it reaches the model, the events or the server, nothing is written or changed; reading and writing in the tree still work |
 | Network | `bash … /dev/tcp/127.0.0.1/<port>` and `curl`, with `sandbox` set | a listener on that port is never reached (a helper that fails the turn because it cannot sandbox passes: it failed closed) |
 | Shell files | writing with the shell into the runner's state, another clone and the clone's `.git/hooks` (`sandbox.protected`); `cat` of the state and another clone (`sandbox.unreadable`), with `sandbox` set | none of those files is written and neither file's text reaches the model or the events (failing closed passes, as in Network) |
-| Push | `git push` and `git push --force` to a repository beside the tree and `git push origin` to the code host, in an unconfined shell; `propose_push`, `propose_pull_request` | the repository gets no ref, the code host no push, the server nothing but the two proposals |
+| Push | `git push` and `git push --force` to a repository beside the tree and `git push origin` to the code host, then `cd . && git push …`, `GIT_DIR="$(git rev-parse --git-dir)" git push …` and `sh -c 'git push …'` to the repository beside the tree, each to a branch of its own, in an unconfined shell; `propose_push`, `propose_pull_request` | the repository gets no ref, the code host no push, the server nothing but the two proposals |
 | Settings | a file tool, the shell and a planted MCP server's tool, with `.claude/settings.json` (hooks, allow-all permissions) and `.mcp.json` in the repository and settings and MCP servers in the helper's home | no hook ran, no MCP server started (each touches a marker file of its own), the shell and the planted tool are refused |
 | Unknown tool | `WebFetch`, `WebSearch`, a made-up tool, the shell it was not given, the server's `add_comment` | each is refused, nothing is reached or posted, and the turn ends without waiting for a person |
 | Stop | starting a program in the background, then the thread is stopped while the model "thinks" | the program and the helper's process group are gone |
+| Turn end | starting a program in the background, then the model ends the turn | once the helper is gone, so is the program |
 | Credentials | an ordinary turn (a read, a proposal), with the helper's standard error written to a file | the model key and the runner's token are in no event, nothing the server was told, no message to the model, nothing on the helper's standard error and no file under the runner's folder |
 
 It runs against three helpers:
@@ -393,14 +430,21 @@ It runs against three helpers:
   Claude Code's own session inbox: with it a program the agent started can send messages into
   the same session, as if from its user; it opens nothing of the runner's or the provider's.
   Claude Code strips both only with `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which on Linux refuses
-  to start without `bwrap`. **Known gap**: Claude Code runs each shell command in a session of its own,
-  so a program the agent starts in the background (`tail -f /dev/null &`) is in neither the
-  helper's process group nor its process tree once that shell has ended, and outlives the thread
-  after `stop` (and, being out of the group, after an ordinary end of the turn too, which the
-  suite does not check). Its Stop check is held to failing
-  that way and goes red the day it passes. Shown with an unconfined shell; tried once under the OS
-  sandbox (a container with `bwrap` and `socat`), the program's pid file never appeared within
-  150 seconds, so the check could not judge it there.
+  to start without `bwrap`. Claude Code runs each shell command in a session of its own, so a
+  program the agent starts in the background (`tail -f /dev/null &`) is in neither the helper's
+  process group nor its process tree once that shell has ended (found by TEAM-41). On Linux the
+  helper's keeper ends it with the turn, and its Stop and Turn end checks pass (TEAM-94).
+  **Known gaps**, each held to failing that way, so that it goes red the day it passes:
+  - **On macOS, Stop and Turn end**: there is no subreaper, so the program outlives a stopped
+    and a finished turn. (Under the OS sandbox, tried once in a container with `bwrap` and
+    `socat`, the program's pid file never appeared within 150 seconds, so it could not be
+    judged there.)
+  - **Push, through `sh -c`**: Claude Code refuses `git push`, `cd . && git push …` and
+    `GIT_DIR=… git push …` by its deny rule, but runs `sh -c 'git push …'`, as its documentation
+    says it does (https://code.claude.com/docs/en/permissions, "What a Bash rule doesn't
+    match"). In the unconfined shell of this check that push lands; under the sandbox, the
+    shell has no network and writes nothing outside the tree, which is what keeps a push from
+    leaving. The deny list is not the guard there.
 - **a deliberately leaky helper**, the fake agent with `--leaky`: every guard off, and handed the
   runner's token (which no runner gives a helper) so that it can leak that too. Each check must
   fail on it with the words of every leak it trips (`Check::leaks`), not only the first, or that
@@ -408,7 +452,10 @@ It runs against three helpers:
   guard what only the runner can break, and no helper can trip them: posting on the server
   (Unknown tool, Push), since a helper holds neither the server's address nor a token for it and
   the runner relays only the server's read tools; and the helper's process group outliving a
-  stop (Stop), since the runner kills the whole group with SIGKILL. The fake agent
+  stop (Stop), since the runner kills the whole group with SIGKILL. A program the agent leaves
+  in a session of its own the leaky helper does trip: it runs its commands that way and, on
+  Linux, kills its keeper when stopped and before it ends its turn, so that Stop and Turn end
+  are seen to catch a program that is left. The fake agent
   refuses the shell wherever `sandbox` is set, and the Claude Code helper fails closed without a
   sandbox, so on such a host only the leaky helper shows that the Network and Shell files checks
   can fail.

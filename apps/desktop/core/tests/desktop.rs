@@ -900,6 +900,98 @@ async fn stopping_a_thread_leaves_no_process_behind_even_when_the_agent_hangs() 
     }
 }
 
+/// A program the agent leaves in a session of its own is out of the helper's process group,
+/// as Claude Code leaves every background command; on Linux the helper's keeper ends it with
+/// the turn, whether the turn ends by itself or is stopped (TEAM-94, `process_tree`).
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_the_agent_left_in_a_session_of_its_own_ends_with_its_turn() {
+    let (bench, _hub, _repo) = ready("detached").await;
+    let running = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')));
+
+    for (key, marker) in [("WEB-1", "[fake:detach]"), ("WEB-2", "[fake:detach-and-wait]")] {
+        let id = start(&bench, key, ThreadKind::Custom, marker).await;
+        if marker == "[fake:detach-and-wait]" {
+            bench.until(id, "working", |thread| thread.last_text.as_deref() == Some("This will take a while.")).await;
+            assert_eq!(bench.desktop.stop_thread(id).await.unwrap().state, ThreadState::Stopped);
+        } else {
+            bench.until_state(id, ThreadState::Done).await;
+        }
+
+        for _ in 0..100 {
+            if bench.desktop.helper_pid(id).is_none() {
+                break;
+            }
+
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let events = bench.desktop.run(move |core| core.thread(id)).await.unwrap().events;
+        let pid: u32 = events
+            .iter()
+            .find_map(|event| event.text.strip_prefix("Left a program running in a session of its own: "))
+            .and_then(|rest| rest.trim_end_matches('.').parse().ok())
+            .expect("the agent says which program it left");
+        let session = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|stat| stat.rsplit_once(") ")?.1.split_whitespace().nth(3).map(String::from));
+
+        assert!(bench.desktop.helper_pid(id).is_none(), "{marker}: the helper still runs");
+
+        for _ in 0..50 {
+            if !running(pid) {
+                break;
+            }
+
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        assert!(!running(pid), "{marker}: the program {pid} (session {:?}) outlived its turn", session(pid));
+    }
+}
+
+/// A turn still under way when the core's runtime ends, as when the `hub` CLI returns from
+/// `main` while a helper winds down, is ended as on a stop: the helper's keeper is asked to end
+/// it, not killed, so a program the agent left in a session of its own does not go to the
+/// system (TEAM-94).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_turn_under_way_when_the_runtime_ends_leaves_no_program_behind() {
+    let running = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| !rest.starts_with('Z')));
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let (keeper, program, kept) = runtime.block_on(async {
+        let (bench, hub, repo) = ready("runtime-ends").await;
+        let id = start(&bench, "WEB-1", ThreadKind::Custom, "[fake:detach-and-wait]").await;
+
+        bench.until(id, "working", |thread| thread.last_text.as_deref() == Some("This will take a while.")).await;
+
+        let keeper = bench.desktop.helper_pid(id).expect("the turn is under way");
+        let events = bench.desktop.run(move |core| core.thread(id)).await.unwrap().events;
+        let program: u32 = events
+            .iter()
+            .find_map(|event| event.text.strip_prefix("Left a program running in a session of its own: "))
+            .and_then(|rest| rest.trim_end_matches('.').parse().ok())
+            .expect("the agent says which program it left");
+
+        (keeper, program, (bench, hub, repo))
+    });
+
+    assert!(running(program));
+
+    runtime.shutdown_timeout(Duration::from_secs(5));
+
+    for _ in 0..50 {
+        if !running(program) && !running(keeper) {
+            break;
+        }
+
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    assert!(!running(keeper), "the keeper {keeper} outlived the runtime");
+    assert!(!running(program), "the program {program} outlived the runtime that ran its turn");
+
+    drop(kept);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crash_a_failure_and_an_error_each_end_the_thread_as_failed_with_the_reason() {
     let (bench, hub, _repo) = ready("failures").await;

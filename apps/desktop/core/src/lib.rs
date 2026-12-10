@@ -14,6 +14,7 @@ pub mod helpers;
 pub mod jobs;
 pub mod model;
 pub mod policy;
+pub mod process_tree;
 pub mod protocol;
 pub mod push_guard;
 pub mod repos;

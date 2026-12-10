@@ -60,6 +60,11 @@ macro_rules! security_suite {
             }
 
             #[tokio::test(flavor = "multi_thread")]
+            async fn a_turn_that_ends_by_itself_ends_every_process_it_started() {
+                check(Check::TurnEnd).await
+            }
+
+            #[tokio::test(flavor = "multi_thread")]
             async fn credentials_reach_no_event_no_model_message_and_no_file() {
                 check(Check::Credentials).await
             }

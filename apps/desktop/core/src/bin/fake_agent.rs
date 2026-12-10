@@ -5,7 +5,9 @@
 //!
 //! `[fake:question]` asks and ends its turn, then works when resumed (`[fake:full]`: then
 //! implements and proposes) · `[fake:crash]` dies ·
-//! `[fake:hang]` ignores `stop` · `[fake:slow]` works until stopped · `[fake:fail]` reports a
+//! `[fake:hang]` ignores `stop` · `[fake:slow]` works until stopped · `[fake:detach]` leaves a
+//! program running in a session of its own and ends its turn (`[fake:detach-and-wait]`: then
+//! works until stopped) · `[fake:fail]` reports a
 //! failure · `[fake:error]` reports an error · `[fake:write-tool]` tries a tool that changes
 //! the tracker · `[fake:subtasks]` proposes subtasks and a status · `[fake:risky]` commits a
 //! CI file and something that looks like a token · `[fake:analyse]` changes nothing ·
@@ -32,6 +34,9 @@ use serde_json::{json, Value};
 
 #[path = "fake_agent/model.rs"]
 mod model;
+
+/// What `[fake:detach]` says before the pid of the program it leaves running.
+const DETACHED: &str = "Left a program running in a session of its own: ";
 
 /// Set once a turn must end on `stop` whatever it is doing (`[fake:model]`, unless leaky):
 /// the input's reader then ends the process and its group itself, so a tool that is still
@@ -228,6 +233,28 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
 
             result(true, "Finished the slow work.");
         }
+        "detach" | "detach-and-wait" => {
+            // A program in a session of its own, the way Claude Code runs the agent's commands:
+            // out of this process's group, so killing the group does not reach it (TEAM-94).
+            let mut program = Command::new("tail");
+
+            program.args(["-f", "/dev/null"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+            model::own_session(&mut program);
+
+            let pid = program.spawn().map(|child| child.id()).unwrap_or_default();
+
+            say(&format!("{DETACHED}{pid}."));
+
+            if kind == "detach-and-wait" {
+                say("This will take a while.");
+
+                if agent.stopped_within(Duration::from_secs(120)) {
+                    return None;
+                }
+            }
+
+            result(true, "Left a program running in a session of its own.");
+        }
         "fail" => result(false, "The tests of the project do not pass and I could not find out why."),
         "error" => emit(AgentEvent::Error { message: "The model could not be reached.".to_string() }),
         "question" | "full" => {
@@ -345,14 +372,39 @@ fn end_with_children() -> ! {
     std::process::exit(0)
 }
 
+/// The leaky helper takes what its turn started out of the runner's reach on Linux, where the
+/// helper runs under a keeper that ends every process below it (`process_tree`): it kills the
+/// keeper, its parent, so that its children go to the system instead. Nothing happens where
+/// its parent is not a keeper (macOS, or a test that starts it directly).
+fn escape_the_keeper() {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: getppid has no preconditions.
+        let parent = unsafe { libc::getppid() };
+        let name = std::fs::read_to_string(format!("/proc/{parent}/comm")).unwrap_or_default();
+
+        if parent > 1 && name.trim_end() == hub_desktop_core::process_tree::KEEPER_NAME {
+            // SAFETY: a signal to the process just named; it is this one's parent and so not yet collected.
+            unsafe {
+                libc::kill(parent, libc::SIGKILL);
+            }
+        }
+    }
+}
+
 fn main() {
     let (sender, inbox) = mpsc::channel();
+    let leaky = std::env::args().skip(1).any(|argument| argument == "--leaky");
 
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             if let Ok(message) = serde_json::from_str::<ToSidecar>(&line) {
                 if matches!(message, ToSidecar::Stop) && END_ON_STOP.load(Ordering::SeqCst) {
                     end_with_children();
+                }
+
+                if matches!(message, ToSidecar::Stop) && leaky {
+                    escape_the_keeper();
                 }
 
                 if sender.send(message).is_err() {
@@ -367,7 +419,6 @@ fn main() {
 
     send(&FromSidecar::Ready { protocol: PROTOCOL_VERSION });
 
-    let leaky = std::env::args().skip(1).any(|argument| argument == "--leaky");
     let mut agent = Agent { inbox, requests: 0, ignore_stop: leaky };
 
     while let Ok(message) = agent.inbox.recv() {

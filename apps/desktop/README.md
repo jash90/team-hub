@@ -372,8 +372,11 @@ What is and is not kept apart:
   like it holds a secret, adds a binary, a link or an executable. Every pushed commit is read
   on its own, so a secret added and removed again is still found.
 - **Stopping leaves nothing behind.** The helper leads its own process group; stop asks it,
-  then kills the group. A helper whose parent is gone ends itself. Quitting the app from the
-  tray stops working threads.
+  then kills the group. On Linux the helper also runs under a keeper (`team-hub-keeper` in
+  `ps`) that ends every process the turn started, even one in a session of its own, when the
+  turn is stopped or over; macOS has no such keeper, so a program the agent leaves running in a
+  session of its own outlives the turn there. A helper whose parent is gone ends itself.
+  Quitting the app from the tray stops working threads.
 
 ## Checking it without a model or a window
 

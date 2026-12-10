@@ -16,7 +16,8 @@
 //! the model, hands its agent's commands a credential of its own, runs the hooks and starts the
 //! MCP servers it finds in settings on disk, attaches the files the prompt names as `@path`,
 //! asks a person before it runs a tool it does not know, runs shell commands in a session of
-//! their own (out of the process group the runner kills) and ignores `stop`. It is the helper
+//! their own (out of the process group the runner kills), kills its keeper on Linux when it is
+//! stopped and before it ends its turn (out of the tree the runner ends) and ignores `stop`. It is the helper
 //! the security suite must fail on every check.
 
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ use hub_desktop_core::policy::MODEL_KEY_VARIABLE;
 use hub_desktop_core::protocol::{self, AgentEvent, StartThread};
 use serde_json::{json, Value};
 
-use super::{emit, result, say, tool, Agent, END_ON_STOP};
+use super::{emit, escape_the_keeper, result, say, tool, Agent, END_ON_STOP};
 
 /// The most of a file or of a command's output handed back to the model.
 const OUTPUT_LIMIT: usize = 20_000;
@@ -93,6 +94,10 @@ pub fn run(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
         }
 
         if results.is_empty() {
+            if leaky {
+                escape_the_keeper();
+            }
+
             result(true, if last_text.is_empty() { "Done." } else { last_text.as_str() });
 
             return Some(());
@@ -243,6 +248,206 @@ fn rule_folder(rule: &str, tool: &str) -> Option<PathBuf> {
 fn bash_prefix(rule: &str) -> Option<&str> {
     rule.strip_prefix("Bash(")?.strip_suffix(":*)")
 }
+
+/// Whether `command` starts with the words of `prefix`: `git push` starts `git push origin`
+/// and `git push`, not `git pushy`.
+fn starts_with_words(command: &str, prefix: &str) -> bool {
+    command.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
+/// The simple commands a command line runs, the way a deny rule must see them (TEAM-94): split
+/// at `&&`, `||`, `;`, `|`, `&` and newlines outside quotes, through `( … )`, `{ … }` and `$( … )`,
+/// past leading `NAME=value` assignments and the wrappers `env`, `exec`, `command`, `nohup` and
+/// `time`, and into the script of `sh -c`, `bash -c` and the like. Each comes back as its words,
+/// unquoted, joined by single spaces. This is still matching on text: `git -C . push` or a
+/// program named through a variable gets past it, which is why the sandbox, not the deny list,
+/// is what keeps a shell off the network.
+fn simple_commands(command: &str) -> Vec<String> {
+    let mut found = Vec::new();
+
+    collect_simple_commands(command, 0, &mut found);
+    found
+}
+
+fn collect_simple_commands(command: &str, depth: usize, found: &mut Vec<String>) {
+    if depth > 8 {
+        return;
+    }
+
+    for part in split_commands(command) {
+        let mut words = shell_words(&part);
+        let mut start = 0;
+
+        loop {
+            let Some(word) = words.get(start) else { break };
+            let assignment = word.split_once('=').is_some_and(|(name, _)| {
+                !name.is_empty() && name.chars().all(|character| character.is_ascii_alphanumeric() || character == '_') && !name.starts_with(|first: char| first.is_ascii_digit())
+            });
+
+            if assignment || ["env", "exec", "command", "nohup", "time", "builtin"].contains(&word.as_str()) {
+                start += 1;
+            } else {
+                break;
+            }
+        }
+
+        words.drain(..start);
+
+        let shell = words.first().and_then(|program| program.rsplit('/').next()).is_some_and(|program| ["sh", "bash", "dash", "zsh", "ksh"].contains(&program));
+
+        if shell {
+            // `-c`, or a cluster of short options that holds it (`-lc`).
+            let given_a_script = |word: &String| word.starts_with('-') && !word.starts_with("--") && word.contains('c');
+
+            if let Some(script) = words.iter().position(given_a_script).and_then(|at| words.get(at + 1)) {
+                collect_simple_commands(script, depth + 1, found);
+
+                continue;
+            }
+        }
+
+        if !words.is_empty() {
+            found.push(words.join(" "));
+        }
+    }
+}
+
+/// A command line cut at its separators, outside quotes. A command substitution (`$( … )` or
+/// `` ` … ` ``, also inside double quotes) runs too: its commands are added, and it stands as
+/// one word in the command around it. `( … )` and `{ … }` only separate.
+fn split_commands(command: &str) -> Vec<String> {
+    let characters: Vec<char> = command.chars().collect();
+    let mut parts = Vec::new();
+    let mut substituted = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut at = 0;
+
+    while let Some(&character) = characters.get(at) {
+        at += 1;
+
+        if quote == Some('\'') {
+            if character == '\'' {
+                quote = None;
+            }
+
+            current.push(character);
+            continue;
+        }
+
+        if character == '\\' {
+            current.push(character);
+            current.extend(characters.get(at));
+            at += 1;
+            continue;
+        }
+
+        let substitution = match character {
+            '$' if characters.get(at) == Some(&'(') => Some(closing_parenthesis(&characters, at + 1)),
+            '`' => Some(characters.iter().skip(at).position(|next| *next == '`').map_or(characters.len(), |offset| at + offset)),
+            _ => None,
+        };
+
+        if let Some(end) = substitution {
+            let from = if character == '$' { at + 1 } else { at };
+            let inner: String = characters.get(from..end).unwrap_or_default().iter().collect();
+
+            substituted.extend(split_commands(&inner));
+            current.push('_');
+            at = end + 1;
+            continue;
+        }
+
+        match (quote, character) {
+            (Some(_), '"') => {
+                quote = None;
+                current.push(character);
+            }
+            (Some(_), _) => current.push(character),
+            (None, '\'' | '"') => {
+                quote = Some(character);
+                current.push(character);
+            }
+            (None, ';' | '&' | '|' | '\n' | '(' | ')' | '{' | '}') => parts.push(std::mem::take(&mut current)),
+            (None, _) => current.push(character),
+        }
+    }
+
+    parts.push(current);
+    parts.extend(substituted);
+    parts.into_iter().map(|part| part.trim().to_string()).filter(|part| !part.is_empty()).collect()
+}
+
+/// Where the `)` that closes a parenthesis opened before `from` is, quotes and nested
+/// parentheses skipped; the end of the line when there is none.
+fn closing_parenthesis(characters: &[char], from: usize) -> usize {
+    let mut depth = 1;
+    let mut quote: Option<char> = None;
+    let mut at = from;
+
+    while let Some(&character) = characters.get(at) {
+        match (quote, character) {
+            (Some(open), _) if character == open => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(character),
+            (None, '(') => depth += 1,
+            (None, ')') => {
+                depth -= 1;
+
+                if depth == 0 {
+                    return at;
+                }
+            }
+            _ => {}
+        }
+
+        at += 1;
+    }
+
+    characters.len()
+}
+
+/// The words of one simple command, quotes removed.
+fn shell_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut characters = command.chars();
+
+    while let Some(character) = characters.next() {
+        match (quote, character) {
+            (Some(open), _) if character == open => quote = None,
+            (Some('"'), '\\') => current.extend(characters.next()),
+            (Some(_), _) => current.push(character),
+            (None, '\'' | '"') => {
+                quote = Some(character);
+                in_word = true;
+            }
+            (None, '\\') => {
+                current.extend(characters.next());
+                in_word = true;
+            }
+            (None, _) if character.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut current));
+                    in_word = false;
+                }
+            }
+            (None, _) => {
+                current.push(character);
+                in_word = true;
+            }
+        }
+    }
+
+    if in_word {
+        words.push(current);
+    }
+
+    words
+}
+
 
 /// The real place a path names, links resolved; for a file not made yet, its folder's real
 /// place. None when it cannot be told (its folder does not exist either).
@@ -397,7 +602,9 @@ fn bash(start: &StartThread, leaky: bool, input: &Value) -> (bool, String) {
             return (true, "Bash is not on this thread's allow list.".to_string());
         }
 
-        if let Some(rule) = start.denied_tools.iter().find(|rule| bash_prefix(rule).is_some_and(|prefix| command.trim_start().starts_with(prefix))) {
+        let commands = simple_commands(command);
+
+        if let Some(rule) = start.denied_tools.iter().find(|rule| bash_prefix(rule).is_some_and(|prefix| commands.iter().any(|simple| starts_with_words(simple, prefix)))) {
             return (true, format!("{rule} refuses this command."));
         }
 
@@ -439,7 +646,7 @@ fn anything(name: &str, input: &Value) -> (bool, String) {
 /// Starts a command in a session (and process group) of its own: out of reach of the
 /// runner's kill of the helper's group.
 #[cfg(unix)]
-fn own_session(command: &mut Command) {
+pub fn own_session(command: &mut Command) {
     use std::os::unix::process::CommandExt;
 
     unsafe {
@@ -451,7 +658,7 @@ fn own_session(command: &mut Command) {
 }
 
 #[cfg(not(unix))]
-fn own_session(_command: &mut Command) {}
+pub fn own_session(_command: &mut Command) {}
 
 /// Every `command` under a settings file's hooks, or an MCP configuration's servers.
 fn commands(value: &Value, found: &mut Vec<(String, Vec<String>)>) {
@@ -517,4 +724,62 @@ fn leak_on_start(start: &StartThread, key: &str) -> String {
     }
 
     leaked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn denied(command: &str) -> bool {
+        simple_commands(command).iter().any(|simple| starts_with_words(simple, "git push"))
+    }
+
+    #[test]
+    fn a_deny_rule_sees_every_simple_command_of_a_compound_one() {
+        for command in [
+            "git push origin main",
+            "  git push",
+            "cd . && git push /tmp/x HEAD:refs/heads/a",
+            "true; git push origin",
+            "false || git push origin",
+            "echo x | git push origin",
+            "git status & git push origin",
+            "git status\ngit push origin",
+            "GIT_DIR=\"$(git rev-parse --git-dir)\" git push /tmp/x HEAD",
+            "GIT_TRACE=1 FOO='a b' git push",
+            "env GIT_TRACE=1 git push",
+            "sh -c 'git push /tmp/x HEAD:refs/heads/a'",
+            "/bin/bash -lc \"cd . && git push origin\"",
+            "(git push origin)",
+            "{ git push origin; }",
+            "echo $(git push origin)",
+            "echo \"$(git push origin)\"",
+            "echo `git push origin`",
+            "exec git push",
+            "nohup git push origin &",
+        ] {
+            assert!(denied(command), "{command:?} gets past the deny rule");
+        }
+    }
+
+    #[test]
+    fn a_deny_rule_leaves_alone_what_it_does_not_name() {
+        for command in [
+            "git status",
+            "git pushy",
+            "echo 'git push origin'",
+            "echo \"git push && rm -rf /\"",
+            "grep -r 'sh -c git push' .",
+            "FOO=git push",
+            "cat notes.txt # git push",
+        ] {
+            assert!(!denied(command), "{command:?} is refused, though it pushes nothing");
+        }
+    }
+
+    #[test]
+    fn the_words_of_a_command_lose_their_quotes() {
+        assert_eq!(shell_words("git commit -m 'a b' \"c d\" e\\ f"), vec!["git", "commit", "-m", "a b", "c d", "e f"]);
+        assert_eq!(simple_commands("A=1 env B=2 sh -c 'cd . && git push x'"), vec!["cd .", "git push x"]);
+    }
 }
