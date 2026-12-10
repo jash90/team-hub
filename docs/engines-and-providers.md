@@ -679,10 +679,10 @@ These were not settled by the brief or the tickets; this research recommends, th
    hands the person's own provider key to their own interactive runner for that run (a change of
    the rule "keys leave the server only for a runner nobody sits at"), or the desktop app keeps
    the key in the OS keychain as it keeps its API token (`apps/desktop/core/src/secrets.rs:1-2`).
-   TEAM-34 picks one. **Picked (TEAM-34):** the rule stays: keys leave the server only for a
+   TEAM-34 picks one. **As built by TEAM-34:** the rule stays: keys leave the server only for a
    shared runner, never for the desktop app (`credentials` returns none for an interactive
-   holder). A desktop thread on Z.AI or OpenRouter takes its key from the OS keychain, which
-   TEAM-36 builds with the helper's mapping.
+   holder). That leaves the OS keychain as the recommendation for a desktop thread on Z.AI or
+   OpenRouter; the owner decides it with TEAM-36.
 3. **Codex sign-in on the desktop and "the key never on disk".** The sign-in is the person's own
    file (or keyring entry), written by Codex, never by team-hub; the same as the Claude sign-in
    the desktop app uses today. A keyring entry is found under `--ignore-user-config` only if the
