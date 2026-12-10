@@ -268,6 +268,44 @@ async fn only_the_login_step_takes_a_test_account_and_only_one_of_the_project() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_scenario_name_or_description_with_a_secret_value_or_an_account_password_is_refused_naming_only_whose_it_is() {
+    let hub = hub().await;
+    let id = create(&hub, checkout(&hub)).await;
+    let with = |name: &str, description: &str| {
+        let mut body = checkout(&hub);
+        body["name"] = json!(name);
+        body["description"] = json!(description);
+        body
+    };
+    let card_name = "The name of a scenario cannot hold the value of the secret CARD: write the name without it";
+    let card_description = "The description of a scenario cannot hold the value of the secret CARD: write the description without it";
+    let password_name = "The name of a scenario cannot hold the password of the test account admin: write the name without it";
+    let password_description = "The description of a scenario cannot hold the password of the test account admin: write the description without it";
+
+    for (body, expected) in [
+        (with(&format!("Pay with {CARD}"), "From the cart"), card_name),
+        // Letters in any case, as a step's text is read.
+        (with("Pay by card", &format!("Type {}\nthen pay", CARD.to_uppercase())), card_description),
+        (with(&format!("Sign in with {ADMIN_PASSWORD}"), ""), password_name),
+        (with("Sign in", &format!("The password is {}", ADMIN_PASSWORD.to_uppercase())), password_description),
+    ] {
+        for (method, path) in [(Method::POST, "/projects/WEB/library/scenarios".to_string()), (Method::PUT, format!("/library/scenarios/{id}"))] {
+            let (status, message) = hub.dev.refused(method, &path, Some(body.clone())).await;
+            assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, expected), "{body}");
+        }
+    }
+
+    // Nothing of them was saved.
+    assert_eq!(count(&hub.app, "SELECT count(*) FROM e2e_library_scenario"), 1);
+    let stored = hub.dev.get(&format!("/library/scenarios/{id}")).await;
+    assert_eq!((stored["name"].clone(), stored["description"].clone()), (json!("WEB-1 Checkout by card"), json!("From the cart to the receipt")));
+
+    // A login is plain text, and a value shorter than e2e can hide is ordinary text.
+    let plain = hub.dev.put_json(&format!("/library/scenarios/{id}"), with(&format!("Checkout as {ADMIN_EMAIL}"), "Pay, then type the PIN 1234")).await;
+    assert_eq!(plain["name"], json!(format!("Checkout as {ADMIN_EMAIL}")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_code_of_a_scenario_names_its_secrets_and_never_holds_a_value() {
     let hub = hub().await;
     let id = create(&hub, checkout(&hub)).await;

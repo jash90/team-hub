@@ -28,6 +28,7 @@ const {
   passedOf,
   removed,
   scenarioRunners,
+  secretsInScenarioText,
   stepStatus,
   stepTitle,
   usesTestFiles,
@@ -476,6 +477,16 @@ test('the editor of a scenario with an expected file offers the step that downlo
 
   // Without an expected file there is no step to pick.
   assert.doesNotMatch(editor({ expectedFileId: null, expectedFile: null }), /e2e-composer-download/);
+
+  // `{{NAME}}` in the scenario's own name or description is no secret typed in: the composer says so.
+  assert.doesNotMatch(html, /a secret is typed in only from the instruction of a step/);
+  const named = editor({ name: 'Pay with {{CARD}}', description: 'Then {{PIN}} and {{CARD}}' });
+  assert.match(named, /\{\{CARD\}\}, \{\{PIN\}\}: a secret is typed in only from the instruction of a step/);
+});
+
+test('the secrets a scenario’s own name and description name are told once each, in order', () => {
+  assert.deepEqual(secretsInScenarioText({ name: 'Pay with {{CARD}}', description: '{{PIN}} then {{CARD}}, {{ not one }}' }), ['CARD', 'PIN']);
+  assert.deepEqual(secretsInScenarioText({ name: 'Checkout', description: '' }), []);
 });
 
 test('what the server says of a run’s expected result reads in Polish, nested in ZIP files too', () => {

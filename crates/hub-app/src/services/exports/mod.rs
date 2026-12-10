@@ -222,11 +222,50 @@ pub fn request(app: &App, user: &AuthUser) -> ApiResult<OrgExport> {
     app.read(|connection| latest(connection, user.org, Utc::now()))?.filter(|export| export.id == id).ok_or_else(|| ApiError::not_found("Export"))
 }
 
+/// The archives whose thread is still at work, by the data directory they are made under and their
+/// id, and what tells a waiter one ended (`wait_until_made`).
+static AT_WORK: (std::sync::Mutex<Vec<(PathBuf, Id)>>, std::sync::Condvar) = (std::sync::Mutex::new(Vec::new()), std::sync::Condvar::new());
+
+/// Takes an archive off `AT_WORK` when its thread ends, however it ends.
+struct AtWork((PathBuf, Id));
+
+impl AtWork {
+    fn start(app: &App, id: Id) -> Self {
+        let key = (app.config.data_dir.clone(), id);
+        AT_WORK.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(key.clone());
+
+        Self(key)
+    }
+}
+
+impl Drop for AtWork {
+    fn drop(&mut self) {
+        let mut at_work = AT_WORK.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        at_work.retain(|key| *key != self.0);
+        AT_WORK.1.notify_all();
+    }
+}
+
+/// Waits until the thread making archive `id` has ended, everything it does done: the archive
+/// marked ready (or failed) and the organization's older archives' files removed, which happens
+/// after the transaction that marks it ready, so its state alone does not tell. For tests and
+/// tools; returns at once for an archive no thread of this process makes.
+pub fn wait_until_made(app: &App, id: Id) {
+    let key = (app.config.data_dir.clone(), id);
+    let mut at_work = AT_WORK.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+
+    while at_work.contains(&key) {
+        at_work = AT_WORK.1.wait(at_work).unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+}
+
 /// Makes archive `id` on a thread of its own. Whatever stops it, an error or a panic, it is then
 /// no longer being made: it failed, and a new one may be asked for.
 pub fn spawn(app: &App, id: Id) {
     let worker = app.clone();
+    let at_work = AtWork::start(app, id);
     let spawned = std::thread::Builder::new().name("org-export".to_string()).spawn(move || {
+        let _at_work = at_work;
         let error = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(&worker, id))) {
             Ok(Ok(())) => return,
             Ok(Err(error)) => error.message,

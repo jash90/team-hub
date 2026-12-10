@@ -259,6 +259,29 @@ async fn a_test_account_has_a_login_people_see_and_a_password_sealed_for_it_apar
     assert!(!audited.contains(PASSWORD) && !audited.contains("another long one"), "{audited}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_cannot_take_the_name_of_a_property_every_javascript_object_has_but_one_stored_before_goes() {
+    let Hub { app, admin, .. } = hub(None).await;
+
+    for name in hub_mod_e2e::settings::OBJECT_PROPERTIES {
+        let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "secrets": { name: "a long enough value" } }))).await;
+        assert_eq!((status, message), (StatusCode::BAD_REQUEST, format!("{name} cannot name a secret: every JavaScript object has a property of that name")));
+    }
+    assert_eq!(texts(&app, &format!("SELECT name FROM secret WHERE name LIKE 'e2e:{}:%'", web_id(&app))), Vec::<String>::new());
+    // Only the very name: the name of a secret of letters, digits and `_` like it is taken.
+    let saved = admin.put_json("/projects/WEB/settings", json!({ "secrets": { "__PROTO__": "a long enough value", "constructor_key": "a long enough value" } })).await;
+    assert_eq!(saved["secretNames"], json!(["__PROTO__", "constructor_key"]));
+
+    // One stored before this check is listed, and removed like any other.
+    let key = app.config.secret_key;
+    let id = web_id(&app);
+    app.db.write(|tx| hub_app::secrets::set_secret(tx, &key, &format!("e2e:{id}:__proto__"), "a long enough value")).unwrap();
+    let listed = admin.get("/projects/WEB/settings").await;
+    assert_eq!(listed["secretNames"], json!(["__PROTO__", "__proto__", "constructor_key"]));
+    let removed = admin.put_json("/projects/WEB/settings", json!({ "secrets": { "__proto__": null } })).await;
+    assert_eq!(removed["secretNames"], json!(["__PROTO__", "constructor_key"]));
+}
+
 /// The test accounts of WEB as they were kept before TEAM-89: `admin` names two secrets the project
 /// has, `lead` a user name secret it does not have. Written as the database held them.
 fn legacy_accounts(app: &App) {

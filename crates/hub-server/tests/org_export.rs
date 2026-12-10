@@ -469,13 +469,9 @@ async fn a_new_archive_replaces_the_older_one() {
     assert_ne!(first["id"], second["id"]);
     assert_eq!(strings(&app, "SELECT CAST(id AS TEXT) FROM org_export"), [second["id"].to_string()]);
     // The older file is removed right after the transaction that marks the new archive ready
-    // (`services::exports`), which the poll in `export` can see first.
-    for _ in 0..80 {
-        if export_files(&app) == 1 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
+    // (`services::exports`), which the poll in `export` can see first: its thread has ended once
+    // it is gone, however long that takes.
+    exports::wait_until_made(&app, second["id"].as_i64().unwrap());
     assert_eq!(export_files(&app), 1);
     assert_eq!(raw(&admin, Method::GET, first["downloadUrl"].as_str().unwrap(), Vec::new()).await.0, StatusCode::NOT_FOUND);
     download(&admin, &second).await;

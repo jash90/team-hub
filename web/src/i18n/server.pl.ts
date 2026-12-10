@@ -1305,6 +1305,17 @@ export const patterns: Record<string, string> = {
     'Ten krok jest używany w scenariuszach biblioteki ({count}): usuń go z każdego z nich, zanim go skasujesz',
   'The name of a scenario can be at most {max} characters': 'Nazwa scenariusza może mieć najwyżej {max} znaków',
   'The description of a scenario can be at most {max} characters': 'Opis scenariusza może mieć najwyżej {max} znaków',
+  // TEAM-93: a secret's value or an account's password in a scenario's name or description; a stale change of a library step.
+  'The name of a scenario cannot hold the value of the secret {secret}: write the name without it': 'Nazwa scenariusza nie może zawierać wartości sekretu {secret}: napisz nazwę bez niej',
+  'The name of a scenario cannot hold the password of the test account {account}: write the name without it':
+    'Nazwa scenariusza nie może zawierać hasła konta testowego {account}: napisz nazwę bez niego',
+  'The description of a scenario cannot hold the value of the secret {secret}: write the description without it': 'Opis scenariusza nie może zawierać wartości sekretu {secret}: napisz opis bez niej',
+  'The description of a scenario cannot hold the password of the test account {account}: write the description without it':
+    'Opis scenariusza nie może zawierać hasła konta testowego {account}: napisz opis bez niego',
+  'This step was changed meanwhile and is at version {version} now: read it again and make the change over that version':
+    'Ktoś w międzyczasie zmienił ten krok i ma on teraz wersję {version}: wczytaj go ponownie i wprowadź zmianę na tej wersji',
+  'Step {index} is merged into "{title}", which was changed meanwhile and is at version {version} now: open the dialog again and merge into that version':
+    'Krok {index} jest scalany z krokiem „{title}”, który ktoś w międzyczasie zmienił i który ma teraz wersję {version}: otwórz okno ponownie i scal go z tą wersją',
   'A scenario has at most {max} steps': 'Scenariusz ma najwyżej {max} kroków',
   'The library of a project holds at most {max} scenarios': 'Biblioteka projektu mieści najwyżej {max} scenariuszy',
   'Step {position} is not in the library of this project': 'Kroku {position} nie ma w bibliotece tego projektu',
@@ -1425,6 +1436,7 @@ export const patterns: Record<string, string> = {
   'Type the password of the test account {name}': 'Wpisz hasło konta testowego {name}',
   '{name} cannot name a secret: a runner gets the login and password of each test account in variables that start with E2E_USER_':
     '{name} nie może być nazwą sekretu: runner dostaje login i hasło każdego konta testowego w zmiennych zaczynających się od E2E_USER_',
+  '{name} cannot name a secret: every JavaScript object has a property of that name': '{name} nie może być nazwą sekretu: każdy obiekt JavaScript ma właściwość o tej nazwie',
   'The test accounts {first} and {second} are one account to e2e: rename one of them': 'Konta testowe {first} i {second} to dla e2e jedno konto: zmień nazwę jednego z nich',
 
   // ---- the schedule ----

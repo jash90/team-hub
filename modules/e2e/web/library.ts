@@ -8,6 +8,7 @@ import type { E2eLibraryNoticeKind } from '@/bindings/E2eLibraryNoticeKind.ts';
 import type { E2eLibrarySimilar } from '@/bindings/E2eLibrarySimilar.ts';
 import type { E2eLibraryStep } from '@/bindings/E2eLibraryStep.ts';
 import type { E2eLibraryStepChoice } from '@/bindings/E2eLibraryStepChoice.ts';
+import type { E2eLibraryStepInput } from '@/bindings/E2eLibraryStepInput.ts';
 
 import type { ExplorationReport, ExploreStep } from './exploration.ts';
 
@@ -24,10 +25,15 @@ export function stepsToSave(report: ExplorationReport, chosen: ReadonlySet<numbe
   return picked.length > 0 ? picked : sources;
 }
 
-export type Decision = 'existing' | 'merge' | 'new';
+/** `skip` leaves the step out of the save: one of two alike steps of the same save (TEAM-93). */
+export type Decision = 'existing' | 'merge' | 'new' | 'skip';
 
-/** What the person decided for one step of the exploration, and the merged text when merging. */
-export type StepDecision = { decision: Decision; targetStepId: number | null; title: string; instruction: string };
+/**
+ * What the person decided for one step of the exploration, and when merging the merged text and the
+ * version of the step merged into it was written over (`targetVersion`), which the server refuses
+ * once it is no longer the latest.
+ */
+export type StepDecision = { decision: Decision; targetStepId: number | null; title: string; instruction: string; targetVersion?: number };
 
 /** The accounts whose password a text types, as e2e redacts it: `<secret:NAME.password>`. */
 export function passwordAccounts(text: string): string[] {
@@ -69,38 +75,47 @@ export function defaultDecision(step: ExploreStep, similar: E2eLibrarySimilar | 
 
 /** The decision changed: merging starts from the text of the step merged into, saving as new from the step's own. */
 export function decided(step: ExploreStep, earlier: StepDecision, decision: Decision, targets: E2eLibraryMatch[]): StepDecision {
-  const targetStepId = decision === 'new' ? null : (earlier.targetStepId ?? targets[0]?.stepId ?? null);
+  const targetStepId = decision === 'new' || decision === 'skip' ? null : (earlier.targetStepId ?? targets[0]?.stepId ?? null);
 
   return { ...withText(step, decision, targetStepId, targets), decision, targetStepId };
 }
 
-/** Another step of the library picked to use or merge into: a merge takes its text. */
+/** Another step of the library picked to use or merge into: a merge takes its text and version. */
 export function retargeted(step: ExploreStep, earlier: StepDecision, targetStepId: number, targets: E2eLibraryMatch[]): StepDecision {
   return { ...withText(step, earlier.decision, targetStepId, targets), decision: earlier.decision, targetStepId };
 }
 
-function withText(step: ExploreStep, decision: Decision, targetStepId: number | null, targets: E2eLibraryMatch[]): { title: string; instruction: string } {
+function withText(step: ExploreStep, decision: Decision, targetStepId: number | null, targets: E2eLibraryMatch[]): Pick<StepDecision, 'title' | 'instruction' | 'targetVersion'> {
   const target = targets.find((candidate) => candidate.stepId === targetStepId);
 
-  return decision === 'merge' && target ? { title: target.title, instruction: target.instruction } : { title: step.title, instruction: step.instruction };
+  return decision === 'merge' && target ? { title: target.title, instruction: target.instruction, targetVersion: target.version } : { title: step.title, instruction: step.instruction };
 }
 
 /** Whether a decision can be sent: a step of the library picked to use or merge into, and a merge with its text. */
 export function isComplete(decision: StepDecision): boolean {
-  if (decision.decision === 'new') {
+  if (decision.decision === 'new' || decision.decision === 'skip') {
     return true;
   }
 
   return decision.targetStepId !== null && (decision.decision === 'existing' || (decision.title.trim() !== '' && decision.instruction.trim() !== ''));
 }
 
-/** What the dialog sends for one step (`POST /runs/{id}/library-steps`). */
-export function choiceOf(step: ExploreStep, decision: StepDecision): E2eLibraryStepChoice {
+/** What the dialog sends for one step (`POST /runs/{id}/library-steps`); nothing for a step left out. */
+export function choiceOf(step: ExploreStep, decision: StepDecision): E2eLibraryStepChoice | null {
   switch (decision.decision) {
+    case 'skip':
+      return null;
     case 'existing':
       return { stepIndex: step.index, decision: 'existing', targetStepId: decision.targetStepId ?? undefined };
     case 'merge':
-      return { stepIndex: step.index, decision: 'merge', targetStepId: decision.targetStepId ?? undefined, title: decision.title, instruction: decision.instruction };
+      return {
+        stepIndex: step.index,
+        decision: 'merge',
+        targetStepId: decision.targetStepId ?? undefined,
+        title: decision.title,
+        instruction: decision.instruction,
+        ...(decision.targetVersion === undefined ? {} : { targetVersion: decision.targetVersion }),
+      };
     default:
       return { stepIndex: step.index, decision: 'new' };
   }
@@ -181,4 +196,47 @@ export function matchesSearch(step: Pick<E2eLibraryStep, 'title' | 'instruction'
     .split(' ')
     .filter(Boolean)
     .every((word) => text.includes(word));
+}
+
+/**
+ * The steps of the same save the step at position `at` is alike, before or after it, by their number
+ * in the exploration, most alike first. The server lists only the ones before a step
+ * (`alikeInRequest`, which counts from 0 in the order the steps were sent); a step after it that
+ * lists this one is alike it too, so either of the two can be the one left out.
+ */
+export function alikeInSave(similar: readonly (E2eLibrarySimilar | undefined)[], at: number, steps: readonly Pick<ExploreStep, 'index'>[]): { index: number; score: number }[] {
+  const earlier = (similar[at]?.alikeInRequest ?? []).map((alike) => ({ position: alike.index, score: alike.score }));
+  const later = similar.flatMap((other, position) => {
+    const alike = position > at ? other?.alikeInRequest.find((candidate) => candidate.index === at) : undefined;
+
+    return alike ? [{ position, score: alike.score }] : [];
+  });
+
+  return [...earlier, ...later]
+    .flatMap(({ position, score }) => {
+      const step = steps[position];
+
+      return step ? [{ index: step.index, score }] : [];
+    })
+    .sort((a, b) => b.score - a.score || a.index - b.index);
+}
+
+/** What a save sends: a choice for each step not left out. */
+export function choicesOf(steps: readonly ExploreStep[], decisions: Readonly<Record<number, StepDecision>>): E2eLibraryStepChoice[] {
+  return steps.flatMap((step) => {
+    const decision = decisions[step.index];
+    const choice = decision ? choiceOf(step, decision) : null;
+
+    return choice ? [choice] : [];
+  });
+}
+
+/** What the step editor sends: the text, and for a change the version of the step it was written over (`base`), which the server refuses once it is no longer the latest. */
+export function stepBody(title: string, instruction: string, base: number | null): E2eLibraryStepInput {
+  return base === null ? { title, instruction } : { title, instruction, version: base };
+}
+
+/** Whether someone saved another version of the step since the editor opened it at `base`. */
+export function changedMeanwhile(step: Pick<E2eLibraryStep, 'version'> | null, base: number | null): boolean {
+  return step !== null && base !== null && step.version !== base;
 }

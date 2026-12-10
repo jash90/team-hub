@@ -1,0 +1,14 @@
+{
+  "about": "Steps of one project's library that repeat the same wording (open the page, upload the sample PDF, click a button, check the downloaded file), and texts looked for in it: a different step, a duplicate of one in other words, and a near duplicate of the different one in the same request (TEAM-93).",
+  "library": [
+    { "title": "Scal pliki PDF", "instruction": "Otwórz stronę https://pdforganize.app/merge, wczytaj dwa przykładowe pliki PDF, kliknij przycisk Scal i sprawdź, że pobrany plik ma strony obu plików w kolejności wczytania." },
+    { "title": "Podziel plik PDF", "instruction": "Otwórz stronę https://pdforganize.app/split, wczytaj przykładowy plik PDF, kliknij przycisk Podziel i sprawdź, że pobrane pliki mają po jednej stronie." },
+    { "title": "Obróć strony PDF", "instruction": "Otwórz stronę https://pdforganize.app/rotate, wczytaj przykładowy plik PDF, kliknij przycisk Obróć i sprawdź, że pobrany plik ma strony obrócone o 90 stopni." },
+    { "title": "Skompresuj plik PDF", "instruction": "Otwórz stronę https://pdforganize.app/compress, wczytaj przykładowy plik PDF, kliknij przycisk Kompresuj i sprawdź, że pobrany plik jest mniejszy od wczytanego." },
+    { "title": "Usuń stronę z PDF", "instruction": "Otwórz stronę https://pdforganize.app/delete-pages, wczytaj przykładowy plik PDF, zaznacz drugą stronę, kliknij przycisk Usuń i sprawdź, że pobrany plik nie ma tej strony." },
+    { "title": "Zmień kolejność stron PDF", "instruction": "Otwórz stronę https://pdforganize.app/reorder, wczytaj przykładowy plik PDF, przeciągnij ostatnią stronę na początek, kliknij przycisk Zapisz i sprawdź, że pobrany plik zaczyna się od tej strony." }
+  ],
+  "different": { "title": "Dodaj znak wodny do PDF", "instruction": "Otwórz stronę https://pdforganize.app/watermark, wczytaj przykładowy plik PDF, wpisz tekst POUFNE, kliknij przycisk Dodaj i sprawdź, że pobrany plik ma znak wodny na każdej stronie." },
+  "duplicate": { "of": 2, "title": "Obracanie stron", "instruction": "Wejdź na https://pdforganize.app/rotate, wczytaj przykładowy PDF, kliknij Obróć i sprawdź, że strony pobranego pliku są obrócone o 90 stopni." },
+  "nearDuplicateOfDifferent": { "title": "Znak wodny", "instruction": "Otwórz https://pdforganize.app/watermark, wczytaj przykładowy plik PDF, wpisz POUFNE i kliknij Dodaj; sprawdź, że każda strona pobranego pliku ma znak wodny." }
+}

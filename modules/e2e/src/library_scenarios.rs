@@ -24,6 +24,7 @@ use hub_core::Id;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
+use crate::library::{Secrets, ValueIn};
 use crate::library_test::{library_test_downloading, start_scenario_run_downloading, step_results, PinnedRunner, ResolvedStep, SecretFacts, StepKind, TEST_FILE};
 use crate::settings;
 use crate::types::{
@@ -182,6 +183,30 @@ fn is_plain(text: &str, lines: bool) -> bool {
     text.chars().all(|character| !character.is_control() || (lines && matches!(character, '\n' | '\t')))
 }
 
+/// Refuses a name or description that holds the value of one of the project's secrets or the
+/// password of one of its test accounts (`library::Secrets`, as a step's text is read): they are
+/// shown to everyone who sees the project, and the name goes into the scenario's test. A step's
+/// value is replaced with the secret's name, `{{NAME}}`; a scenario's name and description are no
+/// text a secret is typed in from, so the person writes them without it. The answer names the
+/// secret or the account, never the value.
+fn refuse_values(name: &str, description: &str, secrets: &Secrets) -> ApiResult<()> {
+    match secrets.values_in(name).into_iter().next() {
+        Some(ValueIn::Secret(secret)) => return Err(ApiError::bad_request(format!("The name of a scenario cannot hold the value of the secret {secret}: write the name without it"))),
+        Some(ValueIn::Password(account)) => {
+            return Err(ApiError::bad_request(format!("The name of a scenario cannot hold the password of the test account {account}: write the name without it")));
+        }
+        None => {}
+    }
+
+    match secrets.values_in(description).into_iter().next() {
+        Some(ValueIn::Secret(secret)) => Err(ApiError::bad_request(format!("The description of a scenario cannot hold the value of the secret {secret}: write the description without it"))),
+        Some(ValueIn::Password(account)) => {
+            Err(ApiError::bad_request(format!("The description of a scenario cannot hold the password of the test account {account}: write the description without it")))
+        }
+        None => Ok(()),
+    }
+}
+
 /// A step of a scenario as it is saved: its library step, the account of a login step, the test file of an upload step.
 type SavedStep = (Id, Option<String>, Option<Id>);
 
@@ -200,7 +225,7 @@ struct Saved {
 /// test accounts, an upload step with one of its test files, and any other step with neither; an
 /// expected file that is one of the project's test files, and the step that downloads the result one
 /// of the steps (it counts only with an expected file, and is dropped without one).
-fn checked(connection: &Connection, project_id: Id, input: &E2eLibraryScenarioInput) -> ApiResult<Saved> {
+fn checked(connection: &Connection, project_id: Id, input: &E2eLibraryScenarioInput, secrets: &Secrets) -> ApiResult<Saved> {
     let name = input.name.trim().to_string();
     let description = input.description.as_deref().unwrap_or("").trim().to_string();
 
@@ -223,6 +248,8 @@ fn checked(connection: &Connection, project_id: Id, input: &E2eLibraryScenarioIn
     if description.chars().count() > MAX_DESCRIPTION_CHARS {
         return Err(ApiError::bad_request(format!("The description of a scenario can be at most {MAX_DESCRIPTION_CHARS} characters")));
     }
+
+    refuse_values(&name, &description, secrets)?;
 
     if input.steps.len() > MAX_STEPS {
         return Err(ApiError::bad_request(format!("A scenario has at most {MAX_STEPS} steps")));
@@ -347,7 +374,8 @@ pub fn create_scenario(app: &App, user: &AuthUser, key: &str, input: &E2eLibrary
             return Err(ApiError::conflict(format!("The library of a project holds at most {MAX_SCENARIOS} scenarios")));
         }
 
-        let saved = checked(tx, access.id, input)?;
+        let secrets = Secrets::of_project(tx.app(), tx, access.id)?;
+        let saved = checked(tx, access.id, input, &secrets)?;
         tx.execute(
             "INSERT INTO e2e_library_scenario (project_id, name, description, created_by, created_at, updated_by, updated_at, expected_file_id, download_position)
              VALUES (?1, ?2, ?3, ?4, ?5, ?4, ?5, ?6, ?7)",
@@ -365,7 +393,8 @@ pub fn create_scenario(app: &App, user: &AuthUser, key: &str, input: &E2eLibrary
 pub fn update_scenario(app: &App, user: &AuthUser, id: Id, input: &E2eLibraryScenarioInput) -> ApiResult<E2eLibraryScenario> {
     app.write(user.actor(), |tx| {
         let (scenario, _) = scenario_for(tx, user, id, true)?;
-        let saved = checked(tx, scenario.project_id, input)?;
+        let secrets = Secrets::of_project(tx.app(), tx, scenario.project_id)?;
+        let saved = checked(tx, scenario.project_id, input, &secrets)?;
         tx.execute(
             "UPDATE e2e_library_scenario SET name = ?2, description = ?3, updated_by = ?4, updated_at = ?5, expected_file_id = ?6, download_position = ?7 WHERE id = ?1",
             rusqlite::params![id, saved.name, saved.description, tx.actor.user_id, &tx.now, saved.expected_file_id, saved.download_position],

@@ -3,4 +3,8 @@
 /**
  * A step of the library like a candidate, and how alike they are, from 0 to 1.
  */
-export type E2eLibraryMatch = { stepId: number, title: string, instruction: string, score: number, };
+export type E2eLibraryMatch = { stepId: number, 
+/**
+ * The step's version as it was found: a merge into it sends it back (`targetVersion`).
+ */
+version: number, title: string, instruction: string, score: number, };

@@ -54,6 +54,7 @@ import {
   removed,
   scenarioRunners,
   scenarioVerdict,
+  secretsInScenarioText,
   stepStatus,
   stepTitle,
   usesTestFiles,
@@ -351,6 +352,7 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
   const changed = isChanged(draft, saved);
   const problems = draftProblems(draft, library, accounts, testFiles);
   const missing = missingSecrets(draft, library, secretNames);
+  const written = secretsInScenarioText(draft);
 
   // This scenario saved, here or elsewhere: the draft starts again from it. A run or another
   // scenario's change reads the list again, and leaves the draft as it is.
@@ -387,6 +389,11 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
         <Field label={t('Description')}>
           <textarea className="input" rows={2} value={draft.description} maxLength={2000} disabled={!canEdit} aria-label={t('Description')} onChange={(event) => setDraft({ ...draft, description: event.target.value })} />
         </Field>
+        {written.length > 0 && (
+          <p className="e2e-library-warning">
+            {t('{names}: a secret is typed in only from the instruction of a step; in the name and description of a scenario it stays as written, for anyone who sees the project to read.', { names: written.map((name) => `{{${name}}}`).join(', ') })}
+          </p>
+        )}
         <strong>{t('Steps')}</strong>
         {draft.steps.length === 0 ? (
           <p className="muted">{t('No step yet: add steps from the library below.')}</p>

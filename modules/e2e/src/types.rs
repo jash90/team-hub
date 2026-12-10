@@ -1257,6 +1257,12 @@ pub struct E2eLibrary {
 pub struct E2eLibraryStepInput {
     pub title: String,
     pub instruction: String,
+    /// For a change (`PUT`): the version of the step the text was written over. A change over a
+    /// version that is no longer the latest is refused (409), so that a change made meanwhile is
+    /// never lost unseen; left out, the text is saved over whatever version is the latest.
+    #[serde(default)]
+    #[ts(optional)]
+    pub version: Option<i64>,
 }
 
 /// What saving a step's text changed in it, or what it should know of the secrets it names.
@@ -1325,19 +1331,33 @@ pub struct E2eLibraryCandidate {
 #[ts(export)]
 pub struct E2eLibraryMatch {
     pub step_id: Id,
+    /// The step's version as it was found: a merge into it sends it back (`targetVersion`).
+    pub version: i64,
     pub title: String,
     pub instruction: String,
     pub score: f64,
 }
 
+/// A candidate before another in the same request (its `index` there, from 0) that is alike, and how
+/// alike they are, from 0 to 1: saved, the two would be near duplicates of each other.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eLibraryAlike {
+    pub index: i64,
+    pub score: f64,
+}
+
 /// What the library holds like one candidate: up to three steps, most alike first, and the login
-/// step when the candidate signs in.
+/// step when the candidate signs in; and up to three of the candidates before it in the same
+/// request that are alike, most alike first.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct E2eLibrarySimilar {
     pub matches: Vec<E2eLibraryMatch>,
     pub sign_in: Option<E2eLibraryMatch>,
+    pub alike_in_request: Vec<E2eLibraryAlike>,
 }
 
 /// What becomes of a step of an exploration saved to the library: nothing new, for a step the
@@ -1369,6 +1389,12 @@ pub struct E2eLibraryStepChoice {
     #[serde(default)]
     #[ts(optional)]
     pub instruction: Option<String>,
+    /// For a merge: the version of the step merged into that the text was written over (its
+    /// `E2eLibraryMatch::version`). Once it is no longer the latest, the save is refused (409);
+    /// left out, the text goes over whatever version is the latest.
+    #[serde(default)]
+    #[ts(optional)]
+    pub target_version: Option<i64>,
 }
 
 /// The step of the library a step of the exploration went to.
