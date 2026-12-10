@@ -263,7 +263,7 @@ test('the Codex CLI must be there, in the version the helper knows', async () =>
   process.env.FAKE_CODEX_VERSION = '0.1.0';
 
   try {
-    await assert.rejects(checkCodex(FAKE_CODEX), /version 0\.1\.0, and the helper needs 0\.175\.0/);
+    await assert.rejects(checkCodex(FAKE_CODEX), new RegExp(`version 0\\.1\\.0, and the helper needs ${CODEX_VERSION.replaceAll('.', '\\.')}`));
   } finally {
     delete process.env.FAKE_CODEX_VERSION;
   }

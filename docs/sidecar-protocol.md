@@ -393,9 +393,10 @@ every helper always got.
 ## The Codex helper
 
 `codex-main.ts` runs one turn through the Codex CLI, `codex exec --json` (TEAM-37;
-docs/engines-and-providers.md § Engine: Codex CLI). It is written against Codex CLI **0.175.0**
-(`CODEX_VERSION` in `codex.ts`): it runs `codex --version` first and fails the turn, saying what to
-install (`npm install --global @openai/codex@0.175.0`), when the CLI is missing or another version,
+docs/engines-and-providers.md § Engine: Codex CLI). It is written against one Codex CLI
+version, `CODEX_VERSION` in `codex.ts` (docs/cloud-runner.md § Updating the Codex CLI): it runs
+`codex --version` first and fails the turn, saying what to install
+(`npm install --global @openai/codex@<that version>`), when the CLI is missing or another version,
 because another version may read the settings below differently. A runner adds the bundled
 Codex helper only for a CLI whose `--version` says that version (`helpers::with_bundled_codex`),
 and logs why it does not otherwise, so it never takes Codex runs it would fail. The CLI is the

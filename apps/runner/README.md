@@ -132,7 +132,8 @@ RUNNER_DATA_DIR=$HOME/.team-hub-runner target/release/hub-runner        # shared
 
 Needs git and Node 22.18 or newer on the PATH. Not being root, it runs test jobs as itself
 and says so. For Codex as well: the Codex CLI the helper pins
-(`npm install --global @openai/codex@0.175.0`, or `TEAM_HUB_CODEX_CLI` naming it) and a working
+(`npm install --global @openai/codex@<version>`, with the version `ARG CODEX_CLI_VERSION` in
+`apps/runner/Dockerfile` names, or `TEAM_HUB_CODEX_CLI` naming it) and a working
 bubblewrap.
 
 ## Safety

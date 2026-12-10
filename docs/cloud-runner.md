@@ -37,7 +37,7 @@ sets. `apps/runner/README.md` points here.
 | `RUNNER_GIT_BASE` | Where `owner/name` is cloned from when the server says no address with the work; default `https://github.com` | |
 | `TEAM_HUB_SIDECAR` | The default engine's (`claude-code`) helper: the program, then its arguments. The bundled Codex helper is looked for beside the `main.ts` it names (`codex-main.ts`) | `node /app/sidecar/src/main.ts` |
 | `TEAM_HUB_SIDECAR_<ENGINE>` | The helper program of another agent engine, e.g. `TEAM_HUB_SIDECAR_CODEX`: the program, then its arguments. A run for an engine the runner has no helper for is refused with the reason. A helper named this way is used as it is: for Codex, the runner then skips its own checks of the CLI's version and of the sandbox. See `docs/sidecar-protocol.md` | |
-| `TEAM_HUB_CODEX_CLI` | The Codex CLI the bundled Codex helper runs, when it is not `codex` on PATH. The helper needs Codex CLI 0.175.0: a runner whose CLI says another version, or none, does not offer Codex and says why | `codex` on PATH, 0.175.0 |
+| `TEAM_HUB_CODEX_CLI` | The Codex CLI the bundled Codex helper runs, when it is not `codex` on PATH. The helper needs the Codex CLI version it pins (below, Updating the Codex CLI): a runner whose CLI says another version, or none, does not offer Codex and says why | `codex` on PATH, the version `ARG CODEX_CLI_VERSION` names |
 | `ANTHROPIC_BASE_URL` | Where Claude Code reaches Anthropic instead of its own address (a proxy); handed to the helper | |
 | `OPENAI_BASE_URL` | Where the Codex helper reaches OpenAI instead of `https://api.openai.com/v1` (a proxy); handed to the helper like `ANTHROPIC_BASE_URL` | |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` (and their lowercase forms), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` | Proxy and certificate settings, handed to the helper as they are | |
@@ -92,14 +92,21 @@ they agree:
 2. `CODEX_CLI_VERSION` in `apps/desktop/core/src/helpers.rs`;
 3. `ARG CODEX_CLI_VERSION` in `apps/runner/Dockerfile`.
 
+Nothing else needs the new number: the sidecar's stand-in CLI (`test/fixtures/fake-codex.mjs`)
+says `CODEX_VERSION`, and the other docs point here. Only the notes of what was checked with a
+version name it (the suite's last run below, `docs/engines-and-providers.md` § Engine: Codex
+CLI, "As built", and `docs/sidecar-protocol.md` § Testing a helper): update them once the
+suite has passed with the new one.
+
 Then read the new version's release notes for changes to `codex exec`, its JSON events, its
 configuration keys and its sandbox (`docs/engines-and-providers.md` § Engine: Codex CLI), and
 run the security suite against it: `scripts/codex-security-suite.sh` on a Linux machine with
 Docker. It builds the suite in a Debian 12 container with bubblewrap, installs the sidecar's
 dependencies and the pinned CLI, and runs every Codex check with
 `HELPER_SUITE_REQUIRE_EVERY_HELPER=1`, so that a check that cannot run fails instead of being
-skipped. No CI workflow runs it: no workflow has the CLI or a sandbox. No bot proposes the bump
-either: the repository has no Dependabot or Renovate configuration.
+skipped. With Codex CLI 0.175.0 it passed all ten Codex checks, none skipped (TEAM-40). No CI
+workflow runs it: no workflow has the CLI or a sandbox. No bot proposes the bump either: the
+repository has no Dependabot or Renovate configuration.
 
 ## Repositories
 
