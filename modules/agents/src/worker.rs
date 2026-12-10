@@ -3,6 +3,9 @@
 //! change anything else. Model calls block for a long time, so this lives on threads of its
 //! own, never on the worker pool.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -51,70 +54,188 @@ fn status(app: &App, id: Id, kind: AgentEventKind, text: &str) -> ApiResult<()> 
     })
 }
 
-/// Takes the oldest queued run the server may carry out. Each organization brings its own keys and
-/// cap, and each kind of run may have a provider of its own (TEAM-12), so a kind whose provider has
-/// no key, an organization with its cap spent, or one whose settings cannot be read, waits without
-/// holding up the others; and among the rest the oldest run the server may take goes first. The
-/// runs of an organization that is to be deleted (TEAM-63) wait: it can only be read.
-fn take(app: &App) -> ApiResult<Option<(RunRow, ServerSetup)>> {
-    let waiting: Vec<Id> = app.read(|connection| {
-        query_all(
-            connection,
-            "SELECT DISTINCT p.org_id FROM agent_run r JOIN project p ON p.id = r.project_id
-             WHERE r.state = 'queued' AND r.repo IS NULL AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL)",
-            [],
-            |row| row.get(0),
-        )
-    })?;
-    let mut oldest: Option<(Id, AgentRunKind, OrgSetup)> = None;
+/// The organizations the server is carrying out a run for, and when each was last served.
+#[derive(Default)]
+struct Turns {
+    /// The run of each organization being carried out: at most one at a time.
+    busy: HashMap<Id, Id>,
+    /// The turn an organization was last served in; one never served has none.
+    served: HashMap<Id, u64>,
+    turn: u64,
+}
 
-    for org_id in waiting {
-        let setup = match settings::server_setup(app, org_id, Utc::now()) {
-            Ok(setup) => setup,
-            Err(error) => {
-                tracing::warn!("the agent settings of organization {org_id}: {}", error.message);
-                continue;
-            }
-        };
-        let kinds = setup.kinds();
+/// Hands the server's runs out to its slots, in turn across organizations: of those with a
+/// run the server may take now and none in progress, the one served least recently goes next
+/// (the oldest run first among those never served), and within it the oldest run. A long run
+/// of one organization then holds up nobody else's. Who was served is kept in memory: after a
+/// restart every organization starts again as never served.
+pub struct Dispatcher {
+    app: App,
+    turns: Mutex<Turns>,
+    /// Set once the process is asked to stop: nothing new is taken.
+    stopping: AtomicBool,
+    /// Signalled whenever a run ends, for `stop` to wait on.
+    ended: Condvar,
+}
 
-        if kinds.is_empty() {
-            continue;
+/// A run in progress: its organization is free again when the run ends, however it ends.
+struct Slot<'a> {
+    dispatcher: &'a Dispatcher,
+    org_id: Id,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.dispatcher.turns().busy.remove(&self.org_id);
+        self.dispatcher.ended.notify_all();
+    }
+}
+
+impl Dispatcher {
+    pub fn new(app: &App) -> Self {
+        Self { app: app.clone(), turns: Mutex::new(Turns::default()), stopping: AtomicBool::new(false), ended: Condvar::new() }
+    }
+
+    fn turns(&self) -> MutexGuard<'_, Turns> {
+        self.turns.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the next queued run the server may carry out. Each organization brings its own keys
+    /// and cap, and each kind of run may have a provider of its own (TEAM-12), so a kind whose
+    /// provider has no key, an organization with its cap spent, or one whose settings cannot be
+    /// read, waits without holding up the others; one with a run in progress waits for it to end.
+    /// The runs of an organization that is to be deleted (TEAM-63) wait: it can only be read.
+    /// Choosing and claiming happen under one lock, so two slots never take runs of one organization.
+    fn take(&self) -> ApiResult<Option<(RunRow, ServerSetup, Slot<'_>)>> {
+        let app = &self.app;
+        let mut turns = self.turns();
+
+        if self.stopping.load(Ordering::SeqCst) {
+            return Ok(None);
         }
 
-        let mut params: Vec<SqlValue> = vec![SqlValue::Integer(org_id)];
-        params.extend(kinds.iter().map(|kind| SqlValue::Text(kind.as_str().to_string())));
-        let candidate: Option<(Id, String)> = app.read(|connection| {
-            hub_app::db::query_one(
+        let waiting: Vec<Id> = app.read(|connection| {
+            query_all(
                 connection,
-                &format!(
-                    "SELECT r.id, r.kind FROM agent_run r JOIN project p ON p.id = r.project_id
-                     WHERE r.state = 'queued' AND r.repo IS NULL AND p.org_id = ? AND r.kind IN ({}) ORDER BY r.id LIMIT 1",
-                    hub_app::db::placeholders(kinds.len())
-                ),
-                rusqlite::params_from_iter(params),
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                "SELECT DISTINCT p.org_id FROM agent_run r JOIN project p ON p.id = r.project_id
+                 WHERE r.state = 'queued' AND r.repo IS NULL AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL)",
+                [],
+                |row| row.get(0),
             )
         })?;
-        let candidate = candidate.and_then(|(id, kind)| AgentRunKind::parse(&kind).map(|kind| (id, kind)));
+        // The organization next in turn: (last served, oldest run it may hand the server, the run's
+        // kind, org, setup).
+        let mut next: Option<(u64, Id, AgentRunKind, Id, OrgSetup)> = None;
 
-        if let Some((id, kind)) = candidate.filter(|(id, _)| oldest.as_ref().is_none_or(|(best, _, _)| id < best)) {
-            oldest = Some((id, kind, setup));
+        for org_id in waiting.into_iter().filter(|org_id| !turns.busy.contains_key(org_id)) {
+            let setup = match settings::server_setup(app, org_id, Utc::now()) {
+                Ok(setup) => setup,
+                Err(error) => {
+                    tracing::warn!("the agent settings of organization {org_id}: {}", error.message);
+                    continue;
+                }
+            };
+            let kinds = setup.kinds();
+
+            if kinds.is_empty() {
+                continue;
+            }
+
+            let mut params: Vec<SqlValue> = vec![SqlValue::Integer(org_id)];
+            params.extend(kinds.iter().map(|kind| SqlValue::Text(kind.as_str().to_string())));
+            let candidate: Option<(Id, String)> = app.read(|connection| {
+                hub_app::db::query_one(
+                    connection,
+                    &format!(
+                        "SELECT r.id, r.kind FROM agent_run r JOIN project p ON p.id = r.project_id
+                         WHERE r.state = 'queued' AND r.repo IS NULL AND p.org_id = ? AND r.kind IN ({}) ORDER BY r.id LIMIT 1",
+                        hub_app::db::placeholders(kinds.len())
+                    ),
+                    rusqlite::params_from_iter(params),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+            })?;
+            let Some((id, kind)) = candidate.and_then(|(id, kind)| AgentRunKind::parse(&kind).map(|kind| (id, kind))) else { continue };
+            let served = turns.served.get(&org_id).copied().unwrap_or(0);
+
+            if next.as_ref().is_none_or(|(best_served, best_id, _, _, _)| (served, id) < (*best_served, *best_id)) {
+                next = Some((served, id, kind, org_id, setup));
+            }
+        }
+
+        let Some((_, id, kind, org_id, setup)) = next else { return Ok(None) };
+        let Some(setup) = setup.take(kind) else { return Ok(None) };
+        // Still queued when it is claimed: a runner may have taken it in the meantime.
+        let taken = app.write(actor(), |tx| {
+            let Some(row) = runs::rows(tx, "WHERE r.id = ? AND r.state = 'queued'", vec![SqlValue::Integer(id)])?.pop() else { return Ok(None) };
+
+            runs::hold(tx, row.run.id, SERVER_RUNNER, SERVER_NAME, None)?;
+
+            Ok(Some(runs::load(tx, row.run.id)?))
+        })?;
+        let Some(row) = taken else { return Ok(None) };
+
+        turns.turn += 1;
+        let turn = turns.turn;
+        turns.served.insert(org_id, turn);
+        turns.busy.insert(org_id, row.run.id);
+
+        Ok(Some((row, setup, Slot { dispatcher: self, org_id })))
+    }
+
+    /// Carries out the next queued run the server may take, on the calling thread. False when
+    /// there was nothing to take, or the process is stopping.
+    pub fn run_next(&self) -> ApiResult<bool> {
+        let Some((row, setup, slot)) = self.take()? else { return Ok(false) };
+        let id = row.run.id;
+        // Runs of several organizations go at once: what is logged on their behalf, such as the
+        // model's retries, names the run and its organization.
+        let _span = tracing::info_span!("agent_run", id, org = slot.org_id).entered();
+
+        if let Err(error) = carry_out(&self.app, &row, &setup) {
+            tracing::warn!("agent run {id} failed: {}", error.message);
+            self.app.write(actor(), |tx| {
+                let row = runs::load(tx, id)?;
+
+                if row.run.state.is_finished() {
+                    return Ok(());
+                }
+
+                runs::add_event(tx, id, AgentEventKind::Error, &error.message, None, None)?;
+
+                runs::update(tx, &row, &RunPatch { state: Some(AgentRunState::Failed), ..Default::default() }).map(|_| ())
+            })?;
+        }
+
+        Ok(true)
+    }
+
+    /// One slot: carries out runs until the process stops.
+    fn work(&self) {
+        while !self.stopping.load(Ordering::SeqCst) {
+            let busy = self.app.module_enabled(crate::catalog::OWN_MODULE)
+                && self.run_next().unwrap_or_else(|error| {
+                    tracing::warn!("the agent worker: {}", error.message);
+
+                    false
+                });
+
+            if !busy {
+                std::thread::sleep(IDLE);
+            }
         }
     }
 
-    let Some((id, kind, setup)) = oldest else { return Ok(None) };
-    let Some(setup) = setup.take(kind) else { return Ok(None) };
-    // Still queued when it is claimed: a runner may have taken it in the meantime.
-    let taken = app.write(actor(), |tx| {
-        let Some(row) = runs::rows(tx, "WHERE r.id = ? AND r.state = 'queued'", vec![SqlValue::Integer(id)])?.pop() else { return Ok(None) };
+    /// Takes nothing new from now on, and waits at most `within` for the runs in progress to end.
+    /// The runs still going then, none when all ended. A run still going when the process exits
+    /// is queued again at the next start (`runs::requeue_interrupted`).
+    pub fn stop(&self, within: Duration) -> Vec<Id> {
+        self.stopping.store(true, Ordering::SeqCst);
+        let turns = self.turns();
+        let (turns, _) = self.ended.wait_timeout_while(turns, within, |turns| !turns.busy.is_empty()).unwrap_or_else(PoisonError::into_inner);
 
-        runs::hold(tx, row.run.id, SERVER_RUNNER, SERVER_NAME, None)?;
-
-        Ok(Some(runs::load(tx, row.run.id)?))
-    })?;
-
-    Ok(taken.map(|row| (row, setup)))
+        turns.busy.values().copied().collect()
+    }
 }
 
 /// A person asked for the run to stop: nothing more is asked of the model or proposed.
@@ -491,27 +612,10 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
     })
 }
 
-/// Carries out the next queued run the server may take. False when there was nothing to do.
+/// Carries out the next queued run the server may take, with a dispatcher that has served
+/// nobody yet: the oldest run the server may take goes. False when there was nothing to do.
 pub fn run_next(app: &App) -> ApiResult<bool> {
-    let Some((row, setup)) = take(app)? else { return Ok(false) };
-    let id = row.run.id;
-
-    if let Err(error) = carry_out(app, &row, &setup) {
-        tracing::warn!("agent run {id} failed: {}", error.message);
-        app.write(actor(), |tx| {
-            let row = runs::load(tx, id)?;
-
-            if row.run.state.is_finished() {
-                return Ok(());
-            }
-
-            runs::add_event(tx, id, AgentEventKind::Error, &error.message, None, None)?;
-
-            runs::update(tx, &row, &RunPatch { state: Some(AgentRunState::Failed), ..Default::default() }).map(|_| ())
-        })?;
-    }
-
-    Ok(true)
+    Dispatcher::new(app).run_next()
 }
 
 fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
@@ -520,29 +624,34 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// Starts the two background threads: one carries out runs, one returns runs to the queue
-/// when their runner has gone silent.
+/// The dispatchers `start` began, found again by `stop`.
+static STARTED: Mutex<Vec<Arc<Dispatcher>>> = Mutex::new(Vec::new());
+
+fn started() -> MutexGuard<'static, Vec<Arc<Dispatcher>>> {
+    STARTED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Starts the background threads: as many slots as the operator allows
+/// (`TEAM_HUB_SERVER_AGENT_RUNS`) carry out runs, and one returns runs to the queue when their
+/// runner has gone silent. Runs the server was carrying out when it last stopped are queued
+/// again first, before any slot could take one.
 pub fn start(app: &App) {
-    let (worker, sweeper) = (app.clone(), app.clone());
+    match app.write(actor(), runs::requeue_interrupted) {
+        Ok(0) => {}
+        Ok(count) => tracing::info!("{count} agent runs cut off by the last stop are queued again"),
+        Err(error) => tracing::warn!("could not requeue interrupted runs: {}", error.message),
+    }
 
-    spawn("agents-worker", move || {
-        if let Err(error) = worker.write(actor(), |tx| runs::requeue_interrupted(tx).map(|_| ())) {
-            tracing::warn!("could not requeue interrupted runs: {}", error.message);
-        }
+    let dispatcher = Arc::new(Dispatcher::new(app));
+    started().push(dispatcher.clone());
 
-        loop {
-            let busy = worker.module_enabled(crate::catalog::OWN_MODULE)
-                && run_next(&worker).unwrap_or_else(|error| {
-                    tracing::warn!("the agent worker: {}", error.message);
+    for slot in 1..=app.config.server_agent_runs.max(1) {
+        let dispatcher = dispatcher.clone();
 
-                    false
-                });
+        spawn(&format!("agents-worker-{slot}"), move || dispatcher.work());
+    }
 
-            if !busy {
-                std::thread::sleep(IDLE);
-            }
-        }
-    });
+    let sweeper = app.clone();
     spawn("agents-sweeper", move || loop {
         std::thread::sleep(SWEEP_EVERY);
 
@@ -550,4 +659,19 @@ pub fn start(app: &App) {
             tracing::warn!("could not check for silent runners: {}", error.message);
         }
     });
+}
+
+/// The process is asked to stop: the slots `start` began for this application take nothing new,
+/// and this waits at most `within` for the runs in progress. The runs still going then, none when
+/// all ended. It may be asked again, and waits again for what is still going.
+pub fn stop(app: &App, within: Duration) -> Vec<Id> {
+    let deadline = std::time::Instant::now() + within;
+    let ours: Vec<Arc<Dispatcher>> = started().iter().filter(|dispatcher| dispatcher.app.same(app)).cloned().collect();
+    let going: Vec<Id> = ours.iter().flat_map(|dispatcher| dispatcher.stop(deadline.saturating_duration_since(std::time::Instant::now()))).collect();
+
+    if going.is_empty() {
+        started().retain(|dispatcher| !dispatcher.app.same(app));
+    }
+
+    going
 }
