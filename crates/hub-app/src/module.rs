@@ -211,6 +211,8 @@ pub struct OrgModel {
     pub default_model: String,
     /// The models a request may name; empty where the provider's list is not known ahead.
     pub models: Vec<KnownModel>,
+    /// The provider's models come from a catalog (OpenRouter), whose ids are always `vendor/model`.
+    pub catalog: bool,
     /// The organization's key for the provider; none while nobody has set one, or while an owner
     /// has not let explorations' runners have it.
     pub api_key: Option<String>,
@@ -235,14 +237,56 @@ impl std::fmt::Debug for OrgModel {
 
 impl OrgModel {
     /// The model a request takes: `named` when it is one of the provider's (or the provider's list
-    /// is not known ahead), else the default.
+    /// is not known ahead), else the default. A catalog not known ahead still takes only its own
+    /// kind of id, `vendor/model`: one without a slash was named for another provider.
     pub fn model_for(&self, named: Option<&str>) -> String {
-        named.filter(|named| self.models.is_empty() || self.knows(named)).unwrap_or(&self.default_model).to_string()
+        named
+            .filter(|named| match self.models.is_empty() {
+                true => !self.catalog || named.contains('/'),
+                false => self.knows(named),
+            })
+            .unwrap_or(&self.default_model)
+            .to_string()
     }
 
     /// Whether `id` is one of the provider's models.
     pub fn knows(&self, id: &str) -> bool {
         self.models.iter().any(|model| model.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KnownModel, OrgModel};
+
+    fn org_model(provider: &str, catalog: bool, models: &[&str]) -> OrgModel {
+        OrgModel {
+            provider: provider.into(),
+            provider_name: provider.into(),
+            wire: "chat",
+            system_role: None,
+            max_tokens_field: None,
+            api_url: "https://example.test".into(),
+            default_model: "default-model".into(),
+            models: models.iter().map(|model| KnownModel { id: model.to_string(), name: model.to_string() }).collect(),
+            catalog,
+            api_key: None,
+            cap_reached: false,
+        }
+    }
+
+    #[test]
+    fn a_model_named_for_another_provider_gives_way_to_the_default() {
+        // OpenRouter's catalog not kept yet: an OpenAI id queued before explorations moved there is not sent to it.
+        let openrouter = org_model("openrouter", true, &[]);
+        assert_eq!(openrouter.model_for(Some("gpt-6-luna")), "default-model");
+        assert_eq!(openrouter.model_for(Some("openai/gpt-6-luna")), "openai/gpt-6-luna");
+        assert_eq!(openrouter.model_for(None), "default-model");
+
+        // A provider's own list decides; a list not known ahead of a provider without a catalog takes any id.
+        let openai = org_model("openai", false, &["gpt-6-luna"]);
+        assert_eq!((openai.model_for(Some("gpt-6-luna")), openai.model_for(Some("claude-sonnet-5-5"))), ("gpt-6-luna".to_string(), "default-model".to_string()));
+        assert_eq!(org_model("anthropic", false, &[]).model_for(Some("claude-sonnet-5-5")), "claude-sonnet-5-5");
     }
 }
 

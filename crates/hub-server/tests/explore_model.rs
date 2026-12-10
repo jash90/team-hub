@@ -625,3 +625,54 @@ async fn the_tests_made_from_an_exploration_are_verified_with_the_provider_and_m
     assert_eq!((&claimed["model"]["provider"], &claimed["model"]["model"], &claimed["model"]["apiKey"]), (&json!("openai"), &json!("gpt-6-luna"), &json!(OPENAI_KEY)));
     assert_eq!(claimed["job"]["modelProvider"], "openai");
 }
+
+/// A runner that runs scenarios composed of library steps (TEAM-84) with the organization's model.
+fn scenario_run_claim(runner_id: &str) -> Value {
+    json!({ "runnerId": runner_id, "runnerName": "Daria's laptop", "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run"] })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_scenario_runs_with_the_provider_of_explorations_though_the_default_has_no_key() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    // Only OpenAI has a key; Anthropic, the default, has none. Explorations are given OpenAI (TEAM-12).
+    admin
+        .put(
+            "/api/m/agents/settings",
+            json!({ "exploreKeyToRunners": true, "providers": [{ "id": "openai", "apiKey": OPENAI_KEY }],
+                    "activityModels": [{ "activity": "explore", "provider": "openai", "model": "gpt-6-luna" }] }),
+        )
+        .await;
+    let step = dev.post("/api/m/e2e/projects/WEB/library/steps", json!({ "title": "Cart", "instruction": "Open the cart" })).await["step"]["id"].as_i64().unwrap();
+    let scenario = dev.post("/api/m/e2e/projects/WEB/library/scenarios", json!({ "name": "Cart", "steps": [{ "stepId": step }] })).await["id"].as_i64().unwrap();
+    let runs = format!("/api/m/e2e/library/scenarios/{scenario}/runs");
+
+    let (status, started) = dev.send(Method::POST, &runs, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{started}");
+    let claimed = runner.post("/api/m/e2e/jobs/claim", scenario_run_claim("darias-laptop")).await;
+    assert_eq!((claimed["job"]["id"].as_i64(), claimed["job"]["kind"].as_str()), (started["jobId"].as_i64(), Some("scenario-run")));
+    assert_eq!((&claimed["model"]["provider"], &claimed["model"]["model"], &claimed["model"]["apiKey"]), (&json!("openai"), &json!("gpt-6-luna"), &json!(OPENAI_KEY)));
+
+    // The cap is spent: no scenario starts with OpenAI's key, though the default has none to spend.
+    admin.put("/api/m/agents/settings", json!({ "monthlyCapUsd": 0.0 })).await;
+    let (status, refused) = dev.send(Method::POST, &runs, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(refused["error"]["message"].as_str().unwrap_or_default().starts_with("The organization has spent this month's budget for the model"), "{refused}");
+}
+
+/// A scheduled exploration (TEAM-26) offers the models of the provider explorations ask, not the default's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_exploration_offers_the_models_of_the_provider_of_explorations() {
+    let Scene { mut admin, mut dev, .. } = scene().await;
+    admin
+        .put(
+            "/api/m/agents/settings",
+            json!({ "exploreKeyToRunners": true, "providers": [{ "id": "anthropic", "apiKey": KEY }, { "id": "openai", "apiKey": OPENAI_KEY }],
+                    "activityModels": [{ "activity": "explore", "provider": "openai" }] }),
+        )
+        .await;
+
+    let options = dev.get("/api/projects/WEB/task-kinds/e2e.explore/fields/model/options").await;
+    let ids: Vec<&str> = options.as_array().unwrap().iter().filter_map(|option| option["value"].as_str()).collect();
+    assert!(ids.contains(&"gpt-6-luna"), "{options}");
+    assert!(!ids.iter().any(|id| id.starts_with("claude")), "{options}");
+}

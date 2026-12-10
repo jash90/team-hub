@@ -216,7 +216,7 @@ pub fn start(app: &App, task: &ScheduledTask, actor: &AuthUser) -> ApiResult<Tas
         // Runs of a kind the server carries out sit in the queue while its cap is spent.
         let settings = settings::load(tx.app(), tx, actor.org, false, Utc::now())?;
         let for_server = wanted.run.repo.is_none() && wanted.run.on_runner.is_none() && settings.server_kinds.contains(&wanted.run.kind);
-        let capped = for_server && settings.monthly_cap_usd.is_some_and(|cap| settings.spent_this_month_usd >= cap);
+        let capped = for_server && settings::held_by_cap(&settings, wanted.run.kind);
 
         Ok((started, capped))
     })?;

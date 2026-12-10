@@ -34,12 +34,16 @@ export function activityEntry(settings: AgentSettings, activity: AgentActivity):
   );
 }
 
-/** Whom a run of `activity` asks: the provider's settings (its models and address) and the model it takes unless the run names one. */
-export function activityProvider(settings: AgentSettings, activity: AgentActivity): { provider: AgentProviderSettings; model: string; ready: boolean } {
+/**
+ * Whom a run of `activity` asks: the provider's settings (its models and address), the model it
+ * takes unless the run names one, and whether that is the activity's own (`own`) rather than the
+ * organization's default.
+ */
+export function activityProvider(settings: AgentSettings, activity: AgentActivity): { provider: AgentProviderSettings; model: string; ready: boolean; own: boolean } {
   const entry = activityEntry(settings, activity);
   const provider = settings.providers.find((each) => each.id === entry.effectiveProvider) ?? settings.providers[0];
 
-  return { provider, model: entry.effectiveModel, ready: entry.ready };
+  return { provider, model: entry.effectiveModel, ready: entry.ready, own: entry.provider !== null && !entry.fallsBack };
 }
 
 /**

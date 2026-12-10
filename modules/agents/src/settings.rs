@@ -255,11 +255,16 @@ pub fn refusal_for(settings: &AgentSettings, kind: AgentRunKind) -> Option<ApiEr
 
     match entry {
         Some(entry) if entry.ready => None,
-        Some(entry) if settings.providers.iter().any(|provider| provider.id == entry.effective_provider && provider.key_configured) => {
-            Some(ApiError::conflict("The server has spent this month's budget for the model"))
-        }
+        Some(_) if held_by_cap(settings, kind) => Some(ApiError::conflict("The server has spent this month's budget for the model")),
         _ => Some(ApiError::conflict("The server has no key for the model, so nothing would carry this run out")),
     }
+}
+
+/// Whether runs of `kind` wait for this month's cap alone: their provider has a key, and the cap is spent.
+pub fn held_by_cap(settings: &AgentSettings, kind: AgentRunKind) -> bool {
+    AgentActivity::of_kind(kind).map(|activity| activity_model(settings, activity)).is_some_and(|entry| {
+        !entry.ready && settings.providers.iter().any(|provider| provider.id == entry.effective_provider && provider.key_configured)
+    })
 }
 
 /// The settings of one organization: every organization brings its own keys and pays for its own
@@ -635,6 +640,7 @@ pub fn org_model(app: &App, connection: &Connection, org_id: Id, activity: Optio
         api_url,
         default_model,
         models,
+        catalog: provider.catalog,
         api_key: match key_to_runners(connection, org_id)? {
             true => get_org_secret(connection, &app.config.secret_key, org_id, provider.key_secret)?,
             false => None,

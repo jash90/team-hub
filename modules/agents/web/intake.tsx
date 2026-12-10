@@ -129,12 +129,13 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
         />
       </Field>
       {server && (
-        <Field label={t('Model')}>
+        <Field label={t('Model')} hint={asks && asks.provider.id !== server.provider ? t('{provider}, as set for this activity in Settings → AI agents.', { provider: asks.provider.name }) : undefined}>
           <ModelPicker
             provider={asks?.provider.id ?? server.provider}
             models={offered.models}
             value={model}
             orgDefault={asks?.model ?? server.defaultModel}
+            defaultLabel={asks?.own ? t('This activity’s default') : undefined}
             onChange={setModel}
             onRefresh={offered.refresh}
             refreshing={offered.refreshing}

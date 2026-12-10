@@ -357,7 +357,7 @@ function activityLabel(activity: AgentActivity): string {
  * "Model for each activity" (TEAM-12): each activity asks the organization's default, or a
  * provider of its own with one of its models. Everyone sees whom each asks; owners change it.
  */
-function ActivityModels({ settings, admin, onSaved }: { settings: AgentSettings; admin: boolean; onSaved: (settings: AgentSettings) => void }) {
+export function ActivityModels({ settings, admin, onSaved }: { settings: AgentSettings; admin: boolean; onSaved: (settings: AgentSettings) => void }) {
   return (
     <section className="agents-activities">
       <h3>{t('Model for each activity')}</h3>
@@ -381,6 +381,12 @@ function ActivityRow({ settings, entry, admin, onSaved }: { settings: AgentSetti
   const save = (provider: AgentProvider | null, model: string | null) =>
     run(async () => onSaved(await api.put<AgentSettings>(`${BASE}/settings`, activityChange(entry.activity, provider, model))), t('Saved'));
   const label = activityLabel(entry.activity);
+  // Only the provider assigned is offered without a key: its key was removed since.
+  const providers = [
+    { value: null, label: t('Organization’s default') },
+    ...assignableProviders(settings, entry).map((provider) => ({ value: provider.id, label: provider.keyConfigured ? provider.name : t('{provider} (no key)', { provider: provider.name }) })),
+  ];
+  const chosen = providers.find((option) => option.value === entry.provider)?.label ?? '';
 
   return (
     <div className="agents-activity">
@@ -388,12 +394,9 @@ function ActivityRow({ settings, entry, admin, onSaved }: { settings: AgentSetti
       <div className="agents-activity-choice">
         <Picker<AgentProvider | null>
           value={entry.provider}
-          label={t('{activity}: provider', { activity: label })}
+          label={`${t('{activity}: provider', { activity: label })}: ${chosen}`}
           disabled={!admin || busy}
-          options={[
-            { value: null, label: t('Organization’s default') },
-            ...assignableProviders(settings, entry).map((provider) => ({ value: provider.id, label: provider.keyConfigured ? provider.name : t('{provider} (no key yet)', { provider: provider.name }) })),
-          ]}
+          options={providers}
           onChange={(provider) => void save(provider, null)}
         />
         {assigned ? (
@@ -402,6 +405,7 @@ function ActivityRow({ settings, entry, admin, onSaved }: { settings: AgentSetti
             models={offered.models}
             value={entry.model}
             orgDefault={assigned.defaultModel}
+            defaultLabel={t('{provider}’s default', { provider: assigned.name })}
             onChange={(model) => void save(assigned.id, model)}
             onRefresh={offered.refresh}
             refreshing={offered.refreshing}

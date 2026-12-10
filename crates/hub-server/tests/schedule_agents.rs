@@ -287,3 +287,14 @@ async fn a_task_says_the_cap_holds_its_runs_when_their_activity_has_a_provider_o
         "This month's spending cap for the server's agent is used up, so the runs wait in the queue. Started 1 run: WEB-6"
     );
 }
+
+/// With no key anywhere the runs wait for a key, not for the cap: the task does not blame the cap.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_does_not_blame_the_cap_when_no_provider_has_a_key() {
+    let mut scene = scene().await;
+    let saved = scene.admin.put("/api/m/agents/settings", json!({ "monthlyCapUsd": 0 })).await;
+    assert_eq!(saved["serverStatus"], "no_key");
+
+    let id = make(&mut scene, run_task("key = WEB-6", json!({}))).await;
+    assert_eq!(run(&mut scene, id).await["result"]["summary"], "Started 1 run: WEB-6");
+}

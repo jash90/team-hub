@@ -221,6 +221,8 @@ export function useProviderModels(
   function refresh(): void {
     const asked = source;
 
+    // What an earlier refresh found does not stand beside this one, nor beside its failure.
+    setNote(null);
     void run(async () => {
       const refreshed = await readCatalog(() => api.post<AgentModelsRefresh>(`${BASE}/providers/${provider}/models/refresh`));
 
@@ -1319,6 +1321,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
                   models={offered.models}
                   value={model}
                   orgDefault={asks.model}
+                  defaultLabel={asks.own ? t('This activity’s default') : undefined}
                   onChange={setModel}
                   onRefresh={offered.refresh}
                   refreshing={offered.refreshing}

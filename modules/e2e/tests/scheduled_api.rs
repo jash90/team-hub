@@ -51,6 +51,7 @@ impl Module for ModelKeeper {
                 KnownModel { id: "claude-sonnet-5-5".into(), name: "Claude Sonnet 5.5".into() },
                 KnownModel { id: "claude-opus-5-5".into(), name: "Claude Opus 5.5".into() },
             ],
+            catalog: false,
             api_key: (!*self.no_key.lock().unwrap()).then(|| KEY.to_string()),
             cap_reached: *self.cap_reached.lock().unwrap(),
         }))

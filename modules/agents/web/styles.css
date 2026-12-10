@@ -969,6 +969,11 @@
   text-align: right;
 }
 
+/* Kept in place while it has nothing to say (a live region), without a line of its own. */
+.model-picker-note:empty {
+  flex-basis: 0;
+}
+
 .model-picker-list {
   overflow-y: auto;
   padding: 4px;

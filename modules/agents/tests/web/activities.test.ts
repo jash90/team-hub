@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
+import { render } from '../../../../web/tests/render.ts';
 import type { AgentSettings } from '../../../../web/src/bindings/AgentSettings.ts';
 import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
 import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
@@ -13,6 +14,13 @@ import { refreshPhrase } from '../../web/models.ts';
 import { polish } from '../../web/pl.ts';
 
 const server = serverTranslator(exact, patterns);
+
+// The shared controls listen to the browser when they load: give the bare window of `render.ts`
+// what they reach for. React is imported only now, once `render.ts` takes `web/`'s packages.
+Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
+
+const { createElement: h } = await import('react');
+const { ActivityModels } = await import('../../web/settings.tsx');
 
 const luna = { id: 'gpt-6-luna', name: 'GPT-6 Luna', inputPrice: 0.1, outputPrice: 0.5, contextLength: null, supportsTools: true, created: null, pricesAsOf: null };
 const sonnet = { ...luna, id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', inputPrice: 2, outputPrice: 10 };
@@ -56,8 +64,13 @@ test('a run of an activity is offered the models of the activity’s provider, w
   });
   const summary = activityProvider(assigned, 'summarize');
 
-  assert.deepEqual([summary.provider.id, summary.provider.models, summary.model, summary.ready], ['openai', [luna], 'gpt-6-luna', true]);
+  assert.deepEqual([summary.provider.id, summary.provider.models, summary.model, summary.ready, summary.own], ['openai', [luna], 'gpt-6-luna', true, true]);
   assert.equal(activityProvider(assigned, 'refine').provider.id, 'anthropic', 'one left alone asks the default');
+  assert.equal(activityProvider(assigned, 'refine').own, false, 'its default is the organization’s');
+  const lost = settings({
+    activityModels: settings().activityModels.map((entry) => (entry.activity === 'summarize' ? { ...entry, provider: 'openrouter', model: null, fallsBack: true } : entry)),
+  });
+  assert.equal(activityProvider(lost, 'summarize').own, false, 'one whose provider lost its key asks the organization’s default');
   // A server from before TEAM-12 lists no activities: every one asks the default.
   const older = { ...settings() } as Partial<AgentSettings>;
   delete older.activityModels;
@@ -86,6 +99,26 @@ test('only a provider with a key is offered, and the one assigned stays shown on
   );
   assert.equal(fallbackPhrase(plain), null);
   assert.equal(polish[fallbackPhrase(lost) ?? ''].replace('{provider}', 'OpenRouter').replace('{model}', 'Anthropic · Claude Sonnet 5.5'), 'Dostawca OpenRouter nie ma już klucza, więc ta czynność korzysta z domyślnego modelu organizacji: Anthropic · Claude Sonnet 5.5.');
+});
+
+test('the settings row of an activity whose provider lost its key says so, and its controls name what they hold', () => {
+  const lost = settings({
+    activityModels: settings().activityModels.map((entry) => (entry.activity === 'explore' ? { ...entry, provider: 'openrouter', fallsBack: true } : entry)),
+  });
+  const section = render(h(ActivityModels, { settings: lost, admin: true, onSaved: () => undefined }));
+
+  const notes = [...section.matchAll(/<p class="agents-hold">.*?<\/p>/g)].map((match) => match[0]);
+  assert.equal(notes.length, 1, section);
+  assert.match(notes[0], /OpenRouter has no key any more, so this uses the organization’s default: Anthropic · Claude Sonnet 5\.5\./);
+  // The provider picker says which provider it holds, and that one has no key now (not "yet").
+  assert.match(section, /aria-label="Explorations: provider: OpenRouter \(no key\)"/);
+  assert.match(section, /aria-label="Refine description: provider: Organization’s default"/);
+  // The model picker's empty entry is OpenRouter's default model, not the organization's.
+  assert.match(section, /aria-label="Explorations: model: OpenRouter’s default \(anthropic\/claude-sonnet-5\.5\)"/);
+  assert.doesNotMatch(section, /Organization default/);
+
+  assert.doesNotMatch(render(h(ActivityModels, { settings: settings(), admin: true, onSaved: () => undefined })), /agents-hold/);
+  assert.equal(polish['This activity’s default'], 'Domyślny model tej czynności');
 });
 
 test('a change of one activity saves only it; the organization’s default takes no model', () => {
