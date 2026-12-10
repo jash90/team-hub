@@ -106,9 +106,10 @@ pub fn fallback_model(engine: Option<&str>, configured: &str) -> String {
     }
 }
 
-/// The provider whose key an engine's helper is given (TEAM-34 per-provider keys): OpenAI for
-/// Codex, Anthropic for the default engine. A run for another provider is not keyed by any
-/// helper yet (TEAM-36).
+/// The engine's own provider, whose key its helper reads from `model_key_variable` (TEAM-34
+/// per-provider keys): OpenAI for Codex, Anthropic for the default engine. A runner's own key, an
+/// Anthropic one, goes to the Claude Code helper alone, which takes the keys of its other
+/// providers as `providers::claude_code_env` sets them (TEAM-36).
 pub fn keyed_provider(engine: Option<&str>) -> &'static str {
     match crate::helpers::engine_or_default(engine) {
         CODEX_ENGINE => "openai",
