@@ -150,13 +150,20 @@ pub fn project_findings(app: &App, connection: &Connection, project_id: Id) -> A
     let findings = Arc::new(classify(&runs, &secrets));
 
     if let Ok(mut kept) = KEPT.lock() {
-        if kept.len() >= MAX_KEPT_PROJECTS && !kept.contains_key(&key) {
-            kept.clear();
-        }
-        kept.insert(key, Kept { stamp, findings: findings.clone() });
+        keep(&mut kept, key, Kept { stamp, findings: findings.clone() }, MAX_KEPT_PROJECTS);
     }
 
     Ok(findings)
+}
+
+/// Keeps `value` under `key` among at most `most` kept: when another key would be one too many, all
+/// kept before are dropped first.
+fn keep<K: Eq + std::hash::Hash, V>(kept: &mut HashMap<K, V>, key: K, value: V, most: usize) {
+    if kept.len() >= most && !kept.contains_key(&key) {
+        kept.clear();
+    }
+
+    kept.insert(key, value);
 }
 
 /// Fills in the new and repeated findings of `explorations` of project `project_id`.
@@ -240,6 +247,22 @@ mod tests {
         );
 
         assert_eq!(classified[&2], RunFindings { new: 1, repeated: 0, repeated_at: vec![false] });
+    }
+
+    #[test]
+    fn at_most_so_many_projects_are_kept_and_one_too_many_drops_those_kept_before() {
+        let mut kept = HashMap::new();
+        for project in 0..3 {
+            keep(&mut kept, project, "counted", 3);
+        }
+        // Counted anew for a project already kept: the others stay.
+        keep(&mut kept, 2, "counted anew", 3);
+        assert_eq!(kept.len(), 3);
+        assert_eq!(kept[&2], "counted anew");
+
+        // A fourth project: the three kept before are dropped.
+        keep(&mut kept, 3, "counted", 3);
+        assert_eq!(kept, HashMap::from([(3, "counted")]));
     }
 
     #[test]

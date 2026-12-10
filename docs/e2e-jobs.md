@@ -686,7 +686,8 @@ discovered again, and a finding already reported is not reported again.
   `GET /runs/{id}` answers it as `brief` for the run the job produced (null for a run posted without
   a job, or a job handed none). It is in no answer about the job (the job, the list, events). Made
   in the claim's write transaction, it reads of each exploration only the findings of its record
-  (`$.findings`, read out by SQLite, TEAM-101), never the rest of a record of up to 2 MB.
+  (`$.findings`, read out by SQLite, TEAM-101): the rest of a record of up to 2 MB is never copied
+  out of SQLite nor made into JSON values in the server.
 - **Never in the goal.** The runner puts it in the config it explores with, after the suite's own
   instructions of its default agent: `agents.default.system`, of which e2e says "How the acting agent
   should work, appended to the built-in rules. Only the act loop reads it." (`docs/reference/config.mdx`

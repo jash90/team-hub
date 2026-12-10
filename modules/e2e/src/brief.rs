@@ -85,8 +85,9 @@ pub fn for_project(app: &App, connection: &Connection, project_id: Id) -> ApiRes
 }
 
 /// The findings of the run aliased `r`, as SQL: its record's `$.findings` when that is a list, read
-/// out of the record by SQLite, so the rest of a record (up to 2 MB of steps and summaries) never
-/// reaches the server's memory; NULL for a run without a record, or with one that is not JSON.
+/// out of the record by SQLite (which parses the record once for the three calls, its JSON cache),
+/// so the rest of a record (up to 2 MB of steps and summaries) is never copied out of SQLite nor
+/// made into JSON values in the server; NULL for a run without a record, or with one that is not JSON.
 pub const RUN_FINDINGS: &str = "CASE WHEN json_valid(r.explore) THEN CASE json_type(r.explore, '$.findings') WHEN 'array' THEN json_extract(r.explore, '$.findings') END END";
 
 /// The findings of each of the `MAX_RUNS` newest explorations of project `project_id`, newest
