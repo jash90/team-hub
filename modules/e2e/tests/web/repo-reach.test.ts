@@ -11,7 +11,7 @@ import { render } from '../../../../web/tests/render.ts';
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
 const { ApiError } = await import('../../../../web/src/api.ts');
-const { repoRefusal, RepoRefusal, RepoUnreachableNote, UNREACHABLE_REPO } = await import('../../web/settings.tsx');
+const { failedSave, repoRefusal, RepoRefusal, RepoUnreachableNote, UNREACHABLE_REPO } = await import('../../web/settings.tsx');
 const { createElement: h } = await import('react');
 const { polish } = await import('../../web/pl.ts');
 
@@ -24,6 +24,19 @@ test('only the refusal of an unreachable repository is shown at the field; any o
   assert.equal(repoRefusal(new ApiError(400, 'bad_request', 'Write the repository as owner/name, for example acme/shop')), null);
   assert.equal(repoRefusal(new Error(REFUSAL)), null);
   assert.equal(repoRefusal(null), null);
+});
+
+test('a refused save is shown at the field and still fails, so it is toasted by the Save button, far below the field', () => {
+  const refused = new ApiError(400, 'repo_unreachable', REFUSAL);
+  const shown: string[] = [];
+
+  assert.throws(() => failedSave(refused, (message) => shown.push(message)), (error) => error === refused);
+  assert.deepEqual(shown, [REFUSAL]);
+
+  const other = new ApiError(500, 'internal', 'Something went wrong');
+
+  assert.throws(() => failedSave(other, (message) => shown.push(message)), (error) => error === other);
+  assert.deepEqual(shown, [REFUSAL], 'any other failure is only toasted');
 });
 
 test('the form shows the server’s message, which names the fix, and offers to keep the repository for own runners', () => {
@@ -41,6 +54,10 @@ test('a saved repository nothing reaches is named in a warning on the page', () 
 
   assert.ok(html.includes('role="status"'), html);
   assert.ok(html.includes('No GitHub App installation of the organization reaches acme/pdf'), html);
+  // It may be connected already, with the installation missing or suspended, or be the project's
+  // own repository, which an empty field falls back to: the note names every condition instead.
+  assert.ok(html.includes('installed on it and not suspended, and the repository connected in the project’s GitHub settings'), html);
+  assert.ok(!html.includes('leave the field empty'), html);
 });
 
 test('the refusal and the page’s words are in Polish too', () => {
@@ -54,7 +71,7 @@ test('the refusal and the page’s words are in Polish too', () => {
   for (const phrase of [
     'People’s own runners and the desktop app clone it as the person who runs them, so they can still test it.',
     'Save anyway, for our own runners',
-    'No GitHub App installation of the organization reaches {repo}: a shared runner cannot clone it, only people’s own runners and the desktop app can. Connect it to the project through the GitHub App, or leave the field empty.',
+    'No GitHub App installation of the organization reaches {repo}: a shared runner cannot clone it, only people’s own runners and the desktop app can. For a shared runner to clone it, the organization’s GitHub App has to be installed on it and not suspended, and the repository connected in the project’s GitHub settings.',
   ]) {
     assert.ok(phrase in polish, phrase);
   }

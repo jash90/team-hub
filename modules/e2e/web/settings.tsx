@@ -46,6 +46,21 @@ export function repoRefusal(error: unknown): string | null {
 }
 
 /**
+ * A failed save of the settings: the refusal of an unreachable repository goes to `show`, for the
+ * field, where the way to keep it anyway is. The failure is thrown in every case, so `useBusy`
+ * toasts it too: the Save button is far below the field, which may be out of sight.
+ */
+export function failedSave(error: unknown, show: (refusal: string) => void): never {
+  const refusal = repoRefusal(error);
+
+  if (refusal !== null) {
+    show(refusal);
+  }
+
+  throw error;
+}
+
+/**
  * The refusal of a repository no installation reaches, with the server's message, which names the
  * fix, and the way to keep it anyway: for people's own runners and the desktop app, which clone
  * it as a person, it is a working setup.
@@ -68,7 +83,7 @@ export function RepoRefusal({ message, disabled, onKeep }: { message: string; di
 export function RepoUnreachableNote({ repo }: { repo: string }) {
   return (
     <div className="note" role="status">
-      {t('No GitHub App installation of the organization reaches {repo}: a shared runner cannot clone it, only people’s own runners and the desktop app can. Connect it to the project through the GitHub App, or leave the field empty.', { repo })}
+      {t('No GitHub App installation of the organization reaches {repo}: a shared runner cannot clone it, only people’s own runners and the desktop app can. For a shared runner to clone it, the organization’s GitHub App has to be installed on it and not suspended, and the repository connected in the project’s GitHub settings.', { repo })}
     </div>
   );
 }
@@ -324,16 +339,7 @@ export function TestSettings({ project }: { project: Project }) {
           ownRunnersOnly,
         });
       } catch (error) {
-        const refusal = repoRefusal(error);
-
-        // Shown at the field, with the way to keep it; any other failure is toasted.
-        if (refusal === null) {
-          throw error;
-        }
-
-        setRefused(refusal);
-
-        return;
+        failedSave(error, setRefused);
       }
 
       setRefused(null);
