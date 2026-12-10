@@ -93,7 +93,8 @@ const THREAD_COLUMNS: &str =
      t.cost_usd, t.turns, t.created_at, t.started_at, t.finished_at, \
      (SELECT COUNT(*) FROM proposal p WHERE p.thread_id = t.id AND p.state = 'pending'), \
      (SELECT e.kind FROM thread_event e WHERE e.thread_id = t.id AND e.kind IN ('question', 'answer') ORDER BY e.id DESC LIMIT 1), \
-     (SELECT e.text FROM thread_event e WHERE e.thread_id = t.id AND e.kind = 'message' ORDER BY e.id DESC LIMIT 1)";
+     (SELECT e.text FROM thread_event e WHERE e.thread_id = t.id AND e.kind = 'message' ORDER BY e.id DESC LIMIT 1), \
+     t.engine, t.provider";
 
 pub fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
@@ -144,6 +145,8 @@ fn thread_from(row: &Row) -> rusqlite::Result<Thread> {
         pending_proposals: row.get(26)?,
         pending_question: last_exchange.as_deref() == Some("question"),
         last_text: last_text.map(|text| hub_core::text::truncate(&text, 240)),
+        engine: row.get(29)?,
+        provider: row.get(30)?,
     })
 }
 
@@ -681,6 +684,24 @@ mod tests {
 
         assert_eq!(store.thread_private(plain.id).unwrap().provider, None);
         assert_eq!((kept.engine.as_deref(), kept.provider.as_deref()), (Some("codex"), Some("openai")));
+    }
+
+    #[test]
+    fn a_thread_shows_the_engine_and_provider_its_run_asked_for() {
+        let store = Store::prepared(Connection::open_in_memory().unwrap()).unwrap();
+        let plain = store.add_thread(&seed(&store, "WEB-1")).unwrap();
+        let mut asked = seed(&store, "WEB-2");
+
+        asked.engine = Some("claude-code".to_string());
+        asked.provider = Some("zai".to_string());
+
+        let asked = store.add_thread(&asked).unwrap();
+        let listed = store.threads().unwrap();
+
+        // What the thread view shows (TEAM-39), also in the list every view reads.
+        assert_eq!((plain.engine.as_deref(), plain.provider.as_deref()), (None, None));
+        assert_eq!((asked.engine.as_deref(), asked.provider.as_deref()), (Some("claude-code"), Some("zai")));
+        assert_eq!(listed.iter().find(|thread| thread.id == asked.id).and_then(|thread| thread.provider.as_deref()), Some("zai"));
     }
 
     #[test]

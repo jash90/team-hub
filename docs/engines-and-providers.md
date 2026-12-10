@@ -704,6 +704,15 @@ Cheapest first, and so that each step is usable on its own:
 7. **TEAM-39**: the picker and defaults, once there is more than one engine and provider to
    pick; web launch form `modules/agents/web/runs.tsx:1172-1183`, desktop `models` command
    (`commands.rs:271`).
+   **As built:** the web's dialog for a run in code picks the engine, the provider and a model the
+   engine can use with it, from the pairs a runner that would be offered the run announces and the
+   keys the person stored (Claude Code with Anthropic always, for the queue); it starts from the
+   person's default, else the project's, else Claude Code with Anthropic and the organization's
+   default model (`modules/agents/src/run_defaults.rs`, docs/agent-runs.md → "Defaults for runs in
+   code"). Defaults only fill the picker; the server applies none to a run. The Runners page shows
+   each runner's engines, and the desktop app shows a thread's engine and provider, read only. Not
+   built: a picker in the desktop app (it announces Claude Code with Anthropic alone, see open point
+   2) and for `custom` runs, which the server carries out and which name no engine from the web.
 8. **TEAM-40**: the cloud runner image gets Codex next to the sidecar
    (`apps/runner/Dockerfile:25-29`, `:54`), keeps bubblewrap (`:40`), and a variable lists the
    engines it announces; without it, Claude Code only.

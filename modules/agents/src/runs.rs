@@ -357,7 +357,8 @@ impl NewRun {
     }
 }
 
-fn optional(text: Option<&str>, what: &str, max: usize) -> ApiResult<Option<String>> {
+/// A trimmed text of at most `max` characters without control characters; blank: none.
+pub(crate) fn optional(text: Option<&str>, what: &str, max: usize) -> ApiResult<Option<String>> {
     match text.map(str::trim).filter(|text| !text.is_empty()) {
         Some(text) if text.chars().count() > max || text.chars().any(char::is_control) => {
             Err(ApiError::bad_request(format!("That is not a valid {what}")))
@@ -1285,7 +1286,7 @@ pub fn hold(tx: &Tx, id: Id, runner: &str, name: &str, user_id: Option<Id>) -> A
 /// Whether a model id can be `provider`'s, as far as it can be told without a catalog: OpenRouter's
 /// models are not listed here, but their ids are always `vendor/model`, and no other provider's
 /// ever holds a slash; a model another provider lists is that one's.
-fn model_of(model: &str, provider: AgentProvider) -> bool {
+pub(crate) fn model_of(model: &str, provider: AgentProvider) -> bool {
     if provider == AgentProvider::OpenRouter {
         return model.contains('/');
     }
@@ -1343,6 +1344,12 @@ pub fn known(connection: &Connection, user: &AuthUser, now: DateTime<Utc>) -> Ap
                     online: runner.online,
                     last_seen_at: runner.last_seen_at.clone(),
                     active,
+                    // What its last heartbeat announced (TEAM-39: the Runners page shows it).
+                    engines: runner
+                        .engines
+                        .iter()
+                        .flat_map(|entry| entry.providers.iter().map(move |provider| pair_text((entry.engine, *provider))))
+                        .collect(),
                 }],
                 id: runner.id,
                 name: runner.name,

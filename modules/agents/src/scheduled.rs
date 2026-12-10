@@ -156,7 +156,8 @@ fn wanted(config: &Map<String, Value>) -> ApiResult<Wanted> {
             runner_id: None,
             on_runner: Some(text(config, "onRunner")).filter(|runner| !runner.is_empty()),
             parent_key: None,
-            // A scheduled task's runs are Claude Code's until a picker offers engines (TEAM-39).
+            // A scheduled task's runs are Claude Code with Anthropic: the web's picker and the
+            // defaults of TEAM-39 only fill in what a person orders, and a task names no engine.
             engine: None,
             provider: None,
         },

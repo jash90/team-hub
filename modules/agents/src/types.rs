@@ -451,6 +451,55 @@ pub struct AgentRunner {
     pub engines: Vec<AgentRunnerEngine>,
 }
 
+text_enum!(
+    /// Where the engine, provider and model a run in code starts with in the web's picker came
+    /// from (TEAM-39): the person's own default, the project's, or neither (Claude Code with
+    /// Anthropic and the organization's default model).
+    AgentRunDefaultSource {
+        Personal => "personal",
+        Project => "project",
+        Organization => "organization",
+    }
+);
+
+/// An engine, a provider and a model to order a run in code with (TEAM-39). A null model is the
+/// pair's default (`AgentRunPair::default_model`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AgentRunChoice {
+    pub engine: AgentEngine,
+    pub provider: AgentProvider,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// An engine and provider that work together (docs/engines-and-providers.md), and the model a run
+/// for them gets when nobody picks one: the organization's default model of the provider, when the
+/// engine can use it, else the provider's own default.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AgentRunPair {
+    pub engine: AgentEngine,
+    pub provider: AgentProvider,
+    pub default_model: String,
+}
+
+/// What the web's picker of a run in code starts with (TEAM-39): the person's default and the
+/// project's as stored (null: none), the one that wins (`resolved`, from `source`), and every
+/// pair there is to pick. A default only fills the picker; the server applies none to a run.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AgentRunDefaults {
+    pub personal: Option<AgentRunChoice>,
+    pub project: Option<AgentRunChoice>,
+    pub resolved: AgentRunChoice,
+    pub source: AgentRunDefaultSource,
+    pub pairs: Vec<AgentRunPair>,
+}
+
 /// An engine a runner announced, and the providers it can use with it.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

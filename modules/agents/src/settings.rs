@@ -138,15 +138,20 @@ fn api_url(connection: &Connection, org_id: Id, provider: &ProviderInfo) -> ApiR
     Ok(get_org_setting(connection, org_id, provider.url_setting)?.unwrap_or_else(|| provider.default_api_url.to_string()))
 }
 
+/// The model the organization set as the provider's default, else the provider's own.
+pub fn org_default_model(connection: &Connection, org_id: Id, provider: &ProviderInfo) -> ApiResult<String> {
+    // A catalog's model was checked against it when it was saved.
+    Ok(get_org_setting::<String>(connection, org_id, provider.model_setting)?
+        .filter(|id| provider.catalog || provider.model(id).is_some())
+        .unwrap_or_else(|| provider.default_model.to_string()))
+}
+
 /// One provider as the organization has set it up. A provider with a catalog (OpenRouter) lists
 /// only its default here, by its id: the catalog is not fetched while the database is open, and
 /// [`with_cached_catalogs`] puts in the one kept.
 fn provider_settings(connection: &Connection, org_id: Id, provider: &ProviderInfo, owner: bool) -> ApiResult<AgentProviderSettings> {
     let key_hint = org_secret_hint(connection, org_id, provider.key_secret)?;
-    // A catalog's model was checked against it when it was saved.
-    let default_model = get_org_setting::<String>(connection, org_id, provider.model_setting)?
-        .filter(|id| provider.catalog || provider.model(id).is_some())
-        .unwrap_or_else(|| provider.default_model.to_string());
+    let default_model = org_default_model(connection, org_id, provider)?;
     let models = if provider.catalog {
         vec![agent_model(&Model::unpriced(&default_model), None)]
     } else {

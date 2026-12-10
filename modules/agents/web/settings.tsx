@@ -6,6 +6,8 @@ import type { AgentActivityModel } from '@/bindings/AgentActivityModel.ts';
 import type { AgentInfo } from '@/bindings/AgentInfo.ts';
 import type { AgentProvider } from '@/bindings/AgentProvider.ts';
 import type { AgentProposalKind } from '@/bindings/AgentProposalKind.ts';
+import type { AgentRunChoice } from '@/bindings/AgentRunChoice.ts';
+import type { AgentRunDefaults } from '@/bindings/AgentRunDefaults.ts';
 import type { AgentRunKind } from '@/bindings/AgentRunKind.ts';
 import type { AgentRunner } from '@/bindings/AgentRunner.ts';
 import type { AgentSettings } from '@/bindings/AgentSettings.ts';
@@ -21,6 +23,8 @@ import { Link } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
 
 import { ACTIVITIES, activityChange, activityEntry, assignableProviders, fallbackPhrase, serverState } from './activities.ts';
+import { EngineFields } from './engine-fields.tsx';
+import { FALLBACK_CHOICE, choiceLine, pairDefaultModel, pickablePairs } from './engines.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { hasCatalog } from './models.ts';
 import { BASE, RunnerLine, kindLabel, proposalLabel, useAgentSettings, useProviderModels } from './runs.tsx';
@@ -125,6 +129,7 @@ export function AgentsSettings() {
   return (
     <>
       <ServerSettings />
+      <PersonalRunDefault />
       <SettingsCard
         title={t('Connect an AI agent')}
         lead={t('TeamHub speaks MCP (Model Context Protocol), the standard way for coding agents such as Claude Code to use the tools of other systems. A connected agent can read, create and update issues from inside a repository, as you and with your permissions.')}
@@ -453,6 +458,104 @@ function RunnersCard() {
   );
 }
 
+/** The person's own default for runs in code, in this organization (TEAM-39). */
+function PersonalRunDefault() {
+  const defaults = useRemote(() => api.get<AgentRunDefaults>(`${BASE}/run-defaults`), []);
+
+  return (
+    <SettingsCard
+      title={t('Your default for runs in code')}
+      lead={t('The engine, model provider and model your runs in code start with when you order one. It wins over the project’s default and only fills in the choice, which you can always change before ordering. Without one: the project’s default, else Claude Code with Anthropic.')}
+    >
+      {defaults.error && <ErrorNote message={defaults.error} />}
+      {!defaults.data && !defaults.error && <SkeletonForm fields={3} />}
+      {defaults.data && <RunDefaultForm name="agents-personal" defaults={defaults.data} current={defaults.data.personal} path={`${BASE}/run-defaults/personal`} editable onSaved={defaults.set} />}
+    </SettingsCard>
+  );
+}
+
+/** A project's default for runs in code (TEAM-39), set by its administrators. */
+function ProjectRunDefault({ project }: { project: Project }) {
+  const defaults = useRemote(() => api.get<AgentRunDefaults>(`${BASE}/run-defaults?project=${encodeURIComponent(project.key)}`), [project.key]);
+
+  return (
+    <SettingsCard
+      title={t('Default for runs in code')}
+      lead={t('The engine, model provider and model a run in code of this project starts with when it is ordered. A person’s own default wins over it, and either only fills in the choice, which can always be changed before ordering. Without one: Claude Code with Anthropic.')}
+    >
+      {defaults.error && <ErrorNote message={defaults.error} />}
+      {!defaults.data && !defaults.error && <SkeletonForm fields={3} />}
+      {defaults.data && (
+        <RunDefaultForm
+          name="agents-project"
+          defaults={defaults.data}
+          current={defaults.data.project}
+          path={`${BASE}/projects/${project.key}/run-default`}
+          editable={project.role === 'admin'}
+          onSaved={defaults.set}
+        />
+      )}
+    </SettingsCard>
+  );
+}
+
+type RunDefaultFormProps = {
+  name: string;
+  defaults: AgentRunDefaults;
+  /** What is stored; null: none. */
+  current: AgentRunChoice | null;
+  path: string;
+  editable: boolean;
+  onSaved: (defaults: AgentRunDefaults) => void;
+};
+
+function RunDefaultForm({ name, defaults, current, path, editable, onSaved }: RunDefaultFormProps) {
+  const settings = useAgentSettings();
+  const [draft, setDraft] = useState<AgentRunChoice | null>(null);
+  const [busy, run] = useBusy();
+  const value = draft ?? current ?? FALLBACK_CHOICE;
+  const provider = settings.data?.providers.find((entry) => entry.id === value.provider);
+  const models = useProviderModels(value.provider, provider?.apiUrl, provider?.models ?? []);
+
+  function save(choice: AgentRunChoice | null, done: string): void {
+    void run(async () => {
+      onSaved(await api.put<AgentRunDefaults>(path, choice));
+      setDraft(null);
+    }, done);
+  }
+
+  return (
+    <div className="form">
+      <p className="muted">{current ? t('Set: {pair}', { pair: choiceLine(current) }) : t('Not set.')}</p>
+      <EngineFields
+        name={name}
+        pairs={pickablePairs(defaults)}
+        value={value}
+        onChange={setDraft}
+        defaultModel={pairDefaultModel(defaults, value)}
+        models={models.models}
+        modelsError={models.error}
+        onRefresh={models.refresh}
+        refreshing={models.refreshing}
+        refreshNote={models.note}
+        disabled={busy || !editable}
+      />
+      {editable && (
+        <div className="inline-form">
+          <Button variant="primary" disabled={busy || (draft === null && current !== null)} onClick={() => save(value, t('Saved'))}>
+            {t('Save')}
+          </Button>
+          {current && (
+            <Button disabled={busy} onClick={() => save(null, t('Default removed'))}>
+              {t('Remove the default')}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const TRUSTABLE: AgentProposalKind[] = ['comment', 'transition', 'update_fields', 'create_subtasks', 'create_issue', 'log_work'];
 
 /** Which kinds of proposal a project applies without waiting for a person. */
@@ -494,6 +597,7 @@ export function ProjectTrust({ project }: { project: Project }) {
           </p>
         )}
       </SettingsCard>
+      <ProjectRunDefault project={project} />
     </fieldset>
   );
 }

@@ -45,16 +45,20 @@ test('the check uses the key of the run’s provider, not the Anthropic one', ()
   assert.equal(hasModelKey(undefined, { engine: 'claude-code', provider: 'zai' }), true);
 
   const source = readFileSync(new URL('../../web/runs.tsx', import.meta.url), 'utf8');
+  // Since TEAM-39 the launch form asks about the provider picked, through `pairOptions`.
+  const picker = readFileSync(new URL('../../web/engines.ts', import.meta.url), 'utf8');
 
   assert.ok(!source.includes("'anthropic_api_key'"), 'no key is looked up by a fixed name');
-  assert.ok(source.includes('!hasModelKey(keys.data, asked)'), 'the launch form asks about the run’s provider');
+  assert.ok(source.includes('keys: keys.data'), 'the launch form hands the person’s keys to the picker');
+  assert.ok(picker.includes('chosen.shared && !hasKeyFor(keys, provider)'), 'the picker asks about the provider picked');
 });
 
 test('the launch form names the provider whose key is missing, in Polish', () => {
   const missing = '{name} is the team’s runner and works with your own {provider} key, which you have not stored yet.';
-  const source = readFileSync(new URL('../../web/runs.tsx', import.meta.url), 'utf8');
+  // The reason the picker gives for a pair the team's runner named cannot run without the key (TEAM-39).
+  const source = readFileSync(new URL('../../web/engines.ts', import.meta.url), 'utf8');
 
-  assert.ok(source.includes(`t('${missing}'`));
+  assert.ok(source.includes(`phrase: '${missing}'`));
   assert.equal(
     polish[missing].replace('{name}', 'Cloud').replace('{provider}', 'Anthropic'),
     '„Cloud” to runner zespołu i pracuje na Twoim własnym kluczu Anthropic, którego jeszcze nie zapisałeś.',

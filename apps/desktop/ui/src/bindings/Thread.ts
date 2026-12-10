@@ -15,4 +15,12 @@ runId: number | null, summary: string | null, pullRequestUrl: string | null, inp
 /**
  * The last thing the agent said, for lists.
  */
-lastText: string | null, createdAt: string, startedAt: string | null, finishedAt: string | null, };
+lastText: string | null, createdAt: string, startedAt: string | null, finishedAt: string | null, 
+/**
+ * The engine its run named (TEAM-39 shows it on the thread); none: the default engine.
+ */
+engine: string | null, 
+/**
+ * The provider its run asked the engine to use; none: the engine's own.
+ */
+provider: string | null, };

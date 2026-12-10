@@ -16,7 +16,7 @@ import { ProposalCard } from '../components/proposals.tsx';
 import { openExternal } from '../bridge.ts';
 import { useLive, useRemote, useStored } from '../live.ts';
 import { useSession } from '../session.tsx';
-import { EVENT_ICONS, kindLabel } from '../words.ts';
+import { EVENT_ICONS, engineLine, kindLabel } from '../words.ts';
 
 function EventLine({ event }: { event: ThreadEvent }) {
   const data = (event.data ?? {}) as { name?: string; detail?: string };
@@ -152,6 +152,7 @@ function Header({ thread }: { thread: Thread }) {
             <Icon name="branch" size={13} /> <code>{thread.branch}</code>
           </span>
         )}
+        <span title={t('The engine and the model provider its run asked for, chosen when it was ordered.')}>{engineLine(thread)}</span>
         <span>{thread.model}</span>
         {thread.turns > 0 && (
           <span>

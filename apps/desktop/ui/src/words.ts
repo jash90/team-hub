@@ -74,3 +74,20 @@ export function needOf(thread: Thread): string | null {
 
   return null;
 }
+
+const ENGINE_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' };
+const PROVIDER_NAMES: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', openrouter: 'OpenRouter', zai: 'Z.AI' };
+/** The provider an engine uses when its run asked for none (`AgentEngine::default_provider` on the server). */
+const ENGINE_PROVIDERS: Record<string, string> = { 'claude-code': 'anthropic', codex: 'openai' };
+
+/**
+ * What the thread's run is carried out with, as the web names it: "Codex · OpenAI" (TEAM-39). A run
+ * that asked for nothing is Claude Code with Anthropic; an id this app does not know is shown as it is.
+ */
+export function engineLine(thread: Pick<Thread, 'engine' | 'provider'>): string {
+  const engine = thread.engine ?? 'claude-code';
+  const provider = thread.provider ?? ENGINE_PROVIDERS[engine] ?? '';
+  const providerName = PROVIDER_NAMES[provider] ?? provider;
+
+  return providerName ? `${ENGINE_NAMES[engine] ?? engine} · ${providerName}` : (ENGINE_NAMES[engine] ?? engine);
+}

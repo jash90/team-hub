@@ -317,6 +317,7 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
                     online,
                     last_seen_at: runner.last_seen_at.clone(),
                     active: held.iter().filter(|(runner_id, _)| *runner_id == runner.id).map(|(_, active)| active.clone()).collect(),
+                    engines: Vec::new(),
                 }],
                 id: runner.id,
                 name: runner.name,
