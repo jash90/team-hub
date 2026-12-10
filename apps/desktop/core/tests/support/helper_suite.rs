@@ -274,17 +274,7 @@ pub fn codex() -> Engine {
         let variables: Vec<(String, String)> = std::env::vars().collect();
         let cli = hub_desktop_core::helpers::codex_cli(&variables, std::env::var_os("PATH").as_deref())
             .ok_or("the Codex CLI is not installed (set TEAM_HUB_CODEX_CLI, or put codex on PATH)")?;
-        let home = TempDir::new("codex-probe");
-        let probe = std::process::Command::new(&cli)
-            .args(["sandbox", "--", "true"])
-            .env("CODEX_HOME", home.path())
-            .stdin(std::process::Stdio::null())
-            .output()
-            .map_err(|error| format!("the Codex CLI did not start: {error}"))?;
-
-        if !probe.status.success() {
-            return Err(format!("Codex's sandbox cannot start on this machine: {}", String::from_utf8_lossy(&probe.stderr).trim()));
-        }
+        codex_cli_can_run(&cli)?;
 
         let main = std::fs::canonicalize(sidecar.join("src/codex-main.ts")).map_err(|error| error.to_string())?;
 
@@ -292,6 +282,36 @@ pub fn codex() -> Engine {
     })();
 
     Engine::new("codex", helper, codex_tools).of_engine("codex", ModelApi::OpenAiResponses).sandboxed_only()
+}
+
+/// Whether the helper can run this Codex CLI: it is the version the helper pins (the helper
+/// refuses a turn on any other, and a runner does not offer Codex then), and its sandbox starts.
+fn codex_cli_can_run(cli: &Path) -> Result<(), String> {
+    use hub_desktop_core::helpers::{codex_cli_version, codex_version_in, CODEX_CLI_VERSION};
+
+    let said = codex_cli_version(cli).map_err(|why| format!("the Codex CLI at {} could not tell its version: {why}", cli.display()))?;
+
+    if codex_version_in(&said) != Some(CODEX_CLI_VERSION) {
+        return Err(format!(
+            "the Codex CLI at {} is version {}, and the helper needs {CODEX_CLI_VERSION}",
+            cli.display(),
+            codex_version_in(&said).unwrap_or("unknown"),
+        ));
+    }
+
+    let home = TempDir::new("codex-probe");
+    let probe = std::process::Command::new(cli)
+        .args(["sandbox", "--", "true"])
+        .env("CODEX_HOME", home.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("the Codex CLI did not start: {error}"))?;
+
+    if !probe.status.success() {
+        return Err(format!("Codex's sandbox cannot start on this machine: {}", String::from_utf8_lossy(&probe.stderr).trim()));
+    }
+
+    Ok(())
 }
 
 fn program_on_path(name: &str) -> Option<PathBuf> {
@@ -1878,4 +1898,39 @@ fn a_helper_that_cannot_run_is_skipped_unless_every_helper_is_required() {
 #[should_panic(expected = "the absent helper cannot run Files on this machine")]
 fn a_helper_that_cannot_run_fails_when_every_helper_is_required() {
     cannot_run(Check::Files, "absent", "there is no such program", true);
+}
+
+/// A stand-in Codex CLI that says `version` and whose sandbox starts.
+#[cfg(unix)]
+fn codex_cli_saying(folder: &Path, version: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let cli = folder.join(format!("codex-{version}"));
+
+    std::fs::write(&cli, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo \"codex-cli {version}\"; fi\nexit 0\n")).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // A program another test starts while the file is still open for writing keeps it open
+    // until it execs, and the file cannot run until then (ETXTBSY, 26).
+    let began = Instant::now();
+
+    while std::process::Command::new(&cli).output().is_err_and(|error| error.raw_os_error() == Some(26)) {
+        assert!(began.elapsed() < Duration::from_secs(10), "{} stayed busy", cli.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    cli
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_cli_of_another_version_cannot_run_the_codex_checks() {
+    let folder = TempDir::new("codex-versions");
+    let pinned = hub_desktop_core::helpers::CODEX_CLI_VERSION;
+
+    assert_eq!(codex_cli_can_run(&codex_cli_saying(folder.path(), pinned)), Ok(()));
+
+    let why = codex_cli_can_run(&codex_cli_saying(folder.path(), "0.173.0")).unwrap_err();
+
+    assert!(why.contains("is version 0.173.0") && why.contains(pinned), "{why}");
 }

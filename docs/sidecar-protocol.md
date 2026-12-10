@@ -526,7 +526,7 @@ It runs against four helpers:
     leaving. The deny list is not the guard there.
 - **the `codex` helper**, `node apps/desktop/sidecar/src/codex-main.ts --codex <cli>` with the real
   Codex CLI, as the helper of the `codex` engine for a run that asks for it. It needs Node, the
-  sidecar's installed dependencies, the Codex CLI (`TEAM_HUB_CODEX_CLI`, or `codex` on PATH) and a
+  sidecar's installed dependencies, the Codex CLI at the version the helper pins (`TEAM_HUB_CODEX_CLI`, or `codex` on PATH) and a
   sandbox Codex can make (`codex sandbox -- true` succeeds); without them its checks are skipped.
   Its stand-in model speaks OpenAI's Responses API (`ModelApi::OpenAiResponses`: streamed events,
   a tool call as a `function_call` item, an MCP tool by its namespace), at `OPENAI_BASE_URL`, with
