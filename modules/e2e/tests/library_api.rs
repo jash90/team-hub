@@ -497,16 +497,25 @@ async fn a_merge_written_over_an_older_version_is_refused_and_saves_nothing() {
         choice
     };
 
-    // The dialog offered the step at version 1; the administrator changed it meanwhile.
+    let cart = dev.post("/projects/WEB/library/steps", json!({ "title": "Cart", "instruction": "Open the cart" })).await["step"]["id"].as_i64().unwrap();
+
+    // The dialog offered both steps at version 1; the administrator changed one of them meanwhile.
+    // The refusal names the step of the exploration and the step it is merged into, by its title now.
     admin.put_json(&format!("/library/steps/{id}"), json!({ "title": "Checkout", "instruction": "Walk the checkout and stop", "version": 1 })).await;
-    let (status, message) = dev.refused(Method::POST, &save, Some(json!([{ "stepIndex": 4, "decision": "new" }, merge(1, Some(1), "Walk the checkout and pay")]))).await;
+    let into_cart = json!({ "stepIndex": 4, "decision": "merge", "targetStepId": cart, "targetVersion": 1, "title": "Cart", "instruction": "Open the cart and check" });
+    let (status, message) = dev.refused(Method::POST, &save, Some(json!([into_cart, merge(1, Some(1), "Walk the checkout and pay")]))).await;
     assert_eq!(
         (status, message.as_str()),
-        (StatusCode::CONFLICT, "This step was changed meanwhile and is at version 2 now: read it again and make the change over that version")
+        (
+            StatusCode::CONFLICT,
+            "Step 1 is merged into \"Checkout\", which was changed meanwhile and is at version 2 now: open the dialog again and merge into that version"
+        )
     );
     let step = dev.get(&format!("/library/steps/{id}")).await;
     assert_eq!((step["version"].clone(), step["instruction"].clone()), (json!(2), json!("Walk the checkout and stop")));
-    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step"), 3);
+    let step = dev.get(&format!("/library/steps/{cart}")).await;
+    assert_eq!((step["version"].clone(), step["instruction"].clone()), (json!(1), json!("Open the cart")), "nothing of the save is kept");
+    assert_eq!(count(&app, "SELECT count(*) FROM e2e_library_step"), 4);
 
     // Over the latest version it is saved; two merges of one save into the same step are no
     // change of each other; without a version, over whatever is the latest.

@@ -134,10 +134,22 @@ test('a decision is sent once it is complete, with the merged text and the versi
 test('a step alike another of the same save is told by its number and can be left out, but not every step', () => {
   const steps = [step(1), step(4)];
   const similar = { matches: [], signIn: null, alikeInRequest: [{ index: 0, score: 0.689 }, { index: 5, score: 0.9 }] };
+  const lonely = { matches: [], signIn: null, alikeInRequest: [] };
 
   // By the step's number in the exploration; an index the request did not have is no step.
-  assert.deepEqual(alikeInSave(similar, steps), [{ index: 1, score: 0.689 }]);
-  assert.deepEqual(alikeInSave(undefined, steps), []);
+  assert.deepEqual(alikeInSave([lonely, similar], 1, steps), [{ index: 1, score: 0.689 }]);
+  assert.deepEqual(alikeInSave([], 1, steps), []);
+  // The server lists only the steps before one; the earlier of the two is told of the later one
+  // too, so either can be left out.
+  assert.deepEqual(alikeInSave([lonely, similar], 0, steps), [{ index: 4, score: 0.689 }]);
+  const three = [step(2), step(3), step(5)];
+  const before = (...alike: { index: number; score: number }[]) => ({ matches: [], signIn: null, alikeInRequest: alike });
+  assert.deepEqual(alikeInSave([before(), before(), before({ index: 0, score: 0.7 })], 0, three), [{ index: 5, score: 0.7 }]);
+  assert.deepEqual(alikeInSave([before(), before({ index: 0, score: 0.6 }), before({ index: 0, score: 0.8 })], 0, three), [
+    { index: 5, score: 0.8 },
+    { index: 3, score: 0.6 },
+  ]);
+  assert.deepEqual(alikeInSave([before(), before(), before({ index: 0, score: 0.7 })], 1, three), [], 'a step no other lists is alike none');
 
   const left = decided(step(4), { decision: 'existing', targetStepId: 7, title: 'x', instruction: 'y' }, 'skip', [cart]);
   assert.deepEqual(left, { decision: 'skip', targetStepId: null, title: 'Checkout', instruction: 'Walk the checkout to the payment page' });

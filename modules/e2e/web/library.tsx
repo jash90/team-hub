@@ -457,7 +457,7 @@ export function SaveToLibraryDialog({ run, projectKey, steps, onClose }: { run: 
                 key={step.index}
                 step={step}
                 similar={similar[index]}
-                alike={alikeInSave(similar[index], steps)}
+                alike={alikeInSave(similar, index, steps)}
                 known={known}
                 decision={decisions[step.index] ?? defaultDecision(step, similar[index])}
                 onChange={(decision) => setDecisions((earlier) => ({ ...earlier, [step.index]: decision }))}

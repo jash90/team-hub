@@ -794,17 +794,18 @@ Tests page, and the save dialog of an exploration's report).
   dialog asks `similar` and proposes, per step, "Use the existing step" (the most alike, or the
   login step for a step that types an account's password), "Merge" (an editable text, prefilled
   from the step merged into, becomes its new version, with the same secret warnings as the editor)
-  or "Save as new" (when nothing is alike). A step alike one before it in the same save says so
-  ("Like step N of this save (P% alike)…") and can be left out ("Leave it out": nothing is sent for
-  it; the dialog saves at least one step).
+  or "Save as new" (when nothing is alike). A step alike another of the same save, before or after
+  it, says so ("Like step N of this save (P% alike)…"), both of the two do, and either can be left
+  out ("Leave it out": nothing is sent for it; the dialog saves at least one step).
   `POST /runs/{id}/library-steps` `[{ stepIndex, decision: existing|merge|new, targetStepId?,
   title?, instruction?, targetVersion? }]` reads the steps from the run's `explore` record (the run must be an
   exploration, `model::IS_EXPLORATION`, and each step must have passed) and saves them all in one
   transaction: one that cannot be saved (a target of another project, a merge without its text, a
   step chosen twice) saves none. A merge's `targetVersion` is the `version` of the step merged into
   as `similar` found it, which the dialog sends: once another version is saved meanwhile, the save
-  is refused with the same 409 as a change of the step ("This step was changed meanwhile…"), and
-  nothing of it is kept; a merge earlier in the same request is no change of it, and left out the
+  is refused with a 409 that names the step of the exploration and the step merged into, by its
+  title now ("Step N is merged into "…", which was changed meanwhile and is at version V now: open
+  the dialog again…"), and nothing of it is kept; a merge earlier in the same request is no change of it, and left out the
   text goes over the latest. A step saved as new whose folded title and instruction are those of
   a step the library has (one saved earlier in the same request included: an exploration that
   repeats a step, or two people saving the same exploration at once) is not saved again; that step

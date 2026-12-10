@@ -1071,8 +1071,8 @@ fn text_of<'a>(step: &'a Value, field: &str) -> &'a str {
 /// as new that says what a step of the library already says (folded title and instruction alike,
 /// one saved earlier in the same request included) is not saved again: that step is used, and the
 /// answer says `existing`. A merge written over a version of its step that is no longer the latest
-/// (`target_version`) is refused (`over_latest`); a merge earlier in the same request is no change
-/// of it.
+/// (`target_version`) is refused, naming the step of the exploration and the step merged into; a
+/// merge earlier in the same request is no change of it.
 pub fn save_from_run(app: &App, user: &AuthUser, run_id: Id, choices: &[E2eLibraryStepChoice]) -> ApiResult<E2eLibraryFromRun> {
     if choices.is_empty() {
         return Err(ApiError::bad_request(NOTHING_CHOSEN));
@@ -1101,7 +1101,8 @@ pub fn save_from_run(app: &App, user: &AuthUser, run_id: Id, choices: &[E2eLibra
         let secrets = Secrets::of_project(tx.app(), tx, project_id)?;
         let said = |title: &str, instruction: &str| (fold(title), fold(instruction));
         let steps = steps_of(tx, project_id)?;
-        let versions: HashMap<Id, i64> = steps.iter().map(|step| (step.id, step.version)).collect();
+        // Each step's version and title as they were before this save: a merge earlier in it is no change.
+        let before: HashMap<Id, (i64, String)> = steps.iter().map(|step| (step.id, (step.version, step.title.clone()))).collect();
         let mut library: Vec<(Id, (String, String))> = steps.into_iter().map(|step| (step.id, said(&step.title, &step.instruction))).collect();
         let mut outcome = E2eLibraryFromRun { saved: Vec::new(), notices: Vec::new() };
 
@@ -1117,7 +1118,14 @@ pub fn save_from_run(app: &App, user: &AuthUser, run_id: Id, choices: &[E2eLibra
                 E2eLibraryDecision::Existing => (target_in(tx, project_id, choice.target_step_id)?, E2eLibraryDecision::Existing),
                 E2eLibraryDecision::Merge => {
                     let target = target_in(tx, project_id, choice.target_step_id)?;
-                    over_latest(choice.target_version, versions.get(&target).copied().unwrap_or_default())?;
+                    match (choice.target_version, before.get(&target)) {
+                        (Some(version), Some((latest, title))) if version != *latest => {
+                            return Err(ApiError::conflict(format!(
+                                "Step {index} is merged into \"{title}\", which was changed meanwhile and is at version {latest} now: open the dialog again and merge into that version"
+                            )));
+                        }
+                        _ => {}
+                    }
                     let (Some(title), Some(instruction)) = (&choice.title, &choice.instruction) else {
                         return Err(ApiError::bad_request(MERGE_NEEDS_TEXT));
                     };

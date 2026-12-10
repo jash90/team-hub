@@ -1314,6 +1314,8 @@ export const patterns: Record<string, string> = {
     'Opis scenariusza nie może zawierać hasła konta testowego {account}: napisz opis bez niego',
   'This step was changed meanwhile and is at version {version} now: read it again and make the change over that version':
     'Ktoś w międzyczasie zmienił ten krok i ma on teraz wersję {version}: wczytaj go ponownie i wprowadź zmianę na tej wersji',
+  'Step {index} is merged into "{title}", which was changed meanwhile and is at version {version} now: open the dialog again and merge into that version':
+    'Krok {index} jest scalany z krokiem „{title}”, który ktoś w międzyczasie zmienił i który ma teraz wersję {version}: otwórz okno ponownie i scal go z tą wersją',
   'A scenario has at most {max} steps': 'Scenariusz ma najwyżej {max} kroków',
   'The library of a project holds at most {max} scenarios': 'Biblioteka projektu mieści najwyżej {max} scenariuszy',
   'Step {position} is not in the library of this project': 'Kroku {position} nie ma w bibliotece tego projektu',

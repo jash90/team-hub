@@ -198,13 +198,27 @@ export function matchesSearch(step: Pick<E2eLibraryStep, 'title' | 'instruction'
     .every((word) => text.includes(word));
 }
 
-/** The steps of the same save a step is alike, by their number in the exploration, most alike first (`alikeInRequest`, which counts from 0 in the order the steps were sent). */
-export function alikeInSave(similar: E2eLibrarySimilar | undefined, steps: readonly Pick<ExploreStep, 'index'>[]): { index: number; score: number }[] {
-  return (similar?.alikeInRequest ?? []).flatMap((alike) => {
-    const step = steps[alike.index];
+/**
+ * The steps of the same save the step at position `at` is alike, before or after it, by their number
+ * in the exploration, most alike first. The server lists only the ones before a step
+ * (`alikeInRequest`, which counts from 0 in the order the steps were sent); a step after it that
+ * lists this one is alike it too, so either of the two can be the one left out.
+ */
+export function alikeInSave(similar: readonly (E2eLibrarySimilar | undefined)[], at: number, steps: readonly Pick<ExploreStep, 'index'>[]): { index: number; score: number }[] {
+  const earlier = (similar[at]?.alikeInRequest ?? []).map((alike) => ({ position: alike.index, score: alike.score }));
+  const later = similar.flatMap((other, position) => {
+    const alike = position > at ? other?.alikeInRequest.find((candidate) => candidate.index === at) : undefined;
 
-    return step ? [{ index: step.index, score: alike.score }] : [];
+    return alike ? [{ position, score: alike.score }] : [];
   });
+
+  return [...earlier, ...later]
+    .flatMap(({ position, score }) => {
+      const step = steps[position];
+
+      return step ? [{ index: step.index, score }] : [];
+    })
+    .sort((a, b) => b.score - a.score || a.index - b.index);
 }
 
 /** What a save sends: a choice for each step not left out. */
