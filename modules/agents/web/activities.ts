@@ -62,3 +62,28 @@ export function activityChange(activity: AgentActivity, provider: AgentProvider 
 export function fallbackPhrase(entry: AgentActivityModel): string | null {
   return entry.fallsBack ? '{provider} has no key any more, so this uses the organization’s default: {model}.' : null;
 }
+
+/**
+ * Whether the server takes runs now, over the kinds it is allowed to carry out (TEAM-12): `ready`
+ * while one of them can be (its provider has a key and the month's cap is not spent),
+ * `cap_reached` when the cap stops kinds that have a key, `no_key` when none has a provider with
+ * a key. `serverStatus` describes the organization's default alone, which an organization whose
+ * activities all have a provider of their own need not have set.
+ */
+export function serverState(settings: AgentSettings): 'ready' | 'no_key' | 'cap_reached' {
+  const entries = settings.serverKinds.flatMap((kind) => {
+    const activity = activityOfKind(kind);
+
+    return activity === null ? [] : [activityEntry(settings, activity)];
+  });
+
+  if (entries.length === 0) {
+    return settings.serverStatus === 'ready' || settings.serverStatus === 'cap_reached' ? settings.serverStatus : 'no_key';
+  }
+
+  if (entries.some((entry) => entry.ready)) {
+    return 'ready';
+  }
+
+  return entries.some((entry) => settings.providers.some((provider) => provider.id === entry.effectiveProvider && provider.keyConfigured)) ? 'cap_reached' : 'no_key';
+}

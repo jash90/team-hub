@@ -20,7 +20,7 @@ import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
 
-import { ACTIVITIES, activityChange, activityEntry, assignableProviders, fallbackPhrase } from './activities.ts';
+import { ACTIVITIES, activityChange, activityEntry, assignableProviders, fallbackPhrase, serverState } from './activities.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { hasCatalog } from './models.ts';
 import { BASE, RunnerLine, kindLabel, proposalLabel, useAgentSettings, useProviderModels } from './runs.tsx';
@@ -180,11 +180,11 @@ export function AgentsSettings() {
 const SERVER_KINDS: AgentRunKind[] = ['refine', 'breakdown', 'summarize', 'triage', 'custom', 'intake'];
 
 function statusText(settings: AgentSettings): string {
-  if (settings.serverStatus === 'no_key') {
+  if (serverState(settings) === 'no_key') {
     return t('No model key is set, so runs for the server wait in the queue.');
   }
 
-  if (settings.serverStatus === 'cap_reached') {
+  if (serverState(settings) === 'cap_reached') {
     return t('This month’s spending cap is used up; the server takes no more runs until next month or a higher cap.');
   }
 
@@ -260,7 +260,7 @@ function ServerSettings() {
     <SettingsCard
       title={t('The server’s own agent')}
       lead={t('Work that needs no repository (refining a description, breaking an issue down, summarising, triage) is done by the server itself, with a model of the provider chosen here. It only ever proposes; people decide.')}
-      action={<Tag tone={data.serverStatus === 'ready' ? 'green' : 'amber'}>{data.serverStatus === 'ready' ? t('ready for runs') : t('not taking runs')}</Tag>}
+      action={<Tag tone={serverState(data) === 'ready' ? 'green' : 'amber'}>{serverState(data) === 'ready' ? t('ready for runs') : t('not taking runs')}</Tag>}
     >
       <p className="muted settings-lead">
         {statusText(data)} {t('Spent this month: {spent}', { spent: dollars(data.spentThisMonthUsd) })}

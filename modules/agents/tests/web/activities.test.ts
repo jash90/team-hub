@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import type { AgentSettings } from '../../../../web/src/bindings/AgentSettings.ts';
 import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
 import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
-import { ACTIVITIES, activityChange, activityEntry, activityOfKind, activityProvider, assignableProviders, fallbackPhrase } from '../../web/activities.ts';
+import { ACTIVITIES, activityChange, activityEntry, activityOfKind, activityProvider, assignableProviders, fallbackPhrase, serverState } from '../../web/activities.ts';
 import { refreshPhrase } from '../../web/models.ts';
 import { polish } from '../../web/pl.ts';
 
@@ -130,4 +130,23 @@ test('what the server says of an activity’s provider comes out in Polish', () 
     'Organizacja nie ma klucza dostawcy OpenAI, więc żadna czynność nie może go używać; najpierw dodaj jego klucz',
   );
   assert.equal(server.translate("OpenAI has no key any more, so the organization's default model is used"), 'Dostawca OpenAI nie ma już klucza, więc używam domyślnego modelu organizacji');
+});
+
+test('the server takes runs while one of its kinds has a provider with a key, though the default has none', () => {
+  const kinds = (change: (entry: AgentSettings['activityModels'][number]) => Partial<AgentSettings['activityModels'][number]>) =>
+    settings().activityModels.map((entry) => ({ ...entry, ...change(entry) }));
+  // OpenAI alone has a key, and every activity is given it: the default's "no key" is not the server's.
+  const providers = settings().providers.map((provider) => (provider.id === 'anthropic' ? { ...provider, keyConfigured: false } : provider));
+  const onOpenai = settings({ keyConfigured: false, serverStatus: 'no_key', providers, activityModels: kinds(() => ({ provider: 'openai', effectiveProvider: 'openai', effectiveModel: 'gpt-6.2-sol' })) });
+  assert.equal(serverState(onOpenai), 'ready');
+
+  // The cap stops them; with no provider of theirs keyed, there is no key.
+  assert.equal(serverState({ ...onOpenai, activityModels: kinds(() => ({ provider: 'openai', effectiveProvider: 'openai', ready: false })) }), 'cap_reached');
+  assert.equal(serverState(settings({ keyConfigured: false, serverStatus: 'no_key', providers, activityModels: kinds(() => ({ ready: false })) })), 'no_key');
+  // A kind the server does not take does not count.
+  const onlyExplore = kinds((entry) => (entry.activity === 'explore' ? { provider: 'openai', effectiveProvider: 'openai' } : { ready: false }));
+  assert.equal(serverState(settings({ keyConfigured: false, serverStatus: 'no_key', providers, activityModels: onlyExplore })), 'no_key');
+  // With no kind turned on, the default's status stands.
+  assert.equal(serverState(settings({ serverKinds: [], serverStatus: 'cap_reached' })), 'cap_reached');
+  assert.equal(serverState(settings()), 'ready');
 });

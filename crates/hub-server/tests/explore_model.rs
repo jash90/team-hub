@@ -579,3 +579,49 @@ async fn explorations_may_have_a_provider_and_model_of_their_own_charged_at_its_
     let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
     assert_eq!((&claimed["model"]["provider"], &claimed["model"]["model"], &claimed["model"]["apiKey"]), (&json!("anthropic"), &json!("claude-sonnet-5-5"), &json!(KEY)));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn explorations_on_a_provider_of_their_own_are_held_to_the_cap_though_the_default_has_no_key() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    // Only OpenAI has a key; Anthropic, the default, has none. Explorations are given OpenAI (TEAM-12).
+    admin
+        .put(
+            "/api/m/agents/settings",
+            json!({ "exploreKeyToRunners": true, "providers": [{ "id": "openai", "apiKey": OPENAI_KEY }], "activityModels": [{ "activity": "explore", "provider": "openai" }] }),
+        )
+        .await;
+    explore(&mut dev, json!({ "model": "gpt-6-luna" })).await;
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!((&claimed["model"]["provider"], &claimed["model"]["model"], &claimed["model"]["apiKey"]), (&json!("openai"), &json!("gpt-6-luna"), &json!(OPENAI_KEY)));
+
+    // The cap is spent: no exploration starts with OpenAI's key, though the default has none to spend.
+    admin.put("/api/m/agents/settings", json!({ "monthlyCapUsd": 0.0 })).await;
+    let (status, message) = refused(&mut dev, json!({ "kind": "explore", "goal": GOAL })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(message.starts_with("The organization has spent this month's budget for the model"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tests_made_from_an_exploration_are_verified_with_the_provider_and_model_of_explorations() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    admin
+        .put(
+            "/api/m/agents/settings",
+            json!({ "apiKey": KEY, "exploreKeyToRunners": true, "providers": [{ "id": "openai", "apiKey": OPENAI_KEY }],
+                    "activityModels": [{ "activity": "explore", "provider": "openai", "model": "gpt-6-luna" }] }),
+        )
+        .await;
+    let explored = explore(&mut dev, json!({})).await["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await["job"]["id"], explored);
+    let mut record: Value = serde_json::from_str(&report(&[])).unwrap();
+    record["run"]["explore"]["steps"] = json!([{ "index": 1, "title": "Cart quantities", "instruction": "Change the quantities in the cart", "status": "passed",
+                                                 "startedAt": "2026-12-08T10:00:10.000Z", "durationMs": 19000 }]);
+    let run = deliver(&mut runner, explored, &record.to_string()).await["run"]["id"].as_i64().unwrap();
+
+    // The tests made from it go by the same activity: OpenAI's key and Luna, not the default's.
+    let job = dev.post(&format!("/api/m/e2e/runs/{run}/scenarios"), json!({ "steps": [1] })).await["job"]["id"].as_i64().unwrap();
+    let claimed = runner.post("/api/m/e2e/jobs/claim", scenarios_claim("darias-laptop")).await;
+    assert_eq!((claimed["job"]["id"].as_i64(), claimed["job"]["kind"].as_str()), (Some(job), Some("scenarios")));
+    assert_eq!((&claimed["model"]["provider"], &claimed["model"]["model"], &claimed["model"]["apiKey"]), (&json!("openai"), &json!("gpt-6-luna"), &json!(OPENAI_KEY)));
+    assert_eq!(claimed["job"]["modelProvider"], "openai");
+}
