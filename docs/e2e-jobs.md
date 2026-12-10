@@ -1320,7 +1320,10 @@ wynik" (one of the scenario's steps, "Ostatni krok" by default). The pure compar
   server's log and threads are set up. Its limits (`compare_process::LIMITS`):
   - **memory: 2 GB of address space** (`RLIMIT_AS`, soft and hard, which the child sets on itself
     before it reads the files). An allocation past it fails and the child aborts: "The files could
-    not be compared: reading them needed more than 2048 MB of memory". 2 GB leaves room for what the
+    not be compared: reading them needed more than 2048 MB of memory". Some allocations may fail
+    without an abort (`try_reserve`: lopdf then reads on with a stream cut short), so the binary's
+    global allocator notes every one that fails (`WatchedAllocator`), and a child that saw one gives
+    the same answer, whatever it compared. 2 GB leaves room for what the
     budgets above let a comparison legitimately hold at once (the two files, up to 100 MB and 25 MB;
     two 50-megapixel images decoded to RGBA, some 400 MB with their decoding; PDF and ZIP content
     within their 500 MB budgets) and stops a PDF whose object streams lopdf would decode to many

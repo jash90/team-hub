@@ -12,6 +12,9 @@ use flate2::Compression;
 use hub_mod_e2e::compare::{Comparison, Outcome, MAX_PDF_STREAM_BYTES};
 use hub_mod_e2e::compare_process::{self, Child, Limits, LIMITS};
 
+#[global_allocator]
+static ALLOCATOR: compare_process::WatchedAllocator = compare_process::WatchedAllocator;
+
 /// The child process of the tests here.
 #[test]
 fn compare_child() {

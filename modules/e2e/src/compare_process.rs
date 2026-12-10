@@ -9,7 +9,10 @@
 //!   JSON line on its stdin, and answers the `Comparison` as one JSON line on its stdout;
 //! - before it reads the files, the child limits its own address space to `LIMITS.memory_bytes`
 //!   (`RLIMIT_AS`, on Linux only: macOS does not enforce it), so a file that needs more makes an
-//!   allocation fail and the child abort; the server kills a child that has not answered within
+//!   allocation fail. Most make the child abort; a few are allowed to fail (`try_reserve`), and lopdf
+//!   reads on with what it has after one (a stream it decodes stops short). So the child's allocator
+//!   notes every allocation that fails (`WatchedAllocator`), and a child that saw one answers that it
+//!   ran out of memory whatever it compared. The server kills a child that has not answered within
 //!   `LIMITS.time`;
 //! - a child that is killed, aborts, exits with an error or answers what cannot be read makes the
 //!   comparison `Unreadable`, saying which of these it was. A reader that panics in the child is
@@ -23,10 +26,12 @@
 //! (`Child::test_harness`, `use_child`). Its harness prints a line before the test runs, so the answer
 //! is the last line of the child's stdout.
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -54,6 +59,50 @@ const ALLOCATION_FAILED: &[u8] = b"memory allocation of ";
 
 pub const READER_FAILED: &str = "The files could not be compared: reading one of them failed";
 const NOT_STARTED: &str = "The files could not be compared: the comparison could not be started";
+
+fn out_of_memory(memory_bytes: u64) -> Comparison {
+    Comparison::unreadable(format!("The files could not be compared: reading them needed more than {} MB of memory", memory_bytes / (1024 * 1024)))
+}
+
+/// Whether an allocation of this process has failed (`WatchedAllocator`).
+static ALLOCATION_FAILED_HERE: AtomicBool = AtomicBool::new(false);
+
+/// The system's allocator, noting when an allocation fails: the global allocator of any program that
+/// may be the child (the server's binary; the test binaries that run as the child), so that the child
+/// can tell an allocation that failed quietly (`try_reserve`) under its memory limit.
+pub struct WatchedAllocator;
+
+fn noted(pointer: *mut u8) -> *mut u8 {
+    if pointer.is_null() {
+        ALLOCATION_FAILED_HERE.store(true, Ordering::Relaxed);
+    }
+
+    pointer
+}
+
+// SAFETY: every call goes to `System` as it came; only a null result is noted.
+unsafe impl GlobalAlloc for WatchedAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        noted(unsafe { System.alloc(layout) })
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        noted(unsafe { System.alloc_zeroed(layout) })
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(pointer, layout) }
+    }
+
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        noted(unsafe { System.realloc(pointer, layout, new_size) })
+    }
+}
+
+/// The allocator of the lib's own test binary, which runs as the child of its tests.
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: WatchedAllocator = WatchedAllocator;
 
 /// The memory and the time one comparison may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,10 +258,7 @@ fn answer(finished: Option<bool>, stdout: &[u8], stderr: &[u8], limits: Limits) 
     match finished {
         None => Comparison::unreadable(format!("The files could not be compared: comparing them took longer than {} seconds", limits.time.as_secs_f64())),
         Some(true) => last_line(stdout).and_then(parsed).unwrap_or_else(|| Comparison::unreadable(READER_FAILED)),
-        Some(false) if stderr.windows(ALLOCATION_FAILED.len()).any(|window| window == ALLOCATION_FAILED) => Comparison::unreadable(format!(
-            "The files could not be compared: reading them needed more than {} MB of memory",
-            limits.memory_bytes / (1024 * 1024)
-        )),
+        Some(false) if stderr.windows(ALLOCATION_FAILED.len()).any(|window| window == ALLOCATION_FAILED) => out_of_memory(limits.memory_bytes),
         Some(false) => Comparison::unreadable(READER_FAILED),
     }
 }
@@ -257,6 +303,8 @@ pub fn serve() -> i32 {
         (Ok(expected), Ok(actual)) => guarded(|| compare::compare_download(&expected, &actual, &request.actual_name, request.masked)),
         _ => Comparison::unreadable(READER_FAILED),
     };
+    // What was read after an allocation that failed quietly may be cut short: none of it counts.
+    let comparison = if ALLOCATION_FAILED_HERE.load(Ordering::Relaxed) { out_of_memory(request.memory_bytes) } else { comparison };
     let answer = Answer { outcome: comparison.outcome.as_str().to_string(), differences: comparison.differences };
     let Ok(mut line) = serde_json::to_vec(&answer) else { return 4 };
     line.push(b'\n');
@@ -377,7 +425,9 @@ mod tests {
     fn a_child_that_cannot_be_started_makes_the_files_unreadable() {
         let child = Child::program("/no/such/team-hub");
         let file = std::env::temp_dir();
+        let comparison = compare_in(&child, LIMITS, &file, &file, "x", false);
 
-        assert_eq!(compare_in(&child, LIMITS, &file, &file, "x", false), Comparison::unreadable(NOT_STARTED));
+        // Where the system tells it (macOS); on Linux the child may only fail once started.
+        assert!([Comparison::unreadable(NOT_STARTED), Comparison::unreadable(READER_FAILED)].contains(&comparison), "{comparison:?}");
     }
 }
