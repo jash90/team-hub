@@ -7,7 +7,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use hub_mod_e2e::library::{Boilerplate, ScoredText};
+use hub_mod_e2e::library::{similarity, Boilerplate, ScoredText, NEAR_COPY_AT_LEAST};
 
 /// The system's allocator, counting the allocations made on each thread.
 struct Counting;
@@ -41,12 +41,16 @@ fn allocations() -> usize {
 
 #[test]
 fn scoring_two_texts_made_ready_allocates_nothing() {
-    // A project's wording in every text, and words of each text's own.
+    // A project's wording in every text, and words of each text's own: most pairs are told apart
+    // without the wording, which is the way that made sets of their own for every pair, and some
+    // are near copies.
+    let own = ["cart", "checkout", "invoice", "quantity", "coupon", "orders", "profile", "language", "shipping", "refund", "discount", "warehouse"];
     let texts: Vec<(String, String)> = (0..60)
         .map(|n| {
+            let (a, b, c) = (own[n % 12], own[(n / 12 * 5 + n + 3) % 12], own[(n * 7 + 1) % 12]);
             (
-                format!("Check report {n} in the admin panel"),
-                format!("Open the page https://shop.example.com/admin, upload the sample file number {n}, click save and check that the downloaded file {} is right", n * 7),
+                format!("Check the {a} {b} report {n}"),
+                format!("Open the page https://shop.example.com/admin, upload the sample file, click save, then fill in the {a} and {c} fields of order {n}"),
             )
         })
         .collect();
@@ -65,4 +69,17 @@ fn scoring_two_texts_made_ready_allocates_nothing() {
     assert_eq!(made, 0, "{made} allocations to score {} pairs", ready.len() * ready.len());
     // Each text is like itself, and the pairs were scored.
     assert!(total >= ready.len() as f64, "{total}");
+
+    // Both ways out of the scoring were taken: near copies scored as they are, and pairs scored
+    // without the project's wording.
+    let (mut near, mut told) = (0, 0);
+    for (a, (a_title, a_instruction)) in ready.iter().zip(&texts) {
+        for (b, (b_title, b_instruction)) in ready.iter().zip(&texts) {
+            let whole = similarity(a_title, a_instruction, b_title, b_instruction);
+            near += usize::from(whole >= NEAR_COPY_AT_LEAST);
+            told += usize::from(whole < NEAR_COPY_AT_LEAST && boilerplate.score(a, b) != whole);
+        }
+    }
+    let pairs = ready.len() * ready.len();
+    assert!(near > ready.len() && 2 * told > pairs, "{pairs} pairs: {near} near copies, {told} told apart without the wording");
 }
