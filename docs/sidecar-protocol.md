@@ -99,7 +99,7 @@ has none of its own to give; a subreaper needs no privilege.
 The keeper is not a copy of the core for the length of the turn (TEAM-98): right after it has
 forked the helper it executes the core's own binary again (`/proc/self/exe`, named
 `team-hub-keeper`, with nothing in its environment but `TEAM_HUB_KEEPER=<core> <helper>
-<report>`). An entry that every binary with the core runs before `main` (`KEEPER_ENTRY`, an
+<report>` and the core's own `LD_LIBRARY_PATH`, if it has one, for the loader). An entry that every binary with the core runs before `main` (`KEEPER_ENTRY`, an
 `.init_array` function, so the test binaries and the desktop app have it as well as
 `hub-runner`) sees that variable and runs the keeper, never `main`; a process given the
 variable that is not a keeper the core executed exits with 1. Where the exec fails (no

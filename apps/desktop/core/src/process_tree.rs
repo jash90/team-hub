@@ -127,9 +127,18 @@ fn keep_the_tree_for(command: &mut tokio::process::Command, core: libc::pid_t) -
     // here links it into every binary that can start a keeper, whatever the linker drops.
     std::hint::black_box(&KEEPER_ENTRY);
 
+    // The keeper's image is started by the same loader as the core's: a library path the core
+    // was given (an AppImage, a packaged build) is handed on, made here, before the fork.
+    let library_path = std::env::var_os("LD_LIBRARY_PATH").and_then(|path| {
+        let mut entry = b"LD_LIBRARY_PATH=".to_vec();
+
+        entry.extend_from_slice(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()));
+        std::ffi::CString::new(entry).ok()
+    });
+
     // SAFETY: `keeper::split` keeps to what may run after a fork of a multithreaded process.
     unsafe {
-        command.pre_exec(move || keeper::split(core, report));
+        command.pre_exec(move || keeper::split(core, report, library_path.as_deref()));
     }
 
     Ok(Keeper { read, write: Some(write) })
@@ -200,7 +209,7 @@ mod keeper {
     /// # Safety
     /// Only in a `pre_exec` closure: the process is a fresh fork. `report` is the writing end of
     /// the core's pipe for the helper's pid.
-    pub(super) unsafe fn split(core: pid_t, report: c_int) -> std::io::Result<()> {
+    pub(super) unsafe fn split(core: pid_t, report: c_int, library_path: Option<&std::ffi::CStr>) -> std::io::Result<()> {
         let mut waited: libc::sigset_t = std::mem::zeroed();
         let mut before: libc::sigset_t = std::mem::zeroed();
 
@@ -246,14 +255,14 @@ mod keeper {
         // the core's other work. The report stays open across the exec, to be written there.
         close_every_file_but(report);
         libc::fcntl(report, libc::F_SETFD, 0);
-        become_a_keeper_of_its_own(core, helper, report);
+        become_a_keeper_of_its_own(core, helper, report, library_path);
 
         keep(core, helper, report)
     }
 
     /// Executes this binary again as a keeper only, whose `entry` calls `keep` with the same
     /// three numbers. Returns only if the exec failed; the process then still is the fork.
-    unsafe fn become_a_keeper_of_its_own(core: pid_t, helper: pid_t, report: c_int) {
+    unsafe fn become_a_keeper_of_its_own(core: pid_t, helper: pid_t, report: c_int, library_path: Option<&std::ffi::CStr>) {
         let variable = Path::new()
             .text(&KEEPER_VARIABLE[..KEEPER_VARIABLE.len() - 1])
             .text(b"=")
@@ -262,9 +271,10 @@ mod keeper {
             .number(helper)
             .text(b" ")
             .number(report);
-        // Nothing of the core's environment: only what the keeper needs.
+        // Nothing of the core's environment (its key, say): only what the keeper needs, and the
+        // library path the loader may need to start the binary.
         let arguments: [*const libc::c_char; 2] = [NAME.as_ptr().cast(), std::ptr::null()];
-        let environment: [*const libc::c_char; 2] = [variable.as_ptr(), std::ptr::null()];
+        let environment: [*const libc::c_char; 3] = [variable.as_ptr(), library_path.map_or(std::ptr::null(), std::ffi::CStr::as_ptr), std::ptr::null()];
 
         libc::execve(THIS_BINARY.as_ptr().cast(), arguments.as_ptr(), environment.as_ptr());
     }
