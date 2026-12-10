@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from 'react';
 
 import { api } from '@/api.ts';
 import type { AgentModel } from '@/bindings/AgentModel.ts';
+import type { AgentModelsRefresh } from '@/bindings/AgentModelsRefresh.ts';
 import type { AgentProposal } from '@/bindings/AgentProposal.ts';
 import type { AgentProposalKind } from '@/bindings/AgentProposalKind.ts';
 import type { AgentProvider } from '@/bindings/AgentProvider.ts';
@@ -27,8 +28,9 @@ import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
 
+import { activityOfKind, activityProvider } from './activities.ts';
 import { ModelPicker } from './model-picker.tsx';
-import { catalogError, catalogSource, readCatalog } from './models.ts';
+import { catalogError, catalogSource, readCatalog, refreshPhrase } from './models.ts';
 
 export const BASE = '/api/m/agents';
 const SERVER_KINDS: AgentRunKind[] = ['refine', 'breakdown', 'summarize', 'triage', 'custom'];
@@ -140,6 +142,7 @@ function statusText(text: string): string {
   const patterns: [RegExp, (found: RegExpMatchArray) => string][] = [
     [/^Taken by (.+)$/, (found) => t('Taken by {name}', { name: found[1] === 'Server' ? t('Server') : found[1] })],
     [/^Reading the issue$/, () => t('Reading the issue')],
+    [/^(.+) has no key any more, so the organization's default model is used$/, (found) => t('{provider} has no key any more, so the organization’s default model is used', { provider: found[1] })],
     [/^Asking (.+) again \(step (\d+)\)$/, (found) => t('Asking {model} again (step {step})', { model: found[1], step: found[2] })],
     [/^Asking (.+)$/, (found) => t('Asking {model}', { model: found[1] })],
     [/^Proposed (.+)$/, (found) => t('Proposed: {what}', { what: what(found[1]) })],
@@ -205,11 +208,13 @@ export function useProviderModels(
   provider: AgentProvider | undefined,
   apiUrl: string | undefined,
   listed: AgentModel[],
-): { models: AgentModel[]; error: string | null; refresh: (() => void) | undefined; refreshing: boolean } {
+): { models: AgentModel[]; error: string | null; refresh: (() => void) | undefined; refreshing: boolean; note: string | null } {
   const source = catalogSource(provider, apiUrl);
   const live = source !== null;
   const catalog = useRemote(() => (live ? readCatalog(() => api.get<AgentModel[]>(`${BASE}/providers/${provider}/models`)) : Promise.resolve(null)), [source]);
   const [refreshing, run] = useBusy();
+  // What the last refresh found, for the source it was asked for (TEAM-12).
+  const [note, setNote] = useState<{ source: string | null; phrase: string | null } | null>(null);
   const current = useRef(source);
   current.current = source;
 
@@ -217,16 +222,25 @@ export function useProviderModels(
     const asked = source;
 
     void run(async () => {
-      const models = await readCatalog(() => api.get<AgentModel[]>(`${BASE}/providers/${provider}/models?refresh=true`));
+      const refreshed = await readCatalog(() => api.post<AgentModelsRefresh>(`${BASE}/providers/${provider}/models/refresh`));
 
       // Another provider or address may have been picked meanwhile: its own list stands.
       if (current.current === asked) {
-        catalog.set(models);
+        catalog.set(refreshed.models);
+        setNote({ source: asked, phrase: refreshPhrase(refreshed.outcome) });
       }
     });
   }
 
-  return { models: (live && catalog.data) || listed, error: live ? catalogError(catalog.data, catalog.error) : null, refresh: live ? refresh : undefined, refreshing };
+  const phrase = note !== null && note.source === source ? note.phrase : null;
+
+  return {
+    models: (live && catalog.data) || listed,
+    error: live ? catalogError(catalog.data, catalog.error) : null,
+    refresh: live ? refresh : undefined,
+    refreshing,
+    note: phrase === null ? null : t(phrase),
+  };
 }
 
 function money(amount: number): string {
@@ -311,7 +325,10 @@ function QueueNote({ run, settings }: { run: AgentRun; settings: AgentSettings |
     );
   }
 
-  if (settings.serverStatus === 'no_key') {
+  // The provider of this kind of run (TEAM-12) decides, not the organization's default.
+  const asks = activityProvider(settings, activityOfKind(run.kind) ?? 'custom');
+
+  if (!asks.provider.keyConfigured) {
     return (
       <p className="agents-hold">
         <Icon name="alert" size={14} />
@@ -320,7 +337,7 @@ function QueueNote({ run, settings }: { run: AgentRun; settings: AgentSettings |
     );
   }
 
-  if (settings.serverStatus === 'cap_reached') {
+  if (!asks.ready) {
     return (
       <p className="agents-hold">
         <Icon name="alert" size={14} />
@@ -1186,7 +1203,10 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
   const { user, userById } = useSession();
   const [instructions, setInstructions] = useState(preset.instructions ?? '');
   const [model, setModel] = useState<string | null>(null);
-  const offered = useProviderModels(inCode ? undefined : settings.data?.provider, settings.data?.apiUrl, settings.data?.models ?? []);
+  // The provider and model of this kind of run (TEAM-12): its own, or the organization's default.
+  const activity = activityOfKind(preset.kind);
+  const asks = settings.data && activity ? activityProvider(settings.data, activity) : undefined;
+  const offered = useProviderModels(inCode ? undefined : asks?.provider.id, asks?.provider.apiUrl, asks?.provider.models ?? []);
   const [repository, setRepository] = useState(repo);
   const [shared, setShared] = useState(false);
   // A runner's id when the run is sent to that one; null leaves it to the queue. Inside the
@@ -1292,25 +1312,26 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
           </>
         ) : (
           <>
-            {settings.data && (
-              <Field label={t('Model')}>
+            {asks && (
+              <Field label={t('Model')} hint={asks.provider.id === settings.data?.provider ? undefined : t('{provider}, as set for this activity in Settings → AI agents.', { provider: asks.provider.name })}>
                 <ModelPicker
-                  provider={settings.data.provider}
+                  provider={asks.provider.id}
                   models={offered.models}
                   value={model}
-                  orgDefault={settings.data.defaultModel}
+                  orgDefault={asks.model}
                   onChange={setModel}
                   onRefresh={offered.refresh}
                   refreshing={offered.refreshing}
+                  refreshNote={offered.note}
                   label={t('Model')}
                 />
                 {offered.error && <ErrorNote message={offered.error} />}
               </Field>
             )}
-            {settings.data && settings.data.serverStatus !== 'ready' && (
+            {settings.data && asks && !asks.ready && (
               <p className="agents-hold">
                 <Icon name="alert" size={14} />
-                {settings.data.serverStatus === 'no_key'
+                {!asks.provider.keyConfigured
                   ? t('The server has no model key yet, so the run will wait in the queue. An administrator sets one in Settings → AI agents.')
                   : t('This month’s spending cap is used up, so the run will wait in the queue until next month, or until an administrator raises the cap in Settings → AI agents.')}
               </p>

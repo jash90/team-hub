@@ -250,6 +250,7 @@ export const polish: Record<string, string> = {
   'service': 'usługa',
   'only what is sent to it': 'tylko to, co do niego wysłano',
   'Reading the issue': 'Czytam zadanie',
+  '{provider} has no key any more, so the organization’s default model is used': 'Dostawca {provider} nie ma już klucza, więc używam domyślnego modelu organizacji',
   'Asking {model} again (step {step})': 'Pytam model {model} ponownie (krok {step})',
   'Asking {model}': 'Pytam model {model}',
   'Proposed: {what}': 'Propozycja: {what}',
@@ -348,4 +349,17 @@ export const polish: Record<string, string> = {
   'Refresh prices': 'Odśwież ceny',
   'Refreshing…': 'Odświeżam…',
   Models: 'Modele',
+  // A provider and model per activity (TEAM-12), and what "Refresh prices" found.
+  'Model for each activity': 'Model dla czynności',
+  'Each activity asks the organization’s default unless it is given a provider and model of its own. Only a provider with a key can be given; a run that names a model still gets it.':
+    'Każda czynność korzysta z domyślnego modelu organizacji, chyba że dostanie własnego dostawcę i model. Można wybrać tylko dostawcę z kluczem; zlecenie, które wskazuje model, nadal go dostaje.',
+  'Organization’s default': 'Domyślny organizacji',
+  '{activity}: provider': '{activity}: dostawca',
+  '{activity}: model': '{activity}: model',
+  '{provider} has no key any more, so this uses the organization’s default: {model}.': 'Dostawca {provider} nie ma już klucza, więc ta czynność korzysta z domyślnego modelu organizacji: {model}.',
+  '{provider}, as set for this activity in Settings → AI agents.': '{provider}, jak ustawiono dla tej czynności w Ustawieniach → Agenci AI.',
+  'Prices refreshed just now': 'Ceny odświeżone przed chwilą',
+  'Prices were refreshed less than a minute ago; try again in a minute': 'Ceny odświeżono mniej niż minutę temu; spróbuj ponownie za minutę',
+  'Someone else is refreshing the prices right now; these are the latest kept': 'Ktoś inny właśnie odświeża ceny; to najnowsze zapisane',
+  'OpenRouter could not be reached; these are the prices kept from before': 'Nie udało się połączyć z OpenRouter; to ceny zapisane wcześniej',
 };

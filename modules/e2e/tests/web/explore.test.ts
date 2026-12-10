@@ -126,6 +126,24 @@ test('an exploration takes the organization’s model when an owner set a key, a
   assert.match(modelWarning(kept) ?? '', /not handed to runners: an owner allows it in Settings → AI agents/);
 });
 
+test('an exploration takes the provider and model an owner gave explorations, and falls back when its key is gone (TEAM-12)', () => {
+  const luna = { id: 'gpt-6-luna', name: 'GPT-6 Luna', inputPrice: 0.1, outputPrice: 0.5 };
+  const providers = agents.providers.map((provider) => (provider.id === 'openai' ? { ...provider, keyConfigured: true, models: [luna] } : provider));
+  const entry = { activity: 'explore' as const, provider: 'openai' as const, model: 'gpt-6-luna', effectiveProvider: 'openai' as const, effectiveModel: 'gpt-6-luna', fallsBack: false, ready: true };
+  const assigned = { ...agents, providers, activityModels: [entry] };
+
+  assert.deepEqual(organizationModel(assigned), { provider: 'OpenAI', models: [luna], defaultModel: 'gpt-6-luna' });
+  assert.equal(modelWarning(assigned), null);
+  // The default with no key does not stop explorations that have a provider with one.
+  assert.deepEqual(organizationModel({ ...assigned, keyConfigured: false, serverStatus: 'no_key' })?.provider, 'OpenAI');
+  // The cap holds for them all the same.
+  assert.match(modelWarning({ ...assigned, activityModels: [{ ...entry, ready: false }] }) ?? '', /spent this month’s budget for the model/);
+
+  // Its key removed: the server says it falls back to the organization's default, and so does the dialog.
+  const fallback = { ...agents, activityModels: [{ ...entry, effectiveProvider: 'anthropic' as const, effectiveModel: 'claude-sonnet-5-5', fallsBack: true }] };
+  assert.deepEqual(organizationModel(fallback), { provider: 'Anthropic', models: agents.models, defaultModel: 'claude-sonnet-5-5' });
+});
+
 test('a member starts an exploration once the app is set; until then an administrator is sent to set it', () => {
   assert.match(render(h(ExploreButton, { project: project('member'), settings })), /<button[^>]*>.*Explore the app<\/button>/);
   assert.doesNotMatch(render(h(ExploreButton, { project: project('member'), settings })), /disabled/);

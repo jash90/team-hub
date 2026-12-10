@@ -1,0 +1,133 @@
+// A provider and model per activity (TEAM-12): which activities the settings list, whom each asks,
+// what a change of one saves, the note when its provider lost its key, what "Refresh prices" says
+// in each case, and that every new phrase has its Polish.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import type { AgentSettings } from '../../../../web/src/bindings/AgentSettings.ts';
+import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
+import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
+import { ACTIVITIES, activityChange, activityEntry, activityOfKind, activityProvider, assignableProviders, fallbackPhrase } from '../../web/activities.ts';
+import { refreshPhrase } from '../../web/models.ts';
+import { polish } from '../../web/pl.ts';
+
+const server = serverTranslator(exact, patterns);
+
+const luna = { id: 'gpt-6-luna', name: 'GPT-6 Luna', inputPrice: 0.1, outputPrice: 0.5, contextLength: null, supportsTools: true, created: null, pricesAsOf: null };
+const sonnet = { ...luna, id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', inputPrice: 2, outputPrice: 10 };
+
+function settings(change: Partial<AgentSettings> = {}): AgentSettings {
+  return {
+    keyConfigured: true,
+    keyHint: null,
+    apiUrl: 'https://api.anthropic.com',
+    defaultModel: 'claude-sonnet-5-5',
+    models: [sonnet],
+    provider: 'anthropic',
+    providers: [
+      { id: 'anthropic', name: 'Anthropic', keyConfigured: true, keyHint: null, apiUrl: 'https://api.anthropic.com', defaultModel: 'claude-sonnet-5-5', models: [sonnet] },
+      { id: 'openai', name: 'OpenAI', keyConfigured: true, keyHint: null, apiUrl: 'https://api.openai.com/v1', defaultModel: 'gpt-6.2-sol', models: [luna] },
+      { id: 'openrouter', name: 'OpenRouter', keyConfigured: false, keyHint: null, apiUrl: 'https://openrouter.ai/api/v1', defaultModel: 'anthropic/claude-sonnet-5.5', models: [] },
+      { id: 'zai', name: 'Z.AI', keyConfigured: false, keyHint: null, apiUrl: 'https://api.z.ai/api/paas/v4', defaultModel: 'glm-5.4', models: [] },
+    ],
+    serverKinds: ['refine', 'summarize'],
+    monthlyCapUsd: null,
+    spentThisMonthUsd: 0,
+    serverStatus: 'ready',
+    exploreKeyToRunners: false,
+    activityModels: ACTIVITIES.map((activity) => ({ activity, provider: null, model: null, effectiveProvider: 'anthropic', effectiveModel: 'claude-sonnet-5-5', fallsBack: false, ready: true })),
+    ...change,
+  };
+}
+
+test('the activities are the server’s kinds of run and explorations; work in code is none of them', () => {
+  assert.deepEqual(ACTIVITIES, ['refine', 'breakdown', 'summarize', 'triage', 'custom', 'intake', 'explore']);
+  assert.equal(activityOfKind('summarize'), 'summarize');
+  assert.equal(activityOfKind('implement'), null);
+  assert.equal(activityOfKind('review'), null);
+});
+
+test('a run of an activity is offered the models of the activity’s provider, with its model as the default', () => {
+  const assigned = settings({
+    activityModels: settings().activityModels.map((entry) =>
+      entry.activity === 'summarize' ? { ...entry, provider: 'openai', model: 'gpt-6-luna', effectiveProvider: 'openai', effectiveModel: 'gpt-6-luna' } : entry,
+    ),
+  });
+  const summary = activityProvider(assigned, 'summarize');
+
+  assert.deepEqual([summary.provider.id, summary.provider.models, summary.model, summary.ready], ['openai', [luna], 'gpt-6-luna', true]);
+  assert.equal(activityProvider(assigned, 'refine').provider.id, 'anthropic', 'one left alone asks the default');
+  // A server from before TEAM-12 lists no activities: every one asks the default.
+  const older = { ...settings() } as Partial<AgentSettings>;
+  delete older.activityModels;
+  assert.deepEqual(activityEntry(older as AgentSettings, 'triage'), {
+    activity: 'triage',
+    provider: null,
+    model: null,
+    effectiveProvider: 'anthropic',
+    effectiveModel: 'claude-sonnet-5-5',
+    fallsBack: false,
+    ready: true,
+  });
+});
+
+test('only a provider with a key is offered, and the one assigned stays shown once its key is gone', () => {
+  const plain = activityEntry(settings(), 'custom');
+  assert.deepEqual(
+    assignableProviders(settings(), plain).map((provider) => provider.id),
+    ['anthropic', 'openai'],
+  );
+
+  const lost = { ...plain, provider: 'openrouter' as const, fallsBack: true };
+  assert.deepEqual(
+    assignableProviders(settings(), lost).map((provider) => provider.id),
+    ['anthropic', 'openai', 'openrouter'],
+  );
+  assert.equal(fallbackPhrase(plain), null);
+  assert.equal(polish[fallbackPhrase(lost) ?? ''].replace('{provider}', 'OpenRouter').replace('{model}', 'Anthropic · Claude Sonnet 5.5'), 'Dostawca OpenRouter nie ma już klucza, więc ta czynność korzysta z domyślnego modelu organizacji: Anthropic · Claude Sonnet 5.5.');
+});
+
+test('a change of one activity saves only it; the organization’s default takes no model', () => {
+  assert.deepEqual(activityChange('triage', 'openai', 'gpt-6-luna'), { activityModels: [{ activity: 'triage', provider: 'openai', model: 'gpt-6-luna' }] });
+  assert.deepEqual(activityChange('triage', 'openai', null), { activityModels: [{ activity: 'triage', provider: 'openai', model: null }] });
+  assert.deepEqual(activityChange('explore', null, 'gpt-6-luna'), { activityModels: [{ activity: 'explore', provider: null, model: null }] });
+});
+
+test('"Refresh prices" says what happened in each case, in Polish too', () => {
+  assert.equal(refreshPhrase('listed'), null, 'a provider’s own list is never fetched');
+
+  for (const outcome of ['fetched', 'throttled', 'busy', 'unreachable'] as const) {
+    const phrase = refreshPhrase(outcome);
+    assert.ok(phrase && polish[phrase], `${outcome}: ${phrase}`);
+  }
+
+  assert.match(refreshPhrase('throttled') ?? '', /less than a minute ago/);
+  assert.match(refreshPhrase('unreachable') ?? '', /could not be reached/);
+  assert.match(refreshPhrase('busy') ?? '', /Someone else/);
+});
+
+test('the activities section and the run dialog use the activity’s provider, and every new phrase has its Polish', () => {
+  const settingsSource = readFileSync(new URL('../../web/settings.tsx', import.meta.url), 'utf8');
+  const section = settingsSource.slice(settingsSource.indexOf('function ActivityModels'), settingsSource.indexOf('/** Runners: the programs'));
+  const phrases = [...section.matchAll(/\bt\('((?:[^'\\]|\\.)+)'/g)].map((match) => match[1].replace(/\\'/g, "'"));
+
+  assert.ok(phrases.includes('Model for each activity') && phrases.includes('Organization’s default'), `${phrases}`);
+  assert.deepEqual(phrases.filter((phrase) => !(phrase in polish)), []);
+  assert.equal(polish['Model for each activity'], 'Model dla czynności');
+  assert.equal(polish['Organization’s default'], 'Domyślny organizacji');
+
+  const runs = readFileSync(new URL('../../web/runs.tsx', import.meta.url), 'utf8');
+  const dialog = runs.slice(runs.indexOf('export function StartDialog'), runs.indexOf('export function RunnerLine'));
+  assert.match(dialog, /activityProvider\(settings\.data, activity\)/);
+  assert.match(dialog, /provider=\{asks\.provider\.id\}/);
+  assert.match(readFileSync(new URL('../../web/intake.tsx', import.meta.url), 'utf8'), /activityProvider\(server, 'intake'\)/);
+});
+
+test('what the server says of an activity’s provider comes out in Polish', () => {
+  assert.equal(
+    server.translate('OpenAI has no key in this organization, so no activity can use it; add its key first'),
+    'Organizacja nie ma klucza dostawcy OpenAI, więc żadna czynność nie może go używać; najpierw dodaj jego klucz',
+  );
+  assert.equal(server.translate("OpenAI has no key any more, so the organization's default model is used"), 'Dostawca OpenAI nie ma już klucza, więc używam domyślnego modelu organizacji');
+});

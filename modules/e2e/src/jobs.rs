@@ -381,13 +381,20 @@ fn checked_session(text: &str) -> ApiResult<String> {
     Ok(text.to_string())
 }
 
-/// The model an exploration names, checked against the organization's model (`App::org_model`):
+/// The activity whose provider and model an owner may set apart from the organization's default
+/// (`App::org_model_for`, TEAM-12): every job handed the organization's model goes by it (an
+/// exploration, the tests made from one, a scenario's run), so the model checked when a job is
+/// asked for is the one its runner is handed.
+pub(crate) const MODEL_ACTIVITY: &str = "explore";
+
+/// The model an exploration names, checked against the organization's model for explorations
+/// (`App::org_model_for`):
 /// one of its provider's models, where that list is known, and only when there is a key to ask it
 /// with. None leaves it to the provider's default, or to the suite when there is no key. An
 /// organization that has spent its month's budget starts no exploration with its key.
 pub(crate) fn checked_model(tx: &Tx, org_id: Id, named: Option<&str>) -> ApiResult<Option<String>> {
     let named = tidy(named, 200);
-    let Some(org) = tx.app().org_model(tx, org_id)? else {
+    let Some(org) = tx.app().org_model_for(tx, org_id, MODEL_ACTIVITY)? else {
         return match named {
             Some(_) => Err(ApiError::bad_request(NO_MODEL_KEY)),
             None => Ok(None),
@@ -731,7 +738,7 @@ struct RunnerModel {
 fn hand_model(app: &App, user: &AuthUser, runner: &Presence, project_id: Id, job: &E2eJob) -> ApiResult<Option<RunnerModel>> {
     app.write(user.actor(), |tx| {
         let org_id = hub_app::services::orgs::project_org(tx, project_id)?;
-        let Some(org) = tx.app().org_model(tx, org_id)? else { return Ok(None) };
+        let Some(org) = tx.app().org_model_for(tx, org_id, MODEL_ACTIVITY)? else { return Ok(None) };
         let Some(api_key) = org.api_key.clone() else { return Ok(None) };
 
         if org.cap_reached {

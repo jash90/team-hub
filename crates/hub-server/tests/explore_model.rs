@@ -520,3 +520,62 @@ async fn the_tests_made_from_an_exploration_are_verified_with_the_organizations_
     assert!((spent - 1.052).abs() < 1e-9, "{spent}");
     assert!(every_text(&app).iter().all(|text| !text.contains(KEY)), "the key is stored nowhere");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn explorations_may_have_a_provider_and_model_of_their_own_charged_at_its_prices_and_fall_back_when_its_key_goes() {
+    let Scene { app, mut admin, mut dev, mut runner } = scene().await;
+    // Anthropic stays the organization's default; explorations are given OpenAI's GPT-6.2 Sol (TEAM-12).
+    let saved = admin
+        .put(
+            "/api/m/agents/settings",
+            json!({ "apiKey": KEY, "exploreKeyToRunners": true, "providers": [{ "id": "openai", "apiKey": OPENAI_KEY }],
+                    "activityModels": [{ "activity": "explore", "provider": "openai", "model": "gpt-6.2-sol" }] }),
+        )
+        .await;
+    let explore_entry = |settings: &Value| settings["activityModels"].as_array().unwrap().iter().find(|entry| entry["activity"] == "explore").cloned().unwrap();
+    assert_eq!(saved["provider"], "anthropic");
+    assert_eq!(
+        (explore_entry(&saved)["effectiveProvider"].clone(), explore_entry(&saved)["effectiveModel"].clone(), explore_entry(&saved)["fallsBack"].clone()),
+        (json!("openai"), json!("gpt-6.2-sol"), json!(false))
+    );
+
+    // A job is checked against the models of the provider of explorations, not the default's.
+    let (status, message) = refused(&mut dev, json!({ "kind": "explore", "goal": GOAL, "model": "claude-opus-5-5" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.starts_with("claude-opus-5-5 is not one of the models of OpenAI"), "{message}");
+
+    // The job's own choice wins over the activity's model; without one the activity's model goes.
+    let named = explore(&mut dev, json!({ "model": "gpt-6-luna" })).await["id"].as_i64().unwrap();
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!((&claimed["job"]["id"], &claimed["model"]["model"], &claimed["model"]["apiKey"]), (&json!(named), &json!("gpt-6-luna"), &json!(OPENAI_KEY)));
+    runner.post(&format!("/api/m/e2e/jobs/{named}/finish"), json!({ "error": "stopped" })).await;
+
+    let id = explore(&mut dev, json!({})).await["id"].as_i64().unwrap();
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!(claimed["job"]["id"], id);
+    assert_eq!(
+        claimed["model"],
+        json!({ "provider": "openai", "providerName": "OpenAI", "wire": "chat", "apiUrl": "https://api.openai.com/v1", "model": "gpt-6.2-sol",
+                "apiKey": OPENAI_KEY, "systemRole": "developer", "maxTokensField": "max_completion_tokens" })
+    );
+    assert_eq!(claimed["job"]["modelProvider"], "openai");
+    let handed = audited(&app, "secret.handed");
+    assert_eq!(handed.last().unwrap().0, "OpenAI model key → Daria's laptop");
+
+    // Charged at OpenAI's prices for Sol ($2 in, $0.10 cached, $10 out): 20,000 plain in, 10,000
+    // cached and 1,000 out are $0.051, where Claude Sonnet's prices would make $0.052.
+    deliver(&mut runner, id, &report(&[("gpt-6.2-sol", 30_000, 1_000, 10_000)])).await;
+    let spent = admin.get("/api/m/agents/settings").await["spentThisMonthUsd"].as_f64().unwrap();
+    assert!((spent - 0.051).abs() < 1e-9, "{spent}");
+
+    // OpenAI's key is removed: explorations fall back to the organization's default, and say so.
+    let cleared = admin.put("/api/m/agents/settings", json!({ "providers": [{ "id": "openai", "clearApiKey": true }] })).await;
+    let entry = explore_entry(&cleared);
+    assert_eq!(
+        (&entry["provider"], &entry["effectiveProvider"], &entry["effectiveModel"], &entry["fallsBack"], &entry["ready"]),
+        (&json!("openai"), &json!("anthropic"), &json!("claude-sonnet-5-5"), &json!(true), &json!(true))
+    );
+    explore(&mut dev, json!({})).await;
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!((&claimed["model"]["provider"], &claimed["model"]["model"], &claimed["model"]["apiKey"]), (&json!("anthropic"), &json!("claude-sonnet-5-5"), &json!(KEY)));
+}

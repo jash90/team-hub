@@ -111,23 +111,45 @@ export function sessionHint(settings: E2eSettings): string {
 }
 
 /**
+ * Whom explorations ask (TEAM-12): the provider and model an owner gave them in Settings → AI
+ * agents, else the organization's default; with whether that provider has a key and whether this
+ * month's budget is spent.
+ */
+function explorationProvider(settings: AgentSettings): { name: string; keyConfigured: boolean; models: AgentSettings['models']; defaultModel: string; capReached: boolean } {
+  const entry = settings.activityModels?.find((each) => each.activity === 'explore');
+
+  if (!entry || entry.effectiveProvider === settings.provider) {
+    const name = settings.providers.find((each) => each.id === settings.provider)?.name ?? settings.provider;
+
+    return { name, keyConfigured: settings.keyConfigured, models: settings.models, defaultModel: entry?.effectiveModel ?? settings.defaultModel, capReached: settings.serverStatus === 'cap_reached' };
+  }
+
+  const provider = settings.providers.find((each) => each.id === entry.effectiveProvider);
+  const keyConfigured = provider?.keyConfigured ?? false;
+
+  return { name: provider?.name ?? entry.effectiveProvider, keyConfigured, models: provider?.models ?? [], defaultModel: entry.effectiveModel, capReached: keyConfigured && !entry.ready };
+}
+
+/**
  * The organization's model for explorations: its provider, the models a job may name and the
  * default, when an owner set a key and lets explorations' runners have it. Null otherwise (or when
  * AI agents are switched off): the runner then leaves the model to the suite.
  */
 export function organizationModel(settings: AgentSettings | null): { provider: string; models: AgentSettings['models']; defaultModel: string } | null {
-  if (!settings?.keyConfigured || !settings.exploreKeyToRunners) {
+  const asks = settings && explorationProvider(settings);
+
+  if (!settings || !asks?.keyConfigured || !settings.exploreKeyToRunners) {
     return null;
   }
 
-  const provider = settings.providers.find((entry) => entry.id === settings.provider)?.name ?? settings.provider;
-
-  return { provider, models: settings.models, defaultModel: settings.defaultModel };
+  return { provider: asks.name, models: asks.models, defaultModel: asks.defaultModel };
 }
 
 /** What the dialog warns of about the model, or null when the organization's model is ready. */
 export function modelWarning(settings: AgentSettings | null): string | null {
-  if (!settings?.keyConfigured) {
+  const asks = settings && explorationProvider(settings);
+
+  if (!settings || !asks?.keyConfigured) {
     return t('The organization has no model key: an owner sets it in Settings → AI agents. Unless your suite sets its own model, the exploration stops before its first step.');
   }
 
@@ -135,7 +157,7 @@ export function modelWarning(settings: AgentSettings | null): string | null {
     return t('The organization’s model key is not handed to runners: an owner allows it in Settings → AI agents. Unless your suite sets its own model, the exploration stops before its first step.');
   }
 
-  if (settings.serverStatus === 'cap_reached') {
+  if (asks.capReached) {
     return t('The organization has spent this month’s budget for the model: an exploration starts again once an owner raises the cap in Settings → AI agents.');
   }
 
@@ -179,7 +201,8 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
   const agents = useRemote(() => api.get<AgentSettings>('/api/m/agents/settings').catch(() => null), []);
   const orgModel = organizationModel(agents.data ?? null);
   const warning = agents.data === undefined ? null : modelWarning(agents.data);
-  const capReached = orgModel !== null && agents.data?.serverStatus === 'cap_reached';
+  // With the organization's model ready to hand on, the one warning left is a spent budget.
+  const capReached = orgModel !== null && modelWarning(agents.data ?? null) !== null;
   // A runner's id when the job is sent to that one; null leaves it to the queue. Inside the
   // desktop app the computer it runs on comes first, when it explores this project: its runner
   // takes only what is sent to it by default.

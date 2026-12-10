@@ -19,8 +19,8 @@ use crate::model::{self, ReadTool};
 use crate::proposals;
 use crate::providers::{self, openrouter, Message, Model, ModelClient, ReplyPart, Stop, UserPart};
 use crate::runs::{self, RunPatch, RunRow, AI_LABEL, SERVER_RUNNER};
-use crate::settings::{self, ServerSetup};
-use crate::types::{AgentEventKind, AgentRunState};
+use crate::settings::{self, OrgSetup, ServerSetup};
+use crate::types::{AgentEventKind, AgentRunKind, AgentRunState};
 
 const SERVER_NAME: &str = "Server";
 /// The most tokens a run may use.
@@ -51,8 +51,9 @@ fn status(app: &App, id: Id, kind: AgentEventKind, text: &str) -> ApiResult<()> 
     })
 }
 
-/// Takes the oldest queued run the server may carry out. Each organization brings its own key and
-/// cap, so one without a key, with its cap spent, or whose settings cannot be read, waits without
+/// Takes the oldest queued run the server may carry out. Each organization brings its own keys and
+/// cap, and each kind of run may have a provider of its own (TEAM-12), so a kind whose provider has
+/// no key, an organization with its cap spent, or one whose settings cannot be read, waits without
 /// holding up the others; and among the rest the oldest run the server may take goes first. The
 /// runs of an organization that is to be deleted (TEAM-63) wait: it can only be read.
 fn take(app: &App) -> ApiResult<Option<(RunRow, ServerSetup)>> {
@@ -65,40 +66,45 @@ fn take(app: &App) -> ApiResult<Option<(RunRow, ServerSetup)>> {
             |row| row.get(0),
         )
     })?;
-    let mut oldest: Option<(Id, ServerSetup)> = None;
+    let mut oldest: Option<(Id, AgentRunKind, OrgSetup)> = None;
 
     for org_id in waiting {
         let setup = match settings::server_setup(app, org_id, Utc::now()) {
-            Ok(Some(setup)) if !setup.kinds.is_empty() => setup,
-            Ok(_) => continue,
+            Ok(setup) => setup,
             Err(error) => {
                 tracing::warn!("the agent settings of organization {org_id}: {}", error.message);
                 continue;
             }
         };
+        let kinds = setup.kinds();
+
+        if kinds.is_empty() {
+            continue;
+        }
 
         let mut params: Vec<SqlValue> = vec![SqlValue::Integer(org_id)];
-        params.extend(setup.kinds.iter().map(|kind| SqlValue::Text(kind.as_str().to_string())));
-        let candidate: Option<Id> = app.read(|connection| {
-            connection
-                .query_row(
-                    &format!(
-                        "SELECT min(r.id) FROM agent_run r JOIN project p ON p.id = r.project_id
-                         WHERE r.state = 'queued' AND r.repo IS NULL AND p.org_id = ? AND r.kind IN ({})",
-                        hub_app::db::placeholders(setup.kinds.len())
-                    ),
-                    rusqlite::params_from_iter(params),
-                    |row| row.get(0),
-                )
-                .map_err(Into::into)
+        params.extend(kinds.iter().map(|kind| SqlValue::Text(kind.as_str().to_string())));
+        let candidate: Option<(Id, String)> = app.read(|connection| {
+            hub_app::db::query_one(
+                connection,
+                &format!(
+                    "SELECT r.id, r.kind FROM agent_run r JOIN project p ON p.id = r.project_id
+                     WHERE r.state = 'queued' AND r.repo IS NULL AND p.org_id = ? AND r.kind IN ({}) ORDER BY r.id LIMIT 1",
+                    hub_app::db::placeholders(kinds.len())
+                ),
+                rusqlite::params_from_iter(params),
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
         })?;
+        let candidate = candidate.and_then(|(id, kind)| AgentRunKind::parse(&kind).map(|kind| (id, kind)));
 
-        if let Some(id) = candidate.filter(|id| oldest.as_ref().is_none_or(|(best, _)| id < best)) {
-            oldest = Some((id, setup));
+        if let Some((id, kind)) = candidate.filter(|(id, _)| oldest.as_ref().is_none_or(|(best, _, _)| id < best)) {
+            oldest = Some((id, kind, setup));
         }
     }
 
-    let Some((id, setup)) = oldest else { return Ok(None) };
+    let Some((id, kind, setup)) = oldest else { return Ok(None) };
+    let Some(setup) = setup.take(kind) else { return Ok(None) };
     // Still queued when it is claimed: a runner may have taken it in the meantime.
     let taken = app.write(actor(), |tx| {
         let Some(row) = runs::rows(tx, "WHERE r.id = ? AND r.state = 'queued'", vec![SqlValue::Integer(id)])?.pop() else { return Ok(None) };
@@ -286,6 +292,20 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
 
     app.write(actor(), |tx| {
         tx.execute("UPDATE agent_run SET model = ?1, provider = ?2 WHERE id = ?3", (&chosen.id, setup.provider.id.as_str(), id))?;
+
+        // The provider assigned to this kind of run lost its key: the person sees why another answers.
+        if let Some(from) = setup.fell_back_from {
+            runs::record(
+                tx,
+                row,
+                &runs::NewEvent {
+                    kind: AgentEventKind::Status,
+                    text: format!("{} has no key any more, so the organization's default model is used", from.name),
+                    data: Value::Null,
+                },
+            )?;
+        }
+
         let reading = if kind.needs_issue() { "Reading the issue" } else { "Reading the project" };
         runs::record(tx, row, &runs::NewEvent { kind: AgentEventKind::Status, text: reading.to_string(), data: Value::Null })?;
 

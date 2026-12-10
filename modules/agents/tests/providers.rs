@@ -1706,3 +1706,205 @@ async fn a_runner_taking_a_run_that_names_a_glm_model_gets_no_model() {
     assert_eq!(claimed["run"]["id"], run["id"]);
     assert_eq!((&claimed["run"]["model"], &detail["run"]["model"], &detail["run"]["provider"]), (&Value::Null, &Value::Null, &Value::Null));
 }
+
+// ---------- a provider and model per activity (TEAM-12) ----------
+
+/// The entry of `activity` among the settings' `activityModels`.
+fn activity(settings: &Value, activity: &str) -> Value {
+    settings["activityModels"].as_array().expect("the activities").iter().find(|entry| entry["activity"] == activity).cloned().expect("the activity")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_activity_assigned_to_another_provider_runs_with_its_key_and_model_and_is_charged_at_its_prices() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    // Anthropic is the organization's default; summaries are given OpenAI's GPT-6.2 Astra.
+    world.ok(Method::PUT, "/settings", Some(json!({ "apiKey": ANTHROPIC_KEY, "apiUrl": address, "providers": [{ "id": "openai", "apiKey": OPENAI_KEY, "apiUrl": format!("{address}/v1") }] }))).await;
+    let saved = world.ok(Method::PUT, "/settings", Some(json!({ "activityModels": [{ "activity": "summarize", "provider": "openai", "model": "gpt-6.2-astra" }] }))).await;
+    assert_eq!((&saved["provider"], &saved["serverStatus"]), (&json!("anthropic"), &json!("ready")), "the organization's default stays");
+    let summarize = activity(&saved, "summarize");
+    assert_eq!(
+        (&summarize["provider"], &summarize["model"], &summarize["effectiveProvider"], &summarize["effectiveModel"], &summarize["fallsBack"], &summarize["ready"]),
+        (&json!("openai"), &json!("gpt-6.2-astra"), &json!("openai"), &json!("gpt-6.2-astra"), &json!(false), &json!(true))
+    );
+    let refine = activity(&saved, "refine");
+    assert_eq!((&refine["provider"], &refine["effectiveProvider"], &refine["effectiveModel"]), (&Value::Null, &json!("anthropic"), &json!("claude-sonnet-5-5")));
+    assert_eq!(
+        saved["activityModels"].as_array().unwrap().iter().map(|entry| entry["activity"].as_str().unwrap()).collect::<Vec<_>>(),
+        ["refine", "breakdown", "summarize", "triage", "custom", "intake", "explore"]
+    );
+
+    // A summary: OpenAI's key and the activity's model, at Astra's price, and the run says whose.
+    let id = world.start(&world.token, "WEB-2", "summarize", "").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, id).await;
+    let request = fake.requests().last().cloned().unwrap();
+    assert_eq!((&request["path"], &request["authorization"], &request["body"]["model"]), (&json!("/v1/chat/completions"), &json!(format!("Bearer {OPENAI_KEY}")), &json!("gpt-6.2-astra")));
+    assert_eq!((&detail["run"]["provider"], &detail["run"]["model"], &detail["run"]["costUsd"]), (&json!("openai"), &json!("gpt-6.2-astra"), &json!(0.0172)));
+
+    // The run's own choice still wins, within the activity's provider.
+    let (_, luna) = world.send(&world.token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "summarize", "model": "gpt-6-luna" }))).await;
+    assert!(world.work().await);
+    assert_eq!(fake.requests().last().unwrap()["body"]["model"], "gpt-6-luna");
+    let luna = world.run(&world.token, luna["id"].as_i64().unwrap()).await;
+    assert_eq!((&luna["run"]["provider"], &luna["run"]["model"], &luna["run"]["costUsd"]), (&json!("openai"), &json!("gpt-6-luna"), &json!(0.000215)));
+
+    // An activity with no assignment asks the organization's default, with Anthropic's key.
+    fake.requests.lock().unwrap().clear();
+    let id = world.start(&world.token, "WEB-1", "refine", "Keep it short").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, id).await;
+    assert!(fake.requests().iter().all(|request| request["path"] == "/v1/messages" && request["key"] == ANTHROPIC_KEY), "{:?}", fake.requests());
+    assert_eq!((&detail["run"]["provider"], &detail["run"]["model"]), (&json!("anthropic"), &json!("claude-sonnet-5-5")));
+
+    // Given back to the organization's default, summaries ask Anthropic again.
+    let back = world.ok(Method::PUT, "/settings", Some(json!({ "activityModels": [{ "activity": "summarize", "provider": null }] }))).await;
+    assert_eq!((&activity(&back, "summarize")["provider"], &activity(&back, "summarize")["effectiveProvider"]), (&Value::Null, &json!("anthropic")));
+    let id = world.start(&world.token, "WEB-2", "summarize", "").await;
+    assert!(world.work().await);
+    assert_eq!(world.run(&world.token, id).await["run"]["provider"], "anthropic");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_activity_is_carried_out_on_its_own_providers_key_while_the_default_has_none() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    // Only OpenAI has a key; Anthropic, the default, has none.
+    let saved = world
+        .ok(
+            Method::PUT,
+            "/settings",
+            Some(json!({ "providers": [{ "id": "openai", "apiKey": OPENAI_KEY, "apiUrl": format!("{address}/v1") }], "activityModels": [{ "activity": "intake", "provider": "openai" }] })),
+        )
+        .await;
+    assert_eq!(saved["serverStatus"], "no_key", "the default has no key");
+    assert_eq!((&activity(&saved, "intake")["ready"], &activity(&saved, "intake")["effectiveModel"]), (&json!(true), &json!("gpt-6.2-sol")), "OpenAI's default model");
+    assert_eq!(activity(&saved, "refine")["ready"], false);
+
+    // A project's run of that kind is taken and carried out with OpenAI's key.
+    let (status, intake) = world.send(&world.token, Method::POST, "/projects/WEB/runs", Some(json!({ "kind": "intake", "instructions": "Export the report as CSV" }))).await;
+    assert_eq!(status, StatusCode::OK, "{intake}");
+    assert!(world.work().await);
+    let detail = world.run(&world.token, intake["id"].as_i64().unwrap()).await;
+    assert_eq!((&detail["run"]["provider"], &detail["run"]["state"]), (&json!("openai"), &json!("waiting")), "{:?}", texts(&detail));
+    assert!(fake.requests().iter().all(|request| request["authorization"] == format!("Bearer {OPENAI_KEY}")));
+
+    // A kind left to the default still waits: its provider has no key.
+    world.start(&world.token, "WEB-1", "refine", "").await;
+    assert!(!world.work().await);
+
+    // The monthly cap holds for the activity too, though the default has no key.
+    world.ok(Method::PUT, "/settings", Some(json!({ "monthlyCapUsd": 0.0 }))).await;
+    let capped = world.ok(Method::GET, "/settings", None).await;
+    assert_eq!(activity(&capped, "intake")["ready"], false);
+    let (status, refused) = world.send(&world.token, Method::POST, "/projects/WEB/runs", Some(json!({ "kind": "intake", "instructions": "Another one" }))).await;
+    assert_eq!((status, &refused["error"]["message"]), (StatusCode::CONFLICT, &json!("The server has spent this month's budget for the model")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_activity_cannot_be_given_a_provider_without_a_key_and_falls_back_with_a_note_once_its_key_is_removed() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.ok(Method::PUT, "/settings", Some(json!({ "apiKey": ANTHROPIC_KEY, "apiUrl": address }))).await;
+
+    // OpenAI has no key: refused, and nothing is saved.
+    let (status, error) = world.send(&world.token, Method::PUT, "/settings", Some(json!({ "activityModels": [{ "activity": "triage", "provider": "openai" }] }))).await;
+    assert_eq!(
+        (status, &error["error"]["message"]),
+        (StatusCode::BAD_REQUEST, &json!("OpenAI has no key in this organization, so no activity can use it; add its key first"))
+    );
+    assert_eq!(activity(&world.ok(Method::GET, "/settings", None).await, "triage")["provider"], Value::Null);
+
+    // Nor a model the provider does not have, nor one of another provider's.
+    for wrong in ["claude-sonnet-5-5", "gpt-9"] {
+        let body = json!({ "providers": [{ "id": "openai", "apiKey": OPENAI_KEY, "apiUrl": format!("{address}/v1") }], "activityModels": [{ "activity": "summarize", "provider": "openai", "model": wrong }] });
+        let (status, error) = world.send(&world.token, Method::PUT, "/settings", Some(body)).await;
+        assert_eq!((status, &error["error"]["message"]), (StatusCode::BAD_REQUEST, &json!("That is not one of the models the server can use")), "{wrong}");
+    }
+
+    // The key and the assignment in one save: the key counts.
+    let saved = world
+        .ok(
+            Method::PUT,
+            "/settings",
+            Some(json!({ "providers": [{ "id": "openai", "apiKey": OPENAI_KEY, "apiUrl": format!("{address}/v1") }], "activityModels": [{ "activity": "summarize", "provider": "openai", "model": "gpt-6-luna" }] })),
+        )
+        .await;
+    assert_eq!(activity(&saved, "summarize")["effectiveModel"], "gpt-6-luna");
+
+    // The key is removed later: the assignment stays, the default stands in, and both say so.
+    let cleared = world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openai", "clearApiKey": true }] }))).await;
+    let summarize = activity(&cleared, "summarize");
+    assert_eq!(
+        (&summarize["provider"], &summarize["model"], &summarize["effectiveProvider"], &summarize["effectiveModel"], &summarize["fallsBack"], &summarize["ready"]),
+        (&json!("openai"), &json!("gpt-6-luna"), &json!("anthropic"), &json!("claude-sonnet-5-5"), &json!(true), &json!(true))
+    );
+    let id = world.start(&world.token, "WEB-2", "summarize", "").await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token, id).await;
+    assert_eq!((&detail["run"]["provider"], &detail["run"]["model"]), (&json!("anthropic"), &json!("claude-sonnet-5-5")), "{:?}", texts(&detail));
+    assert!(texts(&detail).contains(&"OpenAI has no key any more, so the organization's default model is used".to_string()), "{:?}", texts(&detail));
+    assert_eq!(fake.requests().last().unwrap()["key"], ANTHROPIC_KEY);
+
+    // An OpenRouter model for an activity is checked against its catalog, fetched for the save.
+    let url = format!("{address}/api/v1");
+    let body = |model: &str| {
+        json!({ "providers": [{ "id": "openrouter", "apiKey": OPENROUTER_KEY, "apiUrl": url }], "activityModels": [{ "activity": "custom", "provider": "openrouter", "model": model }] })
+    };
+    let (status, error) = world.send(&world.token, Method::PUT, "/settings", Some(body("vendor/missing"))).await;
+    assert_eq!((status, &error["error"]["message"]), (StatusCode::BAD_REQUEST, &json!("That is not one of the models the server can use")));
+    let saved = world.ok(Method::PUT, "/settings", Some(body("openai/gpt-6-luna"))).await;
+    assert_eq!((&activity(&saved, "custom")["effectiveProvider"], &activity(&saved, "custom")["effectiveModel"]), (&json!("openrouter"), &json!("openai/gpt-6-luna")));
+    assert_eq!(fake.catalog_requests().len(), 1, "the second save took the catalog kept");
+
+    // Only an owner sets them.
+    let member = user(&world.app, FIRST_ORG, "Maria Member", "maria@example.com", OrgRole::Member);
+    let (status, _) = world.send(&member, Method::PUT, "/settings", Some(json!({ "activityModels": [{ "activity": "custom", "provider": null }] }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refreshing_prices_says_whether_they_were_fetched_throttled_unreachable_or_being_fetched_by_another_reader() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    let member = user(&world.app, FIRST_ORG, "Maria Member", "maria@example.com", OrgRole::Member);
+    world.ok(Method::PUT, "/settings", Some(json!({ "providers": [{ "id": "openrouter", "apiUrl": format!("{address}/api/v1") }] }))).await;
+    let refresh = |token: String| {
+        let world = &world;
+        async move {
+            let (status, answer) = world.send(&token, Method::POST, "/providers/openrouter/models/refresh", None).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            answer
+        }
+    };
+
+    let fetched = refresh(member.clone()).await;
+    assert_eq!((&fetched["outcome"], fetched["models"].as_array().map(Vec::len)), (&json!("fetched"), Some(2)));
+
+    // Again within the minute: OpenRouter is not asked, and the person is told why.
+    let throttled = refresh(member.clone()).await;
+    assert_eq!((&throttled["outcome"], &throttled["models"]), (&json!("throttled"), &fetched["models"]));
+    assert_eq!(fake.catalog_requests().len(), 1);
+
+    // OpenRouter is down: the one kept is served (200), and the person is told it could not be had.
+    fake.catalog_down.store(true, Ordering::SeqCst);
+    openrouter::allow_refresh(&world.app);
+    let unreachable = refresh(member.clone()).await;
+    assert_eq!((&unreachable["outcome"], &unreachable["models"]), (&json!("unreachable"), &fetched["models"]));
+    assert_eq!(fake.catalog_requests().len(), 2, "it was asked");
+
+    // While one reader fetches it, another is served the one kept and told so.
+    fake.catalog_down.store(false, Ordering::SeqCst);
+    fake.catalog_delay_ms.store(1500, Ordering::SeqCst);
+    openrouter::allow_refresh(&world.app);
+    let (first, second) = tokio::join!(refresh(world.token.clone()), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        refresh(member.clone()).await
+    });
+    assert_eq!((&first["outcome"], &second["outcome"]), (&json!("fetched"), &json!("busy")));
+    assert_eq!(fake.catalog_requests().len(), 3, "fetched once");
+
+    // A provider without a catalog lists its own models.
+    let (status, zai) = world.send(&member, Method::POST, "/providers/zai/models/refresh", None).await;
+    assert_eq!((status, &zai["outcome"], zai["models"].as_array().map(Vec::len)), (StatusCode::OK, &json!("listed"), Some(3)));
+}

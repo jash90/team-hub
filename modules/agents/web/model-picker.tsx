@@ -20,6 +20,8 @@ type ModelPickerProps = {
   /** Fetches the list again (a provider with a catalog); without it there is no refresh button. */
   onRefresh?: () => void;
   refreshing?: boolean;
+  /** What the last refresh found, in a few words (TEAM-12): fetched, or why the prices did not change. */
+  refreshNote?: string | null;
   disabled?: boolean;
   label?: string;
 };
@@ -72,6 +74,7 @@ type ModelPickerPanelProps = {
   view: PickerView;
   onRefresh?: () => void;
   refreshing: boolean;
+  refreshNote?: string | null;
   search: RefObject<HTMLInputElement | null>;
   list: RefObject<HTMLDivElement | null>;
   onQuery: (query: string) => void;
@@ -87,7 +90,7 @@ type ModelPickerPanelProps = {
  * vendor, the orders they can be put in, the count, the date of the prices with a refresh where
  * the list is fetched, and the rows. Its state is the picker's, given in its props.
  */
-export function ModelPickerPanel({ id, provider, models, value, orgDefault, defaultName, query, view, onRefresh, refreshing, search, list, onQuery, onVendor, onSort, onKey, hover, choose }: ModelPickerPanelProps) {
+export function ModelPickerPanel({ id, provider, models, value, orgDefault, defaultName, query, view, onRefresh, refreshing, refreshNote, search, list, onQuery, onVendor, onSort, onKey, hover, choose }: ModelPickerPanelProps) {
   const { sorts, order, vendors, vendor: chosenVendor, shown, rows, at } = view;
   const asOf = pricesAsOf(models);
 
@@ -143,6 +146,11 @@ export function ModelPickerPanel({ id, provider, models, value, orgDefault, defa
               {refreshing ? t('Refreshing…') : t('Refresh prices')}
             </button>
           )}
+          {onRefresh && refreshNote && !refreshing && (
+            <span className="model-picker-note" role="status">
+              {refreshNote}
+            </span>
+          )}
         </div>
       </div>
       <div ref={list} id={`${id}-list`} className="model-picker-list" role="listbox" aria-label={t('Models')}>
@@ -193,7 +201,7 @@ export function ModelPickerPanel({ id, provider, models, value, orgDefault, defa
  * The keyboard moves through the rows from the search field (arrows, Page Up / Down, Ctrl or Cmd
  * with Home / End), Enter takes one and Escape closes it.
  */
-export function ModelPicker({ provider, models, value, onChange, orgDefault, onRefresh, refreshing = false, disabled, label }: ModelPickerProps) {
+export function ModelPicker({ provider, models, value, onChange, orgDefault, onRefresh, refreshing = false, refreshNote, disabled, label }: ModelPickerProps) {
   const id = useId();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [query, setQuery] = useState('');
@@ -315,6 +323,7 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, onR
             view={view}
             onRefresh={onRefresh}
             refreshing={refreshing}
+            refreshNote={refreshNote}
             search={search}
             list={list}
             onQuery={(text) => narrow(() => setQuery(text))}

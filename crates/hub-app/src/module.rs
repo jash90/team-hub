@@ -192,6 +192,7 @@ pub struct OpenedFilesPullRequest {
 /// The AI model an organization's owner set up in team-hub for its AI work (the agents module's
 /// settings: the provider chosen, its key, address and models), as another module hands it on:
 /// to the runner of an exploration, which needs a model and may find none in the suite (TEAM-27).
+/// For one activity (`App::org_model_for`, TEAM-12) it is the provider and model assigned to it.
 #[derive(Clone, PartialEq)]
 pub struct OrgModel {
     /// The provider's id (`anthropic`, `openai`, `openrouter`, `zai`).
@@ -462,6 +463,14 @@ pub trait Module: Send + Sync + 'static {
     /// keeps that setting (the agents module); other modules ask through `App::org_model`.
     fn org_model(&self, _app: &App, _connection: &Connection, _org_id: Id) -> Option<ApiResult<OrgModel>> {
         None
+    }
+
+    /// The AI model organization `org_id` set up for one of its activities (TEAM-12), such as
+    /// `explore`: the provider and model an owner assigned it, else the organization's default.
+    /// Other modules ask through `App::org_model_for`; a module that keeps no such assignments
+    /// answers with its `org_model`.
+    fn org_model_for(&self, app: &App, connection: &Connection, org_id: Id, _activity: &str) -> Option<ApiResult<OrgModel>> {
+        self.org_model(app, connection, org_id)
     }
 
     /// What model `model` of provider `provider` costs organization `org_id`, when this module

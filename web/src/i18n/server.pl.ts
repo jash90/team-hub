@@ -1068,6 +1068,8 @@ export const patterns: Record<string, string> = {
   'The model provider says the account has reached a limit of its plan ({message})': 'Dostawca modelu informuje, że konto osiągnęło limit swojego planu ({t:message})',
   '{provider} could not be reached, so the model cannot be checked; try again later': 'Nie udało się połączyć z {provider}, więc nie można sprawdzić modelu; spróbuj ponownie później',
   'The model {model} is not available on {provider}': 'Model {model} nie jest dostępny w {provider}',
+  '{provider} has no key in this organization, so no activity can use it; add its key first':
+    'Organizacja nie ma klucza dostawcy {provider}, więc żadna czynność nie może go używać; najpierw dodaj jego klucz',
   'status {status}': 'kod {status}',
   'unreachable: {error}': 'brak połączenia: {error}',
   "The proposal's payload is not what its kind takes: {error}": 'Treść propozycji nie pasuje do jej rodzaju: {error}',
@@ -1082,6 +1084,7 @@ export const patterns: Record<string, string> = {
   'Sent to {name}': 'Wysłane do: {name}',
   'Asking {model}': 'Pytam model {model}',
   'Asking {model} again (step {step})': 'Pytam model {model} ponownie (krok {step})',
+  "{provider} has no key any more, so the organization's default model is used": 'Dostawca {provider} nie ma już klucza, więc używam domyślnego modelu organizacji',
   'Proposed {what}': 'Propozycja: {t:what}',
   'Approved: {what}': 'Zatwierdzono: {t:what}',
   'Rejected: {what}': 'Odrzucono: {t:what}',

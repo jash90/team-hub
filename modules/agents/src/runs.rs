@@ -337,10 +337,9 @@ pub fn create_for_project(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> 
     // Only the server carries such a run out: it must be able to, or the run would wait forever.
     let settings = settings::load(tx.app(), tx, hub_app::services::orgs::project_org(tx, access.id)?, false, Utc::now())?;
 
-    match settings.server_status.as_str() {
-        "no_key" => return Err(ApiError::conflict("The server has no key for the model, so nothing would carry this run out")),
-        "cap_reached" => return Err(ApiError::conflict("The server has spent this month's budget for the model")),
-        _ => {}
+    // The kind's own provider and model (TEAM-12): its key and the cap decide, not the default's.
+    if let Some(refusal) = settings::refusal_for(&settings, new.kind) {
+        return Err(refusal);
     }
 
     if !settings.server_kinds.contains(&new.kind) {

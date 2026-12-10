@@ -78,6 +78,48 @@ text_enum!(
         Zai => "zai",
     }
 );
+text_enum!(
+    /// What an organization may give a provider and model of its own (TEAM-12): each kind of run
+    /// the server carries out, and explorations (every e2e job whose runner is handed the
+    /// organization's model: an exploration, the tests made from one, a scenario's run).
+    AgentActivity {
+        Refine => "refine",
+        Breakdown => "breakdown",
+        Summarize => "summarize",
+        Triage => "triage",
+        Custom => "custom",
+        Intake => "intake",
+        Explore => "explore",
+    }
+);
+text_enum!(
+    /// How a refresh of a provider's catalog went (`POST /providers/{id}/models/refresh`):
+    /// fetched now; not asked, because it was less than a minute ago (`throttled`) or another
+    /// reader is fetching it right now (`busy`); or asked and not answered, so the catalog kept is
+    /// served (`unreachable`). A provider without a catalog lists its own models: `listed`.
+    AgentCatalogRefresh {
+        Fetched => "fetched",
+        Throttled => "throttled",
+        Busy => "busy",
+        Unreachable => "unreachable",
+        Listed => "listed",
+    }
+);
+
+impl AgentActivity {
+    /// The activity of a run of `kind`; none for work in code, which a runner's own engine does.
+    pub fn of_kind(kind: AgentRunKind) -> Option<Self> {
+        match kind {
+            AgentRunKind::Refine => Some(Self::Refine),
+            AgentRunKind::Breakdown => Some(Self::Breakdown),
+            AgentRunKind::Summarize => Some(Self::Summarize),
+            AgentRunKind::Triage => Some(Self::Triage),
+            AgentRunKind::Custom => Some(Self::Custom),
+            AgentRunKind::Intake => Some(Self::Intake),
+            AgentRunKind::Implement | AgentRunKind::Review => None,
+        }
+    }
+}
 
 impl AgentProposalKind {
     /// Pushing a branch and opening a pull request happen where the code is. Such a proposal
@@ -364,6 +406,34 @@ pub struct AgentProviderSettings {
     pub models: Vec<AgentModel>,
 }
 
+/// The provider and model one activity uses (TEAM-12). `provider` and `model` are what an owner
+/// assigned (null: the organization's default; a null model with a provider: that provider's
+/// default model); `effectiveProvider` and `effectiveModel` are who is asked now.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AgentActivityModel {
+    pub activity: AgentActivity,
+    pub provider: Option<AgentProvider>,
+    pub model: Option<String>,
+    pub effective_provider: AgentProvider,
+    pub effective_model: String,
+    /// The provider assigned has no key any more, so the organization's default is used.
+    pub falls_back: bool,
+    /// Whether the activity can be carried out now: its provider has a key and this month's cap
+    /// is not spent.
+    pub ready: bool,
+}
+
+/// A provider's models after a refresh of its catalog, and how the refresh went.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AgentModelsRefresh {
+    pub models: Vec<AgentModel>,
+    pub outcome: AgentCatalogRefresh,
+}
+
 /// How the server carries out runs. Everyone may read it (the keys themselves are never
 /// returned, and their hints only to owners); owners change it. `keyConfigured` to `models`
 /// describe the provider the server uses now, `provider`; `providers` describes each of them.
@@ -387,6 +457,8 @@ pub struct AgentSettings {
     /// An owner lets an exploration's runner have the organization's key (TEAM-27): it then goes,
     /// in plain text, to the computer of whoever runs the job. Off until an owner turns it on.
     pub explore_key_to_runners: bool,
+    /// Each activity's provider and model (TEAM-12), in the order of `AgentActivity::ALL`.
+    pub activity_models: Vec<AgentActivityModel>,
 }
 
 /// The proposal kinds a project applies without waiting for a person.

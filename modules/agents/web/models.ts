@@ -1,3 +1,4 @@
+import type { AgentCatalogRefresh } from '@/bindings/AgentCatalogRefresh.ts';
 import type { AgentModel } from '@/bindings/AgentModel.ts';
 import type { AgentProvider } from '@/bindings/AgentProvider.ts';
 
@@ -262,4 +263,22 @@ export function perMillion(amount: number | null): string {
 /** What the prices of the list are as of: a day (`2026-12-08`) or a moment (RFC 3339); null when no model says. */
 export function pricesAsOf(models: AgentModel[]): string | null {
   return models.find((model) => model.pricesAsOf !== null)?.pricesAsOf ?? null;
+}
+
+/**
+ * What the pickers say after "Refresh prices" (TEAM-12), as a phrase to translate: the prices were
+ * fetched now; or why they did not change: fetched less than a minute ago, OpenRouter could not be
+ * reached (the server then answers with the catalog it keeps), or another reader is fetching them
+ * right now. Null for a provider's own list, which is never fetched.
+ */
+export function refreshPhrase(outcome: AgentCatalogRefresh): string | null {
+  const phrases: Record<AgentCatalogRefresh, string | null> = {
+    fetched: 'Prices refreshed just now',
+    throttled: 'Prices were refreshed less than a minute ago; try again in a minute',
+    busy: 'Someone else is refreshing the prices right now; these are the latest kept',
+    unreachable: 'OpenRouter could not be reached; these are the prices kept from before',
+    listed: null,
+  };
+
+  return phrases[outcome];
 }

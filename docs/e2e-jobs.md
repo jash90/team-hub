@@ -387,6 +387,12 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   Settings → AI agents (the agents module's settings, `docs/agent-runs.md`), its key, its API
   address, and the model. The suite needs no model of its own, nor the `ai` package; a suite that
   sets one keeps it.
+  - An owner may give explorations a provider and model of their own (TEAM-12, the activity
+    `explore` in "Model for each activity", `docs/agent-runs.md`): every job handed the
+    organization's model (an exploration, the tests made from one, a scenario's run) then gets that
+    provider, its key and that model, and a job's `model` is checked against that provider's models.
+    When that provider's key is removed, explorations fall back to the organization's default. What
+    the job cost is priced at the provider actually handed, and counts toward the same monthly cap.
   - The key goes to runners only once an owner turns on "Hand this key to the runners of
     explorations" in Settings → AI agents (`exploreKeyToRunners` of the agents settings), which is
     off until then, also for a key set before explorations took it: the key then reaches, in plain

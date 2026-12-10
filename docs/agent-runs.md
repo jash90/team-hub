@@ -139,7 +139,7 @@ nothing and records a `tool` event "Found existing issues" with
 | Request | Answer |
 |---|---|
 | `POST /issues/{key}/runs` `{ kind, instructions?, model?, repo?, shared? }` | `AgentRun` (needs edit access to the project); 400 for `intake` |
-| `POST /projects/{key}/runs` `{ kind: 'intake', instructions, model?, parentKey? }` | `AgentRun` (needs edit access to the project); 400 for a kind that works on an issue, empty instructions, or a `parentKey` that is not an epic of the project; 409 when the server has no key, has spent its cap, or does not take `intake` (an administrator turned it off) |
+| `POST /projects/{key}/runs` `{ kind: 'intake', instructions, model?, parentKey? }` | `AgentRun` (needs edit access to the project); 400 for a kind that works on an issue, empty instructions, or a `parentKey` that is not an epic of the project; 409 when the provider of `intake` (its own, else the default: see "A provider and model per activity") has no key, the server has spent its cap, or does not take `intake` (an administrator turned it off) |
 | `GET /issues/{key}/runs` | `AgentRun[]`, newest first |
 | `GET /runs?state=&mine=true&project=&withoutIssue=true&limit=` | `AgentRun[]` the caller may see: runs on issues, or with `withoutIssue=true` only a project's runs |
 | `GET /runs/{id}` | `AgentRunDetail` |
@@ -149,6 +149,32 @@ nothing and records a `tool` event "Found existing issues" with
 | `GET /runners` | `AgentRunner[]` the caller may see (their own, and shared ones) |
 | `GET /settings`, `PUT /settings` (owners of the organization) | the model provider the server asks (Anthropic, OpenAI, OpenRouter or Z.AI), and for each provider its key (hint only), address and default model; which run kinds the server carries out. An OpenRouter default model is checked against its catalog (400 when it is not there, 502 when the catalog cannot be had); while another caller fetches the catalog for the first time, the save waits for that fetch. A fetch that times out (20 seconds) gives the save 502, OpenRouter could not be reached; a save still waiting once that fetch's 20 seconds are up fetches the catalog again itself, so a save can take about 40 seconds in all. 503 only when yet another caller has taken that second fetch over |
 | `GET /providers/{id}/models?refresh=` | `AgentModel[]` `{ id, name, inputPrice, outputPrice, contextLength, supportsTools, created, pricesAsOf }` (USD per million tokens; `created` in Unix seconds where OpenRouter says; `pricesAsOf` the day a provider's own prices were written down, or the moment OpenRouter's catalog was fetched) for anyone in the organization: Anthropic's, OpenAI's or Z.AI's list, or OpenRouter's catalog of models that call tools, fetched from OpenRouter and kept for six hours; 502 when OpenRouter cannot be reached and none is kept, 503 ("being fetched; try again shortly") while the first fetch is under way; `refresh=true` has the catalog fetched again (the model picker's "refresh prices", TEAM-11), unless a fetch of that address began less than a minute ago |
+| `POST /providers/{id}/models/refresh` | `AgentModelsRefresh` `{ models, outcome }` for anyone in the organization (TEAM-12): the models as `refresh=true` gives them, and how the refresh went, so the picker can say why the prices did not change: `fetched` (asked now), `throttled` (a fetch of that address began less than a minute ago, so OpenRouter was not asked), `busy` (another reader is fetching it right now; the catalog kept is served), `unreachable` (OpenRouter was asked and could not be had; the catalog kept is served with 200), or `listed` for a provider without a catalog. 502 and 503 as above when nothing is kept |
+
+### A provider and model per activity (TEAM-12)
+
+`PUT /settings` takes `activityModels: [{ activity, provider, model? }]`: each entry gives one activity a provider
+and one of its models (no `model`: that provider's default model), or with `provider: null` gives it back to the
+organization's default. Activities left out keep theirs. The activities are the kinds the server carries out
+(`refine`, `breakdown`, `summarize`, `triage`, `custom`, `intake`) and `explore`, which covers every e2e job whose
+runner is handed the organization's model (an exploration, the tests made from one, a scenario's run), so the model
+a job is checked against when it is asked for is the one its runner is handed.
+
+- A provider the organization has no key for is refused (400), after the same save's keys are applied, so a key and
+  the activity that uses it can be saved together. A model must be one of the provider's (400); an OpenRouter model
+  is checked against its catalog, fetched before the save as for a default model.
+- `GET /settings` lists every activity in `activityModels` (`AgentActivityModel`): what was assigned (`provider`,
+  `model`), whom it asks now (`effectiveProvider`, `effectiveModel`), `fallsBack` when the provider assigned has no
+  key any more, and `ready` (that provider has a key and the month's cap is not spent).
+- A run is carried out with, in this order: the model the run names, when it is one of the activity's provider's;
+  else the activity's model; else the organization's default (the provider chosen and its default model). When the
+  key of the provider assigned is removed later, the assignment stays, the default stands in, the settings say
+  `fallsBack`, and each run says "{provider} has no key any more, so the organization's default model is used".
+- The server takes a run of a kind while that kind's provider has a key, whether or not the default has one;
+  `serverStatus` and `keyConfigured` still describe the default. A run's `provider` and `costUsd` are those of the
+  provider actually asked, and the monthly cap counts what every provider cost together.
+- Other modules ask for an activity's model through `App::org_model_for(connection, org, activity)` (e2e asks for
+  `explore`); `App::org_model` stays the organization's default.
 
 ## For runners
 
