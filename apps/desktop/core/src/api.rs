@@ -116,8 +116,11 @@ impl RunnerIdentity {
             // docs/e2e-jobs.md → "Running a scenario"), which an older runner would take for a run of
             // the suite. And it downloads the test files a scenario's upload steps use into that suite
             // ("scenario-files", TEAM-89, docs/e2e-jobs.md → "Test files"), which an older runner
-            // would leave out, so that its upload steps find nothing to upload.
-            "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files"],
+            // would leave out, so that its upload steps find nothing to upload. And it hands an
+            // exploration's agent what team-hub knows from earlier runs of the project, in the
+            // instructions of the config it writes ("explore-brief", TEAM-29, docs/e2e-jobs.md → "What
+            // the next exploration starts with"), which an older runner drops.
+            "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files", "explore-brief"],
         });
 
         if let Some(projects) = &self.projects {

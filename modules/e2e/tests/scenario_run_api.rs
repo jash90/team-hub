@@ -261,6 +261,11 @@ async fn only_a_runner_that_runs_scenarios_claims_one_and_gets_the_suite_with_it
     let handed = &claimed["settings"]["secrets"];
     assert_eq!((handed["E2E_USER_ADMIN_USERNAME"].as_str(), handed["E2E_USER_ADMIN_PASSWORD"].as_str()), (Some(ADMIN_EMAIL), Some(ADMIN_PASSWORD)));
     assert!(scaffold["files"][5]["content"].as_str().unwrap().contains(r#"secrets.get("CARD")"#));
+    // The hint about the file chooser (TEAM-88) reaches the acting agent alone, as the instructions of
+    // the config's agent (TEAM-29); the test carries no agentContext, which the judges would read too.
+    let hint = serde_json::to_string(hub_mod_e2e::file_chooser::FILE_CHOOSER_HINT).unwrap();
+    assert!(config.contains(&format!("  agents: {{ default: {{ system: {hint} }} }},\n")), "{config}");
+    assert!(!scaffold["files"][5]["content"].as_str().unwrap().contains("agentContext"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

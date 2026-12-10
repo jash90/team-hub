@@ -185,7 +185,7 @@ export function RunView({ runId, project, data, act }: { runId: number; project:
           </span>
         }
       />
-      {report && <ExplorationReportView key={run.id} report={report} run={run} results={results} findingIssues={detail.data.findingIssues ?? []} project={project} data={data} act={act} />}
+      {report && <ExplorationReportView key={run.id} report={report} run={run} results={results} findingIssues={detail.data.findingIssues ?? []} brief={detail.data.brief ?? null} project={project} data={data} act={act} />}
       <section className="panel">
         <div className="e2e-toolbar">
           <Tabs tabs={FILTERS.filter(([id]) => id === 'all' || count(id) > 0 || id === filter).map(([id, label]) => ({ id, label: t(label), count: count(id) }))} active={filter} onChange={(id) => setParam('status', id === 'all' ? null : id, { replace: true })} />

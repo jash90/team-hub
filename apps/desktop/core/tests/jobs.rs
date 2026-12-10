@@ -679,6 +679,31 @@ async fn an_exploration_opens_the_address_it_was_asked_for_toward_its_goal_and_i
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_hands_its_agent_what_earlier_runs_left_as_instructions_and_never_in_the_goal() {
+    let (bench, hub, _host) = ready("explore-brief", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let brief = "What team-hub knows about this app.\n\nKnown findings, already reported:\n- Cart total does not update (at /cart)";
+    hub.state().e2e.brief = json!(brief);
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "succeeded", "{done:#}");
+    let artifacts = hub.artifacts_of(done["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+
+    // The goal is the person's alone.
+    assert_eq!(seen["args"], json!(["explore", "Explore the cart", "--config", "e2e.team-hub-explore.config.ts", "--output", ".e2e", "--video=on", "--trace=on"]));
+    // The brief is in the config, for the instructions of the suite's default agent.
+    let config = seen["config"].as_str().expect("the config the exploration ran with");
+    assert!(config.contains("import suite from \"./e2e.config.ts\";"), "{config}");
+    assert!(config.contains(&format!("const brief = {};", serde_json::to_string(brief).unwrap())), "{config}");
+    assert!(config.contains("system: [suiteAgent?.system, brief]"), "{config}");
+    assert!(config.contains("const url = \"http://127.0.0.1:4173\";"), "{config}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_config_of_an_exploration_is_never_written_through_a_link_the_repository_left_at_its_path() {
     let (bench, hub, host) = ready("explore-link", "pass").await;
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
@@ -1145,7 +1170,7 @@ async fn a_claim_says_the_runner_can_list_explore_and_take_the_organizations_mod
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
 
     assert!(!runner.run_next(&mut stopped).await.unwrap());
-    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files"]));
+    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files", "explore-brief"]));
 }
 
 /// A monorepo shaped like accounting-app: the framework declared in the root package.json and

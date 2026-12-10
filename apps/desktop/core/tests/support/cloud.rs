@@ -143,6 +143,8 @@ pub struct E2eState {
     pub lists: BTreeMap<i64, Value>,
     /// The organization's model, handed with an exploration's claim (TEAM-27); null: no key is set.
     pub model: Value,
+    /// What earlier runs left, handed with an exploration's claim (TEAM-29); null: none.
+    pub brief: Value,
     /// Job id → the files of tests a `scenarios` job's claim hands over (TEAM-30).
     pub scenarios: BTreeMap<i64, Value>,
     /// Job id → (the suite's folder, the report) a `scenarios` job's runner sent.
@@ -211,6 +213,10 @@ async fn claim_job(State(state): Shared, headers: HeaderMap, Json(body): Json<Va
         if !state.e2e.scaffold.is_null() {
             answer["scaffold"] = state.e2e.scaffold.clone();
         }
+    }
+
+    if state.e2e.jobs[index]["kind"] == "explore" && !state.e2e.brief.is_null() {
+        answer["brief"] = state.e2e.brief.clone();
     }
 
     if state.e2e.jobs[index]["kind"] == "scenario-run" && !state.e2e.test_files.is_null() {

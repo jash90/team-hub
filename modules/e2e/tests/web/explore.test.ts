@@ -12,7 +12,7 @@ import { render } from '../../../../web/tests/render.ts';
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
 const { createElement: h } = await import('react');
-const { ExploreButton, exploreBlocker, explorers, goalProblem, GOAL_MAX, modelWarning, organizationModel } = await import(
+const { ExploreButton, exploreBlocker, explorePayload, explorers, goalProblem, GOAL_MAX, modelWarning, organizationModel, WithoutBriefField } = await import(
   '../../web/explore-dialog.tsx'
 );
 const {
@@ -39,7 +39,7 @@ const { bugDescription, failureOfResult, failureOfTest, fileBug, filedText, find
   '../../web/actions.tsx'
 );
 const { offsetIn, recordingFor } = await import('../../web/player.tsx');
-const { ExplorationReportView, ExplorationRow, StepRow, firstPageKey, olderPages, recordingNote } = await import('../../web/exploration-report.tsx');
+const { BriefNote, ExplorationReportView, ExplorationRow, StepRow, firstPageKey, olderPages, recordingNote } = await import('../../web/exploration-report.tsx');
 const { polish } = await import('../../web/pl.ts');
 
 type Settings = Parameters<typeof exploreBlocker>[0];
@@ -849,4 +849,30 @@ test('older explorations follow only the first page they were loaded after, so a
   assert.equal(olderPages(older, '12,11,10'), older);
   // A new exploration arrived: the same render already leaves the older rows out (run 10 would be listed twice).
   assert.deepEqual(olderPages(older, '13,12,11'), { key: '13,12,11', items: [], more: null });
+});
+
+test('an exploration starts with what earlier runs left unless “Without knowledge from earlier runs” is ticked (TEAM-29)', () => {
+  // Unticked by default: the request says it starts with it.
+  assert.equal(explorePayload('Explore the cart', null, null, '').withoutBrief, false);
+  assert.equal(explorePayload('Explore the cart', null, null, '', true).withoutBrief, true);
+  // The goal stays as typed either way.
+  assert.equal(explorePayload(' Explore the cart ', null, null, '', true).goal, 'Explore the cart');
+
+  const unticked = render(h(WithoutBriefField, { value: false, onChange: () => undefined }));
+  assert.match(unticked, /<label class="check"><input type="checkbox"\/><span>Without knowledge from earlier runs<\/span><\/label>/);
+  assert.match(unticked, /library steps and the findings earlier explorations reported/);
+  assert.match(render(h(WithoutBriefField, { value: true, onChange: () => undefined })), /<input type="checkbox" checked=""\/>/);
+  assert.equal(polish['Without knowledge from earlier runs'], 'Bez wiedzy z poprzednich przebiegów');
+});
+
+test('the report shows what the agent was handed of earlier runs, folded, and nothing when it was handed none (TEAM-29)', () => {
+  const brief = 'What team-hub knows.\n\nKnown findings, already reported:\n- Cart total <b>0</b> (at /cart)';
+  const shown = render(h(BriefNote, { brief }));
+
+  assert.match(shown, /^<details class="e2e-brief"><summary>Knowledge from earlier runs<\/summary>/);
+  // As text, whatever it holds: never markup.
+  assert.match(shown, /<pre class="e2e-brief-text">What team-hub knows\.\n\nKnown findings, already reported:\n- Cart total &lt;b&gt;0&lt;\/b&gt; \(at \/cart\)<\/pre>/);
+  assert.equal(render(h(BriefNote, { brief: null })), '');
+  assert.equal(render(h(BriefNote, { brief: '  ' })), '');
+  assert.equal(polish['Knowledge from earlier runs'], 'Wiedza z poprzednich przebiegów');
 });

@@ -263,11 +263,30 @@ function trimmedText({ steps, findings }: { steps: number; findings: number }): 
  * the cost; the steps the agent ran, each of which seeks the recording to its moment; and the
  * findings, issues before warnings and the most severe first, each with its evidence.
  */
+/**
+ * “Wiedza z poprzednich przebiegów” (TEAM-29): what the agent was handed of earlier runs of the
+ * project, as its instructions, folded until opened. Nothing when it was handed none.
+ */
+export function BriefNote({ brief }: { brief: string | null }) {
+  if (brief === null || brief.trim() === '') {
+    return null;
+  }
+
+  return (
+    <details className="e2e-brief">
+      <summary>{t('Knowledge from earlier runs')}</summary>
+      <p className="muted">{t('The agent was handed this as its instructions, beside the goal: the titles of the project’s library steps and the findings earlier explorations reported.')}</p>
+      <pre className="e2e-brief-text">{brief}</pre>
+    </details>
+  );
+}
+
 export function ExplorationReportView({
   report,
   run,
   results,
   findingIssues = [],
+  brief = null,
   project,
   data,
   act,
@@ -277,6 +296,8 @@ export function ExplorationReportView({
   results: E2eRunResult[];
   /** The issues findings were filed as (`E2eRunDetail.findingIssues`). */
   findingIssues?: E2eFindingIssue[];
+  /** What earlier runs left, as the agent was handed it (`E2eRunDetail.brief`, TEAM-29). */
+  brief?: string | null;
   project: Project;
   data: E2eProjectTests | undefined;
   act: (acting: Acting) => void;
@@ -420,6 +441,7 @@ export function ExplorationReportView({
             {spent.costUsd !== null && <Stat label={t('model cost')} value={cost(spent.costUsd)} />}
           </div>
           {lost && <p className="muted">{lost}</p>}
+          <BriefNote brief={brief} />
         </div>
       </section>
 

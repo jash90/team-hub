@@ -2806,6 +2806,29 @@
   margin: 0;
 }
 
+/* What the agent was handed of earlier runs (TEAM-29), folded until opened. */
+.e2e-brief summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.e2e-brief > p {
+  margin: 6px 0;
+}
+
+.e2e-brief-text {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--sunk);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* ---------- the report of an exploration, and the list of them (TEAM-28) ---------- */
 
 .e2e-explore-player {

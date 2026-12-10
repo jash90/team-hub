@@ -91,7 +91,7 @@ test('“Start signed in as” offers no sign-in or one of the project’s test 
   assert.match(field, /<select[^>]*aria-label="Start signed in as"/);
   assert.match(field, /<option value="">no sign-in<\/option><option value="admin" selected="">admin<\/option>/);
   assert.doesNotMatch(field, /<datalist|<input/);
-  assert.deepEqual(explorePayload(' Check out ', null, null, 'admin'), { kind: 'explore', goal: 'Check out', onRunner: null, model: null, session: 'admin' });
+  assert.deepEqual(explorePayload(' Check out ', null, null, 'admin'), { kind: 'explore', goal: 'Check out', onRunner: null, model: null, session: 'admin', withoutBrief: false });
   assert.equal(explorePayload('Check out', 'r1', 'm', '').session, null);
 
   // A suite of the repository has to save the session under the account's name itself.

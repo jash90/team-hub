@@ -74,9 +74,31 @@ export function sessionOf(choice: string): string | null {
   return choice === '' ? null : choice;
 }
 
-/** What “Start exploring” posts: the goal trimmed, and the session of the choice (`sessionOf`). */
-export function explorePayload(goal: string, onRunner: string | null, model: string | null, session: string) {
-  return { kind: 'explore', goal: goal.trim(), onRunner, model, session: sessionOf(session) };
+/**
+ * What “Start exploring” posts: the goal trimmed, the session of the choice (`sessionOf`), and
+ * whether the agent starts without what earlier runs left (TEAM-29); left unticked, with it.
+ */
+export function explorePayload(goal: string, onRunner: string | null, model: string | null, session: string, withoutBrief = false) {
+  return { kind: 'explore', goal: goal.trim(), onRunner, model, session: sessionOf(session), withoutBrief };
+}
+
+/**
+ * “Bez wiedzy z poprzednich przebiegów” (TEAM-29): unticked, the runner hands the agent the titles
+ * of the project's library steps and the findings earlier explorations reported, as its
+ * instructions, never in the goal; ticked, it explores knowing nothing of them.
+ */
+export function WithoutBriefField({ value, onChange }: { value: boolean; onChange: (value: boolean) => void }) {
+  return (
+    <div className="field">
+      <label className="check">
+        <input type="checkbox" checked={value} onChange={(event) => onChange(event.target.checked)} />
+        <span>{t('Without knowledge from earlier runs')}</span>
+      </label>
+      <span className="muted">
+        {t('Otherwise the agent starts with the titles of the project’s library steps and the findings earlier explorations reported, so that it does not work them out or report them again.')}
+      </span>
+    </div>
+  );
 }
 
 /** “Start signed in as”: no sign-in or one of the project's test accounts, picked from a list. */
@@ -205,6 +227,8 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
   const runners = useTestRunners(project);
   const [goal, setGoal] = useState('');
   const [session, setSession] = useState('');
+  // Ticked: the agent starts without what earlier runs left (TEAM-29).
+  const [withoutBrief, setWithoutBrief] = useState(false);
   // The model a member picked; null: the provider's default.
   const [model, setModel] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
@@ -237,7 +261,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
     void run(async () => {
       // The model only one a member picked, and only with a key to ask it with: left out, the
       // provider's default when a runner takes the job, or the suite's own model without a key.
-      const job = await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, explorePayload(goal, pinned?.id ?? null, orgModel ? model : null, session));
+      const job = await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, explorePayload(goal, pinned?.id ?? null, orgModel ? model : null, session, withoutBrief));
 
       onClose();
       navigate(jobPath(project.key, job.id));
@@ -275,6 +299,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
           />
         </Field>
         <SessionField settings={settings} value={session} onChange={setSession} />
+        <WithoutBriefField value={withoutBrief} onChange={setWithoutBrief} />
         {orgModel && orgModel.models.length > 0 && (
           <Field label={t('Model')} hint={t('{provider}, with the organization’s key. A model your suite sets itself is used instead.', { provider: orgModel.provider })}>
             <select className="input" value={model ?? orgModel.defaultModel} aria-label={t('Model')} onChange={(event) => setModel(event.target.value)}>

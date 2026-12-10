@@ -103,8 +103,11 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
     }
 
     // The scaffold a `scenarios` job was handed, and a runner that found the repository's suite
-    // after all (TEAM-63), the last columns: none for what was there.
+    // after all (TEAM-63), the columns before those of TEAM-29: none for what was there.
     for row in dump.get_mut("e2e_job").into_iter().flatten() {
+        // What the next exploration starts with (TEAM-29), the last two: none handed, none refused.
+        assert_eq!(row.pop().as_deref(), Some("NULL"), "e2e_job: brief is empty: {row:?}");
+        assert_eq!(row.pop().as_deref(), Some("0"), "e2e_job: without_brief is 0: {row:?}");
         assert_eq!(row.pop().as_deref(), Some("0"), "e2e_job: repo_suite is 0: {row:?}");
 
         for column in ["scaffold_accounts", "scaffold_folder"] {

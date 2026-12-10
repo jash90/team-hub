@@ -961,6 +961,10 @@ export const exact: Record<string, string> = {
   "One of the models of the organization's provider, with its key, as an owner set it in Settings → AI agents. A model the suite sets itself is used instead.":
     'Jeden z modeli dostawcy organizacji, z jej kluczem, tak jak ustawił je właściciel w Ustawienia → Agenci AI. Model ustawiony przez same testy ma pierwszeństwo.',
   "The provider's default": 'Domyślny model dostawcy',
+  // The next exploration starts with what earlier runs left (TEAM-29).
+  'Without knowledge from earlier runs': 'Bez wiedzy z poprzednich przebiegów',
+  "Otherwise the agent starts with the titles of the project's library steps and the findings earlier explorations reported, so that it does not work them out or report them again.":
+    'W przeciwnym razie agent zaczyna od tytułów kroków z biblioteki projektu i od błędów zgłoszonych przez wcześniejsze eksploracje, żeby nie odkrywał ich ani nie zgłaszał ponownie.',
   'Run a scenario': 'Uruchom scenariusz',
   'Runs one of the project\'s scenarios on a runner, with the latest version of each of its steps, as "Run the scenario" does, and keeps the result of each step.':
     'Uruchamia na runnerze jeden ze scenariuszy projektu, z najnowszą wersją każdego kroku, tak jak „Uruchom scenariusz”, i zachowuje wynik każdego kroku.',

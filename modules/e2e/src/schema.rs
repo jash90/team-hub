@@ -640,6 +640,15 @@ CREATE INDEX e2e_scenario_run_check_by_artifact ON e2e_scenario_run_check (downl
 -- comparison took it down: it is decided as unreadable when the server starts, never compared again.
 ALTER TABLE e2e_scenario_run_check ADD COLUMN compare_started_at TEXT;
 "#,
+    r#"
+-- What the next exploration starts with (TEAM-29, `brief.rs`): `without_brief`, the person asked for
+-- an exploration without the knowledge of earlier runs; `brief`, that knowledge as the runner that
+-- claimed the job was handed it for the exploring agent (the titles of the project's library steps
+-- and its known findings, redacted), made anew at each claim. NULL: none was handed (asked for none,
+-- nothing known yet, or a runner that takes none).
+ALTER TABLE e2e_job ADD COLUMN without_brief INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE e2e_job ADD COLUMN brief TEXT;
+"#,
 ];
 
 #[cfg(test)]
