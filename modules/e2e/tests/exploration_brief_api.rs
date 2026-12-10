@@ -107,6 +107,7 @@ async fn the_next_exploration_starts_with_the_projects_library_steps_and_known_f
     // Steps of WEB's library, beside the sign-in step its test account brings.
     dev.post("/projects/WEB/library/steps", json!({ "title": "Open the cart", "instruction": "Open /cart from the header" })).await;
     dev.post("/projects/WEB/library/steps", json!({ "title": "Apply a discount code", "instruction": "Type SAVE10 into the discount field" })).await;
+    dev.post("/projects/WEB/library/steps", json!({ "title": "Pay at checkout", "instruction": "Pay with the test card" })).await;
     // Another project's steps and findings.
     dev.post("/projects/APP/library/steps", json!({ "title": "A step of another project", "instruction": "Somewhere else" })).await;
     exploration(&dev, "/projects/APP/runs", "app-run", "2026-12-09T10:00:00.000Z", |report| {
@@ -122,11 +123,13 @@ async fn the_next_exploration_starts_with_the_projects_library_steps_and_known_f
     })
     .await;
     olga.post("/projects/WEB/library/steps", json!({ "title": "A step of another organization", "instruction": "Elsewhere" })).await;
-    // "Open the cart" was written first but changed last: it comes first. Both are dated back, so
-    // that the change is the newest whatever the clock's resolution.
-    let cart: i64 = app.read(|connection| Ok(connection.query_row("SELECT id FROM e2e_library_step WHERE title = 'Open the cart'", [], |row| row.get(0))?)).unwrap();
+    // "Apply a discount code", the middle one written, is changed last: it comes first, then the
+    // other two, which share a date, the later written first. Neither the order written nor its
+    // reverse gives that. All are dated back, so that the change is the newest whatever the
+    // clock's resolution.
+    let discount: i64 = app.read(|connection| Ok(connection.query_row("SELECT id FROM e2e_library_step WHERE title = 'Apply a discount code'", [], |row| row.get(0))?)).unwrap();
     app.db.write(|tx| Ok(tx.execute("UPDATE e2e_library_step SET updated_at = '2026-12-01T09:00:00.000Z' WHERE kind = 'act'", [])?)).unwrap();
-    dev.put_json(&format!("/library/steps/{cart}"), json!({ "title": "Open the cart", "instruction": "Open /cart from the header, then wait for the total" })).await;
+    dev.put_json(&format!("/library/steps/{discount}"), json!({ "title": "Apply a discount code", "instruction": "Type SAVE10 into the discount field, then press Apply" })).await;
 
     let id = explore(&dev, json!({})).await;
     // Nothing is made before a runner claims it.
@@ -149,7 +152,7 @@ async fn the_next_exploration_starts_with_the_projects_library_steps_and_known_f
         .map(|step| step["title"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(built_in.len(), 2, "the library has its login and upload steps");
-    assert_eq!(titles, ["Open the cart", "Apply a discount code"], "{brief}");
+    assert_eq!(titles, ["Apply a discount code", "Pay at checkout", "Open the cart"], "{brief}");
     // The known findings: the newest exploration's first, each once, with where it was found.
     let findings: Vec<&str> = brief.split(FINDINGS_HEADING).nth(1).expect("the findings").lines().filter_map(|line| line.strip_prefix("- ")).collect();
     assert_eq!(
