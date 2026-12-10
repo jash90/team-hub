@@ -25,7 +25,9 @@
 //! - A person may have the catalog fetched again at once ([`refresh`]), for the latest prices,
 //!   but each address is asked at most once a minute that way: anyone in an organization may ask.
 //!   It says how it went ([`Refreshed`], TEAM-12), so that the person is told why the prices did not
-//!   change: asked too soon, another reader fetching it, or OpenRouter not answering.
+//!   change: asked too soon, another reader fetching it, or OpenRouter not answering. Asked again
+//!   within that minute after OpenRouter did not answer, it says so again, not that it was asked
+//!   too soon (TEAM-95): the person is told the catalog could not be fetched.
 //! - One caller at a time fetches each address; while it does, the others are served what is
 //!   kept. When nothing is kept yet, the model pickers are told at once that the catalog is
 //!   being fetched (503, [`FETCHING`]), not that OpenRouter cannot be reached; a save that
@@ -91,11 +93,14 @@ struct Kept {
     /// When a caller last began to fetch it, well or not: a [`refresh`] begins another only a
     /// minute later.
     asked_at: Option<Instant>,
+    /// The last fetch that ended failed: a [`refresh`] that is not let ask again within the
+    /// minute says the catalog could not be fetched, not that it was asked too soon (TEAM-95).
+    failed: bool,
 }
 
 impl Kept {
     fn new(now: Instant) -> Self {
-        Kept { models: None, fresh_until: now, fetching: 0, refused: false, asked_at: None }
+        Kept { models: None, fresh_until: now, fetching: 0, refused: false, asked_at: None, failed: false }
     }
 
     /// What a caller is told when no catalog is kept.
@@ -265,8 +270,9 @@ pub fn catalog_waiting(app: &App, api_url: &str) -> ApiResult<Catalog> {
 
 /// How a [`refresh`] went, for the person who asked (TEAM-12): the catalog was fetched now; it
 /// was not asked for, because the last fetch began less than [`REFRESH_AFTER`] ago (`Throttled`)
-/// or another caller is fetching it right now (`Busy`); or OpenRouter was asked and could not be
-/// had, so the catalog kept is served (`Unreachable`).
+/// or another caller is fetching it right now (`Busy`); or OpenRouter could not be had, so the
+/// catalog kept is served (`Unreachable`): asked now, or asked less than [`REFRESH_AFTER`] ago
+/// and not answered then (TEAM-95), which is not asked again before the minute is out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refreshed {
     Fetched,
@@ -290,9 +296,9 @@ enum Got {
 /// does not ask OpenRouter and serves what [`catalog`] serves: anyone in an organization may
 /// ask, and OpenRouter is not asked on each click. Says how it went ([`Refreshed`]).
 pub fn refresh(app: &App, api_url: &str) -> ApiResult<(Catalog, Refreshed)> {
-    // Decided under the one lock: whether this call made the catalog due, and whether another
-    // caller was fetching it then.
-    let (reset, fetching) = {
+    // Decided under the one lock: whether this call made the catalog due, whether another
+    // caller was fetching it then, and whether the last fetch failed.
+    let (reset, fetching, failed) = {
         let mut catalogs = lock()?;
         let now = Instant::now();
 
@@ -305,9 +311,9 @@ pub fn refresh(app: &App, api_url: &str) -> ApiResult<(Catalog, Refreshed)> {
                     entry.fresh_until = now;
                 }
 
-                (due, entry.fetching > 0)
+                (due, entry.fetching > 0, entry.failed)
             }
-            None => (true, false),
+            None => (true, false, false),
         }
     };
     let (catalog, got) = get_how(app, api_url, false)?;
@@ -316,6 +322,9 @@ pub fn refresh(app: &App, api_url: &str) -> ApiResult<(Catalog, Refreshed)> {
         Got::Failed => Refreshed::Unreachable,
         // Made due, yet served the one kept: another caller took the fetch in between.
         Got::Kept if fetching || reset => Refreshed::Busy,
+        // Not asked again within the minute, after OpenRouter did not answer: the catalog could
+        // not be fetched, which "asked too soon" would hide (TEAM-95).
+        Got::Kept if failed => Refreshed::Unreachable,
         Got::Kept => Refreshed::Throttled,
     };
 
@@ -374,12 +383,14 @@ fn get_how(app: &App, api_url: &str, wait: bool) -> ApiResult<(Catalog, Got)> {
             entry.models = Some(models.clone());
             entry.fresh_until = Instant::now() + FRESH_FOR;
             entry.refused = false;
+            entry.failed = false;
 
             Ok((models, Got::Fetched))
         }
         Err(failure) => {
             tracing::warn!("OpenRouter's model list at {api_url}: {failure}");
             entry.refused = matches!(failure, Failure::Refused);
+            entry.failed = true;
             // Another caller may have fetched it meanwhile: its freshness stands.
             entry.fresh_until = entry.fresh_until.max(Instant::now() + RETRY_AFTER);
 

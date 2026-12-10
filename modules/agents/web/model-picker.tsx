@@ -6,7 +6,7 @@ import { Icon } from '@/components/icon.tsx';
 import { Popover } from '@/components/ui.tsx';
 import { formatDate, formatDateTime, t } from '@/i18n/index.ts';
 
-import { contextText, movedCursor, optionId, perMillion, pickerView, pricesAsOf, vendorLabel, vendorOf, type ModelSort, type PickerView } from './models.ts';
+import { contextText, enterRow, listScroll, movedCursor, optionId, perMillion, pickerView, pricesAsOf, vendorLabel, vendorOf, type ModelSort, type PickerView } from './models.ts';
 
 type ModelPickerProps = {
   /** Whose models these are: the vendor of a model whose id names none is the provider's. */
@@ -91,7 +91,8 @@ type ModelPickerPanelProps = {
 /**
  * The open picker: the search field, the vendor filter where the models have more than one
  * vendor, the orders they can be put in, the count, the date of the prices with a refresh where
- * the list is fetched, and the rows. Its state is the picker's, given in its props.
+ * the list is fetched, and the rows. Its state is the picker's, given in its props. The controls
+ * stay above the rows; only the rows scroll (TEAM-95).
  */
 export function ModelPickerPanel({ id, provider, models, value, orgDefault, defaultName, defaultLabel, query, view, onRefresh, refreshing, refreshNote, search, list, onQuery, onVendor, onSort, onKey, hover, choose }: ModelPickerPanelProps) {
   const { sorts, order, vendors, vendor: chosenVendor, shown, rows, at } = view;
@@ -218,6 +219,8 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, def
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const pointer = useRef('');
+  // The panel has just opened: the list puts the model chosen in its middle, not at its edge.
+  const opened = useRef(false);
   const offersDefault = orgDefault !== undefined;
   const view = pickerView(models, provider, offersDefault, { query, vendor, sort, cursor });
   const { rows, at } = view;
@@ -226,11 +229,30 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, def
   const defaultName = defaultModel?.name ?? orgDefault ?? '';
   const valueText = value === null ? `${defaultLabel} (${defaultName})` : (selected?.name ?? value);
 
+  // Only the list scrolls to the row under the cursor (TEAM-95): the browser scrolling a row into view
+  // scrolls every box around it too, the panel with it, and the search field and the filters
+  // went out of view with the panel's top.
   useEffect(() => {
-    list.current?.querySelector<HTMLElement>(`[data-index="${at}"]`)?.scrollIntoView?.({ block: 'nearest' });
+    const box = list.current;
+    const row = box?.querySelector<HTMLElement>(`[data-index="${at}"]`);
+    const centre = opened.current;
+
+    opened.current = false;
+
+    if (!box || !row) {
+      return;
+    }
+
+    const [outer, inner] = [box.getBoundingClientRect(), row.getBoundingClientRect()];
+    const top = listScroll({ scrollTop: box.scrollTop, height: box.clientHeight }, { top: inner.top - outer.top - box.clientTop + box.scrollTop, height: inner.height }, centre);
+
+    if (top !== null) {
+      box.scrollTop = top;
+    }
   }, [at, anchor]);
 
   function open(element: HTMLElement): void {
+    opened.current = true;
     setAnchor(element);
     setCursor(Math.max(rows.indexOf(value), 0));
   }
@@ -260,9 +282,15 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, def
     }
   }
 
+  // The cursor goes to the first row, and the list to its top: the effect above does not run when
+  // the cursor was on the first row already, and the list may have been scrolled by its scrollbar.
   function narrow(change: () => void): void {
     change();
     setCursor(0);
+
+    if (list.current) {
+      list.current.scrollTop = 0;
+    }
   }
 
   // A row under the pointer takes the cursor when the pointer moves, not when the list scrolls
@@ -283,9 +311,15 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, def
     if (moved !== null) {
       event.preventDefault();
       setCursor(moved);
-    } else if (event.key === 'Enter' && at >= 0) {
+    } else if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+      // Enter is the picker's alone, row or none: it takes the row under the cursor, else the
+      // first row shown, and with no row it does nothing (TEAM-95).
       event.preventDefault();
-      choose(rows[at]);
+      const taken = enterRow(rows, at);
+
+      if (taken) {
+        choose(taken.row);
+      }
     }
   }
 
@@ -319,7 +353,7 @@ export function ModelPicker({ provider, models, value, onChange, orgDefault, def
         <Icon name="chevronDown" size={14} className="picker-caret" />
       </button>
       {anchor && (
-        <Popover anchor={anchor} onClose={close} width={Math.min(Math.max(520, anchor.offsetWidth), window.innerWidth - 16)}>
+        <Popover anchor={anchor} onClose={close} className="model-picker-popover" width={Math.min(Math.max(520, anchor.offsetWidth), window.innerWidth - 16)}>
           <ModelPickerPanel
             id={id}
             provider={provider}

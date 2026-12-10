@@ -1931,6 +1931,19 @@ async fn refreshing_prices_says_whether_they_were_fetched_throttled_unreachable_
     assert_eq!((&unreachable["outcome"], &unreachable["models"]), (&json!("unreachable"), &fetched["models"]));
     assert_eq!(fake.catalog_requests().len(), 2, "it was asked");
 
+    // Again within the minute (TEAM-95): OpenRouter is not asked, and the person is told again
+    // that the catalog could not be fetched, not that the prices were refreshed a moment ago.
+    let again = refresh(member.clone()).await;
+    assert_eq!((&again["outcome"], &again["models"]), (&json!("unreachable"), &fetched["models"]));
+    assert_eq!(fake.catalog_requests().len(), 2, "not asked again within the minute");
+
+    // Once a fetch succeeds, asking again within the minute is "throttled" again.
+    fake.catalog_down.store(false, Ordering::SeqCst);
+    openrouter::allow_refresh(&world.app);
+    assert_eq!(refresh(member.clone()).await["outcome"], json!("fetched"));
+    assert_eq!(refresh(member.clone()).await["outcome"], json!("throttled"));
+    assert_eq!(fake.catalog_requests().len(), 3);
+
     // While one reader fetches it, another is served the one kept and told so.
     fake.catalog_down.store(false, Ordering::SeqCst);
     fake.catalog_delay_ms.store(1500, Ordering::SeqCst);
@@ -1940,7 +1953,7 @@ async fn refreshing_prices_says_whether_they_were_fetched_throttled_unreachable_
         refresh(member.clone()).await
     });
     assert_eq!((&first["outcome"], &second["outcome"]), (&json!("fetched"), &json!("busy")));
-    assert_eq!(fake.catalog_requests().len(), 3, "fetched once");
+    assert_eq!(fake.catalog_requests().len(), 4, "fetched once");
 
     // A provider without a catalog lists its own models.
     let (status, zai) = world.send(&member, Method::POST, "/providers/zai/models/refresh", None).await;

@@ -65,12 +65,13 @@ const PROVIDER_VENDORS: Record<AgentProvider, string> = { anthropic: 'anthropic'
 
 /**
  * Vendors' names: openrouter-model-picker's `DEFAULT_VENDOR_LABELS` (src/format.ts), with Z.AI
- * written as team-hub writes the provider.
+ * written as team-hub writes the provider, and Meta's second prefix.
  */
-const VENDOR_LABELS: Record<string, string> = {
+export const VENDOR_LABELS: Readonly<Record<string, string>> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic',
   google: 'Google',
+  meta: 'Meta',
   'meta-llama': 'Meta',
   mistralai: 'Mistral',
   perplexity: 'Perplexity',
@@ -86,11 +87,24 @@ const VENDOR_LABELS: Record<string, string> = {
   openrouter: 'OpenRouter',
 };
 
-/** Who makes a model: the prefix of an OpenRouter id ("openai/gpt-6-luna" is OpenAI's), else the provider's own vendor. */
+/**
+ * The prefixes one vendor has more than one of, each with the one it is listed under (TEAM-95):
+ * OpenRouter files Meta's Llama models under `meta-llama/` and its later ones under `meta/`, which
+ * the vendor filter would otherwise list as two vendors called Meta.
+ */
+export const VENDOR_ALIASES: Readonly<Record<string, string>> = {
+  'meta-llama': 'meta',
+};
+
+/**
+ * Who makes a model: the prefix of an OpenRouter id ("openai/gpt-6-luna" is OpenAI's), as its
+ * vendor is listed (`VENDOR_ALIASES`), else the provider's own vendor.
+ */
 export function vendorOf(model: AgentModel, provider: AgentProvider): string {
   const slash = model.id.indexOf('/');
+  const prefix = slash > 0 ? model.id.slice(0, slash) : PROVIDER_VENDORS[provider];
 
-  return slash > 0 ? model.id.slice(0, slash) : PROVIDER_VENDORS[provider];
+  return VENDOR_ALIASES[prefix] ?? prefix;
 }
 
 /** A vendor's name: a known one as it writes itself, another with its words capitalised ("arcee-ai" is "Arcee Ai"). */
@@ -232,6 +246,46 @@ export function movedCursor(cursor: number, count: number, key: string, jump = f
   const moves: Record<string, number> = { ArrowDown: cursor + 1, ArrowUp: cursor - 1, PageDown: cursor + 10, PageUp: cursor - 10, ...(jump ? { Home: 0, End: last } : {}) };
 
   return key in moves ? Math.min(Math.max(moves[key], 0), last) : null;
+}
+
+/**
+ * The row Enter takes (TEAM-95): the one under the cursor, else the first row shown; undefined
+ * when no row is shown, and Enter then does nothing. A row is a model's id, or null for the
+ * organization's default.
+ */
+export function enterRow(rows: (string | null)[], at: number): { row: string | null } | undefined {
+  if (rows.length === 0) {
+    return undefined;
+  }
+
+  return { row: rows[at >= 0 && at < rows.length ? at : 0] };
+}
+
+/**
+ * Where the list of the picker scrolls to show a row (TEAM-95), in pixels from its top, or null
+ * when the row is in view already: only the list scrolls, never the panel around it, so the
+ * search field and the filters above the list stay where they are. `row` is the row's top and
+ * height within the list's content; `centre` puts the row in the middle of the list (the model
+ * chosen, when the picker opens), else the list moves only as far as needed (the keyboard).
+ */
+export function listScroll(list: { scrollTop: number; height: number }, row: { top: number; height: number }, centre = false): number | null {
+  const bottom = row.top + row.height;
+
+  if (centre) {
+    const top = Math.max(Math.round(row.top - (list.height - row.height) / 2), 0);
+
+    return top === list.scrollTop ? null : top;
+  }
+
+  if (row.top < list.scrollTop) {
+    return row.top;
+  }
+
+  if (bottom > list.scrollTop + list.height) {
+    return bottom - list.height;
+  }
+
+  return null;
 }
 
 /**

@@ -163,13 +163,17 @@ The AI settings (each provider's default model), the run dialog and the intake f
 with one picker (`web/model-picker.tsx`, TEAM-11), after
 [openrouter-model-picker](https://github.com/jash90/openrouter-model-picker), for every provider:
 search by id, name or vendor; a vendor filter (the prefix of an OpenRouter id, else the provider's
-own vendor; shown only with more than one vendor); orders by name, cheapest (three input tokens to
+own vendor; a vendor with two prefixes, Meta's `meta/` and `meta-llama/`, is listed once, TEAM-95;
+shown only with more than one vendor); orders by name, cheapest (three input tokens to
 one output, unknown prices last), newest (only where models have a date: OpenRouter) and context
 size (only where models have one); each model's prices per million tokens, input / output, and
 context; "prices as of" the list's date, with "Refresh prices" where the list is fetched
 (OpenRouter); and, in the run dialog and the intake form, the organization's default as the first
 entry, which sends no model. The keyboard works from the search field: arrows, Page Up / Down,
-Home, End, Enter, Escape. Its logic is in `web/models.ts`, tested without a page.
+Home, End, Enter (the row under the cursor, else the first row shown; nothing with no row),
+Escape; the row under the cursor has a ring in the accent colour. The search field, the filter,
+the orders and the refresh stay above the list, which alone scrolls, to the model chosen when the
+picker opens (TEAM-95). Its logic is in `web/models.ts`, tested without a page.
 
 ### For runners
 
