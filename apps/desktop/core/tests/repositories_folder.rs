@@ -175,15 +175,24 @@ async fn a_clone_the_person_removed_is_not_mapped_again() {
     let id = found[0].id;
 
     commands::invoke(&bench.desktop, "unmap_repo", json!({ "id": id })).await.unwrap();
+
+    // A clone that came into the folder since is found when the list is read, without
+    // *Rescan*; the removed one is not mapped again.
+    let api = clone_of(folder.path(), "api", "https://github.com/acme/api.git");
+    let listed = mappings(&bench).await;
+
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!((listed[0].path.clone(), listed[0].found_in.clone()), (text(&api), Some(text(folder.path()))));
+
     rescan(&bench).await;
-    assert!(mappings(&bench).await.is_empty(), "removed stays removed");
+    assert_eq!(mappings(&bench).await, listed, "removed stays removed");
 
     // Chosen by hand again, it is the person's mapping.
     let path = text(&web);
     let again = bench.desktop.run(move |core| core.map_repo("WEB", Some("Acme/Web"), &path)).await.unwrap();
 
     assert_eq!(again.found_in, None);
-    assert_eq!(mappings(&bench).await, vec![again]);
+    assert!(mappings(&bench).await.contains(&again));
 }
 
 #[tokio::test(flavor = "multi_thread")]
