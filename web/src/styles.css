@@ -705,6 +705,16 @@ a.issue-key:hover {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
+}
+
+/* A long epic name ends in an ellipsis inside the side panel. */
+.epic-field > .picker {
+  min-width: 0;
+}
+
+.epic-field .picker-value .epic-chip {
+  max-width: 100%;
 }
 
 .points {
@@ -1042,8 +1052,23 @@ a.issue-key:hover {
 }
 
 .note-error {
+  align-items: flex-start;
   background: var(--red-soft);
   color: var(--red);
+}
+
+/* A long message with no spaces (an error's JSON, a URL) wraps inside the box; an error's icon stays at its first line. */
+.note > .icon {
+  flex: none;
+}
+
+.note-error > .icon {
+  margin-top: 2px;
+}
+
+.note > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .tabs {
