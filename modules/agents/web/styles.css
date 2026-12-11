@@ -268,6 +268,7 @@
 .agents-tools {
   color: var(--muted);
   font-size: 12.5px;
+  overflow-wrap: anywhere;
 }
 
 .agents-tools summary {
@@ -523,6 +524,8 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .agents-runner-pick,
