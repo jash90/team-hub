@@ -157,7 +157,12 @@ export function App() {
   if (!connected) {
     return (
       <>
-        <ConnectView status={status} onConnected={setStatus} />
+        <div className="desk-shell">
+          <UpdateNotice />
+          <div className="desk-connect">
+            <ConnectView status={status} onConnected={setStatus} />
+          </div>
+        </div>
         <Toaster />
       </>
     );

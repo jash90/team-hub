@@ -841,3 +841,10 @@ h3.desk-pad {
   gap: 4px;
   max-width: 420px;
 }
+
+/* The connect screen under that notice. */
+.desk-connect {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}

@@ -322,7 +322,7 @@ export function SettingsView({ onStatus }: { onStatus: (status: ConnectionStatus
       </section>
       <RepositoriesFolderSetting folder={draft.repositoriesFolder} onChange={(folder) => change('repositoriesFolder', folder)} />
       <CodexSignIn />
-      <UpdatesCard version={status.appVersion} />
+      <UpdatesCard fallback={status.appVersion} />
       <div className="row-end">
         <span className="muted">TeamHub desktop {status.appVersion}</span>
         <Button variant="primary" disabled={!dirty || busy} onClick={save}>

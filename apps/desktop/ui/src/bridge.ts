@@ -233,6 +233,8 @@ function listenToWindow<T>(name: string, handler: (payload: T) => void): () => v
 
 /** Updating the app from the newest published release. Only inside the app. */
 export const updates = {
+  /** The version of this app, the one the updater compares with (`tauri.conf.json`). */
+  version: async () => (IN_APP ? (await import('@tauri-apps/api/app')).getVersion() : null),
   /** What the window found last, at start or when asked; null when nothing newer. */
   offered: async () => (await shell<UpdateOffer | null>('update_offered')) ?? null,
   /** Looks now; rejects with the reason when it cannot. */

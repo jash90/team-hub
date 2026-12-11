@@ -160,10 +160,19 @@ export function UpdateNotice() {
 }
 
 /** Settings → Updates: the version, looking by hand, and installing what was found. */
-export function UpdatesCard({ version }: { version: string }) {
+export function UpdatesCard({ fallback }: { fallback: string }) {
   const { offer, progress } = useUpdates();
+  const [version, setVersion] = useState(fallback);
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<{ newest?: true; error?: string } | undefined>();
+
+  // The window's own version, which the updater compares with; the core's may differ.
+  useEffect(() => {
+    void updates
+      .version()
+      .then((own) => own && setVersion(own))
+      .catch(() => undefined);
+  }, []);
 
   async function check(): Promise<void> {
     setChecking(true);
