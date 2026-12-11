@@ -22,7 +22,6 @@ test('a note wraps a long message inside its box, and an error’s icon stays at
 
 test('a long epic name ends in an ellipsis inside the issue side panel', () => {
   assert.match(rule(app, '.epic-field'), /max-width: 100%;/);
-  assert.match(rule(app, '.epic-field > .issue-key'), /flex: none;/);
   assert.match(rule(app, '.epic-field > .picker'), /min-width: 0;/);
   assert.match(rule(app, '.epic-field .picker-value .epic-chip'), /max-width: 100%;/);
 });

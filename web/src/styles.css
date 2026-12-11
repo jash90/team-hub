@@ -708,11 +708,7 @@ a.issue-key:hover {
   max-width: 100%;
 }
 
-/* A long epic name ends in an ellipsis inside the side panel, the key beside it whole. */
-.epic-field > .issue-key {
-  flex: none;
-}
-
+/* A long epic name ends in an ellipsis inside the side panel. */
 .epic-field > .picker {
   min-width: 0;
 }
