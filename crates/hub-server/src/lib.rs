@@ -7,9 +7,10 @@ pub mod oauth;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::header::{HeaderName, HeaderValue};
+use axum::http::header::{HeaderName, HeaderValue, CACHE_CONTROL};
+use axum::http::StatusCode;
 use axum::middleware::{self, Next};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Router;
 use hub_app::auth::ModuleScope;
 use hub_app::{ApiError, App, Module};
@@ -59,6 +60,26 @@ fn guarded(app: &App, id: &'static str, routes: Router<App>) -> Router<App> {
     }))
 }
 
+/// How long a browser may keep what the built web interface serves (TEAM-112). Its page, for
+/// every address of the application, is checked with the server on each load (`no-cache`: a
+/// `304` when it did not change), so that a browser never runs the version from before a deploy;
+/// without a `Cache-Control` a browser keeps it for a while by its own reckoning. The files Vite
+/// builds under `/assets/` are named by their content, so they are kept for good; they are served
+/// on their own, so that what is found there, a `304` included, is always such a file.
+async fn web_cache(request: Request, next: Next) -> Response {
+    let built = request.uri().path().starts_with("/assets/");
+    let mut response = next.run(request).await;
+    let status = response.status();
+
+    if status.is_success() || status == StatusCode::NOT_MODIFIED {
+        let cache = if built { "public, max-age=31536000, immutable" } else { "no-cache" };
+
+        response.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static(cache));
+    }
+
+    response
+}
+
 fn fixed_header(name: &'static str, value: &'static str) -> SetResponseHeaderLayer<HeaderValue> {
     SetResponseHeaderLayer::if_not_present(HeaderName::from_static(name), HeaderValue::from_static(value))
 }
@@ -80,7 +101,12 @@ pub fn build_router(app: App) -> Router {
     }
 
     let index = app.config.web_dir.join("index.html");
-    let web = ServeDir::new(&app.config.web_dir).fallback(ServeFile::new(index));
+    // The built files on their own, with no page in place of one that is missing: a 404 for an
+    // old build's file, never the page under its name, which a browser would keep for good.
+    let web = Router::new()
+        .nest_service("/assets", ServeDir::new(app.config.web_dir.join("assets")))
+        .fallback_service(ServeDir::new(&app.config.web_dir).fallback(ServeFile::new(index)))
+        .layer(middleware::from_fn(web_cache));
 
     let mut router = Router::new()
         .nest("/api", api.fallback(api::not_found))
