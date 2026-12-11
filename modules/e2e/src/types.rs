@@ -703,6 +703,12 @@ pub struct E2eJob {
     /// The session an exploration starts signed in as (`e2e explore --session`): one the suite's
     /// setup tests save.
     pub session: Option<String>,
+    /// The steps an exploration takes at most (TEAM-133, `e2e explore --max-steps`, 1 to 100). Only
+    /// an exploration has them; none: e2e's default, 8.
+    pub max_steps: Option<i64>,
+    /// An exploration's time limit in ms (TEAM-133, `e2e explore --timeout`, 180000 to 7200000). Only
+    /// an exploration has one; none: e2e's default, 600000 (10 minutes).
+    pub timeout_ms: Option<i64>,
     /// The folder of the suite the run is for, relative to the repository's root ("" for the
     /// root); none: the runner finds the suite on the commit (`docs/e2e-jobs.md` → "Finding the
     /// suites").

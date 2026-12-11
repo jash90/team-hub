@@ -408,7 +408,7 @@ export function TestSettings({ project }: { project: Project }) {
           <Field label={t('Extra arguments for e2e run')}>
             <input className="input input-mono" value={plain.runArgs} placeholder="--workers 2" disabled={!admin} onChange={(event) => set({ runArgs: event.target.value })} />
           </Field>
-          <Field label={t('Stop a job after (minutes)')} hint={t('At most 240.')}>
+          <Field label={t('Stop a job after (minutes)')} hint={t('At most 240. An exploration whose own time limit and 15 minutes are longer gets those.')}>
             <input className="input input-number" type="number" min={1} max={240} value={plain.timeoutMinutes} disabled={!admin} onChange={(event) => set({ timeoutMinutes: event.target.value })} />
           </Field>
         </div>

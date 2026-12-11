@@ -31,7 +31,7 @@ pub struct Presence {
     /// "explore" since they explore an app (TEAM-25), and "scenarios" since they verify the tests
     /// made from an exploration (TEAM-30), and "scenario-run" since they run a scenario composed in
     /// team-hub (TEAM-84); and what it does with them ("suites", "org-model", "own-suite",
-    /// "scenario-files").
+    /// "scenario-files", "explore-brief", "explore-budgets").
     pub kinds: Vec<String>,
 }
 
@@ -46,12 +46,20 @@ pub struct Presence {
 /// a scenario's run downloads the test files its upload steps use (TEAM-89, `docs/e2e-jobs.md` →
 /// "Test files"). Nor is "explore-brief": an exploration's runner hands the agent what earlier runs of
 /// the project left, as instructions in the config it writes (TEAM-29, `docs/e2e-jobs.md` → "What the
-/// next exploration starts with").
+/// next exploration starts with"). Nor is "explore-budgets": an exploration's runner passes the steps
+/// and the time limit the job names to `e2e explore` (TEAM-133, `docs/e2e-jobs.md` → "Exploring the
+/// app").
 pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
     let kinds: Vec<String> = kinds
         .unwrap_or_default()
         .into_iter()
-        .filter(|kind| ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files", "explore-brief"].contains(&kind.as_str()))
+        .filter(|kind| {
+            [
+                "run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files", "explore-brief",
+                "explore-budgets",
+            ]
+            .contains(&kind.as_str())
+        })
         .collect();
 
     match kinds.is_empty() {
@@ -170,6 +178,18 @@ pub fn takes_briefs(kinds: &[String]) -> bool {
 /// Whether the runner of `org_id` with this id takes the organization's model and a job's session.
 pub fn runner_takes_org_model(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
     Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| takes_org_model(&runner.kinds)))
+}
+
+/// Whether an exploring runner passes the steps and the time limit an exploration names to `e2e
+/// explore` (TEAM-133). One from before drops them: it would explore with e2e's defaults, 8 steps and
+/// 10 minutes.
+pub fn takes_explore_budgets(kinds: &[String]) -> bool {
+    explores(kinds) && kinds.iter().any(|kind| kind == "explore-budgets")
+}
+
+/// Whether the runner of `org_id` with this id passes an exploration's steps and time limit on.
+pub fn runner_takes_explore_budgets(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
+    Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| takes_explore_budgets(&runner.kinds)))
 }
 
 /// Whether a runner verifies the tests made from an exploration (TEAM-30, `docs/e2e-jobs.md` →

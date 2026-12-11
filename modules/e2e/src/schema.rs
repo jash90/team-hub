@@ -663,6 +663,12 @@ CREATE INDEX e2e_library_step_by_stale_run ON e2e_library_step (stale_run_id) WH
 "#,
     // The scenarios' runs before the marks were kept leave theirs (`stale::BACKFILL`).
     crate::stale::BACKFILL,
+    r#"
+-- An exploration's budgets (TEAM-133, `e2e explore --max-steps` and `--timeout`): the steps it takes
+-- at most and its time limit in ms. NULL: e2e's defaults (8 steps, 600000 ms).
+ALTER TABLE e2e_job ADD COLUMN max_steps INTEGER;
+ALTER TABLE e2e_job ADD COLUMN timeout_ms INTEGER;
+"#,
 ];
 
 #[cfg(test)]

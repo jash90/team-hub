@@ -447,6 +447,15 @@ async fn an_exploration_that_ends_without_a_report_is_charged_an_estimate_and_on
     runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring", "suiteModel": true })).await;
     cancelled(&mut dev, &mut runner, id).await;
     assert!((spent(&mut admin).await - 1.052).abs() < 1e-9);
+
+    // An exploration of 16 steps (TEAM-133) is estimated at 50,000 tokens in and 2,500 out a step:
+    // twice the 8 steps of e2e's default, $2.
+    let id = explore(&mut dev, json!({ "maxSteps": 16 })).await["id"].as_i64().unwrap();
+    let budgeted = json!({ "runnerId": "darias-laptop", "kinds": ["run", "list", "suites", "explore", "org-model", "explore-budgets"] });
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", budgeted).await["job"]["id"], id);
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+    cancelled(&mut dev, &mut runner, id).await;
+    assert!((spent(&mut admin).await - 3.052).abs() < 1e-9);
 }
 
 /// A runner of today: it also verifies the tests made from an exploration (TEAM-30).

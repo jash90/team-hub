@@ -48,6 +48,15 @@ const RUNNER_FAILED: &str = "the runner could not run the suite";
 const MAX_SESSION_CHARS: usize = 64;
 const BAD_SESSION: &str =
     "A session is the name a setup test of the suite saves it under, such as admin: letters, digits, '.', '_' and '-', at most 64 characters, starting with a letter or a digit";
+/// The steps an exploration takes at most and its time limit in ms (TEAM-133): what `e2e explore
+/// --max-steps` and `--timeout` take (`STEP_BOUNDS` and `TIMEOUT_BOUNDS` of e2e 0.26's
+/// `dist/explore/bounds.js`). Left out, e2e's defaults: 8 steps, 600000 ms.
+pub const EXPLORE_STEPS: std::ops::RangeInclusive<i64> = 1..=100;
+pub const EXPLORE_TIMEOUT_MS: std::ops::RangeInclusive<i64> = 180_000..=7_200_000;
+/// The steps `e2e explore` takes when it is not told (`--max-steps`).
+pub const DEFAULT_EXPLORE_STEPS: i64 = 8;
+const BAD_STEPS: &str = "An exploration takes 1 to 100 steps";
+const BAD_TIMEOUT: &str = "An exploration's time limit is 3 minutes to 2 hours (180000 to 7200000 ms)";
 const NO_MODEL_KEY: &str =
     "The organization has no model key for explorations in Settings → AI agents, so an exploration cannot name a model: leave the model out to use the suite's own";
 const MODEL_CAP_REACHED: &str =
@@ -99,12 +108,18 @@ pub struct NewJob {
     /// An exploration without the knowledge of earlier runs (TEAM-29, `brief`): its runner is handed
     /// no brief. Left out: with it. Only taken for `explore`.
     pub without_brief: bool,
+    /// The steps an exploration takes at most (TEAM-133, `e2e explore --max-steps`, 1 to 100); left
+    /// out: e2e's default, 8. Only taken for `explore`.
+    pub max_steps: Option<i64>,
+    /// An exploration's time limit in ms (TEAM-133, `e2e explore --timeout`, 180000 to 7200000); left
+    /// out: e2e's default, 600000. Only taken for `explore`.
+    pub timeout_ms: Option<i64>,
 }
 
 const JOB_COLUMNS: &str =
     "j.id, p.key, j.state, j.repo, j.git_ref, j.commit_sha, j.filter, j.video, j.trace, j.requested_by, j.runner_name, j.run_id,
     j.error, j.cancel_requested, j.step, j.created_at, j.started_at, j.finished_at, j.on_runner, j.on_runner_name, j.kind, j.branch, j.suite, j.goal, j.app_url,
-    j.model, j.model_provider, j.session, j.source_run_id, j.pull_request_url";
+    j.model, j.model_provider, j.session, j.source_run_id, j.pull_request_url, j.max_steps, j.timeout_ms";
 
 fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
     let state: String = row.get(2)?;
@@ -124,6 +139,8 @@ fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
         model: row.get(25)?,
         model_provider: row.get(26)?,
         session: row.get(27)?,
+        max_steps: row.get(30)?,
+        timeout_ms: row.get(31)?,
         suite: row.get(22)?,
         video: row.get(7)?,
         trace: row.get(8)?,
@@ -155,7 +172,7 @@ pub(crate) fn held(connection: &Connection, id: Id) -> ApiResult<Held> {
         connection,
         &format!("SELECT {JOB_COLUMNS}, j.project_id, j.runner_user_id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE j.id = ?1"),
         [id],
-        |row| Ok(Held { job: map_job(row)?, project_id: row.get(30)?, runner_user_id: row.get(31)? }),
+        |row| Ok(Held { job: map_job(row)?, project_id: row.get(32)?, runner_user_id: row.get(33)? }),
     )?
     .ok_or_else(|| ApiError::not_found("Job"))
 }
@@ -222,15 +239,17 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
         E2eJobKind::Run => tidy(new.filter.as_deref(), 500),
         E2eJobKind::List | E2eJobKind::Explore | E2eJobKind::Scenarios | E2eJobKind::ScenarioRun => None,
     };
-    let (goal, app_url, model, session) = match new.kind {
+    let (goal, app_url, model, session, max_steps, timeout_ms) = match new.kind {
         E2eJobKind::Explore => {
             let app_url = settings.app_url.clone().ok_or_else(|| ApiError::conflict(NO_APP_URL))?;
             let goal = checked_goal(new.goal.as_deref().unwrap_or(""))?;
             let session = tidy(new.session.as_deref(), 200).map(|session| checked_session(&session)).transpose()?;
+            let max_steps = new.max_steps.map(checked_max_steps).transpose()?;
+            let timeout_ms = new.timeout_ms.map(checked_timeout_ms).transpose()?;
 
-            (Some(goal), Some(app_url), checked_model(tx, user.org, new.model.as_deref())?, session)
+            (Some(goal), Some(app_url), checked_model(tx, user.org, new.model.as_deref())?, session, max_steps, timeout_ms)
         }
-        E2eJobKind::Run | E2eJobKind::List | E2eJobKind::Scenarios | E2eJobKind::ScenarioRun => (None, None, None, None),
+        E2eJobKind::Run | E2eJobKind::List | E2eJobKind::Scenarios | E2eJobKind::ScenarioRun => (None, None, None, None, None, None),
     };
 
     if filter.as_deref().is_some_and(|filter| filter.chars().any(char::is_control)) {
@@ -277,6 +296,12 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             ));
         }
 
+        if (max_steps.is_some() || timeout_ms.is_some()) && !runners::runner_takes_explore_budgets(tx, user.org, runner_id)? {
+            return Err(ApiError::bad_request(
+                "That runner is from an older desktop app or runner: it cannot set an exploration's steps or time limit. Update it, or leave the job to any runner that fits",
+            ));
+        }
+
         if own_suite {
             refuse_without_own_suite(tx, user.org, runner_id)?;
         }
@@ -284,8 +309,8 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
 
     tx.execute(
         "INSERT INTO e2e_job (project_id, state, repo, git_ref, filter, video, trace, requested_by, task_id, on_runner, on_runner_name, created_at, kind, branch, suite,
-                             goal, app_url, model, session, own_suite, without_brief)
-         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+                             goal, app_url, model, session, own_suite, without_brief, max_steps, timeout_ms)
+         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
         rusqlite::params![
             access.id,
             repo.unwrap_or_default(),
@@ -306,7 +331,9 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             model,
             session,
             own_suite,
-            new.kind == E2eJobKind::Explore && new.without_brief
+            new.kind == E2eJobKind::Explore && new.without_brief,
+            max_steps,
+            timeout_ms
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -383,6 +410,22 @@ fn checked_session(text: &str) -> ApiResult<String> {
     }
 
     Ok(text.to_string())
+}
+
+/// The steps an exploration takes at most, as `e2e explore --max-steps` takes them.
+fn checked_max_steps(steps: i64) -> ApiResult<i64> {
+    match EXPLORE_STEPS.contains(&steps) {
+        true => Ok(steps),
+        false => Err(ApiError::bad_request(BAD_STEPS)),
+    }
+}
+
+/// An exploration's time limit in ms, as `e2e explore --timeout` takes it.
+fn checked_timeout_ms(ms: i64) -> ApiResult<i64> {
+    match EXPLORE_TIMEOUT_MS.contains(&ms) {
+        true => Ok(ms),
+        false => Err(ApiError::bad_request(BAD_TIMEOUT)),
+    }
 }
 
 /// The activity whose provider and model an owner may set apart from the organization's default
@@ -779,40 +822,67 @@ fn hand_model(app: &App, user: &AuthUser, runner: &Presence, project_id: Id, job
     })
 }
 
+/// A queued job as `next_for` weighs it: what it is, and what it asks of the runner that takes it.
+struct Queued {
+    id: Id,
+    project_id: Id,
+    key: String,
+    kind: String,
+    one_suite: bool,
+    asks_org_model: bool,
+    own_suite: bool,
+    files: bool,
+    budgets: bool,
+}
+
 /// The job this runner takes next, in a project its person may edit (and that it names,
 /// when it names any): one sent to it by name before an older one anybody may take, and
 /// never one sent to another runner.
 fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id, Id)>> {
-    let queued: Vec<(Id, Id, String, String, bool, bool, bool, bool)> = query_all(
+    let queued: Vec<Queued> = query_all(
         tx,
         "SELECT j.id, j.project_id, p.key, j.kind, j.suite IS NOT NULL, j.session IS NOT NULL OR j.model IS NOT NULL, j.own_suite,
-                EXISTS (SELECT 1 FROM e2e_job_test_file f WHERE f.job_id = j.id)
+                EXISTS (SELECT 1 FROM e2e_job_test_file f WHERE f.job_id = j.id), j.max_steps IS NOT NULL OR j.timeout_ms IS NOT NULL
          FROM e2e_job j JOIN project p ON p.id = j.project_id
          WHERE j.state = 'queued' AND (j.on_runner = ?1 OR (j.on_runner IS NULL AND NOT ?2))
          ORDER BY j.on_runner IS NULL, j.id",
         (&runner.id, runner.pinned_only),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
+        |row| {
+            Ok(Queued {
+                id: row.get(0)?,
+                project_id: row.get(1)?,
+                key: row.get(2)?,
+                kind: row.get(3)?,
+                one_suite: row.get(4)?,
+                asks_org_model: row.get(5)?,
+                own_suite: row.get(6)?,
+                files: row.get(7)?,
+                budgets: row.get(8)?,
+            })
+        },
     )?;
 
     Ok(queued
         .into_iter()
-        .filter(|(_, _, _, kind, _, _, _, _)| runner.kinds.iter().any(|can| can == kind))
+        .filter(|job| runner.kinds.contains(&job.kind))
         // A list job, and a run of one suite, only for a runner that finds suites itself: an
         // older one would list or run the folder of the settings.
-        .filter(|(_, _, _, kind, one_suite, _, _, _)| !(kind == "list" || *one_suite) || runners::finds_suites(&runner.kinds))
+        .filter(|job| !(job.kind == "list" || job.one_suite) || runners::finds_suites(&runner.kinds))
         // An exploration that names a session or a model only for a runner that takes them: an
         // older one would explore signed out, with the suite's own model.
-        .filter(|(_, _, _, _, _, asks, _, _)| !asks || runners::takes_org_model(&runner.kinds))
+        .filter(|job| !job.asks_org_model || runners::takes_org_model(&runner.kinds))
         // A job that may need a suite of the runner's own only for a runner that makes one: an older
         // one would fail it for want of a suite in the repository, or of a repository.
-        .filter(|(_, _, _, _, _, _, own_suite, _)| !own_suite || runners::makes_own_suite(&runner.kinds))
+        .filter(|job| !job.own_suite || runners::makes_own_suite(&runner.kinds))
         // A scenario's run with test files only for a runner that downloads them (TEAM-89): an older
         // one would run its upload steps with nothing to upload.
-        .filter(|(_, _, _, _, _, _, _, files)| !files || runners::takes_scenario_files(&runner.kinds))
-        .map(|(id, project_id, key, _, _, _, _, _)| (id, project_id, key))
-        .filter(|(_, _, key)| runner.projects.as_ref().is_none_or(|wanted| wanted.iter().any(|name| name.eq_ignore_ascii_case(key))))
-        .find(|(_, project_id, _)| project_access_by_id(tx, user, *project_id).is_ok_and(|access| access.can_edit()))
-        .map(|(id, project_id, _)| (id, project_id)))
+        .filter(|job| !job.files || runners::takes_scenario_files(&runner.kinds))
+        // An exploration with steps or a time limit of its own only for a runner that passes them on
+        // (TEAM-133): an older one would explore with e2e's defaults, 8 steps and 10 minutes.
+        .filter(|job| !job.budgets || runners::takes_explore_budgets(&runner.kinds))
+        .filter(|job| runner.projects.as_ref().is_none_or(|wanted| wanted.iter().any(|name| name.eq_ignore_ascii_case(&job.key))))
+        .find(|job| project_access_by_id(tx, user, job.project_id).is_ok_and(|access| access.can_edit()))
+        .map(|job| (job.id, job.project_id)))
 }
 
 async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Claim>) -> Reply<Option<Claimed>> {
@@ -1337,33 +1407,43 @@ pub(crate) fn charge_model(tx: &Tx, held: &Held, run: &ParsedRun) -> ApiResult<O
     Ok((!used.is_empty()).then_some(cost))
 }
 
-/// What an exploration handed the organization's model is taken to have sent and received when it
-/// ends with no report (`charge_unreported`), and so is the verification of the tests made from one.
-/// `e2e explore` has no token budget, only one of steps (8, each of up to 40 model calls), so this
-/// is an estimate of a usual exploration, not a bound.
-const UNREPORTED_INPUT_TOKENS: i64 = 400_000;
-const UNREPORTED_OUTPUT_TOKENS: i64 = 20_000;
+/// What an exploration handed the organization's model is taken to have sent and received for each
+/// of its steps when it ends with no report (`charge_unreported`). `e2e explore` has no token budget,
+/// only one of steps (8 unless the job names its own, TEAM-133; each of up to 40 model calls), so
+/// this is an estimate of a usual step, not a bound: 8 steps make 400,000 tokens in and 20,000 out.
+/// The verification of the tests made from one, and a scenario's run, have no steps of their own and
+/// count as 8.
+const UNREPORTED_INPUT_TOKENS_PER_STEP: i64 = 50_000;
+const UNREPORTED_OUTPUT_TOKENS_PER_STEP: i64 = 2_500;
 
 /// An exploration whose runner was handed the organization's model and that ends without a report
 /// (cancelled, stopped at the project's limit, its runner gone, e2e or the browser crashed) has
 /// spent the key all the same, and nothing says how much: once it got as far as exploring (or, for
 /// the tests made from one, verifying), it is
-/// charged `UNREPORTED_INPUT_TOKENS` and `UNREPORTED_OUTPUT_TOKENS` at the model's prices, so that
+/// charged `UNREPORTED_INPUT_TOKENS_PER_STEP` and `UNREPORTED_OUTPUT_TOKENS_PER_STEP` for each step
+/// it may take at the model's prices, so that
 /// cancelling one does not get around the monthly cap. So is a scenario's run (TEAM-84) once its
 /// test is running: its steps are agent steps. A model whose prices are not known costs
 /// nothing; a job that was charged for its report (`charge_model`) is not charged again.
 fn charge_unreported(tx: &Tx, job_id: Id) -> ApiResult<()> {
-    let unreported: Option<(Id, String, String)> = query_one(
+    let unreported: Option<(Id, String, String, Option<i64>)> = query_one(
         tx,
-        "SELECT project_id, model_provider, model FROM e2e_job WHERE id = ?1 AND model_provider IS NOT NULL AND model IS NOT NULL
+        "SELECT project_id, model_provider, model, max_steps FROM e2e_job WHERE id = ?1 AND model_provider IS NOT NULL AND model IS NOT NULL
          AND model_cost_usd IS NULL AND run_id IS NULL AND (step IN ('exploring', 'verifying', 'uploading') OR (step = 'running' AND kind = 'scenario-run'))",
         [job_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
-    let Some((project_id, provider, model)) = unreported else { return Ok(()) };
+    let Some((project_id, provider, model, max_steps)) = unreported else { return Ok(()) };
+    let steps = max_steps.unwrap_or(DEFAULT_EXPLORE_STEPS);
     let org_id = hub_app::services::orgs::project_org(tx, project_id)?;
     let cost = tx.app().model_prices(tx, org_id, &provider, &model)?.map_or(0.0, |prices| {
-        ModelUsage { model, input_tokens: UNREPORTED_INPUT_TOKENS, output_tokens: UNREPORTED_OUTPUT_TOKENS, ..Default::default() }.cost(&prices)
+        ModelUsage {
+            model,
+            input_tokens: UNREPORTED_INPUT_TOKENS_PER_STEP * steps,
+            output_tokens: UNREPORTED_OUTPUT_TOKENS_PER_STEP * steps,
+            ..Default::default()
+        }
+        .cost(&prices)
     });
 
     tx.execute("UPDATE e2e_job SET model_cost_usd = ?1 WHERE id = ?2", (cost, job_id))?;
@@ -1422,5 +1502,26 @@ mod tests {
         assert!(checked_goal("--max-steps 100").is_err());
         assert!(checked_goal(&"x".repeat(MAX_GOAL_CHARS + 1)).is_err());
         assert_eq!(checked_goal(&"x".repeat(MAX_GOAL_CHARS)).unwrap().chars().count(), MAX_GOAL_CHARS);
+    }
+
+    #[test]
+    fn the_budgets_of_an_exploration_are_what_e2e_explore_takes() {
+        for steps in [1, 8, 100] {
+            assert_eq!(checked_max_steps(steps).unwrap(), steps);
+        }
+
+        for steps in [0, -1, 101, i64::MAX] {
+            let refused = checked_max_steps(steps).unwrap_err();
+            assert_eq!((refused.status.as_u16(), refused.message.as_str()), (400, BAD_STEPS), "{steps}");
+        }
+
+        for ms in [180_000, 600_000, 7_200_000] {
+            assert_eq!(checked_timeout_ms(ms).unwrap(), ms);
+        }
+
+        for ms in [0, -180_000, 179_999, 7_200_001] {
+            let refused = checked_timeout_ms(ms).unwrap_err();
+            assert_eq!((refused.status.as_u16(), refused.message.as_str()), (400, BAD_TIMEOUT), "{ms}");
+        }
     }
 }

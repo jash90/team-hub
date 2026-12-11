@@ -188,10 +188,13 @@ async fn claim_job(State(state): Shared, headers: HeaderMap, Json(body): Json<Va
 
         // A list job, and a run of one suite, go only to a runner that finds suites itself.
         let needs_suites = job["kind"] == "list" || job["suite"].is_string();
+        // An exploration with steps or a time limit of its own only to one that passes them on (TEAM-133).
+        let has_budgets = job["maxSteps"].is_number() || job["timeoutMs"].is_number();
 
         job["state"] == "queued"
             && can.contains(job.get("kind").unwrap_or(&json!("run")))
             && (!needs_suites || can.contains(&json!("suites")))
+            && (!has_budgets || can.contains(&json!("explore-budgets")))
             && projects.as_ref().is_none_or(|projects| projects.contains(&job["projectKey"]))
             && (pinned_here || (job["onRunner"].is_null() && !pinned_only))
     });

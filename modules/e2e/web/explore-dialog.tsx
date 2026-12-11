@@ -28,6 +28,19 @@ import { BASE, jobPath } from './shared.tsx';
 /** As much as `e2e explore` takes for a goal. */
 export const GOAL_MAX = 2000;
 
+/**
+ * The steps an exploration takes at most and its time limit in minutes (TEAM-133): what `e2e
+ * explore --max-steps` and `--timeout` take (1 to 100 steps, 180000 to 7200000 ms). Left empty,
+ * e2e's defaults: 8 steps, 10 minutes.
+ */
+export const STEPS_RANGE = [1, 100] as const;
+export const MINUTES_RANGE = [3, 120] as const;
+
+/** What the two budget fields hold, as typed; empty: e2e's default. */
+export type Budgets = { steps: string; minutes: string };
+
+export const NO_BUDGETS: Budgets = { steps: '', minutes: '' };
+
 /** Whether the project's tests have a repository: without one, an exploration runs in team-hub's own suite. */
 export function hasRepository(settings: E2eSettings): boolean {
   return settings.repo !== null || settings.projectRepo !== null;
@@ -61,6 +74,22 @@ export function goalProblem(goal: string): string | null {
   return null;
 }
 
+/** Whether a budget as typed can be sent: empty (e2e's default) or a whole number within `range`. */
+export function budgetProblem(text: string, [min, max]: readonly [number, number]): string | null {
+  const typed = text.trim();
+
+  if (typed === '' || (/^\d+$/.test(typed) && Number(typed) >= min && Number(typed) <= max)) {
+    return null;
+  }
+
+  return t('A whole number from {min} to {max}.', { min, max });
+}
+
+/** A budget as typed: none when empty or not one `budgetProblem` lets through. */
+function budgetOf(text: string, range: readonly [number, number]): number | null {
+  return text.trim() === '' || budgetProblem(text, range) !== null ? null : Number(text.trim());
+}
+
 /**
  * What “Start signed in as” offers (TEAM-89): no sign-in, or one of the project's test accounts by
  * name, the session its setup test saves. Nothing else: no name typed by hand.
@@ -75,11 +104,67 @@ export function sessionOf(choice: string): string | null {
 }
 
 /**
- * What “Start exploring” posts: the goal trimmed, the session of the choice (`sessionOf`), and
- * whether the agent starts without what earlier runs left (TEAM-29); left unticked, with it.
+ * What “Start exploring” posts: the goal trimmed, the session of the choice (`sessionOf`), whether
+ * the agent starts without what earlier runs left (TEAM-29), left unticked, with it; and the steps
+ * and the time limit in ms (TEAM-133), only those filled in.
  */
-export function explorePayload(goal: string, onRunner: string | null, model: string | null, session: string, withoutBrief = false) {
-  return { kind: 'explore', goal: goal.trim(), onRunner, model, session: sessionOf(session), withoutBrief };
+export function explorePayload(goal: string, onRunner: string | null, model: string | null, session: string, withoutBrief = false, budgets: Budgets = NO_BUDGETS) {
+  const maxSteps = budgetOf(budgets.steps, STEPS_RANGE);
+  const minutes = budgetOf(budgets.minutes, MINUTES_RANGE);
+
+  return {
+    kind: 'explore',
+    goal: goal.trim(),
+    onRunner,
+    model,
+    session: sessionOf(session),
+    withoutBrief,
+    ...(maxSteps !== null && { maxSteps }),
+    ...(minutes !== null && { timeoutMs: minutes * 60_000 }),
+  };
+}
+
+/**
+ * “Steps” and “Time limit, minutes” (TEAM-133): what `e2e explore` takes at most, each left empty
+ * for e2e's default. A value that is not a whole number in range says so under its field.
+ */
+export function BudgetFields({ value, onChange }: { value: Budgets; onChange: (value: Budgets) => void }) {
+  const stepsIssue = budgetProblem(value.steps, STEPS_RANGE);
+  const minutesIssue = budgetProblem(value.minutes, MINUTES_RANGE);
+
+  return (
+    <div className="form-row">
+      <Field label={t('Steps')} hint={stepsIssue ?? t('{min} to {max}; 8 unless set.', { min: STEPS_RANGE[0], max: STEPS_RANGE[1] })}>
+        <input
+          className="input input-number"
+          type="number"
+          min={STEPS_RANGE[0]}
+          max={STEPS_RANGE[1]}
+          step={1}
+          value={value.steps}
+          placeholder="8"
+          aria-label={t('Steps')}
+          onChange={(event) => onChange({ ...value, steps: event.target.value })}
+        />
+      </Field>
+      <Field
+        label={t('Time limit, minutes')}
+        hint={minutesIssue ?? t('{min} to {max}; 10 unless set. e2e keeps the last minute for its assessment.', { min: MINUTES_RANGE[0], max: MINUTES_RANGE[1] })}
+      >
+        <input
+          className="input input-number"
+          type="number"
+          min={MINUTES_RANGE[0]}
+          max={MINUTES_RANGE[1]}
+          step={1}
+          value={value.minutes}
+          placeholder="10"
+          aria-label={t('Time limit, minutes')}
+          onChange={(event) => onChange({ ...value, minutes: event.target.value })}
+        />
+      </Field>
+    </div>
+  );
 }
 
 /**
@@ -229,6 +314,8 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
   const [session, setSession] = useState('');
   // Ticked: the agent starts without what earlier runs left (TEAM-29).
   const [withoutBrief, setWithoutBrief] = useState(false);
+  // The steps and the time limit as typed (TEAM-133); empty: e2e's defaults.
+  const [budgets, setBudgets] = useState<Budgets>(NO_BUDGETS);
   // The model a member picked; null: the provider's default.
   const [model, setModel] = useState<string | null>(null);
   const [touched, setTouched] = useState(false);
@@ -244,7 +331,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
   const [onRunner, setOnRunner] = useState<string | null>(hereRunner);
   const [busy, run] = useBusy();
   const goalIssue = goalProblem(goal);
-  const problem = goalIssue;
+  const problem = goalIssue ?? budgetProblem(budgets.steps, STEPS_RANGE) ?? budgetProblem(budgets.minutes, MINUTES_RANGE);
   const { nameable, queueExplores } = explorers(runners.data ?? [], user.id, settings);
   const pinned = nameable.find((runner) => runner.id === onRunner) ?? null;
   // Sent once the runners are known, so the job goes where the dialog says it goes.
@@ -261,7 +348,10 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
     void run(async () => {
       // The model only one a member picked, and only with a key to ask it with: left out, the
       // provider's default when a runner takes the job, or the suite's own model without a key.
-      const job = await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, explorePayload(goal, pinned?.id ?? null, orgModel ? model : null, session, withoutBrief));
+      const job = await api.post<E2eJob>(
+        `${BASE}/projects/${project.key}/jobs`,
+        explorePayload(goal, pinned?.id ?? null, orgModel ? model : null, session, withoutBrief, budgets),
+      );
 
       onClose();
       navigate(jobPath(project.key, job.id));
@@ -300,6 +390,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
         </Field>
         <SessionField settings={settings} value={session} onChange={setSession} />
         <WithoutBriefField value={withoutBrief} onChange={setWithoutBrief} />
+        <BudgetFields value={budgets} onChange={setBudgets} />
         {orgModel && orgModel.models.length > 0 && (
           <Field label={t('Model')} hint={t('{provider}, with the organization’s key. A model your suite sets itself is used instead.', { provider: orgModel.provider })}>
             <select className="input" value={model ?? orgModel.defaultModel} aria-label={t('Model')} onChange={(event) => setModel(event.target.value)}>

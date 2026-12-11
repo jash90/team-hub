@@ -25,6 +25,8 @@ const { spawn } = require('node:child_process');
 const args = process.argv.slice(2);
 const mode = process.env.SUITE_MODE || 'pass';
 const flag = (name) => (args.find((arg) => arg.startsWith(`--${name}=`)) || '').split('=')[1];
+// An option given as two arguments (`--max-steps 100`).
+const option = (name) => (args.includes(`--${name}`) ? args[args.indexOf(`--${name}`) + 1] : undefined);
 const output = flag('output') || (args.includes('--output') ? args[args.indexOf('--output') + 1] : '.e2e');
 const results = path.join(output, 'results');
 const attempt = path.join(results, 'login-signs-in-0123456789abcdef', 'attempt-1');
@@ -85,6 +87,12 @@ if (mode === 'no-report') {
   process.exit(3);
 }
 
+// An e2e from before `--max-steps` and `--timeout` does not know them.
+if (mode === 'no-budgets' && (args.includes('--max-steps') || args.includes('--timeout'))) {
+  console.error(`error: unknown option '${args.includes('--max-steps') ? '--max-steps' : '--timeout'}'`);
+  process.exit(1);
+}
+
 if (mode === 'no-model') {
   console.error("MODEL_UNAVAILABLE: explore runs the built-in agent, which requires a model, and agents.default has none: set model on it to an AI SDK model instance");
   process.exit(1);
@@ -133,7 +141,7 @@ if (mode === 'slow') {
   const explores = args[0] === 'explore';
   const failed = mode === 'fail' || explores;
   // An exploration's one result is under the virtual file `explore`; an issue it found fails it.
-  const explore = explores ? { goal: args[1], budgets: { maxSteps: 8, timeoutMs: 600000 }, ended: 'finished', summary: 'The cart total lags.', steps: [],
+  const explore = explores ? { goal: args[1], budgets: { maxSteps: Number(option('max-steps') ?? 8), timeoutMs: Number(option('timeout') ?? 600000) }, ended: 'finished', summary: 'The cart total lags.', steps: [],
     findings: [{ id: 'f1', index: 0, kind: 'issue', severity: 4, title: 'Total does not update', expected: 'a new total', actual: 'the old one', reproduction: ['Open /cart'], reportedAt: '2026-11-13T10:00:01.000Z' }] } : undefined;
   fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ schemaVersion: 'report-1', run: {
     id: 'run-1', status: failed ? 'failed' : 'passed', exitCode: failed ? 1 : 0, explore,
@@ -949,6 +957,101 @@ async fn an_exploration_takes_the_organizations_model_with_its_key_in_the_explor
     assert!(said_suite_model(&hub, job).is_empty());
 }
 
+/// Queues an exploration with the steps and the time limit given (TEAM-133).
+fn queue_budgeted_exploration(hub: &FakeHub, max_steps: Option<i64>, timeout_ms: Option<i64>) -> i64 {
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+    let mut state = hub.state();
+    let index = state.e2e.jobs.iter().position(|queued| queued["id"] == job).unwrap();
+
+    state.e2e.jobs[index]["maxSteps"] = json!(max_steps);
+    state.e2e.jobs[index]["timeoutMs"] = json!(timeout_ms);
+
+    job
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_passes_the_steps_and_the_time_limit_it_names_to_e2e_explore() {
+    let (bench, hub, _host) = ready("explore-budgets", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let job = queue_budgeted_exploration(&hub, Some(100), Some(7_200_000));
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "succeeded", "{done:#}");
+    let run_id = done["runId"].as_i64().unwrap();
+    let artifacts = hub.artifacts_of(run_id);
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+
+    // After the options of every exploration, as two arguments each.
+    assert_eq!(
+        seen["args"],
+        json!([
+            "explore", "Explore the cart", "--config", "e2e.team-hub-explore.config.ts", "--output", ".e2e", "--video=on", "--trace=on",
+            "--max-steps", "100", "--timeout", "7200000"
+        ])
+    );
+    // e2e reports the budgets it explored with.
+    assert_eq!(hub.state().e2e.reports[&run_id]["run"]["explore"]["budgets"], json!({ "maxSteps": 100, "timeoutMs": 7_200_000 }));
+
+    // Without them, the command line is as before TEAM-133.
+    let plain = queue_budgeted_exploration(&hub, None, None);
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    let done = hub.job(plain);
+    let run_id = done["runId"].as_i64().unwrap();
+    let seen: Value = serde_json::from_slice(&hub.artifacts_of(run_id)[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+    assert_eq!(
+        seen["args"],
+        json!(["explore", "Explore the cart", "--config", "e2e.team-hub-explore.config.ts", "--output", ".e2e", "--video=on", "--trace=on"])
+    );
+    assert_eq!(hub.state().e2e.reports[&run_id]["run"]["explore"]["budgets"], json!({ "maxSteps": 8, "timeoutMs": 600_000 }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_with_budgets_in_a_suite_whose_e2e_does_not_know_them_fails_saying_so() {
+    let (bench, hub, _host) = ready("explore-no-budgets", "no-budgets").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let job = queue_budgeted_exploration(&hub, Some(20), None);
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "failed");
+    assert_eq!(
+        done["error"],
+        "The exploration left no report at e2e/.e2e/report.json (e2e explore ended with exit code 1). Its output is in the log; exploring with steps or a time limit needs an e2e in the suite whose explore command takes --max-steps and --timeout."
+    );
+    assert!(hub.job_log(job).iter().any(|line| line == "error: unknown option '--max-steps'"), "{:#?}", hub.job_log(job));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_whose_time_limit_is_past_the_projects_limit_is_stopped_at_its_own_and_says_so() {
+    let (bench, hub, _host) = ready("explore-past-limit", "slow").await;
+    let folders = hub_desktop_core::headless::Folders::under(bench.data.path());
+    let mut options = hub_desktop_core::jobs::JobOptions::new(folders, JobUser::Same);
+
+    options.log_every = Duration::from_millis(200);
+    options.look_every = Duration::from_millis(500);
+    // The project's limit is 30 minutes of 20 ms; the exploration's 120 minutes and the margin of 15
+    // are 135 of them.
+    options.minute = Duration::from_millis(20);
+
+    let runner = hub_desktop_core::jobs::JobRunner::new(std::sync::Arc::clone(bench.desktop.core()), options.clone());
+    let (_stop, mut stopped) = tokio::sync::watch::channel(false);
+    let job = queue_budgeted_exploration(&hub, None, Some(7_200_000));
+    let started = std::time::Instant::now();
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let (done, took) = (hub.job(job), started.elapsed());
+
+    assert_eq!(
+        (&done["state"], &done["error"]),
+        (&json!("failed"), &json!("Stopped after 135 minutes, the exploration's time limit of 120 minutes plus 15 for cloning, installing and uploading."))
+    );
+    assert!(took >= options.minute * 135 && took < options.minute * 135 + Duration::from_secs(10), "{took:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn when_the_config_says_the_suite_brings_its_own_model_the_server_hears_it() {
     let (bench, hub, _host) = ready("explore-own-model", "pass").await;
@@ -1254,7 +1357,10 @@ async fn a_claim_says_the_runner_can_list_explore_and_take_the_organizations_mod
     let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
 
     assert!(!runner.run_next(&mut stopped).await.unwrap());
-    assert_eq!(hub.state().e2e.claims[0]["kinds"], json!(["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files", "explore-brief"]));
+    assert_eq!(
+        hub.state().e2e.claims[0]["kinds"],
+        json!(["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files", "explore-brief", "explore-budgets"])
+    );
 }
 
 /// A monorepo shaped like accounting-app: the framework declared in the root package.json and

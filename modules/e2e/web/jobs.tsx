@@ -10,12 +10,12 @@ import type { Runner } from '@/bindings/Runner.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Avatar, Button, Empty, ErrorNote, SkeletonDetail, Tag, attempt } from '@/components/ui.tsx';
 import { hereRunner } from '@/desktop.ts';
-import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
+import { currentLanguage, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useProject, useRemote, useSession, type Remote } from '@/session.tsx';
 
-import { modelFact } from './exploration.ts';
+import { modelFact, timeLimitFact } from './exploration.ts';
 import { BackIcon } from './icons.tsx';
 import { ScenarioFacts } from './scenarios.tsx';
 import { BASE, Origin, duration, jobPath, runPath } from './shared.tsx';
@@ -470,6 +470,8 @@ export function JobView({ id }: { id: number }) {
               <span className="mono">{job.session}</span>
             </Fact>
           )}
+          {job.maxSteps !== null && <Fact label={t('Steps')}>{job.maxSteps}</Fact>}
+          {job.timeoutMs !== null && <Fact label={t('Time limit')}>{t(...timeLimitFact(job.timeoutMs, currentLanguage()))}</Fact>}
           {(job.kind === 'explore' || job.kind === 'scenarios' || job.kind === 'scenario-run') && (
             <Fact label={t('Model')}>{t(...modelFact(job))}</Fact>
           )}
