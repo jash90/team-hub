@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { UsageError, body, bridgeFile, parse, send } from './agent-bridge.mjs';
+import { UsageError, body, bridgeFile, failure, parse, send } from './agent-bridge.mjs';
 
 const script = fileURLToPath(new URL('./agent-bridge.mjs', import.meta.url));
 
@@ -115,5 +115,43 @@ test('the command line reads the file, prints the answer, and says when no app i
   assert.equal(missing.status, 2);
   assert.match(missing.stderr, /npm run tauri:agent/);
 
+  // A port nobody listens on: the app is gone, or a sandbox gave the command its own loopback.
+  const probe = createServer();
+
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve));
+
+  const port = probe.address().port;
+
+  await new Promise((resolve) => probe.close(resolve));
+  writeFileSync(file, JSON.stringify({ host: '127.0.0.1', port, token: 'secret', pid: 1 }));
+
+  const refused = spawnSync(process.execPath, [script, 'status', '--file', file], { encoding: 'utf8' });
+
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /npm run tauri:agent/);
+  assert.match(refused.stderr, /sandbox/);
+
   rmSync(folder, { recursive: true, force: true });
+});
+
+test('a connection an agent sandbox does not allow is said to be the sandbox, other errors as they are', () => {
+  const bridge = { host: '127.0.0.1', port: 4466, pid: 7 };
+  const error = (code, message = `connect ${code} 127.0.0.1:4466`) => Object.assign(new Error(message), { code });
+
+  for (const code of ['EPERM', 'EACCES']) {
+    const { code: exit, message } = failure(error(code), bridge, '/b.json');
+
+    assert.equal(exit, 2);
+    assert.match(message, /127\.0\.0\.1:4466/);
+    assert.match(message, /sandbox/);
+    assert.match(message, /README/);
+  }
+
+  const refused = failure(error('ECONNREFUSED'), bridge, '/b.json');
+
+  assert.equal(refused.code, 2);
+  assert.match(refused.message, /pid 7/);
+  assert.match(refused.message, /sandbox/);
+
+  assert.deepEqual(failure(error(undefined, 'Wrong or missing token'), bridge, '/b.json'), { code: 1, message: 'Wrong or missing token' });
 });

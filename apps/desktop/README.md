@@ -491,6 +491,7 @@ From another terminal, or from the agent's shell (`-s` keeps npm's own lines out
 npm run -s agent -- status                                  # which app answers
 npm run -s agent -- show                                    # the window to the front (a window behind others does not scroll)
 npm run -s agent -- snapshot                                # tabs, headings, buttons, fields and text of the view shown
+npm run -s agent -- hub connect '{"url":"https://hub.example.com","token":"…"}'   # first, when `hub status` says "hasToken": false
 npm run -s agent -- click Settings                          # by what the button says; or click 'css:<selector>'
 npm run -s agent -- fill 'Threads working at once' 2        # a field by its label, placeholder or name
 npm run -s agent -- click 'Take runs delegated on the web'  # a check box by its label (or: fill '…' false)
@@ -508,7 +509,10 @@ npm run -s agent -- invoke web_open '{"path":"/issue/WEB-12"}'   # a page of the
 npm run -s agent -- eval 'document.querySelectorAll("button").length'
 ```
 
-Buttons and fields are found by the text the window shows, so in Polish `click Ustawienia`.
+An app that is not connected to a server shows the connect view, which has no Settings button
+and none of the tabs: `hub connect` (or `hub pair_start '{"url":"…"}'`, as Connect does) comes
+first (always so with a new `TEAM_HUB_DESKTOP_DIR`). Buttons and fields are found by the text the
+window shows, so in Polish `click Ustawienia`.
 `hub <command> [json]` takes the commands and arguments of `ui/src/api.ts` (the names of
 `core/src/commands.rs`), `invoke` the window's own commands (`update_check`, `update_install`,
 `web_open`, …). Each runs the way a click runs it: from the app's own interface through Tauri,
@@ -520,7 +524,22 @@ is shown, so open another tab and come back after `settings` changed them.
 For Claude Code or Codex, say in the prompt (or in `CLAUDE.md` / `AGENTS.md`) that the app runs
 with `npm run tauri:agent` and is driven with `npm run -s agent -- <command>` from
 `apps/desktop`; `npm run -s agent -- --help` lists the commands. Both run it from their shell,
-so no MCP server is needed. Errors say what is wrong: `click` lists what is visible when
+so no MCP server is needed, but the command has to reach 127.0.0.1, which Codex's sandbox does
+not allow by default, nor Claude Code's when it is turned on:
+
+- Codex: its default `workspace-write` sandbox has no network. Set `network_access = true` under
+  `[sandbox_workspace_write]` in `~/.codex/config.toml`, start it with
+  `--sandbox danger-full-access` for this work, or approve each run outside the sandbox.
+- Claude Code with its sandbox on (`/sandbox`): on macOS set `sandbox.network.allowLocalBinding`
+  to `true`. On Linux and WSL2 a sandboxed command has a 127.0.0.1 of its own, so run the
+  command outside the sandbox: `"sandbox": {"excludedCommands": ["node apps/desktop/scripts/agent-bridge.mjs *"]}`
+  in the settings, and tell it to type the command exactly so, from the repository root
+  (`node apps/desktop/scripts/agent-bridge.mjs snapshot`); a call that starts with `cd` stays in
+  the sandbox.
+
+When the sandbox is in the way, the command says so (`EPERM`/`EACCES`), or, when nothing
+answers, that either the app is not running or the sandbox has a loopback of its own. Errors
+say what is wrong: `click` lists what is visible when
 nothing says the text asked for. Right after a launch or a reload, `wait <text>` before the
 first click: a script sent while the interface is still loading is refused as not taken up,
 and may still run once the page is there, so do not simply send it again.

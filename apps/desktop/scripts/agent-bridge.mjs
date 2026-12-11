@@ -134,6 +134,34 @@ export function parse(argv, env = process.env) {
   return { request, file: file ?? bridgeFile(env) };
 }
 
+/** Where to read how to let an agent's sandbox reach the bridge. */
+const SANDBOX_HELP = 'apps/desktop/README.md, "Driving a debug build from an agent"';
+
+/**
+ * What to print, and the exit code, when the request could not be sent. A connection the system
+ * refuses to make (EPERM, EACCES) is an agent's sandbox; a refused one is either no app or a
+ * sandbox that gives the command a loopback of its own, which cannot be told apart from here.
+ */
+export function failure(error, bridge, file) {
+  const address = `${bridge.host ?? '127.0.0.1'}:${bridge.port}`;
+
+  if (error.code === 'EPERM' || error.code === 'EACCES') {
+    return {
+      code: 2,
+      message: `The connection to ${address} is not allowed (${error.code}): an agent's sandbox probably keeps this command off the network. Let it reach 127.0.0.1, or run it outside the sandbox; see ${SANDBOX_HELP}.`,
+    };
+  }
+
+  if (error.code === 'ECONNREFUSED') {
+    return {
+      code: 2,
+      message: `Nothing listens on ${address}. Either the app (pid ${bridge.pid}) that wrote ${file} is not running (start it with \`npm run tauri:agent\`), or an agent's sandbox gives this command a 127.0.0.1 of its own (run it outside the sandbox; see ${SANDBOX_HELP}).`,
+    };
+  }
+
+  return { code: 1, message: error.message };
+}
+
 /** Sends one request to the bridge and gives its value, or throws its error. */
 export function send(request, { host = '127.0.0.1', port, token }) {
   return new Promise((resolve, reject) => {
@@ -202,15 +230,11 @@ async function main(argv) {
 
     return 0;
   } catch (error) {
-    if (error.code === 'ECONNREFUSED') {
-      console.error(`Nothing listens on ${bridge.host ?? '127.0.0.1'}:${bridge.port}: the app (pid ${bridge.pid}) that wrote ${parsed.file} is not running. Start it with \`npm run tauri:agent\`.`);
+    const { code, message } = failure(error, bridge, parsed.file);
 
-      return 2;
-    }
+    console.error(message);
 
-    console.error(error.message);
-
-    return 1;
+    return code;
   }
 }
 
