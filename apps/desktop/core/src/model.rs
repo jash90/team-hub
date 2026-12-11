@@ -535,7 +535,8 @@ pub enum AppEvent {
         thread_id: i64,
         event: ThreadEvent,
     },
-    /// Something on the server changed: `scope` is "dashboard", "issue" or "runs".
+    /// Something on the server changed: `scope` is "dashboard", "issue", "runs" or "jobs"; or
+    /// "codex": whether Codex can run here, and why not (TEAM-117).
     DataChanged {
         scope: String,
         issue_key: Option<String>,
