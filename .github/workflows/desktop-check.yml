@@ -82,12 +82,26 @@ jobs:
         working-directory: apps/desktop/src-tauri
         run: cargo test --locked --no-run
 
+      # The agent bridge of debug builds (TEAM-121) is a cargo feature the release never names.
+      - name: The window with the agent bridge, and its tests, compile
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --locked --no-run --features agent-bridge
+
       # Where they are known to pass. Some of them start a shell, and nobody has run them
       # on the other two systems.
       - name: The window's tests
         if: runner.os == 'Linux'
         working-directory: apps/desktop/src-tauri
         run: cargo test --locked
+
+      - name: The agent bridge's tests
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --locked --features agent-bridge agent_bridge
+
+      - name: The agent bridge's command line
+        if: runner.os == 'Linux'
+        run: node --test apps/desktop/scripts/agent-bridge.test.mjs
 
       # The script that writes the release's latest.json (desktop-release.yml).
       - name: The updater manifest's tests

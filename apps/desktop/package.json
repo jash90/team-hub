@@ -6,6 +6,8 @@
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
+    "tauri:agent": "tauri dev --features agent-bridge",
+    "agent": "node scripts/agent-bridge.mjs",
     "build": "tauri build",
     "check-version": "node scripts/check-version.mjs",
     "icons": "python3 scripts/make-icons.py src-tauri/icons"

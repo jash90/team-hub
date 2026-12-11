@@ -26,6 +26,8 @@ tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-window-state = "2"
 tokio = { version = "1", features = ["sync"] }
+# The token of the agent bridge of a debug build (`src/agent_bridge.rs`).
+getrandom = { version = "0.3", optional = true }
 
 # On Linux Tauri stacks a window's webviews one under another; `stage.rs` lays them out
 # itself, with the same GTK the window is made of.
@@ -35,6 +37,9 @@ gtk = "0.18"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+# Lets Claude Code, Codex or a script drive a debug build over 127.0.0.1 (`src/agent_bridge.rs`,
+# TEAM-121). Only `npm run tauri:agent` turns it on; a release build with it does not compile.
+agent-bridge = ["dep:getrandom"]
 
 [profile.dev]
 opt-level = 1
