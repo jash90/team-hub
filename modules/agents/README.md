@@ -241,10 +241,12 @@ when the server restarts. Asked to stop, the server takes no new run and gives t
 next start. A run reads the issue through the same
 data `get_issue` and `get_project` return (as the requester), and asks the model
 of the provider the organization chose (`providers/`): Anthropic (`POST {apiUrl}/v1/messages`,
-`anthropic-version: 2026-10-21`, tool use), OpenAI (`POST {apiUrl}/chat/completions` with
-`apiUrl` such as `https://api.openai.com/v1`, Bearer key, function tools), OpenRouter (the
-same with `https://openrouter.ai/api/v1`, a `system` message and `max_tokens`) or Z.AI (the same
-with `https://api.z.ai/api/paas/v4`, `reasoning_effort`). Each provider
+`anthropic-version: 2026-10-21`, tool use), OpenAI (its Responses API, `POST {apiUrl}/responses`
+with `apiUrl` such as `https://api.openai.com/v1`, Bearer key, function tools, `store: false`; on
+Chat Completions OpenAI refuses function tools for its models, TEAM-114), OpenRouter (Chat
+Completions, `POST {apiUrl}/chat/completions` with `https://openrouter.ai/api/v1`, a `system`
+message and `max_tokens`) or Z.AI (the same with `https://api.z.ai/api/paas/v4`,
+`reasoning_effort`). Each provider
 has its own key (org secrets `agents.api_key`, `agents.api_key.openai`,
 `agents.api_key.openrouter`, `agents.api_key.zai`), address and default model; a key goes only to its own provider's
 address, and only for its own organization's runs. A run that names a model of another provider
@@ -257,9 +259,10 @@ as an error to correct. Limits, per kind (`model::max_steps`, `max_output_tokens
 that did not come in time is not asked for again, and the run fails; an OpenAI 429 that says
 the account has no credit left is not retried. Answers are asked for whole, not streamed. Cost
 is computed from the reported usage and the price lists in `providers/mod.rs`. On OpenAI the
-cap of an answer (`max_completion_tokens`) is doubled for models that reason, since reasoning
-counts against it; GPT-6 Luna is asked with `reasoning_effort: none`, the only effort with which
-it calls functions on Chat Completions.
+cap of an answer (`max_output_tokens`) is doubled for models that reason, since reasoning counts
+against it, and their reasoning comes back encrypted and goes with the next request unchanged, as
+nothing is stored at OpenAI (`providers/responses.rs`); GPT-6 Luna is asked with
+`reasoning.effort: none`, and answers without reasoning.
 
 OpenRouter lists no models in the code: its catalog (`providers/openrouter.rs`) is fetched from
 `GET {apiUrl}/models?supported_parameters=tools`, which needs no key, and kept in memory for six

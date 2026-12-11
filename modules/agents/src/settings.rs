@@ -650,9 +650,13 @@ pub fn org_model(app: &App, connection: &Connection, org_id: Id, activity: Optio
     };
     let provider = provider(provider_id);
     let api_url = settings.providers.iter().find(|each| each.id == provider_id).map(|each| each.api_url.clone()).expect("every provider is listed");
+    // OpenAI is still "chat" to the runners, with the role and cap field of its Chat Completions:
+    // a runner from before TEAM-115 knows no other wire and would drop the model, and one from
+    // after it speaks the Responses API for the provider `openai` whatever the wire says.
     let (system_role, max_tokens_field) = match &provider.wire {
         Wire::Messages => (None, None),
         Wire::ChatCompletions(dialect) => (Some(dialect.system_role), Some(dialect.max_tokens_field)),
+        Wire::Responses => (Some("developer"), Some("max_completion_tokens")),
     };
     let models = org_models(app, provider, &api_url);
     let (_, _, cap_reached) = spending(app, connection, org_id, now)?;
@@ -662,7 +666,7 @@ pub fn org_model(app: &App, connection: &Connection, org_id: Id, activity: Optio
         provider_name: provider.name.to_string(),
         wire: match provider.wire {
             Wire::Messages => "messages",
-            Wire::ChatCompletions(_) => "chat",
+            Wire::ChatCompletions(_) | Wire::Responses => "chat",
         },
         system_role,
         max_tokens_field,

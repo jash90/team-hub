@@ -1,12 +1,13 @@
 //! The OpenAI Chat Completions API, which OpenAI and many other providers speak:
 //! https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
 //!
-//! Chat Completions rather than OpenAI's newer Responses API, because the other providers
-//! (OpenRouter and Z.AI) speak Chat Completions too, and it has all the runs need: function
-//! tools, `tool_calls` in the answer, one `tool` message for each call, `finish_reason` and
-//! `usage`. How it maps:
+//! OpenRouter and Z.AI speak it, and it has all the runs need: function tools, `tool_calls` in the
+//! answer, one `tool` message for each call, `finish_reason` and `usage`. OpenAI itself is spoken
+//! to through its Responses API ([`super::responses`], TEAM-114): on Chat Completions it refuses
+//! function tools for its reasoning models. How it maps:
 //!
-//! - the run's instructions are the first message, in the dialect's role (`developer` for OpenAI);
+//! - the run's instructions are the first message, in the dialect's role (`system`, or
+//!   `developer` for a provider that wants OpenAI's newer role);
 //! - a tool is `{ type: "function", function: { name, description, parameters } }`, with the
 //!   same JSON Schema the Anthropic API takes as `input_schema`;
 //! - the model's calls come as `message.tool_calls`, their arguments as a JSON string;
@@ -35,7 +36,7 @@ use super::{ChatDialect, Message, Model, Reply, ReplyPart, Stop, UserPart};
 /// A reasoning model spends part of `max_completion_tokens` on reasoning it does not show
 /// (https://developers.openai.com/api/docs/guides/reasoning): a model that reasons gets as much
 /// again on top of what the answer itself may be, so that a long proposal is not cut off.
-fn completion_tokens(model: &Model, max_tokens: i64) -> i64 {
+pub(super) fn completion_tokens(model: &Model, max_tokens: i64) -> i64 {
     if model.effort.is_empty() || model.effort == "none" {
         max_tokens
     } else {
@@ -235,14 +236,18 @@ pub fn final_error(status: u16, value: &Value) -> Option<ApiError> {
 mod tests {
     use super::*;
     use crate::model::{max_output_tokens, tools};
-    use crate::providers::{provider, AgentProvider, Wire};
+    use crate::providers::{provider, AgentProvider};
     use crate::types::AgentRunKind;
+
+    /// A dialect with OpenAI's newer role, cap field and effort, as a provider of Chat Completions
+    /// may take them; OpenAI itself is spoken to through its Responses API (TEAM-114).
+    pub(super) static DEVELOPER: ChatDialect =
+        ChatDialect { system_role: "developer", max_tokens_field: "max_completion_tokens", reasoning_effort: true, attribution: false, reasoning_content: false };
 
     fn openai() -> (&'static ChatDialect, Model, Model) {
         let openai = provider(AgentProvider::OpenAi);
-        let Wire::ChatCompletions(dialect) = &openai.wire else { panic!("OpenAI speaks Chat Completions") };
 
-        (dialect, Model::from(openai.model("gpt-6.2-sol").expect("a model")), Model::from(openai.model("gpt-6-luna").expect("a model")))
+        (&DEVELOPER, Model::from(openai.model("gpt-6.2-sol").expect("a model")), Model::from(openai.model("gpt-6-luna").expect("a model")))
     }
 
     #[test]
@@ -439,7 +444,7 @@ mod zai_tests {
             json!({ "role": "assistant", "content": null, "reasoning_content": "The user wants Safari fixed; search first.", "tool_calls": answer["choices"][0]["message"]["tool_calls"] })
         );
 
-        let openai = body(dialect(AgentProvider::OpenAi), &glm(), "S", &[], &conversation, 100);
+        let openai = body(&super::tests::DEVELOPER, &glm(), "S", &[], &conversation, 100);
         assert!(openai["messages"][2].get("reasoning_content").is_none(), "{}", openai["messages"][2]);
         let openrouter = body(dialect(AgentProvider::OpenRouter), &glm(), "S", &[], &conversation, 100);
         assert!(openrouter["messages"][2].get("reasoning_content").is_none());

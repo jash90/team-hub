@@ -370,10 +370,11 @@ container with user namespaces:
 ## Engine: own API loop (TEAM-38)
 
 **Headless invocation, key and base URL.** Would be a helper written by us over the APIs the
-server already speaks: Anthropic Messages and OpenAI Chat Completions, one entry per provider
-(`modules/agents/src/providers/mod.rs:101-118`, `:227-265`). Any of the four providers works on
-paper: z.ai through its Chat Completions endpoint (TEAM-10), OpenRouter and OpenAI through
-theirs, Anthropic through Messages.
+server already speaks: Anthropic Messages, OpenAI Chat Completions and, for OpenAI itself, its
+Responses API (TEAM-114), one entry per provider (`modules/agents/src/providers/mod.rs`). Any of
+the four providers works on paper: z.ai and OpenRouter through their Chat Completions endpoints
+(TEAM-10), OpenAI through Responses (on Chat Completions it refuses function tools for its
+models), Anthropic through Messages.
 
 **Confinement, tools, resume.** None of it exists. It would need its own file tools held to the
 worktree (what `confine.ts` adds on top of the SDK, written again), its own shell under an OS
@@ -639,7 +640,8 @@ renewal may be refused, and the person signs in again).
 ### Server runs are not affected
 
 The server's runs call providers through `modules/agents/src/providers/` (Anthropic Messages,
-Chat Completions for OpenAI and OpenRouter, z.ai in TEAM-10), with the organization's key. No
+OpenAI's Responses API since TEAM-114, Chat Completions for OpenRouter and z.ai), with the
+organization's key. No
 engine runs there, and nothing in this table changes that code. The two meet only in names: the
 provider ids the server already has (`AgentProvider`, `modules/agents/src/types.rs:71-79`) are
 the ids TEAM-33 should use for a runner's run, with z.ai added by TEAM-10.

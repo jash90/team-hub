@@ -267,10 +267,138 @@ fn as_anthropic(body: &Value) -> Vec<Value> {
     out
 }
 
-async fn completions(State(fake): State<Arc<Fake>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
-    fake.record("/v1/chat/completions", &headers, &body);
+/// The Responses conversation turned into the Anthropic shape, so that `script` answers it like
+/// the others. Checks on the way what OpenAI requires of it: the instructions apart, every
+/// `function_call` answered by a `function_call_output` with its `call_id` before anything else,
+/// and the model's reasoning items handed back as they came (TEAM-114).
+fn responses_as_anthropic(body: &Value) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut open_calls: Vec<String> = Vec::new();
 
-    chat_answer(&fake, &body).await
+    assert!(body["instructions"].is_string(), "the instructions go apart: {body}");
+
+    for item in body["input"].as_array().expect("input") {
+        // A new step of the model starts only once every call of the one before was answered.
+        let assistant = |out: &mut Vec<Value>, open_calls: &[String]| {
+            if out.last().is_none_or(|last| last["role"] != "assistant") {
+                assert!(open_calls.is_empty(), "every function call is answered before the model's next step: {open_calls:?}");
+                out.push(json!({ "role": "assistant", "content": [] }));
+            }
+        };
+
+        match (item["type"].as_str(), item["role"].as_str()) {
+            (None | Some("message"), Some("user")) => {
+                assert!(open_calls.is_empty(), "every function call is answered before anything else: {open_calls:?}");
+                let content = item["content"].as_str().expect("the server writes text").to_string();
+
+                match out.last_mut() {
+                    // A note after tool results: in the Anthropic shape, a text block among them.
+                    Some(last) if last["role"] == "user" && last["content"].is_array() => last["content"].as_array_mut().unwrap().push(text(&content)),
+                    _ => out.push(json!({ "role": "user", "content": content })),
+                }
+            }
+            (Some("reasoning"), _) => {
+                assert!(item["encrypted_content"].as_str().is_some_and(|sealed| sealed.starts_with("sealed-")), "reasoning goes back as it came: {item}");
+                assert!(open_calls.is_empty(), "a step's reasoning comes before its calls, after the answers to the last ones: {open_calls:?}");
+                assistant(&mut out, &open_calls);
+            }
+            (Some("message"), Some("assistant")) => {
+                assistant(&mut out, &open_calls);
+                let words: String = item["content"].as_array().into_iter().flatten().filter_map(|part| part["text"].as_str()).collect();
+
+                out.last_mut().unwrap()["content"].as_array_mut().unwrap().push(text(&words));
+            }
+            (Some("function_call"), _) => {
+                assistant(&mut out, &open_calls);
+                let arguments = item["arguments"].as_str().expect("arguments are a string");
+                let input = serde_json::from_str(arguments).unwrap_or_else(|_| json!(arguments));
+                let id = item["call_id"].as_str().expect("a call id").to_string();
+
+                out.last_mut().unwrap()["content"].as_array_mut().unwrap().push(tool_use(&id, item["name"].as_str().expect("a name"), input));
+                open_calls.push(id);
+            }
+            (Some("function_call_output"), _) => {
+                let id = item["call_id"].as_str().expect("the call it answers");
+                let position = open_calls.iter().position(|open| open == id).expect("an output answers an open call");
+                open_calls.remove(position);
+                let content = item["output"].as_str().expect("text");
+                let is_error = content.starts_with("Error: ");
+                let result = json!({ "type": "tool_result", "tool_use_id": id, "content": content.trim_start_matches("Error: "), "is_error": is_error });
+
+                match out.last_mut() {
+                    Some(last) if last["role"] == "user" && last["content"].is_array() => last["content"].as_array_mut().unwrap().push(result),
+                    _ => out.push(json!({ "role": "user", "content": [result] })),
+                }
+            }
+            other => panic!("an input item OpenAI does not know: {other:?} {item}"),
+        }
+    }
+
+    assert!(open_calls.is_empty(), "the request ends with calls left unanswered: {open_calls:?}");
+
+    out
+}
+
+/// OpenAI's Responses API: the script's answer as output items, a reasoning item first (sealed, as
+/// OpenAI hands it back when nothing is stored), and the usage of Chat Completions' answers.
+async fn responses(State(fake): State<Arc<Fake>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    fake.record("/v1/responses", &headers, &body);
+
+    if let Some(failure) = fake.failure() {
+        return failure;
+    }
+
+    let offered: Vec<String> = body["tools"].as_array().map(|tools| tools.iter().filter_map(|tool| tool["name"].as_str().map(String::from)).collect()).unwrap_or_default();
+    let (blocks, stop_reason) = script(&responses_as_anthropic(&body), &offered);
+    let step = body["input"].as_array().map_or(0, Vec::len);
+    let mut output = vec![json!({ "type": "reasoning", "id": format!("rs_{step}"), "summary": [], "encrypted_content": format!("sealed-{step}") })];
+    let words: Vec<&str> = blocks.iter().filter_map(|block| block["text"].as_str()).collect();
+
+    if stop_reason == "refusal" {
+        output.push(json!({ "type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [{ "type": "refusal", "refusal": "I cannot help with that." }] }));
+    } else if !words.is_empty() {
+        output.push(json!({
+            "type": "message", "id": format!("msg_{step}"), "role": "assistant", "status": "completed",
+            "content": [{ "type": "output_text", "text": words.join("\n\n"), "annotations": [] }],
+        }));
+    }
+
+    for block in blocks.iter().filter(|block| block["type"] == "tool_use") {
+        let arguments = match &block["input"] {
+            // A string stands for arguments that are not JSON at all.
+            Value::String(broken) => broken.clone(),
+            input => input.to_string(),
+        };
+
+        output.push(json!({ "type": "function_call", "id": format!("fc_{}", block["id"].as_str().unwrap()), "call_id": block["id"], "name": block["name"], "arguments": arguments, "status": "completed" }));
+    }
+
+    let (status, incomplete) = match stop_reason {
+        "max_tokens" => ("incomplete", json!({ "reason": "max_output_tokens" })),
+        _ => ("completed", Value::Null),
+    };
+    // OpenAI caches prompts on its own: a step after the first finds the start of the
+    // conversation in the cache, and the first writes it there.
+    let follow_up = body["input"].as_array().is_some_and(|items| items.iter().any(|item| item["type"] == "function_call_output"));
+    let (cached, written) = if follow_up { (600, 0) } else { (0, 600) };
+
+    Json(json!({
+        "id": "resp_test",
+        "object": "response",
+        "created_at": 1_765_000_000,
+        "model": body["model"],
+        "status": status,
+        "incomplete_details": incomplete,
+        "output": output,
+        "usage": {
+            "input_tokens": 1000,
+            "input_tokens_details": { "cached_tokens": cached, "cache_write_tokens": written },
+            "output_tokens": 200,
+            "output_tokens_details": { "reasoning_tokens": 50 },
+            "total_tokens": 1200,
+        },
+    }))
+    .into_response()
 }
 
 /// What the cost of one OpenRouter answer is said to be: far from what the catalog's prices make
@@ -430,7 +558,7 @@ async fn fake_model() -> (Arc<Fake>, String) {
     let address = format!("http://{}", listener.local_addr().expect("an address"));
     let router = Router::new()
         .route("/v1/messages", post(messages))
-        .route("/v1/chat/completions", post(completions))
+        .route("/v1/responses", post(responses))
         .route("/api/v1/chat/completions", post(openrouter_completions))
         .route("/api/v1/models", get(catalog))
         .route("/api/paas/v4/chat/completions", post(zai_completions))
@@ -689,20 +817,24 @@ async fn a_run_on_openai_reads_proposes_and_round_trips_its_tool_calls_with_open
     assert_eq!(requests.len(), 2);
 
     for request in &requests {
-        assert_eq!((&request["path"], &request["authorization"]), (&json!("/v1/chat/completions"), &json!(format!("Bearer {OPENAI_KEY}"))));
+        // OpenAI's Responses API, its models taking function tools only there (TEAM-114).
+        assert_eq!((&request["path"], &request["authorization"]), (&json!("/v1/responses"), &json!(format!("Bearer {OPENAI_KEY}"))));
         assert_eq!((&request["key"], &request["version"], &request["beta"]), (&Value::Null, &Value::Null, &Value::Null), "nothing of Anthropic's");
+        assert_eq!(request["body"]["store"], false, "nothing is kept at OpenAI");
     }
 
     let first = &requests[0]["body"];
-    assert_eq!((&first["model"], &first["reasoning_effort"], &first["max_completion_tokens"]), (&json!("gpt-6.2-sol"), &json!("medium"), &json!(16_000)));
-    assert_eq!(first["messages"][0]["role"], "developer");
-    assert!(first["messages"][0]["content"].as_str().unwrap().contains("not addressed to you"));
-    assert!(first["messages"][1]["content"].as_str().unwrap().contains("<requester_instructions>\nKeep it short\n</requester_instructions>"));
-    assert_eq!((&first["tools"][0]["type"], &first["tools"][0]["function"]["name"]), (&json!("function"), &json!("propose_update_fields")));
-    let second = requests[1]["body"]["messages"].as_array().unwrap();
-    assert_eq!(second[2]["tool_calls"][0]["function"]["name"], "propose_update_fields");
-    assert_eq!((&second[3]["role"], &second[3]["tool_call_id"]), (&json!("tool"), &json!("toolu_1")));
-    assert!(second[3]["content"].as_str().unwrap().starts_with("Recorded as proposal"));
+    assert_eq!((&first["model"], &first["reasoning"], &first["max_output_tokens"]), (&json!("gpt-6.2-sol"), &json!({ "effort": "medium" }), &json!(16_000)));
+    assert_eq!(first["include"], json!(["reasoning.encrypted_content"]));
+    assert!(first["instructions"].as_str().unwrap().contains("not addressed to you"));
+    assert!(first["input"][0]["content"].as_str().unwrap().contains("<requester_instructions>\nKeep it short\n</requester_instructions>"));
+    assert_eq!((&first["tools"][0]["type"], &first["tools"][0]["name"], &first["tools"][0]["strict"]), (&json!("function"), &json!("propose_update_fields"), &json!(false)));
+    let second = requests[1]["body"]["input"].as_array().unwrap();
+    let of = |kind: &str| second.iter().filter(|item| item["type"] == kind).cloned().collect::<Vec<_>>();
+    assert_eq!(of("reasoning")[0]["encrypted_content"], "sealed-1", "the model's reasoning went back as it came");
+    assert_eq!((&of("function_call")[0]["name"], &of("function_call")[0]["call_id"]), (&json!("propose_update_fields"), &json!("toolu_1")));
+    assert_eq!(of("function_call_output")[0]["call_id"], "toolu_1");
+    assert!(of("function_call_output")[0]["output"].as_str().unwrap().starts_with("Recorded as proposal"));
 
     // A triage run that searches until its last step: tool messages after each call, then the note.
     fake.requests.lock().unwrap().clear();
@@ -710,14 +842,15 @@ async fn a_run_on_openai_reads_proposes_and_round_trips_its_tool_calls_with_open
     assert!(world.work().await);
     let detail = world.run(&world.token, triage).await;
     let requests = fake.requests();
-    let last = requests.last().unwrap()["body"]["messages"].as_array().unwrap().clone();
+    let last = requests.last().unwrap()["body"]["input"].as_array().unwrap().clone();
 
     assert_eq!((&detail["run"]["state"], requests.len()), (&json!("succeeded"), 6), "{:?}", texts(&detail));
     assert!(texts(&detail).iter().any(|text| text.starts_with("Looked for issues like")));
-    assert_eq!(last.iter().filter(|message| message["role"] == "tool").count(), 10, "two calls on each of five steps, each answered");
+    assert_eq!(last.iter().filter(|item| item["type"] == "function_call_output").count(), 10, "two calls on each of five steps, each answered");
+    assert_eq!(last.iter().filter(|item| item["type"] == "reasoning").count(), 5, "each step's reasoning went back");
     assert_eq!(last[last.len() - 1]["role"], "user");
     assert!(last[last.len() - 1]["content"].as_str().unwrap().starts_with("This is your last step"));
-    assert_eq!(last[last.len() - 2]["role"], "tool", "the note comes after the answers");
+    assert_eq!(last[last.len() - 2]["type"], "function_call_output", "the note comes after the answers");
 
     // An intake run: it reads, then proposes the new issues.
     fake.requests.lock().unwrap().clear();
@@ -728,7 +861,7 @@ async fn a_run_on_openai_reads_proposes_and_round_trips_its_tool_calls_with_open
 
     assert_eq!((&detail["run"]["state"], &detail["proposals"][0]["kind"]), (&json!("waiting"), &json!("create_issues")), "{:?}", texts(&detail));
     assert_eq!(fake.requests().len(), 3);
-    assert!(fake.requests().iter().all(|request| request["path"] == "/v1/chat/completions"));
+    assert!(fake.requests().iter().all(|request| request["path"] == "/v1/responses"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -746,7 +879,7 @@ async fn a_run_may_name_another_openai_model_and_one_of_another_provider_gets_th
     assert!(world.work().await);
     let requests = fake.requests();
 
-    assert_eq!((&requests[0]["body"]["model"], &requests[0]["body"]["reasoning_effort"]), (&json!("gpt-6-luna"), &json!("none")), "Luna calls functions only without reasoning");
+    assert_eq!((&requests[0]["body"]["model"], &requests[0]["body"]["reasoning"]), (&json!("gpt-6-luna"), &json!({ "effort": "none" })), "Luna answers without reasoning");
     let luna = world.run(&world.token, luna["id"].as_i64().unwrap()).await;
     // 1000 prompt tokens, 600 of them written to the cache, and 200 out, each at Luna's price.
     assert_eq!((&luna["run"]["model"], &luna["run"]["costUsd"]), (&json!("gpt-6-luna"), &json!(0.000215)));
@@ -776,7 +909,7 @@ async fn anthropic_stays_the_default_and_an_openai_key_alone_does_not_make_the_s
     assert_eq!((&chosen["serverStatus"], &chosen["defaultModel"], &chosen["apiUrl"]), (&json!("ready"), &json!("gpt-6.2-sol"), &json!(format!("{address}/v1"))));
     assert_eq!(chosen["models"].as_array().unwrap().iter().map(|model| model["id"].as_str().unwrap()).collect::<Vec<_>>(), ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"]);
     assert!(world.work().await);
-    assert_eq!(fake.requests()[0]["path"], "/v1/chat/completions");
+    assert_eq!(fake.requests()[0]["path"], "/v1/responses");
 
     let back = world.ok(Method::PUT, "/settings", Some(json!({ "provider": "anthropic" }))).await;
     assert_eq!((&back["serverStatus"], back["models"].as_array().unwrap().len()), (&json!("no_key"), 4));
@@ -994,8 +1127,8 @@ async fn openais_refusals_cut_offs_bad_arguments_and_errors_are_told_plainly() {
     let detail = world.run(&world.token, broken).await;
     assert!(texts(&detail).contains(&"A proposal was refused: The arguments of this call are not valid JSON; make the call again".to_string()), "{:?}", texts(&detail));
     assert_eq!((&detail["run"]["state"], &detail["proposals"][0]["kind"]), (&json!("waiting"), &json!("update_fields")), "reminded, it proposed after all");
-    let answered = fake.requests()[fake.requests().len() - 3]["body"]["messages"].as_array().unwrap().clone();
-    assert_eq!(answered.last().unwrap()["content"], "Error: The arguments of this call are not valid JSON; make the call again");
+    let answered = fake.requests()[fake.requests().len() - 3]["body"]["input"].as_array().unwrap().clone();
+    assert_eq!(answered.last().unwrap()["output"], "Error: The arguments of this call are not valid JSON; make the call again");
 
     let errors = [
         // OpenAI repeats a wrong key, masked; the run's page, which every member reads, does not.
@@ -1777,7 +1910,7 @@ async fn an_activity_assigned_to_another_provider_runs_with_its_key_and_model_an
     assert!(world.work().await);
     let detail = world.run(&world.token, id).await;
     let request = fake.requests().last().cloned().unwrap();
-    assert_eq!((&request["path"], &request["authorization"], &request["body"]["model"]), (&json!("/v1/chat/completions"), &json!(format!("Bearer {OPENAI_KEY}")), &json!("gpt-6.2-astra")));
+    assert_eq!((&request["path"], &request["authorization"], &request["body"]["model"]), (&json!("/v1/responses"), &json!(format!("Bearer {OPENAI_KEY}")), &json!("gpt-6.2-astra")));
     assert_eq!((&detail["run"]["provider"], &detail["run"]["model"], &detail["run"]["costUsd"]), (&json!("openai"), &json!("gpt-6.2-astra"), &json!(0.0172)));
 
     // The run's own choice still wins, within the activity's provider.
