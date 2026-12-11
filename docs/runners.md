@@ -318,6 +318,14 @@ That process runs the repository's code (the suite's config, setup tests and fix
 read the key and send it anywhere: an exploration with the organization's key belongs on a ref whose
 code the organization trusts.
 
+**An exploration's steps and time limit** (TEAM-133). An exploration that names `maxSteps` or
+`timeoutMs` (`docs/e2e-jobs.md` → "Exploring the app") goes only to a runner that names
+`"explore-budgets"` beside `"explore"` in its claim's `kinds`, and sending one by name to another
+runner is refused (400): an older one would drop both and explore 8 steps and 10 minutes. It adds no
+word to `RunnerWork.what`: an older runner still takes every other exploration, and only those wait
+for an updated one. Such a job may take longer than the project's `timeoutMinutes`: its runner stops
+it at the exploration's time limit in whole minutes and 15 more, when that is longer.
+
 Not built: a runner identity of its own. A shared runner signs in with a person's API token
 (an owner's for test jobs only, the instance administrator's for agent runs too), so that token
 should be one made for it and for nothing else.

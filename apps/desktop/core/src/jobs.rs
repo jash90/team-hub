@@ -47,6 +47,14 @@ const TRACE_PAGE: &str = "trace.md";
 /// The config an exploration runs with, written beside the suite's own (docs/e2e-jobs.md →
 /// "Exploring the app").
 pub const EXPLORE_CONFIG: &str = "e2e.team-hub-explore.config.ts";
+/// The steps an exploration takes at most and its time limit in ms, as `e2e explore --max-steps`
+/// and `--timeout` take them (`STEP_BOUNDS` and `TIMEOUT_BOUNDS` of e2e 0.26's
+/// `dist/explore/bounds.js`, TEAM-133).
+const EXPLORE_STEPS: std::ops::RangeInclusive<i64> = 1..=100;
+const EXPLORE_TIMEOUT_MS: std::ops::RangeInclusive<i64> = 180_000..=7_200_000;
+/// What a job whose exploration has a time limit of its own gets beyond it, for cloning, installing
+/// and uploading.
+const EXPLORE_MARGIN_MINUTES: u64 = 15;
 /// The config the tests made from an exploration are verified with, written beside the suite's own
 /// (docs/e2e-jobs.md → "Scenarios from an exploration").
 pub const SCENARIOS_CONFIG: &str = "e2e.team-hub-scenarios.config.ts";
@@ -138,6 +146,14 @@ pub struct TestJob {
     /// The session an exploration starts signed in as (`e2e explore --session`).
     #[serde(default)]
     pub session: Option<String>,
+    /// The steps an exploration takes at most (`e2e explore --max-steps`, 1 to 100, TEAM-133); none:
+    /// e2e's default, 8.
+    #[serde(default)]
+    pub max_steps: Option<i64>,
+    /// An exploration's time limit in ms (`e2e explore --timeout`, 180000 to 7200000, TEAM-133);
+    /// none: e2e's default, 600000.
+    #[serde(default)]
+    pub timeout_ms: Option<i64>,
     /// The suite's folder for a run of tests picked from a listing (docs/e2e-jobs.md →
     /// "Finding the suites"); none: the suite is found on the commit.
     #[serde(default)]
@@ -646,17 +662,25 @@ struct Session {
     /// Values that must not show in the log.
     masked: Vec<String>,
     deadline: Instant,
+    /// The minutes the job may take: the project's limit, or more for an exploration whose own time
+    /// limit needs more (`explore_minutes`).
     timeout_minutes: u64,
+    /// The exploration's own time limit in whole minutes, when it set the job's deadline (TEAM-133):
+    /// the job then has it and `EXPLORE_MARGIN_MINUTES` more, past the project's limit.
+    explore_minutes: Option<u64>,
     waiting: Vec<String>,
     /// The process groups this job started, for what they leave behind.
     groups: Vec<u32>,
-    /// Set while `e2e explore` runs: its error lines are noted (`said`, `unknown_command`).
+    /// Set while `e2e explore` runs: its error lines are noted (`said`, `unknown_command`,
+    /// `unknown_budget`).
     watching: bool,
     /// The last line `e2e explore` printed that starts with one of e2e's error codes
     /// (`MODEL_UNAVAILABLE: …`), for the reason the job failed when no report came.
     said: Option<String>,
     /// `e2e explore` was not a command the suite's e2e knows.
     unknown_command: bool,
+    /// The suite's e2e did not know `--max-steps` or `--timeout` (TEAM-133).
+    unknown_budget: bool,
     /// The organization's model went with the job, but the suite's own runs: its model could not
     /// be added, or the config said the suite brings one. Every word to the server says so, so
     /// that the job costs the key nothing.
@@ -689,6 +713,11 @@ impl Session {
 
             if said.to_lowercase().contains("unknown command") {
                 self.unknown_command = true;
+            }
+
+            // Commander's "error: unknown option '--max-steps'" from an e2e older than the budgets.
+            if said.to_lowercase().contains("unknown option") && (said.contains("--max-steps") || said.contains("--timeout")) {
+                self.unknown_budget = true;
             }
 
             if said == SUITE_MODEL_SAID {
@@ -1002,18 +1031,21 @@ impl JobRunner {
         // Held for this job only, and dropped with it.
         let work = credentials.map(|keys| keys.git());
         let folder = self.options.folders.jobs.join(job.id.to_string());
+        let (timeout_minutes, explore_minutes) = job_minutes(&job, settings.timeout_minutes);
         let mut session = Session {
             id: job.id,
             step: "cloning",
             env: BTreeMap::new(),
             masked: settings.secrets.values().chain(model.iter().map(|model| &model.api_key)).filter(|value| value.len() >= 4).cloned().collect(),
-            timeout_minutes: settings.timeout_minutes.clamp(1, MAX_TIMEOUT_MINUTES),
-            deadline: Instant::now() + self.options.minute * settings.timeout_minutes.clamp(1, MAX_TIMEOUT_MINUTES) as u32,
+            timeout_minutes,
+            explore_minutes,
+            deadline: Instant::now() + self.options.minute * timeout_minutes as u32,
             waiting: Vec::new(),
             groups: Vec::new(),
             watching: false,
             said: None,
             unknown_command: false,
+            unknown_budget: false,
             suite_model: false,
             repo_suite: false,
             brief_dropped: false,
@@ -1497,7 +1529,7 @@ impl JobRunner {
 
         let (core, wanted, results) = (Arc::clone(&self.core), job.clone(), suite.join(&output).join("results"));
         let shown = Path::new(&place.shown()).join(&output).join(REPORT_FILE).display().to_string();
-        let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command };
+        let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command, unknown_budget: session.unknown_budget };
         let sent = tokio::task::spawn_blocking(move || send_results(&core, &wanted, &report, &results, &shown, command, ended, &said)).await;
 
         match sent {
@@ -2054,9 +2086,33 @@ impl JobRunner {
     }
 }
 
-/// A job stopped at the project's limit for one.
+/// A job stopped at the project's limit for one, or at its exploration's own time limit and the
+/// margin when that is longer (TEAM-133).
 fn over_time(session: &Session) -> Failure {
-    Failure::because(format!("Stopped after {} minutes, the project's limit for a job.", session.timeout_minutes))
+    Failure::because(match session.explore_minutes {
+        Some(minutes) => format!(
+            "Stopped after {} minutes, the exploration's time limit of {minutes} minutes plus {EXPLORE_MARGIN_MINUTES} for cloning, installing and uploading.",
+            session.timeout_minutes
+        ),
+        None => format!("Stopped after {} minutes, the project's limit for a job.", session.timeout_minutes),
+    })
+}
+
+/// The minutes a job may take, from the project's limit (`project_minutes`), and the exploration's
+/// own time limit in whole minutes when that sets them instead (TEAM-133): an exploration with a
+/// time limit gets it and `EXPLORE_MARGIN_MINUTES` for cloning, installing and uploading, when that
+/// is longer than the project's limit.
+fn job_minutes(job: &TestJob, project_minutes: u64) -> (u64, Option<u64>) {
+    let limit = project_minutes.clamp(1, MAX_TIMEOUT_MINUTES);
+    let explore_minutes = match job.kind.as_str() {
+        "explore" => job.timeout_ms.filter(|ms| EXPLORE_TIMEOUT_MS.contains(ms)).map(|ms| (ms as u64).div_ceil(60_000)),
+        _ => None,
+    };
+
+    match explore_minutes {
+        Some(minutes) if minutes + EXPLORE_MARGIN_MINUTES > limit => (minutes + EXPLORE_MARGIN_MINUTES, Some(minutes)),
+        _ => (limit, None),
+    }
 }
 
 /// What a listing may print: more is not read.
@@ -2107,9 +2163,10 @@ fn confined(job_folder: &Path, browsers: &Path, hidden: &[PathBuf], program: &st
 
 /// What `npx` runs for an exploration (docs/e2e-jobs.md → "Exploring the app"): `e2e explore`
 /// with the goal as one argument (never split as run arguments are), before the options, then
-/// the config that opens the job's address, the output folder, and the job's recording modes. No
-/// run arguments: they are `e2e run`'s. The options are those of `e2e explore` in the e2e
-/// package's `docs/reference/cli.mdx`.
+/// the config that opens the job's address, the output folder, and the job's recording modes, then
+/// the steps and the time limit the job names, only when it names them (TEAM-133). No run arguments:
+/// they are `e2e run`'s. The options are those of `e2e explore` in the e2e package's
+/// `docs/reference/cli.mdx`.
 pub fn explore_arguments(job: &TestJob) -> Result<Vec<String>, String> {
     let goal = job.goal.as_deref().map(str::trim).filter(|goal| !goal.is_empty()).ok_or("The job names no goal to explore toward.")?;
 
@@ -2140,6 +2197,23 @@ pub fn explore_arguments(job: &TestJob) -> Result<Vec<String>, String> {
         asked => asked,
     }));
     arguments.push(format!("--trace={}", mode(&job.trace, "on")));
+
+    // Its budgets, when it names them: left out, e2e's defaults (8 steps, 600000 ms).
+    if let Some(steps) = job.max_steps {
+        if !EXPLORE_STEPS.contains(&steps) {
+            return Err(format!("{steps} is not a number of steps an exploration can take: 1 to 100."));
+        }
+
+        arguments.extend(["--max-steps".to_string(), steps.to_string()]);
+    }
+
+    if let Some(ms) = job.timeout_ms {
+        if !EXPLORE_TIMEOUT_MS.contains(&ms) {
+            return Err(format!("{ms} ms is not a time limit an exploration can have: 180000 to 7200000 ms (3 minutes to 2 hours)."));
+        }
+
+        arguments.extend(["--timeout".to_string(), ms.to_string()]);
+    }
 
     Ok(arguments)
 }
@@ -2931,18 +3005,25 @@ pub struct Said {
     pub error_line: Option<String>,
     /// e2e did not know the command.
     pub unknown_command: bool,
+    /// e2e did not know `--max-steps` or `--timeout` (TEAM-133).
+    pub unknown_budget: bool,
 }
 
 /// Why an exploration left no report, from what its command said: e2e's own error line when it
-/// printed one, that the suite's e2e has no explore command when it said so, else the log.
+/// printed one, that the suite's e2e has no explore command, or none that takes steps or a time
+/// limit, when it said so, else the log.
 pub fn no_exploration_report(shown: &str, command: &str, ended: Option<i32>, said: &Said) -> String {
-    match (&said.error_line, said.unknown_command) {
-        (Some(line), _) => format!("The exploration left no report at {shown} ({command} ended with {}): {line}", exit_text(ended)),
-        (None, true) => format!(
+    match (&said.error_line, said.unknown_command, said.unknown_budget) {
+        (Some(line), _, _) => format!("The exploration left no report at {shown} ({command} ended with {}): {line}", exit_text(ended)),
+        (None, true, _) => format!(
             "The exploration left no report at {shown} ({command} ended with {}). Its output is in the log; exploring needs an e2e in the suite that has the explore command.",
             exit_text(ended)
         ),
-        (None, false) => format!("The exploration left no report at {shown} ({command} ended with {}). Its output is in the log.", exit_text(ended)),
+        (None, false, true) => format!(
+            "The exploration left no report at {shown} ({command} ended with {}). Its output is in the log; exploring with steps or a time limit needs an e2e in the suite whose explore command takes --max-steps and --timeout.",
+            exit_text(ended)
+        ),
+        (None, false, false) => format!("The exploration left no report at {shown} ({command} ended with {}). Its output is in the log.", exit_text(ended)),
     }
 }
 
@@ -3240,6 +3321,84 @@ mod tests {
     }
 
     #[test]
+    fn an_exploration_passes_on_the_steps_and_the_time_limit_it_names_and_only_those() {
+        let mut job = exploration(Some("Explore the admin settings"), "on");
+        let before = explore_arguments(&job).unwrap();
+        // Named by a server from TEAM-133 on, in camelCase.
+        let named: TestJob = serde_json::from_value(json!({
+            "id": 7, "projectKey": "WEB", "kind": "explore", "goal": "g", "maxSteps": 100, "timeoutMs": 7_200_000,
+        }))
+        .unwrap();
+        assert_eq!((named.max_steps, named.timeout_ms), (Some(100), Some(7_200_000)));
+        assert_eq!((job.max_steps, job.timeout_ms), (None, None), "a server from before names none");
+
+        job.session = Some("admin".to_string());
+        job.max_steps = Some(100);
+        job.timeout_ms = Some(7_200_000);
+        let arguments = explore_arguments(&job).unwrap();
+        assert_eq!(&arguments[9..11], &owned(&["--session", "admin"]));
+        assert_eq!(&arguments[11..13], &owned(&["--video=on", "--trace=on"]));
+        assert_eq!(&arguments[13..], &owned(&["--max-steps", "100", "--timeout", "7200000"]));
+
+        // One without the other.
+        job.session = None;
+        job.max_steps = None;
+        assert_eq!(explore_arguments(&job).unwrap(), [before.clone(), owned(&["--timeout", "7200000"])].concat());
+        job.max_steps = Some(1);
+        job.timeout_ms = None;
+        assert_eq!(explore_arguments(&job).unwrap(), [before.clone(), owned(&["--max-steps", "1"])].concat());
+        // The lowest time limit e2e takes.
+        job.max_steps = None;
+        job.timeout_ms = Some(180_000);
+        assert_eq!(explore_arguments(&job).unwrap(), [before.clone(), owned(&["--timeout", "180000"])].concat());
+        job.timeout_ms = None;
+
+        for steps in [0, -1, 101] {
+            job.max_steps = Some(steps);
+            assert_eq!(explore_arguments(&job).unwrap_err(), format!("{steps} is not a number of steps an exploration can take: 1 to 100."));
+        }
+
+        job.max_steps = None;
+
+        for ms in [0, 179_999, 7_200_001] {
+            job.timeout_ms = Some(ms);
+            assert!(explore_arguments(&job).unwrap_err().starts_with(&format!("{ms} ms is not a time limit an exploration can have")), "{ms}");
+        }
+    }
+
+    #[test]
+    fn an_exploration_whose_time_limit_is_past_the_projects_limit_gets_it_and_a_margin() {
+        let mut job = exploration(Some("g"), "on");
+        // No time limit of its own: the project's limit, as before.
+        assert_eq!(job_minutes(&job, 30), (30, None));
+        assert_eq!(job_minutes(&job, 0), (1, None));
+        assert_eq!(job_minutes(&job, 1000), (MAX_TIMEOUT_MINUTES, None));
+
+        // Within the project's limit with the margin: the project's limit.
+        job.timeout_ms = Some(600_000);
+        assert_eq!(job_minutes(&job, 30), (30, None));
+        job.timeout_ms = Some(900_000);
+        assert_eq!(job_minutes(&job, 30), (30, None));
+
+        // Past it: the exploration's minutes, rounded up, and 15 more.
+        job.timeout_ms = Some(900_001);
+        assert_eq!(job_minutes(&job, 30), (31, Some(16)));
+        job.timeout_ms = Some(7_200_000);
+        assert_eq!(job_minutes(&job, 30), (135, Some(120)));
+        assert_eq!(job_minutes(&job, 240), (240, None));
+        // The lowest time limit e2e takes.
+        job.timeout_ms = Some(180_000);
+        assert_eq!(job_minutes(&job, 1), (18, Some(3)));
+
+        // Only an exploration's, and only one e2e takes.
+        job.timeout_ms = Some(7_200_001);
+        assert_eq!(job_minutes(&job, 30), (30, None));
+        job.timeout_ms = Some(7_200_000);
+        job.kind = "run".to_string();
+        assert_eq!(job_minutes(&job, 30), (30, None));
+    }
+
+    #[test]
     fn an_exploration_without_a_report_says_what_e2e_said() {
         let unavailable = "MODEL_UNAVAILABLE: explore runs the built-in agent, which requires a model, and agents.default has none";
         let mut session = Session {
@@ -3249,11 +3408,13 @@ mod tests {
             masked: Vec::new(),
             deadline: Instant::now(),
             timeout_minutes: 1,
+            explore_minutes: None,
             waiting: Vec::new(),
             groups: Vec::new(),
             watching: false,
             said: None,
             unknown_command: false,
+            unknown_budget: false,
             suite_model: false,
             repo_suite: false,
             brief_dropped: false,
@@ -3267,7 +3428,7 @@ mod tests {
         session.push(" RUN  e2e v0.26.1");
         session.push(&format!("\u{1b}[31m{unavailable}\u{1b}[39m"));
         session.push("CI: true");
-        let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command };
+        let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command, unknown_budget: session.unknown_budget };
 
         assert_eq!(said.error_line.as_deref(), Some(unavailable));
         assert_eq!(
@@ -3278,9 +3439,28 @@ mod tests {
         // An e2e without the command: the sentence about the explore command stays.
         let mut older = Session { said: None, ..session };
         older.push("error: unknown command 'explore'");
-        let said = Said { error_line: older.said.clone(), unknown_command: older.unknown_command };
+        let said = Said { error_line: older.said.clone(), unknown_command: older.unknown_command, unknown_budget: older.unknown_budget };
         assert!(no_exploration_report("e2e/.e2e/report.json", "e2e explore", Some(1), &said).contains("has the explore command"));
         assert!(!no_exploration_report("x", "e2e explore", Some(1), &Said::default()).contains("explore command"));
+
+        // An e2e from before the budgets (TEAM-133): the sentence names the version that takes them.
+        let mut before_budgets = Session { said: None, unknown_command: false, ..older };
+        before_budgets.push("error: unknown option '--max-steps'");
+        let said = Said {
+            error_line: before_budgets.said.clone(),
+            unknown_command: before_budgets.unknown_command,
+            unknown_budget: before_budgets.unknown_budget,
+        };
+        assert_eq!(
+            no_exploration_report("e2e/.e2e/report.json", "e2e explore", Some(1), &said),
+            "The exploration left no report at e2e/.e2e/report.json (e2e explore ended with exit code 1). Its output is in the log; exploring with steps or a time limit needs an e2e in the suite whose explore command takes --max-steps and --timeout."
+        );
+        before_budgets.unknown_budget = false;
+        before_budgets.push("error: unknown option '--timeout'");
+        assert!(before_budgets.unknown_budget);
+        before_budgets.unknown_budget = false;
+        before_budgets.push("error: unknown option '--headed'");
+        assert!(!before_budgets.unknown_budget, "only the budgets' options are told apart");
     }
 
     #[cfg(unix)]
@@ -3808,11 +3988,13 @@ mod tests {
             masked: vec!["hunter2hunter2".to_string()],
             deadline: Instant::now(),
             timeout_minutes: 1,
+            explore_minutes: None,
             waiting: Vec::new(),
             groups: Vec::new(),
             watching: false,
             said: None,
             unknown_command: false,
+            unknown_budget: false,
             suite_model: false,
             repo_suite: false,
             brief_dropped: false,

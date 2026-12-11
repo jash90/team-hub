@@ -149,8 +149,14 @@ impl RunnerIdentity {
             // would leave out, so that its upload steps find nothing to upload. And it hands an
             // exploration's agent what team-hub knows from earlier runs of the project, in the
             // instructions of the config it writes ("explore-brief", TEAM-29, docs/e2e-jobs.md → "What
-            // the next exploration starts with"), which an older runner drops.
-            "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files", "explore-brief"],
+            // the next exploration starts with"), which an older runner drops. And it passes the steps
+            // and the time limit an exploration names to `e2e explore --max-steps` and `--timeout`
+            // ("explore-budgets", TEAM-133, docs/e2e-jobs.md → "Exploring the app"), which an older
+            // runner drops, exploring 8 steps and 10 minutes.
+            "kinds": [
+                "run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files", "explore-brief",
+                "explore-budgets",
+            ],
         });
 
         if let Some(projects) = &self.projects {

@@ -21,7 +21,8 @@ type E2eSettings = {
   trace: 'on' | 'retain-on-failure' | 'off';                       // default "on"
   env: Record<string, string>;  // plain variables for the suite, e.g. the address of the app under test
   secretNames: string[];        // names of stored secrets; values are write-only
-  timeoutMinutes: number;       // a job is stopped after this long; default 30, at most 240
+  timeoutMinutes: number;       // a job is stopped after this long; default 30, at most 240 (an exploration whose own
+                                // time limit and 15 minutes are longer gets those: see "Exploring the app")
   appUrl: string | null;        // the app an exploration opens (see "Exploring the app"); null: no explorations
   accounts: { name: string; login: string; hasPassword: boolean }[];   // test accounts (see "Without a suite in the repository")
   formerAccountSecrets: string[]; // read-only: secrets an account named before TEAM-89, still there
@@ -183,6 +184,13 @@ desktop app or runner: it cannot hand a scenario the test files its upload steps
 `"explore-brief"` says it hands an exploration's agent what earlier runs of the project left ("What
 the next exploration starts with", TEAM-29): only such a runner is handed a brief with the claim. An
 older one still takes explorations; it is handed none, and the job keeps none.
+`"explore-budgets"` says an exploring runner passes the steps and the time limit a job names
+(`maxSteps`, `timeoutMs`) to `e2e explore` ("Exploring the app", TEAM-133): an exploration that names
+either is handed only to a runner that names it beside `"explore"`, and sending one by name to a
+runner that does not is refused (400 "That runner is from an older desktop app or runner: it cannot
+set an exploration's steps or time limit…"), since an older one would drop both and explore with
+e2e's defaults, 8 steps and 10 minutes. An exploration that names neither goes to any runner that
+explores, as before.
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners, people's own keys and git access"). It is accepted only from an instance
@@ -381,7 +389,7 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   change is `settings.changed` on `e2e` like every other test setting. Sign-in data belongs in the
   project's secrets, which the suite reads as for a run. The agent clicks freely and can change data,
   and the video is not masked: point it at a test or staging copy, not production.
-- **Starting one**: `POST /projects/{key}/jobs` `{ kind: "explore", goal, model?, session?, withoutBrief?, video?, trace?, onRunner? }`
+- **Starting one**: `POST /projects/{key}/jobs` `{ kind: "explore", goal, model?, session?, withoutBrief?, maxSteps?, timeoutMs?, video?, trace?, onRunner? }`
   by a member who can edit the project (403 for a viewer). The goal is some text (400 when blank),
   at most 2000 characters as `e2e explore` takes it (400), and cannot start with `-`, which `e2e`
   would read as an option (400); lines are kept, other control characters dropped. 409 "This project
@@ -464,10 +472,12 @@ for a run. Any project with a repository and an app to explore has it; nothing n
     bills, never a direct call with a key, so the report's own estimate counts only for a provider
     whose prices team-hub does not know; steps on another model (the suite's own) count nothing. The
     run shows that cost where its report gave none. An exploration that ends with no report after
-    it got to `exploring` (cancelled, stopped at the project's limit, its runner gone, e2e or the
-    browser crashed) used the key all the same, and nothing says how much: it counts as an estimate,
-    400,000 tokens in and 20,000 out at the model's prices (`e2e explore` has a budget of steps, not
-    of tokens), and nothing for a model whose prices team-hub does not know. When the runner says the
+    it got to `exploring` (cancelled, stopped at the job's limit, its runner gone, e2e or the browser
+    crashed) used the key all the same, and nothing says how much: it counts as an estimate of
+    50,000 tokens in and 2,500 out for each step it may take (`maxSteps`, else e2e's 8: 400,000 in and
+    20,000 out) at the model's prices (`e2e explore` has a budget of steps, not of tokens), and
+    nothing for a model whose prices team-hub does not know. The tests made from one, and a
+    scenario's run, count as 8 steps. When the runner says the
     suite's own model ran instead (`suiteModel`: the organization's could not be added, or the
     suite's config has one), the job counts nothing and shows the suite's own, `modelProvider`
     `null`: the runner has the key in plain text, so the cap holds against honest runners, not
@@ -480,13 +490,25 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   and `-`, at most 64, starting with a letter or a digit (400 otherwise), so no option can pass for
   it. The job keeps it (`session`); only an exploration takes one. A password belongs in the
   project's secrets, never in the goal: the model reads the goal, and the job list shows it.
+- **Steps and a time limit** (TEAM-133): `maxSteps` is the most steps the agent takes, a whole
+  number from 1 to 100 (400 "An exploration takes 1 to 100 steps" for one outside), and `timeoutMs`
+  the exploration's time limit in ms, a whole number from 180000 to 7200000, 3 minutes to 2 hours
+  (400 "An exploration's time limit is 3 minutes to 2 hours (180000 to 7200000 ms)" for one
+  outside): what e2e's `--max-steps` and `--timeout` take (`dist/explore/bounds.js` of e2e 0.26). A
+  value that is not a whole number (`8.5`, `"8"`) is refused before that, as a body of the wrong
+  shape (422). e2e keeps the last minute of the time limit for its closing assessment. Left out,
+  e2e's defaults: 8 steps, 600000 ms.
+  The job keeps them (`maxSteps`, `timeoutMs`, null when left out); only an exploration takes them.
+  The dialog asks for the time limit in whole minutes (3 to 120) and sends it in ms; the job's page
+  shows both. Only a runner that names `"explore-budgets"` is handed such a job ("Jobs, for
+  runners").
 - **The runner** (steps `cloning`, `installing`, `exploring`, `uploading`) checks out and installs
   as for a run and finds the suite the same way, writes `e2e.team-hub-explore.config.ts` beside the
   suite's config (through no link the repository or its install command put on the way: a runner
   that is root writes it, and gives it to the job's user), and runs, in the suite's folder:
 
   ```
-  npx --no -- e2e explore <goal> --config e2e.team-hub-explore.config.ts --output .e2e [--session <session>] --video=<video> --trace=<trace>
+  npx --no -- e2e explore <goal> --config e2e.team-hub-explore.config.ts --output .e2e [--session <session>] --video=<video> --trace=<trace> [--max-steps <maxSteps>] [--timeout <timeoutMs>]
   ```
 
   The goal is one argument, before the options. `runArgs` are `e2e run`'s and are not passed. That
@@ -494,11 +516,19 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   job's `appUrl`, with no `app.command` or `app.readyUrl` of its own: so the exploration opens the
   address it was asked for whatever the suite's config says, and keeps the suite's agents, models
   and secrets. (`e2e explore` has no option for the address: it opens the first target's `app.url`,
-  `docs/reference/cli.mdx` → `e2e explore` in the `e2e` package.) Its budgets are `e2e explore`'s
-  defaults: 8 steps, 10 minutes. It exits 1 when it found an issue; the report is sent all the same,
-  and the job succeeds when it arrived. No report: the job fails with the last line `e2e explore`
-  printed that names one of e2e's error codes (`MODEL_UNAVAILABLE: …`), or, when e2e did not know
-  the command, the reason that exploring needs an `e2e` with the `explore` command.
+  `docs/reference/cli.mdx` → `e2e explore` in the `e2e` package.) Its budgets are the job's
+  `maxSteps` and `timeoutMs`, passed only when the job names them (the runner checks them against
+  e2e's bounds again and fails the job with the reason when they are outside), else `e2e explore`'s
+  defaults: 8 steps, 10 minutes. The job as a whole stops at the project's `timeoutMinutes` (clone and
+  install included); for an exploration with a `timeoutMs` whose whole minutes, rounded up, and 15
+  more for cloning, installing and uploading are longer than that, at those minutes instead, and the
+  reason says so ("Stopped after 135 minutes, the exploration's time limit of 120 minutes plus 15 for
+  cloning, installing and uploading."). It exits 1 when it found an issue; the report is sent all the
+  same, and the job succeeds when it arrived. No report: the job fails with the last line `e2e
+  explore` printed that names one of e2e's error codes (`MODEL_UNAVAILABLE: …`), or, when e2e did not
+  know the command, the reason that exploring needs an `e2e` with the `explore` command, or, when it
+  did not know `--max-steps` or `--timeout`, the reason that exploring with steps or a time limit
+  needs an e2e in the suite whose explore command takes them.
 
   With the organization's model, that config also sets `agents.default.model`, unless the suite's own
   `agents.default` has a model or an executor (decided when the config loads; the suite's own wins):
@@ -827,7 +857,7 @@ pull request in the requester's name.
   `secret.handed` audit entry, and what its steps cost on that model counts toward the monthly cap,
   from the report the runner sends; one that ends without a report after it got to `verifying` (which
   the runner reports right before `e2e run`, once the files are written and listed) is charged the
-  same estimate as an exploration. Starting one once the cap is reached is refused (409).
+  same estimate as an exploration of 8 steps. Starting one once the cap is reached is refused (409).
 - **The runner** (steps `cloning`, `installing`, `verifying`, `uploading`) checks out and installs as
   for a run and finds the suite on the commit. The claim carries
   `scenarios: { folder, files: [{ path, content }] }`, each `path` relative to the suite's folder; the

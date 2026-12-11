@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
+import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
+import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
 import { render } from '../../../../web/tests/render.ts';
 
 // The shared controls listen to the browser when they load: give the bare window of `render.ts`
@@ -12,9 +14,21 @@ import { render } from '../../../../web/tests/render.ts';
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
 const { createElement: h } = await import('react');
-const { ExploreButton, exploreBlocker, explorePayload, explorers, goalProblem, GOAL_MAX, modelWarning, organizationModel, WithoutBriefField } = await import(
-  '../../web/explore-dialog.tsx'
-);
+const {
+  BudgetFields,
+  budgetProblem,
+  ExploreButton,
+  exploreBlocker,
+  explorePayload,
+  explorers,
+  goalProblem,
+  GOAL_MAX,
+  MINUTES_RANGE,
+  modelWarning,
+  organizationModel,
+  STEPS_RANGE,
+  WithoutBriefField,
+} = await import('../../web/explore-dialog.tsx');
 const {
   ENDED_TEXT,
   KIND_TEXT,
@@ -32,6 +46,7 @@ const {
   reportOf,
   sessionStepOf,
   stepsRun,
+  timeLimitFact,
   toggled,
   unfiled,
 } = await import('../../web/exploration.ts');
@@ -667,7 +682,7 @@ test('every phrase of explorations has its Polish', () => {
     'settings.tsx': [
       'The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it, or team-hub’s own suite when the repository has none or there is no repository. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.',
     ],
-    'jobs.tsx': ['Signed in as', 'Model'],
+    'jobs.tsx': ['Signed in as', 'Model', 'Steps', 'Time limit'],
   };
   // What a job's page says of its model, which `modelFact` picks.
   const models = [
@@ -691,6 +706,7 @@ test('every phrase of explorations has its Polish', () => {
     'Exploration',
     ...Object.values(elsewhere).flat(),
     ...models,
+    timeLimitFact(600_000)[0],
   ];
   // The phrases of explorations in pages that say more than that: still written there as listed.
   for (const [file, listed] of Object.entries(elsewhere)) {
@@ -885,7 +901,97 @@ test('an exploration starts with what earlier runs left unless “Without knowle
   const dialog = readFileSync(new URL('../../web/explore-dialog.tsx', import.meta.url), 'utf8');
   const body = dialog.slice(dialog.indexOf('function ExploreDialog('), dialog.indexOf('export function ExploreButton('));
   assert.match(body, /<WithoutBriefField value=\{withoutBrief\} onChange=\{setWithoutBrief\} \/>/);
-  assert.match(body, /explorePayload\(goal, [^;]*, session, withoutBrief\)/);
+  assert.match(body, /explorePayload\(goal, [^;]*, session, withoutBrief, budgets\)/);
+});
+
+test('an exploration takes the steps and the time limit typed in, whole numbers in what e2e takes, and none left empty (TEAM-133)', () => {
+  // Empty: e2e's defaults (8 steps, 10 minutes), and the request names none, as before.
+  assert.deepEqual(explorePayload('Explore the cart', null, null, '', false, { steps: '', minutes: ' ' }), {
+    kind: 'explore',
+    goal: 'Explore the cart',
+    onRunner: null,
+    model: null,
+    session: null,
+    withoutBrief: false,
+  });
+  // The time limit goes in ms, as `e2e explore --timeout` takes it.
+  const both = explorePayload('Explore the cart', null, null, '', false, { steps: '100', minutes: '120' });
+  assert.deepEqual([both.maxSteps, both.timeoutMs], [100, 7_200_000]);
+  const one = explorePayload('Explore the cart', null, null, '', false, { steps: ' 12 ', minutes: '' });
+  assert.deepEqual([one.maxSteps, 'timeoutMs' in one], [12, false]);
+  assert.deepEqual([STEPS_RANGE, MINUTES_RANGE], [[1, 100], [3, 120]]);
+
+  for (const fits of ['', ' ', '1', '8', '100']) {
+    assert.equal(budgetProblem(fits, STEPS_RANGE), null, fits);
+  }
+  for (const wrong of ['0', '101', '2.5', '-3', '1e2', 'ten']) {
+    assert.equal(budgetProblem(wrong, STEPS_RANGE), 'A whole number from 1 to 100.', wrong);
+  }
+  for (const fits of ['3', '10', '120']) {
+    assert.equal(budgetProblem(fits, MINUTES_RANGE), null, fits);
+  }
+  for (const wrong of ['2', '121', '7.5']) {
+    assert.equal(budgetProblem(wrong, MINUTES_RANGE), 'A whole number from 3 to 120.', wrong);
+  }
+  // A value that does not fit is never sent: the dialog does not let it go.
+  assert.equal('maxSteps' in explorePayload('g', null, null, '', false, { steps: '0', minutes: '' }), false);
+
+  // Two number fields, each saying what empty means; a value that does not fit says so instead.
+  const empty = render(h(BudgetFields, { value: { steps: '', minutes: '' }, onChange: () => undefined }));
+  assert.match(empty, /<input class="input input-number" type="number" min="1" max="100" step="1" placeholder="8" aria-label="Steps" value=""\/>/);
+  assert.match(empty, /<input class="input input-number" type="number" min="3" max="120" step="1" placeholder="10" aria-label="Time limit, minutes" value=""\/>/);
+  assert.match(empty, /1 to 100; 8 unless set\./);
+  assert.match(empty, /3 to 120; 10 unless set\. e2e keeps the last minute for its assessment\./);
+  const wrong = render(h(BudgetFields, { value: { steps: '101', minutes: '1' }, onChange: () => undefined }));
+  assert.match(wrong, /A whole number from 1 to 100\./);
+  assert.match(wrong, /A whole number from 3 to 120\./);
+  assert.equal(polish['Time limit, minutes'], 'Limit czasu, minuty');
+
+  // The dialog shows the fields, and a value that does not fit stops it like a goal that does not.
+  const dialog = readFileSync(new URL('../../web/explore-dialog.tsx', import.meta.url), 'utf8');
+  const body = dialog.slice(dialog.indexOf('function ExploreDialog('), dialog.indexOf('export function ExploreButton('));
+  assert.match(body, /<BudgetFields value=\{budgets\} onChange=\{setBudgets\} \/>/);
+  assert.match(body, /const problem = goalIssue \?\? budgetProblem\(budgets\.steps, STEPS_RANGE\) \?\? budgetProblem\(budgets\.minutes, MINUTES_RANGE\);/);
+
+  // The job's page shows them, in minutes.
+  assert.deepEqual(timeLimitFact(7_200_000), ['{minutes} min', { minutes: '120' }]);
+  assert.deepEqual(timeLimitFact(200_000), ['{minutes} min', { minutes: '3.3' }]);
+  assert.deepEqual(timeLimitFact(200_000, 'pl'), ['{minutes} min', { minutes: '3,3' }]);
+  assert.deepEqual(timeLimitFact(7_200_000, 'pl'), ['{minutes} min', { minutes: '120' }]);
+  const jobs = readFileSync(new URL('../../web/jobs.tsx', import.meta.url), 'utf8');
+  assert.match(jobs, /\{job\.maxSteps !== null && <Fact label=\{t\('Steps'\)\}>\{job\.maxSteps\}<\/Fact>\}/);
+  assert.match(jobs, /\{job\.timeoutMs !== null && <Fact label=\{t\('Time limit'\)\}>\{t\(\.\.\.timeLimitFact\(job\.timeoutMs, currentLanguage\(\)\)\)\}<\/Fact>\}/);
+});
+
+test('what the server and the runner say of an exploration’s steps and time limit reads in Polish (TEAM-133)', () => {
+  const pl = serverTranslator(exact, patterns);
+
+  assert.equal(pl.translate('An exploration takes 1 to 100 steps'), 'Eksploracja ma od 1 do 100 kroków');
+  assert.equal(
+    pl.translate("An exploration's time limit is 3 minutes to 2 hours (180000 to 7200000 ms)"),
+    'Limit czasu eksploracji to od 3 minut do 2 godzin (od 180000 do 7200000 ms)',
+  );
+  assert.equal(
+    pl.translate("That runner is from an older desktop app or runner: it cannot set an exploration's steps or time limit. Update it, or leave the job to any runner that fits"),
+    'Ten runner to starsza aplikacja desktopowa albo runner: nie umie ustawić liczby kroków ani limitu czasu eksploracji. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
+  );
+  assert.equal(
+    pl.translate("Stopped after 135 minutes, the exploration's time limit of 120 minutes plus 15 for cloning, installing and uploading."),
+    'Zatrzymano po 135 min: to limit czasu eksploracji (120 min) i 15 min na pobranie kodu, instalację i wysłanie wyników.',
+  );
+  // The project's limit reads as before.
+  assert.equal(pl.translate("Stopped after 30 minutes, the project's limit for a job."), 'Zatrzymano po 30 min: tyle wynosi limit projektu na jedno zadanie.');
+  assert.equal(pl.translate('101 is not a number of steps an exploration can take: 1 to 100.'), '101 to nie jest liczba kroków, jaką może mieć eksploracja: od 1 do 100.');
+  assert.equal(
+    pl.translate('179999 ms is not a time limit an exploration can have: 180000 to 7200000 ms (3 minutes to 2 hours).'),
+    '179999 ms to nie jest limit czasu, jaki może mieć eksploracja: od 180000 do 7200000 ms (od 3 minut do 2 godzin).',
+  );
+  assert.equal(
+    pl.translate(
+      'The exploration left no report at e2e/.e2e/report.json (e2e explore ended with exit code 1). Its output is in the log; exploring with steps or a time limit needs an e2e in the suite whose explore command takes --max-steps and --timeout.',
+    ),
+    'Eksploracja nie zostawiła raportu w e2e/.e2e/report.json (e2e explore zakończyło się: kod wyjścia 1). Jej wynik jest w logu; eksploracja z liczbą kroków albo limitem czasu wymaga w zestawie e2e, którego polecenie explore przyjmuje --max-steps i --timeout.',
+  );
 });
 
 test('the report shows what the agent was handed of earlier runs, folded, and nothing when it was handed none (TEAM-29)', () => {

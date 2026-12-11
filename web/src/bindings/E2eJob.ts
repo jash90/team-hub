@@ -41,6 +41,16 @@ modelProvider: string | null,
  */
 session: string | null, 
 /**
+ * The steps an exploration takes at most (TEAM-133, `e2e explore --max-steps`, 1 to 100). Only
+ * an exploration has them; none: e2e's default, 8.
+ */
+maxSteps: number | null, 
+/**
+ * An exploration's time limit in ms (TEAM-133, `e2e explore --timeout`, 180000 to 7200000). Only
+ * an exploration has one; none: e2e's default, 600000 (10 minutes).
+ */
+timeoutMs: number | null, 
+/**
  * The folder of the suite the run is for, relative to the repository's root ("" for the
  * root); none: the runner finds the suite on the commit (`docs/e2e-jobs.md` → "Finding the
  * suites").

@@ -379,6 +379,8 @@ export const exact: Record<string, string> = {
     'Ten runner to starsza aplikacja desktopowa albo runner: nie umie eksplorować aplikacji. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
   "That runner is from an older desktop app or runner: it cannot start signed in or use the organization's model. Update it, or leave the job to any runner that fits":
     'Ten runner to starsza aplikacja desktopowa albo runner: nie umie zacząć zalogowany ani użyć modelu organizacji. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
+  "That runner is from an older desktop app or runner: it cannot set an exploration's steps or time limit. Update it, or leave the job to any runner that fits":
+    'Ten runner to starsza aplikacja desktopowa albo runner: nie umie ustawić liczby kroków ani limitu czasu eksploracji. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
   "Only an administrator's runner with nobody at it can be shared": 'Wspólny może być tylko runner administratora, przy którym nikt nie siedzi',
   'Your keys are changed in the browser, signed in, not with an API token': 'Klucze zmienia się w przeglądarce po zalogowaniu, nie tokenem API',
   'A key is one line without spaces': 'Klucz to jedna linia bez spacji',
@@ -746,6 +748,9 @@ export const exact: Record<string, string> = {
   'The goal of an exploration cannot start with -': 'Cel eksploracji nie może zaczynać się od -',
   "A session is the name a setup test of the suite saves it under, such as admin: letters, digits, '.', '_' and '-', at most 64 characters, starting with a letter or a digit":
     "Sesja to nazwa, pod którą zapisuje ją test przygotowawczy zestawu, na przykład admin: litery, cyfry, '.', '_' i '-', najwyżej 64 znaki, zaczynająca się od litery albo cyfry",
+  // The steps and the time limit of an exploration (TEAM-133).
+  'An exploration takes 1 to 100 steps': 'Eksploracja ma od 1 do 100 kroków',
+  "An exploration's time limit is 3 minutes to 2 hours (180000 to 7200000 ms)": 'Limit czasu eksploracji to od 3 minut do 2 godzin (od 180000 do 7200000 ms)',
   "The organization has no model key for explorations in Settings → AI agents, so an exploration cannot name a model: leave the model out to use the suite's own":
     'Organizacja nie ma klucza do modelu dla eksploracji w Ustawienia → Agenci AI, więc eksploracja nie może wskazać modelu: pomiń model, żeby użyć własnego modelu zestawu',
   "The organization has spent this month's budget for the model, so an exploration cannot use its key: an owner raises the monthly cap in Settings → AI agents":
@@ -1484,6 +1489,14 @@ export const patterns: Record<string, string> = {
   // TEAM-63: why a job of the runner failed (apps/desktop/core).
   'The checkout failed: {error}': 'Pobranie kodu (checkout) nie powiodło się: {error}',
   "Stopped after {minutes} minutes, the project's limit for a job.": 'Zatrzymano po {minutes} min: tyle wynosi limit projektu na jedno zadanie.',
+  // TEAM-133: an exploration's steps and time limit, as the runner says why its job failed.
+  "Stopped after {total} minutes, the exploration's time limit of {minutes} minutes plus {margin} for cloning, installing and uploading.":
+    'Zatrzymano po {total} min: to limit czasu eksploracji ({minutes} min) i {margin} min na pobranie kodu, instalację i wysłanie wyników.',
+  '{steps} is not a number of steps an exploration can take: 1 to 100.': '{steps} to nie jest liczba kroków, jaką może mieć eksploracja: od 1 do 100.',
+  '{ms} ms is not a time limit an exploration can have: 180000 to 7200000 ms (3 minutes to 2 hours).':
+    '{ms} ms to nie jest limit czasu, jaki może mieć eksploracja: od 180000 do 7200000 ms (od 3 minut do 2 godzin).',
+  'The exploration left no report at {report} ({command} ended with {how}). Its output is in the log; exploring with steps or a time limit needs an e2e in the suite whose explore command takes --max-steps and --timeout.':
+    'Eksploracja nie zostawiła raportu w {report} ({command} zakończyło się: {t:how}). Jej wynik jest w logu; eksploracja z liczbą kroków albo limitem czasu wymaga w zestawie e2e, którego polecenie explore przyjmuje --max-steps i --timeout.',
   'The verification left no report at {report} (e2e run ended with {how}): {line}': 'Weryfikacja nie zostawiła raportu w {report} (e2e run zakończyło się: {t:how}): {line}',
   'The verification left no report at {report} (e2e run ended with {how}). Its output is in the log.':
     'Weryfikacja nie zostawiła raportu w {report} (e2e run zakończyło się: {t:how}). Jego wynik jest w logu.',

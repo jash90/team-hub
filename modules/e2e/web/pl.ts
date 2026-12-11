@@ -297,7 +297,8 @@ export const polish: Record<string, string> = {
     'Puste: wybierane na podstawie pliku lock w folderze, do którego trafiają zależności: npm ci, pnpm install --frozen-lockfile, yarn install, bun install --frozen-lockfile; bez pliku lock npm install.',
   'Extra arguments for e2e run': 'Dodatkowe argumenty dla e2e run',
   'Stop a job after (minutes)': 'Zatrzymaj uruchomienie po (minuty)',
-  'At most 240.': 'Najwyżej 240.',
+  'At most 240. An exploration whose own time limit and 15 minutes are longer gets those.':
+    'Najwyżej 240. Eksploracja, której własny limit czasu i 15 minut to więcej, dostaje tyle.',
   'A recording lets people watch the test afterwards, step by step.': 'Dzięki nagraniu można potem obejrzeć test krok po kroku.',
   'Trace pages': 'Strony śladu',
   'A trace page for every test': 'Strona śladu dla każdego testu',
@@ -548,6 +549,14 @@ export const polish: Record<string, string> = {
   '{model}, once a runner takes the job': '{model}, gdy runner podejmie zadanie',
   'decided when a runner takes the job': 'ustalany, gdy runner podejmie zadanie',
   'the suite’s own': 'własny model zestawu',
+  // Steps and the time limit of an exploration (TEAM-133).
+  'Time limit, minutes': 'Limit czasu, minuty',
+  'A whole number from {min} to {max}.': 'Liczba całkowita od {min} do {max}.',
+  '{min} to {max}; 8 unless set.': 'Od {min} do {max}; domyślnie 8.',
+  '{min} to {max}; 10 unless set. e2e keeps the last minute for its assessment.':
+    'Od {min} do {max}; domyślnie 10. Ostatnią minutę e2e zostawia na ocenę końcową.',
+  'Time limit': 'Limit czasu',
+  '{minutes} min': '{minutes} min',
   // ---- Scenarios from an exploration (TEAM-30) ----
   'repro test': 'test reprodukcji',
   'regression test': 'test regresji',

@@ -562,6 +562,69 @@ async fn an_exploration_needs_an_app_a_goal_and_a_runner_that_explores() {
     assert_eq!(runner.post("/jobs/claim", json!({ "runnerId": "robs-laptop", "kinds": ["run", "explore"] })).await["job"]["id"], pinned["id"]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_takes_steps_and_a_time_limit_that_only_a_runner_that_passes_them_on_is_handed() {
+    let Hub { dev, runner, viewer, .. } = hub().await;
+
+    // What `e2e explore --max-steps` and `--timeout` take (TEAM-133), else 400.
+    for (budgets, said) in [
+        (json!({ "maxSteps": 0 }), "An exploration takes 1 to 100 steps"),
+        (json!({ "maxSteps": 101 }), "An exploration takes 1 to 100 steps"),
+        (json!({ "timeoutMs": 179_999 }), "An exploration's time limit is 3 minutes to 2 hours (180000 to 7200000 ms)"),
+        (json!({ "timeoutMs": 7_200_001 }), "An exploration's time limit is 3 minutes to 2 hours (180000 to 7200000 ms)"),
+    ] {
+        let mut body = json!({ "kind": "explore", "goal": GOAL });
+        body.as_object_mut().unwrap().extend(budgets.as_object().unwrap().clone());
+        let (status, message) = dev.refused(Method::POST, "/projects/WEB/jobs", Some(body)).await;
+        assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, said), "{budgets}");
+    }
+    // Not a whole number: refused before that, as a body that does not fit.
+    for budgets in [json!({ "maxSteps": 8.5 }), json!({ "timeoutMs": "600000" })] {
+        let mut body = json!({ "kind": "explore", "goal": GOAL });
+        body.as_object_mut().unwrap().extend(budgets.as_object().unwrap().clone());
+        let (status, _) = dev.refused(Method::POST, "/projects/WEB/jobs", Some(body)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{budgets}");
+    }
+
+    let job = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL, "maxSteps": 100, "timeoutMs": 7_200_000 })).await;
+    assert_eq!((job["maxSteps"].clone(), job["timeoutMs"].clone()), (json!(100), json!(7_200_000)));
+    let path = format!("/jobs/{}", job["id"]);
+    assert_eq!(viewer.get(&path).await["job"]["maxSteps"], 100);
+
+    // A runner that explores but does not pass them on would explore 8 steps and 10 minutes: it is
+    // never handed one.
+    assert_eq!(runner.post("/jobs/claim", claim("older", &["run", "list", "suites", "explore", "org-model", "explore-brief"])).await, Value::Null);
+    let claimed = runner.post("/jobs/claim", claim("explorer", &["run", "explore", "explore-budgets"])).await;
+    assert_eq!(claimed["job"]["id"], job["id"]);
+    assert_eq!((claimed["job"]["maxSteps"].clone(), claimed["job"]["timeoutMs"].clone()), (json!(100), json!(7_200_000)));
+    dev.post(&format!("{path}/cancel"), json!({})).await;
+
+    // Without them, the job keeps none and goes to the older runner as before.
+    let plain = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
+    assert_eq!((plain["maxSteps"].clone(), plain["timeoutMs"].clone()), (Value::Null, Value::Null));
+    assert_eq!(runner.post("/jobs/claim", claim("older", &["run", "explore"])).await["job"]["id"], plain["id"]);
+    dev.post(&format!("/jobs/{}/cancel", plain["id"]), json!({})).await;
+
+    // Sent to the older runner by name: refused, with why.
+    let (status, message) = runner
+        .refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": GOAL, "timeoutMs": 900_000, "onRunner": "older" })))
+        .await;
+    assert_eq!(
+        (status, message.as_str()),
+        (
+            StatusCode::BAD_REQUEST,
+            "That runner is from an older desktop app or runner: it cannot set an exploration's steps or time limit. Update it, or leave the job to any runner that fits"
+        )
+    );
+    let pinned = runner.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL, "timeoutMs": 900_000, "onRunner": "explorer" })).await;
+    assert_eq!(pinned["timeoutMs"], 900_000);
+    runner.post(&format!("/jobs/{}/cancel", pinned["id"]), json!({})).await;
+
+    // Only an exploration takes them.
+    let run = dev.post("/projects/WEB/jobs", json!({ "maxSteps": 20, "timeoutMs": 900_000 })).await;
+    assert_eq!((run["kind"].as_str(), run["maxSteps"].clone(), run["timeoutMs"].clone()), (Some("run"), Value::Null, Value::Null));
+}
+
 // ---------- the report and the list of explorations (TEAM-28) ----------
 
 /// A report `e2e explore` 0.26.1 could write, valid against its `schema/report-v1.schema.json`:

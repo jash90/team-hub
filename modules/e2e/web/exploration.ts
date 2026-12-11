@@ -312,6 +312,17 @@ export function modelFact(job: { state: string; model: string | null; modelProvi
   return ['the suite’s own', {}];
 }
 
+/**
+ * What a job's page says of an exploration's time limit (`E2eJob.timeoutMs`, TEAM-133), as a text to
+ * translate and its values: in minutes, as the dialog asks for it, to a tenth of one when the job
+ * was asked for in ms that make no whole minute, with the decimal mark of the interface's language.
+ */
+export function timeLimitFact(timeoutMs: number, language: 'en' | 'pl' = 'en'): [string, Record<string, string>] {
+  const minutes = (Math.round(timeoutMs / 6_000) / 10).toLocaleString(language === 'pl' ? 'pl-PL' : 'en-GB', { maximumFractionDigits: 1 });
+
+  return ['{minutes} min', { minutes }];
+}
+
 /** The issue a finding was filed as, when it was (`E2eRunDetail.findingIssues`). */
 export function issueOf(finding: Pick<ExploreFinding, 'key'>, issues: E2eFindingIssue[]): E2eFindingIssue | null {
   return issues.find((issue) => issue.finding === finding.key) ?? null;
