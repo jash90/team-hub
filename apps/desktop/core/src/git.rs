@@ -586,7 +586,9 @@ fn naming_backup(error: CoreError, branch: &str, backup: &str, changes: Option<&
 /// its changes does not otherwise take in: not in the tree's index, so ignored or untracked, at
 /// a path where `theirs` has a file, or in the way of one (a file where it has a folder). Read
 /// from the files of `theirs` and the tree's index, not from a listing of ignored files, which
-/// would walk every build folder.
+/// would walk every build folder. Nothing is read through a symlink: where a folder of the path
+/// is a symlink or a file in the tree, that one is in the way, not what lies behind it, which
+/// the reset leaves alone (and git cannot take a path beyond a symlink).
 fn ignored_in_the_way(repo: &Path, tree: &Path, theirs: &str) -> CoreResult<Vec<String>> {
     let indexed = git_in_tree(repo, tree, &["ls-files", "-z"])?;
     let indexed: std::collections::HashSet<&str> = indexed.split('\0').filter(|path| !path.is_empty()).collect();
@@ -594,17 +596,21 @@ fn ignored_in_the_way(repo: &Path, tree: &Path, theirs: &str) -> CoreResult<Vec<
     let mut found = std::collections::BTreeSet::new();
 
     for path in listed.split('\0').filter(|path| !path.is_empty() && !indexed.contains(path)) {
-        if std::fs::symlink_metadata(tree.join(path)).is_ok() {
-            found.insert(path.to_string());
-            continue;
-        }
+        // Its folders from the top: each one read has only real folders above it.
+        let mut folders: Vec<&str> = Path::new(path).ancestors().skip(1).filter_map(Path::to_str).filter(|folder| !folder.is_empty()).collect();
+        folders.reverse();
+        let not_a_folder = folders.into_iter().find(|folder| std::fs::symlink_metadata(tree.join(folder)).is_ok_and(|metadata| !metadata.is_dir()));
 
-        for folder in Path::new(path).ancestors().skip(1).filter_map(Path::to_str).filter(|folder| !folder.is_empty()) {
-            let is_file = std::fs::symlink_metadata(tree.join(folder)).is_ok_and(|metadata| !metadata.is_dir());
-
-            if is_file && !indexed.contains(folder) {
+        match not_a_folder {
+            // A tracked one is in the backup already.
+            Some(folder) if !indexed.contains(folder) => {
                 found.insert(folder.to_string());
             }
+            Some(_) => {}
+            None if std::fs::symlink_metadata(tree.join(path)).is_ok() => {
+                found.insert(path.to_string());
+            }
+            None => {}
         }
     }
 

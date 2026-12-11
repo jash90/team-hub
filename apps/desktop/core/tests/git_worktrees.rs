@@ -721,6 +721,90 @@ fn on_a_runner_files_the_tree_ignores_stay_after_the_reset_and_a_file_staged_by_
     assert_eq!(reset.clean_failed, None);
 }
 
+#[cfg(unix)]
+#[test]
+fn on_a_runner_a_committed_symlink_where_origin_has_a_folder_is_kept_in_the_backup_and_the_tree_reset() {
+    let repo = repo("reset-tracked-symlink");
+    let other = colleague(&repo);
+    let branch = "feature/WEB-16";
+    let outside = repo.root.path().join("outside");
+
+    write(&outside, "notes.md", "OUTSIDE\n");
+
+    let (tree, _) = tree_with_a_local_commit(&repo, branch, |tree| std::os::unix::fs::symlink(&outside, tree.join("linked")).unwrap());
+    // Origin has a real folder where the branch has the symlink; the file below it is found
+    // through the symlink, but git cannot take a path beyond one.
+    let theirs = push_commit(&other, branch, "linked/notes.md");
+    let reset = reset_on_a_runner(&repo, &tree, branch);
+
+    assert_eq!(reset.changes, None);
+    assert!(run(&repo.clone, &["ls-tree", &reset.backup, "linked"]).starts_with("120000 "));
+    assert_eq!(run(&tree, &["rev-parse", "HEAD"]), theirs);
+    assert!(std::fs::symlink_metadata(tree.join("linked")).unwrap().is_dir());
+    assert_eq!(std::fs::read_to_string(tree.join("linked/notes.md")).unwrap(), "linked/notes.md\n");
+    assert_eq!(std::fs::read_to_string(outside.join("notes.md")).unwrap(), "OUTSIDE\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn on_a_runner_an_untracked_symlink_where_origin_has_a_folder_is_backed_up_itself_and_not_what_it_points_to() {
+    let repo = repo("reset-untracked-symlink");
+    let other = colleague(&repo);
+    let branch = "feature/WEB-17";
+    let outside = repo.root.path().join("outside");
+    let (tree, _) = tree_with_a_local_commit(&repo, branch, |tree| write(tree, "mine.md", "mine\n"));
+
+    write(&outside, "notes.md", "OUTSIDE\n");
+    write(&outside, "deeper/more.md", "MORE\n");
+    std::os::unix::fs::symlink(&outside, tree.join("src/linked")).unwrap();
+
+    run(&other, &["checkout", "-q", "-b", branch]);
+    write(&other, "src/linked/deeper/more.md", "theirs\n");
+    let theirs = push_commit(&other, branch, "src/linked/notes.md");
+    let reset = reset_on_a_runner(&repo, &tree, branch);
+    let changes = reset.changes.clone().expect("the untracked symlink is backed up");
+
+    assert!(run(&repo.clone, &["ls-tree", &changes, "src/linked"]).starts_with("120000 "));
+    let kept = run(&repo.clone, &["ls-tree", "-r", "--name-only", &changes, "src"]);
+    assert_eq!(kept.lines().filter(|path| path.starts_with("src/linked")).collect::<Vec<_>>(), ["src/linked"], "{kept}");
+    assert_eq!(run(&tree, &["rev-parse", "HEAD"]), theirs);
+    assert!(std::fs::symlink_metadata(tree.join("src/linked")).unwrap().is_dir());
+    assert_eq!(std::fs::read_to_string(tree.join("src/linked/deeper/more.md")).unwrap(), "theirs\n");
+    assert_eq!(std::fs::read_to_string(outside.join("notes.md")).unwrap(), "OUTSIDE\n");
+    assert_eq!(std::fs::read_to_string(outside.join("deeper/more.md")).unwrap(), "MORE\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn on_a_runner_an_ignored_symlink_where_origin_has_a_folder_is_backed_up_and_nothing_is_written_through_it() {
+    let repo = repo("reset-ignored-symlink");
+    let other = colleague(&repo);
+    let branch = "feature/WEB-18";
+    let outside = repo.root.path().join("outside");
+    let (tree, _) = tree_with_a_local_commit(&repo, branch, |tree| write(tree, "mine.md", "mine\n"));
+
+    write(&outside, "notes.md", "OUTSIDE\n");
+    // Ignored in this clone only: the backup of the symlink comes from it being in the way alone,
+    // and `git clean` leaves it for the reset to meet.
+    write(&repo.clone, ".git/info/exclude", "cache\n");
+    std::os::unix::fs::symlink(&outside, tree.join("cache")).unwrap();
+    assert_eq!(run(&tree, &["status", "--porcelain", "--untracked-files=all"]), "");
+
+    let theirs = push_commit(&other, branch, "cache/notes.md");
+    let reset = reset_on_a_runner(&repo, &tree, branch);
+    let changes = reset.changes.clone().expect("the ignored symlink is backed up");
+    let kept = run(&repo.clone, &["ls-tree", "-r", "--name-only", &changes]);
+
+    assert_eq!(kept.lines().filter(|path| path.starts_with("cache")).collect::<Vec<_>>(), ["cache"], "{kept}");
+    assert!(run(&repo.clone, &["ls-tree", &changes, "cache"]).starts_with("120000 "));
+    assert_eq!(run(&tree, &["rev-parse", "HEAD"]), theirs);
+    assert!(std::fs::symlink_metadata(tree.join("cache")).unwrap().is_dir());
+    assert_eq!(std::fs::read_to_string(tree.join("cache/notes.md")).unwrap(), "cache/notes.md\n");
+    assert_eq!(std::fs::read_to_string(outside.join("notes.md")).unwrap(), "OUTSIDE\n");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+    assert_eq!(reset.clean_failed, None);
+}
+
 #[test]
 fn a_stale_branch_checked_out_in_the_main_clone_is_not_moved() {
     let repo = repo("continue-checked-out");
