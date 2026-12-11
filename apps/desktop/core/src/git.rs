@@ -202,6 +202,38 @@ pub struct Worktree {
     pub continued: bool,
     /// True when the local branch was behind origin's and was first moved up to it.
     pub caught_up: bool,
+    /// Set when the local branch had diverged from origin's and, on a runner nobody sits at
+    /// ([`OnDiverged::BackUpAndReset`]), was kept under a backup ref and moved to origin's.
+    pub reset: Option<ResetToOrigin>,
+}
+
+/// What is done with a local branch that has diverged from origin's when a thread starts on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnDiverged {
+    /// The desktop app: refused with both commits named, never reset; the person at the
+    /// computer brings the two together.
+    Refuse,
+    /// A headless runner, where nobody is there to bring them together: the local tip (and the
+    /// uncommitted changes of a tree taken over) is kept under `refs/teamhub/backup/<branch>/`,
+    /// and the branch then continues from origin's.
+    BackUpAndReset,
+}
+
+/// A branch that had diverged from origin's and was moved to it after a backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResetToOrigin {
+    /// The local commit the branch was at, as a full id.
+    pub ours: String,
+    /// Origin's commit the branch is at now, as a full id.
+    pub theirs: String,
+    /// The ref that keeps `ours`, e.g. `refs/teamhub/backup/feature/WEB-1/1765432100`.
+    pub backup: String,
+    /// The ref that keeps a commit of the tree's uncommitted changes (tracked and untracked,
+    /// on top of `ours`, and ignored files that origin's commit overwrites), when the tree had any.
+    pub changes: Option<String>,
+    /// What git said when it could not remove every untracked file of the tree, which then stay
+    /// in it; the reset went on, since they are in `changes`.
+    pub clean_failed: Option<String>,
 }
 
 /// A working tree at `path` with `branch` checked out. An existing branch is continued as the
@@ -211,13 +243,17 @@ pub struct Worktree {
 /// the branch is created from the base. Git refuses a branch that is checked out elsewhere,
 /// and that refusal is passed on; such a branch is never moved.
 pub fn create_worktree(repo: &Path, path: &Path, branch: &str) -> CoreResult<Worktree> {
-    create_worktree_from(repo, path, branch, None)
+    create_worktree_from(repo, path, branch, None, OnDiverged::Refuse)
 }
 
 /// [`create_worktree`], with a new branch started from `wanted_base` (a branch name, e.g.
 /// `develop`) as the remote has it, when the clone has fetched it; otherwise from [`base_ref`].
 /// A continued branch keeps the one of those two it left later, which is where it came from.
-pub fn create_worktree_from(repo: &Path, path: &Path, branch: &str, wanted_base: Option<&str>) -> CoreResult<Worktree> {
+/// A local branch that has diverged from origin's is refused with [`OnDiverged::Refuse`]; with
+/// [`OnDiverged::BackUpAndReset`] its tip is kept under a backup ref and the branch is moved to
+/// origin's before the tree is made, unless it is checked out in another tree, which is then
+/// named in the refusal and nothing is moved.
+pub fn create_worktree_from(repo: &Path, path: &Path, branch: &str, wanted_base: Option<&str>, on_diverged: OnDiverged) -> CoreResult<Worktree> {
     if !is_branch_name(branch) {
         return Err(CoreError::git("worktree", format!("\"{branch}\" is not a usable branch name")));
     }
@@ -236,34 +272,45 @@ pub fn create_worktree_from(repo: &Path, path: &Path, branch: &str, wanted_base:
 
     let local = format!("refs/heads/{branch}");
     let remote = format!("refs/remotes/origin/{branch}");
-    let caught_up = exists(repo, &local) && exists(repo, &remote) && catch_up(repo, branch, &local, &remote)?;
+    let (caught_up, reset) =
+        if exists(repo, &local) && exists(repo, &remote) { catch_up(repo, branch, &local, &remote, on_diverged)? } else { (false, None) };
     let fetched = wanted_base
         .filter(|name| is_branch_name(name))
         .map(|name| format!("origin/{name}"))
         .filter(|remote| exists(repo, &format!("refs/remotes/{remote}")));
     let place = path.to_string_lossy().into_owned();
     let continued = exists(repo, &local) || exists(repo, &remote);
-    let base = match fetched {
-        Some(named) if continued => {
-            let tip = if exists(repo, &local) { &local } else { &remote };
+    let made = || -> CoreResult<(String, String)> {
+        let base = match fetched {
+            Some(named) if continued => {
+                let tip = if exists(repo, &local) { &local } else { &remote };
 
-            nearest_base(repo, tip, named, base_ref(repo)?)
+                nearest_base(repo, tip, named, base_ref(repo)?)
+            }
+            Some(named) => named,
+            None => base_ref(repo)?,
+        };
+
+        if exists(repo, &local) {
+            git(repo, &["worktree", "add", &place, branch])?;
+        } else if exists(repo, &remote) {
+            git(repo, &["worktree", "add", "-b", branch, &place, &remote])?;
+        } else {
+            git(repo, &["worktree", "add", "-b", branch, &place, &base])?;
         }
-        Some(named) => named,
-        None => base_ref(repo)?,
+
+        let base_commit = git(repo, &["merge-base", &local, &base]).or_else(|_| git(repo, &["rev-parse", &base]))?;
+
+        Ok((base, base_commit))
     };
+    // A branch already reset to origin's is named with its backup in any failure after it, since
+    // the next thread finds it even with origin's and says nothing of it.
+    let (base, base_commit) = made().map_err(|error| match &reset {
+        Some(reset) => naming_backup(error, branch, &reset.backup, None),
+        None => error,
+    })?;
 
-    if exists(repo, &local) {
-        git(repo, &["worktree", "add", &place, branch])?;
-    } else if exists(repo, &remote) {
-        git(repo, &["worktree", "add", "-b", branch, &place, &remote])?;
-    } else {
-        git(repo, &["worktree", "add", "-b", branch, &place, &base])?;
-    }
-
-    let base_commit = git(repo, &["merge-base", &local, &base]).or_else(|_| git(repo, &["rev-parse", &base]))?;
-
-    Ok(Worktree { path: path.to_path_buf(), branch: branch.to_string(), base, base_commit, continued, caught_up })
+    Ok(Worktree { path: path.to_path_buf(), branch: branch.to_string(), base, base_commit, continued, caught_up, reset })
 }
 
 /// Whether `ancestor` is in the history of `descendant` (both full commit ids).
@@ -279,9 +326,19 @@ fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> CoreResult<bool
 
 /// Whether some working tree of the clone, its own checkout included, has `reference` checked out.
 fn checked_out(repo: &Path, reference: &str) -> CoreResult<bool> {
-    let wanted = format!("branch {reference}");
+    Ok(checked_out_in(repo, reference)?.is_some())
+}
 
-    Ok(git(repo, &["worktree", "list", "--porcelain"])?.lines().any(|line| line == wanted))
+/// The working tree of the clone, its own checkout included, that has `reference` checked out.
+fn checked_out_in(repo: &Path, reference: &str) -> CoreResult<Option<PathBuf>> {
+    let wanted = format!("branch {reference}");
+    let listing = git(repo, &["worktree", "list", "--porcelain"])?;
+
+    Ok(listing
+        .split("\n\n")
+        .find(|entry| entry.lines().any(|line| line == wanted))
+        .and_then(|entry| entry.lines().find_map(|line| line.strip_prefix("worktree ")))
+        .map(PathBuf::from))
 }
 
 /// Where a local branch stands against origin's, both read as full commit ids.
@@ -321,15 +378,18 @@ pub(crate) fn diverged_refusal(branch: &str, ours: &str, theirs: &str) -> CoreEr
     )
 }
 
-/// The local branch and origin's, as full commit ids, when the local one is strictly behind
-/// origin's; `None` when it is ahead of it or equal to it. One that has diverged is refused,
-/// naming both commits: it is never reset.
-fn behind_origin(repo: &Path, branch: &str, local: &str, remote: &str) -> CoreResult<Option<(String, String)>> {
-    match against_origin(repo, local, remote)? {
-        AgainstOrigin::Even => Ok(None),
-        AgainstOrigin::Behind(ours, theirs) => Ok(Some((ours, theirs))),
-        AgainstOrigin::Diverged(ours, theirs) => Err(diverged_refusal(branch, &ours, &theirs)),
-    }
+/// The refusal of a branch that has diverged from origin's and is checked out in `tree`, where
+/// a runner nobody sits at does not reset it: that tree has to go first.
+fn diverged_checked_out(branch: &str, ours: &str, theirs: &str, tree: &Path) -> CoreError {
+    CoreError::git(
+        "worktree",
+        format!(
+            "branch {branch} has diverged from origin/{branch}: the local branch is at {} and origin's at {}. It is checked out in {}, so it is not reset to origin's; that tree has to be removed before a thread can continue the branch",
+            short_commit(ours),
+            short_commit(theirs),
+            tree.display()
+        ),
+    )
 }
 
 pub(crate) fn short_commit(commit: &str) -> &str {
@@ -339,19 +399,77 @@ pub(crate) fn short_commit(commit: &str) -> &str {
 /// Brings the local branch up to origin's when it is only behind it: moved with the commit it
 /// was read at as the expected value, so a branch that moved meanwhile is left alone. A branch
 /// ahead of origin's or equal to it is kept, one checked out in a working tree is not moved
-/// (git then refuses the new tree), and one that has diverged is refused. True when it moved.
-fn catch_up(repo: &Path, branch: &str, local: &str, remote: &str) -> CoreResult<bool> {
-    let Some((ours, theirs)) = behind_origin(repo, branch, local, remote)? else {
-        return Ok(false);
+/// (git then refuses the new tree), and one that has diverged is refused, or with
+/// [`OnDiverged::BackUpAndReset`] backed up and moved to origin's ([`reset_branch`]). True when
+/// it was fast-forwarded; the reset when it was reset.
+fn catch_up(repo: &Path, branch: &str, local: &str, remote: &str, on_diverged: OnDiverged) -> CoreResult<(bool, Option<ResetToOrigin>)> {
+    let (ours, theirs) = match against_origin(repo, local, remote)? {
+        AgainstOrigin::Even => return Ok((false, None)),
+        AgainstOrigin::Diverged(ours, theirs) => {
+            return match on_diverged {
+                OnDiverged::Refuse => Err(diverged_refusal(branch, &ours, &theirs)),
+                OnDiverged::BackUpAndReset => Ok((false, Some(reset_branch(repo, branch, local, ours, theirs)?))),
+            };
+        }
+        AgainstOrigin::Behind(ours, theirs) => (ours, theirs),
     };
 
     if checked_out(repo, local)? {
-        return Ok(false);
+        return Ok((false, None));
     }
 
     git(repo, &["update-ref", "-m", "team-hub: fast-forward to origin", local, &theirs, &ours])?;
 
-    Ok(true)
+    Ok((true, None))
+}
+
+/// Moves a local branch that has diverged from origin's and is checked out nowhere to origin's
+/// commit, after its tip is kept under a backup ref; moved with the commit it was read at as
+/// the expected value, as a fast-forward is. A branch checked out in some tree, the clone's own
+/// checkout included, is refused with that tree named, before any backup is made.
+fn reset_branch(repo: &Path, branch: &str, local: &str, ours: String, theirs: String) -> CoreResult<ResetToOrigin> {
+    if let Some(tree) = checked_out_in(repo, local)? {
+        return Err(diverged_checked_out(branch, &ours, &theirs, &tree));
+    }
+
+    let (backup, _) = back_up(repo, branch, &ours)?;
+
+    git(repo, &["update-ref", "-m", "team-hub: reset to origin after a backup", local, &theirs, &ours])?;
+
+    Ok(ResetToOrigin { ours, theirs, backup, changes: None, clean_failed: None })
+}
+
+/// Where backups of branches that were reset to origin's are kept, one folder per branch.
+const BACKUP_REFS: &str = "refs/teamhub/backup";
+
+/// The id of no object, as long as `like`: the old value that makes `update-ref` create a ref
+/// only where there is none.
+fn no_object(like: &str) -> String {
+    "0".repeat(like.len())
+}
+
+/// Keeps `commit` under a new ref `refs/teamhub/backup/<branch>/<unix time>`; a second one in
+/// the same second gets `-1`, `-2` and so on. A ref is only ever created, never overwritten.
+/// Gives the ref and the last part of its name, which the backup of the tree's changes shares.
+fn back_up(repo: &Path, branch: &str, commit: &str) -> CoreResult<(String, String)> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|since| since.as_secs()).unwrap_or_default();
+    let mut failed = None;
+
+    for attempt in 0..100 {
+        let stem = if attempt == 0 { now.to_string() } else { format!("{now}-{attempt}") };
+        let name = format!("{BACKUP_REFS}/{branch}/{stem}");
+
+        if exists(repo, &name) {
+            continue;
+        }
+
+        match git(repo, &["update-ref", "-m", "team-hub: backup before reset to origin", &name, commit, &no_object(commit)]) {
+            Ok(_) => return Ok((name, stem)),
+            Err(error) => failed = Some(error),
+        }
+    }
+
+    Err(failed.unwrap_or_else(|| CoreError::git("update-ref", format!("no free name for a backup of {branch} under {BACKUP_REFS}"))))
 }
 
 /// What became of the branch of a working tree at rest that a thread starts in (one it takes
@@ -368,14 +486,19 @@ pub enum TreeCatchUp {
     /// The branch has diverged from origin's: the local commit, then origin's, as full ids.
     /// Nothing was moved; whether the thread may go on from it is for the caller to decide.
     Diverged(String, String),
+    /// The branch had diverged from origin's and, with [`OnDiverged::BackUpAndReset`], the tree
+    /// was moved to origin's after its tip and its uncommitted changes were backed up.
+    ResetToOrigin(ResetToOrigin),
 }
 
 /// Brings the branch checked out in `tree`, a working tree of `repo` at rest, up to origin's as
 /// [`create_worktree_from`] does for a branch it checks out: a branch behind origin's is
 /// fast-forwarded in the tree when the tree is on it and has no changes to tracked files, and
-/// one ahead of it or equal to it is kept. One that has diverged is reported, never reset. A
-/// tree that cannot be fast-forwarded is left as it is and said so.
-pub fn catch_up_tree(repo: &Path, tree: &Path, branch: &str) -> CoreResult<TreeCatchUp> {
+/// one ahead of it or equal to it is kept. One that has diverged is reported, never reset, with
+/// [`OnDiverged::Refuse`]; with [`OnDiverged::BackUpAndReset`] it is backed up and the tree is
+/// reset to origin's ([`reset_tree`]). A tree that cannot be fast-forwarded is left as it is and
+/// said so.
+pub fn catch_up_tree(repo: &Path, tree: &Path, branch: &str, on_diverged: OnDiverged) -> CoreResult<TreeCatchUp> {
     let local = format!("refs/heads/{branch}");
     let remote = format!("refs/remotes/origin/{branch}");
 
@@ -385,7 +508,12 @@ pub fn catch_up_tree(repo: &Path, tree: &Path, branch: &str) -> CoreResult<TreeC
 
     let (ours, theirs) = match against_origin(repo, &local, &remote)? {
         AgainstOrigin::Even => return Ok(TreeCatchUp::Kept),
-        AgainstOrigin::Diverged(ours, theirs) => return Ok(TreeCatchUp::Diverged(ours, theirs)),
+        AgainstOrigin::Diverged(ours, theirs) => {
+            return match on_diverged {
+                OnDiverged::Refuse => Ok(TreeCatchUp::Diverged(ours, theirs)),
+                OnDiverged::BackUpAndReset => reset_tree(repo, tree, branch, &local, ours, theirs),
+            };
+        }
         AgainstOrigin::Behind(ours, theirs) => (ours, theirs),
     };
     let on_branch = git_in_tree(repo, tree, &["symbolic-ref", "-q", "HEAD"]).is_ok_and(|head| head == local);
@@ -400,6 +528,150 @@ pub fn catch_up_tree(repo: &Path, tree: &Path, branch: &str) -> CoreResult<TreeC
         short_commit(&ours),
         short_commit(&theirs)
     )))
+}
+
+/// Resets the tree at rest that a thread on a runner nobody sits at takes over, whose branch has
+/// diverged from origin's: the tree has to be on the branch, else it is reported as diverged and
+/// left alone. First the branch's tip is kept under a backup ref, then the tree's uncommitted
+/// changes under a second one ([`back_up_changes`]): tracked and untracked files, and ignored
+/// ones that origin's commit would overwrite or remove ([`ignored_in_the_way`]). Only when both
+/// are kept are the untracked files removed, under the ignore rules the backup was read with, so
+/// ignored files stay, and the tree reset to origin's, which moves the branch. A file the tree
+/// ignores and origin's rules do not stays as an untracked file. Untracked files that cannot be
+/// removed do not stop the reset (they are kept in the backup); they are said. Any failure after
+/// the backup names it. No `git stash`: its ref is shared by every tree of the clone, where other
+/// threads work.
+fn reset_tree(repo: &Path, tree: &Path, branch: &str, local: &str, ours: String, theirs: String) -> CoreResult<TreeCatchUp> {
+    let on_branch = git_in_tree(repo, tree, &["symbolic-ref", "-q", "HEAD"]).is_ok_and(|head| head == local);
+
+    if !on_branch {
+        return Ok(TreeCatchUp::Diverged(ours, theirs));
+    }
+
+    let in_the_way = ignored_in_the_way(repo, tree, &theirs)?;
+    let changed = !in_the_way.is_empty() || !git_in_tree(repo, tree, &["status", "--porcelain", "--untracked-files=all"])?.is_empty();
+    let (backup, stem) = back_up(repo, branch, &ours)?;
+    let changes = if changed {
+        Some(back_up_changes(repo, tree, branch, &ours, &stem, &in_the_way).map_err(|error| naming_backup(error, branch, &backup, None))?)
+    } else {
+        None
+    };
+    let named = |error: CoreError| naming_backup(error, branch, &backup, changes.as_deref());
+
+    // The branch is where it was read, so what was kept is all it had.
+    if git_in_tree(repo, tree, &["rev-parse", "--verify", "HEAD^{commit}"]).map_err(named)? != ours {
+        return Err(named(CoreError::git("reset", format!("branch {branch} moved while it was backed up; it is not reset"))));
+    }
+
+    // Git says each file it cannot remove; the first says enough.
+    let clean_failed = git_in_tree(repo, tree, &["clean", "-f", "-d", "--quiet"])
+        .err()
+        .map(|error| error.to_string().lines().next().unwrap_or_default().to_string());
+
+    git_in_tree(repo, tree, &["reset", "--hard", "--quiet", &theirs]).map_err(named)?;
+
+    Ok(TreeCatchUp::ResetToOrigin(ResetToOrigin { ours, theirs, backup, changes, clean_failed }))
+}
+
+/// An error met after the tip of `branch` was kept under `backup` (and a tree's changes under
+/// `changes`), with them named: the thread that fails says it, so they are found although the
+/// reset may not have finished.
+fn naming_backup(error: CoreError, branch: &str, backup: &str, changes: Option<&str>) -> CoreError {
+    let changes = changes.map(|changes| format!(" and its uncommitted changes at {changes}")).unwrap_or_default();
+
+    CoreError::git("reset", format!("{error}; branch {branch} had diverged from origin/{branch}, and its local tip is kept at {backup}{changes}"))
+}
+
+/// The paths of the tree that a reset to `theirs` overwrites or removes and that the backup of
+/// its changes does not otherwise take in: not in the tree's index, so ignored or untracked, at
+/// a path where `theirs` has a file, or in the way of one (a file where it has a folder). Read
+/// from the files of `theirs` and the tree's index, not from a listing of ignored files, which
+/// would walk every build folder.
+fn ignored_in_the_way(repo: &Path, tree: &Path, theirs: &str) -> CoreResult<Vec<String>> {
+    let indexed = git_in_tree(repo, tree, &["ls-files", "-z"])?;
+    let indexed: std::collections::HashSet<&str> = indexed.split('\0').filter(|path| !path.is_empty()).collect();
+    let listed = git_in_tree(repo, tree, &["ls-tree", "-r", "-z", "--name-only", theirs])?;
+    let mut found = std::collections::BTreeSet::new();
+
+    for path in listed.split('\0').filter(|path| !path.is_empty() && !indexed.contains(path)) {
+        if std::fs::symlink_metadata(tree.join(path)).is_ok() {
+            found.insert(path.to_string());
+            continue;
+        }
+
+        for folder in Path::new(path).ancestors().skip(1).filter_map(Path::to_str).filter(|folder| !folder.is_empty()) {
+            let is_file = std::fs::symlink_metadata(tree.join(folder)).is_ok_and(|metadata| !metadata.is_dir());
+
+            if is_file && !indexed.contains(folder) {
+                found.insert(folder.to_string());
+            }
+        }
+    }
+
+    Ok(found.into_iter().collect())
+}
+
+/// Keeps what the tree holds that is not committed as a commit on top of `ours` under
+/// `refs/teamhub/backup/<branch>/<stem>-changes`: tracked and untracked files, those staged with
+/// `add -f`, and the ignored ones of `in_the_way`; other ignored files are not. It is read
+/// through an index of its own in the tree's administrative folder, a copy of the tree's index,
+/// removed afterwards, so neither the tree's index nor any ref but the new one is touched. The ref.
+fn back_up_changes(repo: &Path, tree: &Path, branch: &str, ours: &str, stem: &str, in_the_way: &[String]) -> CoreResult<String> {
+    let admin = admin_dir(repo, tree)?;
+    let index = admin.join(format!("teamhub-backup-index-{}", std::process::id()));
+    let paths = admin.join(format!("teamhub-backup-paths-{}", std::process::id()));
+    let _ = std::fs::remove_file(&index);
+    let seeded = match copy_index(&admin.join("index"), &index) {
+        Ok(()) => Ok(String::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => git_in_tree_with_index(repo, tree, &index, &["read-tree", ours]),
+        Err(error) => Err(error.into()),
+    };
+    let written = seeded
+        .and_then(|_| git_in_tree_with_index(repo, tree, &index, &["add", "--all", "--", "."]))
+        .and_then(|_| {
+            if in_the_way.is_empty() {
+                return Ok(String::new());
+            }
+
+            std::fs::write(&paths, in_the_way.join("\0"))?;
+            git_in_tree_with_index(
+                repo,
+                tree,
+                &index,
+                &["--literal-pathspecs", "add", "--force", "--pathspec-file-nul", &format!("--pathspec-from-file={}", paths.display())],
+            )
+        })
+        .and_then(|_| git_in_tree_with_index(repo, tree, &index, &["write-tree"]));
+    let _ = std::fs::remove_file(&index);
+    let _ = std::fs::remove_file(&paths);
+    let written = written?;
+    let message = format!("team-hub: uncommitted changes of {branch} before a reset to origin");
+    let arguments: [&str; 7] = ["commit-tree", "--no-gpg-sign", "-p", ours, "-m", &message, &written];
+    let output = hardened_git()
+        .env("GIT_AUTHOR_NAME", "team-hub")
+        .env("GIT_AUTHOR_EMAIL", "team-hub@localhost")
+        .env("GIT_COMMITTER_NAME", "team-hub")
+        .env("GIT_COMMITTER_EMAIL", "team-hub@localhost")
+        .arg("-C")
+        .arg(repo)
+        .args(arguments)
+        .output()?;
+    let commit = finished(output, &arguments)?;
+    let name = format!("{BACKUP_REFS}/{branch}/{stem}-changes");
+
+    git(repo, &["update-ref", "-m", "team-hub: backup of uncommitted changes before reset to origin", &name, &commit, &no_object(&commit)])?;
+
+    Ok(name)
+}
+
+/// Copies a tree's index to `to` with its modification time. Git trusts what an index says of a
+/// file only when the file is older than the index; a copy dated now would make a file changed
+/// within the second the index was last written look unchanged.
+fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
+    let modified = std::fs::metadata(from)?.modified()?;
+
+    std::fs::copy(from, to)?;
+    std::fs::File::options().write(true).open(to)?.set_modified(modified)
 }
 
 /// The commit where the local `branch` left `base` (a remote-tracking name such as
@@ -452,8 +724,23 @@ fn admin_dir(repo: &Path, worktree: &Path) -> CoreResult<PathBuf> {
 }
 
 fn git_in_tree(repo: &Path, worktree: &Path, arguments: &[&str]) -> CoreResult<String> {
+    in_tree(repo, worktree, None, arguments)
+}
+
+/// [`git_in_tree`] with `index` as the index instead of the tree's own.
+fn git_in_tree_with_index(repo: &Path, worktree: &Path, index: &Path, arguments: &[&str]) -> CoreResult<String> {
+    in_tree(repo, worktree, Some(index), arguments)
+}
+
+fn in_tree(repo: &Path, worktree: &Path, index: Option<&Path>, arguments: &[&str]) -> CoreResult<String> {
     let admin = admin_dir(repo, worktree)?;
-    let output = hardened_git().arg("--git-dir").arg(admin).arg("--work-tree").arg(worktree).args(arguments).current_dir(worktree).output()?;
+    let mut command = hardened_git();
+
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+
+    let output = command.arg("--git-dir").arg(admin).arg("--work-tree").arg(worktree).args(arguments).current_dir(worktree).output()?;
 
     finished(output, arguments)
 }

@@ -69,6 +69,13 @@ dropped when the work is over.
   reason; an older clone is not used instead. The thread's working tree is made after one more
   fetch, so its branch is continued as origin has it; when only that one fails, the thread says
   so and goes on.
+- A branch that has diverged from origin's (force-pushed, or started again) is not refused as
+  on the desktop app, since nobody is at the runner to bring the two together: the local tip,
+  and the uncommitted changes of a tree taken over, are kept under `refs/teamhub/backup/<branch>/`
+  and the branch continues from origin's; the thread names the refs. Find them in the clone
+  under `RUNNER_DATA_DIR/repos/<owner>/<name>` with `git for-each-ref refs/teamhub/backup/` and
+  `git log <ref>`. An old push approved later is blocked, never forced
+  ([`docs/cloud-runner.md`](../../docs/cloud-runner.md)).
 - When the runner restarts, the keys it held are gone. A run it was working on fails with
   "the runner restarted and no longer holds your keys; start the run again".
 - Two runners side by side are two services, each with a volume and a `RUNNER_NAME` of its

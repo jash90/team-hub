@@ -123,8 +123,28 @@ git config, no remote address, no file and no child process's environment. Work 
 with no token fails with the reason before git is asked; when the fetch fails with the token
 the work fails with the reason: an older clone is not used instead. A thread's working tree is
 made after one more fetch with the same token, so its branch is continued as origin has it (a
-local branch behind origin's is fast-forwarded, a diverged one refused); that second fetch
-only brings the clone up to date, and when it fails the thread says so and goes on.
+local branch behind origin's is fast-forwarded); that second fetch only brings the clone up to
+date, and when it fails the thread says so and goes on.
+
+A local branch that has diverged from origin's (somebody force-pushed it, or started it again)
+is not refused on a runner as it is on the desktop app, where a person brings the two together:
+nobody is at a runner to do that. The runner keeps the local tip under
+`refs/teamhub/backup/<branch>/<unix time>` (`-1`, `-2` … for a second one in the same second),
+and when the thread takes over a tree at rest that has uncommitted changes, tracked or not,
+those too, as a commit on top of that tip under `…/<unix time>-changes` (no `git stash`: its ref
+is shared by every tree of the clone). Ignored files go into that commit only when origin's
+commit would overwrite or remove them (it tracks a file at their path). Only then are the
+tree's untracked files removed, under the ignore rules the tree had, so ignored files stay, and
+the tree reset to origin's, which moves the branch; the thread says so, naming both commits and
+the backup refs. A file the tree ignored and origin's rules do not then shows as untracked, so
+a later commit of everything would take it in. Untracked files git cannot remove stay, and the
+thread says that too. If a backup cannot be made, nothing is reset and the thread fails; a
+failure after the backup names it.
+A branch checked out in another tree of the clone is not reset; the thread fails naming that
+tree, which has to be removed first. A backup is found in the runner's clone of the repository
+with `git for-each-ref refs/teamhub/backup/` and read with `git log <ref>`. A push of the old
+commit approved on the web after the reset is blocked: the app reads a push against origin's
+branch and never pushes a commit that origin's is not an ancestor of, so it never force-pushes.
 
 A runner keeps what came with a run in memory, for as long as the run has something left to
 do here, and writes it nowhere. When the runner restarts it is gone. On a shared runner a run

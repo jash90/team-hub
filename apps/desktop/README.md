@@ -341,7 +341,14 @@ same as in the browser. One sign-in connects both halves of the window:
    same catch-up before its next turn, never during one: commits of its own that are not pushed
    yet are kept. Only a branch that has diverged is handled differently there: it is not
    refused, but left as it is, and the thread says so with both commits named and goes on, so
-   the two can be brought together from inside the thread. Threads of one clone that start together share one fetch; threads of other
+   the two can be brought together from inside the thread. A headless runner
+   ([`docs/cloud-runner.md`](../../docs/cloud-runner.md)) has nobody to bring a diverged branch
+   together with origin's, so where the app refuses it the runner backs it up instead: the local
+   tip (and the uncommitted changes of a tree taken over) under `refs/teamhub/backup/<branch>/`,
+   found with `git for-each-ref refs/teamhub/backup/` and read with `git log <ref>`, and the
+   branch then continues from origin's; a branch checked out in another tree is still refused,
+   naming that tree. A push of the old commit approved afterwards is blocked, since the app
+   never pushes a commit that origin's branch is not an ancestor of. Threads of one clone that start together share one fetch; threads of other
    clones do not wait for it. A fetch given up on is ended with SIGTERM first, so git removes its
    lock files, and killed only after two seconds more. A thread stopped while its clone is
    fetched starts nothing.

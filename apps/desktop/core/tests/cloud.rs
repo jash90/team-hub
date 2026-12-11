@@ -313,6 +313,53 @@ async fn a_push_approved_on_the_web_sends_exactly_the_commit_that_was_shown() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_second_run_on_a_branch_force_pushed_meanwhile_keeps_the_old_one_aside_and_goes_on_from_origin() {
+    let (bench, hub, host) = ready("force-pushed").await;
+    let (run_id, thread) = carried_out(&bench, &hub, "").await;
+    let tree = PathBuf::from(thread.worktree.clone().unwrap());
+    let pushed = git(&tree, &["rev-parse", "HEAD"]);
+    let push = hub.proposal_on_run(run_id, "push");
+
+    hub.decide_like_the_web(push["id"].as_i64().unwrap(), true).await.unwrap();
+    until(&bench, &hub, "the push reported", |hub| !hub.proposal_on_run(run_id, "push")["result"].is_null()).await;
+    assert_eq!(host.tip(BRANCH), pushed);
+
+    // Somebody rewrites the branch on GitHub: started again from main and force-pushed.
+    let seed = host.seed();
+
+    git(&seed, &["checkout", "-q", "-b", BRANCH]);
+    write(&seed, "REWRITTEN.md", "the branch, started again\n");
+    git(&seed, &["add", "--all"]);
+    git(&seed, &["commit", "-qm", "WEB-1: started again"]);
+    git(&seed, &["push", "-q", "--force", "origin", BRANCH]);
+
+    let rewritten = host.tip(BRANCH);
+    let (second_run, second) = carried_out(&bench, &hub, "").await;
+    let events = bench.desktop.run(move |core| core.thread(second.id)).await.unwrap().events;
+    let reset = events
+        .iter()
+        .find(|event| event.kind == EventKind::Status && event.text.starts_with(&format!("Branch {BRANCH} had diverged from origin/{BRANCH}")))
+        .map(|event| (event.text.clone(), event.data.clone()))
+        .unwrap_or_default();
+    let clone = PathBuf::from(&thread.repo_path);
+    let backup = git(&clone, &["for-each-ref", "--format=%(refname)", &format!("refs/teamhub/backup/{BRANCH}/")]);
+
+    // Both runs did their work; the second one on top of origin's branch, in the same tree.
+    assert_ne!(second_run, run_id);
+    assert_eq!(second.worktree, thread.worktree);
+    assert_eq!(git(&tree, &["rev-parse", "HEAD^"]), rewritten);
+    assert!(tree.join("REWRITTEN.md").exists());
+    // What the first run pushed is kept aside, and the second run says where.
+    assert_eq!(backup.lines().count(), 1, "{backup}");
+    assert_eq!(git(&clone, &["rev-parse", &backup]), pushed);
+    assert!(reset.0.contains(&pushed[..12]) && reset.0.contains(&rewritten[..12]), "{}", reset.0);
+    assert!(reset.0.contains(&format!("the local tip is kept at {backup}")), "{}", reset.0);
+    assert_eq!(reset.1, json!({ "caughtUp": true, "diverged": true, "backup": backup, "changes": null }));
+    // GitHub has the rewritten branch: nothing was pushed over it.
+    assert_eq!(host.tip(BRANCH), rewritten);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn what_would_need_a_second_confirmation_is_not_pushed_and_the_run_says_why() {
     let (bench, hub, host) = ready("web-risky").await;
     let (run_id, thread) = carried_out(&bench, &hub, "[fake:risky]").await;
