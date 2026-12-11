@@ -93,8 +93,10 @@ struct RepoPath {
 struct CloneRepo {
     project_key: String,
     github_repo: String,
-    /// The folder the clone gets a new folder in, named after the repository.
-    parent: String,
+    /// The folder the clone gets a new folder in, named after the repository; the
+    /// repositories folder of the settings when left out.
+    #[serde(default)]
+    parent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -174,7 +176,7 @@ fn answer<T: Serialize>(value: CoreResult<T>) -> CoreResult<Value> {
 }
 
 /// Every command the interface may call.
-pub const COMMANDS: [&str; 47] = [
+pub const COMMANDS: [&str; 49] = [
     "status",
     "connect",
     "sign_in",
@@ -206,6 +208,8 @@ pub const COMMANDS: [&str; 47] = [
     "map_repo",
     "clone_repo",
     "unmap_repo",
+    "repositories_folder",
+    "rescan_repos",
     "threads",
     "thread",
     "start_thread",
@@ -337,13 +341,16 @@ async fn dispatch(desktop: &Desktop, command: &str, args: Value) -> CoreResult<V
         "clone_repo" => {
             let CloneRepo { project_key, github_repo, parent } = arguments(command, args)?;
 
-            desktop.run(move |core| answer(core.clone_repo(&project_key, &github_repo, &parent))).await
+            desktop.run(move |core| answer(core.clone_repo(&project_key, &github_repo, parent.as_deref()))).await
         }
         "unmap_repo" => {
             let ById { id } = arguments(command, args)?;
 
             desktop.run(move |core| answer(core.unmap_repo(id))).await
         }
+        // The repositories folder of the settings (TEAM-119).
+        "repositories_folder" => desktop.run(|core| answer(Ok(core.repositories_folder()))).await,
+        "rescan_repos" => desktop.run(|core| answer(Ok(core.rescan_repos()))).await,
         "threads" => desktop.run(|core| answer(core.threads())).await,
         "thread" => {
             let ById { id } = arguments(command, args)?;

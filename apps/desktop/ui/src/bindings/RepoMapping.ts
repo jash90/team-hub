@@ -7,4 +7,9 @@ export type RepoMapping = { id: number, projectKey: string,
 /**
  * "owner/name".
  */
-githubRepo: string | null, path: string, };
+githubRepo: string | null, path: string, 
+/**
+ * The repositories folder the app found the clone in, when it mapped it by itself;
+ * none for a clone the person chose or cloned.
+ */
+foundIn: string | null, };

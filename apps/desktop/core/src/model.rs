@@ -125,6 +125,11 @@ shared!(
         /// by name, because running a suite is running a repository's code here.
         #[serde(default)]
         pub test_jobs_from_queue: bool,
+        /// The folder the person keeps their clones in, e.g. `~/Projects`: clones directly in
+        /// it are mapped to the projects whose repository they are, and *Clone…* clones into it.
+        /// None: every clone is chosen by hand.
+        #[serde(default)]
+        pub repositories_folder: Option<String>,
     }
 );
 
@@ -272,6 +277,10 @@ shared!(
         /// "owner/name".
         pub github_repo: Option<String>,
         pub path: String,
+        /// The repositories folder the app found the clone in, when it mapped it by itself;
+        /// none for a clone the person chose or cloned.
+        #[serde(default)]
+        pub found_in: Option<String>,
     }
 );
 
@@ -297,6 +306,32 @@ shared!(
         pub remote_matches: Option<bool>,
         pub worktrees: Vec<WorktreeInfo>,
         pub error: Option<String>,
+    }
+);
+
+shared!(
+    /// Clones of one repository in the repositories folder, when there is more than one: the
+    /// app does not guess, the person picks one.
+    pub struct RepoCandidates {
+        pub project_key: String,
+        /// "owner/name", as the server lists it.
+        pub github_repo: String,
+        pub paths: Vec<String>,
+    }
+);
+
+shared!(
+    /// The repositories folder of the settings and what the last look into it found.
+    pub struct RepositoriesFolder {
+        pub folder: Option<String>,
+        pub candidates: Vec<RepoCandidates>,
+        /// Repositories connected to a project that *Clone…* cannot clone into the folder: the
+        /// folder it would make there is taken (by a clone the person removed, say).
+        pub taken: Vec<String>,
+        /// When the folder was last looked into; none before the first time.
+        pub scanned_at: Option<String>,
+        /// Why the last look found nothing it could use: the folder is gone, say.
+        pub problem: Option<String>,
     }
 );
 

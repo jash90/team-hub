@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS repo (
     project_key TEXT NOT NULL,
     github_repo TEXT,
     path TEXT NOT NULL,
+    found_in TEXT,
     UNIQUE (project_key, path)
 );
 CREATE TABLE IF NOT EXISTS thread (
@@ -84,6 +85,11 @@ CREATE TABLE IF NOT EXISTS cache (
     name TEXT PRIMARY KEY,
     sealed BLOB NOT NULL,
     fetched_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS repo_dismissal (
+    project_key TEXT NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (project_key, path)
 );
 ";
 
@@ -228,7 +234,8 @@ pub struct ThreadPrivate {
 }
 
 /// Columns newer than the first files: (table, column, definition).
-const ADDED_COLUMNS: &[(&str, &str, &str)] = &[("thread", "wanted_base", "TEXT"), ("thread", "engine", "TEXT"), ("thread", "provider", "TEXT")];
+const ADDED_COLUMNS: &[(&str, &str, &str)] =
+    &[("thread", "wanted_base", "TEXT"), ("thread", "engine", "TEXT"), ("thread", "provider", "TEXT"), ("repo", "found_in", "TEXT")];
 
 pub struct Store {
     connection: Mutex<Connection>,
@@ -269,9 +276,10 @@ impl Store {
 
     pub fn repos(&self) -> CoreResult<Vec<RepoMapping>> {
         let db = self.db();
-        let mut statement = db.prepare("SELECT id, project_key, github_repo, path FROM repo ORDER BY project_key, path")?;
-        let rows = statement
-            .query_map([], |row| Ok(RepoMapping { id: row.get(0)?, project_key: row.get(1)?, github_repo: row.get(2)?, path: row.get(3)? }))?;
+        let mut statement = db.prepare("SELECT id, project_key, github_repo, path, found_in FROM repo ORDER BY project_key, path")?;
+        let rows = statement.query_map([], |row| {
+            Ok(RepoMapping { id: row.get(0)?, project_key: row.get(1)?, github_repo: row.get(2)?, path: row.get(3)?, found_in: row.get(4)? })
+        })?;
 
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -280,20 +288,49 @@ impl Store {
         self.repos()?.into_iter().find(|repo| repo.id == id).ok_or_else(|| CoreError::not_possible(format!("There is no mapped repository {id}")))
     }
 
+    /// A mapping the person made. It wins over one the app found in the same folder, and a
+    /// clone they removed before is theirs to map again.
     pub fn add_repo(&self, project_key: &str, github_repo: Option<&str>, path: &str) -> CoreResult<RepoMapping> {
         let db = self.db();
 
         db.execute(
             "INSERT INTO repo (project_key, github_repo, path) VALUES (?1, ?2, ?3)
-             ON CONFLICT (project_key, path) DO UPDATE SET github_repo = excluded.github_repo",
+             ON CONFLICT (project_key, path) DO UPDATE SET github_repo = excluded.github_repo, found_in = NULL",
             params![project_key, github_repo, path],
         )?;
+        db.execute("DELETE FROM repo_dismissal WHERE project_key = ?1 AND path = ?2", params![project_key, path])?;
 
         let id = db.query_row("SELECT id FROM repo WHERE project_key = ?1 AND path = ?2", params![project_key, path], |row| row.get(0))?;
 
-        Ok(RepoMapping { id, project_key: project_key.to_string(), github_repo: github_repo.map(String::from), path: path.to_string() })
+        Ok(RepoMapping { id, project_key: project_key.to_string(), github_repo: github_repo.map(String::from), path: path.to_string(), found_in: None })
     }
 
+    /// A clone the app found in the repositories folder `folder`. Nothing that is mapped
+    /// already is changed, a project with a clone of that repository mapped already (one the
+    /// person mapped while the folder was looked into, say) gets no second one, and a clone
+    /// the person removed from the project is not mapped again: None then.
+    pub fn add_found_repo(&self, project_key: &str, github_repo: &str, path: &str, folder: &str) -> CoreResult<Option<RepoMapping>> {
+        let db = self.db();
+        let added = db.execute(
+            "INSERT INTO repo (project_key, github_repo, path, found_in)
+             SELECT ?1, ?2, ?3, ?4
+             WHERE NOT EXISTS (SELECT 1 FROM repo_dismissal WHERE project_key = ?1 AND path = ?3)
+               AND NOT EXISTS (SELECT 1 FROM repo WHERE project_key = ?1 AND lower(github_repo) = lower(?2))
+             ON CONFLICT (project_key, path) DO NOTHING",
+            params![project_key, github_repo, path, folder],
+        )?;
+
+        Ok((added == 1).then(|| RepoMapping {
+            id: db.last_insert_rowid(),
+            project_key: project_key.to_string(),
+            github_repo: Some(github_repo.to_string()),
+            path: path.to_string(),
+            found_in: Some(folder.to_string()),
+        }))
+    }
+
+    /// Removes a mapping the person removed. The clone is remembered as theirs to map, so the
+    /// app does not map it to the project again by itself.
     pub fn remove_repo(&self, id: i64) -> CoreResult<()> {
         let db = self.db();
         let busy: i64 = db.query_row("SELECT COUNT(*) FROM thread WHERE repo_id = ?1 AND worktree IS NOT NULL", [id], |row| row.get(0))?;
@@ -302,9 +339,25 @@ impl Store {
             return Err(CoreError::not_possible("Threads still have working trees in this repository; remove those first"));
         }
 
+        let removed: Option<(String, String)> =
+            db.query_row("SELECT project_key, path FROM repo WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+
         db.execute("DELETE FROM repo WHERE id = ?1", [id])?;
 
+        if let Some((project_key, path)) = removed {
+            db.execute("INSERT OR IGNORE INTO repo_dismissal (project_key, path) VALUES (?1, ?2)", params![project_key, path])?;
+        }
+
         Ok(())
+    }
+
+    /// The clones the person removed from a project: (project key, path).
+    pub fn dismissed_repos(&self) -> CoreResult<Vec<(String, String)>> {
+        let db = self.db();
+        let mut statement = db.prepare("SELECT project_key, path FROM repo_dismissal ORDER BY project_key, path")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     // ---------- threads ----------
@@ -648,6 +701,48 @@ mod tests {
             engine: None,
             provider: None,
         }
+    }
+
+    #[test]
+    fn a_mapping_the_person_made_wins_over_one_the_app_found_and_a_removed_clone_stays_removed() {
+        let store = Store::in_memory().unwrap();
+        let found = store.add_found_repo("WEB", "Acme/Web", "/p/web", "/p").unwrap().unwrap();
+
+        assert_eq!((found.found_in.as_deref(), store.repos().unwrap()), (Some("/p"), vec![found.clone()]));
+        // Found again: nothing changes, nothing is added.
+        assert!(store.add_found_repo("WEB", "Acme/Web", "/p/web", "/p").unwrap().is_none());
+
+        // The person maps the same folder: it is theirs now.
+        let hand = store.add_repo("WEB", Some("Acme/Web"), "/p/web").unwrap();
+
+        assert_eq!((hand.id, store.repos().unwrap()[0].found_in.clone()), (found.id, None));
+        // And the app never takes it back.
+        assert!(store.add_found_repo("WEB", "Acme/Web", "/p/web", "/p").unwrap().is_none());
+        assert_eq!(store.repos().unwrap()[0].found_in, None);
+
+        // Removed by the person: not found again, for that project only.
+        store.remove_repo(hand.id).unwrap();
+        assert_eq!(store.dismissed_repos().unwrap(), vec![("WEB".to_string(), "/p/web".to_string())]);
+        assert!(store.add_found_repo("WEB", "Acme/Web", "/p/web", "/p").unwrap().is_none());
+        assert!(store.repos().unwrap().is_empty());
+        assert!(store.add_found_repo("API", "Acme/Web", "/p/web", "/p").unwrap().is_some());
+
+        // Mapped by hand again, it is no longer dismissed.
+        store.add_repo("WEB", Some("Acme/Web"), "/p/web").unwrap();
+        assert!(store.dismissed_repos().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_project_with_a_clone_of_the_repository_mapped_gets_no_second_one_found() {
+        let store = Store::in_memory().unwrap();
+        // Mapped by the person while the folder was being looked into.
+        let hand = store.add_repo("WEB", Some("acme/web"), "/elsewhere/web").unwrap();
+
+        assert!(store.add_found_repo("WEB", "Acme/Web", "/p/web", "/p").unwrap().is_none());
+        assert_eq!(store.repos().unwrap(), vec![hand]);
+        // Another repository, or the same one for another project, is still found.
+        assert!(store.add_found_repo("WEB", "acme/api", "/p/api", "/p").unwrap().is_some());
+        assert!(store.add_found_repo("SITE", "Acme/Web", "/p/web", "/p").unwrap().is_some());
     }
 
     #[test]

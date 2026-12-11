@@ -9,6 +9,7 @@ import type { ConnectionStatus } from '../bindings/ConnectionStatus.ts';
 import type { Settings } from '../bindings/Settings.ts';
 import { useRemote } from '../live.ts';
 import { useSession } from '../session.tsx';
+import { RepositoriesFolderSetting } from './repositories-folder.tsx';
 
 /** The language and the theme are chosen here, once; the tracker in the window follows. */
 function Appearance() {
@@ -318,6 +319,7 @@ export function SettingsView({ onStatus }: { onStatus: (status: ConnectionStatus
           {t('Where the operating system has a sandbox, a thread’s shell has no network and can write only inside its working tree. Where it has none, threads work without a shell unless you allow it here; then only the deny list stands between the agent and this computer. Takes effect after a restart.')}
         </p>
       </section>
+      <RepositoriesFolderSetting folder={draft.repositoriesFolder} onChange={(folder) => change('repositoriesFolder', folder)} />
       <CodexSignIn />
       <div className="row-end">
         <span className="muted">TeamHub desktop {status.appVersion}</span>

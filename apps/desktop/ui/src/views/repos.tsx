@@ -1,12 +1,14 @@
 // Projects of the server tied to clones on this computer.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { Icon } from '@web/components/icon.tsx';
 import { Button, Empty, ErrorNote, Spinner, Tag, toast, useBusy } from '@web/components/ui.tsx';
 import { t } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
+import type { RepoCandidates } from '../bindings/RepoCandidates.ts';
 import type { RepoCheck } from '../bindings/RepoCheck.ts';
 import type { RepoStatus } from '../bindings/RepoStatus.ts';
+import type { RepositoriesFolder } from '../bindings/RepositoriesFolder.ts';
 import { pickFolder } from '../bridge.ts';
 import { useRemote } from '../live.ts';
 import { useSession } from '../session.tsx';
@@ -24,6 +26,7 @@ function Clone({ repo, onChanged }: { repo: RepoStatus; onChanged: () => void })
         </code>
         {repo.error ? <Tag tone="red">{repo.error}</Tag> : repo.changedFiles === 0 ? <Tag tone="green">{t('clean')}</Tag> : <Tag tone="amber">{t('{count} changed', { count: repo.changedFiles })}</Tag>}
         {repo.remoteMatches === false && <Tag tone="red">{t('origin is another repository')}</Tag>}
+        {repo.mapping.foundIn && <Tag tone="blue">{t('found in {folder}', { folder: repo.mapping.foundIn })}</Tag>}
         <span className="desk-grow" />
         <Button size="sm" variant="ghost" icon="trash" disabled={busy} onClick={async () => (await run(() => core.unmapRepo(repo.mapping.id), t('Removed')), onChanged())} aria-label={t('Remove')} title={t('Remove the mapping (the folder stays)')} />
       </div>
@@ -59,7 +62,54 @@ function Clone({ repo, onChanged }: { repo: RepoStatus; onChanged: () => void })
   );
 }
 
-function ProjectRepos({ projectKey, name, clones, onChanged }: { projectKey: string; name: string; clones: RepoStatus[]; onChanged: () => void }) {
+/** Several clones of one repository in the repositories folder: the app does not guess, the person picks one. */
+function Candidates({ projectKey, candidates, onChanged }: { projectKey: string; candidates: RepoCandidates; onChanged: () => void }) {
+  const [busy, run] = useBusy();
+
+  async function use(path: string): Promise<void> {
+    if (await run(() => core.mapRepo(projectKey, path, candidates.githubRepo), t('Saved'))) {
+      onChanged();
+    }
+  }
+
+  return (
+    <div className="note">
+      <div>
+        <div>{t('The repositories folder has several clones of {repo}; choose the one to use.', { repo: candidates.githubRepo })}</div>
+        {candidates.paths.map((path) => (
+          <div key={path} className="list-row">
+            <Icon name="folder" size={14} />
+            <code className="desk-clone-path" title={path}>
+              {path}
+            </code>
+            <span className="desk-grow" />
+            <Button size="sm" disabled={busy} onClick={() => use(path)}>
+              {t('Use this folder')}
+            </Button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ProjectRepos({
+  projectKey,
+  name,
+  clones,
+  folder,
+  taken,
+  candidates,
+  onChanged,
+}: {
+  projectKey: string;
+  name: string;
+  clones: RepoStatus[];
+  folder: string | null;
+  taken: string[];
+  candidates: RepoCandidates[];
+  onChanged: () => void;
+}) {
   const code = useRemote(() => core.projectCode(projectKey), [projectKey]);
   const [check, setCheck] = useState<{ result: RepoCheck; githubRepo: string | null } | null>(null);
   const [busy, run] = useBusy();
@@ -69,6 +119,8 @@ function ProjectRepos({ projectKey, name, clones, onChanged }: { projectKey: str
   const [cloneError, setCloneError] = useState<string | null>(null);
   const connected = code.data?.repos ?? [];
   const mapped = new Set(clones.map((clone) => clone.mapping.githubRepo?.toLowerCase()));
+  // Repositories whose folder in the repositories folder is taken: Clone… asks where instead.
+  const takenInFolder = new Set(taken.map((repo) => repo.toLowerCase()));
 
   async function pick(githubRepo: string | null): Promise<void> {
     const folder = await pickFolder(githubRepo ? t('The folder with your clone of {repo}', { repo: githubRepo }) : t('The folder with your clone'));
@@ -78,10 +130,12 @@ function ProjectRepos({ projectKey, name, clones, onChanged }: { projectKey: str
     }
   }
 
-  async function clone(githubRepo: string): Promise<void> {
-    const parent = await pickFolder(t('The folder to clone {repo} into (it gets a new folder named after the repository)', { repo: githubRepo }));
+  // Into the repositories folder when there is one; `elsewhere`, or without one, into a folder chosen now.
+  async function clone(githubRepo: string, elsewhere = false): Promise<void> {
+    const intoFolder = folder !== null && !elsewhere;
+    const parent = intoFolder ? null : await pickFolder(t('The folder to clone {repo} into (it gets a new folder named after the repository)', { repo: githubRepo }));
 
-    if (!parent) {
+    if (!intoFolder && !parent) {
       return;
     }
 
@@ -118,25 +172,43 @@ function ProjectRepos({ projectKey, name, clones, onChanged }: { projectKey: str
           </Button>
         )}
       </header>
-      {connected.map((repo) => (
-        <div key={repo.id} className="list-row">
-          <Icon name="branch" size={14} />
-          <strong>{repo.fullName}</strong>
-          <span className="muted">{repo.defaultBranch}</span>
-          <span className="desk-grow" />
-          {mapped.has(repo.fullName.toLowerCase()) ? (
-            <Tag tone="green">{t('mapped')}</Tag>
-          ) : (
-            <>
-              <Button size="sm" icon="branch" disabled={cloning !== null} onClick={() => clone(repo.fullName)} title={t('Clone the repository with your own git sign-in, then map the clone')}>
-                {cloning === repo.fullName ? t('Cloning…') : t('Clone…')}
-              </Button>
-              <Button size="sm" icon="folder" disabled={cloning !== null} onClick={() => pick(repo.fullName)}>
-                {t('Choose the folder…')}
-              </Button>
-            </>
-          )}
-        </div>
+      {connected.map((repo) => {
+        const intoFolder = folder !== null && !takenInFolder.has(repo.fullName.toLowerCase());
+
+        return (
+          <div key={repo.id} className="list-row">
+            <Icon name="branch" size={14} />
+            <strong>{repo.fullName}</strong>
+            <span className="muted">{repo.defaultBranch}</span>
+            <span className="desk-grow" />
+            {mapped.has(repo.fullName.toLowerCase()) ? (
+              <Tag tone="green">{t('mapped')}</Tag>
+            ) : (
+              <>
+                <Button
+                  size="sm"
+                  icon="branch"
+                  disabled={cloning !== null}
+                  onClick={() => clone(repo.fullName, !intoFolder)}
+                  title={intoFolder ? t('Clone the repository into {folder} with your own git sign-in, then map the clone', { folder }) : t('Clone the repository with your own git sign-in, then map the clone')}
+                >
+                  {cloning === repo.fullName ? t('Cloning…') : t('Clone…')}
+                </Button>
+                {intoFolder && (
+                  <Button size="sm" variant="ghost" disabled={cloning !== null} onClick={() => clone(repo.fullName, true)}>
+                    {t('Clone elsewhere…')}
+                  </Button>
+                )}
+                <Button size="sm" icon="folder" disabled={cloning !== null} onClick={() => pick(repo.fullName)}>
+                  {t('Choose the folder…')}
+                </Button>
+              </>
+            )}
+          </div>
+        );
+      })}
+      {candidates.map((group) => (
+        <Candidates key={group.githubRepo} projectKey={projectKey} candidates={group} onChanged={onChanged} />
       ))}
       {cloning && <Spinner label={t('Cloning {repo}; a large repository takes a while.', { repo: cloning })} />}
       {cloneError && <ErrorNote message={cloneError} />}
@@ -165,21 +237,88 @@ function ProjectRepos({ projectKey, name, clones, onChanged }: { projectKey: str
   );
 }
 
+/** The repositories folder of the settings, and a look into it now. */
+function FolderBar({ view, onRescanned }: { view: RepositoriesFolder | undefined; onRescanned: (view: RepositoriesFolder) => void }) {
+  const [busy, run] = useBusy();
+
+  if (!view) {
+    return null;
+  }
+
+  async function rescan(): Promise<void> {
+    const scanned = await run(() => core.rescanRepos());
+
+    if (scanned) {
+      onRescanned(scanned);
+    }
+  }
+
+  return (
+    <section className="panel settings-card">
+      <div className="list-row">
+        <Icon name="folder" size={14} />
+        {view.folder ? (
+          <>
+            <span>{t('Repositories folder')}</span>
+            <code className="desk-clone-path" title={view.folder}>
+              {view.folder}
+            </code>
+            <span className="desk-grow" />
+            <Button size="sm" icon="refresh" disabled={busy} onClick={rescan} title={t('Look for clones in the repositories folder now')}>
+              {t('Rescan')}
+            </Button>
+          </>
+        ) : (
+          <span className="muted">{t('No repositories folder. Set one in Settings to have the clones in it found, and new clones put there.')}</span>
+        )}
+      </div>
+      {view.problem && <ErrorNote message={view.problem} />}
+    </section>
+  );
+}
+
 export function ReposView() {
   const { workspace } = useSession();
   const repos = useRemote(() => core.repos(), [], (event) => event.type === 'thread_changed');
+  const folder = useRemote(() => core.repositoriesFolder(), []);
+  const reloadFolder = folder.reload;
+
+  // Read again after each list, keeping what it showed meanwhile: listing the repositories is
+  // what looks into the folder.
+  useEffect(() => {
+    if (repos.data) {
+      reloadFolder();
+    }
+  }, [repos.data, reloadFolder]);
   const projects = (workspace?.bootstrap.projects ?? []).filter((project) => !project.archived);
+  const candidates = folder.data?.candidates ?? [];
 
   return (
     <div className="desk-view">
       <h1>{t('Repositories')}</h1>
       <p className="muted">{t('A thread works in a clone on this computer. Tie each project to the folder of its clone; the main checkout is never touched, every thread gets a working tree of its own beside it.')}</p>
+      <FolderBar
+        view={folder.data}
+        onRescanned={(view) => {
+          folder.set(view);
+          repos.reload();
+        }}
+      />
       {repos.error && <ErrorNote message={repos.error} />}
       {!repos.data && !repos.error && <Spinner />}
       {projects.length === 0 && <Empty icon="folder" title={t('No projects yet')} />}
       {repos.data &&
         projects.map((project) => (
-          <ProjectRepos key={project.key} projectKey={project.key} name={project.name} clones={repos.data?.filter((repo) => repo.mapping.projectKey === project.key) ?? []} onChanged={repos.reload} />
+          <ProjectRepos
+            key={project.key}
+            projectKey={project.key}
+            name={project.name}
+            clones={repos.data?.filter((repo) => repo.mapping.projectKey === project.key) ?? []}
+            folder={folder.data?.folder ?? null}
+            taken={folder.data?.taken ?? []}
+            candidates={candidates.filter((group) => group.projectKey === project.key)}
+            onChanged={repos.reload}
+          />
         ))}
     </div>
   );

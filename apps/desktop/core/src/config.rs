@@ -141,6 +141,7 @@ pub fn default_settings() -> Settings {
         allow_unsandboxed_shell: false,
         test_jobs: true,
         test_jobs_from_queue: false,
+        repositories_folder: None,
     }
 }
 
@@ -194,6 +195,24 @@ mod tests {
         assert!(first.runner_id.starts_with("desktop-"));
         assert_eq!(first.runner_id, second.runner_id);
         assert_eq!(first.max_running, 2);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn settings_saved_before_the_repositories_folder_keep_their_runner_id() {
+        let root = std::env::temp_dir().join(format!("hub-desktop-config-{}", random_id()));
+        let paths = Paths::under(&root);
+        let mut older = serde_json::to_value(default_settings()).unwrap();
+
+        older.as_object_mut().unwrap().remove("repositoriesFolder");
+        older["runnerId"] = serde_json::json!("desktop-kept");
+        std::fs::create_dir_all(&paths.state).unwrap();
+        std::fs::write(paths.settings(), older.to_string()).unwrap();
+
+        let loaded = load_settings(&paths).unwrap();
+
+        assert_eq!((loaded.runner_id.as_str(), loaded.repositories_folder), ("desktop-kept", None));
 
         let _ = std::fs::remove_dir_all(root);
     }
