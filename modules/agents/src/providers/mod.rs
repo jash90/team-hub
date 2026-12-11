@@ -4,10 +4,11 @@
 //! A provider is data ([`ProviderInfo`]): its id, its default address, where the organization
 //! keeps its key and settings, its models with their prices, and the wire format it speaks
 //! ([`Wire`]). The worker speaks provider-neutral [`Message`]s and gets a neutral [`Reply`]
-//! back; [`anthropic`] and [`chat`] turn those into the provider's requests and answers. OpenAI,
-//! OpenRouter and Z.AI all speak Chat Completions, each with its own [`ChatDialect`]; a further
-//! such provider is one more entry in [`PROVIDERS`], and a provider with a wire format of its own
-//! is one more [`Wire`] and a module next to these two.
+//! back; [`anthropic`], [`responses`] and [`chat`] turn those into the provider's requests and
+//! answers. OpenAI speaks its Responses API (TEAM-114: on Chat Completions it refuses function
+//! tools for its reasoning models); OpenRouter and Z.AI speak Chat Completions, each with its own
+//! [`ChatDialect`]; a further such provider is one more entry in [`PROVIDERS`], and a provider with
+//! a wire format of its own is one more [`Wire`] and a module next to these.
 //!
 //! OpenRouter lists no models here: it offers hundreds, and which ones changes from week to week,
 //! so [`openrouter`] fetches its catalog and the run is carried out with a [`Model`] from it.
@@ -19,6 +20,7 @@
 pub mod anthropic;
 pub mod chat;
 pub mod openrouter;
+pub mod responses;
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -111,8 +113,11 @@ pub enum Wire {
     /// The Anthropic Messages API, `POST {address}/v1/messages`.
     Messages,
     /// The OpenAI Chat Completions API, `POST {address}/chat/completions`, where the address
-    /// ends with the API's version (`https://api.openai.com/v1`).
+    /// ends with the API's version (`https://openrouter.ai/api/v1`).
     ChatCompletions(ChatDialect),
+    /// The OpenAI Responses API, `POST {address}/responses`, where the address ends with the
+    /// API's version (`https://api.openai.com/v1`).
+    Responses,
 }
 
 /// Where providers that speak Chat Completions differ from each other.
@@ -213,11 +218,13 @@ pub static ANTHROPIC_MODELS: [ModelInfo; 4] = [
 /// 30-minute cache write, and the long-prompt rule (more than 272K input tokens) from
 /// https://developers.openai.com/api/docs/pricing. OpenAI caches prompts on its own
 /// (https://developers.openai.com/api/docs/guides/prompt-caching), so from a run's second step
-/// on most of the conversation is read from the cache. Each model takes function calling on Chat
-/// Completions (https://developers.openai.com/api/docs/models/gpt-6.2-sol, …/gpt-6.2-astra,
-/// …/gpt-6-luna). All three read 1,050,000 tokens at once (…/gpt-6.2-sol, …/gpt-6.2-astra,
-/// …/gpt-6-luna). Sol and Astra reject the effort `none`; Luna, on Chat Completions, "supports
-/// function calling only with `reasoning_effort` set to `none`".
+/// on most of the conversation is read from the cache. Each model takes function calling on the
+/// Responses API, and since December 2026 only there: Chat Completions answers "Function tools
+/// with reasoning_effort are not supported" for all three, whatever the effort (TEAM-114, checked
+/// against the API on 2026-12-11). All three read 1,050,000 tokens at once
+/// (https://developers.openai.com/api/docs/models/gpt-6.2-sol, …/gpt-6.2-astra, …/gpt-6-luna).
+/// Sol and Astra reject the effort `none` and take `low` to `xhigh`; Luna calls functions with
+/// `none` too, and is kept at it, as the cheap model that answers without reasoning.
 pub static OPENAI_MODELS: [ModelInfo; 3] = [
     ModelInfo {
         id: "gpt-6.2-sol",
@@ -307,8 +314,8 @@ pub static PROVIDERS: [ProviderInfo; 4] = [
     ProviderInfo {
         id: AgentProvider::OpenAi,
         name: "OpenAI",
-        // https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
-        wire: Wire::ChatCompletions(ChatDialect { system_role: "developer", max_tokens_field: "max_completion_tokens", reasoning_effort: true, attribution: false, reasoning_content: false }),
+        // https://developers.openai.com/api/reference/resources/responses/methods/create
+        wire: Wire::Responses,
         default_api_url: "https://api.openai.com/v1",
         key_secret: "agents.api_key.openai",
         url_setting: "agents:openai:api_url",
@@ -392,7 +399,8 @@ pub enum UserPart {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
     User(Vec<UserPart>),
-    /// The model's answer, sent back as the provider gave it when the conversation goes on.
+    /// The model's answer, sent back as the provider gave it when the conversation goes on: its
+    /// message, or (Responses) its output items.
     Assistant(Reply),
 }
 
@@ -445,7 +453,8 @@ pub struct Reply {
     /// What the request cost in US dollars, where the provider says so itself (OpenRouter's
     /// `usage.cost`); the price list is the fallback.
     pub reported_cost: Option<f64>,
-    /// The answer as a message of the provider's own format, to be sent back as it is.
+    /// The answer in the provider's own format, to be sent back as it is: a message, or for the
+    /// Responses API the list of its output items, reasoning included.
     pub echo: Value,
 }
 
@@ -484,6 +493,7 @@ impl ModelClient {
         let url = match provider.wire {
             Wire::Messages => format!("{base}/v1/messages"),
             Wire::ChatCompletions(_) => format!("{base}/chat/completions"),
+            Wire::Responses => format!("{base}/responses"),
         };
 
         Self { agent: outbound.agent(config), url, key: key.to_string(), timeout, wire: &provider.wire, referer: None }
@@ -526,6 +536,13 @@ impl ModelClient {
                 }
 
                 Ok(chat::reply(&self.post(&headers, &body, chat::final_error)?))
+            }
+            Wire::Responses => {
+                let body = responses::body(model, system, tools, messages, max_tokens);
+                let headers = vec![("authorization", format!("Bearer {}", self.key)), ("content-type", "application/json".to_string())];
+
+                // Its errors have the shape of Chat Completions' (`{ error: { message, type, code } }`).
+                Ok(responses::reply(&self.post(&headers, &body, chat::final_error)?))
             }
         }
     }
