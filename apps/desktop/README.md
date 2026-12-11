@@ -478,7 +478,7 @@ tag `desktop-vX.Y.Z` is pushed, and waits as a **draft** until a person publishe
    cd apps/desktop
    for folder in . ui sidecar; do npm version 0.2.0 --no-git-tag-version --prefix "$folder"; done
    # … edit "version" in src-tauri/tauri.conf.json, src-tauri/Cargo.toml and core/Cargo.toml, then:
-   (cd src-tauri && cargo update --package team-hub-desktop --package hub-desktop-core)
+   (cd src-tauri && cargo update --package team-hub-desktop)  # records the core's version too
    (cd ../.. && cargo update --package hub-desktop-core)     # the repository's Cargo.lock
    node scripts/check-version.mjs 0.2.0        # says which file still differs
    ```
