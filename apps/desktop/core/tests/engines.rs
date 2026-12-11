@@ -206,3 +206,55 @@ async fn a_thread_whose_engine_lost_its_helper_fails_with_the_reason_instead_of_
     // The default helper never ran a turn of it.
     assert!(!detail.events.iter().any(|event| event.text.starts_with("Continuing.")));
 }
+
+/// Said more to after its run ended, a thread gets a new run on the server, and that run is for the
+/// thread's own engine and provider (TEAM-113): the thread goes on with Codex, so the server must
+/// not take the new run for Claude Code.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_codex_thread_told_more_gets_a_new_run_for_codex_with_its_provider() {
+    let (bench, hub, _repo) = runner("engine-follow-up", fake_as("default"), &[("codex", fake_as("codex"))]).await;
+    let run_id = delegate(&hub, "[fake:engine]", Some("codex"));
+
+    {
+        let mut state = hub.state();
+        let index = state.runs.iter().position(|run| run["id"] == run_id).unwrap();
+
+        state.runs[index]["provider"] = json!("openai");
+    }
+
+    let id = thread_of(&bench, run_id).await;
+
+    bench.until_state(id, ThreadState::Done).await;
+    bench.desktop.tick(true).await.unwrap();
+    bench.desktop.run(move |core| core.say_to_thread(id, Some("Also the footer."))).await.unwrap();
+
+    let created: Vec<serde_json::Value> =
+        hub.state().writes.iter().filter(|(method, path, _)| method == "POST" && path == "/issues/WEB-2/runs").map(|(_, _, body)| body.clone()).collect();
+
+    assert_eq!(created.len(), 1, "{created:?}");
+    assert_eq!((&created[0]["engine"], &created[0]["provider"]), (&json!("codex"), &json!("openai")), "{}", created[0]);
+    assert_eq!(created[0]["instructions"], "Also the footer.");
+
+    let second = bench.until(id, "the next turn", |thread| thread.state == ThreadState::Done && thread.run_id != Some(run_id)).await;
+
+    assert!(said(&bench, id).await.iter().filter(|line| line.as_str() == "Engine: codex; arguments: --as codex").count() >= 1);
+    assert_ne!(second.run_id, Some(run_id));
+}
+
+/// A thread of the default engine names none on its new run, as before engines existed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_thread_of_the_default_engine_told_more_names_no_engine_on_its_new_run() {
+    let (bench, hub, _repo) = runner("engine-follow-up-default", fake_as("default"), &[("codex", fake_as("codex"))]).await;
+    let run_id = delegate(&hub, "[fake:engine]", None);
+    let id = thread_of(&bench, run_id).await;
+
+    bench.until_state(id, ThreadState::Done).await;
+    bench.desktop.tick(true).await.unwrap();
+    bench.desktop.run(move |core| core.say_to_thread(id, Some("Also the footer."))).await.unwrap();
+
+    let created: Vec<serde_json::Value> =
+        hub.state().writes.iter().filter(|(method, path, _)| method == "POST" && path == "/issues/WEB-2/runs").map(|(_, _, body)| body.clone()).collect();
+
+    assert_eq!(created.len(), 1, "{created:?}");
+    assert!(created[0].get("engine").is_none() && created[0].get("provider").is_none(), "{}", created[0]);
+}

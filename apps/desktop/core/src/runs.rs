@@ -336,6 +336,13 @@ pub struct NewRun {
     /// Another runner to send the run to: it stays queued for that runner alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_runner: Option<String>,
+    /// The engine and provider the run is for, as the thread it is made for runs (TEAM-113): a
+    /// thread of Codex said more to after its run ended goes on with Codex, and its new run must
+    /// say so. None, as before engines, for the default engine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 /// `PATCH /runs/{id}`: only what changed is sent.
