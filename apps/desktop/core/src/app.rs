@@ -1167,7 +1167,7 @@ impl Core {
             engine: None,
             provider: None,
         };
-        let run = self.create_run(&key, new.kind, &seed.instructions, &model, &Self::repo_name(&repo));
+        let run = self.create_run(&key, new.kind, &seed.instructions, &model, &Self::repo_name(&repo), None, None);
         let thread = self.runtime().enqueue(&seed)?;
 
         match run {
@@ -1199,7 +1199,18 @@ impl Core {
         repo.github_repo.clone().or_else(from_remote).unwrap_or_else(from_folder)
     }
 
-    fn create_run(&self, key: &str, kind: ThreadKind, instructions: &str, model: &str, repo: &str) -> CoreResult<AgentRun> {
+    /// `engine` and `provider`: the thread's, for a thread of another engine than the default.
+    #[allow(clippy::too_many_arguments)]
+    fn create_run(
+        &self,
+        key: &str,
+        kind: ThreadKind,
+        instructions: &str,
+        model: &str,
+        repo: &str,
+        engine: Option<&str>,
+        provider: Option<&str>,
+    ) -> CoreResult<AgentRun> {
         let client = self.client()?;
 
         // The server gives a run only to a runner it has heard from.
@@ -1213,6 +1224,8 @@ impl Core {
             shared: false,
             runner_id: self.identity().ok().map(|identity| identity.id),
             on_runner: None,
+            engine: engine.map(str::trim).filter(|engine| !engine.is_empty()).map(String::from),
+            provider: provider.map(str::trim).filter(|provider| !provider.is_empty()).map(String::from),
         };
         let run = self.seen(client.create_run(key, &new));
 
@@ -1260,8 +1273,15 @@ impl Core {
             let instructions = text.unwrap_or("Resumed in the desktop app.");
             let repo = self.store.repo(thread.repo_id).map(|repo| Self::repo_name(&repo)).unwrap_or_else(|_| "local/unknown".to_string());
 
-            if let Ok(run) = self.create_run(&thread.issue_key, thread.kind, instructions, &thread.model, &repo) {
-                self.tie(&run, thread_id);
+            // The thread goes on with its own engine and provider, and the new run says so (TEAM-113).
+            // A run the server refuses (an engine this runner no longer announces) is said here, as
+            // for a new thread, not dropped unseen.
+            match self.create_run(&thread.issue_key, thread.kind, instructions, &thread.model, &repo, thread.engine.as_deref(), thread.provider.as_deref())
+            {
+                Ok(run) => self.tie(&run, thread_id),
+                Err(error) => {
+                    self.store.add_event(thread_id, EventKind::Status, &format!("This thread is not shown on the server: {error}"), &Value::Null, true)?;
+                }
             }
         }
 
@@ -2494,6 +2514,8 @@ impl Core {
             shared: false,
             runner_id: None,
             on_runner: new.on_runner.clone().filter(|runner| !runner.trim().is_empty()),
+            engine: None,
+            provider: None,
         };
         let created = self.seen(self.client()?.create_run(&key, &run))?;
 
