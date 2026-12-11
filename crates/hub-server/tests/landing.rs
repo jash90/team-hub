@@ -184,3 +184,72 @@ async fn an_instance_without_the_page_shows_the_sign_in_right_away() {
         assert_eq!(open(&visitor, "/pl/").await.body, "the application");
     }
 }
+
+/// The application's page is checked with the server on every load, so that a browser never shows
+/// the version before a deploy (TEAM-112); its built files are named by their content and kept.
+#[tokio::test]
+async fn the_applications_page_is_revalidated_every_time_and_its_built_files_are_kept_for_good() {
+    for landing in [false, true] {
+        let (router, root) = instance(landing);
+        std::fs::write(root.join("web").join("assets").join("index-AbC123.js"), "console.log(1)").unwrap();
+        std::fs::write(root.join("web").join("favicon.svg"), "<svg/>").unwrap();
+        let mut owner = Client::new(router.clone());
+        set_up(&mut owner).await;
+
+        // An address of the application, which the server answers with its page.
+        let issue = open(&owner, "/issue/WEB-1").await;
+        assert_eq!((issue.status, issue.body.as_str(), issue.cache.as_str()), (StatusCode::OK, "the application", "no-cache"), "landing: {landing}");
+        assert_eq!(open(&owner, "/index.html").await.cache, "no-cache", "landing: {landing}");
+
+        let built = open(&owner, "/assets/index-AbC123.js").await;
+        assert_eq!((built.status, built.cache.as_str()), (StatusCode::OK, "public, max-age=31536000, immutable"), "landing: {landing}");
+
+        // A file not named by its content is checked again too.
+        assert_eq!(open(&owner, "/favicon.svg").await.cache, "no-cache", "landing: {landing}");
+        // A built file that is not there is a 404, not the page under its name.
+        let missing = open(&owner, "/assets/index-gone.js").await;
+        assert_eq!((missing.status, missing.cache.as_str()), (StatusCode::NOT_FOUND, ""), "landing: {landing}");
+
+        // Asked again with the date the browser kept: a 304 with the same rule, and still a 404
+        // for a built file that is not there.
+        for (path, status, cache) in [
+            ("/issue/WEB-1", StatusCode::NOT_MODIFIED, "no-cache"),
+            ("/assets/index-AbC123.js", StatusCode::NOT_MODIFIED, "public, max-age=31536000, immutable"),
+            ("/assets/index-gone.js", StatusCode::NOT_FOUND, ""),
+        ] {
+            let again = revalidate(&owner, path).await;
+            assert_eq!((again.0, again.1.as_str()), (status, cache), "{path}, landing: {landing}");
+        }
+
+        if !landing {
+            assert_eq!(open(&owner, "/").await.cache, "no-cache", "the application at the root");
+        }
+    }
+
+    // `/` for somebody signed in stays `no-store`: what it answers depends on the session.
+    let (router, _) = instance(true);
+    let mut owner = Client::new(router);
+    set_up(&mut owner).await;
+    assert_eq!(open(&owner, "/").await.cache, "no-store");
+}
+
+/// The status and `Cache-Control` of `path` asked for with `If-Modified-Since` a day from now, as
+/// a browser does with what it kept.
+async fn revalidate(client: &Client, path: &str) -> (StatusCode, String) {
+    let since = httpdate(std::time::SystemTime::now() + std::time::Duration::from_secs(86_400));
+    let mut request = Request::builder().method(Method::GET).uri(path).header(header::IF_MODIFIED_SINCE, since);
+
+    if let Some(cookie) = &client.cookie {
+        request = request.header(header::COOKIE, cookie);
+    }
+
+    let response = client.router.clone().oneshot(request.body(Body::empty()).unwrap()).await.expect("the router answers");
+    let cache = response.headers().get(header::CACHE_CONTROL).and_then(|value| value.to_str().ok()).unwrap_or_default().to_string();
+
+    (response.status(), cache)
+}
+
+/// An HTTP date (RFC 9110, IMF-fixdate).
+fn httpdate(time: std::time::SystemTime) -> String {
+    chrono::DateTime::<chrono::Utc>::from(time).format("%a, %d %b %Y %H:%M:%S GMT").to_string()
+}

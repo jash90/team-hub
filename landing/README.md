@@ -64,7 +64,10 @@ and `landing-assets/` to `/app/landing`. What the server does:
   `?v=`; an hour for the other files;
 - `/pl` → `/pl/`;
 - a file that `landing-assets/` does not have is a 404; any other address is the
-  application's.
+  application's. The application's page there is sent with `Cache-Control: no-cache`, checked
+  with the server on each load so that no browser runs the version from before a deploy, and its
+  built files under `/assets/` with a year and `immutable`, since Vite names them by their
+  content; a built file that is not there is a 404, not the page (TEAM-112).
 
 Because of that policy the pages must not contain inline `<script>`, inline `<style>` or
 `style="…"` attributes. `tools/verify.js` fails when one appears.
