@@ -76,11 +76,14 @@ text_enum!(SandboxState { Available => "available", Unavailable => "unavailable"
 text_enum!(
     /// Why Codex cannot run on this computer, as Settings → Codex tells it (TEAM-117):
     /// `helpers::CodexNote`, and `runtime_pending` while the agent runtime that brings the Codex
-    /// helper is being fetched.
+    /// helper is being fetched. `no_helper`: the agent runtime the app fetches, which brings the
+    /// Codex helper, is not ready; `no_helper_beside_script`: the app fetches no runtime (its helper
+    /// comes from `TEAM_HUB_SIDECAR` or the source tree), and no Codex helper is beside its script.
     CodexUnavailable {
         NoSandbox => "no_sandbox",
         NoCli => "no_cli",
         NoHelper => "no_helper",
+        NoHelperBesideScript => "no_helper_beside_script",
         RuntimePending => "runtime_pending",
         OtherVersion => "other_version",
         NoVersion => "no_version",

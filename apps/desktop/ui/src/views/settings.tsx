@@ -72,14 +72,24 @@ function codexUnavailable(view: CodexSignInView): string {
       return t('Codex (ChatGPT) becomes available when the agent runtime is ready: TeamHub is downloading it now.');
     case 'no_helper':
       return t('Codex (ChatGPT) cannot run on this computer yet: its helper comes with the agent runtime, which is not ready. Download the agent runtime from the tray menu.');
+    case 'no_helper_beside_script':
+      return t('Codex (ChatGPT) cannot run on this computer: its helper (codex-main.ts) is not beside the script of the agent’s helper.');
     case 'no_sandbox':
       return t('Codex (ChatGPT) cannot run on this computer: there is no working shell sandbox here, and Codex reads and writes only through one.');
     case 'no_cli':
       return t('Codex (ChatGPT) cannot run on this computer: the Codex CLI is not installed. Install version {version} with npm install --global @openai/codex@{version}, then restart TeamHub.', { version });
     case 'other_version':
+      // No detail: the CLI answered with no version number in its answer.
+      if (view.detail == null) {
+        return t('Codex (ChatGPT) cannot run on this computer: the Codex CLI at {cli} gave no version number, and TeamHub needs {version}. Install it with npm install --global @openai/codex@{version}, then restart TeamHub.', {
+          cli: view.cli ?? 'codex',
+          version,
+        });
+      }
+
       return t('Codex (ChatGPT) cannot run on this computer: the Codex CLI at {cli} is version {found}, and TeamHub needs {version}. Install it with npm install --global @openai/codex@{version}, then restart TeamHub.', {
         cli: view.cli ?? 'codex',
-        found: view.detail ?? '?',
+        found: view.detail,
         version,
       });
     case 'no_version':

@@ -71,6 +71,12 @@ impl Installed {
     }
 
     fn open(&self, label: &str, sandbox: SandboxState, cli: Option<PathBuf>) -> Bench {
+        self.open_fetching(label, sandbox, cli, true)
+    }
+
+    /// `fetches`: whether the window's shell fetches the agent runtime (an installed app), or
+    /// the helper comes from `TEAM_HUB_SIDECAR` or the source tree.
+    fn open_fetching(&self, label: &str, sandbox: SandboxState, cli: Option<PathBuf>, fetches: bool) -> Bench {
         let script = self.helper_folder.join("main.ts").to_string_lossy().into_owned();
         let packaged = self.tools.path().join("resources/sidecar/src/main.ts");
 
@@ -79,6 +85,7 @@ impl Installed {
             options.sidecar_script = Some(packaged);
             options.sandbox = Some(sandbox);
             options.codex_cli = cli;
+            options.fetches_agent_runtime = fetches;
         })
     }
 }
@@ -177,6 +184,17 @@ async fn a_fetch_that_placed_no_codex_helper_offers_no_codex_and_says_the_helper
     assert!(!announced(&bench, &hub).await.contains(&"codex".to_string()));
 }
 
+/// An app that fetches no agent runtime (`TEAM_HUB_SIDECAR`, or the source tree) has no tray item
+/// to download one: Settings does not point the person to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_fetched_runtime_a_missing_codex_helper_is_not_blamed_on_the_runtime() {
+    let installed = Installed::new("codex-no-fetch", false);
+    let cli = fake_cli(installed.tools.path(), Some(CODEX_CLI_VERSION));
+    let bench = installed.open_fetching("codex-no-fetch", SandboxState::Available, Some(cli), false);
+
+    assert_eq!(status(&bench).await.unavailable, Some(CodexUnavailable::NoHelperBesideScript));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn settings_is_told_the_real_reason_codex_cannot_run() {
     let reason = |installed: &Installed, label: &str, sandbox: SandboxState, cli: Option<PathBuf>| {
@@ -208,6 +226,13 @@ async fn settings_is_told_the_real_reason_codex_cannot_run() {
     assert_eq!(view.detail.as_deref(), Some(next_minor.as_str()));
     assert_eq!(view.cli.as_deref(), Some(other.to_string_lossy().as_ref()));
     assert_eq!(view.codex_version, CODEX_CLI_VERSION);
+
+    // A CLI whose answer has no version number: no detail, and the window says so in its words.
+    let unnumbered_folder = TempDir::new("codex-unnumbered-cli");
+    let view = reason(&installed, "codex-unnumbered", SandboxState::Available, Some(fake_cli(unnumbered_folder.path(), Some("dev"))));
+
+    assert_eq!(view.unavailable, Some(CodexUnavailable::OtherVersion), "{view:?}");
+    assert_eq!(view.detail, None, "{view:?}");
 
     // A CLI that cannot say its version: what went wrong.
     let silent_folder = TempDir::new("codex-no-version-cli");

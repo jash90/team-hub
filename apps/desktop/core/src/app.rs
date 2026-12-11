@@ -77,6 +77,10 @@ pub struct OpenOptions {
     /// The Codex CLI the app signs the person in to Codex with (TEAM-100). None: the one the
     /// runner finds (`TEAM_HUB_CODEX_CLI`, else `codex` on PATH); tests name a stand-in.
     pub codex_cli: Option<PathBuf>,
+    /// The window's shell fetches the agent runtime `helper` runs from, and offers to download it
+    /// from its tray menu (an installed app). False: the helper comes from `TEAM_HUB_SIDECAR` or
+    /// the source tree, and nothing brings a missing Codex helper (TEAM-117).
+    pub fetches_agent_runtime: bool,
 }
 
 impl OpenOptions {
@@ -94,6 +98,7 @@ impl OpenOptions {
             headless: None,
             clone_base: None,
             codex_cli: None,
+            fetches_agent_runtime: false,
         }
     }
 }
@@ -181,6 +186,8 @@ pub struct Core {
     codex_note: RwLock<Option<CodexNote>>,
     /// The window's shell is fetching the agent runtime, which brings the Codex helper (TEAM-117).
     agent_runtime_fetching: AtomicBool,
+    /// `OpenOptions::fetches_agent_runtime`.
+    fetches_agent_runtime: bool,
     /// Held while Codex is looked for again, so that two looks do not race.
     codex_lookup: Mutex<()>,
 }
@@ -608,6 +615,8 @@ impl Core {
         let fetching = self.agent_runtime_fetching.load(Ordering::SeqCst);
         let unavailable = match &note {
             Some(CodexNote::NoHelper) if fetching => crate::model::CodexUnavailable::RuntimePending,
+            // Nothing here fetches an agent runtime that would bring the Codex helper.
+            Some(CodexNote::NoHelper) if !self.fetches_agent_runtime => crate::model::CodexUnavailable::NoHelperBesideScript,
             Some(note) => note.reason(),
             // A helper was named for Codex, so nothing was looked for, but no Codex CLI is here
             // for the sign-in to run.
@@ -3190,6 +3199,7 @@ impl Desktop {
             codex,
             codex_note: RwLock::new(codex_note),
             agent_runtime_fetching: AtomicBool::new(false),
+            fetches_agent_runtime: options.fetches_agent_runtime,
             codex_lookup: Mutex::new(()),
         });
         // A turn the app did not see end may have left its copy of the Codex sign-in behind. Swept

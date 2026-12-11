@@ -264,10 +264,11 @@ impl CodexNote {
         }
     }
 
-    /// The version the CLI said, or what went wrong asking it.
+    /// The version the CLI said (none when no version number was in its answer), or what went
+    /// wrong asking it.
     pub fn detail(&self) -> Option<&str> {
         match self {
-            Self::OtherVersion { version, .. } => Some(version.as_deref().unwrap_or("unknown")),
+            Self::OtherVersion { version, .. } => version.as_deref(),
             Self::NoVersion { why, .. } => Some(why),
             _ => None,
         }
