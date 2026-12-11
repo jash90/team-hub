@@ -653,6 +653,56 @@ async fn a_thread_works_in_its_own_tree_and_shows_up_on_the_server_as_a_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_thread_fetches_its_clone_first_and_continues_its_branch_as_origin_has_it() {
+    let (bench, _hub, repo) = ready("fetch-first").await;
+    let branch = "feature/WEB-1-login-form-validation";
+    let other = repo.root.path().join("colleague");
+
+    // The issue's case: the branch's pull request is on origin, and the mapped clone has neither
+    // fetched it nor anything but a stale local branch of that name, left at main.
+    git(repo.root.path(), &["clone", "-q", repo.origin.to_str().unwrap(), "colleague"]);
+    git(&other, &["checkout", "-q", "-b", branch]);
+    write(&other, "REVIEW.md", "from the pull request\n");
+    git(&other, &["add", "--all"]);
+    git(&other, &["commit", "-qm", "WEB-1: the pull request's commit"]);
+    git(&other, &["push", "-q", "origin", branch]);
+    git(&repo.clone, &["branch", branch]);
+
+    let pushed = git(&other, &["rev-parse", "HEAD"]);
+    let id = start(&bench, "WEB-1", ThreadKind::Implement, "").await;
+    let thread = bench.until_state(id, ThreadState::Done).await;
+    let tree = std::path::PathBuf::from(thread.worktree.clone().unwrap());
+    let detail = bench.desktop.run(move |core| core.thread(id)).await.unwrap();
+    let statuses: Vec<&str> = detail.events.iter().filter(|event| event.kind == EventKind::Status).map(|event| event.text.as_str()).collect();
+
+    assert_eq!(thread.branch.as_deref(), Some(branch));
+    assert!(tree.join("REVIEW.md").exists());
+    git(&repo.clone, &["merge-base", "--is-ancestor", &pushed, branch]);
+    assert!(
+        statuses.contains(&format!("Working tree ready: continuing branch {branch} from origin/main, brought up to date with origin/{branch}").as_str()),
+        "{statuses:?}"
+    );
+    assert!(!statuses.iter().any(|text| text.starts_with("Could not fetch")), "{statuses:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_whose_clone_cannot_be_fetched_says_so_and_carries_on() {
+    let (bench, _hub, repo) = ready("fetch-offline").await;
+
+    git(&repo.clone, &["remote", "set-url", "origin", repo.root.path().join("gone.git").to_str().unwrap()]);
+
+    let id = start(&bench, "WEB-1", ThreadKind::Implement, "").await;
+    let thread = bench.until_state(id, ThreadState::Done).await;
+    let detail = bench.desktop.run(move |core| core.thread(id)).await.unwrap();
+    let statuses: Vec<&str> = detail.events.iter().filter(|event| event.kind == EventKind::Status).map(|event| event.text.as_str()).collect();
+    let said = statuses.iter().position(|text| text.starts_with("Could not fetch origin, so this thread works with the branches as the clone last fetched them: git fetch"));
+    let ready = statuses.iter().position(|text| text.starts_with("Working tree ready: new branch feature/WEB-1-login-form-validation from origin/main"));
+
+    assert!(said.is_some() && ready.is_some() && said < ready, "{statuses:?}");
+    assert_eq!(thread.base.as_deref(), Some("origin/main"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_delegated_run_names_its_branch_the_projects_way() {
     let (bench, hub, _repo) = ready("pattern").await;
     hub.state().project.branch_pattern = "dev/{key}_{summary}".to_string();
@@ -680,6 +730,8 @@ async fn new_work_starts_from_the_branch_the_server_names_and_its_pull_request_g
     git(&repo.clone, &["checkout", "-q", "main"]);
     git(&repo.clone, &["config", &format!("url.{}.pushInsteadOf", repo.origin.to_string_lossy()), "https://github.com/acme/web.git"]);
     git(&repo.clone, &["config", "remote.origin.url", "https://github.com/acme/web.git"]);
+    // The thread's fetch of that address fails here at once instead of going out to GitHub.
+    git(&repo.clone, &["config", "protocol.https.allow", "never"]);
     bench.desktop.run(move |core| core.map_repo("WEB", Some("acme/web"), &path)).await.unwrap();
     hub.state().repositories =
         Some(json!([{ "fullName": "acme/api", "defaultBranch": "trunk" }, { "fullName": "Acme/Web", "defaultBranch": "develop" }]));
@@ -901,6 +953,205 @@ async fn a_second_thread_on_the_same_branch_takes_over_the_tree_of_one_at_rest_a
     let diff = bench.desktop.run(move |core| core.thread_diff(second)).await.unwrap();
 
     assert_eq!(diff.commits.len(), 1, "the second thread sees the first one's commit on the branch");
+}
+
+/// The statuses a thread said, in order.
+async fn statuses_of(bench: &Bench, id: i64) -> Vec<String> {
+    let detail = bench.desktop.run(move |core| core.thread(id)).await.unwrap();
+
+    detail.events.iter().filter(|event| event.kind == EventKind::Status).map(|event| event.text.clone()).collect()
+}
+
+/// A thread done on the issue's branch, whose branch then went to origin, where a colleague
+/// pushed a commit on top of it while the thread was at rest. Gives the thread, its tree and the
+/// colleague's commit.
+async fn rested_with_a_colleagues_push(bench: &Bench, repo: &support::Repo, branch: &str) -> (i64, std::path::PathBuf, String) {
+    let first = start(bench, "WEB-1", ThreadKind::Implement, "").await;
+    let done = bench.until_state(first, ThreadState::Done).await;
+    let other = repo.root.path().join("colleague");
+
+    git(&repo.clone, &["push", "-q", "origin", branch]);
+    git(repo.root.path(), &["clone", "-q", "-b", branch, repo.origin.to_str().unwrap(), "colleague"]);
+    write(&other, "COLLEAGUE.md", "pushed while the thread was at rest\n");
+    git(&other, &["add", "--all"]);
+    git(&other, &["commit", "-qm", "WEB-1: a colleague's commit"]);
+    git(&other, &["push", "-q", "origin", branch]);
+
+    (first, std::path::PathBuf::from(done.worktree.unwrap()), git(&other, &["rev-parse", "HEAD"]))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tree_taken_over_is_first_brought_up_to_date_with_origin() {
+    let (bench, _hub, repo) = ready("takeover-behind").await;
+    let branch = "feature/WEB-1-login-form-validation";
+    let (first, tree, pushed) = rested_with_a_colleagues_push(&bench, &repo, branch).await;
+    let second = start(&bench, "WEB-1", ThreadKind::Analyse, "[fake:analyse]").await;
+    let done = bench.until_state(second, ThreadState::Done).await;
+    let statuses = statuses_of(&bench, second).await;
+
+    assert_eq!(done.worktree.as_deref(), Some(tree.to_str().unwrap()));
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), pushed);
+    assert!(tree.join("COLLEAGUE.md").exists());
+    assert!(
+        statuses.contains(&format!("Working tree ready: continuing branch {branch} in the tree of thread #{first}, brought up to date with origin/{branch}")),
+        "{statuses:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tree_taken_over_with_changes_is_left_behind_origin_and_the_thread_says_so() {
+    let (bench, _hub, repo) = ready("takeover-dirty").await;
+    let branch = "feature/WEB-1-login-form-validation";
+    let (first, tree, pushed) = rested_with_a_colleagues_push(&bench, &repo, branch).await;
+    let before = git(&tree, &["rev-parse", "HEAD"]);
+
+    write(&tree, "src/login.ts", "export const limit = 7;\n");
+
+    let second = start(&bench, "WEB-1", ThreadKind::Analyse, "[fake:analyse]").await;
+
+    bench.until_state(second, ThreadState::Done).await;
+
+    let statuses = statuses_of(&bench, second).await;
+    let behind = format!(
+        "Branch {branch} is behind origin/{branch} (the tree is at {}, origin's at {}), and the tree could not be fast-forwarded to it",
+        &before[..12],
+        &pushed[..12]
+    );
+
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), before);
+    assert_eq!(std::fs::read_to_string(tree.join("src/login.ts")).unwrap(), "export const limit = 7;\n");
+    assert!(statuses.iter().any(|text| text.starts_with(&behind)), "{statuses:?}");
+    assert!(statuses.contains(&format!("Working tree ready: continuing branch {branch} in the tree of thread #{first}")), "{statuses:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tree_whose_branch_has_diverged_from_origin_is_not_taken_over() {
+    let (bench, _hub, repo) = ready("takeover-diverged").await;
+    let branch = "feature/WEB-1-login-form-validation";
+    let first = start(&bench, "WEB-1", ThreadKind::Implement, "").await;
+    let done = bench.until_state(first, ThreadState::Done).await;
+    let other = repo.root.path().join("colleague");
+
+    // The branch on origin was started from main by someone else: it shares nothing with the
+    // thread's commit.
+    git(repo.root.path(), &["clone", "-q", repo.origin.to_str().unwrap(), "colleague"]);
+    git(&other, &["checkout", "-q", "-b", branch]);
+    write(&other, "COLLEAGUE.md", "another start of the branch\n");
+    git(&other, &["add", "--all"]);
+    git(&other, &["commit", "-qm", "WEB-1: a colleague's start"]);
+    git(&other, &["push", "-q", "origin", branch]);
+
+    let second = start(&bench, "WEB-1", ThreadKind::Analyse, "[fake:analyse]").await;
+    let refused = bench.until_state(second, ThreadState::Failed).await;
+    let reason = bench.desktop.run(move |core| core.thread(second)).await.unwrap().events.pop().unwrap().text;
+
+    assert!(reason.contains(&format!("branch {branch} has diverged from origin/{branch}")), "{reason}");
+    assert_eq!(refused.worktree, None);
+    assert_eq!(bench.thread(first).await.worktree, done.worktree);
+}
+
+/// Makes every fetch of the clone take `seconds` before origin answers, and gives the file in
+/// which each fetch leaves a line when it begins.
+#[cfg(unix)]
+fn slow_fetches(repo: &support::Repo, seconds: u32) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let begun = repo.root.path().join("fetches-begun");
+    let script = repo.root.path().join("slow-upload-pack");
+
+    std::fs::write(&script, format!("#!/bin/sh\necho fetch >> '{}'\nsleep {seconds}\nexec git-upload-pack \"$@\"\n", begun.display())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&repo.clone, &["config", "remote.origin.uploadpack", script.to_str().unwrap()]);
+
+    begun
+}
+
+/// Waits until `count` fetches have begun.
+#[cfg(unix)]
+async fn fetches_begun(begun: &Path, count: usize) {
+    for _ in 0..200 {
+        if std::fs::read_to_string(begun).map(|lines| lines.lines().count()).unwrap_or(0) >= count {
+            return;
+        }
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    panic!("fetch {count} never began");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_stopped_while_its_clone_is_fetched_starts_nothing_and_others_do_not_wait_for_that_fetch() {
+    let (bench, _hub, repo) = ready("fetch-stopped").await;
+    // A thread that has its tree already: resumed, it fetches nothing.
+    let earlier = start(&bench, "WEB-2", ThreadKind::Analyse, "[fake:analyse]").await;
+
+    bench.until_state(earlier, ThreadState::Done).await;
+
+    let begun = slow_fetches(&repo, 5);
+    let id = start(&bench, "WEB-1", ThreadKind::Implement, "").await;
+
+    fetches_begun(&begun, 1).await;
+
+    // The fetch does not hold up the queue: the other thread starts and ends meanwhile.
+    bench.desktop.run(move |core| core.say_to_thread(earlier, Some("Once more."))).await.unwrap();
+    bench.until_state(earlier, ThreadState::Done).await;
+
+    assert_eq!(bench.thread(id).await.worktree, None, "the first thread is still fetching");
+
+    let stopped = bench.desktop.stop_thread(id).await.unwrap();
+
+    assert_eq!(stopped.state, ThreadState::Stopped);
+    assert!(bench.desktop.wait_idle(Duration::from_secs(20)).await);
+
+    let after = bench.desktop.run(move |core| core.thread(id)).await.unwrap();
+
+    assert_eq!(after.thread.state, ThreadState::Stopped);
+    assert_eq!(after.thread.worktree, None);
+    assert!(bench.desktop.helper_pid(id).is_none());
+    assert!(!after.events.iter().any(|event| event.text.starts_with("Working tree ready")), "{:?}", after.events);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn threads_of_one_clone_that_start_together_share_one_fetch() {
+    let (bench, _hub, repo) = ready("fetch-shared").await;
+    let begun = slow_fetches(&repo, 3);
+    let first = start(&bench, "WEB-1", ThreadKind::Analyse, "[fake:analyse]").await;
+    let second = start(&bench, "WEB-2", ThreadKind::Analyse, "[fake:analyse]").await;
+
+    bench.until_state(first, ThreadState::Done).await;
+    bench.until_state(second, ThreadState::Done).await;
+
+    assert_eq!(std::fs::read_to_string(&begun).unwrap().lines().count(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_stopped_and_resumed_while_its_clone_is_fetched_starts_once() {
+    let (bench, _hub, repo) = ready("fetch-resumed").await;
+    let begun = slow_fetches(&repo, 2);
+    let id = start(&bench, "WEB-1", ThreadKind::Custom, "[fake:slow]").await;
+
+    fetches_begun(&begun, 1).await;
+    bench.desktop.stop_thread(id).await.unwrap();
+    bench.desktop.run(move |core| core.say_to_thread(id, None)).await.unwrap();
+
+    // Once its first start has seen it stopped, it starts again, with a fetch of its own. A
+    // second start beside the first would have had a helper of its own by the time that is over.
+    fetches_begun(&begun, 2).await;
+    bench.until(id, "working", |thread| thread.last_text.is_some()).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let events = bench.desktop.run(move |core| core.thread(id)).await.unwrap().events;
+    let ready = events.iter().filter(|event| event.text.starts_with("Working tree ready")).count();
+    let turns = events.iter().filter(|event| event.text == "This will take a while.").count();
+
+    assert_eq!(bench.thread(id).await.state, ThreadState::Running);
+    assert_eq!((ready, turns), (1, 1), "{events:?}");
+
+    bench.desktop.stop_thread(id).await.unwrap();
 }
 
 #[cfg(unix)]
@@ -1229,6 +1480,8 @@ async fn without_gh_the_pull_request_is_opened_by_the_server_or_finished_in_the_
     // The clone's origin reads as a GitHub address; pushes still go to the folder.
     git(&repo.clone, &["config", &format!("url.{}.pushInsteadOf", repo.origin.to_string_lossy()), "https://github.com/acme/web.git"]);
     git(&repo.clone, &["config", "remote.origin.url", "https://github.com/acme/web.git"]);
+    // The thread's fetch of that address fails here at once instead of going out to GitHub.
+    git(&repo.clone, &["config", "protocol.https.allow", "never"]);
     bench.desktop.run(move |core| core.map_repo("WEB", Some("acme/web"), &path)).await.unwrap();
 
     let id = start(&bench, "WEB-1", ThreadKind::Implement, "").await;

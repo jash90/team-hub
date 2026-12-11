@@ -66,7 +66,9 @@ dropped when the work is over.
   one it answers 403; the runner says so in its log and asks again with each heartbeat.
 - Clones are shared between people. Before each use the runner fetches with the token that
   came with the work, and when that token cannot read the repository the work fails with the
-  reason; an older clone is not used instead.
+  reason; an older clone is not used instead. The thread's working tree is made after one more
+  fetch, so its branch is continued as origin has it; when only that one fails, the thread says
+  so and goes on.
 - When the runner restarts, the keys it held are gone. A run it was working on fails with
   "the runner restarted and no longer holds your keys; start the run again".
 - Two runners side by side are two services, each with a volume and a `RUNNER_NAME` of its

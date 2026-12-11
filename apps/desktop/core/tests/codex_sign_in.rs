@@ -274,6 +274,32 @@ async fn turns_on_the_sign_in_take_turns_so_that_no_two_hold_the_same_refresh_to
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_turn_on_the_sign_in_whose_clone_is_still_fetched_keeps_the_next_one_waiting() {
+    let (bench, hub, repo, _tools) = desktop("codex-fetching").await;
+    let script = repo.root.path().join("slow-upload-pack");
+
+    sign_in(&bench).await;
+    // Every fetch of the clone takes three seconds, and a turn gets its copy of the sign-in only
+    // once its clone is fetched (TEAM-126): until then nothing is lent, and still nothing else
+    // on the sign-in may start.
+    std::fs::write(&script, "#!/bin/sh\nsleep 3\nexec git-upload-pack \"$@\"\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    support::git(&repo.clone, &["config", "remote.origin.uploadpack", script.to_str().unwrap()]);
+
+    let (_, first) = delegated_on(&bench, &hub, "WEB-1", "[fake:slow]").await;
+    let (_, second) = delegated_on(&bench, &hub, "WEB-2", "[fake:codex-home]").await;
+
+    bench.until(first, "working", |thread| thread.last_text.is_some()).await;
+
+    assert_eq!(bench.thread(second).await.state, ThreadState::Queued);
+    assert!(!thread_home(&bench, second).join(AUTH_FILE).exists());
+
+    bench.desktop.stop_thread(first).await.unwrap();
+    bench.until_state(second, ThreadState::Done).await;
+    helper_gone(&bench, second).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn where_codex_cannot_run_a_kept_sign_in_can_still_be_signed_out_of_and_crash_copies_are_wiped() {
     let data = TempDir::new("codex-unavailable");
     let tools = TempDir::new("codex-unavailable-cli");

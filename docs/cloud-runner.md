@@ -121,7 +121,10 @@ App; for the owner's own work on their runner, the owner's own token from their 
 account. It is renewed before it runs out, passed to git for that one command, and is in no
 git config, no remote address, no file and no child process's environment. Work that came
 with no token fails with the reason before git is asked; when the fetch fails with the token
-the work fails with the reason: an older clone is not used instead.
+the work fails with the reason: an older clone is not used instead. A thread's working tree is
+made after one more fetch with the same token, so its branch is continued as origin has it (a
+local branch behind origin's is fast-forwarded, a diverged one refused); that second fetch
+only brings the clone up to date, and when it fails the thread says so and goes on.
 
 A runner keeps what came with a run in memory, for as long as the run has something left to
 do here, and writes it nowhere. When the runner restarts it is gone. On a shared runner a run

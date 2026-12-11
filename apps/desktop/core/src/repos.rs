@@ -221,6 +221,13 @@ impl Repos {
         self.alone(clone, || git::fetch(clone, auth.as_ref()))
     }
 
+    /// [`Repos::fetch`], given up after `limit` (`git::fetch_within`).
+    pub fn fetch_within(&self, clone: &Path, work: Option<&WorkGit>, limit: std::time::Duration) -> CoreResult<()> {
+        let auth = self.auth_for(clone, work)?;
+
+        self.alone(clone, || git::fetch_within(clone, auth.as_ref(), limit))
+    }
+
     /// Pushes exactly `commit` to `branch` on origin, never forced.
     pub fn push(&self, clone: &Path, branch: &str, commit: &str, work: Option<&WorkGit>) -> CoreResult<()> {
         let auth = self.auth_for(clone, work)?;

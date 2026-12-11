@@ -258,6 +258,9 @@ const PAIR_POLL: Duration = Duration::from_secs(2);
 /// The server gives a request ten minutes; a little after that the app stops asking by itself.
 const PAIR_PATIENCE: Duration = Duration::from_secs(11 * 60);
 
+/// How long a thread's start waits for the fetch of its clone before it goes on without it.
+const CLONE_REFRESH_LIMIT: Duration = Duration::from_secs(90);
+
 struct Bridge(Weak<Core>);
 
 impl Host for Bridge {
@@ -275,6 +278,12 @@ impl Host for Bridge {
         let core = self.0.upgrade().ok_or("The app is closing")?;
 
         core.model_key_of(thread).map_err(|error| error.to_string())
+    }
+
+    fn refresh_clone(&self, thread: &Thread) -> Result<(), String> {
+        let core = self.0.upgrade().ok_or("The app is closing")?;
+
+        core.refresh_clone(thread).map_err(|error| error.to_string())
     }
 }
 
@@ -2786,6 +2795,27 @@ impl Core {
                 Ok(PathBuf::from(mapped.path))
             }
             Err(_) => self.job_clones.ensure(repo, None),
+        }
+    }
+
+    /// Fetches the clone a thread works from before its working tree is made or taken over
+    /// (`threads::Host::refresh_clone`). The desktop app fetches with the person's own git
+    /// sign-in, as for test jobs; a headless runner through its clones, with the token the
+    /// thread's run came with. Either gives up after `CLONE_REFRESH_LIMIT`, because thread
+    /// starts wait for it.
+    pub(crate) fn refresh_clone(&self, thread: &Thread) -> CoreResult<()> {
+        let clone = Path::new(&thread.repo_path);
+
+        match &self.headless {
+            Some(headless) => {
+                let work = match thread.run_id {
+                    Some(run_id) => self.work_git_of(run_id)?,
+                    None => None,
+                };
+
+                headless.repos.fetch_within(clone, work.as_ref(), CLONE_REFRESH_LIMIT)
+            }
+            None => git::fetch_within(clone, Some(&git::RemoteAuth::PersonsOwn), CLONE_REFRESH_LIMIT),
         }
     }
 
