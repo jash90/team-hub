@@ -870,14 +870,16 @@ fn organization_model(hub: &FakeHub, bench: &Bench, wire: &str) {
     handed_model(hub, wire);
 }
 
-/// The organization's model as a claim hands it, with nothing installed for it yet.
+/// The organization's model as a claim hands it, with nothing installed for it yet: Anthropic's for
+/// "messages", OpenAI's for "openai" (which the server sends as "chat"), OpenRouter's for "chat".
 fn handed_model(hub: &FakeHub, wire: &str) {
-    hub.state().e2e.model = if wire == "messages" {
-        json!({ "provider": "anthropic", "providerName": "Anthropic", "wire": "messages", "apiUrl": "http://127.0.0.1:4010",
-                "model": "claude-sonnet-5-5", "apiKey": "sk-org-model-key-0001" })
-    } else {
-        json!({ "provider": "openai", "providerName": "OpenAI", "wire": "chat", "apiUrl": "http://127.0.0.1:4010/v1", "model": "gpt-6.2-sol",
-                "apiKey": "sk-org-model-key-0001", "systemRole": "developer", "maxTokensField": "max_completion_tokens" })
+    hub.state().e2e.model = match wire {
+        "messages" => json!({ "provider": "anthropic", "providerName": "Anthropic", "wire": "messages", "apiUrl": "http://127.0.0.1:4010",
+                              "model": "claude-sonnet-5-5", "apiKey": "sk-org-model-key-0001" }),
+        "openai" => json!({ "provider": "openai", "providerName": "OpenAI", "wire": "chat", "apiUrl": "http://127.0.0.1:4010/v1/", "model": "gpt-6.2-sol",
+                            "apiKey": "sk-org-model-key-0001", "systemRole": "developer", "maxTokensField": "max_completion_tokens" }),
+        _ => json!({ "provider": "openrouter", "providerName": "OpenRouter", "wire": "chat", "apiUrl": "http://127.0.0.1:4010/api/v1", "model": "openai/gpt-6.2-sol",
+                     "apiKey": "sk-org-model-key-0001", "systemRole": "system", "maxTokensField": "max_tokens" }),
     };
 }
 
@@ -978,9 +980,35 @@ async fn an_exploration_with_a_chat_model_builds_it_for_the_providers_request() 
     let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
     let config = seen["config"].as_str().unwrap();
 
-    assert!(config.contains("await import(\"@ai-sdk/openai-compatible\")") && config.contains("provider.chatModel(\"gpt-6.2-sol\")"), "{config}");
-    assert!(config.contains("[\"max_completion_tokens\"]: max_tokens"), "{config}");
-    assert!(hub.job_log(job).iter().any(|line| line.contains("Added ai, @ai-sdk/openai-compatible")), "{:#?}", hub.job_log(job));
+    assert!(config.contains("await import(\"@ai-sdk/openai-compatible\")") && config.contains("provider.chatModel(\"openai/gpt-6.2-sol\")"), "{config}");
+    assert!(config.contains("baseURL: \"http://127.0.0.1:4010/api/v1\"") && !config.contains("transformRequestBody"), "{config}");
+    assert!(!config.contains("@ai-sdk/openai\"") && !config.contains("providerOptions"), "{config}");
+    assert!(hub.job_log(job).iter().any(|line| line.contains("Added ai, @ai-sdk/openai-compatible for the organization's model")), "{:#?}", hub.job_log(job));
+}
+
+/// TEAM-115: OpenAI refuses function tools beside a reasoning effort on Chat Completions, so its model
+/// is built for the Responses API with its own package, though the server still says "chat".
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_with_openais_model_builds_it_for_the_responses_api() {
+    let (bench, hub, _host) = ready("explore-openai", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    organization_model(&hub, &bench, "openai");
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    assert_eq!(done["state"], "succeeded", "{done:#}");
+    let artifacts = hub.artifacts_of(done["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+    let config = seen["config"].as_str().unwrap();
+
+    assert!(config.contains("await import(\"@ai-sdk/openai\")"), "{config}");
+    assert!(config.contains("createOpenAI({ apiKey: process.env.TEAM_HUB_MODEL_KEY, baseURL: \"http://127.0.0.1:4010/v1\" })"), "{config}");
+    assert!(config.contains("provider.responses(\"gpt-6.2-sol\")") && config.contains("openai: { store: false, ...own?.providerOptions?.openai }"), "{config}");
+    assert!(!config.contains("openai-compatible") && !config.contains("chatModel") && !config.contains("max_completion_tokens"), "{config}");
+    assert!(!config.contains("sk-org-model-key-0001"), "the key is in no file: {config}");
+    assert!(hub.job_log(job).iter().any(|line| line.contains("Added ai, @ai-sdk/openai for the organization's model")), "{:#?}", hub.job_log(job));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1040,7 +1068,7 @@ fn fake_npm() {
         "#!/bin/sh\nhere=\"$(dirname \"$PWD\")\"\n[ -f \"$here/npm-mode\" ] || { PATH=\"${PATH#*:}\" exec npm \"$@\"; }\n\
          echo \"$*\" >> \"$here/npm-calls.txt\"\n\
          case \"$(cat \"$here/npm-mode\")\" in\n\
-           fill) for name in ai @ai-sdk/anthropic @ai-sdk/openai-compatible; do mkdir -p \"node_modules/$name\"; echo '{}' > \"node_modules/$name/package.json\"; done\n\
+           fill) for name in ai @ai-sdk/anthropic @ai-sdk/openai-compatible @ai-sdk/openai; do mkdir -p \"node_modules/$name\"; echo '{}' > \"node_modules/$name/package.json\"; done\n\
                  # team-hub's own suite: e2e and its web engine are the fake ones in `tools` beside.\n\
                  if grep -q '\"e2e\"' package.json; then mkdir -p node_modules/e2e node_modules/.bin; echo '{}' > node_modules/e2e/package.json; \
                  ln -s \"$here/tools/e2e.js\" node_modules/.bin/e2e; ln -s \"$here/tools/e2e-web.js\" node_modules/.bin/e2e-web; fi ;;\n\
@@ -1088,7 +1116,7 @@ async fn the_models_packages_are_installed_once_for_the_runner_and_kept_for_the_
     assert_eq!(hub.job(first)["state"], "succeeded", "{:#?}", hub.job_log(first));
     let log = hub.job_log(first);
     assert!(
-        log.iter().any(|line| line == "[runner] Installing ai 7.0.186, @ai-sdk/anthropic 4.0.112, @ai-sdk/openai-compatible 3.0.97 for the organization's model, once for this runner"),
+        log.iter().any(|line| line == "[runner] Installing ai 7.0.186, @ai-sdk/anthropic 4.0.112, @ai-sdk/openai-compatible 3.0.97, @ai-sdk/openai 4.0.126 for the organization's model, once for this runner"),
         "{log:#?}"
     );
     assert!(log.iter().any(|line| line.contains("Added ai, @ai-sdk/anthropic for the organization's model")), "{log:#?}");
@@ -1103,6 +1131,34 @@ async fn the_models_packages_are_installed_once_for_the_runner_and_kept_for_the_
     assert!(!hub.job_log(second).iter().any(|line| line.contains("Installing ai")));
     let calls = std::fs::read_to_string(versions.join("npm-calls.txt")).unwrap();
     assert_eq!(calls, "install --ignore-scripts --no-audit --no-fund --omit=dev --loglevel=error\n");
+}
+
+/// TEAM-115: OpenAI's model needs `@ai-sdk/openai`, which the runner installs with the others and links
+/// for the job, where the suite's code finds it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_with_openais_model_installs_and_links_its_own_package() {
+    let (bench, hub, _host) = ready("explore-install-openai", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let versions = npm_does(&bench, "fill");
+    handed_model(&hub, "openai");
+    hub.state().e2e.settings["env"]["SUITE_PROBE"] = json!("node_modules/@ai-sdk/openai/package.json");
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    let log = hub.job_log(job);
+    assert_eq!(done["state"], "succeeded", "{log:#?}");
+    assert!(
+        log.iter().any(|line| line == "[runner] Installing ai 7.0.186, @ai-sdk/anthropic 4.0.112, @ai-sdk/openai-compatible 3.0.97, @ai-sdk/openai 4.0.126 for the organization's model, once for this runner"),
+        "{log:#?}"
+    );
+    assert!(log.iter().any(|line| line.contains("Added ai, @ai-sdk/openai for the organization's model")), "{log:#?}");
+    assert!(hub_desktop_core::jobs::model_packages_folder(&versions).join("node_modules/@ai-sdk/openai/package.json").is_file());
+    let seen = seen_env(&hub, done["runId"].as_i64().unwrap());
+    assert_eq!(seen["probes"], json!({ "node_modules/@ai-sdk/openai/package.json": "read" }), "{seen:#}");
+    assert!(said_suite_model(&hub, job).is_empty());
 }
 
 #[cfg(unix)]
@@ -1489,7 +1545,7 @@ async fn an_exploration_of_a_project_with_only_an_app_runs_in_team_hubs_own_suit
     assert!(!hub.state().writes.iter().any(|(method, to, body)| method == "PATCH" && *to == format!("/jobs/{job}") && body["commit"].is_string()));
     assert!(log.iter().any(|line| line == "[runner] The project has no repository: team-hub's own e2e suite opens the app"), "{log:#?}");
     assert!(
-        log.iter().any(|line| line == "[runner] Installing e2e 0.26.1, @e2e-dev/web 0.17.2, ai 7.0.186, @ai-sdk/anthropic 4.0.112, @ai-sdk/openai-compatible 3.0.97 for team-hub's own e2e suite, once for this runner"),
+        log.iter().any(|line| line == "[runner] Installing e2e 0.26.1, @e2e-dev/web 0.17.2, ai 7.0.186, @ai-sdk/anthropic 4.0.112, @ai-sdk/openai-compatible 3.0.97, @ai-sdk/openai 4.0.126 for team-hub's own e2e suite, once for this runner"),
         "{log:#?}"
     );
     assert!(hub_desktop_core::jobs::packages_folder(&versions, &hub_desktop_core::jobs::SUITE_PACKAGES).join(".complete").is_file());

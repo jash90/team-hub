@@ -21,8 +21,14 @@ use crate::types::{E2eAccount, E2eScenarioFile, E2eSettings};
 pub const DEFAULT_FOLDER: &str = "e2e";
 /// The packages of the suite, pinned: e2e and its web engine as team-hub's own suite has them, and
 /// the AI SDK packages the organization's model is built with (the runner's `MODEL_PACKAGES`).
-pub const PACKAGES: [(&str, &str); 5] =
-    [("e2e", "0.26.1"), ("@e2e-dev/web", "0.17.2"), ("ai", "7.0.186"), ("@ai-sdk/anthropic", "4.0.112"), ("@ai-sdk/openai-compatible", "3.0.97")];
+pub const PACKAGES: [(&str, &str); 6] = [
+    ("e2e", "0.26.1"),
+    ("@e2e-dev/web", "0.17.2"),
+    ("ai", "7.0.186"),
+    ("@ai-sdk/anthropic", "4.0.112"),
+    ("@ai-sdk/openai-compatible", "3.0.97"),
+    ("@ai-sdk/openai", "4.0.126"),
+];
 /// The variable the suite reads the address of the app from.
 pub const APP_URL_VARIABLE: &str = "APP_URL";
 /// The address the config falls back to without `APP_URL`, so that it still loads (`e2e list`).
@@ -315,6 +321,10 @@ mod tests {
         assert_eq!(manifest["scripts"], serde_json::json!({ "e2e": "e2e run", "explore": "e2e explore" }));
         assert_eq!(manifest["devDependencies"]["e2e"], "0.26.1");
         assert_eq!(manifest["devDependencies"]["@e2e-dev/web"], "0.17.2");
+        // The AI SDK packages the organization's model is built with, OpenAI's own among them (TEAM-115).
+        assert_eq!(manifest["devDependencies"]["@ai-sdk/openai"], "4.0.126");
+        assert_eq!(manifest["devDependencies"]["@ai-sdk/openai-compatible"], "3.0.97");
+        assert_eq!(manifest["devDependencies"].as_object().unwrap().len(), 6);
         assert_eq!(manifest["devDependencies"].as_object().unwrap().len(), PACKAGES.len());
 
         // The config imports the framework (so runners find it as a suite), reads the address and each

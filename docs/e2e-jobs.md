@@ -443,7 +443,10 @@ for a run. Any project with a repository and an app to explore has it; nothing n
     `wire` is `messages` (the Anthropic Messages API) or `chat` (OpenAI Chat Completions), and for
     `chat` the provider's role of the instructions and field that caps an answer where they differ
     from a plain request (OpenAI: `developer`, `max_completion_tokens`; OpenRouter and Z.AI take
-    the plain `system` and `max_tokens`). Without a key for
+    the plain `system` and `max_tokens`). Since TEAM-115 the runner builds OpenAI's model
+    (`provider: "openai"`) for its Responses API instead, though the server still sends `chat` for
+    it (so that older runners still build one): OpenAI refuses function tools beside a reasoning
+    effort on Chat Completions. Without a key for
     explorations, or for a runner that does not name `"org-model"` (it would drop the key, and its
     job would be charged for a model that never ran), `model` is `null`, nothing is in the audit
     log, nothing is charged, and the runner leaves the model to the suite. Only an exploration's claim carries it, so
@@ -502,7 +505,12 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   `createAnthropic({ apiKey, baseURL: "<apiUrl>/v1" })(model)` from `@ai-sdk/anthropic` for
   `messages`, `createOpenAICompatible({ name: <provider>, apiKey, baseURL: "<apiUrl>" }).chatModel(model)`
   from `@ai-sdk/openai-compatible` for `chat` (with `transformRequestBody` renaming the role and the
-  cap where the provider's differ). The key is read from `TEAM_HUB_MODEL_KEY`, which only the
+  cap where the provider's differ). OpenAI's model goes through the Responses API since TEAM-115:
+  `createOpenAI({ apiKey, baseURL: "<apiUrl>" }).responses(model)` from `@ai-sdk/openai`, with no
+  name (so that e2e's own hints for `openai*.responses` providers, `store: false` and a prompt cache
+  key, still apply) and nothing rewriting the request, and the default agent gets
+  `providerOptions.openai.store: false`, merged under the suite's own `providerOptions` (the suite's
+  win). No reasoning effort is set: the runner is not told one, and OpenAI's default serves. The key is read from `TEAM_HUB_MODEL_KEY`, which only the
   `e2e explore` process has in its environment (not the install command, not the browser's install),
   never from a file; the log masks it, and the config prints which model it took:
   `[runner] Model: <provider> / <model> (the organization's key)` or `(the suite's own model)`, which
@@ -518,7 +526,7 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   the network or the files the suite writes. So an exploration with the organization's key belongs
   on a ref whose code the organization trusts: the requester picks the ref, and anyone who can push
   to the repository can put code on one. The packages it needs the suite may not have: the runner
-  installs `ai`, `@ai-sdk/anthropic` and `@ai-sdk/openai-compatible`, pinned to the versions e2e
+  installs `ai`, `@ai-sdk/anthropic`, `@ai-sdk/openai-compatible` and `@ai-sdk/openai`, pinned to the versions e2e
   0.26.1 is built with, once into a folder of its own (`<data>/model-packages`, with npm, without
   running their scripts; while that install runs the job is `installing`, and a cancel, the job's
   time limit and the runner stopping end it). Two runner processes that share one data folder (the
@@ -1104,7 +1112,7 @@ of the app's code or dependencies.
   the repository the suite goes into (the project's `directory` when one is set and none of its parts
   is hidden or starts with `-`, else `e2e`) and its
   files, each relative to it: `package.json` (pinned `e2e` 0.26.1, `@e2e-dev/web` 0.17.2, `ai`
-  7.0.186, `@ai-sdk/anthropic` 4.0.112, `@ai-sdk/openai-compatible` 3.0.97; scripts `e2e` and
+  7.0.186, `@ai-sdk/anthropic` 4.0.112, `@ai-sdk/openai-compatible` 3.0.97, `@ai-sdk/openai` 4.0.126; scripts `e2e` and
   `explore`), `e2e.config.ts`, a setup test per test account in `tests/setup/<name>.setup.e2e.ts`,
   `README.md` (how to run it, the variables it reads, the `bugbash` tag) and `.gitignore`. Nothing
   secret is in them: the config reads the app's address from `APP_URL` (`http://localhost:3000`
