@@ -71,18 +71,21 @@ const MAX_SCENARIO_BYTES: usize = 1024 * 1024;
 /// that process's (docs/e2e-jobs.md → "Exploring the app").
 pub const MODEL_KEY_VARIABLE: &str = "TEAM_HUB_MODEL_KEY";
 /// The AI SDK packages an exploration with the organization's model needs: `ai`, which e2e itself
-/// loads for its built-in agent, and a provider package for each wire format. Pinned to the
-/// versions e2e 0.26.1 is built and tested with (the devDependencies of its package.json), which
-/// fit each other and e2e's optional peer ranges (`ai` ^7, `@ai-sdk/anthropic` ^4,
-/// `@ai-sdk/openai-compatible` ^3).
-pub const MODEL_PACKAGES: [(&str, &str); 3] = [("ai", "7.0.186"), ("@ai-sdk/anthropic", "4.0.112"), ("@ai-sdk/openai-compatible", "3.0.97")];
+/// loads for its built-in agent, and the provider package each model is built with
+/// (`JobModel::package`): `@ai-sdk/anthropic` for "messages", `@ai-sdk/openai` for OpenAI (its
+/// Responses API, TEAM-115) and `@ai-sdk/openai-compatible` for any other "chat" provider. Pinned to
+/// the versions e2e 0.26.1 is built and tested with (the devDependencies of its package.json), which
+/// fit each other (one `@ai-sdk/provider` 4.0.39 and `@ai-sdk/provider-utils` 5.0.86 for all) and
+/// e2e's optional peer ranges (`ai` ^7, `@ai-sdk/anthropic` ^4, `@ai-sdk/openai-compatible` ^3).
+pub const MODEL_PACKAGES: [(&str, &str); 4] =
+    [("ai", "7.0.186"), ("@ai-sdk/anthropic", "4.0.112"), ("@ai-sdk/openai-compatible", "3.0.97"), ("@ai-sdk/openai", "4.0.126")];
 /// How long installing them may take.
 const MODEL_PACKAGES_TIMEOUT: Duration = Duration::from_secs(600);
 /// What team-hub's own e2e suite is made of (TEAM-24, docs/e2e-jobs.md → "Without a suite in the
 /// repository"): e2e and its web engine, pinned as the server's scaffold pins them in its
 /// package.json (`hub_mod_e2e::scaffold::PACKAGES`), and the model's packages above.
-pub const SUITE_PACKAGES: [(&str, &str); 5] =
-    [("e2e", "0.26.1"), ("@e2e-dev/web", "0.17.2"), MODEL_PACKAGES[0], MODEL_PACKAGES[1], MODEL_PACKAGES[2]];
+pub const SUITE_PACKAGES: [(&str, &str); 6] =
+    [("e2e", "0.26.1"), ("@e2e-dev/web", "0.17.2"), MODEL_PACKAGES[0], MODEL_PACKAGES[1], MODEL_PACKAGES[2], MODEL_PACKAGES[3]];
 /// Where team-hub's own suite is made in a job's folder: beside the checkout (`src`), not in it.
 pub const OWN_SUITE: &str = "suite";
 /// The config file of team-hub's own suite.
@@ -439,13 +442,17 @@ pub struct JobModel {
     #[serde(default)]
     pub provider_name: String,
     /// "messages": the Anthropic Messages API at `{apiUrl}/v1/messages`; "chat": OpenAI Chat
-    /// Completions at `{apiUrl}/chat/completions`.
+    /// Completions at `{apiUrl}/chat/completions`, except for OpenAI itself (provider "openai"),
+    /// whose model is built for its Responses API at `{apiUrl}/responses` since TEAM-115: OpenAI
+    /// refuses function tools beside a reasoning effort on Chat Completions. The server keeps
+    /// saying "chat" for it, so that older runners still build a model.
     pub wire: String,
     pub api_url: String,
     pub model: String,
     pub api_key: String,
     /// For "chat": the role of the instructions and the field that caps an answer, where the
-    /// provider differs from a plain Chat Completions request (`system`, `max_tokens`).
+    /// provider differs from a plain Chat Completions request (`system`, `max_tokens`). Not used
+    /// for OpenAI, whose Responses API has neither.
     #[serde(default)]
     pub system_role: Option<String>,
     #[serde(default)]
@@ -472,10 +479,17 @@ impl JobModel {
         matches!(self.wire.as_str(), "messages" | "chat")
     }
 
+    /// Whether the model is OpenAI's, built for its Responses API rather than Chat Completions
+    /// (TEAM-115).
+    fn uses_responses(&self) -> bool {
+        self.wire == "chat" && self.provider == "openai"
+    }
+
     /// The provider package the model is built with.
     fn package(&self) -> &'static str {
         match self.wire.as_str() {
             "messages" => "@ai-sdk/anthropic",
+            _ if self.uses_responses() => "@ai-sdk/openai",
             _ => "@ai-sdk/openai-compatible",
         }
     }
@@ -2138,7 +2152,8 @@ pub fn explore_arguments(job: &TestJob) -> Result<Vec<String>, String> {
 /// With `model`, the organization's model from team-hub becomes `agents.default.model` unless the
 /// suite's own `agents.default` has a model or an executor of its own, which is decided when the
 /// config loads: the suite's own wins. It is built with the AI SDK provider package of its wire
-/// format (`createAnthropic` for "messages", `createOpenAICompatible` for "chat"), with the key
+/// format (`createAnthropic` for "messages", `createOpenAICompatible` for "chat", and for OpenAI
+/// `createOpenAI(...).responses`, its Responses API, since TEAM-115), with the key
 /// from `MODEL_KEY_VARIABLE`: the key itself is never in the file. The config says in the log
 /// which model it took.
 ///
@@ -2271,6 +2286,16 @@ fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model:
              \x20 return createAnthropic({{ apiKey: process.env.{MODEL_KEY_VARIABLE}, baseURL: {} }})({id});\n",
             text(&format!("{}/v1", model.api_url.trim_end_matches('/')))
         ),
+        // OpenAI's Responses API (`/v1/responses`): Chat Completions refuses function tools beside a
+        // reasoning effort. No name, so that e2e's own hints for "openai*.responses" still apply, and
+        // nothing rewrites the request.
+        _ if model.uses_responses() => format!(
+            "\x20 const {{ createOpenAI }} = await import(\"@ai-sdk/openai\");\n\
+             \x20 const provider = createOpenAI({{ apiKey: process.env.{MODEL_KEY_VARIABLE}, baseURL: {} }});\n\
+             \n\
+             \x20 return provider.responses({id});\n",
+            text(model.api_url.trim_end_matches('/'))
+        ),
         _ => {
             let system_role = model.system_role.as_deref().filter(|role| *role != "system");
             let max_tokens_field = model.max_tokens_field.as_deref().filter(|field| *field != "max_tokens");
@@ -2309,6 +2334,11 @@ fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model:
     };
     let said = text(&format!("[runner] Model: {} (the organization's key)", model.shown()));
     let own = text(SUITE_MODEL_SAID);
+    // OpenAI keeps no copy of the conversation; options the suite's agent sets for it win.
+    let options = match model.uses_responses() {
+        true => ", providerOptions: { ...own?.providerOptions, openai: { store: false, ...own?.providerOptions?.openai } }",
+        false => "",
+    };
 
     config.push_str(&format!(
         "\n\
@@ -2320,7 +2350,7 @@ fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model:
          {built}\
          }}\n\
          \n\
-         const agents = suiteHasModel ? config.agents : {{ ...config.agents, default: {{ ...own, model: await organizationModel() }} }};\n\
+         const agents = suiteHasModel ? config.agents : {{ ...config.agents, default: {{ ...own, model: await organizationModel(){options} }} }};\n\
          \n\
          // The organization's key is one of the run's secrets, beside the suite's own, so that e2e redacts it\n\
          // wherever it shows; a value shorter than e2e takes for a secret is left out rather than refused.\n\
@@ -3072,22 +3102,41 @@ mod tests {
         );
         assert!(anthropic.contains("\n  ...config,\n  agents,\n  ...(secrets === undefined ? {} : { secrets }),\n  targets: ["), "{anthropic}");
         assert!(anthropic.contains("\"[runner] Model: the suite's own model\" : \"[runner] Model: Anthropic / claude-sonnet-5-5 (the organization's key)\""), "{anthropic}");
-        assert!(!anthropic.contains("openai-compatible"), "{anthropic}");
+        assert!(!anthropic.contains("openai-compatible") && !anthropic.contains("providerOptions"), "{anthropic}");
 
+        // TEAM-115: OpenAI through its Responses API (`/v1/responses`), which takes function tools beside a
+        // reasoning effort where Chat Completions refuses them, though the server still says "chat". Its
+        // default name keeps e2e's own hints for "openai*.responses"; nothing rewrites the request.
         let openai = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&model("chat")), None);
 
-        assert!(openai.contains("const { createOpenAICompatible } = await import(\"@ai-sdk/openai-compatible\");"), "{openai}");
-        assert!(openai.contains("    name: \"openai\",\n    apiKey: process.env.TEAM_HUB_MODEL_KEY,\n    baseURL: \"https://api.openai.com/v1\","), "{openai}");
-        assert!(openai.contains("return provider.chatModel(\"gpt-6.2-sol\");"), "{openai}");
-        // OpenAI's own request: its instructions as the developer's, its cap on the answer by its name.
-        assert!(openai.contains("{ [\"max_completion_tokens\"]: max_tokens }") && openai.contains("role: \"developer\""), "{openai}");
+        assert!(openai.contains("  const { createOpenAI } = await import(\"@ai-sdk/openai\");\n"), "{openai}");
+        assert!(openai.contains("  const provider = createOpenAI({ apiKey: process.env.TEAM_HUB_MODEL_KEY, baseURL: \"https://api.openai.com/v1\" });\n"), "{openai}");
+        assert!(openai.contains("return provider.responses(\"gpt-6.2-sol\");"), "{openai}");
+        // Nothing of the Chat Completions request is left: no name, no renamed role or cap.
+        for chat in ["openai-compatible", "createOpenAICompatible", "chatModel", "name:", "transformRequestBody", "max_completion_tokens", "developer"] {
+            assert!(!openai.contains(chat), "{chat}: {openai}");
+        }
+        // The conversation is not stored at OpenAI; a suite's own options for it win.
+        assert!(
+            openai.contains(
+                "const agents = suiteHasModel ? config.agents : { ...config.agents, default: { ...own, model: await organizationModel(), providerOptions: { ...own?.providerOptions, openai: { store: false, ...own?.providerOptions?.openai } } } };"
+            ),
+            "{openai}"
+        );
         assert!(openai.contains("OpenAI / gpt-6.2-sol (the organization's key)"), "{openai}");
 
-        // A provider that takes a plain Chat Completions request gets it unchanged.
+        // Any other "chat" provider stays on Chat Completions; one that takes a plain request gets it unchanged.
         let mut plain = model("chat");
         (plain.system_role, plain.max_tokens_field, plain.provider) = (Some("system".to_string()), Some("max_tokens".to_string()), "openrouter".to_string());
         let plain = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&plain), None);
-        assert!(plain.contains("name: \"openrouter\"") && !plain.contains("transformRequestBody"), "{plain}");
+        assert!(plain.contains("const { createOpenAICompatible } = await import(\"@ai-sdk/openai-compatible\");"), "{plain}");
+        assert!(plain.contains("name: \"openrouter\"") && plain.contains("return provider.chatModel(\"gpt-6.2-sol\");"), "{plain}");
+        assert!(!plain.contains("transformRequestBody") && !plain.contains("@ai-sdk/openai\"") && !plain.contains("providerOptions"), "{plain}");
+        // One whose request differs has it rewritten, by the role and the cap the server names.
+        let mut renamed = model("chat");
+        renamed.provider = "openrouter".to_string();
+        let renamed = explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&renamed), None);
+        assert!(renamed.contains("{ [\"max_completion_tokens\"]: max_tokens }") && renamed.contains("role: \"developer\""), "{renamed}");
 
         // Z.AI (TEAM-10) needs no branch of its own: like any chat provider it is written at its own
         // address (the GLM Coding Plan's, here), with the name it is shown by. This pins that.
@@ -3100,6 +3149,7 @@ mod tests {
         assert!(zai.contains("    name: \"zai\",\n    apiKey: process.env.TEAM_HUB_MODEL_KEY,\n    baseURL: \"https://api.z.ai/api/coding/paas/v4\",\n  });"), "{zai}");
         assert!(zai.contains("return provider.chatModel(\"glm-5.4\");") && !zai.contains("transformRequestBody"), "{zai}");
         assert!(zai.contains("Z.AI / glm-5.4 (the organization's key)") && !zai.contains("zai-org-secret"), "{zai}");
+        assert!(!zai.contains("providerOptions"), "{zai}");
 
         // The key itself is in no file; a wire this runner does not know adds no model.
         for config in [&anthropic, &openai] {
@@ -3108,6 +3158,22 @@ mod tests {
         let mut unknown = model("chat");
         unknown.wire = "responses".to_string();
         assert!(!explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, Some(&unknown), None).contains("agents"));
+    }
+
+    /// The provider package each model is built with, which the runner links for the job.
+    #[test]
+    fn openai_is_built_with_its_own_package_and_other_chat_providers_with_the_compatible_one() {
+        assert_eq!(model("messages").package(), "@ai-sdk/anthropic");
+        assert_eq!(model("chat").package(), "@ai-sdk/openai");
+
+        let mut openrouter = model("chat");
+        openrouter.provider = "openrouter".to_string();
+        assert_eq!(openrouter.package(), "@ai-sdk/openai-compatible");
+
+        // Every package a model is built with is one the runner installs.
+        for package in ["@ai-sdk/anthropic", "@ai-sdk/openai", "@ai-sdk/openai-compatible"] {
+            assert!(MODEL_PACKAGES.iter().any(|(name, _)| *name == package), "{package}");
+        }
     }
 
     /// TEAM-29: what team-hub knows from earlier explorations reaches the acting agent as its
@@ -3619,10 +3685,11 @@ mod tests {
         assert_eq!(SUITE_PACKAGES[..2], [("e2e", "0.26.1"), ("@e2e-dev/web", "0.17.2")]);
 
         let cache = Path::new("/cache");
-        assert_eq!(model_packages_folder(cache), cache.join("ai-7.0.186_anthropic-4.0.112_openai-compatible-3.0.97"));
+        assert_eq!(MODEL_PACKAGES.get(3), Some(&("@ai-sdk/openai", "4.0.126")));
+        assert_eq!(model_packages_folder(cache), cache.join("ai-7.0.186_anthropic-4.0.112_openai-compatible-3.0.97_openai-4.0.126"));
         assert_eq!(
             packages_folder(cache, &SUITE_PACKAGES),
-            cache.join("e2e-0.26.1_e2e-dev-web-0.17.2_ai-7.0.186_anthropic-4.0.112_openai-compatible-3.0.97")
+            cache.join("e2e-0.26.1_e2e-dev-web-0.17.2_ai-7.0.186_anthropic-4.0.112_openai-compatible-3.0.97_openai-4.0.126")
         );
 
         // A job of a project with only an app has no repository; a server sends it with empty ones.
