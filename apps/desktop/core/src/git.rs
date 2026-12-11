@@ -7,7 +7,8 @@
 //! external diff, and name the tree's administrative folder themselves.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::diff::{parse_patch, untracked_file};
 use crate::error::{CoreError, CoreResult};
@@ -199,11 +200,16 @@ pub struct Worktree {
     pub base_commit: String,
     /// True when the branch was already there and the thread continues it.
     pub continued: bool,
+    /// True when the local branch was behind origin's and was first moved up to it.
+    pub caught_up: bool,
 }
 
-/// A working tree at `path` with `branch` checked out. An existing branch (local, or the
-/// remote's as last fetched) is continued; otherwise the branch is created from the base.
-/// Git refuses a branch that is checked out elsewhere, and that refusal is passed on.
+/// A working tree at `path` with `branch` checked out. An existing branch is continued as the
+/// clone last fetched it (the thread runtime fetches first): origin's branch when the clone has
+/// no local one; a local one behind origin's is first fast-forwarded to it, one ahead of it or
+/// equal to it is kept, and one that has diverged from it is refused, never reset. Otherwise
+/// the branch is created from the base. Git refuses a branch that is checked out elsewhere,
+/// and that refusal is passed on; such a branch is never moved.
 pub fn create_worktree(repo: &Path, path: &Path, branch: &str) -> CoreResult<Worktree> {
     create_worktree_from(repo, path, branch, None)
 }
@@ -228,13 +234,14 @@ pub fn create_worktree_from(repo: &Path, path: &Path, branch: &str, wanted_base:
     // `git worktree prune` is for, and it touches nothing that exists.
     git(repo, &["worktree", "prune"])?;
 
+    let local = format!("refs/heads/{branch}");
+    let remote = format!("refs/remotes/origin/{branch}");
+    let caught_up = exists(repo, &local) && exists(repo, &remote) && catch_up(repo, branch, &local, &remote)?;
     let fetched = wanted_base
         .filter(|name| is_branch_name(name))
         .map(|name| format!("origin/{name}"))
         .filter(|remote| exists(repo, &format!("refs/remotes/{remote}")));
     let place = path.to_string_lossy().into_owned();
-    let local = format!("refs/heads/{branch}");
-    let remote = format!("refs/remotes/origin/{branch}");
     let continued = exists(repo, &local) || exists(repo, &remote);
     let base = match fetched {
         Some(named) if continued => {
@@ -256,7 +263,153 @@ pub fn create_worktree_from(repo: &Path, path: &Path, branch: &str, wanted_base:
 
     let base_commit = git(repo, &["merge-base", &local, &base]).or_else(|_| git(repo, &["rev-parse", &base]))?;
 
-    Ok(Worktree { path: path.to_path_buf(), branch: branch.to_string(), base, base_commit, continued })
+    Ok(Worktree { path: path.to_path_buf(), branch: branch.to_string(), base, base_commit, continued, caught_up })
+}
+
+/// Whether `ancestor` is in the history of `descendant` (both full commit ids).
+fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> CoreResult<bool> {
+    let output = hardened_git().arg("-C").arg(repo).args(["merge-base", "--is-ancestor", ancestor, descendant]).output()?;
+
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(CoreError::git("merge-base", String::from_utf8_lossy(&output.stderr).trim().to_string())),
+    }
+}
+
+/// Whether some working tree of the clone, its own checkout included, has `reference` checked out.
+fn checked_out(repo: &Path, reference: &str) -> CoreResult<bool> {
+    let wanted = format!("branch {reference}");
+
+    Ok(git(repo, &["worktree", "list", "--porcelain"])?.lines().any(|line| line == wanted))
+}
+
+/// Where a local branch stands against origin's, both read as full commit ids.
+enum AgainstOrigin {
+    /// Ahead of origin's or equal to it.
+    Even,
+    /// Strictly behind origin's: the local commit, then origin's.
+    Behind(String, String),
+    /// Neither contains the other: the local commit, then origin's.
+    Diverged(String, String),
+}
+
+fn against_origin(repo: &Path, local: &str, remote: &str) -> CoreResult<AgainstOrigin> {
+    let ours = git(repo, &["rev-parse", "--verify", &format!("{local}^{{commit}}")])?;
+    let theirs = git(repo, &["rev-parse", "--verify", &format!("{remote}^{{commit}}")])?;
+
+    if ours == theirs || is_ancestor(repo, &theirs, &ours)? {
+        return Ok(AgainstOrigin::Even);
+    }
+
+    if !is_ancestor(repo, &ours, &theirs)? {
+        return Ok(AgainstOrigin::Diverged(ours, theirs));
+    }
+
+    Ok(AgainstOrigin::Behind(ours, theirs))
+}
+
+/// The refusal of a branch that has diverged from origin's, naming both commits.
+pub(crate) fn diverged_refusal(branch: &str, ours: &str, theirs: &str) -> CoreError {
+    CoreError::git(
+        "worktree",
+        format!(
+            "branch {branch} has diverged from origin/{branch}: the local branch is at {} and origin's at {}. It is not reset; bring the two together by hand (merge or rebase), then start the thread again",
+            short_commit(ours),
+            short_commit(theirs)
+        ),
+    )
+}
+
+/// The local branch and origin's, as full commit ids, when the local one is strictly behind
+/// origin's; `None` when it is ahead of it or equal to it. One that has diverged is refused,
+/// naming both commits: it is never reset.
+fn behind_origin(repo: &Path, branch: &str, local: &str, remote: &str) -> CoreResult<Option<(String, String)>> {
+    match against_origin(repo, local, remote)? {
+        AgainstOrigin::Even => Ok(None),
+        AgainstOrigin::Behind(ours, theirs) => Ok(Some((ours, theirs))),
+        AgainstOrigin::Diverged(ours, theirs) => Err(diverged_refusal(branch, &ours, &theirs)),
+    }
+}
+
+pub(crate) fn short_commit(commit: &str) -> &str {
+    &commit[..commit.len().min(12)]
+}
+
+/// Brings the local branch up to origin's when it is only behind it: moved with the commit it
+/// was read at as the expected value, so a branch that moved meanwhile is left alone. A branch
+/// ahead of origin's or equal to it is kept, one checked out in a working tree is not moved
+/// (git then refuses the new tree), and one that has diverged is refused. True when it moved.
+fn catch_up(repo: &Path, branch: &str, local: &str, remote: &str) -> CoreResult<bool> {
+    let Some((ours, theirs)) = behind_origin(repo, branch, local, remote)? else {
+        return Ok(false);
+    };
+
+    if checked_out(repo, local)? {
+        return Ok(false);
+    }
+
+    git(repo, &["update-ref", "-m", "team-hub: fast-forward to origin", local, &theirs, &ours])?;
+
+    Ok(true)
+}
+
+/// What became of the branch of a working tree at rest that a thread starts in (one it takes
+/// over, or its own when it is resumed), against origin's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeCatchUp {
+    /// Nothing to do: no branch of that name on origin, or the local one is ahead of it or equal to it.
+    Kept,
+    /// The branch was behind origin's and the tree was fast-forwarded to it.
+    Moved,
+    /// The branch is behind origin's but the tree could not be fast-forwarded (it has changes, or
+    /// is not on the branch); what to tell the thread, with both commits named.
+    Behind(String),
+    /// The branch has diverged from origin's: the local commit, then origin's, as full ids.
+    /// Nothing was moved; whether the thread may go on from it is for the caller to decide.
+    Diverged(String, String),
+}
+
+/// Brings the branch checked out in `tree`, a working tree of `repo` at rest, up to origin's as
+/// [`create_worktree_from`] does for a branch it checks out: a branch behind origin's is
+/// fast-forwarded in the tree when the tree is on it and has no changes to tracked files, and
+/// one ahead of it or equal to it is kept. One that has diverged is reported, never reset. A
+/// tree that cannot be fast-forwarded is left as it is and said so.
+pub fn catch_up_tree(repo: &Path, tree: &Path, branch: &str) -> CoreResult<TreeCatchUp> {
+    let local = format!("refs/heads/{branch}");
+    let remote = format!("refs/remotes/origin/{branch}");
+
+    if !is_branch_name(branch) || !exists(repo, &local) || !exists(repo, &remote) {
+        return Ok(TreeCatchUp::Kept);
+    }
+
+    let (ours, theirs) = match against_origin(repo, &local, &remote)? {
+        AgainstOrigin::Even => return Ok(TreeCatchUp::Kept),
+        AgainstOrigin::Diverged(ours, theirs) => return Ok(TreeCatchUp::Diverged(ours, theirs)),
+        AgainstOrigin::Behind(ours, theirs) => (ours, theirs),
+    };
+    let on_branch = git_in_tree(repo, tree, &["symbolic-ref", "-q", "HEAD"]).is_ok_and(|head| head == local);
+    let clean = git_in_tree(repo, tree, &["status", "--porcelain", "--untracked-files=no"]).is_ok_and(|changes| changes.is_empty());
+
+    if on_branch && clean && git_in_tree(repo, tree, &["merge", "--ff-only", "--quiet", &theirs]).is_ok() {
+        return Ok(TreeCatchUp::Moved);
+    }
+
+    Ok(TreeCatchUp::Behind(format!(
+        "Branch {branch} is behind origin/{branch} (the tree is at {}, origin's at {}), and the tree could not be fast-forwarded to it (it has changes, or is not on the branch); this thread continues from the tree as it is",
+        short_commit(&ours),
+        short_commit(&theirs)
+    )))
+}
+
+/// The commit where the local `branch` left `base` (a remote-tracking name such as
+/// `origin/main`, as a thread's base is kept): its working tree's fork point.
+pub fn fork_point(repo: &Path, branch: &str, base: &str) -> CoreResult<String> {
+    if !is_branch_name(branch) || base.starts_with('-') {
+        return Err(CoreError::git("merge-base", format!("{branch} or {base} is not a branch")));
+    }
+
+    git(repo, &["merge-base", &format!("refs/heads/{branch}"), base])
 }
 
 /// Of two bases, the one `tip` left later: the one with fewer commits only the branch has, then
@@ -807,6 +960,68 @@ pub fn fetch(repo: &Path, auth: Option<&RemoteAuth>) -> CoreResult<()> {
     let output = remote.command().arg("-C").arg(repo).args(["fetch", "--quiet", "--prune", "--tags", "origin"]).output()?;
 
     finished(output, &["fetch"]).map(|_| ())
+}
+
+/// [`fetch`], given up after `limit`: a remote that does not answer leaves the clone as it was,
+/// without git's lock files ([`end_git`]), and whoever waits for the fetch is not held longer
+/// than that and the grace git has to end in. Fetches origin with its own
+/// refspecs and nothing else: no branch, option or address is passed in.
+pub fn fetch_within(repo: &Path, auth: Option<&RemoteAuth>, limit: Duration) -> CoreResult<()> {
+    let mut remote = remote_git(auth);
+    let mut child = remote
+        .command()
+        .arg("-C")
+        .arg(repo)
+        .args(["fetch", "--quiet", "--prune", "--tags", "origin"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let deadline = Instant::now() + limit;
+
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= deadline {
+            end_git(&mut child);
+
+            return Err(CoreError::git("fetch", format!("origin did not answer within {} seconds", limit.as_secs())));
+        }
+
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    finished(child.wait_with_output()?, &["fetch"]).map(|_| ())
+}
+
+/// How long a git given up on has to end by itself after SIGTERM before it is killed.
+const GIT_END_GRACE: Duration = Duration::from_secs(2);
+
+/// Ends a git that ran out of time. On unix it is asked first (SIGTERM), which git answers by
+/// removing the lock files it holds (`packed-refs.lock`, `refs/remotes/origin/*.lock`) before
+/// it exits, and killed only when it has not ended within [`GIT_END_GRACE`]: a SIGKILL alone
+/// left those locks behind, and every later fetch, update-ref or worktree add of the clone
+/// failed on them. Elsewhere it is killed at once.
+fn end_git(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: the child has not been collected (its last `try_wait` found it running), so
+        // the pid is still its.
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+
+        let deadline = Instant::now() + GIT_END_GRACE;
+
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Ok(Some(_)) => return,
+                Err(_) => break,
+            }
+        }
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 pub fn remote_url(repo: &Path) -> CoreResult<String> {

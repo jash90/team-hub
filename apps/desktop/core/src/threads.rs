@@ -1,12 +1,12 @@
 //! Runs agent threads: a few at a time, each in its own working tree and its own helper
 //! process, so that stopping one or a crash of one touches nothing else.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -42,6 +42,14 @@ pub trait Host: Send + Sync + 'static {
     /// runner has no key for: the thread then does not start.
     fn model_key(&self, _thread: &Thread) -> Result<Option<ModelKey>, String> {
         Ok(None)
+    }
+    /// Fetches origin into the thread's clone (`thread.repo_path`) before its working tree is
+    /// made or taken over, so the thread continues its branch as origin has it (TEAM-126). Run
+    /// by the core, outside the sandbox and before the agent's turn, with the git credentials of
+    /// whoever owns the clone; it fetches origin's own refspecs, and nothing of the thread is
+    /// passed to it. An error is said in the thread, which carries on with what the clone has.
+    fn refresh_clone(&self, _thread: &Thread) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -104,9 +112,21 @@ struct Inner {
     events: broadcast::Sender<AppEvent>,
     running: Mutex<HashMap<i64, Running>>,
     pump_lock: tokio::sync::Mutex<()>,
+    /// Threads the pump moved to `Running` whose helper is not running yet: their clone is
+    /// fetched, then their tree made (`Inner::start`).
+    starting: Mutex<HashSet<i64>>,
+    /// Held while a thread's working tree is made or taken over and its helper started: one
+    /// thread at a time, as when the pump started them in turn.
+    start_lock: tokio::sync::Mutex<()>,
+    /// One fetch of a clone at a time, by its path: two at once trip over each other's ref locks.
+    /// Each holds when the last one ended and how.
+    fetches: Mutex<HashMap<String, Arc<Mutex<LastFetch>>>>,
     /// Poked whenever a thread said or became something, for whoever mirrors threads elsewhere.
     activity: Arc<Notify>,
 }
+
+/// When the last fetch of a clone ended, and its outcome.
+type LastFetch = Option<(Instant, Result<(), String>)>;
 
 #[derive(Clone)]
 pub struct Runtime {
@@ -148,6 +168,15 @@ impl Drop for Started {
     }
 }
 
+/// The fork point of a branch just fast-forwarded to origin's, whose branch may have taken in
+/// its base meanwhile; the one it had when that cannot be told.
+fn base_after_catch_up(repo: &Path, branch: &str, base: Option<&str>, base_commit: Option<String>) -> Option<String> {
+    match base {
+        Some(base) => git::fork_point(repo, branch, base).ok().or(base_commit),
+        None => base_commit,
+    }
+}
+
 fn repo_folder_name(repo: &Path) -> String {
     repo.file_name().map(|name| name.to_string_lossy().into_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| "repository".to_string())
 }
@@ -183,6 +212,15 @@ impl Inner {
         self.running.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn starting(&self) -> std::sync::MutexGuard<'_, HashSet<i64>> {
+        self.starting.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether the thread is still meant to work: a person may have stopped it meanwhile.
+    fn is_running(&self, thread_id: i64) -> bool {
+        self.store.thread(thread_id).is_ok_and(|thread| thread.state == ThreadState::Running)
+    }
+
     fn fail(&self, thread_id: i64, reason: &str) {
         self.say(thread_id, EventKind::Error, reason, Value::Null);
 
@@ -195,6 +233,71 @@ impl Inner {
         self.changed(thread_id);
     }
 
+    /// Fetches the thread's clone through the host before its tree is made, taken over, or (for
+    /// a thread resumed in a tree of its own) brought up to date with origin. A fetch that fails
+    /// or cannot reach origin does not stop the thread: it says so and carries on. Threads of one
+    /// clone that start together share
+    /// one fetch: one that waited for another's takes that one's outcome, so an origin that does
+    /// not answer holds them up once, not once each. A thread stopped while it waited fetches
+    /// nothing.
+    fn fetch_first(&self, thread_id: i64) {
+        let Ok(thread) = self.store.thread(thread_id) else { return };
+        let asked = Instant::now();
+        let gate = Arc::clone(self.fetches.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(thread.repo_path.clone()).or_default());
+        let mut last = gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if !self.is_running(thread_id) {
+            return;
+        }
+
+        let outcome = match &*last {
+            Some((ended, outcome)) if *ended >= asked => outcome.clone(),
+            _ => {
+                let outcome = self.host.refresh_clone(&thread);
+
+                *last = Some((Instant::now(), outcome.clone()));
+                outcome
+            }
+        };
+
+        if let Err(reason) = outcome {
+            let text = format!(
+                "Could not fetch origin, so this thread works with the branches as the clone last fetched them: {}",
+                hub_core::text::truncate(reason.trim(), 300)
+            );
+
+            self.say(thread.id, EventKind::Status, &text, json!({ "fetched": false }));
+        }
+    }
+
+    /// Brings the branch of a tree at rest that the thread starts in up to origin's
+    /// ([`git::catch_up_tree`]): true when the tree was fast-forwarded. A tree behind origin that
+    /// could not be is left as it is and the thread says so. A branch that has diverged from
+    /// origin's is refused for a tree that changes hands (`own_tree` false); in the thread's own
+    /// tree it is left as it is and the thread says so, with both commits named, so the next turn
+    /// (or the person) can bring the two together from inside the thread.
+    fn catch_up_resting_tree(&self, thread_id: i64, repo: &Path, tree: &Path, branch: &str, own_tree: bool) -> CoreResult<bool> {
+        match git::catch_up_tree(repo, tree, branch)? {
+            git::TreeCatchUp::Kept => Ok(false),
+            git::TreeCatchUp::Moved => Ok(true),
+            git::TreeCatchUp::Behind(said) => {
+                self.say(thread_id, EventKind::Status, &said, json!({ "caughtUp": false }));
+                Ok(false)
+            }
+            git::TreeCatchUp::Diverged(ours, theirs) if own_tree => {
+                let said = format!(
+                    "Branch {branch} has diverged from origin/{branch} (the tree is at {}, origin's at {}); nothing was reset, and this thread continues from the tree as it is. Bring the two together (merge or rebase) before the branch is pushed",
+                    git::short_commit(&ours),
+                    git::short_commit(&theirs)
+                );
+
+                self.say(thread_id, EventKind::Status, &said, json!({ "caughtUp": false, "diverged": true }));
+                Ok(false)
+            }
+            git::TreeCatchUp::Diverged(ours, theirs) => Err(git::diverged_refusal(branch, &ours, &theirs)),
+        }
+    }
+
     /// The working tree of the thread, made on first use, and what the helper is told.
     fn prepare(&self, thread_id: i64) -> CoreResult<StartThread> {
         let thread = self.store.thread(thread_id)?;
@@ -202,7 +305,25 @@ impl Inner {
         let repo = PathBuf::from(&thread.repo_path);
         let existing = thread.worktree.as_ref().map(PathBuf::from).filter(|path| path.exists()).zip(thread.branch.clone());
         let (worktree, branch) = match existing {
-            Some(found) => found,
+            // Its own tree, at rest: the thread is started only from the queue, never while a
+            // turn of it is under way. Brought up to origin's branch as a tree taken over is,
+            // except that a branch that has diverged is not refused: the thread goes on from it.
+            Some((worktree, branch)) => {
+                if self.catch_up_resting_tree(thread.id, &repo, &worktree, &branch, true)? {
+                    let base_commit = base_after_catch_up(&repo, &branch, thread.base.as_deref(), thread.base_commit.clone());
+                    let place = worktree.to_string_lossy().into_owned();
+
+                    self.store.set_worktree(thread.id, Some(&place), Some(&branch), thread.base.as_deref(), base_commit.as_deref())?;
+                    self.say(
+                        thread.id,
+                        EventKind::Status,
+                        &format!("Working tree brought up to date with origin/{branch}"),
+                        json!({ "worktree": place, "branch": branch, "continued": true, "caughtUp": true }),
+                    );
+                }
+
+                (worktree, branch)
+            }
             None => {
                 let suggested = || hub_core::keys::suggest_branch_name(&thread.issue_key, &thread.issue_summary, &private.issue_type);
                 let branch = thread.branch.clone().or(private.wanted_branch.clone()).unwrap_or_else(suggested);
@@ -224,9 +345,18 @@ impl Inner {
                     }
                     Some(other) => {
                         let place = other.worktree.clone().unwrap_or_default();
+                        // The tree's branch as origin has it, as for a tree that is made (TEAM-126),
+                        // before the tree changes hands: one that has diverged is refused, and the
+                        // tree stays with the thread that had it.
+                        let caught_up = self.catch_up_resting_tree(thread.id, &repo, Path::new(&place), &branch, false)?;
+                        let base_commit = if caught_up {
+                            base_after_catch_up(&repo, &branch, other.base.as_deref(), other.base_commit.clone())
+                        } else {
+                            other.base_commit.clone()
+                        };
 
                         self.store.set_worktree(other.id, None, None, None, None)?;
-                        self.store.set_worktree(thread.id, Some(&place), Some(&branch), other.base.as_deref(), other.base_commit.as_deref())?;
+                        self.store.set_worktree(thread.id, Some(&place), Some(&branch), other.base.as_deref(), base_commit.as_deref())?;
                         self.say(
                             other.id,
                             EventKind::Status,
@@ -234,11 +364,14 @@ impl Inner {
                             Value::Null,
                         );
                         self.changed(other.id);
+
+                        let caught_up_said = if caught_up { format!(", brought up to date with origin/{branch}") } else { String::new() };
+
                         self.say(
                             thread.id,
                             EventKind::Status,
-                            &format!("Working tree ready: continuing branch {branch} in the tree of thread #{}", other.id),
-                            json!({ "worktree": place, "branch": branch, "continued": true }),
+                            &format!("Working tree ready: continuing branch {branch} in the tree of thread #{}{caught_up_said}", other.id),
+                            json!({ "worktree": place, "branch": branch, "continued": true, "caughtUp": caught_up }),
                         );
 
                         (PathBuf::from(place), branch)
@@ -252,13 +385,14 @@ impl Inner {
                         let made = git::create_worktree_from(&repo, &folder, &branch, private.wanted_base.as_deref())?;
                         let place = made.path.to_string_lossy().into_owned();
                         let how = if made.continued { "continuing branch" } else { "new branch" };
+                        let caught_up = if made.caught_up { format!(", brought up to date with origin/{}", made.branch) } else { String::new() };
 
                         self.store.set_worktree(thread.id, Some(&place), Some(&made.branch), Some(&made.base), Some(&made.base_commit))?;
                         self.say(
                             thread.id,
                             EventKind::Status,
-                            &format!("Working tree ready: {how} {} from {}", made.branch, made.base),
-                            json!({ "worktree": place, "branch": made.branch, "base": made.base, "continued": made.continued }),
+                            &format!("Working tree ready: {how} {} from {}{caught_up}", made.branch, made.base),
+                            json!({ "worktree": place, "branch": made.branch, "base": made.base, "continued": made.continued, "caughtUp": made.caught_up }),
                         );
 
                         (made.path, made.branch)
@@ -345,7 +479,26 @@ impl Inner {
             .map_err(|error| CoreError::not_possible(format!("This thread cannot start: {error}")))?
             .clone();
         let inner = Arc::clone(self);
+
+        // Outside the turn below: the fetch waits on the network, and other threads start meanwhile.
+        tokio::task::spawn_blocking(move || inner.fetch_first(thread_id)).await?;
+
+        // One thread at a time from here: a tree at rest is handed to one thread only, and the
+        // Codex sign-in is lent to one turn at a time.
+        let _turn = self.start_lock.lock().await;
+
+        // Stopped while its clone was fetched: nothing is made and nothing starts.
+        if !self.is_running(thread_id) {
+            return Ok(());
+        }
+
+        let inner = Arc::clone(self);
         let mut start = tokio::task::spawn_blocking(move || inner.prepare(thread_id)).await??;
+
+        if !self.is_running(thread_id) {
+            return Ok(());
+        }
+
         let thread = self.store.thread(thread_id)?;
         let own_key = self.host.model_key(&thread).map_err(CoreError::not_possible)?;
         // The run's provider, key, address and model, as the helper's variables (TEAM-36; Codex's
@@ -678,9 +831,38 @@ impl Inner {
 
     fn may_start(&self, thread_id: i64) -> bool {
         let on_the_sign_in =
-            || self.store.thread_private(thread_id).is_ok_and(|private| crate::helpers::engine_or_default(private.engine.as_deref()) == crate::codex_login::ENGINE);
+            |id: i64| self.store.thread_private(id).is_ok_and(|private| crate::helpers::engine_or_default(private.engine.as_deref()) == crate::codex_login::ENGINE);
+        // A thread still starting takes its copy only once its tree is made.
+        let lent = |sign_in: &Arc<crate::codex_login::CodexSignIn>| {
+            let starting: Vec<i64> = self.starting().iter().copied().collect();
 
-        !(self.config.codex_sign_in.as_ref().is_some_and(|sign_in| sign_in.lent()) && on_the_sign_in())
+            sign_in.lent() || starting.into_iter().any(on_the_sign_in)
+        };
+
+        !(self.config.codex_sign_in.as_ref().is_some_and(lent) && on_the_sign_in(thread_id))
+    }
+
+    /// Starts a thread the pump moved to `Running`, on a task of its own: the fetch of its clone
+    /// can take a minute and a half, and the pump does not wait for it (TEAM-126). The thread is
+    /// `starting` until its helper runs or its start ended otherwise, so that the pump neither
+    /// starts it twice (stopped and resumed meanwhile) nor misses a Codex turn on the sign-in.
+    /// Either way the queue is looked at again.
+    fn start(self: &Arc<Self>, thread_id: i64) {
+        let inner = Arc::clone(self);
+
+        tokio::spawn(async move {
+            let launched = inner.launch(thread_id).await;
+
+            if let Err(error) = launched {
+                // A thread stopped meanwhile is not failed: the person ended it.
+                if inner.is_running(thread_id) {
+                    inner.fail(thread_id, &error.to_string());
+                }
+            }
+
+            inner.starting().remove(&thread_id);
+            inner.pump().await;
+        });
     }
 
     async fn pump_now(self: &Arc<Self>) {
@@ -693,7 +875,13 @@ impl Inner {
                 break;
             }
 
-            let Some(next) = self.store.threads_in(ThreadState::Queued).ok().and_then(|queued| queued.into_iter().find(|thread| self.may_start(thread.id))) else {
+            let starting: HashSet<i64> = self.starting().clone();
+            let Some(next) = self
+                .store
+                .threads_in(ThreadState::Queued)
+                .ok()
+                .and_then(|queued| queued.into_iter().find(|thread| !starting.contains(&thread.id) && self.may_start(thread.id)))
+            else {
                 break;
             };
 
@@ -701,11 +889,9 @@ impl Inner {
                 break;
             }
 
+            self.starting().insert(next.id);
             self.changed(next.id);
-
-            if let Err(error) = self.launch(next.id).await {
-                self.fail(next.id, &error.to_string());
-            }
+            self.start(next.id);
         }
     }
 }
@@ -725,6 +911,9 @@ impl Runtime {
                 events,
                 running: Mutex::new(HashMap::new()),
                 pump_lock: tokio::sync::Mutex::new(()),
+                starting: Mutex::new(HashSet::new()),
+                start_lock: tokio::sync::Mutex::new(()),
+                fetches: Mutex::new(HashMap::new()),
                 activity: Arc::new(Notify::new()),
             }),
         }
@@ -900,7 +1089,7 @@ impl Runtime {
                 .iter()
                 .any(|state| self.inner.store.threads_in(*state).map(|threads| !threads.is_empty()).unwrap_or(false));
 
-            if !busy && self.inner.running().is_empty() {
+            if !busy && self.inner.running().is_empty() && self.inner.starting().is_empty() {
                 return true;
             }
 

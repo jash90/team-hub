@@ -39,11 +39,19 @@ async fn thread_of(bench: &Bench, run_id: i64) -> Thread {
     panic!("run {run_id} never became a thread");
 }
 
+/// A delegated run carried out to its end. Its clone was fetched again with the run's token
+/// before the thread's tree was made (TEAM-126): no thread here says that fetch failed.
 async fn carried_out(bench: &Bench, hub: &FakeHub, instructions: &str) -> (i64, Thread) {
     let run_id = hub.delegate_in("WEB-1", "implement", instructions, Some("Acme/Web"));
     let id = thread_of(bench, run_id).await.id;
+    let done = bench.until_state(id, ThreadState::Done).await;
+    let events = bench.desktop.run(move |core| core.thread(id)).await.unwrap().events;
+    let unfetched: Vec<&str> =
+        events.iter().filter(|event| event.text.starts_with("Could not fetch origin")).map(|event| event.text.as_str()).collect();
 
-    (run_id, bench.until_state(id, ThreadState::Done).await)
+    assert!(unfetched.is_empty(), "{unfetched:?}");
+
+    (run_id, done)
 }
 
 /// Rounds of the runner until the fake server shows what is waited for.

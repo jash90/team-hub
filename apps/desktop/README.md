@@ -323,10 +323,28 @@ same as in the browser. One sign-in connects both halves of the window:
 1. You start a thread from an issue (implement, review, analyse, custom; extra instructions;
    model; repository), or the app claims a run delegated on the web. Either way there is a run
    on the server, so the web shows every thread.
-2. The core creates a **working tree** under the app's data folder with the branch
-   `hub_core::keys::suggest_branch_name` gives (`feature/WEB-12-…`, `fix/…`), from the remote's
-   default branch as the clone last fetched it. An existing branch is continued; a second
-   thread on the same branch takes over the tree of one at rest and is refused while one works.
+2. The core first fetches `origin` into the clone, with your own git sign-in as for test jobs,
+   outside the sandbox and before the agent's turn (the agent itself still has no network). A
+   fetch that fails or cannot reach origin within 90 seconds does not stop the thread: the thread
+   says so and works with what the clone has. Then the core creates a **working tree** under the
+   app's data folder with the branch `hub_core::keys::suggest_branch_name` gives
+   (`feature/WEB-12-…`, `fix/…`), from the remote's default branch. An existing branch is
+   continued as origin has it: from `origin/<branch>` when the clone has no local branch; a local
+   branch behind `origin/<branch>` is fast-forwarded to it first (unless it is checked out
+   somewhere, which git refuses anyway), one ahead of it or equal to it is kept, and one that has
+   diverged from it is refused with both commits named, never reset. A second thread on the same
+   branch takes over the tree of one at rest (after the same fetch), and is refused while one
+   works. The branch in that tree is brought to origin's the same way: fast-forwarded when it is
+   behind and the tree has no changes, kept when ahead, refused when diverged; a tree behind
+   origin that has changes is left as it is, and the thread says so with both commits named.
+   A thread resumed in a tree of its own (an answer, a follow-up) gets the same fetch and the
+   same catch-up before its next turn, never during one: commits of its own that are not pushed
+   yet are kept. Only a branch that has diverged is handled differently there: it is not
+   refused, but left as it is, and the thread says so with both commits named and goes on, so
+   the two can be brought together from inside the thread. Threads of one clone that start together share one fetch; threads of other
+   clones do not wait for it. A fetch given up on is ended with SIGTERM first, so git removes its
+   lock files, and killed only after two seconds more. A thread stopped while its clone is
+   fetched starts nothing.
 3. The core starts the helper (one process per working thread) and passes it the prompt, the
    rules and the thread's permissions. What the agent says and does streams into the thread
    and is mirrored to the run. At most two threads work at once by default; the rest wait.

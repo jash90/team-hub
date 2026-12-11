@@ -2,11 +2,12 @@
 
 mod support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use hub_desktop_core::git;
 use hub_desktop_core::push_guard;
-use support::{git as run, repo, write};
+use support::{git as run, repo, write, Repo};
 
 /// The main clone's checkout as a thread must leave it: HEAD, branch, index and files.
 fn fingerprint(clone: &Path) -> (String, String, String, String) {
@@ -430,4 +431,194 @@ fn ci_files_and_a_secret_removed_in_a_later_commit_are_found_in_what_would_be_pu
 
     assert_eq!(read.readings.len(), 2);
     assert_eq!(found, vec![("ci", Some(".github/workflows/ci.yml")), ("secret", Some("src/config.ts"))]);
+}
+
+// ---------- continuing a branch as origin has it (TEAM-126) ----------
+
+const FETCH_LIMIT: Duration = Duration::from_secs(30);
+
+/// A second clone of the same origin, as a colleague's: what it pushes the first clone sees
+/// only once it has fetched.
+fn colleague(repo: &Repo) -> PathBuf {
+    run(repo.root.path(), &["clone", "-q", repo.origin.to_str().unwrap(), "colleague"]);
+
+    repo.root.path().join("colleague")
+}
+
+/// Commits `name` on `branch` (made from what is checked out when it is new) and pushes it to
+/// origin; the commit's id.
+fn push_commit(clone: &Path, branch: &str, name: &str) -> String {
+    if run(clone, &["branch", "--list", branch]).is_empty() {
+        run(clone, &["checkout", "-q", "-b", branch]);
+    } else {
+        run(clone, &["checkout", "-q", branch]);
+    }
+
+    write(clone, name, &format!("{name}\n"));
+    run(clone, &["add", "--all"]);
+    run(clone, &["commit", "-qm", &format!("Add {name}")]);
+    run(clone, &["push", "-q", "origin", branch]);
+
+    run(clone, &["rev-parse", "HEAD"])
+}
+
+/// Commits `name` on a local branch of the main clone that is pushed nowhere; main is checked
+/// out again afterwards.
+fn local_commit(clone: &Path, branch: &str, name: &str) -> String {
+    run(clone, &["checkout", "-q", "-b", branch]);
+    write(clone, name, &format!("{name}\n"));
+    run(clone, &["add", "--all"]);
+    run(clone, &["commit", "-qm", &format!("Add {name}")]);
+
+    let commit = run(clone, &["rev-parse", "HEAD"]);
+
+    run(clone, &["checkout", "-q", "main"]);
+
+    commit
+}
+
+#[test]
+fn a_branch_only_on_origin_is_continued_once_the_clone_has_fetched() {
+    let repo = repo("continue-fetched");
+    let other = colleague(&repo);
+    let branch = "feature/PDF-7-switching-language";
+    let pushed = push_commit(&other, branch, "review.md");
+
+    // As in the issue: the clone has not heard of the branch yet.
+    assert!(!git::on_remote(&repo.clone, branch));
+
+    git::fetch_within(&repo.clone, None, FETCH_LIMIT).unwrap();
+
+    let made = git::create_worktree(&repo.clone, &repo.root.path().join("trees/a"), branch).unwrap();
+
+    assert!(made.continued && !made.caught_up);
+    assert_eq!(run(&made.path, &["rev-parse", "HEAD"]), pushed);
+    assert!(made.path.join("review.md").exists());
+    assert_eq!(made.base_commit, run(&repo.clone, &["rev-parse", "origin/main"]));
+}
+
+#[test]
+fn a_local_branch_behind_origin_is_fast_forwarded_before_its_tree_is_made() {
+    let repo = repo("continue-behind");
+    let other = colleague(&repo);
+    let branch = "feature/WEB-7";
+
+    // A branch left behind by an earlier thread whose tree was removed, at main.
+    run(&repo.clone, &["branch", branch]);
+
+    let pushed = push_commit(&other, branch, "review.md");
+
+    git::fetch_within(&repo.clone, None, FETCH_LIMIT).unwrap();
+
+    let made = git::create_worktree(&repo.clone, &repo.root.path().join("trees/a"), branch).unwrap();
+
+    assert!(made.continued && made.caught_up);
+    assert_eq!(run(&repo.clone, &["rev-parse", &format!("refs/heads/{branch}")]), pushed);
+    assert_eq!(run(&made.path, &["rev-parse", "HEAD"]), pushed);
+    assert!(made.path.join("review.md").exists());
+}
+
+#[test]
+fn a_local_branch_ahead_of_origin_or_equal_to_it_is_kept_as_it_is() {
+    let repo = repo("continue-ahead");
+    let other = colleague(&repo);
+    let ahead = "feature/WEB-8";
+    let equal = "feature/WEB-9";
+    let shared = push_commit(&other, ahead, "shared.md");
+
+    push_commit(&other, equal, "equal.md");
+    git::fetch_within(&repo.clone, None, FETCH_LIMIT).unwrap();
+    run(&repo.clone, &["branch", equal, &format!("origin/{equal}")]);
+    run(&repo.clone, &["checkout", "-q", "-b", ahead, &format!("origin/{ahead}")]);
+    write(&repo.clone, "mine.md", "mine\n");
+    run(&repo.clone, &["add", "--all"]);
+    run(&repo.clone, &["commit", "-qm", "Not pushed yet"]);
+
+    let mine = run(&repo.clone, &["rev-parse", "HEAD"]);
+
+    run(&repo.clone, &["checkout", "-q", "main"]);
+
+    let kept = git::create_worktree(&repo.clone, &repo.root.path().join("trees/a"), ahead).unwrap();
+    let same = git::create_worktree(&repo.clone, &repo.root.path().join("trees/b"), equal).unwrap();
+
+    assert!(kept.continued && !kept.caught_up);
+    assert_eq!(run(&kept.path, &["rev-parse", "HEAD"]), mine);
+    assert_eq!(run(&kept.path, &["rev-parse", "HEAD~1"]), shared);
+    assert!(same.continued && !same.caught_up);
+    assert_eq!(run(&same.path, &["rev-parse", "HEAD"]), run(&repo.clone, &["rev-parse", &format!("origin/{equal}")]));
+}
+
+#[test]
+fn a_local_branch_that_has_diverged_from_origin_is_refused_and_never_reset() {
+    let repo = repo("continue-diverged");
+    let other = colleague(&repo);
+    let branch = "feature/WEB-10";
+    let mine = local_commit(&repo.clone, branch, "mine.md");
+    let theirs = push_commit(&other, branch, "theirs.md");
+
+    git::fetch_within(&repo.clone, None, FETCH_LIMIT).unwrap();
+
+    let tree = repo.root.path().join("trees/a");
+    let refused = git::create_worktree(&repo.clone, &tree, branch).unwrap_err().to_string();
+
+    assert!(refused.contains("diverged"), "{refused}");
+    assert!(refused.contains(branch), "{refused}");
+    assert!(refused.contains(&mine[..12]) && refused.contains(&theirs[..12]), "{refused}");
+    assert!(!tree.exists());
+    assert_eq!(run(&repo.clone, &["rev-parse", &format!("refs/heads/{branch}")]), mine);
+}
+
+#[test]
+fn a_stale_branch_checked_out_in_the_main_clone_is_not_moved() {
+    let repo = repo("continue-checked-out");
+    let other = colleague(&repo);
+    let branch = "feature/WEB-11";
+
+    run(&repo.clone, &["checkout", "-q", "-b", branch]);
+    write(&repo.clone, "src/login.ts", "export const limit = 99; // my own unfinished work\n");
+
+    let before = fingerprint(&repo.clone);
+
+    push_commit(&other, branch, "review.md");
+    git::fetch_within(&repo.clone, None, FETCH_LIMIT).unwrap();
+
+    let refused = git::create_worktree(&repo.clone, &repo.root.path().join("trees/a"), branch).unwrap_err().to_string();
+
+    assert!(refused.contains("already"), "{refused}");
+    assert_eq!(fingerprint(&repo.clone), before);
+    assert_eq!(run(&repo.clone, &["rev-parse", &format!("refs/heads/{branch}")]), before.0);
+}
+
+#[test]
+fn a_fetch_that_cannot_reach_origin_fails_and_the_tree_is_still_made_from_what_the_clone_has() {
+    let repo = repo("continue-offline");
+    let other = colleague(&repo);
+    let branch = "feature/WEB-12";
+    let pushed = push_commit(&other, branch, "review.md");
+
+    git::fetch_within(&repo.clone, None, FETCH_LIMIT).unwrap();
+    push_commit(&other, branch, "later.md");
+    run(&repo.clone, &["remote", "set-url", "origin", repo.root.path().join("gone.git").to_str().unwrap()]);
+
+    let failed = git::fetch_within(&repo.clone, None, FETCH_LIMIT).unwrap_err().to_string();
+    let made = git::create_worktree(&repo.clone, &repo.root.path().join("trees/a"), branch).unwrap();
+
+    assert!(failed.starts_with("git fetch"), "{failed}");
+    assert!(made.continued);
+    assert_eq!(run(&made.path, &["rev-parse", "HEAD"]), pushed);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fetch_from_an_origin_that_does_not_answer_is_given_up_after_the_limit() {
+    let repo = repo("continue-silent");
+
+    // Origin's side of the fetch takes far longer than the limit before it says anything.
+    run(&repo.clone, &["config", "remote.origin.uploadpack", "sleep 20; git upload-pack"]);
+
+    let started = std::time::Instant::now();
+    let failed = git::fetch_within(&repo.clone, None, Duration::from_secs(1)).unwrap_err().to_string();
+
+    assert!(failed.contains("did not answer within 1 seconds"), "{failed}");
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
 }
