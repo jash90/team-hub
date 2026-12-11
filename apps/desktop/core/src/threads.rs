@@ -168,6 +168,17 @@ impl Drop for Started {
     }
 }
 
+/// What became of the branch of a tree at rest that a thread starts in, against origin's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestingTree {
+    /// Left as it was (kept, behind with changes, or diverged in the thread's own tree).
+    Kept,
+    /// Fast-forwarded to origin's.
+    CaughtUp,
+    /// Diverged, backed up and reset to origin's, on a runner nobody sits at.
+    ResetToOrigin,
+}
+
 /// The fork point of a branch just fast-forwarded to origin's, whose branch may have taken in
 /// its base meanwhile; the one it had when that cannot be told.
 fn base_after_catch_up(repo: &Path, branch: &str, base: Option<&str>, base_commit: Option<String>) -> Option<String> {
@@ -270,19 +281,62 @@ impl Inner {
         }
     }
 
+    /// What is done with a branch that has diverged from origin's when a thread takes it over or
+    /// makes a tree for it: the desktop app refuses it, so the person brings the two together; a
+    /// headless runner has nobody to do that, so it backs the local branch up and goes on from
+    /// origin's (TEAM-129).
+    fn on_diverged(&self) -> git::OnDiverged {
+        if self.config.unattended.is_some() {
+            git::OnDiverged::BackUpAndReset
+        } else {
+            git::OnDiverged::Refuse
+        }
+    }
+
+    /// Tells the thread that its branch had diverged from origin's and was reset to it, and
+    /// where what it held is kept; also the untracked files that could not be removed, if any.
+    fn say_reset(&self, thread_id: i64, branch: &str, reset: &git::ResetToOrigin) {
+        let changes = reset.changes.as_ref().map(|changes| format!(", the tree's uncommitted changes at {changes},")).unwrap_or_default();
+        let left = reset
+            .clean_failed
+            .as_ref()
+            .map(|said| format!("; not every untracked file could be removed, so some stay in the tree ({said})"))
+            .unwrap_or_default();
+        let said = format!(
+            "Branch {branch} had diverged from origin/{branch} (the local branch was at {}, origin's at {}); nobody is at this runner to bring them together, so the local tip is kept at {}{changes} and the branch now continues from origin's{left}",
+            git::short_commit(&reset.ours),
+            git::short_commit(&reset.theirs),
+            reset.backup
+        );
+
+        self.say(
+            thread_id,
+            EventKind::Status,
+            &said,
+            json!({ "caughtUp": true, "diverged": true, "backup": reset.backup, "changes": reset.changes }),
+        );
+    }
+
     /// Brings the branch of a tree at rest that the thread starts in up to origin's
-    /// ([`git::catch_up_tree`]): true when the tree was fast-forwarded. A tree behind origin that
-    /// could not be is left as it is and the thread says so. A branch that has diverged from
-    /// origin's is refused for a tree that changes hands (`own_tree` false); in the thread's own
-    /// tree it is left as it is and the thread says so, with both commits named, so the next turn
-    /// (or the person) can bring the two together from inside the thread.
-    fn catch_up_resting_tree(&self, thread_id: i64, repo: &Path, tree: &Path, branch: &str, own_tree: bool) -> CoreResult<bool> {
-        match git::catch_up_tree(repo, tree, branch)? {
-            git::TreeCatchUp::Kept => Ok(false),
-            git::TreeCatchUp::Moved => Ok(true),
+    /// ([`git::catch_up_tree`]). A tree behind origin that could not be fast-forwarded is left as
+    /// it is and the thread says so. A branch that has diverged from origin's is refused for a
+    /// tree that changes hands (`own_tree` false), or on a headless runner backed up and reset to
+    /// origin's, which the thread says; in the thread's own tree it is left as it is and the
+    /// thread says so, with both commits named, so the next turn (or the person) can bring the
+    /// two together from inside the thread.
+    fn catch_up_resting_tree(&self, thread_id: i64, repo: &Path, tree: &Path, branch: &str, own_tree: bool) -> CoreResult<RestingTree> {
+        let on_diverged = if own_tree { git::OnDiverged::Refuse } else { self.on_diverged() };
+
+        match git::catch_up_tree(repo, tree, branch, on_diverged)? {
+            git::TreeCatchUp::Kept => Ok(RestingTree::Kept),
+            git::TreeCatchUp::Moved => Ok(RestingTree::CaughtUp),
+            git::TreeCatchUp::ResetToOrigin(reset) => {
+                self.say_reset(thread_id, branch, &reset);
+                Ok(RestingTree::ResetToOrigin)
+            }
             git::TreeCatchUp::Behind(said) => {
                 self.say(thread_id, EventKind::Status, &said, json!({ "caughtUp": false }));
-                Ok(false)
+                Ok(RestingTree::Kept)
             }
             git::TreeCatchUp::Diverged(ours, theirs) if own_tree => {
                 let said = format!(
@@ -292,7 +346,7 @@ impl Inner {
                 );
 
                 self.say(thread_id, EventKind::Status, &said, json!({ "caughtUp": false, "diverged": true }));
-                Ok(false)
+                Ok(RestingTree::Kept)
             }
             git::TreeCatchUp::Diverged(ours, theirs) => Err(git::diverged_refusal(branch, &ours, &theirs)),
         }
@@ -309,7 +363,7 @@ impl Inner {
             // turn of it is under way. Brought up to origin's branch as a tree taken over is,
             // except that a branch that has diverged is not refused: the thread goes on from it.
             Some((worktree, branch)) => {
-                if self.catch_up_resting_tree(thread.id, &repo, &worktree, &branch, true)? {
+                if self.catch_up_resting_tree(thread.id, &repo, &worktree, &branch, true)? == RestingTree::CaughtUp {
                     let base_commit = base_after_catch_up(&repo, &branch, thread.base.as_deref(), thread.base_commit.clone());
                     let place = worktree.to_string_lossy().into_owned();
 
@@ -347,8 +401,10 @@ impl Inner {
                         let place = other.worktree.clone().unwrap_or_default();
                         // The tree's branch as origin has it, as for a tree that is made (TEAM-126),
                         // before the tree changes hands: one that has diverged is refused, and the
-                        // tree stays with the thread that had it.
-                        let caught_up = self.catch_up_resting_tree(thread.id, &repo, Path::new(&place), &branch, false)?;
+                        // tree stays with the thread that had it; on a headless runner it is
+                        // backed up and reset to origin's instead (TEAM-129).
+                        let resting = self.catch_up_resting_tree(thread.id, &repo, Path::new(&place), &branch, false)?;
+                        let caught_up = resting != RestingTree::Kept;
                         let base_commit = if caught_up {
                             base_after_catch_up(&repo, &branch, other.base.as_deref(), other.base_commit.clone())
                         } else {
@@ -365,7 +421,11 @@ impl Inner {
                         );
                         self.changed(other.id);
 
-                        let caught_up_said = if caught_up { format!(", brought up to date with origin/{branch}") } else { String::new() };
+                        let caught_up_said = match resting {
+                            RestingTree::Kept => String::new(),
+                            RestingTree::CaughtUp => format!(", brought up to date with origin/{branch}"),
+                            RestingTree::ResetToOrigin => format!(", reset to origin/{branch}"),
+                        };
 
                         self.say(
                             thread.id,
@@ -382,17 +442,33 @@ impl Inner {
                             thread.issue_key.to_lowercase(),
                             thread.id
                         ));
-                        let made = git::create_worktree_from(&repo, &folder, &branch, private.wanted_base.as_deref())?;
+                        let made = git::create_worktree_from(&repo, &folder, &branch, private.wanted_base.as_deref(), self.on_diverged())?;
                         let place = made.path.to_string_lossy().into_owned();
                         let how = if made.continued { "continuing branch" } else { "new branch" };
-                        let caught_up = if made.caught_up { format!(", brought up to date with origin/{}", made.branch) } else { String::new() };
+                        let caught_up = match &made.reset {
+                            Some(_) => format!(", reset to origin/{}", made.branch),
+                            None if made.caught_up => format!(", brought up to date with origin/{}", made.branch),
+                            None => String::new(),
+                        };
+
+                        // Said first, so the backup is named even if the tree cannot be recorded.
+                        if let Some(reset) = &made.reset {
+                            self.say_reset(thread.id, &made.branch, reset);
+                        }
 
                         self.store.set_worktree(thread.id, Some(&place), Some(&made.branch), Some(&made.base), Some(&made.base_commit))?;
+
                         self.say(
                             thread.id,
                             EventKind::Status,
                             &format!("Working tree ready: {how} {} from {}{caught_up}", made.branch, made.base),
-                            json!({ "worktree": place, "branch": made.branch, "base": made.base, "continued": made.continued, "caughtUp": made.caught_up }),
+                            json!({
+                                "worktree": place,
+                                "branch": made.branch,
+                                "base": made.base,
+                                "continued": made.continued,
+                                "caughtUp": made.caught_up || made.reset.is_some(),
+                            }),
                         );
 
                         (made.path, made.branch)

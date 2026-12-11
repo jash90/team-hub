@@ -1050,6 +1050,206 @@ async fn a_tree_whose_branch_has_diverged_from_origin_is_not_taken_over() {
     assert_eq!(bench.thread(first).await.worktree, done.worktree);
 }
 
+// ---------- a diverged branch on a runner nobody sits at (TEAM-129) ----------
+
+/// A headless runner (docs/cloud-runner.md), the fake team-hub and a stand-in for GitHub.
+async fn unattended(label: &str) -> (Bench, FakeHub, support::cloud::GitHost) {
+    let hub = FakeHub::start().await;
+    let host = support::cloud::github(label).await;
+    let bench = support::cloud::open_headless(label, &hub, &host, &[], |_| {}).await;
+
+    (bench, hub, host)
+}
+
+/// A run on WEB-1 delegated to the runner and carried out to its end, as its thread.
+async fn carried_out_on_the_runner(bench: &Bench, hub: &FakeHub) -> hub_desktop_core::model::Thread {
+    let run_id = hub.delegate_in("WEB-1", "implement", "", Some("Acme/Web"));
+
+    for _ in 0..200 {
+        bench.desktop.tick(true).await.unwrap();
+
+        let found = bench.desktop.run(move |core| Ok(core.threads()?.into_iter().find(|thread| thread.run_id == Some(run_id)))).await.unwrap();
+
+        if let Some(thread) = found {
+            return bench.until_state(thread.id, ThreadState::Done).await;
+        }
+
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    panic!("run {run_id} never became a thread");
+}
+
+/// The branch started again from main on GitHub by somebody else: it shares nothing with what a
+/// thread committed on it. Origin's commit.
+fn started_again_on_github(host: &support::cloud::GitHost, branch: &str) -> String {
+    let seed = host.seed();
+
+    git(&seed, &["checkout", "-q", "-b", branch]);
+    write(&seed, "COLLEAGUE.md", "another start of the branch\n");
+    git(&seed, &["add", "--all"]);
+    git(&seed, &["commit", "-qm", "WEB-1: a colleague's start"]);
+    git(&seed, &["push", "-q", "origin", branch]);
+
+    host.tip(branch)
+}
+
+/// The backups a reset to origin's left of `branch` in `clone`, as ref name and commit.
+fn backups_in(clone: &Path, branch: &str) -> Vec<(String, String)> {
+    git(clone, &["for-each-ref", "--format=%(refname) %(objectname)", &format!("refs/teamhub/backup/{branch}/")])
+        .lines()
+        .filter_map(|line| line.split_once(' ').map(|(name, commit)| (name.to_string(), commit.to_string())))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_a_runner_a_tree_whose_branch_has_diverged_is_backed_up_reset_to_origin_and_taken_over() {
+    let (bench, hub, host) = unattended("takeover-diverged-reset").await;
+    let branch = "feature/WEB-1-login-form-validation";
+    let first = carried_out_on_the_runner(&bench, &hub).await;
+    let tree = std::path::PathBuf::from(first.worktree.clone().unwrap());
+    let clone = std::path::PathBuf::from(&first.repo_path);
+    let ours = git(&tree, &["rev-parse", "HEAD"]);
+    // Main moves on, and the colleague starts the branch again from where it is now.
+    let main_now = host.commit_on_main("NEWS.md", "main moved on\n", "Main moves on");
+    let theirs = started_again_on_github(&host, branch);
+    let second = carried_out_on_the_runner(&bench, &hub).await;
+    let statuses = statuses_of(&bench, second.id).await;
+    let kept = backups_in(&clone, branch);
+    let reset = format!(
+        "Branch {branch} had diverged from origin/{branch} (the local branch was at {}, origin's at {}); nobody is at this runner to bring them together, so the local tip is kept at {} and the branch now continues from origin's",
+        &ours[..12],
+        &theirs[..12],
+        kept.first().map(|(name, _)| name.as_str()).unwrap_or_default()
+    );
+
+    // The tree changed hands, now at origin's commit with the second run's own on top of it.
+    assert_eq!(second.worktree, first.worktree);
+    assert_eq!(bench.thread(first.id).await.worktree, None);
+    assert_eq!(git(&tree, &["rev-parse", "HEAD^"]), theirs);
+    assert!(tree.join("COLLEAGUE.md").exists());
+    // The first run's commit is kept, and nothing else was: the tree had no changes.
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].1, ours);
+    assert!(statuses.contains(&reset), "{statuses:?}");
+    assert!(
+        statuses.contains(&format!("Working tree ready: continuing branch {branch} in the tree of thread #{}, reset to origin/{branch}", first.id)),
+        "{statuses:?}"
+    );
+    // The fork point is the one of the branch as it is now, not the one the first run had.
+    assert_eq!(git(&clone, &["rev-parse", "origin/main"]), main_now);
+    assert_ne!(first.base_commit, Some(main_now.clone()));
+    assert_eq!(second.base_commit, Some(main_now));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_a_runner_a_diverged_branch_whose_tree_is_gone_is_backed_up_and_reset_before_a_new_tree_is_made() {
+    let (bench, hub, host) = unattended("new-tree-diverged-reset").await;
+    let branch = "feature/WEB-1-login-form-validation";
+    let first = carried_out_on_the_runner(&bench, &hub).await;
+    let tree = std::path::PathBuf::from(first.worktree.clone().unwrap());
+    let clone = std::path::PathBuf::from(&first.repo_path);
+    let ours = git(&tree, &["rev-parse", "HEAD"]);
+
+    // The tree is gone, so no thread hands one over: the local branch stays in the clone.
+    git(&clone, &["worktree", "remove", "--force", tree.to_str().unwrap()]);
+
+    let theirs = started_again_on_github(&host, branch);
+    let second = carried_out_on_the_runner(&bench, &hub).await;
+    let made = std::path::PathBuf::from(second.worktree.clone().unwrap());
+    let detail = bench.desktop.run(move |core| core.thread(second.id)).await.unwrap();
+    let statuses: Vec<&hub_desktop_core::model::ThreadEvent> = detail.events.iter().filter(|event| event.kind == EventKind::Status).collect();
+    let kept = backups_in(&clone, branch);
+    let reset = statuses.iter().position(|event| event.text.starts_with(&format!("Branch {branch} had diverged from origin/{branch}")));
+    let ready = statuses.iter().position(|event| event.text.starts_with("Working tree ready:"));
+
+    assert_ne!(made, tree);
+    assert_eq!(git(&made, &["rev-parse", "HEAD^"]), theirs);
+    assert!(made.join("COLLEAGUE.md").exists());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].1, ours);
+    assert!(matches!((reset, ready), (Some(reset), Some(ready)) if reset < ready), "{statuses:?}");
+
+    let (reset, ready) = (statuses[reset.unwrap()], statuses[ready.unwrap()]);
+
+    assert!(reset.text.contains(&format!("the local tip is kept at {} and the branch now continues from origin's", kept[0].0)), "{}", reset.text);
+    assert_eq!(reset.data, json!({ "caughtUp": true, "diverged": true, "backup": kept[0].0, "changes": null }));
+    assert_eq!(ready.text, format!("Working tree ready: continuing branch {branch} from origin/main, reset to origin/{branch}"));
+    assert_eq!(ready.data["caughtUp"], true);
+    assert_eq!(ready.data["continued"], true);
+    assert_eq!(second.base_commit, Some(git(&clone, &["rev-parse", "origin/main"])));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_a_runner_the_uncommitted_changes_of_a_diverged_tree_are_kept_before_it_is_reset_and_no_stash_is_used() {
+    let (bench, hub, host) = unattended("takeover-diverged-dirty").await;
+    let branch = "feature/WEB-1-login-form-validation";
+    let first = carried_out_on_the_runner(&bench, &hub).await;
+    let tree = std::path::PathBuf::from(first.worktree.clone().unwrap());
+    let clone = std::path::PathBuf::from(&first.repo_path);
+    let ours = git(&tree, &["rev-parse", "HEAD"]);
+    let admin = std::path::PathBuf::from(git(&tree, &["rev-parse", "--absolute-git-dir"]));
+
+    // Left in the tree: a change to a tracked file and a file git does not know yet.
+    write(&tree, "src/login.ts", "export const limit = 7;\n");
+    write(&tree, "notes/draft.md", "not added yet\n");
+
+    let theirs = started_again_on_github(&host, branch);
+    let second = carried_out_on_the_runner(&bench, &hub).await;
+    let statuses = statuses_of(&bench, second.id).await;
+    let kept = backups_in(&clone, branch);
+    let (tip, changes) = match kept.as_slice() {
+        [tip, changes] if changes.0 == format!("{}-changes", tip.0) => (tip.clone(), changes.clone()),
+        _ => panic!("{kept:?}"),
+    };
+
+    assert_eq!(tip.1, ours);
+    assert_eq!(git(&clone, &["rev-parse", &format!("{}^", changes.0)]), ours);
+    assert_eq!(git(&clone, &["show", &format!("{}:src/login.ts", changes.0)]), "export const limit = 7;");
+    assert_eq!(git(&clone, &["show", &format!("{}:notes/draft.md", changes.0)]), "not added yet");
+    assert_eq!(git(&clone, &["show", &format!("{}:agent-notes/WEB-1.md", changes.0)]), git(&clone, &["show", &format!("{ours}:agent-notes/WEB-1.md")]));
+    // The tree is origin's: the change undone, the untracked file gone, no stash and no index of
+    // the backup left behind.
+    assert_eq!(git(&tree, &["rev-parse", "HEAD^"]), theirs);
+    assert_eq!(std::fs::read_to_string(tree.join("src/login.ts")).unwrap(), "export const limit = 5;\n");
+    assert!(!tree.join("notes/draft.md").exists());
+    assert_eq!(git(&clone, &["for-each-ref", "refs/stash"]), "");
+    assert!(
+        !std::fs::read_dir(&admin).unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with("teamhub-backup-index")),
+        "{admin:?}"
+    );
+    assert!(
+        statuses.iter().any(|text| text.starts_with(&format!("Branch {branch} had diverged from origin/{branch}"))
+            && text.contains(&format!("kept at {}, the tree's uncommitted changes at {},", tip.0, changes.0))),
+        "{statuses:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_a_runner_a_thread_resumed_in_its_own_tree_whose_branch_has_diverged_is_never_reset() {
+    let (bench, hub, host) = unattended("resume-diverged-runner").await;
+    let branch = "feature/WEB-1-login-form-validation";
+    let first = carried_out_on_the_runner(&bench, &hub).await;
+    let tree = std::path::PathBuf::from(first.worktree.clone().unwrap());
+    let clone = std::path::PathBuf::from(&first.repo_path);
+    let ours = git(&tree, &["rev-parse", "HEAD"]);
+    let theirs = started_again_on_github(&host, branch);
+    let again = resumed(&bench, first.id).await;
+    let statuses = statuses_of(&bench, first.id).await;
+    let diverged = format!(
+        "Branch {branch} has diverged from origin/{branch} (the tree is at {}, origin's at {}); nothing was reset, and this thread continues from the tree as it is",
+        &ours[..12],
+        &theirs[..12]
+    );
+
+    // The thread's own work stays under it: the turn ran on its commit, nothing was backed up.
+    assert_eq!(git(&tree, &["rev-parse", "HEAD^"]), ours);
+    assert!(!tree.join("COLLEAGUE.md").exists());
+    assert!(backups_in(&clone, branch).is_empty());
+    assert_eq!((again.worktree, again.base_commit), (first.worktree, first.base_commit));
+    assert!(statuses.iter().any(|text| text.starts_with(&diverged)), "{statuses:?}");
+}
+
 /// Says something to a thread at rest in its own tree, and waits for the turn that starts.
 async fn resumed(bench: &Bench, id: i64) -> hub_desktop_core::model::Thread {
     let turns = bench.thread(id).await.turns;

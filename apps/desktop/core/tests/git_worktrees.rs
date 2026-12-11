@@ -54,9 +54,9 @@ fn a_new_branch_starts_from_the_named_base_only_when_the_clone_has_fetched_it() 
     run(&repo.clone, &["push", "origin", "HEAD:refs/heads/develop"]);
     run(&repo.clone, &["fetch", "origin"]);
 
-    let named = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/a"), "feature/WEB-1", Some("develop")).unwrap();
-    let unknown = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/b"), "feature/WEB-2", Some("release")).unwrap();
-    let unusable = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/c"), "feature/WEB-3", Some("--all")).unwrap();
+    let named = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/a"), "feature/WEB-1", Some("develop"), git::OnDiverged::Refuse).unwrap();
+    let unknown = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/b"), "feature/WEB-2", Some("release"), git::OnDiverged::Refuse).unwrap();
+    let unusable = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/c"), "feature/WEB-3", Some("--all"), git::OnDiverged::Refuse).unwrap();
 
     assert_eq!(named.base, "origin/develop");
     assert_eq!(unknown.base, "origin/main");
@@ -83,9 +83,9 @@ fn a_continued_branch_keeps_the_base_it_left_not_the_one_named_now() {
     run(&repo.clone, &["checkout", "-q", "main"]);
     run(&repo.clone, &["fetch", "-q", "origin"]);
 
-    let main_born = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/a"), "feature/WEB-1-from-main", Some("develop")).unwrap();
+    let main_born = git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/a"), "feature/WEB-1-from-main", Some("develop"), git::OnDiverged::Refuse).unwrap();
     let develop_born =
-        git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/b"), "feature/WEB-2-from-develop", Some("develop")).unwrap();
+        git::create_worktree_from(&repo.clone, &repo.root.path().join("trees/b"), "feature/WEB-2-from-develop", Some("develop"), git::OnDiverged::Refuse).unwrap();
 
     assert!(main_born.continued && develop_born.continued);
     assert_eq!((main_born.base.as_str(), main_born.base_commit.clone()), ("origin/main", run(&repo.clone, &["rev-parse", "origin/main"])));
@@ -566,6 +566,159 @@ fn a_local_branch_that_has_diverged_from_origin_is_refused_and_never_reset() {
     assert!(refused.contains(&mine[..12]) && refused.contains(&theirs[..12]), "{refused}");
     assert!(!tree.exists());
     assert_eq!(run(&repo.clone, &["rev-parse", &format!("refs/heads/{branch}")]), mine);
+}
+
+/// The backups of `branch` that a reset to origin's left, as ref name and commit.
+fn backups(clone: &Path, branch: &str) -> Vec<(String, String)> {
+    run(clone, &["for-each-ref", "--format=%(refname) %(objectname)", &format!("refs/teamhub/backup/{branch}/")])
+        .lines()
+        .filter_map(|line| line.split_once(' ').map(|(name, commit)| (name.to_string(), commit.to_string())))
+        .collect()
+}
+
+#[test]
+fn a_local_branch_that_has_diverged_from_origin_is_backed_up_and_reset_to_origin_when_nobody_is_at_the_runner() {
+    let repo = repo("continue-diverged-reset");
+    let other = colleague(&repo);
+    let branch = "feature/WEB-10";
+    let mine = local_commit(&repo.clone, branch, "mine.md");
+    let theirs = push_commit(&other, branch, "theirs.md");
+
+    git::fetch_within(&repo.clone, None, FETCH_LIMIT).unwrap();
+
+    // The desktop app still refuses it, and keeps nothing aside.
+    let tree = repo.root.path().join("trees/a");
+    let refused = git::create_worktree_from(&repo.clone, &tree, branch, None, git::OnDiverged::Refuse).unwrap_err().to_string();
+
+    assert!(refused.contains("diverged"), "{refused}");
+    assert!(backups(&repo.clone, branch).is_empty());
+
+    let made = git::create_worktree_from(&repo.clone, &tree, branch, None, git::OnDiverged::BackUpAndReset).unwrap();
+    let kept = backups(&repo.clone, branch);
+    let reset = made.reset.clone().unwrap();
+
+    assert!(made.continued && !made.caught_up);
+    assert_eq!((reset.ours.as_str(), reset.theirs.as_str(), reset.changes), (mine.as_str(), theirs.as_str(), None));
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0], (reset.backup.clone(), mine.clone()));
+    assert!(reset.backup.starts_with(&format!("refs/teamhub/backup/{branch}/")), "{}", reset.backup);
+    assert_eq!(run(&repo.clone, &["rev-parse", &format!("refs/heads/{branch}")]), theirs);
+    assert_eq!(run(&made.path, &["rev-parse", "HEAD"]), theirs);
+    assert!(made.path.join("theirs.md").exists() && !made.path.join("mine.md").exists());
+    assert_eq!(run(&repo.clone, &["show", &format!("{}:mine.md", reset.backup)]), "mine.md");
+    assert_eq!(made.base_commit, run(&repo.clone, &["rev-parse", "origin/main"]));
+}
+
+#[test]
+fn a_diverged_branch_checked_out_in_the_main_clone_is_not_reset_and_the_refusal_names_the_clone() {
+    let repo = repo("continue-diverged-checked-out");
+    let other = colleague(&repo);
+    let branch = "feature/WEB-13";
+
+    run(&repo.clone, &["checkout", "-q", "-b", branch]);
+    write(&repo.clone, "mine.md", "mine\n");
+    run(&repo.clone, &["add", "--all"]);
+    run(&repo.clone, &["commit", "-qm", "Not pushed"]);
+    write(&repo.clone, "src/login.ts", "export const limit = 99; // my own unfinished work\n");
+
+    let before = fingerprint(&repo.clone);
+
+    push_commit(&other, branch, "theirs.md");
+    git::fetch_within(&repo.clone, None, FETCH_LIMIT).unwrap();
+
+    let tree = repo.root.path().join("trees/a");
+    let refused = git::create_worktree_from(&repo.clone, &tree, branch, None, git::OnDiverged::BackUpAndReset).unwrap_err().to_string();
+    let clone = run(&repo.clone, &["rev-parse", "--show-toplevel"]);
+
+    assert!(refused.contains("diverged"), "{refused}");
+    assert!(refused.contains(&format!("checked out in {clone}")), "{refused}");
+    assert!(refused.contains("has to be removed"), "{refused}");
+    assert!(!tree.exists());
+    assert_eq!(fingerprint(&repo.clone), before);
+    assert_eq!(run(&repo.clone, &["rev-parse", &format!("refs/heads/{branch}")]), before.0);
+    assert!(backups(&repo.clone, branch).is_empty());
+}
+
+/// A working tree of `branch`, made from main, with a commit `prepare` leaves in it that origin
+/// never gets; the commit.
+fn tree_with_a_local_commit(repo: &Repo, branch: &str, prepare: impl FnOnce(&Path)) -> (PathBuf, String) {
+    let tree = repo.root.path().join("trees/a");
+
+    git::create_worktree(&repo.clone, &tree, branch).unwrap();
+    prepare(&tree);
+    run(&tree, &["add", "--all"]);
+    run(&tree, &["commit", "-qm", "Not pushed"]);
+
+    let ours = run(&tree, &["rev-parse", "HEAD"]);
+
+    (tree, ours)
+}
+
+/// The reset of a tree at rest whose branch has diverged, on a runner nobody sits at.
+fn reset_on_a_runner(repo: &Repo, tree: &Path, branch: &str) -> git::ResetToOrigin {
+    git::fetch_within(&repo.clone, None, FETCH_LIMIT).unwrap();
+
+    match git::catch_up_tree(&repo.clone, tree, branch, git::OnDiverged::BackUpAndReset).unwrap() {
+        git::TreeCatchUp::ResetToOrigin(reset) => reset,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn on_a_runner_an_ignored_file_that_origin_tracks_is_backed_up_before_the_reset_overwrites_it() {
+    let repo = repo("reset-ignored-tracked");
+    let other = colleague(&repo);
+    let branch = "feature/WEB-14";
+    let (tree, _) = tree_with_a_local_commit(&repo, branch, |tree| write(tree, "mine.md", "mine\n"));
+
+    // Ignored in this clone only, so origin's branch can track it; git sees no change in the tree.
+    write(&repo.clone, ".git/info/exclude", ".env\n");
+    write(&tree, ".env", "LOCAL-SECRET\n");
+    assert_eq!(run(&tree, &["status", "--porcelain", "--untracked-files=all"]), "");
+
+    let theirs = push_commit(&other, branch, ".env");
+    let reset = reset_on_a_runner(&repo, &tree, branch);
+    let changes = reset.changes.clone().expect("the ignored file is backed up");
+
+    assert_eq!(run(&repo.clone, &["show", &format!("{changes}:.env")]), "LOCAL-SECRET");
+    assert_eq!(run(&tree, &["rev-parse", "HEAD"]), theirs);
+    assert_eq!(std::fs::read_to_string(tree.join(".env")).unwrap(), ".env\n");
+}
+
+#[test]
+fn on_a_runner_files_the_tree_ignores_stay_after_the_reset_and_a_file_staged_by_force_is_backed_up() {
+    let repo = repo("reset-ignored-rules");
+    let other = colleague(&repo);
+    let branch = "feature/WEB-15";
+    let (tree, _) = tree_with_a_local_commit(&repo, branch, |tree| write(tree, ".gitignore", "kept.secret\n*.local\n"));
+
+    // One rule only in the tree's uncommitted .gitignore, files under both rules, and an ignored
+    // file staged by force that was never committed. Origin's branch ignores none of them.
+    write(&tree, ".gitignore", "kept.secret\n*.local\ndraft.secret\n");
+    write(&tree, "kept.secret", "KEPT\n");
+    write(&tree, "draft.secret", "DRAFT\n");
+    write(&tree, "x.local", "forced\n");
+    run(&tree, &["add", "--force", "x.local"]);
+    // A change of the same size, likely in the second the index was written: only the index's
+    // own time tells git to read the file again, so its copy must keep that time.
+    write(&tree, "src/login.ts", "export const limit = 7;\n");
+    std::thread::sleep(Duration::from_millis(1100));
+
+    let theirs = push_commit(&other, branch, "theirs.md");
+    let reset = reset_on_a_runner(&repo, &tree, branch);
+    let changes = reset.changes.clone().expect("the tree had changes");
+
+    assert_eq!(run(&tree, &["rev-parse", "HEAD"]), theirs);
+    assert_eq!(run(&repo.clone, &["show", &format!("{changes}:x.local")]), "forced");
+    assert_eq!(run(&repo.clone, &["show", &format!("{changes}:src/login.ts")]), "export const limit = 7;");
+    assert_eq!(run(&repo.clone, &["show", &format!("{changes}:.gitignore")]), "kept.secret\n*.local\ndraft.secret");
+    assert!(!tree.join("x.local").exists());
+    // Untracked files were removed under the rules the tree had, so what it ignored stays, now
+    // untracked under origin's rules.
+    assert_eq!(std::fs::read_to_string(tree.join("kept.secret")).unwrap(), "KEPT\n");
+    assert_eq!(std::fs::read_to_string(tree.join("draft.secret")).unwrap(), "DRAFT\n");
+    assert_eq!(run(&tree, &["status", "--porcelain", "--untracked-files=all"]), "?? draft.secret\n?? kept.secret");
+    assert_eq!(reset.clean_failed, None);
 }
 
 #[test]
