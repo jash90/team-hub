@@ -12,7 +12,8 @@
 #
 # The build jobs only read the repository. One job, at the end and only for a tag, may write
 # releases. Nothing here needs a secret: without the Apple secrets the macOS app is signed
-# ad hoc, and the Windows installer is not signed.
+# ad hoc, and the Windows installer is not signed; without TAURI_SIGNING_PRIVATE_KEY the
+# release has no update files and no latest.json, so the apps it replaces cannot update to it.
 #
 # An installer does not carry the Claude Agent SDK: the app fetches it with npm on the
 # person's computer when it first starts. The build legs try exactly that on what they built.
@@ -70,6 +71,10 @@ jobs:
         run: |
           version=$(node apps/desktop/scripts/check-version.mjs "$ASKED" | tee /dev/stderr | tail -n 1)
           echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # The script that writes latest.json at the end, tried before the builds.
+      - name: The updater manifest's tests
+        run: node --test apps/desktop/scripts/updater-manifest.test.mjs
 
   app:
     name: App · ${{ matrix.label }}
@@ -179,6 +184,39 @@ jobs:
             echo "::notice::No Apple signing secrets: the app gets an ad-hoc signature, and macOS will ask the person to allow it."
           fi
 
+      # Optional too. With the updater's private key (made with `tauri signer generate`; its
+      # public half is plugins.updater.pubkey in tauri.conf.json) Tauri signs an update file
+      # for each system: the macOS .app.tar.gz, the Windows installer, the AppImage. Without
+      # it `tauri build` stops with "A public key has been found, but no private key", so the
+      # build is told to make no update files (src-tauri/no-updater-artifacts.json) and the
+      # release gets no latest.json: a fork without the secret still builds.
+      - name: Update signing, when the repository has the key
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          pass_on() {
+            {
+              echo "$1<<__TEAM_HUB_VALUE__"
+              printf '%s\n' "$2"
+              echo "__TEAM_HUB_VALUE__"
+            } >> "$GITHUB_ENV"
+          }
+
+          if [ -n "$KEY" ]; then
+            pass_on TAURI_SIGNING_PRIVATE_KEY "$KEY"
+
+            if [ -n "$KEY_PASSWORD" ]; then
+              pass_on TAURI_SIGNING_PRIVATE_KEY_PASSWORD "$KEY_PASSWORD"
+            fi
+
+            echo "Signing the update files with the updater key."
+          else
+            # A path relative to apps/desktop, where the action runs the Tauri command line.
+            echo "UPDATER_CONFIG=--config src-tauri/no-updater-artifacts.json" >> "$GITHUB_ENV"
+            echo "::notice::No TAURI_SIGNING_PRIVATE_KEY: no update files are made, and the release will have no latest.json."
+          fi
+
       # Builds only: no tag or release is given to the action, so it uploads nothing and
       # needs no token. `npm run tauri` is the script in apps/desktop/package.json; the action
       # runs `npm run tauri build -- <args>` there, and what follows the second `--` is for cargo.
@@ -187,14 +225,14 @@ jobs:
         with:
           projectPath: apps/desktop
           tauriScript: npm run tauri
-          args: --target ${{ matrix.target }} -- --locked
+          args: --target ${{ matrix.target }} ${{ env.UPDATER_CONFIG }} -- --locked
 
       - name: Collect the installers
         run: |
           bundle="apps/desktop/src-tauri/target/$TARGET/release/bundle"
           mkdir -p dist
 
-          # take <folder> <pattern> <ending>: exactly one such installer, under the release's name.
+          # take <folder> <pattern> <ending>: exactly one such file, under the release's name.
           take() {
             count=$(find "$bundle/$1" -maxdepth 1 -type f -name "$2" | wc -l | tr -d ' ')
 
@@ -219,6 +257,28 @@ jobs:
               take rpm '*.rpm' .rpm
               take appimage '*.AppImage' .AppImage
               ;;
+          esac
+
+          # The update file's signature, where the build signed one (see "Update signing"
+          # above), and on macOS the update file itself. The Windows installer and the AppImage
+          # taken above are their systems' update files; the .deb and .rpm are not offered.
+          # signed <folder> <file pattern> <ending> [file]: with "file", the update file too.
+          signed() {
+            if [ -n "$(find "$bundle/$1" -maxdepth 1 -type f -name "$2.sig")" ]; then
+              if [ "${4:-}" = file ]; then
+                take "$1" "$2" "$3"
+              fi
+
+              take "$1" "$2.sig" "$3.sig"
+            else
+              echo "::notice::No signed update file ($2.sig) in $bundle/$1: this system gets no entry in latest.json."
+            fi
+          }
+
+          case "$RUNNER_OS" in
+            macOS) signed macos '*.app.tar.gz' .app.tar.gz file ;;
+            Windows) signed nsis '*-setup.exe' -setup.exe ;;
+            Linux) signed appimage '*.AppImage' .AppImage ;;
           esac
 
           ls -l dist
@@ -369,18 +429,39 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      # For the release notes.
+      # For the release notes, and the script that writes latest.json.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: apps/desktop/RELEASE_NOTES.md
+          sparse-checkout: |
+            apps/desktop/RELEASE_NOTES.md
+            apps/desktop/scripts/updater-manifest.mjs
           sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: desktop-*
           merge-multiple: true
           path: dist
+
+      # What the installed apps read to update themselves: GitHub serves it as
+      # releases/latest/download/latest.json once this release is published and marked latest.
+      # Only systems whose update file came with its signature are listed; with none, none.
+      - name: The updater manifest (latest.json)
+        run: |
+          status=0
+          node apps/desktop/scripts/updater-manifest.mjs dist "$VERSION" "$GH_REPO" || status=$?
+
+          case "$status" in
+            0) cat dist/latest.json ;;
+            3) echo "::warning::This release has no latest.json: the apps it replaces cannot update to it by themselves." ;;
+            *) exit "$status" ;;
+          esac
 
       - name: Checksums
         working-directory: dist
@@ -403,6 +484,13 @@ jobs:
             fi
 
             gh release upload "$TAG" dist/* --clobber
+
+            # A latest.json of an earlier run, signed then, would offer files this run replaced.
+            if [ ! -f dist/latest.json ] && gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx latest.json; then
+              gh release delete-asset "$TAG" latest.json --yes
+              echo "Deleted the draft's latest.json of an earlier run."
+            fi
+
             gh release edit "$TAG" --draft --title "$title" --notes-file "$notes"
           else
             gh release create "$TAG" dist/* --draft --verify-tag --title "$title" --notes-file "$notes"

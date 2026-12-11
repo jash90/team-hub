@@ -17,15 +17,15 @@ web shows. See [`docs/agent-runs.md`](../../docs/agent-runs.md) and
 core/        hub-desktop-core: everything that is not a window. No Tauri; shares hub-core with the server.
              Also the `hub` command line, the fake agent and the development server.
 src-tauri/   The window: one command that forwards to the core, the tray, notifications, window state,
-             and the two webviews the window holds (`src/stage.rs`).
+             the two webviews the window holds (`src/stage.rs`), and updates (`src/update.rs`).
 ui/          The app's own interface: threads, decisions, repositories, settings. React, TypeScript,
              Vite. Polish and English, light and dark. The tracker is not here: it is the server's.
 sidecar/     Node helper that runs one agent turn through the Claude Agent SDK, JSON lines on stdin/stdout
              (the contract: docs/sidecar-protocol.md); the protocol loop and the tracker's tools are
              engine-neutral, the SDK engine is claude-code.ts; launch.mjs starts it from the agent
              runtime an installed app fetched.
-scripts/     The end-to-end check against a real server; the icon generator; the release's version check
-             and its check of what was packaged.
+scripts/     The end-to-end check against a real server; the icon generator; the release's version check,
+             its check of what was packaged, and the writer of its latest.json (updater-manifest.mjs).
 ```
 
 ## Download
@@ -58,6 +58,10 @@ cd apps/desktop
 npm ci && npm ci --prefix ui
 npm run build          # → src-tauri/target/release/bundle/
 ```
+
+Without the updater's private key in `TAURI_SIGNING_PRIVATE_KEY` that build stops with "A public
+key has been found, but no private key". Build without update files instead:
+`npm run build -- --config src-tauri/no-updater-artifacts.json` (see [Updates](#updates)).
 
 Nothing has to be installed in `sidecar` for that: an installer carries the helper's source
 and no `node_modules`. Released installers are built by GitHub Actions: see
@@ -151,6 +155,34 @@ The code is `src-tauri/src/runtime.rs` (no Tauri in it; `rustc --edition 2021 --
 src-tauri/src/runtime.rs` runs its tests), the dialogs are in `src-tauri/src/main.rs`, and
 `sidecar/launch.mjs` is what the core is given as the helper: it runs the helper from the
 runtime, or answers the thread with the reason why it cannot.
+
+## Updates
+
+The app updates itself from the newest **published** release of this repository, never a draft.
+It reads `latest.json` from the release GitHub marks *Latest*
+(`https://github.com/jash90/team-hub/releases/latest/download/latest.json`,
+`plugins.updater.endpoints` in `src-tauri/tauri.conf.json`), through Tauri's updater plugin
+(`src-tauri/src/update.rs`).
+
+- It looks once when it starts, quietly (a failure is only logged), and when asked: Settings →
+  Updates → *Check for updates*, or the tray menu's *Check for updates*. A development build does
+  not look at start.
+- Only a version newer than the running one is offered: a notice at the top of the window
+  ("TeamHub 0.7.2 is available", the release's line and a link to its page), which *Later* puts
+  away until the app starts again, and the same in Settings.
+- Nothing is installed without a click on *Update*. The app then downloads the update file for
+  its system, checks its signature against the public key in `tauri.conf.json`
+  (`plugins.updater.pubkey`), stops the threads that work (as Quit does), installs it and
+  restarts. The download's progress shows under the button. The signature is the check: the
+  app does not read `SHA256SUMS`.
+- Which copies update themselves: the macOS app (the `.app` in `/Applications` is replaced; a
+  copy that cannot be written to says so), Windows (the NSIS installer runs in its passive mode
+  and starts the new version), and on Linux the **AppImage** (the file `APPIMAGE` names is
+  replaced). An app installed from the `.deb` or `.rpm` belongs to the system's package manager:
+  it only says that a new version exists, with a link to the release to download the package from.
+- Updating needs a release built with the signing key (see [Releasing](#releasing)). A release
+  without `latest.json` is not offered, and the check by hand says so. Versions before 0.7.1 have
+  no updater: they are updated by installing the new release over them once.
 
 ## The window: the tracker and the panel
 
@@ -522,11 +554,11 @@ What the workflow builds, each on the system it is for:
 
 | Job | Runner | Result |
 |---|---|---|
-| App · macos-arm64, macos-x64 | `macos-latest`, one build per architecture | `.dmg` |
-| App · windows-x64 | `windows-latest` | NSIS `-setup.exe`, installed per user |
-| App · linux-x64 | `ubuntu-22.04` | `.deb`, `.rpm`, `.AppImage` |
+| App · macos-arm64, macos-x64 | `macos-latest`, one build per architecture | `.dmg`; with the updater key the `.app.tar.gz` and its `.sig` |
+| App · windows-x64 | `windows-latest` | NSIS `-setup.exe`, installed per user; with the key its `.sig` |
+| App · linux-x64 | `ubuntu-22.04` | `.deb`, `.rpm`, `.AppImage`; with the key the AppImage's `.sig` |
 | hub · the same four | the same | `hub-…tar.gz`, `hub-…zip` |
-| Draft the release | `ubuntu-latest`, the only job that may write | `SHA256SUMS`, the draft |
+| Draft the release | `ubuntu-latest`, the only job that may write | `latest.json`, `SHA256SUMS`, the draft |
 
 **What an installer carries.** The window, the interface, and under its resources the helper
 without its dependencies: `sidecar/launch.mjs`, `sidecar/src`, `sidecar/package.json` and
@@ -536,7 +568,31 @@ Settings → Node command) from the `PATH` of the person's shell, and says so in
 start when there is none or it is older than 22.18. The helper's share of an installer was
 385 MB (190 MB packed) while the SDK was inside; no installer was built yet to weigh as a
 whole. There is no `.msi`: add `"msi"` to `bundle.targets` in `tauri.conf.json` to get one.
-There is no updater.
+
+**Update files and `latest.json`.** With the repository secret `TAURI_SIGNING_PRIVATE_KEY` (and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, when the key has one) each build signs an update file for its
+system (`bundle.createUpdaterArtifacts`): the macOS `.app.tar.gz` (released as
+`team-hub-desktop-<version>-macos-<arch>.app.tar.gz`), the Windows `-setup.exe` and the
+`.AppImage`, each with its `.sig`. The draft job (and the draft-from-a-run workflow) then writes
+`latest.json` with `scripts/updater-manifest.mjs`: the version from the tag, a line linking to the
+release, the publishing time, and for each system that has both its file and its signature
+(`darwin-aarch64`, `darwin-x86_64`, `windows-x86_64`, `linux-x86_64`) the file's download URL and
+the signature's text; one incomplete entry would make the updater reject the whole file. These
+files, `latest.json` included, are in `SHA256SUMS` and are uploaded with the rest. Without the
+secret (a fork, say) a build makes no update files (`--config src-tauri/no-updater-artifacts.json`,
+because `tauri build` stops when the public key is configured and the private key is not), the
+draft has no `latest.json`, and the logs say so; the release is otherwise the same. A draft that
+got a `latest.json` from an earlier run loses it when a run without the key replaces its files.
+
+**The updater's key.** A minisign key pair made with `tauri signer generate`. The private key and
+its password are only the two repository secrets; the public key is `plugins.updater.pubkey` in
+`src-tauri/tauri.conf.json`, and every installed app trusts that key alone. Losing the private
+key, or changing the key pair, means the apps already installed reject every later update:
+their users install the next release by hand once, and update from it after that. A fork that
+wants its own updates sets its own key pair and its own `plugins.updater.endpoints`. Publishing
+the draft with *Set as the latest release* (GitHub's default) is what offers it: GitHub's
+"latest" is the newest published release that is neither a draft nor a pre-release, and the
+apps read that one's `latest.json`.
 
 **The workflow tries what it built, as far as a build machine can.** After packaging,
 `scripts/check-packaged.mjs` does what a first start does, on the unpacked `.deb`, the
@@ -567,7 +623,7 @@ Once a system is signed, take its "not signed" paragraph out of the notes.
 
 **What the repository needs.** GitHub Actions enabled, with third-party actions allowed
 (`tauri-apps/tauri-action`, `Swatinem/rust-cache`; every action is pinned to a commit). No
-secret. The workflow asks for its own permissions, read everywhere and
+secret is required; `TAURI_SIGNING_PRIVATE_KEY` is what lets the installed apps update. The workflow asks for its own permissions, read everywhere and
 `contents: write` for the one job that drafts the release, so the repository's default
 workflow permissions can stay read-only.
 

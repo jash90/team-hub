@@ -8,6 +8,7 @@
 mod environment;
 mod runtime;
 mod stage;
+mod update;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -130,11 +131,13 @@ fn forward_events(app: AppHandle, desktop: &Desktop) {
 fn tray(app: &AppHandle, fetches: bool) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open TeamHub", true, None::<&str>)?;
     let runtime = MenuItem::with_id(app, "runtime", "Download the agent runtime", true, None::<&str>)?;
+    let updates = MenuItem::with_id(app, "updates", "Check for updates", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit (stops working threads)", true, None::<&str>)?;
-    let menu = if fetches { Menu::with_items(app, &[&open, &runtime, &quit])? } else { Menu::with_items(app, &[&open, &quit])? };
+    let menu = if fetches { Menu::with_items(app, &[&open, &runtime, &updates, &quit])? } else { Menu::with_items(app, &[&open, &updates, &quit])? };
     let mut builder = TrayIconBuilder::with_id("main").tooltip(TITLE).menu(&menu).on_menu_event(|app, event| match event.id.as_ref() {
         "open" => show_window(app),
         "runtime" => fetch_runtime(app, true),
+        "updates" => update::look_from_tray(app),
         "quit" => {
             let app = app.clone();
 
@@ -409,6 +412,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let paths = Paths::from_env()?;
 
@@ -445,8 +449,10 @@ fn main() {
                 background: AtomicBool::new(false),
             });
             app.manage(stage::Stage::default());
+            app.manage(update::Updates::default());
             stage::open_window(app.handle(), TITLE)?;
             tray(app.handle(), fetches)?;
+            update::look_at_start(app.handle());
 
             let connecting = app.handle().clone();
 
@@ -482,7 +488,10 @@ fn main() {
             stage::web_go,
             stage::web_set,
             stage::web_forget,
-            stage::sign_in
+            stage::sign_in,
+            update::update_offered,
+            update::update_check,
+            update::update_install
         ])
         .run(context)
         .expect("the team-hub desktop app could not start");

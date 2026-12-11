@@ -19,6 +19,27 @@ export const polish: Record<string, string> = {
   // my work
   All: 'Wszystko',
 
+  // updates (views/updates.tsx)
+  Updates: 'Aktualizacje',
+  'TeamHub looks for a newer published release when it starts and when you ask, and installs it only when you click Update. The update is checked against TeamHub’s signing key, then the app restarts; threads that are working stop, as when you quit.':
+    'TeamHub szuka nowszego opublikowanego wydania przy starcie i na Twoją prośbę, a instaluje je dopiero po kliknięciu Aktualizuj. Aktualizacja jest sprawdzana kluczem podpisu TeamHuba, po czym aplikacja uruchamia się ponownie; pracujące wątki zatrzymują się, jak przy zamknięciu.',
+  'This is TeamHub {version}.': 'To jest TeamHub {version}.',
+  'Check for updates': 'Sprawdź aktualizacje',
+  'Looking…': 'Szukam…',
+  'TeamHub {version} is the newest version.': 'TeamHub {version} to najnowsza wersja.',
+  'TeamHub {version} is available': 'Dostępny jest TeamHub {version}',
+  'you have {version}': 'masz {version}',
+  'Updates are looked for inside the app.': 'Aktualizacji szuka się w aplikacji.',
+  'TeamHub was installed here from a .deb or .rpm package, which your system’s package manager updates: download the new package from the release page.':
+    'TeamHub jest tu zainstalowany z pakietu .deb lub .rpm, który aktualizuje menedżer pakietów systemu: pobierz nowy pakiet ze strony wydania.',
+  Update: 'Aktualizuj',
+  'Open the release page': 'Otwórz stronę wydania',
+  Later: 'Później',
+  'Downloading the update: {done} of {total} MB': 'Pobieranie aktualizacji: {done} z {total} MB',
+  'Downloading the update…': 'Pobieranie aktualizacji…',
+  'Installing the update; TeamHub restarts when it is done.': 'Instaluję aktualizację; TeamHub uruchomi się ponownie, gdy skończę.',
+  'The update could not be installed.': 'Nie udało się zainstalować aktualizacji.',
+
   // connecting
   'Connect to your TeamHub': 'Połącz ze swoim TeamHubem',
   'Sign in with the account you use in the browser. The password goes to your server and is kept nowhere; the app gets a token of its own, in the keychain of this computer.':
