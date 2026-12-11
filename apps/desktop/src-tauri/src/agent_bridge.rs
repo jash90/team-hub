@@ -252,13 +252,17 @@ pub fn script(op: &Op) -> Option<(String, Duration)> {
     })
 }
 
+/// What `program` evaluates to once it started.
+const STARTED: &str = "started";
+
 /// The whole script sent to the webview: the helpers, then `body` started, its outcome kept
-/// under `id` as JSON. It says `true` at once when it started.
+/// under `id` as JSON. It says `started` at once when it started: a string, which every
+/// platform hands over the same way.
 pub fn program(id: &str, body: &str) -> String {
     let id = Value::String(id.to_string());
 
     format!(
-        "(() => {{\n{HELPERS}\nconst results = (window.__teamHubAgentResults = window.__teamHubAgentResults || {{}});\nresults[{id}] = '';\n(async () => {{\n{body}\n}})().then(\n  (value) => {{ try {{ results[{id}] = JSON.stringify({{ ok: true, value: value === undefined ? null : value }}); }} catch (error) {{ results[{id}] = JSON.stringify({{ ok: true, value: String(value) }}); }} }},\n  (error) => {{ results[{id}] = JSON.stringify({{ ok: false, error: error instanceof Error ? error.message : String(error) }}); }},\n);\nreturn true;\n}})()"
+        "(() => {{\n{HELPERS}\nconst results = (window.__teamHubAgentResults = window.__teamHubAgentResults || {{}});\nresults[{id}] = '';\n(async () => {{\n{body}\n}})().then(\n  (value) => {{ try {{ results[{id}] = JSON.stringify({{ ok: true, value: value === undefined ? null : value }}); }} catch (error) {{ results[{id}] = JSON.stringify({{ ok: true, value: String(value) }}); }} }},\n  (error) => {{ results[{id}] = JSON.stringify({{ ok: false, error: error instanceof Error ? error.message : String(error) }}); }},\n);\nreturn '{STARTED}';\n}})()"
     )
 }
 
@@ -269,6 +273,11 @@ pub fn poll(id: &str) -> String {
     format!(
         "(() => {{ const results = window.__teamHubAgentResults; const outcome = results ? results[{id}] : undefined; if (outcome === undefined) {{ return 'gone'; }} if (outcome) {{ delete results[{id}]; }} return outcome; }})()"
     )
+}
+
+/// Whether what the webview said to `program` is that it started.
+pub fn started(raw: &str) -> bool {
+    serde_json::from_str::<Value>(raw).is_ok_and(|said| said == STARTED)
 }
 
 /// What the webview said to `poll`: None while the script runs.
@@ -324,7 +333,7 @@ impl Local {
         let webview = self.interface()?;
         let id = format!("{}-{}", std::process::id(), self.next.fetch_add(1, Ordering::SeqCst));
 
-        if evaluate(&webview, program(&id, body))? != "true" {
+        if !started(&evaluate(&webview, program(&id, body))?) {
             return Err("The script did not start: it does not parse, or the interface is still loading.".to_string());
         }
 
@@ -623,8 +632,17 @@ mod tests {
         assert!(program.contains(r#"results["7-\"1"] = '';"#), "{program}");
         assert!(program.contains("\nreturn 2;\n"), "the body is on lines of its own, so a comment on its last line ends there");
         assert!(program.contains("window.__teamHubAgent"), "the helpers come along");
-        assert!(program.trim_end().ends_with("return true;\n})()"));
+        assert!(program.trim_end().ends_with("return 'started';\n})()"));
         assert!(poll("7-\"1").contains(r#"results["7-\"1"]"#));
+    }
+
+    #[test]
+    fn a_script_started_only_when_the_webview_says_so() {
+        assert!(started(r#""started""#));
+        // A script that does not parse: nothing (WebKit) or null (WebView2).
+        assert!(!started(""));
+        assert!(!started("null"));
+        assert!(!started("true"));
     }
 
     #[test]

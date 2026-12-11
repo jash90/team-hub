@@ -570,6 +570,12 @@ mod tests {
         for (name, script) in naming {
             assert!(script.starts_with("tauri dev ") && !script.contains("--release"), "the script {name} builds the bridge into something that is not a debug run: {script}");
         }
+
+        // The module is compiled only into debug builds, and a release that names the feature stops.
+        let source = include_str!("main.rs");
+
+        assert!(source.contains("#[cfg(all(feature = \"agent-bridge\", not(debug_assertions)))]\ncompile_error!("), "the release guard is in place");
+        assert!(source.contains("#[cfg(all(debug_assertions, feature = \"agent-bridge\"))]\nmod agent_bridge;"), "the module is debug-only");
     }
 
     /// TEAM-117: until a fetch has ended, the core may still be looking for the Codex helper the

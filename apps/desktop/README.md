@@ -521,7 +521,12 @@ For Claude Code or Codex, say in the prompt (or in `CLAUDE.md` / `AGENTS.md`) th
 with `npm run tauri:agent` and is driven with `npm run -s agent -- <command>` from
 `apps/desktop`; `npm run -s agent -- --help` lists the commands. Both run it from their shell,
 so no MCP server is needed. Errors say what is wrong: `click` lists what is visible when
-nothing says the text asked for.
+nothing says the text asked for. Right after a launch or a reload, `wait <text>` before the
+first click: a script sent while the interface is still loading is refused as not taken up,
+and may still run once the page is there, so do not simply send it again.
+
+`scripts/agent-bridge-e2e.sh` runs all of this against a real server it starts itself, on Linux
+under Xvfb: it is the check that the bridge keeps working once the tracker is shown.
 
 How it is kept to debug builds and to the person at the computer:
 
@@ -530,7 +535,8 @@ How it is kept to debug builds and to the person at the computer:
   test checks that the default features, `tauri.conf.json` and the release workflows never
   name it.
 - It listens on 127.0.0.1 only and answers nobody without the token of this launch, which is
-  in a file only you can read, in the state folder agent threads cannot read. A request is a
+  in a file only you can read, in the app's state folder, which a thread's sandbox keeps the
+  agent out of (where the system has a sandbox; see [The safety model](#the-safety-model-in-plain-words)). A request is a
   line of JSON; what a browser or a page of the tracker can send to a local port begins with an
   HTTP request line and is refused.
 - It acts in the app's own interface only. The tracker's webview is never driven, and no
