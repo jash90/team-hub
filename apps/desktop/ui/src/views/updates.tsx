@@ -112,7 +112,8 @@ function start(): void {
   started = true;
   updates.onFound(found);
   updates.onProgress((progress) => setState({ progress }));
-  updates.onLooked(({ current, failure }) => setState({ looked: failure ? { from: 'tray', failure } : { from: 'tray', newest: current } }));
+  // Nothing newer: the window no longer keeps an earlier offer either, so its notice goes.
+  updates.onLooked(({ current, failure }) => setState(failure ? { looked: { from: 'tray', failure } } : { offer: null, looked: { from: 'tray', newest: current } }));
   void updates
     .offered()
     .then((offer) => offer && setState({ offer }))
@@ -182,7 +183,8 @@ function Installing({ progress }: { progress: UpdateProgress }) {
 
 /** What a newer release is, and the button that installs it or the page that has it. */
 function OfferDetails({ offer, progress }: { offer: UpdateOffer; progress: UpdateProgress | null }) {
-  const busy = progress !== null && progress.phase !== 'failed';
+  // Also while a Windows app whose installer could not start waits to start again.
+  const busy = progress !== null && (progress.phase !== 'failed' || progress.restarts);
 
   return (
     <>
@@ -243,7 +245,7 @@ export function UpdateNotice() {
       // Put away for as long as this page is shown.
     }
 
-    setState({ dismissed: (offer as UpdateOffer).version });
+    setState({ dismissed: (offer as UpdateOffer).version, looked: null });
   }
 
   return (
@@ -253,6 +255,7 @@ export function UpdateNotice() {
           <strong>{t('TeamHub {version} is available', { version: offer.version })}</strong>
           <span className="muted"> · {t('you have {version}', { version: offer.current })}</span>
         </div>
+        {looked?.from === 'tray' && <LookedText looked={looked} />}
         <OfferDetails offer={offer} progress={progress} />
       </div>
       {(progress === null || progress.phase === 'failed') && <Button size="sm" variant="ghost" icon="x" onClick={later} aria-label={t('Later')} title={t('Later')} />}
