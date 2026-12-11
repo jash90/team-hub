@@ -5,6 +5,13 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// The agent bridge drives the app from outside without a password; an installed app must
+// never carry it (TEAM-121).
+#[cfg(all(feature = "agent-bridge", not(debug_assertions)))]
+compile_error!("The agent bridge is for debug builds only: build a release without `--features agent-bridge`.");
+
+#[cfg(all(debug_assertions, feature = "agent-bridge"))]
+mod agent_bridge;
 mod environment;
 mod runtime;
 mod stage;
@@ -98,7 +105,7 @@ async fn hub(app: AppHandle, webview: tauri::Webview, state: State<'_, Shell>, c
     commands::invoke(&state.desktop, &command, args.unwrap_or(Value::Null)).await
 }
 
-fn show_window(app: &AppHandle) {
+pub(crate) fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_window(stage::LOCAL) {
         let _ = window.show();
         let _ = window.unminimize();
@@ -418,6 +425,9 @@ fn main() {
 
             paths.create()?;
 
+            // Where the agent bridge of a debug build says how to reach it.
+            #[cfg(all(debug_assertions, feature = "agent-bridge"))]
+            let state = paths.state.clone();
             let node = config::load_settings(&paths)?.node_command;
             let replaced = helper_is_replaced();
             let plan = if replaced || source_tree_has_the_runtime() { None } else { planned(app.path().resource_dir().ok(), &paths) };
@@ -451,6 +461,8 @@ fn main() {
             app.manage(stage::Stage::default());
             app.manage(update::Updates::default());
             stage::open_window(app.handle(), TITLE)?;
+            #[cfg(all(debug_assertions, feature = "agent-bridge"))]
+            agent_bridge::start(app.handle(), &state);
             tray(app.handle(), fetches)?;
             update::look_at_start(app.handle());
 
@@ -522,6 +534,48 @@ mod tests {
         assert!(plan.is_ready());
 
         (Fetch { plan, node: "node".to_string(), fetching: AtomicBool::new(false), failure: Mutex::new(None) }, base)
+    }
+
+    /// TEAM-121: the agent bridge is a debug-only cargo feature. Only `npm run tauri:agent`
+    /// (a `tauri dev`) names it; the default features, the Tauri configuration and the release
+    /// workflows never do, so no installer carries it. (A release build that names it does not
+    /// compile: see the `compile_error!` at the top of this file.)
+    #[test]
+    fn no_release_build_carries_the_agent_bridge() {
+        const FEATURE: &str = "agent-bridge";
+
+        let manifest = include_str!("../Cargo.toml");
+        let default = manifest.lines().find(|line| line.trim_start().starts_with("default =")).expect("Cargo.toml lists default features");
+
+        assert!(!default.contains(FEATURE), "{default}");
+        assert!(manifest.contains(&format!("{FEATURE} = [")), "the feature is declared, so the dev script can name it");
+
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+
+        assert!(!config["build"].to_string().contains(FEATURE), "tauri.conf.json's build names no feature: {}", config["build"]);
+
+        for (name, workflow) in [
+            ("desktop-release.yml", include_str!("../../../../.github/workflows/desktop-release.yml")),
+            ("desktop-release-draft.yml", include_str!("../../../../.github/workflows/desktop-release-draft.yml")),
+        ] {
+            assert!(!workflow.contains(FEATURE), "{name} must not build the agent bridge");
+        }
+
+        let package: Value = serde_json::from_str(include_str!("../../package.json")).unwrap();
+        let naming: Vec<(&String, &str)> =
+            package["scripts"].as_object().unwrap().iter().filter_map(|(name, script)| Some((name, script.as_str()?))).filter(|(_, script)| script.split(|c: char| c.is_whitespace() || c == ',' || c == '=').any(|word| word == FEATURE)).collect();
+
+        assert!(!naming.is_empty(), "a script starts the app with the bridge");
+
+        for (name, script) in naming {
+            assert!(script.starts_with("tauri dev ") && !script.contains("--release"), "the script {name} builds the bridge into something that is not a debug run: {script}");
+        }
+
+        // The module is compiled only into debug builds, and a release that names the feature stops.
+        let source = include_str!("main.rs");
+
+        assert!(source.contains("#[cfg(all(feature = \"agent-bridge\", not(debug_assertions)))]\ncompile_error!("), "the release guard is in place");
+        assert!(source.contains("#[cfg(all(debug_assertions, feature = \"agent-bridge\"))]\nmod agent_bridge;"), "the module is debug-only");
     }
 
     /// TEAM-117: until a fetch has ended, the core may still be looking for the Codex helper the

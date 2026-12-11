@@ -17,7 +17,8 @@ web shows. See [`docs/agent-runs.md`](../../docs/agent-runs.md) and
 core/        hub-desktop-core: everything that is not a window. No Tauri; shares hub-core with the server.
              Also the `hub` command line, the fake agent and the development server.
 src-tauri/   The window: one command that forwards to the core, the tray, notifications, window state,
-             the two webviews the window holds (`src/stage.rs`), and updates (`src/update.rs`).
+             the two webviews the window holds (`src/stage.rs`), updates (`src/update.rs`), and the
+             agent bridge of debug builds (`src/agent_bridge.rs`).
 ui/          The app's own interface: threads, decisions, repositories, settings. React, TypeScript,
              Vite. Polish and English, light and dark. The tracker is not here: it is the server's.
 sidecar/     Node helper that runs one agent turn through the Claude Agent SDK, JSON lines on stdin/stdout
@@ -25,7 +26,8 @@ sidecar/     Node helper that runs one agent turn through the Claude Agent SDK, 
              engine-neutral, the SDK engine is claude-code.ts; launch.mjs starts it from the agent
              runtime an installed app fetched.
 scripts/     The end-to-end check against a real server; the icon generator; the release's version check,
-             its check of what was packaged, and the writer of its latest.json (updater-manifest.mjs).
+             its check of what was packaged, and the writer of its latest.json (updater-manifest.mjs);
+             the command line of the agent bridge (agent-bridge.mjs).
 ```
 
 ## Download
@@ -464,6 +466,104 @@ What is and is not kept apart:
 
 TypeScript types under `ui/src/bindings` are generated from the Rust ones by `cargo test`;
 types of the server come straight from `web/src/bindings`. Never edit either by hand.
+
+## Driving a debug build from an agent
+
+A debug build can be driven by Claude Code, Codex or a script, without a mouse: open a view,
+click a button, fill in a field, read what the window shows, call a command of the core. It
+is for debugging the app; an installed app has none of it.
+
+```bash
+cd apps/desktop
+npm ci && npm ci --prefix ui
+npm run tauri:agent        # `tauri dev --features agent-bridge`: the app, with the bridge
+```
+
+The terminal then says `TeamHub agent bridge: 127.0.0.1:<port>; port and token in <file>`. The
+port is one the system picks (`TEAM_HUB_AGENT_BRIDGE_PORT=4466` fixes it). The file is
+`agent-bridge.json` in the app's state folder (`state/` under `TEAM_HUB_DESKTOP_DIR`, or under
+`~/Library/Application Support/team-hub-desktop`, `~/.local/share/team-hub-desktop` or
+`%APPDATA%\team-hub-desktop`); a new launch writes a new token into it.
+
+From another terminal, or from the agent's shell (`-s` keeps npm's own lines out of the JSON):
+
+```bash
+npm run -s agent -- status                                  # which app answers
+npm run -s agent -- show                                    # the window to the front (a window behind others does not scroll)
+npm run -s agent -- snapshot                                # tabs, headings, buttons, fields and text of the view shown
+npm run -s agent -- hub connect '{"url":"https://hub.example.com","token":"…"}'   # first, when `hub status` says "hasToken": false
+npm run -s agent -- click Settings                          # by what the button says; or click 'css:<selector>'
+npm run -s agent -- fill 'Threads working at once' 2        # a field by its label, placeholder or name
+npm run -s agent -- click 'Take runs delegated on the web'  # a check box by its label (or: fill '…' false)
+npm run -s agent -- click Save
+npm run -s agent -- wait Saved                              # until the window shows "Saved" (--timeout <ms>)
+npm run -s agent -- settings '{"repositoriesFolder":"/Users/me/Projects"}'   # the repositories folder, without the folder dialog
+npm run -s agent -- invoke update_check                     # Check for updates: the offer, or null
+npm run -s agent -- hub status                              # the connection, and the runner: hub status | jq .runner
+npm run -s agent -- hub runners
+npm run -s agent -- hub check_repo '{"path":"/Users/me/Projects/web","githubRepo":"acme/web"}'
+npm run -s agent -- hub map_repo '{"projectKey":"WEB","path":"/Users/me/Projects/web","githubRepo":"acme/web"}'
+npm run -s agent -- hub clone_repo '{"projectKey":"WEB","githubRepo":"acme/web","parent":null}' --timeout 600000
+npm run -s agent -- hub start_thread '{"issueKey":"WEB-12","kind":"implement","instructions":"","model":null,"repoId":null,"branch":null}'
+npm run -s agent -- invoke web_open '{"path":"/issue/WEB-12"}'   # a page of the server in the tracker
+npm run -s agent -- eval 'document.querySelectorAll("button").length'
+```
+
+An app that is not connected to a server shows the connect view, which has no Settings button
+and none of the tabs: `hub connect` (or `hub pair_start '{"url":"…"}'`, as Connect does) comes
+first (always so with a new `TEAM_HUB_DESKTOP_DIR`). Buttons and fields are found by the text the
+window shows, so in Polish `click Ustawienia`.
+`hub <command> [json]` takes the commands and arguments of `ui/src/api.ts` (the names of
+`core/src/commands.rs`), `invoke` the window's own commands (`update_check`, `update_install`,
+`web_open`, …). Each runs the way a click runs it: from the app's own interface through Tauri,
+so the same checks apply (a thread waits for the agent runtime, the tracker's commands ask
+which webview calls). Nothing needs the native folder dialog: the repositories folder is a
+setting, and mapping or cloning a repository takes a path. A view reads the settings when it
+is shown, so open another tab and come back after `settings` changed them.
+
+For Claude Code or Codex, say in the prompt (or in `CLAUDE.md` / `AGENTS.md`) that the app runs
+with `npm run tauri:agent` and is driven with `npm run -s agent -- <command>` from
+`apps/desktop`; `npm run -s agent -- --help` lists the commands. Both run it from their shell,
+so no MCP server is needed, but the command has to reach 127.0.0.1, which Codex's sandbox does
+not allow by default, nor Claude Code's when it is turned on:
+
+- Codex: its default `workspace-write` sandbox has no network. Set `network_access = true` under
+  `[sandbox_workspace_write]` in `~/.codex/config.toml`, start it with
+  `--sandbox danger-full-access` for this work, or approve each run outside the sandbox.
+- Claude Code with its sandbox on (`/sandbox`): on macOS set `sandbox.network.allowLocalBinding`
+  to `true`. On Linux and WSL2 a sandboxed command has a 127.0.0.1 of its own, so run the
+  command outside the sandbox: `"sandbox": {"excludedCommands": ["node apps/desktop/scripts/agent-bridge.mjs *"]}`
+  in the settings, and tell it to type the command exactly so, from the repository root
+  (`node apps/desktop/scripts/agent-bridge.mjs snapshot`); a call that starts with `cd` stays in
+  the sandbox.
+
+When the sandbox is in the way, the command says so (`EPERM`/`EACCES`), or, when nothing
+answers, that either the app is not running or the sandbox has a loopback of its own. Errors
+say what is wrong: `click` lists what is visible when
+nothing says the text asked for. Right after a launch or a reload, `wait <text>` before the
+first click: a script sent while the interface is still loading is refused as not taken up,
+and may still run once the page is there, so do not simply send it again.
+
+`scripts/agent-bridge-e2e.sh` runs all of this against a real server it starts itself, on Linux
+under Xvfb: it is the check that the bridge keeps working once the tracker is shown.
+
+How it is kept to debug builds and to the person at the computer:
+
+- The bridge is the cargo feature `agent-bridge`, which only `npm run tauri:agent` turns on.
+  A release build with it does not compile (`compile_error!` in `src-tauri/src/main.rs`), and a
+  test checks that the default features, `tauri.conf.json` and the release workflows never
+  name it.
+- It listens on 127.0.0.1 only and answers nobody without the token of this launch, which is
+  in a file only you can read, in the app's state folder, which a thread's sandbox keeps the
+  agent out of (where the system has a sandbox; see [The safety model](#the-safety-model-in-plain-words)). A request is a
+  line of JSON; what a browser or a page of the tracker can send to a local port begins with an
+  HTTP request line and is refused.
+- It acts in the app's own interface only. The tracker's webview is never driven, and no
+  capability changed: the tracker still cannot call the app.
+
+The bridge is not the Tauri MCP bridge (`tauri-plugin-mcp-bridge`): that plugin finds a webview
+through a window holding only it, and this window holds the tracker beside the interface, so it
+loses the interface the moment the tracker is first shown.
 
 ## What was run against a real model, and what was not
 
