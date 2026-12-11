@@ -329,7 +329,7 @@ impl Module for GithubModule {
                 pr_condition(clause, "p.state", &["open", "merged", "closed"], "")
             })()),
             "checks" => Some(pr_condition(clause, "p.checks", &["passing", "failing", "running"], " AND p.state = 'open'")),
-            "review" => Some(pr_condition(clause, "p.review", &["approved", "changes_requested", "pending"], " AND p.state = 'open'")),
+            "review" => Some(pr_condition(clause, "p.review", &["approved", "changes_requested", "commented", "pending"], " AND p.state = 'open'")),
             "drift" => Some((|| {
                 let any = "SELECT 1 FROM gh_drift d WHERE d.issue_id = i.id";
 

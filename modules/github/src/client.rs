@@ -248,6 +248,46 @@ fn run_state(run: &Value) -> CheckState {
     }
 }
 
+/// Where a pull request's reviews leave it, as GitHub lists them oldest first: each reviewer's
+/// latest verdict counts (a dismissal takes theirs away), a request for changes outranking an
+/// approval. A review that only comments is no verdict, so it neither replaces its author's
+/// earlier verdict nor hides anybody else's: the pull request is `commented` only when no verdict
+/// stands (TEAM-127, see [`hub_core::dev::ReviewState`]). The pull request's own `author` commenting
+/// on it (a note on the diff, a reply in a thread) is no review, and an unsubmitted (`PENDING`)
+/// review counts for nothing. Also says whether anybody but the author commented, verdict or not.
+fn review_state_of(reviews: &Value, author: Option<&str>) -> (&'static str, bool) {
+    let mut latest: Vec<(String, String)> = Vec::new();
+    let mut commented = false;
+
+    for review in reviews.as_array().into_iter().flatten() {
+        let (Some(login), Some(state)) = (review["user"]["login"].as_str(), review["state"].as_str()) else { continue };
+
+        if state == "COMMENTED" {
+            commented |= author.is_none_or(|author| !author.eq_ignore_ascii_case(login));
+            continue;
+        }
+
+        if state != "APPROVED" && state != "CHANGES_REQUESTED" && state != "DISMISSED" {
+            continue;
+        }
+
+        latest.retain(|(user, _)| user != login);
+        latest.push((login.to_string(), state.to_string()));
+    }
+
+    let state = if latest.iter().any(|(_, state)| state == "CHANGES_REQUESTED") {
+        "changes_requested"
+    } else if latest.iter().any(|(_, state)| state == "APPROVED") {
+        "approved"
+    } else if commented {
+        "commented"
+    } else {
+        "pending"
+    };
+
+    (state, commented)
+}
+
 impl GithubClient {
     /// Every connection, redirects included, goes only where `outbound` lets it: never to the
     /// server's own network unless the operator allows it.
@@ -435,28 +475,10 @@ impl GithubClient {
         )
     }
 
-    fn review_state(&self, full_name: &str, number: i64) -> ApiResult<&'static str> {
+    fn review_state(&self, full_name: &str, number: i64, author: Option<&str>) -> ApiResult<(&'static str, bool)> {
         let reviews = self.get_conditional(&format!("/repos/{full_name}/pulls/{number}/reviews?per_page=100"))?;
-        let mut latest: Vec<(String, String)> = Vec::new();
 
-        for review in reviews.as_array().into_iter().flatten() {
-            let (Some(login), Some(state)) = (review["user"]["login"].as_str(), review["state"].as_str()) else { continue };
-
-            if state != "APPROVED" && state != "CHANGES_REQUESTED" && state != "DISMISSED" {
-                continue;
-            }
-
-            latest.retain(|(user, _)| user != login);
-            latest.push((login.to_string(), state.to_string()));
-        }
-
-        Ok(if latest.iter().any(|(_, state)| state == "CHANGES_REQUESTED") {
-            "changes_requested"
-        } else if latest.iter().any(|(_, state)| state == "APPROVED") {
-            "approved"
-        } else {
-            "pending"
-        })
+        Ok(review_state_of(&reviews, author))
     }
 
     fn check_state(&self, full_name: &str, sha: &str) -> ApiResult<Option<&'static str>> {
@@ -637,7 +659,7 @@ impl GithubClient {
             }
         }
 
-        let mut verdicts: Vec<(i64, &'static str, Option<&'static str>)> = Vec::new();
+        let mut verdicts: Vec<(i64, (&'static str, bool), Option<&'static str>)> = Vec::new();
 
         for pull in pulls.iter().filter(|pull| pull["state"].as_str() == Some("open")) {
             let Some(number) = pull["number"].as_i64() else { continue };
@@ -646,7 +668,7 @@ impl GithubClient {
                 None => None,
             };
 
-            verdicts.push((number, self.review_state(full_name, number)?, checks));
+            verdicts.push((number, self.review_state(full_name, number, pull["user"]["login"].as_str())?, checks));
         }
 
         let mut branches: Vec<Value> = Vec::new();
@@ -683,10 +705,10 @@ impl GithubClient {
                 }
             }
 
-            for (number, review, checks) in &verdicts {
+            for (number, (review, commented), checks) in &verdicts {
                 tx.execute(
-                    "UPDATE gh_pr SET review = ?1, checks = coalesce(?2, checks) WHERE repo_id = ?3 AND number = ?4",
-                    (review, checks, repo.id, number),
+                    "UPDATE gh_pr SET review = ?1, commented = ?5, checks = coalesce(?2, checks) WHERE repo_id = ?3 AND number = ?4",
+                    (review, checks, repo.id, number, commented),
                 )?;
             }
 
@@ -863,6 +885,26 @@ mod tests {
 
     fn at(text: &str) -> DateTime<Utc> {
         text.parse().unwrap()
+    }
+
+    fn reviews(list: &[(&str, &str)]) -> Value {
+        Value::Array(list.iter().map(|(login, state)| json!({ "user": { "login": login }, "state": state })).collect())
+    }
+
+    #[test]
+    fn a_review_that_only_comments_shows_only_when_no_verdict_stands() {
+        let state = |list: &[(&str, &str)]| review_state_of(&reviews(list), Some("Author"));
+
+        assert_eq!(state(&[]), ("pending", false));
+        assert_eq!(state(&[("b", "COMMENTED")]), ("commented", true), "reviewed with comments alone");
+        assert_eq!(state(&[("a", "APPROVED"), ("a", "COMMENTED")]), ("approved", true), "a later comment keeps its author's approval");
+        assert_eq!(state(&[("a", "APPROVED"), ("b", "COMMENTED")]), ("approved", true), "nor hides somebody else's");
+        assert_eq!(state(&[("b", "COMMENTED"), ("a", "CHANGES_REQUESTED")]), ("changes_requested", true));
+        assert_eq!(state(&[("a", "APPROVED"), ("b", "COMMENTED"), ("a", "DISMISSED")]), ("commented", true), "the verdict was dismissed");
+        assert_eq!(state(&[("me", "PENDING")]), ("pending", false), "a review not yet submitted");
+        assert_eq!(state(&[("author", "COMMENTED")]), ("pending", false), "the author's own comments are no review");
+        assert_eq!(state(&[("a", "APPROVED"), ("author", "COMMENTED"), ("a", "DISMISSED")]), ("pending", false));
+        assert_eq!(review_state_of(&reviews(&[("author", "COMMENTED")]), None), ("commented", true), "an unknown author: every comment counts");
     }
 
     #[test]

@@ -24,5 +24,10 @@ export function ReviewTag({ review }: { review: ReviewState | null }) {
     return null;
   }
 
+  // Reviewed with comments only: no verdict, so neither green nor amber.
+  if (review === 'commented') {
+    return <Tag>{t('commented')}</Tag>;
+  }
+
   return <Tag tone={review === 'approved' ? 'green' : 'amber'}>{review === 'approved' ? t('approved') : t('changes requested')}</Tag>;
 }

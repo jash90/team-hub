@@ -571,6 +571,27 @@ pub fn ingest(tx: &Tx, org_id: Id, event: &str, payload: &Value) -> ApiResult<In
             let verdict = match (text(payload, &["action"]), text(payload, &["review", "state"]).map(str::to_lowercase).as_deref()) {
                 (Some("submitted"), Some("approved")) => Some(("approved", GithubTrigger::PrApproved)),
                 (Some("submitted"), Some("changes_requested")) => Some(("changes_requested", GithubTrigger::ChangesRequested)),
+                (Some("submitted"), Some("commented")) => {
+                    // A review that only comments is no verdict (TEAM-127): it shows only while no
+                    // verdict is recorded, runs no rule, and leaves the recorded review's id and
+                    // time alone, so a verdict submitted before it but delivered after it still
+                    // applies, and dismissing that verdict still finds it. Kept in `commented` even
+                    // under a verdict, so the pull request shows it once that verdict is dismissed.
+                    // The author commenting on their own pull request is no review at all.
+                    let reviewer = text(payload, &["review", "user", "login"]);
+                    let author = text(pr, &["user", "login"]);
+
+                    if reviewer.is_some_and(|reviewer| author.is_some_and(|author| author.eq_ignore_ascii_case(reviewer))) {
+                        result.outcome = "the author's own comments".to_string();
+                    } else {
+                        tx.execute(
+                            "UPDATE gh_pr SET commented = 1, review = CASE WHEN review IS NULL OR review = 'pending' THEN 'commented' ELSE review END WHERE id = ?1",
+                            [stored.id],
+                        )?;
+                    }
+
+                    None
+                }
                 (Some("dismissed"), _) => {
                     // Only dismissing the review whose verdict is recorded takes that verdict away; a
                     // late dismissal of an older review leaves a newer one alone.
@@ -579,7 +600,12 @@ pub fn ingest(tx: &Tx, org_id: Id, event: &str, payload: &Value) -> ApiResult<In
                     match (payload["review"]["id"].as_i64(), recorded) {
                         (Some(dismissed), Some(recorded)) if dismissed != recorded => result.outcome = "another review dismissed".to_string(),
                         _ => {
-                            tx.execute("UPDATE gh_pr SET review = 'pending' WHERE id = ?1", [stored.id])?;
+                            // Only a verdict can be dismissed: a comment review seen on the pull request, before
+                            // the verdict or under it, shows again.
+                            tx.execute(
+                                "UPDATE gh_pr SET review = CASE WHEN commented OR review = 'commented' THEN 'commented' ELSE 'pending' END WHERE id = ?1",
+                                [stored.id],
+                            )?;
                         }
                     }
 
