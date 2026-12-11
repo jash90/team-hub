@@ -73,6 +73,22 @@ text_enum!(
     CacheMode { Encrypted => "encrypted", MemoryOnly => "memory_only" }
 );
 text_enum!(SandboxState { Available => "available", Unavailable => "unavailable" });
+text_enum!(
+    /// Why Codex cannot run on this computer, as Settings → Codex tells it (TEAM-117):
+    /// `helpers::CodexNote`, and `runtime_pending` while the agent runtime that brings the Codex
+    /// helper is being fetched. `no_helper`: the agent runtime the app fetches, which brings the
+    /// Codex helper, is not ready; `no_helper_beside_script`: the app fetches no runtime (its helper
+    /// comes from `TEAM_HUB_SIDECAR` or the source tree), and no Codex helper is beside its script.
+    CodexUnavailable {
+        NoSandbox => "no_sandbox",
+        NoCli => "no_cli",
+        NoHelper => "no_helper",
+        NoHelperBesideScript => "no_helper_beside_script",
+        RuntimePending => "runtime_pending",
+        OtherVersion => "other_version",
+        NoVersion => "no_version",
+    }
+);
 
 impl ThreadState {
     pub fn is_active(self) -> bool {
@@ -191,6 +207,12 @@ shared!(
         pub url: Option<String>,
         /// Why the last sign-in did not go through.
         pub error: Option<String>,
+        /// Why Codex cannot run here, when it cannot (TEAM-117).
+        pub unavailable: Option<CodexUnavailable>,
+        /// The Codex CLI the reason is about (`other_version`, `no_version`).
+        pub cli: Option<String>,
+        /// `other_version`: the version the CLI said; `no_version`: what went wrong asking it.
+        pub detail: Option<String>,
     }
 );
 
@@ -516,7 +538,8 @@ pub enum AppEvent {
         thread_id: i64,
         event: ThreadEvent,
     },
-    /// Something on the server changed: `scope` is "dashboard", "issue" or "runs".
+    /// Something on the server changed: `scope` is "dashboard", "issue", "runs" or "jobs"; or
+    /// "codex": whether Codex can run here, and why not (TEAM-117).
     DataChanged {
         scope: String,
         issue_key: Option<String>,

@@ -47,13 +47,17 @@ impl Fetch {
     /// Why a thread cannot start right now, when it cannot. Looks at the disk, so a runtime
     /// that was removed while the app runs is noticed.
     fn in_the_way(&self) -> Option<String> {
+        let fetching = self.fetching.load(Ordering::SeqCst);
+
         if self.plan.is_ready() {
-            return None;
+            // Placed, but a fetch has not ended yet: the core may still be looking for the Codex
+            // helper the runtime brings, and a Codex thread started now would find none (TEAM-117).
+            return fetching.then(|| "TeamHub is getting the agent runtime ready. Start the thread again in a moment.".to_string());
         }
 
         let last = self.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
 
-        Some(match last.filter(|_| !self.fetching.load(Ordering::SeqCst)) {
+        Some(match last.filter(|_| !fetching) {
             Some(reason) => format!(
                 "The agent runtime is not on this computer. The last try ended with: {reason} TeamHub is trying again now and will say how it went."
             ),
@@ -229,6 +233,9 @@ fn fetch_runtime(app: &AppHandle, announce: bool) {
     let app = app.clone();
 
     std::thread::spawn(move || {
+        // Until this ends, Settings → Codex says Codex comes with the runtime (TEAM-117).
+        app.state::<Shell>().desktop.core().agent_runtime_fetching();
+
         let npm = runtime::Npm::for_node(&fetch.node);
         let was_there = fetch.plan.is_complete();
         let outcome = if let Some(problem) = environment::node_problem(&fetch.node) {
@@ -276,6 +283,12 @@ fn fetch_runtime(app: &AppHandle, announce: bool) {
             })
         };
 
+        // The core opened before the runtime's helper folder was placed: the Codex helper in it is
+        // looked for again now, so that Codex is offered without a restart and the runner's first
+        // heartbeat already announces it (TEAM-117). Before `fetching` is cleared, so that no
+        // thread passes `hub`'s gate before the look ends, and a fetch started next cannot have
+        // its own "fetching" cleared by this one.
+        app.state::<Shell>().desktop.core().agent_runtime_settled();
         fetch.fetching.store(false, Ordering::SeqCst);
 
         match outcome {
@@ -416,6 +429,7 @@ fn main() {
             if let Some(plan) = &plan {
                 options.helper =
                     Some((node.clone(), vec![plan.launcher().to_string_lossy().into_owned(), plan.script().to_string_lossy().into_owned()]));
+                options.fetches_agent_runtime = true;
             }
 
             let desktop = tauri::async_runtime::block_on(async { Desktop::open(options) })?;
@@ -472,4 +486,51 @@ fn main() {
         ])
         .run(context)
         .expect("the team-hub desktop app could not start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A runtime with its dependencies and this app's helper in place, in a folder of its own.
+    fn ready_fetch(label: &str) -> (Fetch, PathBuf) {
+        let base = std::env::temp_dir().join(format!("team-hub-{label}-{}", std::process::id()));
+        let bundled = base.join("bundled");
+
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(bundled.join("src")).unwrap();
+        std::fs::write(bundled.join("package.json"), "{}").unwrap();
+        std::fs::write(bundled.join("package-lock.json"), "{}").unwrap();
+        std::fs::write(bundled.join("src/main.ts"), "").unwrap();
+
+        let plan = runtime::Plan::new(&bundled, &base.join("data")).unwrap();
+        let sdk = plan.folder().join("node_modules/@anthropic-ai/claude-agent-sdk/package.json");
+
+        std::fs::create_dir_all(sdk.parent().unwrap()).unwrap();
+        std::fs::write(&sdk, "{}").unwrap();
+        std::fs::write(plan.folder().join(".complete"), "").unwrap();
+        plan.place_helper().unwrap();
+        assert!(plan.is_ready());
+
+        (Fetch { plan, node: "node".to_string(), fetching: AtomicBool::new(false), failure: Mutex::new(None) }, base)
+    }
+
+    /// TEAM-117: until a fetch has ended, the core may still be looking for the Codex helper the
+    /// placed runtime brings, so a thread is not let through even though the runtime is ready.
+    #[test]
+    fn a_ready_runtime_lets_threads_start_only_once_its_fetch_has_ended() {
+        let (fetch, base) = ready_fetch("in-the-way");
+
+        fetch.fetching.store(true, Ordering::SeqCst);
+
+        let reason = fetch.in_the_way().expect("a fetch that has not ended is in the way");
+
+        assert!(reason.contains("getting the agent runtime ready"), "{reason}");
+
+        fetch.fetching.store(false, Ordering::SeqCst);
+
+        assert_eq!(fetch.in_the_way(), None);
+
+        let _ = std::fs::remove_dir_all(base);
+    }
 }

@@ -77,8 +77,9 @@ pub struct CodexSignIn {
     home: PathBuf,
     /// One Codex home per thread.
     threads: PathBuf,
-    /// The Codex CLI, when it is here and the Codex helper can run.
-    cli: Option<PathBuf>,
+    /// The Codex CLI, when it is here and the Codex helper can run: set later (`offer`) when the
+    /// helper is found only after the app opened (TEAM-117).
+    cli: std::sync::RwLock<Option<PathBuf>>,
     login: Arc<Mutex<Login>>,
     /// Held while a sign-in file is copied in or back, so that two threads ending at once do not
     /// both write the app's copy.
@@ -106,7 +107,7 @@ impl CodexSignIn {
         Self {
             home: state.join("codex-login"),
             threads: state.join("codex-threads"),
-            cli,
+            cli: std::sync::RwLock::new(cli),
             login: Arc::new(Mutex::new(Login::default())),
             copies: Mutex::new(()),
             lent: Mutex::new(Vec::new()),
@@ -124,7 +125,17 @@ impl CodexSignIn {
     }
 
     pub fn available(&self) -> bool {
-        self.cli.is_some()
+        self.cli().is_some()
+    }
+
+    fn cli(&self) -> Option<PathBuf> {
+        self.cli.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Codex can run here from now on, with `cli`: its helper was found after the app opened, once
+    /// the agent runtime's helper folder was placed (TEAM-117).
+    pub fn offer(&self, cli: PathBuf) {
+        *self.cli.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cli);
     }
 
     /// Whether a turn holds a copy of the sign-in now: another turn on it waits until it is back.
@@ -154,6 +165,9 @@ impl CodexSignIn {
             signing_in,
             url: login.url.clone(),
             error: login.error.clone(),
+            unavailable: None,
+            cli: None,
+            detail: None,
         }
     }
 
@@ -162,7 +176,7 @@ impl CodexSignIn {
     /// opened. `codex login` signs in to a folder of its own, and the sign-in replaces the app's
     /// only once it is made: signing in again and giving up keeps the sign-in there was.
     pub fn start(&self) -> Result<CodexSignInView, String> {
-        let cli = self.cli.clone().ok_or("Codex is not offered on this computer: the Codex CLI the app needs is not installed")?;
+        let cli = self.cli().ok_or("Codex is not offered on this computer: the Codex CLI the app needs is not installed")?;
 
         if self.view().signing_in {
             return Ok(self.view());
@@ -880,6 +894,22 @@ mod tests {
 
         // Without the Codex CLI there is nothing to sign in with.
         assert!(CodexSignIn::new(&folder.0, None).start().is_err());
+    }
+
+    #[test]
+    fn a_sign_in_made_without_codex_can_be_offered_codex_later() {
+        let folder = Folder::new("offered-later");
+        let codex = CodexSignIn::new(&folder.0, None);
+
+        assert!(!codex.available() && !codex.view().available);
+        assert!(codex.start().is_err());
+
+        // The Codex helper was found once the agent runtime was placed (TEAM-117).
+        codex.offer(fake_cli(&folder, "0.2"));
+
+        assert!(codex.available() && codex.view().available);
+        assert!(codex.start().is_ok());
+        assert!(codex.wait().signed_in);
     }
 
     #[test]
