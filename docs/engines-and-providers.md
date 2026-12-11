@@ -323,8 +323,10 @@ same `CODEX_HOME` each turn.
 
 **Known limits.**
 
-- Usage gives tokens, no price: `cost_usd` stays empty, and the server prices Codex runs from
-  the provider layer's OpenAI prices (`modules/agents/src/providers/mod.rs:189-220`) if it wants a cost.
+- Usage gives tokens, no price: `cost_usd` stays empty, and the server prices a `codex` run from
+  the provider layer's OpenAI prices (`OPENAI_MODELS` in `modules/agents/src/providers/mod.rs`,
+  TEAM-111): an estimate at base prices, with all input at the full rate, because
+  `cached_input_tokens` is not passed on yet and no request's long-prompt rate is known.
 - The ChatGPT sign-in lives in `CODEX_HOME` on the person's computer. That is the same standing
   as the Claude sign-in the desktop app already uses: team-hub never holds it and never sends
   it. What matters is that the thread's shell cannot read it, hence `~/.codex` in the deny list.
@@ -361,7 +363,9 @@ container with user namespaces:
 - `codex exec resume <id>` continues the session: the next request carries the first turn's
   prompt. The agent commits with git in its shell once the clone's git folder is opened for
   reading (the core's writable parts of it for writing).
-- Codex's own default model (0.175.0: `gpt-6.2-sol`) is used when the run names none.
+- Codex's own default model (0.175.0: `gpt-6.2-sol`) is used when the run names none. Since
+  TEAM-111 the server names the organization's OpenAI default on a `codex` run a runner takes, so
+  only `codex-login` runs still leave the model to Codex.
 
 ## Engine: own API loop (TEAM-38)
 

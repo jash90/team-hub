@@ -275,8 +275,21 @@ model, on OpenRouter only `anthropic/…` ones, as the desktop runner checks). L
 entry, shown as the runner's default with the model it likely gets (`AgentRunPair.defaultModel`:
 the organization's default of the provider when the engine can use it, else the provider's own),
 the run names no model, and the runner chooses it as before: the provider's default, for Anthropic
-the runner's own setting, for Codex the engine's own. A model picked, or named by the default the
-picker started from, is named on the run.
+the runner's own setting, for Codex on a ChatGPT sign-in (`codex-login`) the engine's own. A Codex
+run with an OpenAI key (`codex`) that names no model is given that default model by the server when
+a runner takes it (TEAM-111), so that the run shows the model it ran on; Codex would otherwise pick
+its own and tell nobody. A model picked, or named by the default the picker started from, is named
+on the run.
+
+**Cost of a Codex run (TEAM-111).** Codex reports tokens and no price, so when the runner of a
+`codex` run reports tokens without a cost, the server prices the run's token totals with OpenAI's
+price list (`modules/agents/src/providers/mod.rs`, `OPENAI_MODELS`). A cost the runner sent stays,
+and a model without prices leaves the cost empty. The cost is an estimate: all input is priced at
+the full rate, because the runner does not pass on how many input tokens were read from OpenAI's
+cache (so it is usually above the bill), and at the base prices, because only the session's totals
+are known (a request above 272K input tokens costs more). Like every runner's run, it does not count
+toward the monthly cap, which sums only the runs the server carries out. `codex-login` runs are paid
+by the person's ChatGPT plan and are not priced.
 
 The picker starts with the person's own default, else the project's, else Claude Code with
 Anthropic and the organization's default model, passing over a default that cannot be picked now

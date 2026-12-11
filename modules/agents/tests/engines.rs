@@ -10,6 +10,7 @@ use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use hub_app::app::set_org_setting;
 use hub_app::services::issues::create_issue;
 use hub_app::services::orgs::{OrgRole, FIRST_ORG};
 use hub_app::services::personal_keys;
@@ -568,6 +569,88 @@ async fn a_run_on_the_persons_own_codex_sign_in_goes_only_to_their_own_desktop_a
     assert_eq!(world.run(&next["id"]).await["engineUnserved"], false);
     let own = world.start("WEB-3", json!({ "kind": "implement", "engine": "codex-login", "runnerId": "admin-desk" })).await;
     assert_eq!((&own["state"], &own["engine"]), (&json!("claimed"), &json!("codex-login")));
+}
+
+/// A Codex run with an OpenAI key that names no model gets the organization's OpenAI model when a
+/// runner takes it, so that the run says which model it ran on (TEAM-111). A run that names one
+/// keeps it, and a run on a person's own ChatGPT sign-in gets none: Codex picks there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_run_that_names_no_model_gets_the_organizations_openai_model_when_a_runner_takes_it() {
+    let world = world();
+    world.beat(&world.token, beat_with("codex-desk", json!(["codex", "codex-login"]))).await;
+
+    let plain = world.start("WEB-1", json!({ "kind": "implement", "engine": "codex" })).await;
+    assert_eq!(plain["model"], Value::Null, "the server picks no model while the run waits: {plain}");
+    assert_eq!(world.claim(&world.token, "codex-desk").await["run"]["id"], plain["id"]);
+    assert_eq!(world.run(&plain["id"]).await["model"], "gpt-6.2-sol", "OpenAI's default, the organization having set none");
+
+    world.app.db.write(|tx| set_org_setting(tx, FIRST_ORG, "agents:openai:default_model", &"gpt-6-luna")).unwrap();
+    let organization = world.start("WEB-2", json!({ "kind": "implement", "engine": "codex" })).await;
+    assert_eq!(world.claim(&world.token, "codex-desk").await["run"]["id"], organization["id"]);
+    assert_eq!(world.run(&organization["id"]).await["model"], "gpt-6-luna", "the organization's own OpenAI model");
+
+    let named = world.start("WEB-3", json!({ "kind": "implement", "engine": "codex", "model": "gpt-6.2-astra" })).await;
+    assert_eq!(world.claim(&world.token, "codex-desk").await["run"]["id"], named["id"]);
+    assert_eq!(world.run(&named["id"]).await["model"], "gpt-6.2-astra", "the model the person picked stays");
+
+    let sign_in = world.start("WEB-4", json!({ "kind": "implement", "engine": "codex-login" })).await;
+    assert_eq!(world.claim(&world.token, "codex-desk").await["run"]["id"], sign_in["id"]);
+    assert_eq!(world.run(&sign_in["id"]).await["model"], Value::Null, "on a ChatGPT sign-in Codex picks its own model");
+
+    // A run its own runner started at once is the runner's to describe: it says which model it uses.
+    let own = world.start("WEB-1", json!({ "kind": "implement", "engine": "codex", "runnerId": "codex-desk" })).await;
+    assert_eq!((&own["state"], &own["model"]), (&json!("claimed"), &Value::Null));
+}
+
+/// What a Codex run with an OpenAI key cost, when its runner says only the tokens: Codex reports
+/// no price, so the server prices the run's totals with OpenAI's price list (TEAM-111). It never
+/// replaces a cost the runner said, prices no model it has no prices for, and leaves the other
+/// engines' runs alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_run_that_reports_only_its_tokens_is_priced_from_openais_price_list() {
+    let world = world();
+    world.beat(&world.token, beat_with("codex-desk", json!(["claude-code", "codex", "codex-login"]))).await;
+    let report = |id: &Value, patch: Value| {
+        let path = format!("/runs/{id}");
+        let world = &world;
+        async move { world.ok(&world.token, Method::PATCH, &path, Some(patch)).await }
+    };
+
+    let run = world.start("WEB-1", json!({ "kind": "implement", "engine": "codex" })).await;
+    assert_eq!(world.claim(&world.token, "codex-desk").await["run"]["id"], run["id"]);
+
+    // Codex's usage is the session's running total: each report prices the totals, it adds nothing.
+    report(&run["id"], json!({ "state": "running", "inputTokens": 50_000, "outputTokens": 100 })).await;
+    let priced = world.run(&run["id"]).await;
+    assert_eq!(priced["costUsd"], json!(0.101), "50,000 in at $2 and 100 out at $10 a million: {priced}");
+
+    report(&run["id"], json!({ "state": "succeeded", "summary": "Done.", "inputTokens": 97_559, "outputTokens": 362 })).await;
+    let done = world.run(&run["id"]).await;
+    assert_eq!((&done["model"], &done["inputTokens"], &done["outputTokens"]), (&json!("gpt-6.2-sol"), &json!(97_559), &json!(362)));
+    assert_eq!(done["costUsd"], json!(0.198738), "{done}");
+
+    // A cost the runner says is the run's.
+    let said = world.start("WEB-2", json!({ "kind": "implement", "engine": "codex" })).await;
+    assert_eq!(world.claim(&world.token, "codex-desk").await["run"]["id"], said["id"]);
+    report(&said["id"], json!({ "inputTokens": 1000, "outputTokens": 10, "costUsd": 0.5 })).await;
+    assert_eq!(world.run(&said["id"]).await["costUsd"], json!(0.5));
+    report(&said["id"], json!({ "inputTokens": 2000, "outputTokens": 20 })).await;
+    assert_eq!(world.run(&said["id"]).await["costUsd"], json!(0.5), "nor is it priced over later");
+
+    // A model with no prices here is not priced at nothing.
+    let unknown = world.start("WEB-3", json!({ "kind": "implement", "engine": "codex", "model": "gpt-7-preview" })).await;
+    assert_eq!(world.claim(&world.token, "codex-desk").await["run"]["id"], unknown["id"]);
+    report(&unknown["id"], json!({ "inputTokens": 1000, "outputTokens": 10 })).await;
+    let unpriced = world.run(&unknown["id"]).await;
+    assert_eq!((&unpriced["model"], &unpriced["costUsd"]), (&json!("gpt-7-preview"), &Value::Null));
+
+    // The ChatGPT sign-in is paid by the person's plan, and Claude Code says its own cost.
+    for (key, body) in [("WEB-4", json!({ "kind": "implement", "engine": "codex-login", "model": "gpt-6.2-sol" })), ("WEB-1", json!({ "kind": "implement", "model": "claude-sonnet-5-5" }))] {
+        let other = world.start(key, body).await;
+        assert_eq!(world.claim(&world.token, "codex-desk").await["run"]["id"], other["id"]);
+        report(&other["id"], json!({ "inputTokens": 1000, "outputTokens": 10 })).await;
+        assert_eq!(world.run(&other["id"]).await["costUsd"], Value::Null, "{key}");
+    }
 }
 
 /// The module as it was before engines.
