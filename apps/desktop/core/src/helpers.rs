@@ -227,6 +227,70 @@ pub fn codex_cli_version(cli: &Path) -> Result<String, String> {
     Ok(said)
 }
 
+/// Why the bundled Codex helper is not offered (`bundled_codex`): a headless runner logs it as
+/// its text, and Settings → Codex tells it by its kind (`CodexUnavailable`, TEAM-117).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodexNote {
+    NoSandbox,
+    NoCli,
+    /// `codex-main.ts` is not beside the agent helper's script: on an installed app, its agent
+    /// runtime's helper folder is not placed yet.
+    NoHelper,
+    /// The CLI is in a version the helper refuses; `version` is what it said, when it said one.
+    OtherVersion { cli: PathBuf, version: Option<String> },
+    /// The CLI could not say its version: why.
+    NoVersion { cli: PathBuf, why: String },
+}
+
+impl CodexNote {
+    /// The kind of reason, as the interface tells it.
+    pub fn reason(&self) -> crate::model::CodexUnavailable {
+        use crate::model::CodexUnavailable;
+
+        match self {
+            Self::NoSandbox => CodexUnavailable::NoSandbox,
+            Self::NoCli => CodexUnavailable::NoCli,
+            Self::NoHelper => CodexUnavailable::NoHelper,
+            Self::OtherVersion { .. } => CodexUnavailable::OtherVersion,
+            Self::NoVersion { .. } => CodexUnavailable::NoVersion,
+        }
+    }
+
+    /// The CLI the reason is about, when it is about one.
+    pub fn cli(&self) -> Option<&Path> {
+        match self {
+            Self::OtherVersion { cli, .. } | Self::NoVersion { cli, .. } => Some(cli),
+            _ => None,
+        }
+    }
+
+    /// The version the CLI said, or what went wrong asking it.
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::OtherVersion { version, .. } => Some(version.as_deref().unwrap_or("unknown")),
+            Self::NoVersion { why, .. } => Some(why),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for CodexNote {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoSandbox => formatter.write_str("there is no working sandbox here, and Codex reads and writes only through one"),
+            Self::NoCli => write!(formatter, "there is no Codex CLI here (codex on PATH, or the file {CODEX_CLI_VARIABLE} names)"),
+            Self::NoHelper => formatter.write_str("the Codex helper (codex-main.ts) is not beside the agent helper's script"),
+            Self::OtherVersion { cli, version } => write!(
+                formatter,
+                "the Codex CLI at {} is version {}, and the Codex helper needs {CODEX_CLI_VERSION} (npm install --global @openai/codex@{CODEX_CLI_VERSION})",
+                cli.display(),
+                version.as_deref().unwrap_or("unknown"),
+            ),
+            Self::NoVersion { cli, why } => write!(formatter, "the Codex CLI at {} could not tell its version: {why}", cli.display()),
+        }
+    }
+}
+
 /// `helpers` with the bundled Codex helper added for the `codex` engine, when nothing named a
 /// helper for it already, the Codex CLI is here (`cli`) in the version the helper accepts
 /// (`version` says what it is), and shell commands can be confined: Codex reads and writes
@@ -235,19 +299,20 @@ pub fn codex_cli_version(cli: &Path) -> Result<String, String> {
 /// where its helper can run a turn; why it does not is logged. `bundled` makes the helper's
 /// command line for the CLI's path, or none when the helper is not here; it is asked before
 /// `version`, which is not called at all where there is no helper. Also returned: why
-/// Codex is not offered, when it is not (`bundled_codex`), for a headless runner's log.
+/// Codex is not offered, when it is not (`bundled_codex`), for a headless runner's log and for
+/// Settings → Codex.
 pub fn with_bundled_codex(
     helpers: Helpers,
     cli: Option<PathBuf>,
     sandboxed: bool,
     version: impl FnOnce(&Path) -> Result<String, String>,
     bundled: impl FnOnce(&Path) -> Option<Helper>,
-) -> (Helpers, Option<String>) {
+) -> (Helpers, Option<CodexNote>) {
     // Without a CLI or a sandbox Codex was never meant to be offered here: nothing to warn about.
     let meant = cli.is_some() && sandboxed;
     let (helpers, why_not) = bundled_codex(helpers, cli, sandboxed, version, bundled);
 
-    if let Some(why_not) = why_not.as_deref().filter(|_| meant) {
+    if let Some(why_not) = why_not.as_ref().filter(|_| meant) {
         tracing::warn!("Codex is not offered: {why_not}");
     }
 
@@ -263,38 +328,34 @@ pub fn bundled_codex(
     sandboxed: bool,
     version: impl FnOnce(&Path) -> Result<String, String>,
     bundled: impl FnOnce(&Path) -> Option<Helper>,
-) -> (Helpers, Option<String>) {
+) -> (Helpers, Option<CodexNote>) {
     if helpers.by_engine.contains_key(CODEX_ENGINE) {
         return (helpers, None);
     }
 
     if !sandboxed {
-        return (helpers, Some("there is no working sandbox here, and Codex reads and writes only through one".to_string()));
+        return (helpers, Some(CodexNote::NoSandbox));
     }
 
     let Some(cli) = cli else {
-        return (helpers, Some(format!("there is no Codex CLI here (codex on PATH, or the file {CODEX_CLI_VARIABLE} names)")));
+        return (helpers, Some(CodexNote::NoCli));
     };
 
     // The helper first: asking the CLI its version can take up to CODEX_VERSION_DEADLINE, and a
     // desktop app where no Codex helper can be found (an installed one before its agent runtime's
     // helper folder is placed) would wait for it for nothing (TEAM-106).
     let Some(helper) = bundled(&cli) else {
-        return (helpers, Some("the Codex helper (codex-main.ts) is not beside the agent helper's script".to_string()));
+        return (helpers, Some(CodexNote::NoHelper));
     };
 
     match version(&cli) {
         Ok(said) if codex_version_in(&said) == Some(CODEX_CLI_VERSION) => (helpers.with(CODEX_ENGINE, helper), None),
         Ok(said) => {
-            let why = format!(
-                "the Codex CLI at {} is version {}, and the Codex helper needs {CODEX_CLI_VERSION} (npm install --global @openai/codex@{CODEX_CLI_VERSION})",
-                cli.display(),
-                codex_version_in(&said).unwrap_or("unknown"),
-            );
+            let version = codex_version_in(&said).map(String::from);
 
-            (helpers, Some(why))
+            (helpers, Some(CodexNote::OtherVersion { cli, version }))
         }
-        Err(why) => (helpers, Some(format!("the Codex CLI at {} could not tell its version: {why}", cli.display()))),
+        Err(why) => (helpers, Some(CodexNote::NoVersion { cli, why })),
     }
 }
 
@@ -504,14 +565,15 @@ mod tests {
         let (helpers, why) = bundled_codex(Helpers::new(named("sidecar")), cli.clone(), true, counted(Ok(format!("codex-cli {CODEX_CLI_VERSION}\n"))), |_| None);
 
         assert_eq!((asked.get(), helpers.engines()), (0, vec!["claude-code"]));
-        assert!(why.unwrap().contains("codex-main.ts"));
+        assert_eq!(why, Some(CodexNote::NoHelper));
+        assert!(why.unwrap().to_string().contains("codex-main.ts"));
 
         // No helper and a CLI in another version: still not asked, still the helper is the reason.
         let [next_minor, _] = beside_the_pin();
         let (_, why) = bundled_codex(Helpers::new(named("sidecar")), cli.clone(), true, counted(Ok(format!("codex-cli {next_minor}\n"))), |_| None);
 
         assert_eq!(asked.get(), 0);
-        assert!(why.unwrap().contains("codex-main.ts"));
+        assert_eq!(why, Some(CodexNote::NoHelper));
 
         // The helper is here: asked once.
         let (helpers, why) = bundled_codex(Helpers::new(named("sidecar")), cli, true, counted(Ok(format!("codex-cli {CODEX_CLI_VERSION}\n"))), bundled);
@@ -545,7 +607,7 @@ mod tests {
             let (helpers, why) = bundled_codex(Helpers::new(named("sidecar")), cli, sandboxed, |_| version, |cli| bundled(cli).filter(|_| here));
 
             assert_eq!(helpers.engines().contains(&CODEX_ENGINE), why.is_none(), "{why:?}");
-            why.unwrap_or_default()
+            why.map(|why| why.to_string()).unwrap_or_default()
         };
 
         assert_eq!(why(cli.clone(), true, pinned(Path::new("")), true), "");

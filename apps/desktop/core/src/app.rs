@@ -21,7 +21,7 @@ use crate::config::{self, Paths};
 use crate::error::{CoreError, CoreResult};
 use crate::git;
 use crate::headless::Headless;
-use crate::helpers::{self, Helper};
+use crate::helpers::{self, CodexNote, Helper, Helpers};
 use crate::jobs::{JobOptions, JobRunner};
 use crate::model::{
     AppEvent, CacheMode, CodexSignInView, ConnectionStatus, DashboardView, Delegation, EventKind, IssueView, NewTestJob, NewThread, PairingView, Proposal,
@@ -142,8 +142,6 @@ struct HeadlessState {
     suspended: AtomicBool,
     /// The engines `RUNNER_ENGINES` names; none: every engine it can run.
     engines: Option<Vec<String>>,
-    /// Why Codex has no helper here, when it has none (`helpers::bundled_codex`).
-    codex_note: Option<String>,
 }
 
 /// The logic. Its methods block (network, git, disk); `Desktop` gives them a thread.
@@ -176,6 +174,54 @@ pub struct Core {
     pairing: Mutex<Option<Pairing>>,
     /// The person's Codex sign-in, on the desktop app where Codex can run (TEAM-100).
     codex_sign_in: Option<Arc<CodexSignIn>>,
+    /// What the bundled Codex helper is looked for with, again once the agent runtime is placed.
+    codex: CodexProbe,
+    /// Why Codex has no helper here, when it has none (`helpers::bundled_codex`): in a headless
+    /// runner's log, and in Settings → Codex (TEAM-117).
+    codex_note: RwLock<Option<CodexNote>>,
+    /// The window's shell is fetching the agent runtime, which brings the Codex helper (TEAM-117).
+    agent_runtime_fetching: AtomicBool,
+    /// Held while Codex is looked for again, so that two looks do not race.
+    codex_lookup: Mutex<()>,
+}
+
+/// What the bundled Codex helper is looked for with (`helpers::with_bundled_codex`): when the
+/// core opens, and again when the agent runtime's helper folder has been placed, which on an
+/// installed app is where `codex-main.ts` comes from (TEAM-117).
+struct CodexProbe {
+    cli: Option<PathBuf>,
+    node_command: String,
+    sidecar_script: Option<PathBuf>,
+    sandboxed: bool,
+}
+
+impl CodexProbe {
+    /// `helpers` with the bundled Codex helper, when it can run here, and why not when it cannot.
+    /// Asks the CLI its version, which can take a while: never call it holding a lock others wait on.
+    fn find(&self, helpers: Helpers) -> (Helpers, Option<CodexNote>) {
+        let beside = helpers.for_engine(None).ok().and_then(|default| Some((default.program.clone(), helpers::codex_script_beside(default)?)));
+
+        helpers::with_bundled_codex(helpers, self.cli.clone(), self.sandboxed, helpers::codex_cli_version, |cli| {
+            codex_helper(&self.node_command, self.sidecar_script.as_deref(), beside, cli).map(Helper::from)
+        })
+    }
+}
+
+/// `helpers` with Codex on the person's own sign-in too (TEAM-100), once Codex runs here: the
+/// sign-in is given the Codex CLI first. Where Codex cannot run the sign-in is left without one,
+/// and nothing is added.
+fn with_sign_in(helpers: Helpers, sign_in: Option<&CodexSignIn>, cli: Option<&Path>) -> Helpers {
+    let Some(sign_in) = sign_in else { return helpers };
+
+    if let Some(cli) = cli.filter(|_| helpers.for_engine(Some(policy::CODEX_ENGINE)).is_ok()) {
+        sign_in.offer(cli.to_path_buf());
+    }
+
+    if sign_in.available() {
+        helpers::with_codex_sign_in(helpers)
+    } else {
+        helpers
+    }
 }
 
 /// A request to connect, as the app holds it: with the secret that collects the token.
@@ -533,7 +579,7 @@ impl Core {
 
     /// The person's Codex sign-in on this computer, as Settings → Codex shows it.
     pub fn codex_sign_in(&self) -> CodexSignInView {
-        match &self.codex_sign_in {
+        let view = match &self.codex_sign_in {
             Some(sign_in) => sign_in.view(),
             None => CodexSignInView {
                 available: false,
@@ -542,8 +588,86 @@ impl Core {
                 signing_in: false,
                 url: None,
                 error: None,
+                unavailable: None,
+                cli: None,
+                detail: None,
             },
+        };
+
+        self.explained(view)
+    }
+
+    /// `view` with why Codex cannot run here, when it cannot (TEAM-117): the reason Codex was not
+    /// found (`helpers::bundled_codex`), or that it comes with the agent runtime being fetched.
+    fn explained(&self, view: CodexSignInView) -> CodexSignInView {
+        if view.available {
+            return CodexSignInView { unavailable: None, cli: None, detail: None, ..view };
         }
+
+        let note = self.codex_note.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let fetching = self.agent_runtime_fetching.load(Ordering::SeqCst);
+        let unavailable = match &note {
+            Some(CodexNote::NoHelper) if fetching => crate::model::CodexUnavailable::RuntimePending,
+            Some(note) => note.reason(),
+            // A helper was named for Codex, so nothing was looked for, but no Codex CLI is here
+            // for the sign-in to run.
+            None => crate::model::CodexUnavailable::NoCli,
+        };
+
+        CodexSignInView {
+            unavailable: Some(unavailable),
+            cli: note.as_ref().and_then(CodexNote::cli).map(|cli| cli.to_string_lossy().into_owned()),
+            detail: note.as_ref().and_then(CodexNote::detail).map(String::from),
+            ..view
+        }
+    }
+
+    /// Why Codex has no helper here, as a headless runner says it.
+    fn codex_note_text(&self) -> Option<String> {
+        self.codex_note.read().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref().map(ToString::to_string)
+    }
+
+    /// The window's shell has started fetching the agent runtime (or placing its helper beside
+    /// it): until it is done, Settings → Codex says Codex comes with the runtime (TEAM-117).
+    pub fn agent_runtime_fetching(&self) {
+        self.agent_runtime_fetching.store(true, Ordering::SeqCst);
+        self.data_changed("codex", None);
+    }
+
+    /// Fetching the agent runtime ended, either way: Codex is looked for again (`look_for_codex`).
+    pub fn agent_runtime_settled(&self) -> bool {
+        self.agent_runtime_fetching.store(false, Ordering::SeqCst);
+        self.look_for_codex()
+    }
+
+    /// Looks for the bundled Codex helper again, by the rules it was looked for with when the core
+    /// opened (`CodexProbe::find`), and says whether Codex runs here now. An installed app opens
+    /// before its agent runtime's helper folder, which holds `codex-main.ts`, is placed on a new
+    /// install, after an update, or when the runtime was deleted: once it is there, Codex and
+    /// Codex on the person's sign-in are offered from now on, the runner announces them on its
+    /// next heartbeat, and the window is told (`data_changed` "codex"), without a restart
+    /// (TEAM-117). Threads working now keep what they run on.
+    pub fn look_for_codex(&self) -> bool {
+        let _one_look = lock(&self.codex_lookup);
+        let present = self.runtime().helpers();
+        let runs = if present.for_engine(Some(policy::CODEX_ENGINE)).is_ok() {
+            true
+        } else {
+            let (found, note) = self.codex.find(present);
+            let runs = found.for_engine(Some(policy::CODEX_ENGINE)).is_ok();
+
+            if runs {
+                self.runtime().set_helpers(with_sign_in(found, self.codex_sign_in.as_deref(), self.codex.cli.as_deref()));
+            }
+
+            *self.codex_note.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = note;
+            runs
+        };
+
+        self.announce_soon();
+        self.data_changed("codex", None);
+
+        runs
     }
 
     fn codex(&self) -> CoreResult<&Arc<CodexSignIn>> {
@@ -552,7 +676,7 @@ impl Core {
 
     /// Starts signing in to Codex: Codex opens the browser at its sign-in page.
     pub fn codex_sign_in_start(&self) -> CoreResult<CodexSignInView> {
-        self.codex()?.start().map_err(CoreError::not_possible)
+        self.codex()?.start().map(|view| self.explained(view)).map_err(CoreError::not_possible)
     }
 
     /// Waits until the sign-in under way ends, and has the server told what this runner offers now.
@@ -561,11 +685,11 @@ impl Core {
 
         self.announce_soon();
 
-        Ok(view)
+        Ok(self.explained(view))
     }
 
     pub fn codex_sign_in_cancel(&self) -> CoreResult<CodexSignInView> {
-        Ok(self.codex()?.cancel())
+        Ok(self.explained(self.codex()?.cancel()))
     }
 
     /// Signs out of Codex on this computer; the runner stops offering Codex on the sign-in.
@@ -574,7 +698,7 @@ impl Core {
 
         self.announce_soon();
 
-        Ok(view)
+        Ok(self.explained(view))
     }
 
     /// The next round of the runner sends a heartbeat, with what it offers now.
@@ -1875,7 +1999,7 @@ impl Core {
     pub fn engine_announcement(&self) -> Option<crate::headless::Announcement> {
         let headless = self.headless.as_ref()?;
 
-        Some(crate::headless::announcement(&self.runtime().engines(), headless.shared, headless.engines.as_deref(), headless.codex_note.as_deref()))
+        Some(crate::headless::announcement(&self.runtime().engines(), headless.shared, headless.engines.as_deref(), self.codex_note_text().as_deref()))
     }
 
     fn identity(&self) -> CoreResult<RunnerIdentity> {
@@ -1895,7 +2019,7 @@ impl Core {
             // only the default engine; the desktop app works with the person's own sign-ins and
             // announces the engines alone (each with its own provider).
             // `RUNNER_ENGINES` narrows that further (TEAM-40): `headless::announcement`.
-            let engines = crate::headless::announcement(&engines, headless.shared, headless.engines.as_deref(), headless.codex_note.as_deref())
+            let engines = crate::headless::announcement(&engines, headless.shared, headless.engines.as_deref(), self.codex_note_text().as_deref())
                 .engines
                 .into_iter()
                 .map(|engine| match (headless.shared, engine.as_str()) {
@@ -2984,26 +3108,20 @@ impl Desktop {
         let sidecar_script = options.sidecar_script.clone();
         let node_command = settings.node_command.clone();
         let codex_cli = options.codex_cli.clone().or_else(|| helpers::codex_cli(&variables, std::env::var_os("PATH").as_deref()));
-        let sign_in_cli = codex_cli.clone();
         let helpers = helpers::pick(options.helper.map(Helper::from), options.engine_helpers, variables, || {
             default_helper(&node_command, sidecar_script.as_deref()).into()
         });
         // Codex runs where its CLI is and the shell can be confined (TEAM-37). Why it does not is
-        // kept for a headless runner's log (TEAM-40).
-        let beside = helpers.for_engine(None).ok().and_then(|default| Some((default.program.clone(), helpers::codex_script_beside(default)?)));
-        let (helpers, codex_note) = helpers::with_bundled_codex(helpers, codex_cli, sandbox == SandboxState::Available, helpers::codex_cli_version, |cli| {
-            codex_helper(&node_command, sidecar_script.as_deref(), beside, cli).map(Helper::from)
-        });
+        // kept for a headless runner's log (TEAM-40) and for Settings → Codex (TEAM-117); it is
+        // looked for again when the agent runtime is placed (`Core::look_for_codex`).
+        let codex = CodexProbe { cli: codex_cli, node_command: node_command.clone(), sidecar_script, sandboxed: sandbox == SandboxState::Available };
+        let (helpers, codex_note) = codex.find(helpers);
         // On the desktop app the person can sign in to Codex, and Codex then runs on that sign-in
         // too, through the same helper (TEAM-100). A runner nobody sits at never has a sign-in.
         // Where Codex cannot run, a sign-in kept from before can still be signed out of, and what
         // the threads were lent of it is still wiped.
-        let codex_sign_in = options.headless.is_none().then(|| {
-            let runs = helpers.for_engine(Some(policy::CODEX_ENGINE)).is_ok();
-
-            Arc::new(CodexSignIn::new(&options.paths.state, sign_in_cli.filter(|_| runs)))
-        });
-        let helpers = if codex_sign_in.as_ref().is_some_and(|sign_in| sign_in.available()) { helpers::with_codex_sign_in(helpers) } else { helpers };
+        let codex_sign_in = options.headless.is_none().then(|| Arc::new(CodexSignIn::new(&options.paths.state, None)));
+        let helpers = with_sign_in(helpers, codex_sign_in.as_deref(), codex.cli.as_deref());
         let mut private_paths = policy::private_paths(&options.paths.state);
         let unattended = options.headless.as_ref().map(|headless| {
             let folders = &headless.folders;
@@ -3044,7 +3162,6 @@ impl Desktop {
             orphans_adopted: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
             engines: headless.engines,
-            codex_note,
         });
         let core = Arc::new_cyclic(|this| Core {
             this: this.clone(),
@@ -3070,6 +3187,10 @@ impl Desktop {
             closing: Arc::new(AtomicBool::new(false)),
             pairing: Mutex::new(None),
             codex_sign_in,
+            codex,
+            codex_note: RwLock::new(codex_note),
+            agent_runtime_fetching: AtomicBool::new(false),
+            codex_lookup: Mutex::new(()),
         });
         // A turn the app did not see end may have left its copy of the Codex sign-in behind. Swept
         // before the runtime exists: `recover` starts the queued threads, and a sweep after it

@@ -229,6 +229,9 @@ fn fetch_runtime(app: &AppHandle, announce: bool) {
     let app = app.clone();
 
     std::thread::spawn(move || {
+        // Until this ends, Settings → Codex says Codex comes with the runtime (TEAM-117).
+        app.state::<Shell>().desktop.core().agent_runtime_fetching();
+
         let npm = runtime::Npm::for_node(&fetch.node);
         let was_there = fetch.plan.is_complete();
         let outcome = if let Some(problem) = environment::node_problem(&fetch.node) {
@@ -310,6 +313,10 @@ fn fetch_runtime(app: &AppHandle, announce: bool) {
             }
         }
 
+        // The core opened before the runtime's helper folder was placed: the Codex helper in it is
+        // looked for again now, so that Codex is offered without a restart and the runner's first
+        // heartbeat already announces it (TEAM-117).
+        app.state::<Shell>().desktop.core().agent_runtime_settled();
         app.state::<Shell>().settled.store(true, Ordering::SeqCst);
         start_background_when_due(&app);
     });

@@ -207,6 +207,19 @@ export const polish: Record<string, string> = {
   'Sign in to Codex': 'Zaloguj do Codex',
   'Codex (ChatGPT) cannot run on this computer: it needs the Codex CLI {version} and a shell sandbox.':
     'Codex (ChatGPT) nie może działać na tym komputerze: potrzebuje Codex CLI w wersji {version} i piaskownicy powłoki.',
+  // why Codex cannot run, as the core says it (TEAM-117)
+  'Codex (ChatGPT) becomes available when the agent runtime is ready: TeamHub is downloading it now.':
+    'Codex (ChatGPT) będzie dostępny, gdy środowisko agenta będzie gotowe: TeamHub właśnie je pobiera.',
+  'Codex (ChatGPT) cannot run on this computer yet: its helper comes with the agent runtime, which is not ready. Download the agent runtime from the tray menu.':
+    'Codex (ChatGPT) nie może jeszcze działać na tym komputerze: jego proces pomocniczy przychodzi ze środowiskiem agenta, które nie jest gotowe. Pobierz środowisko agenta z menu w zasobniku.',
+  'Codex (ChatGPT) cannot run on this computer: there is no working shell sandbox here, and Codex reads and writes only through one.':
+    'Codex (ChatGPT) nie może działać na tym komputerze: nie ma tu działającej piaskownicy powłoki, a Codex czyta i zapisuje tylko przez nią.',
+  'Codex (ChatGPT) cannot run on this computer: the Codex CLI is not installed. Install version {version} with npm install --global @openai/codex@{version}, then restart TeamHub.':
+    'Codex (ChatGPT) nie może działać na tym komputerze: Codex CLI nie jest zainstalowany. Zainstaluj wersję {version} poleceniem npm install --global @openai/codex@{version}, a potem uruchom TeamHub ponownie.',
+  'Codex (ChatGPT) cannot run on this computer: the Codex CLI at {cli} is version {found}, and TeamHub needs {version}. Install it with npm install --global @openai/codex@{version}, then restart TeamHub.':
+    'Codex (ChatGPT) nie może działać na tym komputerze: Codex CLI w {cli} ma wersję {found}, a TeamHub potrzebuje {version}. Zainstaluj ją poleceniem npm install --global @openai/codex@{version}, a potem uruchom TeamHub ponownie.',
+  'Codex (ChatGPT) cannot run on this computer: the Codex CLI at {cli} did not tell its version ({detail}).':
+    'Codex (ChatGPT) nie może działać na tym komputerze: Codex CLI w {cli} nie podał swojej wersji ({detail}).',
   'Sign in to Codex again': 'Zaloguj do Codex ponownie',
   'Sign out of Codex': 'Wyloguj z Codex',
   'Sign out of Codex?': 'Wylogować z Codex?',

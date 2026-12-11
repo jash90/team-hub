@@ -47,7 +47,8 @@ pub trait Host: Send + Sync + 'static {
 
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
-    /// The helper process of each engine: the program and its arguments.
+    /// The helper process of each engine: the program and its arguments. These are the helpers
+    /// the runtime starts with; `Runtime::set_helpers` changes them for threads started later.
     pub helpers: Helpers,
     pub max_running: usize,
     pub max_turns: u32,
@@ -95,6 +96,9 @@ struct Running {
 struct Inner {
     store: Arc<Store>,
     config: RuntimeConfig,
+    /// The helper of each engine now: `config.helpers`, until Codex is found after the app opened
+    /// (TEAM-117).
+    helpers: std::sync::RwLock<Helpers>,
     max_running: AtomicUsize,
     host: Arc<dyn Host>,
     events: broadcast::Sender<AppEvent>,
@@ -336,8 +340,7 @@ impl Inner {
         // Picked before the working tree is made: a thread no helper here can run starts nothing.
         let engine = self.store.thread_private(thread_id)?.engine;
         let helper = self
-            .config
-            .helpers
+            .helpers()
             .for_engine(engine.as_deref())
             .map_err(|error| CoreError::not_possible(format!("This thread cannot start: {error}")))?
             .clone();
@@ -669,6 +672,10 @@ impl Inner {
     /// A turn on the person's Codex sign-in waits while another turn holds a copy of it, also one
     /// of the same thread whose helper is still ending: a renewal in one would spend the refresh
     /// token the other holds (TEAM-100). The turn that gives its copy back starts the queue again.
+    fn helpers(&self) -> Helpers {
+        self.helpers.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
     fn may_start(&self, thread_id: i64) -> bool {
         let on_the_sign_in =
             || self.store.thread_private(thread_id).is_ok_and(|private| crate::helpers::engine_or_default(private.engine.as_deref()) == crate::codex_login::ENGINE);
@@ -706,11 +713,13 @@ impl Inner {
 impl Runtime {
     pub fn new(store: Arc<Store>, config: RuntimeConfig, host: Arc<dyn Host>, events: broadcast::Sender<AppEvent>) -> Self {
         let max_running = AtomicUsize::new(config.max_running.max(1));
+        let helpers = std::sync::RwLock::new(config.helpers.clone());
 
         Self {
             inner: Arc::new(Inner {
                 store,
                 config,
+                helpers,
                 max_running,
                 host,
                 events,
@@ -750,13 +759,24 @@ impl Runtime {
     }
 
     /// The helper that runs `engine` here (none: the default engine), or why there is none.
-    pub fn helper_for(&self, engine: Option<&str>) -> CoreResult<&crate::helpers::Helper> {
-        self.inner.config.helpers.for_engine(engine)
+    pub fn helper_for(&self, engine: Option<&str>) -> CoreResult<crate::helpers::Helper> {
+        self.inner.helpers().for_engine(engine).cloned()
     }
 
     /// The engines this runner has a helper for, the default one among them.
     pub fn engines(&self) -> Vec<String> {
-        self.inner.config.helpers.engines().into_iter().map(String::from).collect()
+        self.inner.helpers().engines().into_iter().map(String::from).collect()
+    }
+
+    /// The helper of each engine now.
+    pub fn helpers(&self) -> Helpers {
+        self.inner.helpers()
+    }
+
+    /// Changes the helpers threads start with from now on (TEAM-117: Codex found once the agent
+    /// runtime's helper folder is placed). A thread working now keeps the process it has.
+    pub fn set_helpers(&self, helpers: Helpers) {
+        *self.inner.helpers.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = helpers;
     }
 
     /// A new thread, queued. It starts as soon as a slot is free.

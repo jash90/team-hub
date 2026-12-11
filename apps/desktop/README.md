@@ -297,7 +297,11 @@ computer's processor, memory and disk. The same list and the same work as on the
   ChatGPT's sign-in page. While signed in, this computer offers *Codex (ChatGPT)* to runs: your own
   runs only, never other people's. Each turn of such a thread gets a copy of the sign-in alone in a
   Codex folder of the thread's own, readable by you only, and the copy is deleted when the turn
-  ends. It needs the Codex CLI the Codex helper pins and a shell sandbox.
+  ends. It needs the Codex CLI the Codex helper pins and a shell sandbox; where Codex cannot run,
+  Settings → Codex says why (no sandbox, no CLI, another CLI version, or the agent runtime that
+  brings the Codex helper is not ready yet). An installed app looks for the Codex helper again
+  when its agent runtime has been fetched or placed, so Codex and Codex (ChatGPT) are offered
+  without a restart (TEAM-117).
 - **My work**, the tracker's start page, lists your runs wherever they are carried out, each
   with its runner's name.
 - **Tests** in the tracker's sidebar is the project's page of test jobs: it starts the suite

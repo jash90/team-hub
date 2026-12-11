@@ -63,12 +63,44 @@ function Appearance() {
   );
 }
 
+/** Why Codex (ChatGPT) cannot run on this computer, in the person's words (TEAM-117). */
+function codexUnavailable(view: CodexSignInView): string {
+  const version = view.codexVersion;
+
+  switch (view.unavailable) {
+    case 'runtime_pending':
+      return t('Codex (ChatGPT) becomes available when the agent runtime is ready: TeamHub is downloading it now.');
+    case 'no_helper':
+      return t('Codex (ChatGPT) cannot run on this computer yet: its helper comes with the agent runtime, which is not ready. Download the agent runtime from the tray menu.');
+    case 'no_sandbox':
+      return t('Codex (ChatGPT) cannot run on this computer: there is no working shell sandbox here, and Codex reads and writes only through one.');
+    case 'no_cli':
+      return t('Codex (ChatGPT) cannot run on this computer: the Codex CLI is not installed. Install version {version} with npm install --global @openai/codex@{version}, then restart TeamHub.', { version });
+    case 'other_version':
+      return t('Codex (ChatGPT) cannot run on this computer: the Codex CLI at {cli} is version {found}, and TeamHub needs {version}. Install it with npm install --global @openai/codex@{version}, then restart TeamHub.', {
+        cli: view.cli ?? 'codex',
+        found: view.detail ?? '?',
+        version,
+      });
+    case 'no_version':
+      return t('Codex (ChatGPT) cannot run on this computer: the Codex CLI at {cli} did not tell its version ({detail}).', { cli: view.cli ?? 'codex', detail: view.detail ?? '' });
+    default:
+      return t('Codex (ChatGPT) cannot run on this computer: it needs the Codex CLI {version} and a shell sandbox.', { version });
+  }
+}
+
 /**
  * Codex on the person's own Codex (ChatGPT) sign-in (TEAM-100): signed in here once, in a Codex
  * folder of the app's own, and each thread gets a copy of the sign-in for its turn alone.
  */
 function CodexSignIn() {
-  const loaded = useRemote(() => core.codexSignIn(), []);
+  // Read again when the core looked for Codex again: once the agent runtime is placed, Codex can
+  // run without a restart (TEAM-117).
+  const loaded = useRemote(
+    () => core.codexSignIn(),
+    [],
+    (event) => event.type === 'data_changed' && event.scope === 'codex',
+  );
   const [view, setView] = useState<CodexSignInView | undefined>();
   const [leaving, setLeaving] = useState(false);
   const [busy, run] = useBusy();
@@ -122,9 +154,7 @@ function CodexSignIn() {
       <p className="muted">
         {t('Sign in to Codex with your ChatGPT account to run Codex (ChatGPT) on this computer. The sign-in is kept in the app’s own folder, not in your ~/.codex; each thread gets a copy for its turn alone, deleted when the turn ends.')}
       </p>
-      {!view.available && (
-        <p className="muted">{t('Codex (ChatGPT) cannot run on this computer: it needs the Codex CLI {version} and a shell sandbox.', { version: view.codexVersion })}</p>
-      )}
+      {!view.available && <p className="muted">{codexUnavailable(view)}</p>}
       {view.signingIn ? (
         <div className="list-row">
           <Spinner />

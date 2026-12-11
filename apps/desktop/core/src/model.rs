@@ -73,6 +73,19 @@ text_enum!(
     CacheMode { Encrypted => "encrypted", MemoryOnly => "memory_only" }
 );
 text_enum!(SandboxState { Available => "available", Unavailable => "unavailable" });
+text_enum!(
+    /// Why Codex cannot run on this computer, as Settings → Codex tells it (TEAM-117):
+    /// `helpers::CodexNote`, and `runtime_pending` while the agent runtime that brings the Codex
+    /// helper is being fetched.
+    CodexUnavailable {
+        NoSandbox => "no_sandbox",
+        NoCli => "no_cli",
+        NoHelper => "no_helper",
+        RuntimePending => "runtime_pending",
+        OtherVersion => "other_version",
+        NoVersion => "no_version",
+    }
+);
 
 impl ThreadState {
     pub fn is_active(self) -> bool {
@@ -191,6 +204,12 @@ shared!(
         pub url: Option<String>,
         /// Why the last sign-in did not go through.
         pub error: Option<String>,
+        /// Why Codex cannot run here, when it cannot (TEAM-117).
+        pub unavailable: Option<CodexUnavailable>,
+        /// The Codex CLI the reason is about (`other_version`, `no_version`).
+        pub cli: Option<String>,
+        /// `other_version`: the version the CLI said; `no_version`: what went wrong asking it.
+        pub detail: Option<String>,
     }
 );
 
