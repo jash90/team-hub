@@ -1,66 +1,64 @@
-# TeamHub desktop 0.6.0
+# TeamHub desktop 0.7.0
 
-The desktop app for [team-hub](https://github.com/jash90/team-hub). What changed in the app
-itself is mostly its **runner**: the work the server hands to a computer that runs tests. A
-server of 10 December 2026 gives explorations, scenarios and test files only to a runner that
-says it can do them, so a computer that should take that work needs 0.6.0.
+The desktop app for [team-hub](https://github.com/jash90/team-hub). This release is about
+**which agent does the work**. A thread or a run can now use Claude Code or Codex, and Claude
+Code can work with an Anthropic, Z.AI or OpenRouter key. A runner tells the server which
+engines it runs, and the server gives a run only to a runner that runs its engine. A computer
+that should take Codex runs, or explorations with an OpenAI model, needs 0.7.0.
 
 What is new in the app:
 
-- **Explorations.** A runner opens the project's app, works toward a goal a person wrote, and
-  sends back a report with its steps and findings. It runs with the organization's AI model and
-  key from team-hub (Agents AI), so the tested repository needs no model of its own. A
-  repository without an e2e suite works too, and so does a project with only an app address:
-  the runner brings a suite of its own.
-- **Scenarios.** Steps an exploration found can become regression tests, verified once on a
-  runner and opened as a pull request in the requester's name. Scenarios made in team-hub from
-  the project's step library run only on a runner, in that runner's own suite, and report a
-  result for each step. Project secrets reach them as hidden variables; the model sees only
-  their names.
-- **Test accounts and test files.** A step "Sign in as {account}" signs in with a project's
-  test account; its password is filled in on the runner and never shown to the model. A step
-  "Upload file {file}" uploads one of the project's test files, and a scenario can wait for the
-  file the app downloads, which the server then compares with an expected file.
-- **Test suites per branch.** A runner finds the e2e suites on each branch itself, and a run
-  of tests is one job per suite.
-- **GitHub only through the GitHub App.** A runner holds no GitHub key of its own: for each
-  piece of work the server gives it a token for that one repository and tells it where to
-  clone from. Pull requests are opened in the requester's name, and new work starts from the
-  branch the server names.
-- **Clone… in Repositories** clones a project's repository with your own git sign-in into a new
-  folder you pick and maps it to the project in one step.
-- The app is called TeamHub wherever you read its name.
+- **Codex with your own ChatGPT sign-in.** Settings → Codex → *Sign in to Codex* signs you in
+  with your ChatGPT account, in a folder of the app's own, not your `~/.codex`. While you are
+  signed in, this computer offers the engine *Codex (ChatGPT)* to your own runs, never to other
+  people's. Each turn gets a copy of the sign-in in a Codex folder of the thread's own, and the
+  copy is deleted when the turn ends. A sign-in Codex renews during a turn is kept. It needs
+  the Codex CLI 0.175.0 (`npm install -g @openai/codex@0.175.0`) and a shell sandbox.
+- **Codex with an OpenAI key.** A shared runner runs Codex with the OpenAI key of the person
+  who started the run, from team-hub (Settings → My keys).
+- **Claude Code with Z.AI or OpenRouter.** A shared runner runs Claude Code with the run's
+  Z.AI or OpenRouter key and address, handed for that run alone. A key is sent only to an
+  `https://` address, or to `http://` on this computer. The run reports the model the gateway
+  really used.
+- **The runner announces its engines**, and takes only the runs it can do. A shared runner is
+  handed only the key of the run's provider.
+- **A continued Codex thread stays Codex.** Saying more to a finished Codex thread creates its
+  new run on the server for Codex, not Claude Code. When the server refuses that run, the
+  thread says so.
+- **Explorations** start with what earlier runs of the project found: its known paths and
+  findings, given to the agent as instructions (the run can be started without them). With an
+  OpenAI model, an exploration uses OpenAI's Responses API, the only one where OpenAI's newest
+  models take tools.
+- **A stopped or finished turn ends every process the agent started.** On Linux a small
+  keeper process collects them, and it writes no core dump. On macOS the app ends the agent's
+  process group, as before. The check before a push also reads compound shell commands.
 
 New in the **tracker**, which the window loads from your server, once the server runs a
-team-hub of 10 December 2026 or later:
+team-hub of 11 December 2026 or later:
 
-- **Organizations**: a switcher, owners who run their organization, sign-up that founds one
-  or joins one with a code or link, deleting an organization (frozen 7 days first), a storage
-  quota, an export and an audit log.
-- **Jira and Confluence**: Jira refreshed through webhooks instead of waiting for the
-  5-minute read; a Confluence space kept in sync both ways; new projects and wiki spaces from
-  templates, or copied once from Jira and Confluence.
-- **Pull requests**: a pull request's page shows its comments and reviews, and you can comment
-  and review in your own name on GitHub.
-- **AI providers**: OpenRouter and z.ai next to Anthropic and OpenAI.
-- **Tests**: exploration reports with findings that become issues, the step library and
-  scenarios, test accounts and test files in Project settings → Tests.
+- **Engine, provider and model** are picked when a run in code is started, from what the
+  runners that would take it offer, with a personal and a project default.
+- **Personal keys for every provider** (Anthropic, OpenAI, OpenRouter, Z.AI) in Settings → My
+  keys.
+- A Codex run with an OpenAI key shows its model and an estimated cost; a run page shows the
+  engine of runs a runner took.
+- The explore dialog has *Without knowledge from earlier runs*.
 
-Install 0.6.0 over 0.5.0 or 0.4.0. Coming from 0.3.0 or older, the program installs under its
-new name TeamHub, so on Windows the old one stays beside it: uninstall "team-hub" from
-Settings → Apps. On macOS drag the old `team-hub.app` to the Trash. The `.deb` and `.rpm`
+Install 0.7.0 over 0.6.0, 0.5.0 or 0.4.0. Coming from 0.3.0 or older, the program installs
+under its new name TeamHub, so on Windows the old one stays beside it: uninstall "team-hub"
+from Settings → Apps. On macOS drag the old `team-hub.app` to the Trash. The `.deb` and `.rpm`
 replace the old package.
 
 Signing in with a password or a code needs team-hub on the server from 13 November 2026;
 against an older server, connect with an API token.
 
-**Read this first.** The app was written on Linux and run there. Its runner's new test work
-was tried on the server's cloud runners, which run the headless runner built from the same
-code: explorations of a web app, and on 10 December 2026 a scenario that uploads two test
-files, merges them in the app and compares the download with an expected file. The 0.6.0 installers are built by GitHub's
-machines; none was installed and tried by a person, and the Windows build has never been run
-at all. The Windows installer is not signed. Treat 0.6.0 as a preview and
-[report](https://github.com/jash90/team-hub/issues) what does not work.
+**Read this first.** The app was written on Linux and run there. The engines were tried on
+the server's cloud runners, which run the headless runner built from the same code: Claude
+Code with Z.AI and with OpenRouter, and Codex with an OpenAI key, on 11 December 2026. Codex
+with a ChatGPT sign-in runs only in the desktop app, and only the app's own tests ran it. The
+0.7.0 installers are built by GitHub's machines; none was installed and tried by a person, and
+the Windows build has never been run at all. The Windows installer is not signed. Treat 0.7.0
+as a preview and [report](https://github.com/jash90/team-hub/issues) what does not work.
 
 ## What it is
 
@@ -106,6 +104,7 @@ How it works and the safety model in full:
 | The network, once, and about 400 MB of disk | For that first download. |
 | git | And a local clone of each repository agents should work in. |
 | Claude Code signed in, or an Anthropic API key | The helper uses the Claude Agent SDK, with the sign-in of Claude Code on your computer or `ANTHROPIC_API_KEY` from the app's environment. |
+| Optional, for Codex | The Codex CLI 0.175.0 exactly (`npm install -g @openai/codex@0.175.0`) and a shell sandbox. Sign in to it with ChatGPT in the app's Settings → Codex; a shared runner uses the OpenAI key of the person who started the run instead. |
 | Optional | GitHub's `gh` to open pull requests as yourself. On Linux `bubblewrap` and `socat` for the shell sandbox, and a Secret Service (GNOME Keyring, KWallet) for the keychain. |
 
 ## The agent runtime is downloaded at the first start
@@ -143,13 +142,13 @@ needs other versions:
 
 | System | File |
 |---|---|
-| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.6.0-macos-arm64.dmg` |
-| macOS 13 or newer, Intel | `team-hub-desktop-0.6.0-macos-x64.dmg` |
-| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.6.0-windows-x64-setup.exe` |
-| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.6.0-linux-x64.deb` |
-| Fedora (other RPM systems are untried) | `team-hub-desktop-0.6.0-linux-x64.rpm` |
-| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.6.0-linux-x64.AppImage` |
-| The `hub` command line alone | `hub-0.6.0-macos-arm64.tar.gz`, `hub-0.6.0-macos-x64.tar.gz`, `hub-0.6.0-linux-x64.tar.gz`, `hub-0.6.0-windows-x64.zip` |
+| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.7.0-macos-arm64.dmg` |
+| macOS 13 or newer, Intel | `team-hub-desktop-0.7.0-macos-x64.dmg` |
+| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.7.0-windows-x64-setup.exe` |
+| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.7.0-linux-x64.deb` |
+| Fedora (other RPM systems are untried) | `team-hub-desktop-0.7.0-linux-x64.rpm` |
+| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.7.0-linux-x64.AppImage` |
+| The `hub` command line alone | `hub-0.7.0-macos-arm64.tar.gz`, `hub-0.7.0-macos-x64.tar.gz`, `hub-0.7.0-linux-x64.tar.gz`, `hub-0.7.0-windows-x64.zip` |
 | Checksums of all of the above | `SHA256SUMS` |
 
 Check a download: `sha256sum --ignore-missing -c SHA256SUMS` (macOS:
@@ -174,9 +173,9 @@ needs the internet).
 ### Linux
 
 ```bash
-sudo apt install ./team-hub-desktop-0.6.0-linux-x64.deb      # Debian, Ubuntu
-sudo dnf install ./team-hub-desktop-0.6.0-linux-x64.rpm      # Fedora
-chmod +x team-hub-desktop-0.6.0-linux-x64.AppImage && ./team-hub-desktop-0.6.0-linux-x64.AppImage
+sudo apt install ./team-hub-desktop-0.7.0-linux-x64.deb      # Debian, Ubuntu
+sudo dnf install ./team-hub-desktop-0.7.0-linux-x64.rpm      # Fedora
+chmod +x team-hub-desktop-0.7.0-linux-x64.AppImage && ./team-hub-desktop-0.7.0-linux-x64.AppImage
 ```
 
 The packages need WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`), which the `.deb` and `.rpm` ask
