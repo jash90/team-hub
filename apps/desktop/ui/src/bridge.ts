@@ -112,6 +112,19 @@ export function listenToStage(handler: (event: StageEvent) => void): () => void 
 }
 
 /** A command of the window itself, not of the core. In a browser there is no such thing. */
+/**
+ * A command's refusal. `message` is its text; `payload` is what it sent, which is not text for
+ * the updater's commands (an `UpdateFailure`, which the interface puts into its own words).
+ */
+export class ShellError extends Error {
+  readonly payload: unknown;
+
+  constructor(payload: unknown) {
+    super(typeof payload === 'string' ? payload : (JSON.stringify(payload) ?? String(payload)));
+    this.payload = payload;
+  }
+}
+
 async function shell<T>(command: string, args?: Record<string, unknown>): Promise<T | undefined> {
   if (!IN_APP) {
     return undefined;
@@ -122,7 +135,7 @@ async function shell<T>(command: string, args?: Record<string, unknown>): Promis
   try {
     return await invoke<T>(command, args);
   } catch (reason) {
-    throw new Error(typeof reason === 'string' ? reason : String(reason));
+    throw new ShellError(reason);
   }
 }
 
@@ -200,12 +213,32 @@ export type UpdateOffer = {
   page: string;
 };
 
+/** Why looking for or installing an update did not work (`Reason` in `src-tauri/src/update.rs`). */
+export type UpdateReason = 'noUpdateFile' | 'noUpdateForSystem' | 'network' | 'signature' | 'other' | 'notLooked' | 'package' | 'busy';
+
+/** What the updater's commands reject with; the interface says it in its own words. */
+export type UpdateFailure = {
+  reason: UpdateReason;
+  /** The library's own words (English), quoted by the `network`, `signature` and `other` sentences (`noUpdateForSystem` carries them for the log only). */
+  detail: string | null;
+};
+
 /** How installing an update goes; after `installing` the app restarts. */
 export type UpdateProgress = {
   phase: 'downloading' | 'installing' | 'failed';
   downloaded: number;
   total: number | null;
-  error: string | null;
+  failure: UpdateFailure | null;
+  /** With `failed`: the app starts again as it was by itself in a few seconds (Windows). */
+  restarts: boolean;
+};
+
+/** What the tray menu's *Check for updates* found when it had nothing to offer. */
+export type UpdateLooked = {
+  /** The version running now. */
+  current: string;
+  /** Null: it is the newest version. */
+  failure: UpdateFailure | null;
 };
 
 /** Calls `handler` for each event of this name the window sends. In a browser it sends none. */
@@ -239,8 +272,10 @@ export const updates = {
   offered: async () => (await shell<UpdateOffer | null>('update_offered')) ?? null,
   /** Looks now; rejects with the reason when it cannot. */
   check: async () => (await shell<UpdateOffer | null>('update_check')) ?? null,
-  /** Downloads, checks and installs the update found last, then the app restarts. Rejects with the reason when it cannot. */
+  /** Downloads, checks and installs the update found last, then the app restarts. Rejects with a `ShellError` carrying an `UpdateFailure` when it cannot. */
   install: () => shell<null>('update_install'),
   onFound: (handler: (offer: UpdateOffer) => void) => listenToWindow<UpdateOffer>('update-found', handler),
   onProgress: (handler: (progress: UpdateProgress) => void) => listenToWindow<UpdateProgress>('update-progress', handler),
+  /** The tray menu's look, when it found no update to offer. */
+  onLooked: (handler: (looked: UpdateLooked) => void) => listenToWindow<UpdateLooked>('update-looked', handler),
 };

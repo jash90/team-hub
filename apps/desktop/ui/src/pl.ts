@@ -39,6 +39,19 @@ export const polish: Record<string, string> = {
   'Downloading the update…': 'Pobieranie aktualizacji…',
   'Installing the update; TeamHub restarts when it is done.': 'Instaluję aktualizację; TeamHub uruchomi się ponownie, gdy skończę.',
   'The update could not be installed.': 'Nie udało się zainstalować aktualizacji.',
+  'TeamHub starts again as it was in a few seconds.': 'Za kilka sekund TeamHub uruchomi się ponownie w dotychczasowej wersji.',
+  'The newest published release offers no update file (latest.json), so there is nothing to update to from here. Its page may still have a newer installer.':
+    'Najnowsze opublikowane wydanie nie ma pliku aktualizacji (latest.json), więc nie ma tu do czego zaktualizować. Na jego stronie może być jednak nowszy instalator.',
+  'The newest published release has no update for this system. Its page may still have an installer for it.':
+    'Najnowsze opublikowane wydanie nie ma aktualizacji dla tego systemu. Na jego stronie może być jednak instalator dla niego.',
+  'TeamHub could not reach GitHub to look for updates ({detail}).': 'TeamHub nie mógł połączyć się z GitHubem, by poszukać aktualizacji ({detail}).',
+  'The update’s signature does not match TeamHub’s key, so it was not installed ({detail}).':
+    'Podpis aktualizacji nie pasuje do klucza TeamHuba, więc nie została zainstalowana ({detail}).',
+  'The update failed: {detail}.': 'Aktualizacja nie powiodła się: {detail}.',
+  'Look for updates first.': 'Najpierw sprawdź aktualizacje.',
+  'This copy of TeamHub was installed by a package; get the new version from its release page.':
+    'Ta kopia TeamHuba została zainstalowana z pakietu; pobierz nową wersję ze strony wydania.',
+  'The update is being installed already.': 'Aktualizacja już się instaluje.',
 
   // connecting
   'Connect to your TeamHub': 'Połącz ze swoim TeamHubem',

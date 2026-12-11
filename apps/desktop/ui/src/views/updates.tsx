@@ -1,17 +1,29 @@
 // Updating the app from the newest published release (`src-tauri/src/update.rs`): the notice
 // at the top of the window when the look at start found one, and the Updates card in Settings.
-// Both read one store, so a click in either shows in the other.
+// Both read one store, so a click in either shows in the other. What went wrong comes from the
+// window as a reason code (`UpdateFailure`), put into words here, so it is in the interface's
+// language; the tray menu's look that found nothing to offer shows in the notice too.
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
 import { Button, ErrorNote, ProgressBar, Spinner } from '@web/components/ui.tsx';
 import { t } from '@web/i18n/index.ts';
-import { inApp, openExternal, updates, type UpdateOffer, type UpdateProgress } from '../bridge.ts';
+import { inApp, openExternal, ShellError, updates, type UpdateFailure, type UpdateOffer, type UpdateProgress } from '../bridge.ts';
+
+/** What a look that found nothing to offer says, and who asked for it. */
+type Looked = {
+  /** Asked from the tray menu (shown in the notice) or in Settings (shown in its card). */
+  from: 'tray' | 'settings';
+  /** This version is the newest one. */
+  newest?: string;
+  failure?: UpdateFailure;
+};
 
 type UpdateState = {
   offer: UpdateOffer | null;
   progress: UpdateProgress | null;
   /** The version whose notice was put away for this run of the app. */
   dismissed: string | null;
+  looked: Looked | null;
 };
 
 const DISMISSED = 'team-hub:update-dismissed';
@@ -25,7 +37,7 @@ function readDismissed(): string | null {
   }
 }
 
-let state: UpdateState = { offer: null, progress: null, dismissed: readDismissed() };
+let state: UpdateState = { offer: null, progress: null, dismissed: readDismissed(), looked: null };
 const subscribers = new Set<() => void>();
 let started = false;
 
@@ -45,7 +57,50 @@ function found(offer: UpdateOffer | null): void {
     // Nothing was stored.
   }
 
-  setState({ offer, dismissed: null, ...(state.progress?.phase === 'failed' ? { progress: null } : {}) });
+  setState({ offer, dismissed: null, looked: null, ...(state.progress?.phase === 'failed' ? { progress: null } : {}) });
+}
+
+/** The sentence, in the interface's language, for why looking for or installing an update did not work. */
+export function failureText(failure: UpdateFailure): string {
+  const detail = failure.detail ?? '';
+
+  switch (failure.reason) {
+    case 'noUpdateFile':
+      return t('The newest published release offers no update file (latest.json), so there is nothing to update to from here. Its page may still have a newer installer.');
+    case 'noUpdateForSystem':
+      return t('The newest published release has no update for this system. Its page may still have an installer for it.');
+    case 'network':
+      return t('TeamHub could not reach GitHub to look for updates ({detail}).', { detail });
+    case 'signature':
+      return t('The update’s signature does not match TeamHub’s key, so it was not installed ({detail}).', { detail });
+    case 'other':
+      return t('The update failed: {detail}.', { detail });
+    case 'notLooked':
+      return t('Look for updates first.');
+    case 'package':
+      return t('This copy of TeamHub was installed by a package; get the new version from its release page.');
+    case 'busy':
+      return t('The update is being installed already.');
+    default: {
+      // A reason added in update.rs without a sentence here fails the typecheck.
+      const unknown: never = failure.reason;
+
+      return t('The update failed: {detail}.', { detail: detail || String(unknown) });
+    }
+  }
+}
+
+function isFailure(value: unknown): value is UpdateFailure {
+  return typeof value === 'object' && value !== null && typeof (value as { reason?: unknown }).reason === 'string';
+}
+
+/** What an updater command rejected with; anything that is not its reason code is quoted as it came. */
+function failureOf(reason: unknown): UpdateFailure {
+  if (reason instanceof ShellError && isFailure(reason.payload)) {
+    return reason.payload;
+  }
+
+  return { reason: 'other', detail: reason instanceof Error ? reason.message : String(reason) };
 }
 
 /** Once per page: what the window found before the page was there, and what it finds later. */
@@ -57,6 +112,8 @@ function start(): void {
   started = true;
   updates.onFound(found);
   updates.onProgress((progress) => setState({ progress }));
+  // Nothing newer: the window no longer keeps an earlier offer either, so its notice goes.
+  updates.onLooked(({ current, failure }) => setState(failure ? { looked: { from: 'tray', failure } } : { offer: null, looked: { from: 'tray', newest: current } }));
   void updates
     .offered()
     .then((offer) => offer && setState({ offer }))
@@ -77,12 +134,15 @@ function useUpdates(): UpdateState {
 }
 
 async function install(): Promise<void> {
-  setState({ progress: { phase: 'downloading', downloaded: 0, total: null, error: null } });
+  setState({ progress: { phase: 'downloading', downloaded: 0, total: null, failure: null, restarts: false } });
 
   try {
     await updates.install();
   } catch (reason) {
-    setState({ progress: { phase: 'failed', downloaded: 0, total: null, error: reason instanceof Error ? reason.message : String(reason) } });
+    // The window's own `failed` event may have come first, and knows whether the app restarts.
+    if (state.progress?.phase !== 'failed') {
+      setState({ progress: { phase: 'failed', downloaded: 0, total: null, failure: failureOf(reason), restarts: false } });
+    }
   }
 }
 
@@ -92,7 +152,12 @@ function megabytes(bytes: number): string {
 
 function Installing({ progress }: { progress: UpdateProgress }) {
   if (progress.phase === 'failed') {
-    return <ErrorNote message={progress.error ?? t('The update could not be installed.')} />;
+    return (
+      <>
+        <ErrorNote message={progress.failure ? failureText(progress.failure) : t('The update could not be installed.')} />
+        {progress.restarts && <p className="muted">{t('TeamHub starts again as it was in a few seconds.')}</p>}
+      </>
+    );
   }
 
   if (progress.phase === 'installing') {
@@ -118,7 +183,8 @@ function Installing({ progress }: { progress: UpdateProgress }) {
 
 /** What a newer release is, and the button that installs it or the page that has it. */
 function OfferDetails({ offer, progress }: { offer: UpdateOffer; progress: UpdateProgress | null }) {
-  const busy = progress !== null && progress.phase !== 'failed';
+  // Also while a Windows app whose installer could not start waits to start again.
+  const busy = progress !== null && (progress.phase !== 'failed' || progress.restarts);
 
   return (
     <>
@@ -141,12 +207,35 @@ function OfferDetails({ offer, progress }: { offer: UpdateOffer; progress: Updat
   );
 }
 
-/** The notice at the top of the window, once an update was found without being asked for. */
+/** What a look that found nothing to offer says. */
+function LookedText({ looked }: { looked: Looked }) {
+  if (looked.failure) {
+    return <ErrorNote message={failureText(looked.failure)} />;
+  }
+
+  return <p className="muted">{t('TeamHub {version} is the newest version.', { version: looked.newest ?? '' })}</p>;
+}
+
+/**
+ * The notice at the top of the window, once an update was found without being asked for, or
+ * when the tray menu's look found none (this is the newest version, or why the look failed).
+ */
 export function UpdateNotice() {
-  const { offer, progress, dismissed } = useUpdates();
+  const { offer, progress, dismissed, looked } = useUpdates();
 
   if (!offer || dismissed === offer.version) {
-    return null;
+    if (looked?.from !== 'tray') {
+      return null;
+    }
+
+    return (
+      <section className="desk-update" aria-live="polite">
+        <div className="desk-update-text">
+          <LookedText looked={looked} />
+        </div>
+        <Button size="sm" variant="ghost" icon="x" onClick={() => setState({ looked: null })} aria-label={t('Later')} title={t('Later')} />
+      </section>
+    );
   }
 
   function later(): void {
@@ -156,7 +245,7 @@ export function UpdateNotice() {
       // Put away for as long as this page is shown.
     }
 
-    setState({ dismissed: (offer as UpdateOffer).version });
+    setState({ dismissed: (offer as UpdateOffer).version, looked: null });
   }
 
   return (
@@ -166,6 +255,7 @@ export function UpdateNotice() {
           <strong>{t('TeamHub {version} is available', { version: offer.version })}</strong>
           <span className="muted"> · {t('you have {version}', { version: offer.current })}</span>
         </div>
+        {looked?.from === 'tray' && <LookedText looked={looked} />}
         <OfferDetails offer={offer} progress={progress} />
       </div>
       {(progress === null || progress.phase === 'failed') && <Button size="sm" variant="ghost" icon="x" onClick={later} aria-label={t('Later')} title={t('Later')} />}
@@ -175,10 +265,9 @@ export function UpdateNotice() {
 
 /** Settings → Updates: the version, looking by hand, and installing what was found. */
 export function UpdatesCard({ fallback }: { fallback: string }) {
-  const { offer, progress } = useUpdates();
+  const { offer, progress, looked } = useUpdates();
   const [version, setVersion] = useState(fallback);
   const [checking, setChecking] = useState(false);
-  const [result, setResult] = useState<{ newest?: true; error?: string } | undefined>();
 
   // The window's own version, which the updater compares with; the core's may differ.
   useEffect(() => {
@@ -190,15 +279,18 @@ export function UpdatesCard({ fallback }: { fallback: string }) {
 
   async function check(): Promise<void> {
     setChecking(true);
-    setResult(undefined);
+    setState({ looked: null });
 
     try {
       const offer = await updates.check();
 
       found(offer);
-      setResult(offer ? undefined : { newest: true });
+
+      if (!offer) {
+        setState({ looked: { from: 'settings', newest: version } });
+      }
     } catch (reason) {
-      setResult({ error: reason instanceof Error ? reason.message : String(reason) });
+      setState({ looked: { from: 'settings', failure: failureOf(reason) } });
     } finally {
       setChecking(false);
     }
@@ -220,8 +312,7 @@ export function UpdatesCard({ fallback }: { fallback: string }) {
               {checking ? t('Looking…') : t('Check for updates')}
             </Button>
           </div>
-          {result?.newest && <p className="muted">{t('TeamHub {version} is the newest version.', { version })}</p>}
-          {result?.error && <ErrorNote message={result.error} />}
+          {looked?.from === 'settings' && <LookedText looked={looked} />}
           {offer && (
             <>
               <p>
