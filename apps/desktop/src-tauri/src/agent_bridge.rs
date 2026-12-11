@@ -573,7 +573,12 @@ mod tests {
         assert!(exchange(r#"{"token":"abc123","op":"status"}"#).contains(r#""ok":true"#));
         assert!(exchange(r#"{"token":"abc123","op":"show"}"#).contains("Show"));
         assert!(exchange(r#"{"token":"nope","op":"show"}"#).contains("token"));
-        assert_eq!(exchange(r#"{"token":"abc123","op":"show"}"#), "", "the connection is closed");
+
+        // Nothing more is written: a line that reached the server before it closed would be
+        // unread there, and Linux answers a close with unread data by a reset, not an end.
+        let mut rest = String::new();
+
+        assert_eq!(reader.read_line(&mut rest).unwrap(), 0, "the connection is closed after a refusal");
     }
 
     #[test]
