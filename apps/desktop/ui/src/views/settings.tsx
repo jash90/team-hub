@@ -10,6 +10,7 @@ import type { Settings } from '../bindings/Settings.ts';
 import { useRemote } from '../live.ts';
 import { useSession } from '../session.tsx';
 import { RepositoriesFolderSetting } from './repositories-folder.tsx';
+import { UpdatesCard } from './updates.tsx';
 
 /** The language and the theme are chosen here, once; the tracker in the window follows. */
 function Appearance() {
@@ -321,6 +322,7 @@ export function SettingsView({ onStatus }: { onStatus: (status: ConnectionStatus
       </section>
       <RepositoriesFolderSetting folder={draft.repositoriesFolder} onChange={(folder) => change('repositoriesFolder', folder)} />
       <CodexSignIn />
+      <UpdatesCard fallback={status.appVersion} />
       <div className="row-end">
         <span className="muted">TeamHub desktop {status.appVersion}</span>
         <Button variant="primary" disabled={!dirty || busy} onClick={save}>

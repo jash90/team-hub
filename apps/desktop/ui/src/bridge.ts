@@ -185,3 +185,62 @@ export async function openExternal(url: string): Promise<void> {
 
   window.open(url, '_blank', 'noopener,noreferrer');
 }
+
+/** A newer published release, as the window found it (`src-tauri/src/update.rs`). */
+export type UpdateOffer = {
+  version: string;
+  /** The version running now. */
+  current: string;
+  notes: string | null;
+  /** When the release was published (RFC 3339). */
+  date: string | null;
+  /** False for a `.deb` or `.rpm`, which the system's package manager updates. */
+  installable: boolean;
+  /** The release's page on GitHub. */
+  page: string;
+};
+
+/** How installing an update goes; after `installing` the app restarts. */
+export type UpdateProgress = {
+  phase: 'downloading' | 'installing' | 'failed';
+  downloaded: number;
+  total: number | null;
+  error: string | null;
+};
+
+/** Calls `handler` for each event of this name the window sends. In a browser it sends none. */
+function listenToWindow<T>(name: string, handler: (payload: T) => void): () => void {
+  if (!IN_APP) {
+    return () => undefined;
+  }
+
+  let stopped = false;
+  let unlisten: (() => void) | undefined;
+
+  void import('@tauri-apps/api/event').then(async ({ listen: listenTo }) => {
+    unlisten = await listenTo<T>(name, (message) => handler(message.payload));
+
+    if (stopped) {
+      unlisten();
+    }
+  });
+
+  return () => {
+    stopped = true;
+    unlisten?.();
+  };
+}
+
+/** Updating the app from the newest published release. Only inside the app. */
+export const updates = {
+  /** The version of this app, the one the updater compares with (`tauri.conf.json`). */
+  version: async () => (IN_APP ? (await import('@tauri-apps/api/app')).getVersion() : null),
+  /** What the window found last, at start or when asked; null when nothing newer. */
+  offered: async () => (await shell<UpdateOffer | null>('update_offered')) ?? null,
+  /** Looks now; rejects with the reason when it cannot. */
+  check: async () => (await shell<UpdateOffer | null>('update_check')) ?? null,
+  /** Downloads, checks and installs the update found last, then the app restarts. Rejects with the reason when it cannot. */
+  install: () => shell<null>('update_install'),
+  onFound: (handler: (offer: UpdateOffer) => void) => listenToWindow<UpdateOffer>('update-found', handler),
+  onProgress: (handler: (progress: UpdateProgress) => void) => listenToWindow<UpdateProgress>('update-progress', handler),
+};

@@ -809,3 +809,53 @@ h3.desk-pad {
     display: none;
   }
 }
+
+/* A newer release, found when the app started (views/updates.tsx). Above the views, so the
+   server's web interface, laid over its place below, never covers it. */
+.desk-update {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.desk-update-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* The Update and release-page buttons, and the spinner with its line, side by side. */
+.desk-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-card .desk-update-actions {
+  margin-bottom: 6px;
+}
+
+.desk-update-notes {
+  margin: 0;
+  white-space: pre-line;
+}
+
+.desk-update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 420px;
+}
+
+/* The connect screen under that notice. */
+.desk-connect {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}

@@ -68,13 +68,21 @@ jobs:
 
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      # The release notes as they were when the installers were built.
+      # The release notes as they were when the installers were built, and the script that
+      # writes latest.json.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.built.outputs.sha }}
           persist-credentials: false
-          sparse-checkout: apps/desktop/RELEASE_NOTES.md
+          sparse-checkout: |
+            apps/desktop/RELEASE_NOTES.md
+            apps/desktop/scripts/updater-manifest.mjs
           sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -88,13 +96,31 @@ jobs:
         working-directory: dist
         run: |
           ls -l
-          count=$(ls | wc -l)
-          other=$(ls | grep -v -- "-$VERSION-" || true)
+          count=$(find . -maxdepth 1 -type f | wc -l)
+          other=$(find . -maxdepth 1 -type f ! -name "*-$VERSION-*" -printf '%f ')
 
           if [ "$count" -lt 10 ] || [ -n "$other" ]; then
             echo "::error::Expected the installers and hub archives of $VERSION, found $count files${other:+, among them: $other}."
             exit 1
           fi
+
+      # As in desktop-release.yml: the systems whose update file came with its signature. A
+      # run built before the script existed has none of them, and the draft no latest.json.
+      - name: The updater manifest (latest.json)
+        run: |
+          status=0
+
+          if [ -f apps/desktop/scripts/updater-manifest.mjs ]; then
+            node apps/desktop/scripts/updater-manifest.mjs dist "$VERSION" "$GH_REPO" || status=$?
+          else
+            status=3
+          fi
+
+          case "$status" in
+            0) cat dist/latest.json ;;
+            3) echo "::warning::This release has no latest.json: the apps it replaces cannot update to it by themselves." ;;
+            *) exit "$status" ;;
+          esac
 
       - name: Checksums
         working-directory: dist
@@ -124,6 +150,15 @@ jobs:
             fi
 
             gh release upload "$TAG" dist/* --clobber
+
+            # A latest.json of an earlier run, signed then, would offer files this run replaced.
+            # jq does the match: a `grep -q` that stops reading could end gh with SIGPIPE, and
+            # under pipefail the old file would then stay.
+            if [ ! -f dist/latest.json ] && [ "$(gh release view "$TAG" --json assets --jq 'any(.assets[]; .name == "latest.json")')" = true ]; then
+              gh release delete-asset "$TAG" latest.json --yes
+              echo "Deleted the draft's latest.json of an earlier run."
+            fi
+
             gh release edit "$TAG" --draft --title "$title" --notes-file "$notes"
           else
             gh release create "$TAG" dist/* --draft --verify-tag --title "$title" --notes-file "$notes"

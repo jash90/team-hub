@@ -20,6 +20,7 @@ import { SettingsView } from './views/settings.tsx';
 import { ThreadView } from './views/thread.tsx';
 import { ThreadsView } from './views/threads.tsx';
 import { TrackerView } from './views/tracker.tsx';
+import { UpdateNotice } from './views/updates.tsx';
 
 function TabBar({ panel, onPanel }: { panel: boolean; onPanel: (shown: boolean) => void }) {
   const { status, go, view } = useSession();
@@ -156,7 +157,12 @@ export function App() {
   if (!connected) {
     return (
       <>
-        <ConnectView status={status} onConnected={setStatus} />
+        <div className="desk-shell">
+          <UpdateNotice />
+          <div className="desk-connect">
+            <ConnectView status={status} onConnected={setStatus} />
+          </div>
+        </div>
         <Toaster />
       </>
     );
@@ -166,6 +172,7 @@ export function App() {
     <SessionProvider status={status} workspace={workspace.data} view={view} go={go}>
       <div className="desk-shell">
         <TabBar panel={panel} onPanel={setPanel} />
+        <UpdateNotice />
         <div className="desk-body">
           {view.name === 'web' ? (
             <main className="desk-main desk-main-web">

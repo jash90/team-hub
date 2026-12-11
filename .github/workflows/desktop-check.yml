@@ -12,6 +12,7 @@ on:
       - 'apps/desktop/src-tauri/**'
       - 'apps/desktop/ui/**'
       - 'apps/desktop/core/**'
+      - 'apps/desktop/scripts/**'
       - '.github/workflows/desktop-check.yml'
   workflow_dispatch:
 
@@ -87,3 +88,8 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: apps/desktop/src-tauri
         run: cargo test --locked
+
+      # The script that writes the release's latest.json (desktop-release.yml).
+      - name: The updater manifest's tests
+        if: runner.os == 'Linux'
+        run: node --test apps/desktop/scripts/updater-manifest.test.mjs

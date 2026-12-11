@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 hub-desktop-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # `unstable` is what Tauri calls a window with more than one webview in it: the local
 # interface, and the server's own web interface beside it (see `src/stage.rs`).
@@ -21,6 +22,8 @@ tauri = { version = "2", features = ["tray-icon", "unstable"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
+# Updates from the newest published desktop-v* release (`src/update.rs`).
+tauri-plugin-updater = "2"
 tauri-plugin-window-state = "2"
 tokio = { version = "1", features = ["sync"] }
 
