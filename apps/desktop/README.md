@@ -174,7 +174,9 @@ It reads `latest.json` from the release GitHub marks *Latest*
   its system, checks its signature against the public key in `tauri.conf.json`
   (`plugins.updater.pubkey`), stops the threads that work (as Quit does), installs it and
   restarts. The download's progress shows under the button. The signature is the check: the
-  app does not read `SHA256SUMS`.
+  app does not read `SHA256SUMS`. The signature also carries the version it was signed for
+  (`requireSignedVersion`), so a `latest.json` that pairs a newer version number with an older
+  release's file is refused instead of downgrading the app.
 - Which copies update themselves: the macOS app (the `.app` in `/Applications` is replaced; a
   copy that cannot be written to says so), Windows (the NSIS installer runs in its passive mode
   and starts the new version), and on Linux the **AppImage** (the file `APPIMAGE` names is

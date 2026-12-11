@@ -34,6 +34,20 @@ function setState(change: Partial<UpdateState>): void {
   subscribers.forEach((notify) => notify());
 }
 
+/**
+ * What a look found, at start or when asked (Settings, the tray menu): its notice shows
+ * again, also after the interface reloads, and the error of an earlier failed install goes.
+ */
+function found(offer: UpdateOffer | null): void {
+  try {
+    window.sessionStorage.removeItem(DISMISSED);
+  } catch {
+    // Nothing was stored.
+  }
+
+  setState({ offer, dismissed: null, ...(state.progress?.phase === 'failed' ? { progress: null } : {}) });
+}
+
 /** Once per page: what the window found before the page was there, and what it finds later. */
 function start(): void {
   if (started || !inApp) {
@@ -41,7 +55,7 @@ function start(): void {
   }
 
   started = true;
-  updates.onFound((offer) => setState({ offer, dismissed: null }));
+  updates.onFound(found);
   updates.onProgress((progress) => setState({ progress }));
   void updates
     .offered()
@@ -83,7 +97,7 @@ function Installing({ progress }: { progress: UpdateProgress }) {
 
   if (progress.phase === 'installing') {
     return (
-      <div className="list-row">
+      <div className="desk-update-actions">
         <Spinner />
         <span>{t('Installing the update; TeamHub restarts when it is done.')}</span>
       </div>
@@ -112,7 +126,7 @@ function OfferDetails({ offer, progress }: { offer: UpdateOffer; progress: Updat
       {!offer.installable && (
         <p className="muted">{t('TeamHub was installed here from a .deb or .rpm package, which your system’s package manager updates: download the new package from the release page.')}</p>
       )}
-      <div className="list-row">
+      <div className="desk-update-actions">
         {offer.installable && (
           <Button variant="primary" size="sm" icon="download" disabled={busy} onClick={() => void install()}>
             {t('Update')}
@@ -179,10 +193,10 @@ export function UpdatesCard({ fallback }: { fallback: string }) {
     setResult(undefined);
 
     try {
-      const found = await updates.check();
+      const offer = await updates.check();
 
-      setState({ offer: found, dismissed: null });
-      setResult(found ? undefined : { newest: true });
+      found(offer);
+      setResult(offer ? undefined : { newest: true });
     } catch (reason) {
       setResult({ error: reason instanceof Error ? reason.message : String(reason) });
     } finally {

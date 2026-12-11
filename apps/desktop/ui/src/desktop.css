@@ -830,6 +830,17 @@ h3.desk-pad {
   min-width: 0;
 }
 
+/* The Update and release-page buttons, and the spinner with its line, side by side. */
+.desk-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-card .desk-update-actions {
+  margin-bottom: 6px;
+}
+
 .desk-update-notes {
   margin: 0;
   white-space: pre-line;

@@ -152,7 +152,9 @@ jobs:
             gh release upload "$TAG" dist/* --clobber
 
             # A latest.json of an earlier run, signed then, would offer files this run replaced.
-            if [ ! -f dist/latest.json ] && gh release view "$TAG" --json assets --jq '.assets[].name' | grep -qx latest.json; then
+            # jq does the match: a `grep -q` that stops reading could end gh with SIGPIPE, and
+            # under pipefail the old file would then stay.
+            if [ ! -f dist/latest.json ] && [ "$(gh release view "$TAG" --json assets --jq 'any(.assets[]; .name == "latest.json")')" = true ]; then
               gh release delete-asset "$TAG" latest.json --yes
               echo "Deleted the draft's latest.json of an earlier run."
             fi

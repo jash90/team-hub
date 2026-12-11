@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
+use tauri::utils::{config::BundleType, platform};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
@@ -76,12 +77,14 @@ impl Updates {
     }
 }
 
-/// Whether this copy of the app can replace itself. On Linux only an AppImage can (its
-/// runtime sets `APPIMAGE` to the file's path); a `.deb` or `.rpm` install is the package
-/// manager's, and the plugin would fetch the AppImage for it.
-pub fn installable(os: &str, appimage: Option<&str>) -> bool {
+/// Whether this copy of the app can replace itself. On Linux only an AppImage can: the
+/// plugin picks how to install from the bundle type the bundler marked in the binary, and
+/// replaces the file `APPIMAGE` names (the AppImage runtime sets it to its own path). A
+/// `.deb` or `.rpm` install is the package manager's, even when it was started from another
+/// AppImage that passed its `APPIMAGE` on.
+pub fn installable(os: &str, bundle: Option<BundleType>, appimage: Option<&str>) -> bool {
     match os {
-        "linux" => appimage.is_some_and(|path| !path.trim().is_empty()),
+        "linux" => bundle == Some(BundleType::AppImage) && appimage.is_some_and(|path| !path.trim().is_empty()),
         "macos" | "windows" => true,
         _ => false,
     }
@@ -124,7 +127,7 @@ pub fn explain(error: &Error) -> String {
 }
 
 fn current_installable() -> bool {
-    installable(std::env::consts::OS, std::env::var("APPIMAGE").ok().as_deref())
+    installable(std::env::consts::OS, platform::bundle_type(), std::env::var("APPIMAGE").ok().as_deref())
 }
 
 /// Asks for the newest published release and keeps what it offers.
@@ -289,12 +292,20 @@ mod tests {
 
     #[test]
     fn only_an_appimage_replaces_itself_on_linux() {
-        assert!(installable("linux", Some("/home/a/TeamHub.AppImage")));
-        assert!(!installable("linux", None), "a .deb or .rpm has no APPIMAGE");
-        assert!(!installable("linux", Some("  ")));
-        assert!(installable("macos", None));
-        assert!(installable("windows", None));
-        assert!(!installable("freebsd", None));
+        let appimage = Some("/home/a/TeamHub.AppImage");
+
+        assert!(installable("linux", Some(BundleType::AppImage), appimage));
+        assert!(!installable("linux", Some(BundleType::AppImage), None));
+        assert!(!installable("linux", Some(BundleType::AppImage), Some("  ")));
+        // Started from another AppImage (a terminal in an AppImage editor) that passed its
+        // APPIMAGE on: the plugin would install a .deb or .rpm, or replace that other file.
+        assert!(!installable("linux", Some(BundleType::Deb), appimage));
+        assert!(!installable("linux", Some(BundleType::Rpm), appimage));
+        assert!(!installable("linux", None, appimage), "a binary the bundler did not mark");
+        assert!(!installable("linux", Some(BundleType::Deb), None));
+        assert!(installable("macos", Some(BundleType::App), None));
+        assert!(installable("windows", Some(BundleType::Nsis), None));
+        assert!(!installable("freebsd", None, None));
     }
 
     #[test]
@@ -341,6 +352,10 @@ mod tests {
         assert_eq!(config["bundle"]["createUpdaterArtifacts"], true);
         // The plugin's default: only a newer version is offered.
         assert!(updater.get("allowDowngrades").is_none());
+        // The signature carries the version it was signed for (the CLI writes it into the trusted
+        // comment), so a latest.json pairing a new version with an older, genuinely signed file is
+        // refused: no forced downgrade through a tampered endpoint response.
+        assert_eq!(updater["requireSignedVersion"], json!(true));
 
         // What a release build without the signing key merges in (desktop-release.yml).
         let off: Value = serde_json::from_str(include_str!("../no-updater-artifacts.json")).unwrap();

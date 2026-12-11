@@ -24,7 +24,8 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU0NkE5NTQ3QTUyM0U3MzgKUldRNDV5T2xSNVZxVkFBNnF1TVNxc3ZodHhvQUZiV3IxUDcwZWJScExMWTJieklPcjNtVkhSV2EK",
-      "endpoints": ["https://github.com/jash90/team-hub/releases/latest/download/latest.json"]
+      "endpoints": ["https://github.com/jash90/team-hub/releases/latest/download/latest.json"],
+      "requireSignedVersion": true
     }
   },
   "bundle": {
