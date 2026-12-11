@@ -25,13 +25,15 @@ use crate::helpers::{self, CodexNote, Helper, Helpers};
 use crate::jobs::{JobOptions, JobRunner};
 use crate::model::{
     AppEvent, CacheMode, CodexSignInView, ConnectionStatus, DashboardView, Delegation, EventKind, IssueView, NewTestJob, NewThread, PairingView, Proposal,
-    ProposalKind, ProposalState, PullRequestPreview, PullRequestResult, PushPreview, PushResult, RepoCheck, RepoMapping, RepoStatus, RunnerStatus,
-    SandboxState, SearchView, Settings, Thread, ThreadDetail, ThreadDiff, ThreadKind, ThreadOrigin, ThreadState, WorkspaceView, WorktreeInfo,
+    ProposalKind, ProposalState, PullRequestPreview, PullRequestResult, PushPreview, PushResult, RepoCandidates, RepoCheck, RepoMapping, RepoStatus,
+    RepositoriesFolder, RunnerStatus, SandboxState, SearchView, Settings, Thread, ThreadDetail, ThreadDiff, ThreadKind, ThreadOrigin, ThreadState,
+    WorkspaceView, WorktreeInfo,
 };
 use crate::policy;
 use crate::protocol::{self, HubTool};
 use crate::push_guard;
 use crate::repos::{self, Repos, WorkGit};
+use crate::repos_folder;
 use crate::runs::{
     AgentRun, AgentRunDetail, NewRun, RunChanges, RunEventKind, RunKind, RunPatch, RunProposal, RunProposalState, RunState, WorkKeys, RUNNER_KINDS,
 };
@@ -190,6 +192,8 @@ pub struct Core {
     fetches_agent_runtime: bool,
     /// Held while Codex is looked for again, so that two looks do not race.
     codex_lookup: Mutex<()>,
+    /// The last look into the repositories folder (TEAM-119); held while one is under way.
+    folder_scan: Mutex<Option<FolderScan>>,
 }
 
 /// What the bundled Codex helper is looked for with (`helpers::with_bundled_codex`): when the
@@ -230,6 +234,17 @@ fn with_sign_in(helpers: Helpers, sign_in: Option<&CodexSignIn>, cli: Option<&Pa
         helpers
     }
 }
+
+/// A look into the repositories folder: which folder, when, and what it came to.
+struct FolderScan {
+    folder: Option<String>,
+    at: Instant,
+    view: RepositoriesFolder,
+}
+
+/// Listing the repositories looks into the repositories folder again only after this long:
+/// the list is read again whenever a thread changes. *Rescan* and a changed folder look at once.
+const SCAN_FOLDER_AGAIN: Duration = Duration::from_secs(30);
 
 /// A request to connect, as the app holds it: with the secret that collects the token.
 #[derive(Clone)]
@@ -359,9 +374,16 @@ impl Core {
     }
 
     /// Saves what the person changed. The server address and the runner's id are not changed here.
+    /// A repositories folder set or changed is looked into at once.
     pub fn save_settings(&self, wanted: Settings) -> CoreResult<Settings> {
         let mut settings = self.settings.write().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let kept = Settings { server_url: settings.server_url.clone(), runner_id: settings.runner_id.clone(), ..wanted };
+        // Checked when it changes: a folder gone since does not stop the rest from being saved.
+        let repositories_folder = if wanted.repositories_folder == settings.repositories_folder {
+            wanted.repositories_folder.clone()
+        } else {
+            Self::repositories_folder_of(wanted.repositories_folder.as_deref())?
+        };
+        let kept = Settings { server_url: settings.server_url.clone(), runner_id: settings.runner_id.clone(), repositories_folder, ..wanted };
 
         if kept.max_running == 0 || kept.max_running > 16 {
             return Err(CoreError::not_possible("Between 1 and 16 threads can work at once"));
@@ -373,9 +395,33 @@ impl Core {
 
         config::save_settings(&self.paths, &kept)?;
         self.runtime().set_max_running(kept.max_running as usize);
+
+        let folder_changed = settings.repositories_folder != kept.repositories_folder;
+
         *settings = kept.clone();
+        // The look reads the settings: not before they are let go.
+        drop(settings);
+
+        if folder_changed {
+            self.scan_folder(true);
+        }
 
         Ok(kept)
+    }
+
+    /// The repositories folder as the person gave it: none when empty, else a folder that is
+    /// there on this computer.
+    fn repositories_folder_of(text: Option<&str>) -> CoreResult<Option<String>> {
+        let Some(folder) = text.map(str::trim).filter(|folder| !folder.is_empty()) else {
+            return Ok(None);
+        };
+        let path = Path::new(folder);
+
+        if !path.is_absolute() || !path.is_dir() {
+            return Err(CoreError::not_possible(format!("\"{folder}\" is not a folder on this computer: choose the folder your clones are in")));
+        }
+
+        Ok(Some(folder.to_string()))
     }
 
     // ---------- connection ----------
@@ -1039,20 +1085,31 @@ impl Core {
 
         let mapping = self.store.add_repo(&project_key, github_repo.map(str::trim).filter(|repo| !repo.is_empty()), &check.path)?;
 
+        self.forget_folder_scan();
         self.wake.notify_one();
 
         Ok(mapping)
     }
 
     pub fn unmap_repo(&self, id: i64) -> CoreResult<()> {
-        self.store.remove_repo(id)
+        self.store.remove_repo(id)?;
+        self.forget_folder_scan();
+
+        Ok(())
+    }
+
+    /// What the last look into the repositories folder offered may be out of date once the
+    /// person maps or removes a clone: the next list looks again.
+    fn forget_folder_scan(&self) {
+        *self.folder_scan.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 
     /// Clones a repository connected to the project into a new folder `<parent>/<name>`, with
     /// the default branch checked out, and maps it as if the person had chosen that folder.
     /// Git reads the repository with the person's own sign-in: the app has no token of its own.
     /// Nothing that was there is removed, and a clone that fails leaves no folder behind.
-    pub fn clone_repo(&self, project_key: &str, github_repo: &str, parent: &str) -> CoreResult<RepoMapping> {
+    /// Without a `parent` the clone goes into the repositories folder of the settings.
+    pub fn clone_repo(&self, project_key: &str, github_repo: &str, parent: Option<&str>) -> CoreResult<RepoMapping> {
         let project_key = project_key.trim().to_uppercase();
 
         if !hub_core::keys::is_project_key(&project_key) {
@@ -1069,7 +1126,11 @@ impl Core {
         let name = name.to_string();
         // The code host the server says (a GitHub Enterprise Server), else GitHub.
         let base = repos::web_base(connected.git_base.as_deref()).unwrap_or_else(|| self.clone_base.clone());
-        let parent = PathBuf::from(parent.trim());
+        let parent = match (parent.map(str::trim).filter(|parent| !parent.is_empty()), self.settings().repositories_folder) {
+            (Some(parent), _) => PathBuf::from(parent),
+            (None, Some(folder)) => PathBuf::from(folder),
+            (None, None) => return Err(CoreError::not_possible("Choose the folder to clone into, or set a repositories folder in Settings")),
+        };
 
         if !parent.is_absolute() || !parent.is_dir() {
             return Err(CoreError::not_possible(format!("\"{}\" is not a folder on this computer: choose the folder to clone into", parent.display())));
@@ -1153,6 +1214,10 @@ impl Core {
     /// Every mapped repository as it is on disk now. Repositories are independent, so they
     /// are scanned side by side.
     pub fn repos(&self) -> CoreResult<Vec<RepoStatus>> {
+        // Clones that came into the repositories folder, and repositories connected since,
+        // are mapped before the list is read.
+        self.scan_folder(false);
+
         let mappings = self.store.repos()?;
         let threads = self.store.threads()?;
         let thread_of = |path: &Path| {
@@ -1196,6 +1261,110 @@ impl Core {
                     error: Some(error.to_string()),
                     mapping,
                 },
+            })
+            .collect())
+    }
+
+    /// The repositories folder and what the last look into it found; looked into again when
+    /// that was a while ago.
+    pub fn repositories_folder(&self) -> RepositoriesFolder {
+        self.scan_folder(false)
+    }
+
+    /// *Rescan*: looks into the repositories folder now.
+    pub fn rescan_repos(&self) -> RepositoriesFolder {
+        self.scan_folder(true)
+    }
+
+    fn scan_folder(&self, now: bool) -> RepositoriesFolder {
+        let folder = self.settings().repositories_folder;
+        let mut last = self.folder_scan.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if let Some(scan) = last.as_ref().filter(|scan| !now && scan.folder == folder && scan.at.elapsed() < SCAN_FOLDER_AGAIN) {
+            return scan.view.clone();
+        }
+
+        let view = match &folder {
+            Some(folder) => self.look_into(folder),
+            None => RepositoriesFolder { folder: None, candidates: Vec::new(), scanned_at: None, problem: None },
+        };
+
+        *last = Some(FolderScan { folder, at: Instant::now(), view: view.clone() });
+
+        view
+    }
+
+    /// Maps each repository connected to a project that has no clone of it mapped, when the
+    /// repositories folder holds exactly one clone of it the person has not removed from that
+    /// project. Several clones are offered instead. Nothing mapped already is changed.
+    fn look_into(&self, folder: &str) -> RepositoriesFolder {
+        let looked = |candidates: Vec<_>, problem: Option<String>| RepositoriesFolder {
+            folder: Some(folder.to_string()),
+            candidates,
+            scanned_at: Some(store::now()),
+            problem,
+        };
+
+        if !Path::new(folder).is_dir() {
+            return looked(Vec::new(), Some(format!("{folder} is not a folder on this computer any more")));
+        }
+
+        match self.map_found_clones(folder) {
+            Ok(candidates) => looked(candidates, None),
+            Err(error) => looked(Vec::new(), Some(error.to_string())),
+        }
+    }
+
+    fn map_found_clones(&self, folder: &str) -> CoreResult<Vec<RepoCandidates>> {
+        let connected = self.connected_repositories()?;
+        let mapped: HashSet<(String, String)> = self
+            .store
+            .repos()?
+            .into_iter()
+            .filter_map(|mapping| {
+                // A mapping made without a repository name counts for the repository its clone's origin is.
+                let name = mapping.github_repo.clone().or_else(|| git::remote_url(Path::new(&mapping.path)).ok().and_then(|url| git::repo_of_remote(&url)))?;
+
+                Some((mapping.project_key, name.to_lowercase()))
+            })
+            .collect();
+        let wanted = connected.iter().any(|(key, repositories)| repositories.iter().any(|repo| !mapped.contains(&(key.clone(), repo.to_lowercase()))));
+
+        if !wanted {
+            return Ok(Vec::new());
+        }
+
+        let clones = repos_folder::clones_in(Path::new(folder))?;
+        let dismissed: HashSet<(String, String)> = self.store.dismissed_repos()?.into_iter().collect();
+        let plan = repos_folder::plan(&connected, &mapped, &dismissed, &clones);
+        let mut found = false;
+
+        for (project_key, github_repo, path) in &plan.to_map {
+            found |= self.store.add_found_repo(project_key, github_repo, path, folder)?.is_some();
+        }
+
+        if found {
+            self.wake.notify_one();
+        }
+
+        Ok(plan.candidates)
+    }
+
+    /// Each project of the server with the repositories connected to it there, read side by
+    /// side; the last list kept when offline. A project whose list cannot be read (a server
+    /// older than these lists, a project without the github module) is left out.
+    fn connected_repositories(&self) -> CoreResult<Vec<(String, Vec<String>)>> {
+        let keys: Vec<String> = self.workspace()?.bootstrap.projects.into_iter().filter(|project| !project.archived).map(|project| project.key).collect();
+
+        Ok(keys
+            .into_par_iter()
+            .filter_map(|key| {
+                let names = |client: &HubClient| -> CoreResult<Vec<String>> {
+                    Ok(client.project_repositories(&key)?.into_iter().map(|repository| repository.full_name).collect())
+                };
+                let (names, _, _) = self.cached(&format!("repositories:{key}"), names).ok()?;
+
+                Some((key, names))
             })
             .collect())
     }
@@ -3201,6 +3370,7 @@ impl Desktop {
             agent_runtime_fetching: AtomicBool::new(false),
             fetches_agent_runtime: options.fetches_agent_runtime,
             codex_lookup: Mutex::new(()),
+            folder_scan: Mutex::new(None),
         });
         // A turn the app did not see end may have left its copy of the Codex sign-in behind. Swept
         // before the runtime exists: `recover` starts the queued threads, and a sweep after it

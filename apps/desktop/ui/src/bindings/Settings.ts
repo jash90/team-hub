@@ -24,4 +24,10 @@ testJobs: boolean,
  * Also take the team's queued test jobs. Off: only the ones sent to this computer
  * by name, because running a suite is running a repository's code here.
  */
-testJobsFromQueue: boolean, };
+testJobsFromQueue: boolean, 
+/**
+ * The folder the person keeps their clones in, e.g. `~/Projects`: clones directly in
+ * it are mapped to the projects whose repository they are, and *Clone…* clones into it.
+ * None: every clone is chosen by hand.
+ */
+repositoriesFolder: string | null, };

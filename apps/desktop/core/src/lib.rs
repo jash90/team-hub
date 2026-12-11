@@ -20,6 +20,7 @@ pub mod protocol;
 pub mod providers;
 pub mod push_guard;
 pub mod repos;
+pub mod repos_folder;
 pub mod runner;
 pub mod runs;
 pub mod secrets;

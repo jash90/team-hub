@@ -177,6 +177,21 @@ export const polish: Record<string, string> = {
   'The folder to clone {repo} into (it gets a new folder named after the repository)': 'Folder, do którego sklonować {repo} (powstanie w nim nowy folder o nazwie repozytorium)',
   'Cloned and mapped': 'Sklonowano i przypisano',
   'Cloning {repo}; a large repository takes a while.': 'Klonowanie {repo}; duże repozytorium wymaga chwili.',
+  // the repositories folder (TEAM-119)
+  'Repositories folder': 'Folder repozytoriów',
+  'found in {folder}': 'znalezione w {folder}',
+  'The repositories folder has several clones of {repo}; choose the one to use.': 'W folderze repozytoriów jest kilka klonów {repo}; wybierz ten, którego użyć.',
+  'Clone the repository into {folder} with your own git sign-in, then map the clone':
+    'Sklonuj repozytorium do {folder}, korzystając z własnego logowania git, a potem przypisz klon',
+  'Clone elsewhere…': 'Sklonuj gdzie indziej…',
+  Rescan: 'Przeszukaj ponownie',
+  'Look for clones in the repositories folder now': 'Poszukaj teraz klonów w folderze repozytoriów',
+  'No repositories folder. Set one in Settings to have the clones in it found, and new clones put there.':
+    'Brak folderu repozytoriów. Ustaw go w Ustawieniach, a klony w nim zostaną znalezione, a nowe klony trafią właśnie tam.',
+  'The folder your clones are in': 'Folder, w którym są Twoje klony',
+  'The folder you keep your clones in, e.g. ~/Projects. A clone directly inside it whose origin is a repository connected to a project is mapped to that project, and Clone… clones into it. A folder you chose yourself always wins.':
+    'Folder, w którym trzymasz swoje klony, np. ~/Projects. Klon leżący bezpośrednio w nim, którego origin to repozytorium podłączone do projektu, zostaje przypisany do tego projektu, a Sklonuj… klonuje właśnie do niego. Folder wybrany przez Ciebie zawsze ma pierwszeństwo.',
+  Clear: 'Wyczyść',
 
   // settings
   Connection: 'Połączenie',

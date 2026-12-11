@@ -14,6 +14,7 @@ import type { PushResult } from './bindings/PushResult.ts';
 import type { RepoCheck } from './bindings/RepoCheck.ts';
 import type { RepoMapping } from './bindings/RepoMapping.ts';
 import type { RepoStatus } from './bindings/RepoStatus.ts';
+import type { RepositoriesFolder } from './bindings/RepositoriesFolder.ts';
 import type { SearchView } from './bindings/SearchView.ts';
 import type { Settings } from './bindings/Settings.ts';
 import type { Thread } from './bindings/Thread.ts';
@@ -60,9 +61,12 @@ export const core = {
   repos: () => call<RepoStatus[]>('repos'),
   checkRepo: (path: string, githubRepo: string | null) => call<RepoCheck>('check_repo', { path, githubRepo }),
   mapRepo: (projectKey: string, path: string, githubRepo: string | null) => call<RepoMapping>('map_repo', { projectKey, path, githubRepo }),
-  /** Clones a repository connected to the project into a new folder `<parent>/<name>` and maps it. */
-  cloneRepo: (projectKey: string, githubRepo: string, parent: string) => call<RepoMapping>('clone_repo', { projectKey, githubRepo, parent }),
+  /** Clones a repository connected to the project into a new folder `<parent>/<name>` and maps it; null: into the repositories folder. */
+  cloneRepo: (projectKey: string, githubRepo: string, parent: string | null) => call<RepoMapping>('clone_repo', { projectKey, githubRepo, parent }),
   unmapRepo: (id: number) => call<null>('unmap_repo', { id }),
+  // The repositories folder of the settings (TEAM-119): what the last look into it found, and a look now.
+  repositoriesFolder: () => call<RepositoriesFolder>('repositories_folder'),
+  rescanRepos: () => call<RepositoriesFolder>('rescan_repos'),
   threads: () => call<Thread[]>('threads'),
   thread: (id: number) => call<ThreadDetail>('thread', { id }),
   startThread: (thread: NewThread) => call<Thread>('start_thread', thread),

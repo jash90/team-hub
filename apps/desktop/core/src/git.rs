@@ -813,6 +813,12 @@ pub fn remote_url(repo: &Path) -> CoreResult<String> {
     git(repo, &["remote", "get-url", "origin"])
 }
 
+/// The top folder of the working copy `path` is in, as git writes it (links resolved): the
+/// form a mapped clone's path is kept in.
+pub fn top_level(path: &Path) -> CoreResult<PathBuf> {
+    git(path, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
+}
+
 /// The commit a branch, a tag or a commit id names, as the clone last fetched it. A branch
 /// is read from origin, never from a local branch a thread may have moved.
 pub fn resolve_commit(repo: &Path, reference: &str) -> CoreResult<String> {

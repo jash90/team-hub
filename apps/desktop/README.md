@@ -238,8 +238,23 @@ same as in the browser. One sign-in connects both halves of the window:
   that are themselves plain files, and agent threads cannot read that folder.
 - Then map repositories: **Repositories → Choose the folder…** next to a project's GitHub
   repository. The app checks that the clone's `origin` is that repository.
-- No clone yet? **Repositories → Clone…** next to the repository asks for a folder, clones
-  `https://github.com/<owner>/<name>.git` (or, when the server's GitHub App was made on a
+- Or set a **repositories folder** (**Settings → Repositories folder**, e.g. `~/Projects`), the
+  one folder you keep your clones in. Optional: without one, every clone is chosen as above.
+  - A clone directly inside it (one level only; a folder with a `.git` folder of its own, so
+    not a linked working tree) whose `origin` is a repository connected to a project is mapped
+    to that project, compared the same way as above (`https://` and `git@…:` addresses, with or
+    without `.git`, name the same repository). Repositories shows it as *found in* the folder.
+  - The folder is looked into when you save it, when Repositories lists the clones (at most
+    every 30 seconds) and when you press *Rescan* there, so a newly connected repository or a
+    new clone is found the next time you look.
+  - A mapping you made yourself always wins: a project that has a clone of the repository
+    mapped is left as it is. Several clones of one repository in the folder are not guessed
+    between: Repositories lists them and you pick one. A clone you remove from a project is not
+    mapped to it again by itself (choose it by hand to map it again).
+  - Changing or clearing the folder keeps the mappings made from it; remove them by hand.
+- No clone yet? **Repositories → Clone…** next to the repository clones into the repositories
+  folder when one is set (*Clone elsewhere…* still asks for a folder), else into a folder it
+  asks for. It clones `https://github.com/<owner>/<name>.git` (or, when the server's GitHub App was made on a
   GitHub Enterprise Server, the same path at that server's address; `<owner>/<name>` spelled
   as the server lists it) into a new folder `<name>` inside it, with the default branch
   checked out (a normal working copy), and maps it as if you had chosen it.
