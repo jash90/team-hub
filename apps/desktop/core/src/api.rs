@@ -25,6 +25,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const AGENTS: &str = "/api/m/agents";
 const E2E: &str = "/api/m/e2e";
 const MCP_PROTOCOL: &str = "2025-06-18";
+/// How the app names itself to the server: `team-hub-desktop/` and [`crate::VERSION`] (a literal
+/// is needed here, and `crate::VERSION` is the same `CARGO_PKG_VERSION`).
+pub const USER_AGENT: &str = concat!("team-hub-desktop/", env!("CARGO_PKG_VERSION"));
 
 /// A repository connected to a project on the server, and the branch new work there starts from.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -256,7 +259,7 @@ fn agent_for(base: &str, timeout: Option<Duration>) -> Agent {
         .http_status_as_error(false)
         .timeout_global(timeout)
         .timeout_connect(Some(CONNECT_TIMEOUT))
-        .user_agent(concat!("team-hub-desktop/", env!("CARGO_PKG_VERSION")))
+        .user_agent(USER_AGENT)
         .tls_config(TlsConfig::builder().root_certs(RootCerts::PlatformVerifier).build());
 
     // A server on this machine is never behind the proxy the environment names.

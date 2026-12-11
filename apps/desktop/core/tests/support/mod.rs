@@ -163,6 +163,8 @@ pub struct HubState {
     /// The names of the tokens made in a browser session, and how many sessions are open.
     pub made_tokens: Vec<String>,
     pub sessions: i64,
+    /// The User-Agent of every `GET /api/bootstrap`, in order.
+    pub user_agents: Vec<String>,
     pub(crate) next_id: i64,
     pub(crate) live: broadcast::Sender<String>,
 }
@@ -461,6 +463,8 @@ pub mod cloud;
 async fn bootstrap(State(state): Shared, headers: HeaderMap) -> Response {
     let mut state = lock(&state);
     let signed_in = state.authorised(&headers).is_ok();
+
+    state.user_agents.push(headers.get("user-agent").and_then(|value| value.to_str().ok()).unwrap_or_default().to_string());
 
     Json(Bootstrap {
         setup_required: false,
@@ -1172,6 +1176,7 @@ impl FakeHub {
             revoked_tokens: Vec::new(),
             made_tokens: Vec::new(),
             sessions: 0,
+            user_agents: Vec::new(),
             next_id: 100,
             live,
         }));

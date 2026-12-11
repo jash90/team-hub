@@ -710,6 +710,38 @@ async fn new_work_starts_from_the_branch_the_server_names_and_its_pull_request_g
     assert!(!Path::new(done.worktree.as_deref().unwrap()).join("DEVELOP.md").exists());
 }
 
+/// The version of the desktop release, as the app states it: `src-tauri/tauri.conf.json`,
+/// which `scripts/check-version.mjs` holds equal to `src-tauri/Cargo.toml` and the rest.
+fn release_version() -> String {
+    let src_tauri = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src-tauri");
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(src_tauri.join("tauri.conf.json")).unwrap()).unwrap();
+    let manifest = std::fs::read_to_string(src_tauri.join("Cargo.toml")).unwrap();
+    let package = manifest.split("\n[").find(|table| table.starts_with("[package]") || table.starts_with("package]")).unwrap();
+    let in_manifest = package.lines().find_map(|line| line.strip_prefix("version = \"")?.strip_suffix('"')).unwrap();
+    let version = config["version"].as_str().unwrap().to_string();
+
+    assert_eq!(in_manifest, version, "src-tauri/Cargo.toml and tauri.conf.json differ");
+
+    version
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_the_server_and_the_runner_are_told_the_release_version_not_the_workspace_one() {
+    let release = release_version();
+
+    assert_eq!(hub_desktop_core::VERSION, release, "apps/desktop/core/Cargo.toml has to state the app's version");
+
+    let (bench, hub, _repo) = ready("version").await;
+    let status = bench.desktop.run(|core| Ok(core.status())).await.unwrap();
+
+    assert_eq!(status.app_version, release);
+    assert_eq!(hub.state().user_agents.last().map(String::as_str), Some(format!("team-hub-desktop/{release}").as_str()));
+
+    bench.desktop.tick(true).await.unwrap();
+
+    assert_eq!(hub.state().runners.last().expect("a heartbeat")["version"], json!(release));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_delegated_on_the_web_is_claimed_and_carried_out() {
     let (bench, hub, _repo) = ready("delegated").await;

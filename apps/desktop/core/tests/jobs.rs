@@ -367,7 +367,7 @@ async fn every_claim_says_who_asks_and_a_job_sent_to_another_runner_is_left_alon
 
     assert_eq!(claim["runnerId"], heartbeat["runnerId"]);
     assert_eq!((&claim["runnerName"], &claim["interactive"], &claim["pinnedOnly"]), (&json!("Cloud runner"), &json!(false), &json!(false)));
-    assert_eq!(claim["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(claim["version"], hub_desktop_core::VERSION);
     assert!(claim.get("projects").is_none());
 
     let here = hub.queue_job(None, None, "off", claim["runnerId"].as_str());

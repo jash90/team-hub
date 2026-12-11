@@ -469,14 +469,17 @@ A release is built on GitHub's machines by
 [`.github/workflows/desktop-release.yml`](../../.github/workflows/desktop-release.yml) when a
 tag `desktop-vX.Y.Z` is pushed, and waits as a **draft** until a person publishes it.
 
-1. **One version everywhere.** Set it in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`
-   and the three `package.json` files, and let the lock files follow:
+1. **One version everywhere.** Set it in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`,
+   `core/Cargo.toml` and the three `package.json` files, and let the lock files follow. The
+   core has its own version, not the workspace's, because Settings, the User-Agent, the
+   runner's heartbeat and `hub --version` say it:
 
    ```bash
    cd apps/desktop
    for folder in . ui sidecar; do npm version 0.2.0 --no-git-tag-version --prefix "$folder"; done
-   # … edit "version" in src-tauri/tauri.conf.json and src-tauri/Cargo.toml, then:
-   (cd src-tauri && cargo update --package team-hub-desktop)
+   # … edit "version" in src-tauri/tauri.conf.json, src-tauri/Cargo.toml and core/Cargo.toml, then:
+   (cd src-tauri && cargo update --package team-hub-desktop)  # records the core's version too
+   (cd ../.. && cargo update --package hub-desktop-core)     # the repository's Cargo.lock
    node scripts/check-version.mjs 0.2.0        # says which file still differs
    ```
 
