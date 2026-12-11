@@ -44,6 +44,7 @@ export const polish: Record<string, string> = {
   'renamed|file': 'przeniesiony',
   'copied|file': 'skopiowany',
   'changes requested': 'do poprawy',
+  commented: 'z komentarzami',
   'Has a branch': 'Ma gałąź',
   draft: 'szkic',
   open: 'otwarty',

@@ -683,6 +683,7 @@ export const exact: Record<string, string> = {
   'review recorded': 'zapisano review',
   'older review ignored': 'pominięto starsze review',
   'another review dismissed': 'odrzucono inne review niż zapisane',
+  "the author's own comments": 'własne komentarze autora',
   'no commit in the payload': 'brak commita w treści zdarzenia',
   'check state not understood': 'nierozpoznany stan testów',
   'event not handled': 'zdarzenie nieobsługiwane',

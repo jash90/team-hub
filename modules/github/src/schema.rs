@@ -228,4 +228,9 @@ ALTER TABLE gh_pr ADD COLUMN review_id INTEGER;
 -- review's: it changes the pull request's review only when it was submitted later than this.
 ALTER TABLE gh_pr ADD COLUMN review_at TEXT;
 "#,
+    r#"
+-- Whether anybody but its author left a review that only comments on the pull request (TEAM-127),
+-- also while a verdict hides it: once that verdict is dismissed, the pull request shows `commented`.
+ALTER TABLE gh_pr ADD COLUMN commented INTEGER NOT NULL DEFAULT 0;
+"#,
 ];

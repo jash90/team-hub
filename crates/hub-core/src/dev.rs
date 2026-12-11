@@ -9,7 +9,13 @@ use ts_rs::TS;
 use crate::types::{string_enum, Id, StatusCategory};
 
 string_enum!(PrState { Open => "open", Merged => "merged", Closed => "closed" });
-string_enum!(ReviewState { Approved => "approved", ChangesRequested => "changes_requested", Pending => "pending" });
+string_enum!(
+    /// Where a pull request's review stands. A verdict outranks a plain comment review: a request
+    /// for changes, then an approval, then `commented` (reviewed with comments only, no verdict),
+    /// then `pending`. A comment review never hides a verdict given on the same pull request, as
+    /// GitHub's own review decision ignores comment-only reviews (TEAM-127).
+    ReviewState { Approved => "approved", ChangesRequested => "changes_requested", Commented => "commented", Pending => "pending" }
+);
 string_enum!(CheckState { Passing => "passing", Failing => "failing", Running => "running" });
 
 string_enum!(

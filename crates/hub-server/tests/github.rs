@@ -209,6 +209,107 @@ async fn code_moves_the_issue_through_the_workflow() {
     assert!(history.as_array().unwrap().iter().all(|change| change["actorLabel"] == "GitHub"), "the history says who moved it");
 }
 
+/// A delivery of pull request #`number`'s review `id` in `state`, submitted at `at`.
+fn review_of(number: i64, title: &str, id: i64, state: &str, at: &str) -> Value {
+    let mut delivery = pull(number, title, &format!("feature/{number}"), "submitted", json!({}));
+    delivery["review"] = json!({ "id": id, "state": state, "submitted_at": at, "user": { "login": "pullfrog" } });
+
+    delivery
+}
+
+/// The review state of the first pull request of `key`.
+async fn review_on(hub: &mut Hub, key: &str) -> Value {
+    hub.admin.get(&format!("/api/issues/{key}")).await["ext"]["github"]["prs"][0]["review"].clone()
+}
+
+/// What the agents' `get_issue_development` tool answers for `key`.
+async fn development(hub: &mut Hub, key: &str) -> Value {
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "get_issue_development", "arguments": { "key": key } } });
+    let answer = hub.admin.post("/api/m/agents/mcp", call).await;
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+
+    serde_json::from_str(answer["result"]["content"][0]["text"].as_str().expect("text content")).expect("the tool answers with JSON")
+}
+
+/// A review that only comments, as Pullfrog posts its findings, shows on the pull request while
+/// no verdict stands; it never hides a verdict, before or after it, and never runs a rule (TEAM-127).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_that_only_comments_shows_until_a_verdict_and_runs_no_rule() {
+    let mut hub = Hub::new().await;
+    let key = hub.issue("Card payments").await;
+    let other = hub.issue("Refunds").await;
+    let project = hub.admin.get("/api/projects/WEB").await;
+    let status = |name: &str| project["statuses"].as_array().unwrap().iter().find(|status| status["name"] == name).unwrap()["id"].clone();
+    let (in_review, done, in_progress) = (status("In Review"), status("Done"), status("In Progress"));
+    hub.admin
+        .put(
+            "/api/m/github/projects/WEB/rules",
+            json!([{ "trigger": "pr_opened", "statusId": in_review }, { "trigger": "pr_approved", "statusId": done },
+                   { "trigger": "changes_requested", "statusId": in_progress }]),
+        )
+        .await;
+    let title = "WEB-1 Card payments";
+    hub.deliver("pull_request", pull(7, title, "feature/7", "opened", json!({}))).await;
+    assert_eq!(hub.status(&key).await, "In Review");
+
+    // Reviewed with comments alone: stored and shown, on the issue, to agents and in queries; no rule runs.
+    assert_eq!(hub.deliver("pull_request_review", review_of(7, title, 1, "commented", "2026-12-11T10:01:00Z")).await["outcome"], "review recorded");
+    assert_eq!(review_on(&mut hub, &key).await, "commented");
+    assert_eq!(hub.status(&key).await, "In Review", "a comment is no verdict");
+    let shown = development(&mut hub, &key).await;
+    assert_eq!((shown["prs"][0]["number"].as_i64(), shown["prs"][0]["review"].as_str()), (Some(7), Some("commented")), "{shown}");
+    assert_eq!(hub.admin.search_keys("review = commented").await, [key.clone()]);
+
+    // A verdict replaces it ...
+    hub.deliver("pull_request_review", review_of(7, title, 2, "changes_requested", "2026-12-11T10:02:00Z")).await;
+    assert_eq!((review_on(&mut hub, &key).await, hub.status(&key).await), (json!("changes_requested"), "In Progress".to_string()));
+
+    // ... and a later comment does not hide it, nor runs any rule: the issue moved by hand stays.
+    hub.admin.patch(&format!("/api/issues/{key}"), json!({ "statusId": in_review })).await;
+    hub.deliver("pull_request_review", review_of(7, title, 3, "commented", "2026-12-11T10:03:00Z")).await;
+    assert_eq!((review_on(&mut hub, &key).await, hub.status(&key).await), (json!("changes_requested"), "In Review".to_string()));
+    assert_eq!(development(&mut hub, &key).await["prs"][0]["review"], "changes_requested");
+
+    hub.deliver("pull_request_review", review_of(7, title, 4, "approved", "2026-12-11T10:04:00Z")).await;
+    assert_eq!((review_on(&mut hub, &key).await, hub.status(&key).await), (json!("approved"), "Done".to_string()));
+    hub.admin.patch(&format!("/api/issues/{key}"), json!({ "statusId": in_review })).await;
+    hub.deliver("pull_request_review", review_of(7, title, 5, "commented", "2026-12-11T10:05:00Z")).await;
+    assert_eq!((review_on(&mut hub, &key).await, hub.status(&key).await), (json!("approved"), "In Review".to_string()), "approved, then commented: approved");
+
+    // Out of order: an approval submitted before a comment but delivered after it still applies.
+    let refunds = "WEB-2 Refunds";
+    hub.deliver("pull_request", pull(8, refunds, "feature/8", "opened", json!({}))).await;
+    hub.deliver("pull_request_review", review_of(8, refunds, 21, "commented", "2026-12-11T11:00:00Z")).await;
+    assert_eq!(review_on(&mut hub, &other).await, "commented");
+
+    // A dismissal takes only a verdict away; there is none here, so the comment review stays.
+    let mut dismissal = review_of(8, refunds, 99, "dismissed", "2026-12-11T11:01:00Z");
+    dismissal["action"] = json!("dismissed");
+    hub.deliver("pull_request_review", dismissal).await;
+    assert_eq!(review_on(&mut hub, &other).await, "commented");
+
+    hub.deliver("pull_request_review", review_of(8, refunds, 20, "approved", "2026-12-11T10:30:00Z")).await;
+    assert_eq!((review_on(&mut hub, &other).await, hub.status(&other).await), (json!("approved"), "Done".to_string()));
+
+    // The author commenting on their own pull request is no review; a comment under a verdict
+    // shows once that verdict is dismissed, as the sync would show it.
+    let third = hub.issue("Invoices").await;
+    let invoices = "WEB-3 Invoices";
+    hub.deliver("pull_request", pull(9, invoices, "feature/9", "opened", json!({}))).await;
+    let mut own = review_of(9, invoices, 30, "commented", "2026-12-11T12:00:00Z");
+    own["review"]["user"]["login"] = json!("OctoCat");
+    assert_eq!(hub.deliver("pull_request_review", own).await["outcome"], "the author's own comments");
+    assert_eq!(review_on(&mut hub, &third).await, Value::Null, "no review yet");
+
+    hub.deliver("pull_request_review", review_of(9, invoices, 31, "approved", "2026-12-11T12:01:00Z")).await;
+    hub.deliver("pull_request_review", review_of(9, invoices, 32, "commented", "2026-12-11T12:02:00Z")).await;
+    assert_eq!(review_on(&mut hub, &third).await, "approved");
+    let mut dismissal = review_of(9, invoices, 31, "dismissed", "2026-12-11T12:03:00Z");
+    dismissal["action"] = json!("dismissed");
+    hub.deliver("pull_request_review", dismissal).await;
+    assert_eq!(review_on(&mut hub, &third).await, "commented", "approved, then commented, then the approval dismissed");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pull_request_that_names_an_issue_of_another_project_has_its_page_under_its_repository() {
     let mut hub = Hub::new().await;
@@ -1270,6 +1371,35 @@ async fn a_sync_after_the_first_asks_github_only_for_what_changed() {
     hub.admin.post(&sync, json!({})).await;
     assert!(answered(&hub).contains(&"GET /repos/acme/web/pulls? 200".to_string()), "{:?}", answered(&hub));
     assert_eq!(hub.admin.get("/api/issues/WEB-1").await["ext"]["github"]["prs"][0]["title"], "WEB-1 Sync me again");
+}
+
+/// The sync reads a review that only comments as GitHub lists it: shown while no verdict stands,
+/// never over one, also when the same reviewer commented after approving (TEAM-127).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_shows_a_review_that_only_comments_but_keeps_a_verdict_over_it() {
+    let mut hub = Hub::new().await;
+    hub.issue("Sync me").await;
+    let repo = hub.web_repo().await;
+    let sync = format!("/api/m/github/repos/{repo}/sync");
+    let review = |login: &str, state: &str, at: &str| json!({ "user": { "login": login }, "state": state, "body": "", "submitted_at": at });
+
+    hub.github.state().repository.reviews = json!([review("pullfrog", "COMMENTED", "2026-12-11T10:00:00Z")]);
+    hub.admin.post(&sync, json!({})).await;
+    assert_eq!(review_on(&mut hub, "WEB-1").await, "commented");
+    assert_eq!(development(&mut hub, "WEB-1").await["prs"][0]["review"], "commented");
+
+    hub.github.state().repository.reviews =
+        json!([review("a", "APPROVED", "2026-12-11T10:00:00Z"), review("a", "COMMENTED", "2026-12-11T10:05:00Z"), review("pullfrog", "COMMENTED", "2026-12-11T10:06:00Z")]);
+    hub.admin.post(&sync, json!({})).await;
+    assert_eq!(review_on(&mut hub, "WEB-1").await, "approved", "approved, then commented: approved");
+
+    hub.github.state().repository.reviews = json!([review("pullfrog", "COMMENTED", "2026-12-11T10:00:00Z"), review("a", "CHANGES_REQUESTED", "2026-12-11T10:05:00Z")]);
+    hub.admin.post(&sync, json!({})).await;
+    assert_eq!(review_on(&mut hub, "WEB-1").await, "changes_requested");
+
+    hub.github.state().repository.reviews = json!([review("octocat", "COMMENTED", "2026-12-11T10:00:00Z")]);
+    hub.admin.post(&sync, json!({})).await;
+    assert_eq!(review_on(&mut hub, "WEB-1").await, "pending", "the author's own comments are no review");
 }
 
 #[tokio::test(flavor = "multi_thread")]
