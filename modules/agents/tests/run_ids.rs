@@ -201,11 +201,12 @@ fn runs_and_what_hangs_on_them_survive_the_rebuild_and_a_deleted_runs_id_never_c
     );
     assert_eq!(insert_run(&app, 1), 6);
 
-    // A start after that changes nothing more.
+    // Run 6, now the highest, goes too, and the server starts again: 6 is still taken.
+    app.db.write(|tx| Ok(tx.execute("DELETE FROM agent_run WHERE id = 6", [])?)).expect("run 6 deleted");
     drop(app);
     let app = App::new(Config::for_tests(directory.clone()), vec![Arc::new(AgentsModule)]).expect("the application started again");
 
-    assert_eq!(count(&app, "SELECT count(*) FROM agent_run"), 3);
+    assert_eq!(count(&app, "SELECT count(*) FROM agent_run"), 2);
     assert_eq!(insert_run(&app, 1), 7);
 
     let _ = std::fs::remove_dir_all(&directory);

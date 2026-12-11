@@ -210,8 +210,9 @@ heard from for ten minutes goes back to `queued`. Once a run has ended, writes a
 with one exception: its runner may still `PATCH` `branch` and `pullRequestUrl`, because the
 push and the pull request usually happen after a person has looked at the result.
 
-A run's id is never given again, not even after its issue and its runs are deleted
-(`AUTOINCREMENT`, TEAM-125). Runners keep a thread for each run they took and know it by the
+From TEAM-125 on, a run's id is never given again, not even after its issue and its runs are
+deleted (`AUTOINCREMENT`). Ids of runs deleted before that version are not known and may come
+back once. Runners keep a thread for each run they took and know it by the
 run's id. If an id came back, a runner that still had a thread for the old run would take the
 new run and never start it.
 
