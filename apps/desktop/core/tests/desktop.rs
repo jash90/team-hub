@@ -1050,6 +1050,121 @@ async fn a_tree_whose_branch_has_diverged_from_origin_is_not_taken_over() {
     assert_eq!(bench.thread(first).await.worktree, done.worktree);
 }
 
+/// Says something to a thread at rest in its own tree, and waits for the turn that starts.
+async fn resumed(bench: &Bench, id: i64) -> hub_desktop_core::model::Thread {
+    let turns = bench.thread(id).await.turns;
+
+    bench.desktop.run(move |core| core.say_to_thread(id, Some("Once more."))).await.unwrap();
+    bench.until(id, "the turn after its resume", move |thread| thread.state == ThreadState::Done && thread.turns > turns).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_resumed_in_its_tree_is_first_brought_up_to_date_with_origin() {
+    let (bench, _hub, repo) = ready("resume-behind").await;
+    let branch = "feature/WEB-1-login-form-validation";
+    let (id, tree, pushed) = rested_with_a_colleagues_push(&bench, &repo, branch).await;
+    let before = bench.thread(id).await;
+    let done = resumed(&bench, id).await;
+    let statuses = statuses_of(&bench, id).await;
+
+    assert_eq!(done.worktree, before.worktree);
+    assert!(tree.join("COLLEAGUE.md").exists());
+    // The resume fetched the colleague's commit, the tree was fast-forwarded to it, and the
+    // turn's own commit came on top of it.
+    assert_eq!(git(&tree, &["rev-parse", "HEAD^"]), pushed);
+    assert!(statuses.contains(&format!("Working tree brought up to date with origin/{branch}")), "{statuses:?}");
+    assert!(!statuses.iter().any(|text| text.starts_with("Could not fetch")), "{statuses:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_resumed_in_its_tree_with_changes_is_left_behind_origin_and_says_so() {
+    let (bench, _hub, repo) = ready("resume-dirty").await;
+    let branch = "feature/WEB-1-login-form-validation";
+    let (id, tree, pushed) = rested_with_a_colleagues_push(&bench, &repo, branch).await;
+    let before = git(&tree, &["rev-parse", "HEAD"]);
+
+    write(&tree, "src/login.ts", "export const limit = 7;\n");
+    resumed(&bench, id).await;
+
+    let statuses = statuses_of(&bench, id).await;
+    let behind = format!(
+        "Branch {branch} is behind origin/{branch} (the tree is at {}, origin's at {}), and the tree could not be fast-forwarded to it",
+        &before[..12],
+        &pushed[..12]
+    );
+
+    // The tree was not moved: the turn committed the change it found on the commit it was at.
+    assert_eq!(git(&tree, &["rev-parse", "HEAD^"]), before);
+    assert_eq!(git(&tree, &["show", "HEAD:src/login.ts"]), "export const limit = 7;");
+    assert!(!tree.join("COLLEAGUE.md").exists());
+    assert!(statuses.iter().any(|text| text.starts_with(&behind)), "{statuses:?}");
+    assert!(!statuses.iter().any(|text| text.starts_with("Working tree brought up to date")), "{statuses:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_resumed_in_its_tree_with_its_own_unpushed_commits_keeps_them() {
+    let (bench, _hub, repo) = ready("resume-ahead").await;
+    let branch = "feature/WEB-1-login-form-validation";
+    let id = start(&bench, "WEB-1", ThreadKind::Implement, "").await;
+    let done = bench.until_state(id, ThreadState::Done).await;
+    let tree = std::path::PathBuf::from(done.worktree.clone().unwrap());
+
+    // The branch is on origin, and the tree has a commit on top of it that is not pushed yet.
+    git(&repo.clone, &["push", "-q", "origin", branch]);
+    write(&tree, "UNPUSHED.md", "not on origin yet\n");
+    git(&tree, &["add", "--all"]);
+    git(&tree, &["commit", "-qm", "WEB-1: not pushed yet"]);
+
+    let unpushed = git(&tree, &["rev-parse", "HEAD"]);
+    let on_origin = git(&repo.clone, &["rev-parse", &format!("origin/{branch}")]);
+    let again = resumed(&bench, id).await;
+    let statuses = statuses_of(&bench, id).await;
+
+    assert_eq!(git(&tree, &["rev-parse", "HEAD^"]), unpushed);
+    assert_eq!(git(&tree, &["rev-parse", "HEAD~2"]), on_origin);
+    assert_eq!(git(&repo.clone, &["rev-parse", &format!("origin/{branch}")]), on_origin);
+    assert_eq!((again.worktree, again.base_commit), (done.worktree, done.base_commit));
+    assert!(
+        !statuses.iter().any(|text| text.starts_with("Working tree brought up to date") || text.contains("is behind origin/")),
+        "{statuses:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_resumed_in_its_tree_whose_branch_has_diverged_from_origin_goes_on_from_its_tree_and_says_so() {
+    let (bench, _hub, repo) = ready("resume-diverged").await;
+    let branch = "feature/WEB-1-login-form-validation";
+    let id = start(&bench, "WEB-1", ThreadKind::Implement, "").await;
+    let done = bench.until_state(id, ThreadState::Done).await;
+    let tree = std::path::PathBuf::from(done.worktree.clone().unwrap());
+    let other = repo.root.path().join("colleague");
+    let ours = git(&tree, &["rev-parse", "HEAD"]);
+
+    git(repo.root.path(), &["clone", "-q", repo.origin.to_str().unwrap(), "colleague"]);
+    git(&other, &["checkout", "-q", "-b", branch]);
+    write(&other, "COLLEAGUE.md", "another start of the branch\n");
+    git(&other, &["add", "--all"]);
+    git(&other, &["commit", "-qm", "WEB-1: a colleague's start"]);
+    git(&other, &["push", "-q", "origin", branch]);
+
+    let theirs = git(&other, &["rev-parse", "HEAD"]);
+    let again = resumed(&bench, id).await;
+    let statuses = statuses_of(&bench, id).await;
+    let diverged = format!(
+        "Branch {branch} has diverged from origin/{branch} (the tree is at {}, origin's at {}); nothing was reset, and this thread continues from the tree as it is",
+        &ours[..12],
+        &theirs[..12]
+    );
+
+    // The turn ran in the tree as it was: nothing reset, nothing taken from origin.
+    assert_eq!(git(&tree, &["rev-parse", "HEAD^"]), ours);
+    assert!(!tree.join("COLLEAGUE.md").exists());
+    assert_eq!(git(&repo.clone, &["rev-parse", &format!("origin/{branch}")]), theirs);
+    assert_eq!((again.worktree, again.base_commit), (done.worktree, done.base_commit));
+    assert!(statuses.iter().any(|text| text.starts_with(&diverged)), "{statuses:?}");
+    assert!(!statuses.iter().any(|text| text.starts_with("Working tree brought up to date")), "{statuses:?}");
+}
+
 /// Makes every fetch of the clone take `seconds` before origin answers, and gives the file in
 /// which each fetch leaves a line when it begins.
 #[cfg(unix)]
@@ -1084,13 +1199,21 @@ async fn fetches_begun(begun: &Path, count: usize) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_thread_stopped_while_its_clone_is_fetched_starts_nothing_and_others_do_not_wait_for_that_fetch() {
     let (bench, _hub, repo) = ready("fetch-stopped").await;
-    // A thread that has its tree already: resumed, it fetches nothing.
-    let earlier = start(&bench, "WEB-2", ThreadKind::Analyse, "[fake:analyse]").await;
+    // Another clone of the project, whose fetches are not slow: a thread there does not wait for
+    // the fetch of the first clone.
+    let elsewhere = support::repo("fetch-stopped-elsewhere");
+    let (here, there) = (repo.clone.to_string_lossy().into_owned(), elsewhere.clone.to_string_lossy().into_owned());
+    let here = bench.desktop.run(move |core| core.map_repo("WEB", None, &here)).await.unwrap().id;
+    let there = bench.desktop.run(move |core| core.map_repo("WEB", None, &there)).await.unwrap().id;
+    let in_repo = |key: &str, kind: ThreadKind, instructions: &str, repo_id: i64| NewThread { repo_id: Some(repo_id), ..new_thread(key, kind, instructions) };
+    let other = in_repo("WEB-2", ThreadKind::Analyse, "[fake:analyse]", there);
+    let earlier = bench.desktop.run(move |core| core.start_thread(&other)).await.unwrap().id;
 
     bench.until_state(earlier, ThreadState::Done).await;
 
     let begun = slow_fetches(&repo, 5);
-    let id = start(&bench, "WEB-1", ThreadKind::Implement, "").await;
+    let first = in_repo("WEB-1", ThreadKind::Implement, "", here);
+    let id = bench.desktop.run(move |core| core.start_thread(&first)).await.unwrap().id;
 
     fetches_begun(&begun, 1).await;
 

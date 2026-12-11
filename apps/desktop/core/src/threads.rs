@@ -168,6 +168,15 @@ impl Drop for Started {
     }
 }
 
+/// The fork point of a branch just fast-forwarded to origin's, whose branch may have taken in
+/// its base meanwhile; the one it had when that cannot be told.
+fn base_after_catch_up(repo: &Path, branch: &str, base: Option<&str>, base_commit: Option<String>) -> Option<String> {
+    match base {
+        Some(base) => git::fork_point(repo, branch, base).ok().or(base_commit),
+        None => base_commit,
+    }
+}
+
 fn repo_folder_name(repo: &Path) -> String {
     repo.file_name().map(|name| name.to_string_lossy().into_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| "repository".to_string())
 }
@@ -224,19 +233,15 @@ impl Inner {
         self.changed(thread_id);
     }
 
-    /// Fetches the thread's clone through the host before its tree is made or taken over; not
-    /// for a thread that has its tree already. A fetch that fails or cannot reach origin does not
-    /// stop the thread: it says so and carries on. Threads of one clone that start together share
+    /// Fetches the thread's clone through the host before its tree is made, taken over, or (for
+    /// a thread resumed in a tree of its own) brought up to date with origin. A fetch that fails
+    /// or cannot reach origin does not stop the thread: it says so and carries on. Threads of one
+    /// clone that start together share
     /// one fetch: one that waited for another's takes that one's outcome, so an origin that does
     /// not answer holds them up once, not once each. A thread stopped while it waited fetches
     /// nothing.
     fn fetch_first(&self, thread_id: i64) {
         let Ok(thread) = self.store.thread(thread_id) else { return };
-
-        if thread.branch.is_some() && thread.worktree.as_deref().is_some_and(|tree| Path::new(tree).exists()) {
-            return;
-        }
-
         let asked = Instant::now();
         let gate = Arc::clone(self.fetches.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(thread.repo_path.clone()).or_default());
         let mut last = gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -265,6 +270,34 @@ impl Inner {
         }
     }
 
+    /// Brings the branch of a tree at rest that the thread starts in up to origin's
+    /// ([`git::catch_up_tree`]): true when the tree was fast-forwarded. A tree behind origin that
+    /// could not be is left as it is and the thread says so. A branch that has diverged from
+    /// origin's is refused for a tree that changes hands (`own_tree` false); in the thread's own
+    /// tree it is left as it is and the thread says so, with both commits named, so the next turn
+    /// (or the person) can bring the two together from inside the thread.
+    fn catch_up_resting_tree(&self, thread_id: i64, repo: &Path, tree: &Path, branch: &str, own_tree: bool) -> CoreResult<bool> {
+        match git::catch_up_tree(repo, tree, branch)? {
+            git::TreeCatchUp::Kept => Ok(false),
+            git::TreeCatchUp::Moved => Ok(true),
+            git::TreeCatchUp::Behind(said) => {
+                self.say(thread_id, EventKind::Status, &said, json!({ "caughtUp": false }));
+                Ok(false)
+            }
+            git::TreeCatchUp::Diverged(ours, theirs) if own_tree => {
+                let said = format!(
+                    "Branch {branch} has diverged from origin/{branch} (the tree is at {}, origin's at {}); nothing was reset, and this thread continues from the tree as it is. Bring the two together (merge or rebase) before the branch is pushed",
+                    git::short_commit(&ours),
+                    git::short_commit(&theirs)
+                );
+
+                self.say(thread_id, EventKind::Status, &said, json!({ "caughtUp": false, "diverged": true }));
+                Ok(false)
+            }
+            git::TreeCatchUp::Diverged(ours, theirs) => Err(git::diverged_refusal(branch, &ours, &theirs)),
+        }
+    }
+
     /// The working tree of the thread, made on first use, and what the helper is told.
     fn prepare(&self, thread_id: i64) -> CoreResult<StartThread> {
         let thread = self.store.thread(thread_id)?;
@@ -272,7 +305,25 @@ impl Inner {
         let repo = PathBuf::from(&thread.repo_path);
         let existing = thread.worktree.as_ref().map(PathBuf::from).filter(|path| path.exists()).zip(thread.branch.clone());
         let (worktree, branch) = match existing {
-            Some(found) => found,
+            // Its own tree, at rest: the thread is started only from the queue, never while a
+            // turn of it is under way. Brought up to origin's branch as a tree taken over is,
+            // except that a branch that has diverged is not refused: the thread goes on from it.
+            Some((worktree, branch)) => {
+                if self.catch_up_resting_tree(thread.id, &repo, &worktree, &branch, true)? {
+                    let base_commit = base_after_catch_up(&repo, &branch, thread.base.as_deref(), thread.base_commit.clone());
+                    let place = worktree.to_string_lossy().into_owned();
+
+                    self.store.set_worktree(thread.id, Some(&place), Some(&branch), thread.base.as_deref(), base_commit.as_deref())?;
+                    self.say(
+                        thread.id,
+                        EventKind::Status,
+                        &format!("Working tree brought up to date with origin/{branch}"),
+                        json!({ "worktree": place, "branch": branch, "continued": true, "caughtUp": true }),
+                    );
+                }
+
+                (worktree, branch)
+            }
             None => {
                 let suggested = || hub_core::keys::suggest_branch_name(&thread.issue_key, &thread.issue_summary, &private.issue_type);
                 let branch = thread.branch.clone().or(private.wanted_branch.clone()).unwrap_or_else(suggested);
@@ -297,18 +348,11 @@ impl Inner {
                         // The tree's branch as origin has it, as for a tree that is made (TEAM-126),
                         // before the tree changes hands: one that has diverged is refused, and the
                         // tree stays with the thread that had it.
-                        let caught_up = match git::catch_up_tree(&repo, Path::new(&place), &branch)? {
-                            git::TreeCatchUp::Kept => false,
-                            git::TreeCatchUp::Moved => true,
-                            git::TreeCatchUp::Behind(said) => {
-                                self.say(thread.id, EventKind::Status, &said, json!({ "caughtUp": false }));
-                                false
-                            }
-                        };
-                        // Origin's branch may have taken in its base meanwhile.
-                        let base_commit = match other.base.as_deref() {
-                            Some(base) if caught_up => git::fork_point(&repo, &branch, base).ok().or(other.base_commit.clone()),
-                            _ => other.base_commit.clone(),
+                        let caught_up = self.catch_up_resting_tree(thread.id, &repo, Path::new(&place), &branch, false)?;
+                        let base_commit = if caught_up {
+                            base_after_catch_up(&repo, &branch, other.base.as_deref(), other.base_commit.clone())
+                        } else {
+                            other.base_commit.clone()
                         };
 
                         self.store.set_worktree(other.id, None, None, None, None)?;

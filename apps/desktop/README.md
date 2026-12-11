@@ -337,8 +337,13 @@ same as in the browser. One sign-in connects both halves of the window:
    works. The branch in that tree is brought to origin's the same way: fast-forwarded when it is
    behind and the tree has no changes, kept when ahead, refused when diverged; a tree behind
    origin that has changes is left as it is, and the thread says so with both commits named.
-   Threads of one clone that start together share one fetch; threads of other clones, and
-   threads that have their tree already, do not wait for it. A thread stopped while its clone is
+   A thread resumed in a tree of its own (an answer, a follow-up) gets the same fetch and the
+   same catch-up before its next turn, never during one: commits of its own that are not pushed
+   yet are kept. Only a branch that has diverged is handled differently there: it is not
+   refused, but left as it is, and the thread says so with both commits named and goes on, so
+   the two can be brought together from inside the thread. Threads of one clone that start together share one fetch; threads of other
+   clones do not wait for it. A fetch given up on is ended with SIGTERM first, so git removes its
+   lock files, and killed only after two seconds more. A thread stopped while its clone is
    fetched starts nothing.
 3. The core starts the helper (one process per working thread) and passes it the prompt, the
    rules and the thread's permissions. What the agent says and does streams into the thread
