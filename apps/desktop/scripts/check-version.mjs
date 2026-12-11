@@ -8,7 +8,7 @@
 // Prints the version on the last line and exits 0, or says what differs and exits 1.
 // The release workflow runs it before anything is built.
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const desktop = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -33,6 +33,11 @@ const stated = [
   ['src-tauri/tauri.conf.json', json('src-tauri/tauri.conf.json').version],
   ['src-tauri/Cargo.toml', cargoPackageVersion('src-tauri/Cargo.toml')],
   ['src-tauri/Cargo.lock (team-hub-desktop)', lockedVersion('src-tauri/Cargo.lock', 'team-hub-desktop')],
+  // The core states it too: Settings, the User-Agent, the runner's heartbeat and `hub --version`
+  // say the core's version, and the `hub` archives are named after this one.
+  ['core/Cargo.toml', cargoPackageVersion('core/Cargo.toml')],
+  ['src-tauri/Cargo.lock (hub-desktop-core)', lockedVersion('src-tauri/Cargo.lock', 'hub-desktop-core')],
+  ['../../Cargo.lock (hub-desktop-core)', lockedVersion('../../Cargo.lock', 'hub-desktop-core')],
   ['package.json', json('package.json').version],
   ['package-lock.json', json('package-lock.json').packages[''].version],
   ['ui/package.json', json('ui/package.json').version],
@@ -51,11 +56,13 @@ if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) {
 
 for (const [file, found] of stated) {
   const mark = found === version ? 'ok ' : 'NOT';
+  // As a path from the repository's root.
+  const shown = normalize(join('apps/desktop', file));
 
-  console.log(`${mark}  ${String(found).padEnd(10)} apps/desktop/${file}`);
+  console.log(`${mark}  ${String(found).padEnd(10)} ${shown}`);
 
   if (found !== version) {
-    problems.push(`apps/desktop/${file} says ${found}, not ${version}`);
+    problems.push(`${shown} says ${found}, not ${version}`);
   }
 }
 

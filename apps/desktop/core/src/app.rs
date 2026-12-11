@@ -383,7 +383,7 @@ impl Core {
                 last_heartbeat: runner.last_heartbeat.clone(),
                 error: runner.error.clone(),
             },
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            app_version: crate::VERSION.to_string(),
         }
     }
 
@@ -1880,7 +1880,7 @@ impl Core {
 
     fn identity(&self) -> CoreResult<RunnerIdentity> {
         let settings = self.settings();
-        let version = env!("CARGO_PKG_VERSION").to_string();
+        let version = crate::VERSION.to_string();
         // The engines it has a helper for: only runs for one of them are offered to it.
         let mut engines = self.runtime().engines();
 

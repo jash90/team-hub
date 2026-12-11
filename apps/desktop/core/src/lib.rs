@@ -28,4 +28,10 @@ pub mod suites;
 pub mod threads;
 
 pub use app::{Core, Desktop, OpenOptions};
+
+/// The version of the desktop release this core belongs to: what Settings shows, what the
+/// runner announces and what the User-Agent names. It is the core's own package version, which
+/// `apps/desktop/scripts/check-version.mjs` holds equal to the app's (`src-tauri`), so the
+/// workspace's version never reaches a release (TEAM-118).
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub use error::{CoreError, CoreResult};
