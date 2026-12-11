@@ -187,6 +187,13 @@ It reads `latest.json` from the release GitHub marks *Latest*
 - Updating needs a release built with the signing key (see [Releasing](#releasing)). A release
   without `latest.json` is not offered, and the check by hand says so. Versions before 0.7.1 have
   no updater: they are updated by installing the new release over them once.
+- Every result is said in the interface's language: `update.rs` hands the window a reason code
+  (`noUpdateFile`, `network`, `signature`, …) with the library's own words, and
+  `ui/src/views/updates.tsx` puts it into a sentence (Polish in `ui/src/pl.ts`); the log keeps
+  English. The tray menu's *Check for updates* opens the window, which shows an offer as at start,
+  or in the notice at the top that this is the newest version or why the look failed. On Windows,
+  when the installer cannot start after the threads stopped, the window says why and the app
+  starts again as it was ten seconds later.
 
 ## The window: the tracker and the panel
 
