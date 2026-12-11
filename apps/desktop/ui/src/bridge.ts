@@ -219,7 +219,7 @@ export type UpdateReason = 'noUpdateFile' | 'noUpdateForSystem' | 'network' | 's
 /** What the updater's commands reject with; the interface says it in its own words. */
 export type UpdateFailure = {
   reason: UpdateReason;
-  /** The library's own words (English), quoted by the `network`, `signature` and `other` sentences. */
+  /** The library's own words (English), quoted by the `network`, `signature` and `other` sentences (`noUpdateForSystem` carries them for the log only). */
   detail: string | null;
 };
 

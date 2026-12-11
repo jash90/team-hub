@@ -93,7 +93,8 @@ pub enum Reason {
 pub struct Failure {
     pub reason: Reason,
     /// The library's own words (English), for the reasons whose sentence quotes them:
-    /// `network`, `signature` and `other`.
+    /// `network`, `signature` and `other`; for `noUpdateForSystem`, the names of the systems
+    /// the updater asked for, which only the log shows.
     pub detail: Option<String>,
 }
 
@@ -121,7 +122,7 @@ impl fmt::Display for Failure {
 
         match self.reason {
             Reason::NoUpdateFile => formatter.write_str("The newest published release offers no update file (latest.json), so there is nothing to update to from here. Its page may still have a newer installer."),
-            Reason::NoUpdateForSystem => formatter.write_str("The newest published release has no update for this system. Its page may still have an installer for it."),
+            Reason::NoUpdateForSystem => write!(formatter, "The newest published release has no update for this system ({detail}). Its page may still have an installer for it."),
             Reason::Network => write!(formatter, "TeamHub could not reach GitHub to look for updates ({detail})."),
             Reason::Signature => write!(formatter, "The update's signature does not match TeamHub's key, so it was not installed ({detail})."),
             Reason::Other => write!(formatter, "The update failed: {detail}."),
@@ -229,7 +230,7 @@ pub fn offer(version: &str, current: &str, notes: Option<&str>, manifest: &Value
 pub fn explain(error: &Error) -> Failure {
     match error {
         Error::ReleaseNotFound => Failure::new(Reason::NoUpdateFile),
-        Error::TargetNotFound(_) | Error::TargetsNotFound(_) => Failure::new(Reason::NoUpdateForSystem),
+        Error::TargetNotFound(_) | Error::TargetsNotFound(_) => Failure::with(Reason::NoUpdateForSystem, error),
         Error::Reqwest(_) | Error::Network(_) => Failure::with(Reason::Network, error),
         Error::Minisign(_) | Error::SignatureUtf8(_) | Error::Base64(_) | Error::SignedVersionMismatch { .. } => Failure::with(Reason::Signature, error),
         _ => Failure::with(Reason::Other, error),
@@ -442,8 +443,12 @@ mod tests {
     #[test]
     fn each_error_of_the_plugin_has_its_reason_and_keeps_its_words_where_they_are_quoted() {
         assert_eq!(explain(&Error::ReleaseNotFound), Failure { reason: Reason::NoUpdateFile, detail: None });
-        assert_eq!(explain(&Error::TargetsNotFound(vec!["linux-x86_64".into()])), Failure { reason: Reason::NoUpdateForSystem, detail: None });
-        assert_eq!(explain(&Error::TargetNotFound("linux-x86_64".into())).reason, Reason::NoUpdateForSystem);
+        // The log names the system the updater asked for; the interface's sentence leaves it out.
+        for (missing, name) in [(explain(&Error::TargetsNotFound(vec!["linux-x86_64".into()])), "linux-x86_64"), (explain(&Error::TargetNotFound("darwin-aarch64-app".into())), "darwin-aarch64-app")] {
+            assert_eq!(missing.reason, Reason::NoUpdateForSystem);
+            assert!(missing.detail.as_deref().is_some_and(|detail| detail.contains(name)), "{missing:?}");
+        }
+        assert!(explain(&Error::TargetNotFound("darwin-aarch64-app".into())).to_string().contains("darwin-aarch64-app"));
 
         let network = explain(&Error::Network("timed out".into()));
 
