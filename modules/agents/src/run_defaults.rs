@@ -3,6 +3,8 @@
 //! web's picker, which the person can always change before ordering. The server applies none to a
 //! run: a run that names no engine and no provider is Claude Code with Anthropic, as before, also
 //! when it comes from the desktop app, a scheduled task or Retry (docs/agent-runs.md, "Engines").
+//! The one model it names itself is a Codex run's with an OpenAI key, when a runner takes it
+//! ([`unnamed_model`], TEAM-111).
 //!
 //! Which default wins: the person's, then the project's, then Claude Code with Anthropic and the
 //! organization's default model ([`resolve`]).
@@ -14,7 +16,7 @@ use hub_app::{ApiError, ApiResult, AuthUser, Tx};
 use hub_core::Id;
 use rusqlite::Connection;
 
-use crate::providers::PROVIDERS;
+use crate::providers::{ProviderInfo, PROVIDERS};
 use crate::runs::{model_of, optional, provider_name};
 use crate::settings::org_default_model;
 use crate::types::{AgentEngine, AgentProvider, AgentRunChoice, AgentRunDefaultSource, AgentRunDefaults, AgentRunPair};
@@ -54,14 +56,35 @@ pub fn pairs(connection: &Connection, org_id: Id) -> ApiResult<Vec<AgentRunPair>
 
     for engine in AgentEngine::ALL.iter().copied() {
         for info in PROVIDERS.iter().filter(|info| engine.works_with(info.id)) {
-            let organization = org_default_model(connection, org_id, info)?;
-            let default_model = if engine_takes_model(engine, info.id, &organization) { organization } else { info.default_model.to_string() };
-
-            pairs.push(AgentRunPair { engine, provider: info.id, default_model });
+            pairs.push(AgentRunPair { engine, provider: info.id, default_model: pair_model(connection, org_id, engine, info)? });
         }
     }
 
     Ok(pairs)
+}
+
+/// The model a run of `engine` with `info`'s provider gets when none is picked: the organization's
+/// default of the provider when the engine can use it, else the provider's own default.
+fn pair_model(connection: &Connection, org_id: Id, engine: AgentEngine, info: &ProviderInfo) -> ApiResult<String> {
+    let organization = org_default_model(connection, org_id, info)?;
+
+    Ok(if engine_takes_model(engine, info.id, &organization) { organization } else { info.default_model.to_string() })
+}
+
+/// The model a run of `engine` with `provider` that names none is told it runs on, where the
+/// server must say: Codex with an OpenAI key (TEAM-111). Codex would otherwise pick its own model
+/// and tell nobody which, so the run could neither show its model nor be priced. Claude Code is
+/// pointed at a model by its runner, which reports it, and on a person's own ChatGPT sign-in
+/// (`codex-login`) Codex picks among the models of their plan, which an API model may not be.
+pub fn unnamed_model(connection: &Connection, org_id: Id, engine: AgentEngine, provider: AgentProvider) -> ApiResult<Option<String>> {
+    match (engine, provider) {
+        (AgentEngine::Codex, AgentProvider::OpenAi) => {
+            let info = PROVIDERS.iter().find(|info| info.id == provider).expect("every provider is listed");
+
+            pair_model(connection, org_id, engine, info).map(Some)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// What a run in code is ordered with when neither the person nor the project set a default:

@@ -17,8 +17,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::proposals;
-use crate::providers::PROVIDERS;
-use crate::settings;
+use crate::providers::{self, PROVIDERS};
+use crate::{run_defaults, settings};
 use crate::types::{
     AgentEngine, AgentEventKind, AgentProvider, AgentRun, AgentRunChanges, AgentRunDetail, AgentRunEvent, AgentRunKind, AgentRunState, AgentRunner,
     AgentRunnerEngine,
@@ -729,6 +729,12 @@ pub fn report(tx: &Tx, user: &AuthUser, id: Id, patch: &RunPatch) -> ApiResult<A
 pub fn update(tx: &Tx, row: &RunRow, patch: &RunPatch) -> ApiResult<AgentRun> {
     let id = row.run.id;
 
+    // Tokens without a cost: priced here where the engine says no price ([`listed_cost`]). A cost
+    // stored that is not what the price list made of the totals so far (read before this patch
+    // changes the model or the tokens) is one the runner said, and stays.
+    let priced_here = patch.cost_usd.is_none() && (patch.input_tokens.is_some() || patch.output_tokens.is_some());
+    let listed_before = if priced_here { listed_cost(tx, row)? } else { None };
+
     if let Some(summary) = &patch.summary {
         tx.execute("UPDATE agent_run SET summary = ?1 WHERE id = ?2", (summary.trim(), id))?;
     }
@@ -762,6 +768,21 @@ pub fn update(tx: &Tx, row: &RunRow, patch: &RunPatch) -> ApiResult<AgentRun> {
         "UPDATE agent_run SET input_tokens = coalesce(?1, input_tokens), output_tokens = coalesce(?2, output_tokens), cost_usd = coalesce(?3, cost_usd) WHERE id = ?4",
         (patch.input_tokens, patch.output_tokens, patch.cost_usd, id),
     )?;
+
+    if priced_here {
+        if let Some(cost) = listed_cost(tx, row)? {
+            let stored: Option<f64> = tx.query_row("SELECT cost_usd FROM agent_run WHERE id = ?1", [id], |row| row.get(0))?;
+            let listed = match (stored, listed_before) {
+                (None, _) => true,
+                (Some(stored), Some(before)) => (stored - before).abs() < 1e-9,
+                (Some(_), None) => false,
+            };
+
+            if listed {
+                tx.execute("UPDATE agent_run SET cost_usd = ?1 WHERE id = ?2", (cost, id))?;
+            }
+        }
+    }
 
     match patch.state {
         Some(AgentRunState::Queued | AgentRunState::Claimed) => return Err(ApiError::bad_request("A runner cannot put a run back in the queue")),
@@ -1129,8 +1150,42 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
     let name = owner.unwrap_or_else(|| runner.to_string());
 
     hold(tx, row.run.id, runner, &name, Some(user.id))?;
+    name_the_model(tx, &row)?;
 
     Ok(Some(row.run.id))
+}
+
+/// Tells a run a runner has just taken the model it runs on, when it named none and its engine
+/// would otherwise pick one and say nothing ([`run_defaults::unnamed_model`], TEAM-111). Only on a
+/// claim: a run its own runner started at once is the runner's to describe.
+fn name_the_model(tx: &Tx, row: &RunRow) -> ApiResult<()> {
+    let engine = row.run.engine;
+    let provider = row.engine_provider.unwrap_or_else(|| engine.default_provider());
+    let Some(model) = run_defaults::unnamed_model(tx, orgs::project_org(tx, row.project_id)?, engine, provider)? else { return Ok(()) };
+
+    tx.execute("UPDATE agent_run SET model = ?1 WHERE id = ?2 AND (model IS NULL OR trim(model) = '')", (model, row.run.id))?;
+
+    Ok(())
+}
+
+/// What a run of Codex with an OpenAI key cost, from its token totals and OpenAI's price list,
+/// where its runner says only the tokens: Codex reports no price (TEAM-111). An estimate: the
+/// totals are priced as one at the model's base prices, since Codex reports only the session's
+/// running total (no request's long-prompt rate, above 272K tokens, is known), and every input
+/// token at the full price, since the runner does not pass on how many were read from OpenAI's
+/// cache. None for another engine or provider, or a model without prices.
+fn listed_cost(tx: &Tx, row: &RunRow) -> ApiResult<Option<f64>> {
+    let provider = row.engine_provider.unwrap_or_else(|| row.run.engine.default_provider());
+
+    if (row.run.engine, provider) != (AgentEngine::Codex, AgentProvider::OpenAi) {
+        return Ok(None);
+    }
+
+    let (model, input, output): (Option<String>, Option<i64>, Option<i64>) =
+        tx.query_row("SELECT model, input_tokens, output_tokens FROM agent_run WHERE id = ?1", [row.run.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    let Some(prices) = model.as_deref().and_then(|model| providers::provider(provider).model(model)).map(|known| known.prices) else { return Ok(None) };
+
+    Ok(Some((input.unwrap_or(0) as f64 * prices.input + output.unwrap_or(0) as f64 * prices.output) / 1_000_000.0))
 }
 
 /// The runner holding a run, as far as what it is given goes: the team's (`shared`), one with
