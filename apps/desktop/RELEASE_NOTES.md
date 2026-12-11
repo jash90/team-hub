@@ -1,19 +1,33 @@
-# TeamHub desktop 0.7.0
+# TeamHub desktop 0.7.1
 
 The desktop app for [team-hub](https://github.com/jash90/team-hub). This release is about
 **which agent does the work**. A thread or a run can now use Claude Code or Codex, and Claude
 Code can work with an Anthropic, Z.AI or OpenRouter key. A runner tells the server which
 engines it runs, and the server gives a run only to a runner that runs its engine. A computer
-that should take Codex runs, or explorations with an OpenAI model, needs 0.7.0.
+that should take Codex runs, or explorations with an OpenAI model, needs 0.7.1.
 
 What is new in the app:
 
+- **It updates itself.** From this release on, the app looks for the newest published release
+  when it starts and from Settings → Updates or the tray's *Check for updates*. When there is a
+  newer one it says so, with its notes, and installs it only when you click *Update*: it
+  downloads the update, checks its signature against the key built into the app, installs it
+  and restarts. The macOS app, the Windows installer and the Linux AppImage update themselves;
+  an app installed from the `.deb` or `.rpm` only tells you a new version exists, with a link
+  to the release. 0.7.1 itself is installed by hand, once.
+- **A folder for your repositories.** Settings → *Repositories folder* (for example
+  `~/Projects`): a project whose GitHub repository has a clone directly in that folder is
+  mapped to it by itself, and *Clone…* puts new clones there. A mapping you made by hand always
+  wins; with two clones of the same repository the app asks which one.
 - **Codex with your own ChatGPT sign-in.** Settings → Codex → *Sign in to Codex* signs you in
   with your ChatGPT account, in a folder of the app's own, not your `~/.codex`. While you are
   signed in, this computer offers the engine *Codex (ChatGPT)* to your own runs, never to other
   people's. Each turn gets a copy of the sign-in in a Codex folder of the thread's own, and the
   copy is deleted when the turn ends. A sign-in Codex renews during a turn is kept. It needs
-  the Codex CLI 0.175.0 (`npm install -g @openai/codex@0.175.0`) and a shell sandbox.
+  the Codex CLI 0.175.0 (`npm install -g @openai/codex@0.175.0`) and a shell sandbox. Codex is
+  offered as soon as the agent runtime is ready, also right after an update fetched a new one,
+  and when it cannot run Settings → Codex says why (no CLI, another version, no sandbox, the
+  runtime still downloading).
 - **Codex with an OpenAI key.** A shared runner runs Codex with the OpenAI key of the person
   who started the run, from team-hub (Settings → My keys).
 - **Claude Code with Z.AI or OpenRouter.** A shared runner runs Claude Code with the run's
@@ -44,21 +58,31 @@ team-hub of 11 December 2026 or later:
   engine of runs a runner took.
 - The explore dialog has *Without knowledge from earlier runs*.
 
-Install 0.7.0 over 0.6.0, 0.5.0 or 0.4.0. Coming from 0.3.0 or older, the program installs
+Install 0.7.1 over 0.6.0, 0.5.0 or 0.4.0 (0.7.0 was built but never published). Coming from 0.3.0 or older, the program installs
 under its new name TeamHub, so on Windows the old one stays beside it: uninstall "team-hub"
 from Settings → Apps. On macOS drag the old `team-hub.app` to the Trash. The `.deb` and `.rpm`
 replace the old package.
+
+**On macOS, coming from 0.5.0 or older:** those builds had an ad-hoc signature, and this one
+is signed with a Developer ID, so macOS asks once for your login keychain password when TeamHub
+first reads its token ("TeamHub wants to use your confidential information stored in
+team-hub-desktop"): enter it and choose *Always Allow*. If Settings then says "Sign in to
+continue", choose *Disconnect* and sign in again (with your password, or *Sign in in the
+tracker* and a code).
 
 Signing in with a password or a code needs team-hub on the server from 13 November 2026;
 against an older server, connect with an API token.
 
 **Read this first.** The app was written on Linux and run there. The engines were tried on
 the server's cloud runners, which run the headless runner built from the same code: Claude
-Code with Z.AI and with OpenRouter, and Codex with an OpenAI key, on 11 December 2026. Codex
-with a ChatGPT sign-in runs only in the desktop app, and only the app's own tests ran it. The
-0.7.0 installers are built by GitHub's machines; none was installed and tried by a person, and
-the Windows build has never been run at all. The Windows installer is not signed. Treat 0.7.0
-as a preview and [report](https://github.com/jash90/team-hub/issues) what does not work.
+Code with Z.AI and with OpenRouter, and Codex with an OpenAI key, on 11 December 2026. On the
+same day the notarized Apple silicon build of 0.7.0, this release's predecessor that was never
+published, was installed over 0.5.0 on a Mac and used as a runner: it signed in to Codex with a
+ChatGPT account, took a run sent to it from the web with Codex (ChatGPT), worked in its own
+working tree and reported back. The Intel Mac, Windows and Linux installers were not installed
+by a person, and the Windows build has never been run at all. The Windows installer is not
+signed. The updater can first be seen working when the release after 0.7.1 is published. Treat
+0.7.1 as a preview and [report](https://github.com/jash90/team-hub/issues) what does not work.
 
 ## What it is
 
@@ -142,13 +166,13 @@ needs other versions:
 
 | System | File |
 |---|---|
-| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.7.0-macos-arm64.dmg` |
-| macOS 13 or newer, Intel | `team-hub-desktop-0.7.0-macos-x64.dmg` |
-| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.7.0-windows-x64-setup.exe` |
-| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.7.0-linux-x64.deb` |
-| Fedora (other RPM systems are untried) | `team-hub-desktop-0.7.0-linux-x64.rpm` |
-| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.7.0-linux-x64.AppImage` |
-| The `hub` command line alone | `hub-0.7.0-macos-arm64.tar.gz`, `hub-0.7.0-macos-x64.tar.gz`, `hub-0.7.0-linux-x64.tar.gz`, `hub-0.7.0-windows-x64.zip` |
+| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.7.1-macos-arm64.dmg` |
+| macOS 13 or newer, Intel | `team-hub-desktop-0.7.1-macos-x64.dmg` |
+| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.7.1-windows-x64-setup.exe` |
+| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.7.1-linux-x64.deb` |
+| Fedora (other RPM systems are untried) | `team-hub-desktop-0.7.1-linux-x64.rpm` |
+| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.7.1-linux-x64.AppImage` |
+| The `hub` command line alone | `hub-0.7.1-macos-arm64.tar.gz`, `hub-0.7.1-macos-x64.tar.gz`, `hub-0.7.1-linux-x64.tar.gz`, `hub-0.7.1-windows-x64.zip` |
 | Checksums of all of the above | `SHA256SUMS` |
 
 Check a download: `sha256sum --ignore-missing -c SHA256SUMS` (macOS:
@@ -173,9 +197,9 @@ needs the internet).
 ### Linux
 
 ```bash
-sudo apt install ./team-hub-desktop-0.7.0-linux-x64.deb      # Debian, Ubuntu
-sudo dnf install ./team-hub-desktop-0.7.0-linux-x64.rpm      # Fedora
-chmod +x team-hub-desktop-0.7.0-linux-x64.AppImage && ./team-hub-desktop-0.7.0-linux-x64.AppImage
+sudo apt install ./team-hub-desktop-0.7.1-linux-x64.deb      # Debian, Ubuntu
+sudo dnf install ./team-hub-desktop-0.7.1-linux-x64.rpm      # Fedora
+chmod +x team-hub-desktop-0.7.1-linux-x64.AppImage && ./team-hub-desktop-0.7.1-linux-x64.AppImage
 ```
 
 The packages need WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`), which the `.deb` and `.rpm` ask
@@ -215,9 +239,9 @@ what the app downloads at its first start is described above.
   (Credential Manager; there is no shell sandbox on Windows, so threads work without a shell
   unless you allow one in Settings; console windows may appear while the app runs git or an
   agent).
-- **On macOS** the window was run in a development build, not from the signed installer,
-  and one thing was not seen there: a link that leads away from the server opening in your
-  browser. Test jobs on macOS and Windows run unconfined, as you, with a clean environment.
+- **On macOS** the signed installer was run on Apple silicon (11 December 2026, the 0.7.0
+  build): sign-in with a code, Settings, Codex sign-in and a Codex (ChatGPT) run taken as a
+  runner. Not seen there: a link that leads away from the server opening in your browser. Test jobs on macOS and Windows run unconfined, as you, with a clean environment.
 - The tracker's sign-in lasts 30 days and the app's token does not end: after a month the
   tracker shows its own sign-in page once.
 - Every sign-in makes a new token called "Desktop · <computer's name>" on the server;
@@ -236,7 +260,8 @@ what the app downloads at its first start is described above.
   environment, for example when it is started from a terminal. Being signed in to Claude Code
   needs nothing of the kind.
 - Windows on ARM and Linux on ARM have no build.
-- There is no automatic update: install a newer release over this one.
+- **Updates** reach you from 0.7.1 on (install 0.7.1 itself by hand). An app installed from the
+  `.deb` or `.rpm` is updated by installing the newer package.
 - One server and one account. No review remarks in line.
 - A pull request is opened with `gh` when it is installed (it is then yours). Without it the
   server opens it with its GitHub App's installation token when the repository is connected to
