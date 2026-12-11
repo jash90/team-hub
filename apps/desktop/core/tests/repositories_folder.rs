@@ -132,6 +132,42 @@ async fn a_mapping_the_person_made_is_never_replaced() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_mapped_to_a_project_while_a_clone_it_mapped_without_a_name_cannot_be_read() {
+    let (bench, _hub) = connected("folder-unread").await;
+    let drive = TempDir::new("folder-unread-drive");
+    let mine = clone_of(drive.path(), "web", "https://github.com/acme/web.git");
+    let path = text(&mine);
+    let hand = bench.desktop.run(move |core| core.map_repo("WEB", None, &path)).await.unwrap();
+    let folder = TempDir::new("folder-unread-clones");
+
+    // The drive with that clone is not mounted now: it may well be a clone of acme/web.
+    std::fs::remove_dir_all(&mine).unwrap();
+    clone_of(folder.path(), "web", "https://github.com/acme/web.git");
+    set_folder(&bench, Some(folder.path())).await.unwrap();
+    rescan(&bench).await;
+    assert_eq!(mappings(&bench).await, vec![hand.clone()]);
+
+    // A clone mapped without a name that has no origin is no repository's: the folder's clone is mapped.
+    let id = hand.id;
+
+    commands::invoke(&bench.desktop, "unmap_repo", json!({ "id": id })).await.unwrap();
+
+    let plain = drive.path().join("plain");
+
+    std::fs::create_dir_all(&plain).unwrap();
+    git(&plain, &["init", "--quiet"]);
+
+    let path = text(&plain);
+
+    bench.desktop.run(move |core| core.map_repo("WEB", None, &path)).await.unwrap();
+    rescan(&bench).await;
+
+    let found: Vec<_> = mappings(&bench).await.into_iter().filter_map(|mapping| mapping.found_in.map(|_| mapping.path)).collect();
+
+    assert_eq!(found, vec![text(&folder.path().join("web"))]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn several_clones_of_one_repository_are_offered_and_the_person_picks_one() {
     let (bench, _hub) = connected("folder-several").await;
     let folder = TempDir::new("folder-several-clones");
@@ -164,7 +200,8 @@ async fn several_clones_of_one_repository_are_offered_and_the_person_picks_one()
 async fn a_clone_the_person_removed_is_not_mapped_again() {
     let (bench, _hub) = connected("folder-removed").await;
     let folder = TempDir::new("folder-removed-clones");
-    let web = clone_of(folder.path(), "web", "https://github.com/acme/web.git");
+    // Named as *Clone…* names it, after the server's spelling.
+    let web = clone_of(folder.path(), "Web", "https://github.com/acme/web.git");
 
     set_folder(&bench, Some(folder.path())).await.unwrap();
 
@@ -184,8 +221,11 @@ async fn a_clone_the_person_removed_is_not_mapped_again() {
     assert_eq!(listed.len(), 1, "{listed:?}");
     assert_eq!((listed[0].path.clone(), listed[0].found_in.clone()), (text(&api), Some(text(folder.path()))));
 
-    rescan(&bench).await;
+    let view = rescan(&bench).await;
+
     assert_eq!(mappings(&bench).await, listed, "removed stays removed");
+    // Its folder is still there, so *Clone…* has to clone it elsewhere.
+    assert_eq!(view.taken, ["Acme/Web", "acme/api"]);
 
     // Chosen by hand again, it is the person's mapping.
     let path = text(&web);
@@ -272,5 +312,5 @@ async fn the_repositories_folder_is_a_folder_on_this_computer_or_nothing() {
     settings["repositoriesFolder"] = json!("  ");
     commands::invoke(&bench.desktop, "save_settings", settings).await.unwrap();
     assert_eq!(bench.desktop.core().settings().repositories_folder, None);
-    assert_eq!(rescan(&bench).await, RepositoriesFolder { folder: None, candidates: Vec::new(), scanned_at: None, problem: None });
+    assert_eq!(rescan(&bench).await, RepositoriesFolder { folder: None, candidates: Vec::new(), taken: Vec::new(), scanned_at: None, problem: None });
 }

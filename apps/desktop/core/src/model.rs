@@ -325,6 +325,9 @@ shared!(
     pub struct RepositoriesFolder {
         pub folder: Option<String>,
         pub candidates: Vec<RepoCandidates>,
+        /// Repositories connected to a project that *Clone…* cannot clone into the folder: the
+        /// folder it would make there is taken (by a clone the person removed, say).
+        pub taken: Vec<String>,
         /// When the folder was last looked into; none before the first time.
         pub scanned_at: Option<String>,
         /// Why the last look found nothing it could use: the folder is gone, say.

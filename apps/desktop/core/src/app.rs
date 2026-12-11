@@ -1286,7 +1286,7 @@ impl Core {
 
         let view = match &folder {
             Some(folder) => self.look_into(folder),
-            None => RepositoriesFolder { folder: None, candidates: Vec::new(), scanned_at: None, problem: None },
+            None => RepositoriesFolder { folder: None, candidates: Vec::new(), taken: Vec::new(), scanned_at: None, problem: None },
         };
 
         *last = Some(FolderScan { folder, at: Instant::now(), view: view.clone() });
@@ -1295,43 +1295,59 @@ impl Core {
     }
 
     /// Maps each repository connected to a project that has no clone of it mapped, when the
-    /// repositories folder holds exactly one clone of it the person has not removed from that
-    /// project. Several clones are offered instead. Nothing mapped already is changed.
+    /// repositories folder holds exactly one clone of it and the person has not removed that
+    /// clone from the project. Several clones are offered instead. Nothing mapped already is
+    /// changed.
     fn look_into(&self, folder: &str) -> RepositoriesFolder {
-        let looked = |candidates: Vec<_>, problem: Option<String>| RepositoriesFolder {
+        let looked = |(candidates, taken): (Vec<_>, Vec<_>), problem: Option<String>| RepositoriesFolder {
             folder: Some(folder.to_string()),
             candidates,
+            taken,
             scanned_at: Some(store::now()),
             problem,
         };
 
         if !Path::new(folder).is_dir() {
-            return looked(Vec::new(), Some(format!("{folder} is not a folder on this computer any more")));
+            return looked(Default::default(), Some(format!("{folder} is not a folder on this computer any more")));
         }
 
         match self.map_found_clones(folder) {
-            Ok(candidates) => looked(candidates, None),
-            Err(error) => looked(Vec::new(), Some(error.to_string())),
+            Ok(found) => looked(found, None),
+            Err(error) => looked(Default::default(), Some(error.to_string())),
         }
     }
 
-    fn map_found_clones(&self, folder: &str) -> CoreResult<Vec<RepoCandidates>> {
+    /// The clones offered to pick from, and the repositories whose folder is taken.
+    fn map_found_clones(&self, folder: &str) -> CoreResult<(Vec<RepoCandidates>, Vec<String>)> {
         let connected = self.connected_repositories()?;
-        let mapped: HashSet<(String, String)> = self
-            .store
-            .repos()?
-            .into_iter()
-            .filter_map(|mapping| {
-                // A mapping made without a repository name counts for the repository its clone's origin is.
-                let name = mapping.github_repo.clone().or_else(|| git::remote_url(Path::new(&mapping.path)).ok().and_then(|url| git::repo_of_remote(&url)))?;
+        let taken = repos_folder::taken(Path::new(folder), &connected);
+        let mut mapped: HashSet<(String, String)> = HashSet::new();
+        // Projects with a mapping made without a repository name whose clone cannot be read
+        // now (on a drive not mounted, say): which repository it is is not known, so nothing
+        // is mapped to them on this look. A clone without an origin is no repository's.
+        let mut unknown: HashSet<String> = HashSet::new();
 
-                Some((mapping.project_key, name.to_lowercase()))
-            })
-            .collect();
+        for mapping in self.store.repos()? {
+            // A mapping made without a repository name counts for the repository its clone's origin is.
+            let name = match mapping.github_repo {
+                Some(name) => Some(name),
+                None if git::top_level(Path::new(&mapping.path)).is_err() => {
+                    unknown.insert(mapping.project_key.clone());
+                    None
+                }
+                None => git::remote_url(Path::new(&mapping.path)).ok().and_then(|url| git::repo_of_remote(&url)),
+            };
+
+            if let Some(name) = name {
+                mapped.insert((mapping.project_key, name.to_lowercase()));
+            }
+        }
+
+        let connected: Vec<(String, Vec<String>)> = connected.into_iter().filter(|(key, _)| !unknown.contains(key)).collect();
         let wanted = connected.iter().any(|(key, repositories)| repositories.iter().any(|repo| !mapped.contains(&(key.clone(), repo.to_lowercase()))));
 
         if !wanted {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), taken));
         }
 
         let clones = repos_folder::clones_in(Path::new(folder))?;
@@ -1347,7 +1363,7 @@ impl Core {
             self.wake.notify_one();
         }
 
-        Ok(plan.candidates)
+        Ok((plan.candidates, taken))
     }
 
     /// Each project of the server with the repositories connected to it there, read side by

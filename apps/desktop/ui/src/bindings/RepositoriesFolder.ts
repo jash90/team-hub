@@ -6,6 +6,11 @@ import type { RepoCandidates } from "./RepoCandidates";
  */
 export type RepositoriesFolder = { folder: string | null, candidates: Array<RepoCandidates>, 
 /**
+ * Repositories connected to a project that *Clone…* cannot clone into the folder: the
+ * folder it would make there is taken (by a clone the person removed, say).
+ */
+taken: Array<string>, 
+/**
  * When the folder was last looked into; none before the first time.
  */
 scannedAt: string | null, 

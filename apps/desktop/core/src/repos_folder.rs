@@ -2,7 +2,7 @@
 //! in. A clone directly inside it whose `origin` is a repository connected to a project is
 //! mapped to that project, unless the project has a clone of it mapped already, the person
 //! removed that clone from the project before, or the folder holds several clones of it (the
-//! person picks one then).
+//! person picks one of those they have not removed then, even when only one is left).
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -48,6 +48,27 @@ pub fn clones_in(folder: &Path) -> CoreResult<Vec<FolderClone>> {
         .collect())
 }
 
+/// Whether *Clone…* cannot make `target`: something is there that is not an empty folder.
+fn holds_something(target: &Path) -> bool {
+    std::fs::symlink_metadata(target).is_ok_and(|found| !found.is_dir() || std::fs::read_dir(target).map_or(true, |mut entries| entries.next().is_some()))
+}
+
+/// The repositories of `connected` that *Clone…* cannot clone into `folder`, because the
+/// folder it would make there, `<folder>/<name>`, is taken: by a clone the person removed
+/// from the project, say.
+pub fn taken(folder: &Path, connected: &[(String, Vec<String>)]) -> Vec<String> {
+    let mut taken: Vec<String> = connected
+        .iter()
+        .flat_map(|(_, repositories)| repositories)
+        .filter(|repository| holds_something(&folder.join(repository.rsplit('/').next().unwrap_or(repository))))
+        .cloned()
+        .collect();
+
+    taken.sort();
+    taken.dedup();
+    taken
+}
+
 /// What a look into the folder comes to.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Plan {
@@ -68,19 +89,18 @@ pub fn plan(connected: &[(String, Vec<String>)], mapped: &HashSet<(String, Strin
                 continue;
             }
 
-            let mut paths: Vec<String> = clones
-                .iter()
-                .filter(|clone| git::remote_matches(&clone.remote_url, repository))
-                .filter(|clone| !dismissed.contains(&(project_key.clone(), clone.path.clone())))
-                .map(|clone| clone.path.clone())
-                .collect();
+            let mut all: Vec<String> = clones.iter().filter(|clone| git::remote_matches(&clone.remote_url, repository)).map(|clone| clone.path.clone()).collect();
 
-            paths.sort();
-            paths.dedup();
+            all.sort();
+            all.dedup();
+
+            // Removing one of several clones does not choose another: the rest are offered.
+            let several = all.len() > 1;
+            let mut paths: Vec<String> = all.into_iter().filter(|path| !dismissed.contains(&(project_key.clone(), path.clone()))).collect();
 
             match paths.len() {
                 0 => {}
-                1 => plan.to_map.push((project_key.clone(), repository.clone(), paths.remove(0))),
+                1 if !several => plan.to_map.push((project_key.clone(), repository.clone(), paths.remove(0))),
                 _ => plan.candidates.push(RepoCandidates { project_key: project_key.clone(), github_repo: repository.clone(), paths }),
             }
         }
@@ -155,6 +175,31 @@ mod tests {
         let plan = plan(&both, &HashSet::new(), &pairs(&[("WEB", "/p/web")]), &clones);
 
         assert_eq!(plan.to_map, vec![("SITE".to_string(), "acme/web".to_string(), "/p/web".to_string())]);
+    }
+
+    #[test]
+    fn removing_one_of_several_clones_offers_the_rest_instead_of_mapping_one() {
+        let clones = [clone("/p/web", "https://github.com/acme/web"), clone("/p/web-2", "git@github.com:acme/web.git")];
+        let plan = plan(&connected(&[("WEB", &["Acme/Web"])]), &HashSet::new(), &pairs(&[("WEB", "/p/web")]), &clones);
+
+        assert!(plan.to_map.is_empty());
+        assert_eq!(plan.candidates, vec![RepoCandidates { project_key: "WEB".into(), github_repo: "Acme/Web".into(), paths: vec!["/p/web-2".into()] }]);
+    }
+
+    #[test]
+    fn a_repository_whose_folder_is_taken_cannot_be_cloned_into_the_folder() {
+        let root = std::env::temp_dir().join(format!("hub-repos-taken-{}", crate::config::random_id()));
+
+        std::fs::create_dir_all(root.join("Web/src")).unwrap();
+        std::fs::create_dir_all(root.join("api")).unwrap();
+        std::fs::write(root.join("notes"), "").unwrap();
+
+        let both = connected(&[("WEB", &["Acme/Web", "acme/api", "acme/new", "acme/notes"]), ("SITE", &["Acme/Web"])]);
+
+        // An empty folder is cloned into; a file of that name is in the way.
+        assert_eq!(taken(&root, &both), ["Acme/Web", "acme/notes"]);
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

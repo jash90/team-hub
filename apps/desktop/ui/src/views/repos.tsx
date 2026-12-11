@@ -98,6 +98,7 @@ function ProjectRepos({
   name,
   clones,
   folder,
+  taken,
   candidates,
   onChanged,
 }: {
@@ -105,6 +106,7 @@ function ProjectRepos({
   name: string;
   clones: RepoStatus[];
   folder: string | null;
+  taken: string[];
   candidates: RepoCandidates[];
   onChanged: () => void;
 }) {
@@ -117,6 +119,8 @@ function ProjectRepos({
   const [cloneError, setCloneError] = useState<string | null>(null);
   const connected = code.data?.repos ?? [];
   const mapped = new Set(clones.map((clone) => clone.mapping.githubRepo?.toLowerCase()));
+  // Repositories whose folder in the repositories folder is taken: Clone… asks where instead.
+  const takenInFolder = new Set(taken.map((repo) => repo.toLowerCase()));
 
   async function pick(githubRepo: string | null): Promise<void> {
     const folder = await pickFolder(githubRepo ? t('The folder with your clone of {repo}', { repo: githubRepo }) : t('The folder with your clone'));
@@ -168,37 +172,41 @@ function ProjectRepos({
           </Button>
         )}
       </header>
-      {connected.map((repo) => (
-        <div key={repo.id} className="list-row">
-          <Icon name="branch" size={14} />
-          <strong>{repo.fullName}</strong>
-          <span className="muted">{repo.defaultBranch}</span>
-          <span className="desk-grow" />
-          {mapped.has(repo.fullName.toLowerCase()) ? (
-            <Tag tone="green">{t('mapped')}</Tag>
-          ) : (
-            <>
-              <Button
-                size="sm"
-                icon="branch"
-                disabled={cloning !== null}
-                onClick={() => clone(repo.fullName)}
-                title={folder ? t('Clone the repository into {folder} with your own git sign-in, then map the clone', { folder }) : t('Clone the repository with your own git sign-in, then map the clone')}
-              >
-                {cloning === repo.fullName ? t('Cloning…') : t('Clone…')}
-              </Button>
-              {folder && (
-                <Button size="sm" variant="ghost" disabled={cloning !== null} onClick={() => clone(repo.fullName, true)}>
-                  {t('Clone elsewhere…')}
+      {connected.map((repo) => {
+        const intoFolder = folder !== null && !takenInFolder.has(repo.fullName.toLowerCase());
+
+        return (
+          <div key={repo.id} className="list-row">
+            <Icon name="branch" size={14} />
+            <strong>{repo.fullName}</strong>
+            <span className="muted">{repo.defaultBranch}</span>
+            <span className="desk-grow" />
+            {mapped.has(repo.fullName.toLowerCase()) ? (
+              <Tag tone="green">{t('mapped')}</Tag>
+            ) : (
+              <>
+                <Button
+                  size="sm"
+                  icon="branch"
+                  disabled={cloning !== null}
+                  onClick={() => clone(repo.fullName, !intoFolder)}
+                  title={intoFolder ? t('Clone the repository into {folder} with your own git sign-in, then map the clone', { folder }) : t('Clone the repository with your own git sign-in, then map the clone')}
+                >
+                  {cloning === repo.fullName ? t('Cloning…') : t('Clone…')}
                 </Button>
-              )}
-              <Button size="sm" icon="folder" disabled={cloning !== null} onClick={() => pick(repo.fullName)}>
-                {t('Choose the folder…')}
-              </Button>
-            </>
-          )}
-        </div>
-      ))}
+                {intoFolder && (
+                  <Button size="sm" variant="ghost" disabled={cloning !== null} onClick={() => clone(repo.fullName, true)}>
+                    {t('Clone elsewhere…')}
+                  </Button>
+                )}
+                <Button size="sm" icon="folder" disabled={cloning !== null} onClick={() => pick(repo.fullName)}>
+                  {t('Choose the folder…')}
+                </Button>
+              </>
+            )}
+          </div>
+        );
+      })}
       {candidates.map((group) => (
         <Candidates key={group.githubRepo} projectKey={projectKey} candidates={group} onChanged={onChanged} />
       ))}
@@ -307,6 +315,7 @@ export function ReposView() {
             name={project.name}
             clones={repos.data?.filter((repo) => repo.mapping.projectKey === project.key) ?? []}
             folder={folder.data?.folder ?? null}
+            taken={folder.data?.taken ?? []}
             candidates={candidates.filter((group) => group.projectKey === project.key)}
             onChanged={repos.reload}
           />

@@ -306,13 +306,16 @@ impl Store {
     }
 
     /// A clone the app found in the repositories folder `folder`. Nothing that is mapped
-    /// already is changed, and a clone the person removed from the project is not mapped
-    /// again: None then.
+    /// already is changed, a project with a clone of that repository mapped already (one the
+    /// person mapped while the folder was looked into, say) gets no second one, and a clone
+    /// the person removed from the project is not mapped again: None then.
     pub fn add_found_repo(&self, project_key: &str, github_repo: &str, path: &str, folder: &str) -> CoreResult<Option<RepoMapping>> {
         let db = self.db();
         let added = db.execute(
             "INSERT INTO repo (project_key, github_repo, path, found_in)
-             SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM repo_dismissal WHERE project_key = ?1 AND path = ?3)
+             SELECT ?1, ?2, ?3, ?4
+             WHERE NOT EXISTS (SELECT 1 FROM repo_dismissal WHERE project_key = ?1 AND path = ?3)
+               AND NOT EXISTS (SELECT 1 FROM repo WHERE project_key = ?1 AND lower(github_repo) = lower(?2))
              ON CONFLICT (project_key, path) DO NOTHING",
             params![project_key, github_repo, path, folder],
         )?;
@@ -727,6 +730,19 @@ mod tests {
         // Mapped by hand again, it is no longer dismissed.
         store.add_repo("WEB", Some("Acme/Web"), "/p/web").unwrap();
         assert!(store.dismissed_repos().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_project_with_a_clone_of_the_repository_mapped_gets_no_second_one_found() {
+        let store = Store::in_memory().unwrap();
+        // Mapped by the person while the folder was being looked into.
+        let hand = store.add_repo("WEB", Some("acme/web"), "/elsewhere/web").unwrap();
+
+        assert!(store.add_found_repo("WEB", "Acme/Web", "/p/web", "/p").unwrap().is_none());
+        assert_eq!(store.repos().unwrap(), vec![hand]);
+        // Another repository, or the same one for another project, is still found.
+        assert!(store.add_found_repo("WEB", "acme/api", "/p/api", "/p").unwrap().is_some());
+        assert!(store.add_found_repo("SITE", "Acme/Web", "/p/web", "/p").unwrap().is_some());
     }
 
     #[test]
