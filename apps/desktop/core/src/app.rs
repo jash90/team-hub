@@ -2772,6 +2772,10 @@ impl Core {
 // ---------- a runner nobody sits at: docs/cloud-runner.md ----------
 
 impl Core {
+    pub(crate) fn desktop_recording_root(&self) -> Option<PathBuf> {
+        (!self.is_headless()).then(|| self.paths.root())
+    }
+
     pub fn is_headless(&self) -> bool {
         self.headless.is_some()
     }

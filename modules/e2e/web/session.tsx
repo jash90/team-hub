@@ -23,7 +23,7 @@ import { flowsOf } from './flows.ts';
 import { splitTitle } from './grouping.ts';
 import { BackIcon, CameraIcon, VideoIcon } from './icons.tsx';
 import { Player, clock, offsetIn, recordingFor, recordingsOf, stepAt } from './player.tsx';
-import { nextPlayable } from './recordings.ts';
+import { localRecording, nextPlayable } from './recordings.ts';
 import { FlowStrip, useSetups, type SetupPart, type Stage } from './session-flow.tsx';
 import { BASE, IssueChips, Origin, StatusMark, artifactUrl, duration, jobPath, runPath, sessionPath } from './shared.tsx';
 
@@ -136,6 +136,11 @@ function shotsOf(attempt: E2eSessionAttempt): Shot[] {
 
 /** Why a file the report names cannot be shown: not sent yet, or a recording removed once it was old. */
 function NotSent({ active, artifact }: { active: boolean; artifact?: E2eSessionArtifact | null }) {
+  const local = localRecording(artifact);
+  if (local) {
+    return <span className="e2e-not-sent">{t('On the runner computer, open {path} in the TeamHub data folder.', { path: local })}</span>;
+  }
+
   if (artifact?.removed) {
     return (
       <span className="e2e-not-sent">
@@ -194,7 +199,7 @@ function Stills({ attempt, shots, chosen, onChoose, active }: { attempt: E2eSess
         <VideoIcon size={26} />
         {video ? (
           <>
-            <strong>{video.removed ? t('The recording was removed') : t('The recording has not arrived')}</strong>
+            <strong>{localRecording(video) ? t('Recording saved locally') : video.removed ? t('The recording was removed') : t('The recording has not arrived')}</strong>
             <NotSent active={active} artifact={video} />
           </>
         ) : (
@@ -224,7 +229,7 @@ function Stills({ attempt, shots, chosen, onChoose, active }: { attempt: E2eSess
         <figcaption>
           <CameraIcon size={14} />
           <span>{chosen.label}</span>
-          {video ? <span className="muted">{video.removed ? t('The recording was removed; these are the screenshots.') : t('The recording has not arrived; these are the screenshots.')}</span> : <span className="muted">{t('No recording; these are the screenshots the test took.')}</span>}
+          {localRecording(video) ? <NotSent active={active} artifact={video} /> : video ? <span className="muted">{video.removed ? t('The recording was removed; these are the screenshots.') : t('The recording has not arrived; these are the screenshots.')}</span> : <span className="muted">{t('No recording; these are the screenshots the test took.')}</span>}
         </figcaption>
       </figure>
       <div className="e2e-strip e2e-strip-stills" aria-label={t('Screenshots')}>

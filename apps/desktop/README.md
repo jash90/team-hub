@@ -400,6 +400,15 @@ computer's processor, memory and disk. The same list and the same work as on the
 
 ### Test suites on this computer
 
+Desktop keeps videos named in test reports under `recordings/<job id>/` in the
+app data folder. On macOS, use Finder → Go → Go to Folder and enter
+`~/Library/Application Support/team-hub-desktop/recordings/`. A custom
+`TEAM_HUB_DESKTOP_DIR` moves this folder with the rest of the app data.
+The report lists relative filenames. Screenshots, trace pages and other
+attachments still go to the server. Desktop recordings remain until you
+remove them. Keep them private as they can show account and client data.
+Headless runners continue to upload videos under the server's retention policy.
+
 The app uses the same executor as the cloud runner (`core/src/jobs.rs`). By default it takes
 only the jobs **sent to this computer by name** (`pinnedOnly`): running a suite is running a
 repository's code on your machine, so it happens when you asked for it. Settings → *Also

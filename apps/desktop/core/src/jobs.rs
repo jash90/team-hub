@@ -903,6 +903,7 @@ fn media_type_of(path: &str) -> &'static str {
     match Path::new(path).extension().and_then(|extension| extension.to_str()).unwrap_or_default().to_lowercase().as_str() {
         "webm" => "video/webm",
         "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "md" => "text/markdown",
@@ -3283,6 +3284,159 @@ pub fn no_exploration_report(shown: &str, command: &str, ended: Option<i32>, sai
     }
 }
 
+/// JS can slice a string between the UTF-16 halves of an emoji. JSON.stringify
+/// escapes the orphan, but neither Rust endpoint can represent it as UTF-8.
+/// Retry only after replacing isolated surrogates, leaving literal backslashes,
+/// valid pairs and all other syntax intact. Send the very bytes we validated.
+fn parse_report(mut bytes: Vec<u8>) -> Result<(Value, Vec<u8>, usize), serde_json::Error> {
+    let original = match serde_json::from_slice(&bytes) {
+        Ok(value) => return Ok((value, bytes, 0)),
+        Err(error) => error,
+    };
+    fn surrogate(bytes: &[u8]) -> Option<u16> {
+        let hex = bytes.strip_prefix(br"\u")?.get(..4)?;
+        if !matches!(hex[0], b'd' | b'D') {
+            return None;
+        }
+        u16::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
+    }
+    let mut i = 0;
+    let mut replaced = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        match surrogate(&bytes[i..]) {
+            Some(0xd800..=0xdbff) if matches!(surrogate(&bytes[i + 6..]), Some(0xdc00..=0xdfff)) => i += 12,
+            Some(0xd800..=0xdfff) => {
+                bytes[i..i + 6].copy_from_slice(br"\ufffd");
+                replaced += 1;
+                i += 6;
+            }
+            _ => i += 2,
+        }
+    }
+    if replaced == 0 {
+        return Err(original);
+    }
+    Ok((serde_json::from_slice(&bytes)?, bytes, replaced))
+}
+
+/// How many recordings one job may keep on the desktop: past it, more are not saved.
+const MAX_LOCAL_RECORDINGS: u32 = 10_000;
+
+/// Desktop recordings must never enter the upload batch, even when saving fails.
+/// Keep a relative locator in the report, never a path containing the user's home.
+fn local_recordings(
+    report: &mut Value,
+    named: &mut Vec<(String, String)>,
+    results: &Path,
+    root: &Path,
+    job: i64,
+) -> Vec<String> {
+    fn visit(value: &mut Value, action: &mut impl FnMut(&mut serde_json::Map<String, Value>)) {
+        match value {
+            Value::Object(fields) => {
+                if fields.contains_key("mediaType") || fields.get("kind").and_then(Value::as_str) == Some("video") {
+                    action(fields);
+                }
+                fields.values_mut().for_each(|item| visit(item, action));
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| visit(item, action)),
+            _ => {}
+        }
+    }
+
+    let mut paths = BTreeMap::new();
+    visit(report, &mut |fields| {
+        let Some(path) = fields.get("path").and_then(Value::as_str) else { return };
+        let media = fields.get("mediaType").and_then(Value::as_str).unwrap_or_default();
+        let kind = fields.get("kind").and_then(Value::as_str);
+        if kind == Some("video") || media.to_ascii_lowercase().starts_with("video/") || media_type_of(path).starts_with("video/") {
+            paths.insert(path.to_string(), None);
+        }
+    });
+    named.retain(|(path, _)| !paths.contains_key(path));
+    let mut messages = Vec::new();
+    // Numbers go up across the job's recordings, after any already on disk (the same job id from
+    // another server, or an id the server gave again), which are never overwritten.
+    let mut number = 0u32;
+    for (path, saved) in paths.iter_mut() {
+        let Some((mut file, size)) = open_artifact(results, path) else {
+            messages.push(format!("[runner] Recording {path} is missing or outside the results folder. No video was uploaded."));
+            continue;
+        };
+        let extension = match media_type_of(path) {
+            "video/webm" => "webm",
+            "video/mp4" => "mp4",
+            "video/quicktime" => "mov",
+            _ => "video",
+        };
+        let mut save = || -> std::io::Result<String> {
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            for dir in [root.join("recordings"), root.join("recordings").join(job.to_string())] {
+                if let Err(error) = builder.create(&dir) {
+                    if error.kind() != std::io::ErrorKind::AlreadyExists || !std::fs::symlink_metadata(&dir)?.is_dir() {
+                        return Err(error);
+                    }
+                }
+            }
+            // Past the highest number already there, whatever its extension, so `3.webm` never
+            // sits beside an older `3.video`.
+            if number == 0 {
+                number = std::fs::read_dir(root.join("recordings").join(job.to_string()))?
+                    .filter_map(|entry| entry.ok()?.file_name().to_str()?.split('.').next()?.parse::<u32>().ok())
+                    .max()
+                    .unwrap_or(0);
+            }
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let (relative, mut output) = loop {
+                number += 1;
+                if number > MAX_LOCAL_RECORDINGS {
+                    return Err(std::io::Error::other(format!("recordings/{job} already holds {MAX_LOCAL_RECORDINGS} files")));
+                }
+                let relative = format!("recordings/{job}/{number}.{extension}");
+                match options.open(root.join(&relative)) {
+                    Ok(output) => break (relative, output),
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error),
+                }
+            };
+            let result = std::io::copy(&mut file, &mut output).and_then(|written| {
+                if written != size {
+                    return Err(std::io::Error::other("recording size changed during the copy"));
+                }
+                output.sync_all()
+            });
+            if let Err(error) = result {
+                drop(output);
+                let _ = std::fs::remove_file(root.join(&relative));
+                return Err(error);
+            }
+            Ok(relative)
+        };
+        match save() {
+            Ok(relative) => {
+                messages.push(format!("[runner] Video saved only on the desktop runner: {relative}"));
+                *saved = Some(relative);
+            }
+            Err(error) => messages.push(format!("[runner] Could not save {path} locally ({error}). No video was uploaded.")),
+        }
+    }
+    visit(report, &mut |fields| {
+        if let Some(Some(saved)) = fields.get("path").and_then(Value::as_str).and_then(|path| paths.get(path)) {
+            fields.insert("path".into(), Value::String(saved.clone()));
+        }
+    });
+    messages
+}
+
 /// Sends the report and every file it names that is on disk, then the trace pages. Returns
 /// lines for the job's log; an error when there is no report to send.
 #[allow(clippy::too_many_arguments)]
@@ -3310,13 +3464,23 @@ fn send_results(
     }
 
     let bytes = std::fs::read(report).map_err(|_| no_report())?;
-    let named = serde_json::from_slice::<Value>(&bytes)
-        .map(|report| named_artifacts(&report))
-        .map_err(|error| format!("The report at {shown} is not JSON: {error}"))?;
+    let (mut parsed, mut bytes, replaced) = parse_report(bytes).map_err(|error| format!("The report at {shown} is not JSON: {error}"))?;
+    let mut named = named_artifacts(&parsed);
+    let mut lines = Vec::new();
+    if let Some(root) = core.desktop_recording_root() {
+        lines = local_recordings(&mut parsed, &mut named, results, &root, job.id);
+        if !lines.is_empty() {
+            bytes = serde_json::to_vec(&parsed).map_err(|error| error.to_string())?;
+        }
+    }
+    drop(parsed);
     let client = core.client().map_err(|error| error.to_string())?;
     let run_id = client.send_report(&job.project_key, job.id, bytes).map_err(|error| format!("The server did not take the report: {error}"))?;
     let traces = trace_pages(results).into_iter().map(|path| (path, "text/markdown".to_string()));
-    let mut lines = vec![format!("[runner] The report is sent ({command} ended with {}).", exit_text(ended))];
+    lines.push(format!("[runner] The report is sent ({command} ended with {}).", exit_text(ended)));
+    if replaced > 0 {
+        lines.push(format!("[runner] Replaced {replaced} unpaired UTF-16 surrogates in the report with U+FFFD."));
+    }
     let (mut sent, mut total) = (0, 0u64);
 
     for (path, media_type) in named.into_iter().chain(traces) {
@@ -4311,6 +4475,68 @@ mod tests {
         assert_eq!(output_folder(&words("--output out/e2e --workers 2")), "out/e2e");
         assert_eq!(output_folder(&words("--output=test-results")), "test-results");
         assert!(is_inside_path("out/e2e") && !is_inside_path("../out") && !is_inside_path("/tmp/out") && !is_inside_path(""));
+    }
+
+    #[test]
+    fn desktop_video_survives_cleanup_and_never_joins_the_uploads() {
+        let root = std::env::temp_dir().join(format!("hub-recordings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let results = root.join("results");
+        std::fs::create_dir_all(&results).unwrap();
+        std::fs::write(results.join("a.WEBM"), b"VIDEO").unwrap();
+        std::fs::write(results.join("b.bin"), b"SEGMENT").unwrap();
+        // A file from an earlier job with the same id is kept, and the next number is taken.
+        std::fs::create_dir_all(root.join("recordings/79")).unwrap();
+        std::fs::write(root.join("recordings/79/1.webm"), b"OLDER").unwrap();
+        let mut report = json!({"artifacts":[
+            {"kind":"download","mediaType":"application/octet-stream","path":"a.WEBM"},
+            {"kind":"video","mediaType":"application/octet-stream","path":"b.bin"},
+            {"kind":"video","mediaType":"video/webm","path":"../private"},
+            {"kind":"screenshot","mediaType":"image/png","path":"shot.png"}
+        ]});
+        let mut named = named_artifacts(&report);
+        let said = local_recordings(&mut report, &mut named, &results, &root, 79);
+        assert_eq!(named, vec![("shot.png".into(), "image/png".into())]);
+        assert!(said[0].contains("../private is missing"), "{said:?}");
+        assert_eq!(report["artifacts"][0]["path"], "recordings/79/2.webm");
+        assert_eq!(report["artifacts"][1]["path"], "recordings/79/3.video");
+        assert_eq!(report["artifacts"][2]["path"], "../private");
+
+        // The same job again: nothing is overwritten.
+        let mut retry = json!({"kind":"video","mediaType":"video/webm","path":"a.WEBM"});
+        let mut retry_named = named_artifacts(&retry);
+        local_recordings(&mut retry, &mut retry_named, &results, &root, 79);
+        assert!(retry_named.is_empty());
+        assert_eq!(retry["path"], "recordings/79/4.webm");
+
+        // Saving fails: the video is still not uploaded, and the report keeps its own path.
+        std::fs::write(root.join("recordings/80"), b"not a folder").unwrap();
+        let mut failed = json!({"kind":"video","mediaType":"video/webm","path":"a.WEBM"});
+        let mut failed_named = named_artifacts(&failed);
+        assert!(local_recordings(&mut failed, &mut failed_named, &results, &root, 80)[0].contains("Could not save a.WEBM"));
+        assert!(failed_named.is_empty());
+        assert_eq!(failed["path"], "a.WEBM");
+
+        std::fs::remove_dir_all(&results).unwrap();
+        assert_eq!(std::fs::read(root.join("recordings/79/1.webm")).unwrap(), b"OLDER");
+        assert_eq!(std::fs::read(root.join("recordings/79/2.webm")).unwrap(), b"VIDEO");
+        assert_eq!(std::fs::read(root.join("recordings/79/3.video")).unwrap(), b"SEGMENT");
+        assert_eq!(std::fs::read(root.join("recordings/79/4.webm")).unwrap(), b"VIDEO");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn report_repairs_only_unpaired_surrogates_before_upload() {
+        let valid = br#"{"note":"\uD83D\uDE00"}"#;
+        let (_, sent, count) = parse_report(valid.to_vec()).unwrap();
+        assert_eq!((sent, count), (valid.to_vec(), 0));
+        let broken = br#"{"note":"\ud83d!\\uD800\uD800\ud83d\uDE00\udfff"}"#;
+        let (parsed, sent, count) = parse_report(broken.to_vec()).unwrap();
+        assert_eq!(count, 3);
+        assert_eq!(parsed["note"], r"�!\uD800�😀�");
+        assert_eq!(serde_json::from_slice::<Value>(&sent).unwrap(), parsed);
+        assert!(parse_report(br#"{"note":"\ud800""#.to_vec()).is_err());
+        assert!(parse_report(br#""\u12""#.to_vec()).is_err());
     }
 
     #[test]

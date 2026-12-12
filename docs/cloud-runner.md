@@ -7,7 +7,8 @@ team-hub instance, the two kinds of work that need code on disk.
   working tree and branch of its own, and proposes. Nobody sits at it, so what leaves the
   machine is decided on the web (below).
 - **Test jobs** (`docs/e2e-jobs.md`): it checks a repository out, runs its e2e suite with
-  recording on, and sends the report, the videos and the screenshots back.
+  recording on, and sends the report, the videos and the screenshots back. (The desktop app keeps
+  the videos on its computer instead: `docs/e2e-jobs.md`, TEAM-137.)
 
 It is the desktop app's core (`apps/desktop/core`) run headless, packaged by
 `apps/runner/Dockerfile`. It connects outwards only: to the team-hub server, to GitHub, to

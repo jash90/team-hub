@@ -232,6 +232,17 @@ screenshots, text and downloads stay, and so do the run and its results. Each re
 noted (`e2e_artifact_removed`), and the sessions mark those files `removed: true`; a file the
 runner never sent stays `removed: false`.
 
+The desktop app (an interactive runner, not a headless one) sends no videos (TEAM-137). It copies
+each video the report names into `recordings/<job id>/<n>.<ext>` in its data folder (folders
+`0700`, files `0600`; a file already there is never overwritten, the next free `n` is taken) and
+puts that relative path in the report in place of the suite's own. The video never joins the
+uploads, even when saving it fails. Such an artifact has a `path` under `recordings/` and neither
+`url` nor `artifactId`, and the web says it is saved on the runner computer and where
+(`localRecording` in `modules/e2e/web/recordings.ts`). It stays there until the person removes it.
+Before sending, the desktop app also replaces unpaired UTF-16 surrogate escapes in the report
+(`\uD800`–`\uDFFF` without their other half, left by JS cutting a string inside an emoji) with
+U+FFFD, which no Rust JSON parser accepts otherwise.
+
 - `path` is relative, with `/` between its parts: the report's artifact paths are, being
   relative to `<output>/results`. One that is absolute, has `..` or a `\` is refused (400);
   it names the file and is never a place on the server's disk.

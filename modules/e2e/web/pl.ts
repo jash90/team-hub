@@ -210,6 +210,8 @@ export const polish: Record<string, string> = {
   'The recording was removed: recordings of test runs are kept for 30 days': 'Nagranie usunięto: nagrania przebiegów testów są przechowywane przez 30 dni',
   'The job is still at work; it may yet arrive.': 'Uruchomienie jeszcze trwa; plik może dotrzeć.',
   'Open the picture in a new tab': 'Otwórz obraz w nowej karcie',
+  'Recording saved locally': 'Nagranie zapisane lokalnie',
+  'On the runner computer, open {path} in the TeamHub data folder.': 'Na komputerze, który wykonał test, otwórz {path} w katalogu danych TeamHub.',
   'The recording has not arrived': 'Nagranie nie dotarło',
   'The recording was removed': 'Nagranie usunięto',
   'This attempt was not recorded': 'Tej próby nie nagrano',
