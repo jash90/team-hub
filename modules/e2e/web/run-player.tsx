@@ -13,6 +13,11 @@ import { partLabel } from './flow.tsx';
 import { partsOf, type Flow } from './flows.ts';
 import { Player, recordingsOf, type Recording } from './player.tsx';
 import { localRecording, nextPlayable, partsToWatch } from './recordings.ts';
+
+/** Where a test's recordings are on the desktop runner that kept them, when none can be played. */
+function localPath(recordings: Recording[]): string | null {
+  return recordings.map((recording) => (recording.url === null ? localRecording(recording.artifact) : null)).find((path) => path !== null) ?? null;
+}
 import { BASE, StatusMark, sessionPath } from './shared.tsx';
 
 /** What is known of a result's recordings: not yet fetched, fetched, or not to be had. */
@@ -58,6 +63,7 @@ export function RunPlayer({ flows, project, onClose }: { flows: Flow<E2eRunResul
   const flow = flows[at];
   // The same array while nothing new arrives, so the player is not handed a new one each render.
   const recordings = useMemo(() => (flow ? flowRecordings(flow, loaded) : undefined), [flow, loaded]);
+  const localHere = Array.isArray(recordings) ? localPath(recordings) : null;
 
   const alive = useRef(true);
 
@@ -199,7 +205,14 @@ export function RunPlayer({ flows, project, onClose }: { flows: Flow<E2eRunResul
             </SkeletonGroup>
           ) : !Array.isArray(recordings) || nothing ? (
             <div className="e2e-stage-empty">
-              <strong>{t('The recording of this test has not arrived')}</strong>
+              {localHere ? (
+                <>
+                  <strong>{t('Recording saved locally')}</strong>
+                  <span className="muted">{t('On the runner computer, open {path} in the TeamHub data folder.', { path: localHere })}</span>
+                </>
+              ) : (
+                <strong>{t('The recording of this test has not arrived')}</strong>
+              )}
             </div>
           ) : (
             <Player
