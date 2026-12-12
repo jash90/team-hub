@@ -242,17 +242,20 @@ function JobRow({ job, project, runners }: { job: E2eJob; project: Project; runn
   );
 }
 
-function JobPages({ project, queued, history, runners }: {
+function JobPages({ project, live, queued, history, runners }: {
   project: Project;
+  /** The ids of every job under way or waiting: when one of them ends, it may belong on an older page. */
+  live: string;
   queued: E2eJob[];
   history: E2eJob[];
   runners: Runner[] | undefined;
 }) {
   const [requested, setRequested] = useState(1);
-  // Older pages continue from the last finished job of the first page. When a job finishes, that
-  // job changes and they are dropped (to be loaded again), but the page shown stays.
-  const boundary = history[HISTORY_PAGE - 1]?.id ?? null;
-  const [loaded, setLoaded] = useState<{ after: number | null; jobs: E2eJob[]; hasNext: boolean }>();
+  // Older pages continue from the last finished job of the first page. They are dropped (to be
+  // loaded again) when that job changes, or when a job under way or waiting ends, as an old one
+  // may then belong on them; the page shown stays.
+  const boundary = `${history[HISTORY_PAGE - 1]?.id ?? ''}|${live}`;
+  const [loaded, setLoaded] = useState<{ after: string; jobs: E2eJob[]; hasNext: boolean }>();
   const older = loaded?.after === boundary ? loaded : undefined;
   const [busy, run] = useBusy();
   const finished = [...history.slice(0, HISTORY_PAGE), ...(older?.jobs ?? [])];
@@ -308,7 +311,7 @@ export function JobsPanel({ project, jobs }: { project: Project; jobs: E2eJob[] 
       {running.map((job) => (
         <JobRow key={job.id} job={job} project={project} runners={runners.data} />
       ))}
-      <JobPages project={project} queued={queued} history={history} runners={runners.data} />
+      <JobPages project={project} live={[...running, ...queued].map((job) => job.id).sort((a, b) => a - b).join(',')} queued={queued} history={history} runners={runners.data} />
     </section>
   );
 }
