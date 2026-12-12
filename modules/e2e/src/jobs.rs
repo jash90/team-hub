@@ -564,6 +564,28 @@ pub fn project_jobs(connection: &Connection, project_id: Id, limit: i64) -> ApiR
     )
 }
 
+/// The Tests panel pages finished jobs only. Its first page also includes every live job,
+/// even if the runner took it before a large batch was queued. Successful listings are
+/// already in the run dialog. Select both sets in one snapshot as jobs may finish mid-read.
+fn panel_jobs(connection: &Connection, project_id: Id, limit: i64, before: Option<Id>) -> ApiResult<Vec<E2eJob>> {
+    query_all(
+        connection,
+        &format!(
+            "WITH history AS (
+                 SELECT id FROM e2e_job WHERE project_id = ?1 AND (?3 IS NULL OR id < ?3)
+                 AND state IN ('succeeded', 'failed', 'cancelled') AND NOT (kind = 'list' AND state = 'succeeded')
+                 ORDER BY id DESC LIMIT ?2
+             ), visible AS (
+                 SELECT id FROM history UNION ALL
+                 SELECT id FROM e2e_job WHERE project_id = ?1 AND ?3 IS NULL AND state IN ('claimed', 'running', 'queued')
+             )
+             SELECT {JOB_COLUMNS} FROM visible v JOIN e2e_job j ON j.id = v.id JOIN project p ON p.id = j.project_id ORDER BY j.id DESC"
+        ),
+        (project_id, limit, before),
+        map_job,
+    )
+}
+
 pub(crate) fn minutes_ago(minutes: i64) -> String {
     (Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(SecondsFormat::Millis, true)
 }
@@ -632,6 +654,9 @@ pub(crate) fn heard(tx: &Tx, job_id: Id) -> ApiResult<()> {
 #[derive(Deserialize)]
 struct Shown {
     limit: Option<i64>,
+    #[serde(default)]
+    panel: bool,
+    before: Option<Id>,
 }
 
 async fn list_jobs(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Query(shown): Query<Shown>) -> Reply<Vec<E2eJob>> {
@@ -641,7 +666,12 @@ async fn list_jobs(State(app): State<App>, user: AuthUser, Path(key): Path<Strin
         app.read(|connection| {
             let access = project_access(connection, &user, &key)?;
 
-            project_jobs(connection, access.id, shown.limit.unwrap_or(JOBS_SHOWN).clamp(1, MAX_JOBS_SHOWN))
+            let limit = shown.limit.unwrap_or(JOBS_SHOWN).clamp(1, MAX_JOBS_SHOWN);
+            if shown.panel {
+                panel_jobs(connection, access.id, limit, shown.before)
+            } else {
+                project_jobs(connection, access.id, limit)
+            }
         })
     })
     .await

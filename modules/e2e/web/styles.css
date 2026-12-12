@@ -914,6 +914,10 @@
 
 /* ---------- the project's jobs ---------- */
 
+.e2e-jobs > .panel-head {
+  flex-wrap: wrap;
+}
+
 .e2e-job {
   display: flex;
   align-items: center;
@@ -948,12 +952,15 @@
 
 .e2e-job-what {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-width: 0;
 }
 
 .e2e-job-filter {
+  flex-basis: 100%;
+  min-width: 0;
   overflow: hidden;
   color: var(--muted);
   font-size: 12px;
@@ -966,6 +973,7 @@
 }
 
 .e2e-job-note {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -3402,4 +3410,14 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
 
 .e2e-test-file-actions {
   margin-left: auto;
+}
+
+.e2e-job-pages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px;
+  font-size: 13px;
 }

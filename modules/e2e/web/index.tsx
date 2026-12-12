@@ -333,7 +333,8 @@ function TestsView() {
       {tests.error && !data && <ErrorNote message={tests.error} />}
       {!data && !tests.error && <SkeletonRows rows={8} />}
 
-      {runId === null && jobs.data && <JobsPanel project={project} jobs={jobs.data} />}
+      {runId === null && jobs.error && <ErrorNote message={jobs.error} />}
+      {runId === null && jobs.data && <JobsPanel key={project.key} project={project} jobs={jobs.data} />}
 
       {runId !== null ? (
         <RunView runId={runId} project={project} data={data} act={setActing} />
