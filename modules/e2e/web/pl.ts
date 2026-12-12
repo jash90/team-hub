@@ -449,6 +449,8 @@ export const polish: Record<string, string> = {
   'Explore the checkout like a first-time buyer and report anything off; stop before paying':
     'Przejdź przez zamówienie jak nowy klient i zgłoś wszystko, co nie gra; zatrzymaj się przed płatnością',
   'The first connected runner that explores apps for this project takes the job.': 'Eksplorację podejmie pierwszy połączony runner, który eksploruje aplikacje tego projektu.',
+  'Steps and a time limit need an up-to-date desktop app or runner: an older one does not take this job, so it waits in the queue until one that can takes it.':
+    'Kroki i limit czasu wymagają aplikacji desktopowej albo runnera w wersji, która je obsługuje: starsza nie weźmie tego zadania, więc poczeka ono w kolejce na aktualną.',
   'No connected runner that takes jobs from the queue can explore an app: an up-to-date desktop app or runner can. The job waits until one connects.':
     'Żaden połączony runner biorący zadania z kolejki nie umie eksplorować aplikacji: potrafi to aktualna aplikacja desktopowa albo runner. Eksploracja poczeka, aż taki się połączy.',
   'The agent clicks freely and can change data: explore a test or staging copy, not production. The video is not masked.':
@@ -549,6 +551,15 @@ export const polish: Record<string, string> = {
   '{model}, once a runner takes the job': '{model}, gdy runner podejmie zadanie',
   'decided when a runner takes the job': 'ustalany, gdy runner podejmie zadanie',
   'the suite’s own': 'własny model zestawu',
+  // An exploration on the person's own Codex (ChatGPT) sign-in (TEAM-134).
+  '{model} (Codex sign-in)': '{model} (logowanie do Codex)',
+  'the organization’s key': 'klucz organizacji',
+  'my Codex (ChatGPT) sign-in': 'moje logowanie do Codex (ChatGPT)',
+  'Codex model': 'Model Codex',
+  'A Codex model is named like gpt-6.3-astra: lowercase letters, digits, “.” and “-”, at most 64 characters, starting with a letter.':
+    'Model Codex ma nazwę taką jak gpt-6.3-astra: małe litery, cyfry, „.” i „-”, najwyżej 64 znaki, pierwszy znak to litera.',
+  'It runs on your ChatGPT plan, through your desktop app’s Codex sign-in, and costs the organization nothing. The sign-in’s access token reaches the suite’s code while it explores: explore a branch whose code you trust.':
+    'Działa w ramach Twojego planu ChatGPT, przez logowanie do Codex w Twojej aplikacji desktopowej, i nic nie kosztuje organizacji. Token dostępu z tego logowania trafia do kodu zestawu na czas eksploracji: eksploruj gałąź, której kodowi ufasz.',
   // Steps and the time limit of an exploration (TEAM-133).
   'Time limit, minutes': 'Limit czasu, minuty',
   'A whole number from {min} to {max}.': 'Liczba całkowita od {min} do {max}.',

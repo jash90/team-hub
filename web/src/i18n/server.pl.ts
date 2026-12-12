@@ -751,6 +751,24 @@ export const exact: Record<string, string> = {
   // The steps and the time limit of an exploration (TEAM-133).
   'An exploration takes 1 to 100 steps': 'Eksploracja ma od 1 do 100 kroków',
   "An exploration's time limit is 3 minutes to 2 hours (180000 to 7200000 ms)": 'Limit czasu eksploracji to od 3 minut do 2 godzin (od 180000 do 7200000 ms)',
+  // An exploration on the requester's own Codex (ChatGPT) sign-in (TEAM-134).
+  "An exploration on your Codex sign-in goes to your own desktop app: pick it under Where it is carried out, or use the organization's key":
+    'Eksploracja na Twoim logowaniu do Codex trafia do Twojej aplikacji desktopowej: wybierz ją w polu Gdzie ma być wykonane albo użyj klucza organizacji',
+  "Your desktop app is not signed in to Codex: sign in under Settings → Codex (an older app: update it first), or use the organization's key":
+    'Twoja aplikacja desktopowa nie jest zalogowana do Codex: zaloguj się w Ustawienia → Codex (starszą aplikację najpierw zaktualizuj) albo użyj klucza organizacji',
+  'An exploration runs on the organization\'s key ("org") or on your own Codex sign-in ("codex-login")':
+    'Eksploracja działa na kluczu organizacji („org”) albo na Twoim własnym logowaniu do Codex („codex-login”)',
+  "A Codex model is named like gpt-6.3-astra: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter":
+    "Model Codex ma nazwę taką jak gpt-6.3-astra: małe litery, cyfry, '.' i '-', najwyżej 64 znaki, zaczynającą się od litery",
+  "A scheduled exploration runs on the organization's key: an exploration on your Codex sign-in is started by you, on your desktop app":
+    'Zaplanowana eksploracja działa na kluczu organizacji: eksplorację na swoim logowaniu do Codex uruchamiasz osobiście, w swojej aplikacji desktopowej',
+  // ... and what the runner says when it cannot explore on it (apps/desktop/core).
+  "This computer is not signed in to Codex: sign in under Settings → Codex in the desktop app, then start the exploration again, or start it on the organization's key.":
+    'Ten komputer nie jest zalogowany do Codex: zaloguj się w Ustawienia → Codex w aplikacji desktopowej i uruchom eksplorację ponownie albo uruchom ją na kluczu organizacji.',
+  'Your Codex sign-in expires before this exploration would end: open a Codex thread in the desktop app to renew it, or sign in again under Settings → Codex.':
+    'Twoje logowanie do Codex wygaśnie przed końcem tej eksploracji: otwórz wątek Codex w aplikacji desktopowej, żeby je odnowić, albo zaloguj się ponownie w Ustawienia → Codex.',
+  'Exploring on a Codex sign-in needs an e2e in the suite that has e2e/oauth/chatgpt (0.25 or newer).':
+    'Eksploracja na logowaniu do Codex wymaga w zestawie e2e, które ma e2e/oauth/chatgpt (0.25 lub nowsze).',
   "The organization has no model key for explorations in Settings → AI agents, so an exploration cannot name a model: leave the model out to use the suite's own":
     'Organizacja nie ma klucza do modelu dla eksploracji w Ustawienia → Agenci AI, więc eksploracja nie może wskazać modelu: pomiń model, żeby użyć własnego modelu zestawu',
   "The organization has spent this month's budget for the model, so an exploration cannot use its key: an owner raises the monthly cap in Settings → AI agents":

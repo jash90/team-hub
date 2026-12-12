@@ -74,6 +74,9 @@ pub struct RunnerIdentity {
     /// one of them, with one of the providers it names there (TEAM-36), or with the engine's own
     /// (Claude Code with Anthropic, Codex with OpenAI) when it names none.
     pub engines: Vec<AnnouncedEngine>,
+    /// The desktop app holds its person's Codex (ChatGPT) sign-in: it explores on it when an
+    /// exploration asks for that (TEAM-134). Never a runner nobody sits at, nor the team's.
+    pub codex_sign_in: bool,
 }
 
 /// An engine as a runner announces it: its id alone, which a server reads as the engine with its
@@ -158,6 +161,13 @@ impl RunnerIdentity {
                 "explore-budgets",
             ],
         });
+
+        // And, on a person's own desktop app and only while it holds their Codex (ChatGPT) sign-in, it
+        // explores on that sign-in ("explore-codex-login", TEAM-134, docs/e2e-jobs.md → "The model and
+        // its key"): the server sends such an exploration only to a runner that says so.
+        if self.codex_sign_in && self.interactive && !self.shared {
+            body["kinds"].as_array_mut().expect("kinds is a list").push(json!("explore-codex-login"));
+        }
 
         if let Some(projects) = &self.projects {
             body["projects"] = json!(projects);
@@ -805,6 +815,7 @@ mod tests {
             pinned_only: false,
             shared: true,
             engines: vec![AnnouncedEngine::with_providers("claude-code", &["anthropic", "zai", "openrouter"]), AnnouncedEngine::Id("codex".into())],
+            codex_sign_in: false,
         };
 
         // The shapes the server reads (`AnnouncedEngine` in modules/agents/src/runs.rs).
@@ -813,6 +824,34 @@ mod tests {
             json!([{ "id": "claude-code", "providers": ["anthropic", "zai", "openrouter"] }, "codex"])
         );
         assert_eq!(identity.engines[0].id(), "claude-code");
+    }
+
+    #[test]
+    fn a_desktop_app_says_it_explores_on_a_codex_sign_in_only_while_it_holds_one() {
+        let desktop = RunnerIdentity {
+            id: "r1".into(),
+            name: "Daria's laptop".into(),
+            kinds: vec![],
+            projects: None,
+            version: "1".into(),
+            interactive: true,
+            pinned_only: true,
+            shared: false,
+            engines: vec![],
+            codex_sign_in: false,
+        };
+        let kinds = |identity: &RunnerIdentity| identity.job_claim()["kinds"].as_array().unwrap().iter().map(|kind| kind.as_str().unwrap().to_string()).collect::<Vec<_>>();
+
+        assert!(!kinds(&desktop).contains(&"explore-codex-login".to_string()));
+        assert!(kinds(&desktop).contains(&"explore-budgets".to_string()));
+
+        let signed_in = RunnerIdentity { codex_sign_in: true, ..desktop.clone() };
+        assert_eq!(kinds(&signed_in).last().map(String::as_str), Some("explore-codex-login"));
+        assert_eq!(kinds(&signed_in).len(), kinds(&desktop).len() + 1);
+
+        // Never a runner nobody sits at, nor the team's, whatever it holds.
+        assert!(!kinds(&RunnerIdentity { interactive: false, ..signed_in.clone() }).contains(&"explore-codex-login".to_string()));
+        assert!(!kinds(&RunnerIdentity { shared: true, ..signed_in }).contains(&"explore-codex-login".to_string()));
     }
 
     #[test]

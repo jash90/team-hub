@@ -414,7 +414,13 @@ it is about 390 MB, and every desktop app would fetch it with the agent runtime.
   `<state>/codex-login` (0700, inside the app's state, which every thread's shell is closed to);
   Codex opens the browser at its sign-in page and keeps the sign-in in `auth.json` there ("Persist
   credentials in CODEX_HOME/auth.json", codex-rs/config/src/types.rs). The person's own `~/.codex`
-  is never read, and that sign-in is not shared with any other tool. When a turn of a `codex-login`
+  is never read, and that sign-in is shared with no other tool but one: an exploration the person
+  asks for on it (TEAM-134, docs/e2e-jobs.md → "Exploring the app") reads it, without a lease, and
+  hands its `e2e explore` the access token alone, as e2e's `E2E_OAUTH_CREDENTIALS` in that process's
+  environment (`"refresh": ""`, so that e2e never renews it and never spends the refresh token the
+  app keeps). That is what the app hands: outside the Linux sandbox (macOS, Windows, Linux without
+  bwrap) a test job runs as the person's own user with `<state>` readable, so the job's code can read
+  `auth.json` itself, refresh token included. When a turn of a `codex-login`
   thread starts, the core (`codex_login.rs`) makes the thread a Codex home of its own,
   `<state>/codex-threads/thread-<id>` (0700), copies `auth.json` alone into it, created with mode
   0600, and starts the helper with `TEAM_HUB_CODEX_HOME` naming it and without `CODEX_API_KEY`,

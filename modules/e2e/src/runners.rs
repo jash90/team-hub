@@ -31,7 +31,7 @@ pub struct Presence {
     /// "explore" since they explore an app (TEAM-25), and "scenarios" since they verify the tests
     /// made from an exploration (TEAM-30), and "scenario-run" since they run a scenario composed in
     /// team-hub (TEAM-84); and what it does with them ("suites", "org-model", "own-suite",
-    /// "scenario-files", "explore-brief", "explore-budgets").
+    /// "scenario-files", "explore-brief", "explore-budgets", "explore-codex-login").
     pub kinds: Vec<String>,
 }
 
@@ -48,7 +48,9 @@ pub struct Presence {
 /// the project left, as instructions in the config it writes (TEAM-29, `docs/e2e-jobs.md` → "What the
 /// next exploration starts with"). Nor is "explore-budgets": an exploration's runner passes the steps
 /// and the time limit the job names to `e2e explore` (TEAM-133, `docs/e2e-jobs.md` → "Exploring the
-/// app").
+/// app"). Nor is "explore-codex-login": a desktop app that holds its person's Codex (ChatGPT) sign-in
+/// explores on it (TEAM-134, `docs/e2e-jobs.md` → "The model and its key"), and names it only while it
+/// does.
 pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
     let kinds: Vec<String> = kinds
         .unwrap_or_default()
@@ -56,7 +58,7 @@ pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
         .filter(|kind| {
             [
                 "run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files", "explore-brief",
-                "explore-budgets",
+                "explore-budgets", "explore-codex-login",
             ]
             .contains(&kind.as_str())
         })
@@ -191,6 +193,37 @@ pub fn takes_explore_budgets(kinds: &[String]) -> bool {
 pub fn runner_takes_explore_budgets(connection: &Connection, org_id: Id, runner_id: &str) -> ApiResult<bool> {
     Ok(in_org(connection, org_id, runner_id)?.is_some_and(|runner| takes_explore_budgets(&runner.kinds)))
 }
+
+/// Whether an exploring runner explores on its person's own Codex (ChatGPT) sign-in (TEAM-134): a
+/// desktop app names "explore-codex-login" only while it holds one. A runner nobody sits at, or the
+/// team's, never has one; that is checked apart (`codex_login_runner`), since only a person's own
+/// computer may say so.
+pub fn explores_on_codex_login(kinds: &[String]) -> bool {
+    explores(kinds) && kinds.iter().any(|kind| kind == "explore-codex-login")
+}
+
+/// Why the runner of `org_id` with this id cannot take an exploration `user` asks for on their own
+/// Codex (ChatGPT) sign-in, or none when it can (TEAM-134): only `user`'s own desktop app (somebody's
+/// computer with the person at it, not shared), whose last claim said it holds a sign-in. The same
+/// rule as an agent run on `codex-login` (`docs/runners.md`): nobody else's computer, service or
+/// shared runner is ever handed one.
+pub fn codex_login_runner(connection: &Connection, user: &AuthUser, runner_id: &str) -> ApiResult<Option<&'static str>> {
+    let Some(runner) = in_org(connection, user.org, runner_id)? else { return Ok(Some(NOT_YOUR_DESKTOP)) };
+
+    Ok(match (runner.user_id == user.id && runner.interactive && !runner.shared, explores_on_codex_login(&runner.kinds)) {
+        (false, _) => Some(NOT_YOUR_DESKTOP),
+        (true, false) => Some(NOT_SIGNED_IN_TO_CODEX),
+        (true, true) => None,
+    })
+}
+
+/// Why an exploration on the requester's Codex sign-in cannot go to a runner: it is not their own
+/// desktop app.
+pub const NOT_YOUR_DESKTOP: &str =
+    "An exploration on your Codex sign-in goes to your own desktop app: pick it under Where it is carried out, or use the organization's key";
+/// ... or it is, but its last claim said it holds no sign-in (or it is from before TEAM-134, and
+/// cannot explore on one).
+pub const NOT_SIGNED_IN_TO_CODEX: &str = "Your desktop app is not signed in to Codex: sign in under Settings → Codex (an older app: update it first), or use the organization's key";
 
 /// Whether a runner verifies the tests made from an exploration (TEAM-30, `docs/e2e-jobs.md` →
 /// "Scenarios from an exploration"). A runner from before would take such a job for a run of the suite.

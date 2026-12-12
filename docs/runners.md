@@ -52,6 +52,17 @@ runner take it, because that computer would run it on its own person's sign-in, 
 shared runner or one nobody sits at. Each turn gets a copy of the sign-in in a Codex home of the
 thread's own, wiped when the turn ends (docs/sidecar-protocol.md → "The Codex helper").
 
+Test jobs follow the same rule (TEAM-134): while it is signed in to Codex, the desktop app also names
+`"explore-codex-login"` among the kinds of its test-job claims, and explores on that sign-in an
+exploration its own person asked for on it (`modelSource: "codex-login"`, docs/e2e-jobs.md →
+"Exploring the app"). Such an exploration must be sent to the requester's own desktop app by name, and
+the server hands it to nobody else: not to somebody else's computer, a service of the requester's, or
+the team's runner. The app hands `e2e explore` the sign-in's access token alone, never its refresh
+token, in that process's environment only; nothing of the organization's (its key, its cap) is used.
+That holds for what the app hands: outside the Linux sandbox (macOS, Windows, Linux without bwrap) a
+test job runs as the person's own user with the app's state readable, so the job's code can read the
+sign-in file, `<state>/codex-login/auth.json`, refresh token included.
+
 ## The list
 
 `GET /api/runners` (any signed-in person): your own runners, and other people's while they

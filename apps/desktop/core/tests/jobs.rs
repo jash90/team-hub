@@ -76,6 +76,17 @@ console.log(`signing in with ${process.env.SUITE_PASSWORD}`);
 
 if (args[0] === 'explore') {
   console.log(`model key ${process.env.TEAM_HUB_MODEL_KEY}`);
+  // The requester's Codex sign-in (TEAM-134), whole and its access token alone, as a suite could print them.
+  if (process.env.E2E_OAUTH_CREDENTIALS) {
+    console.log(`oauth ${process.env.E2E_OAUTH_CREDENTIALS}`);
+    console.log(`access ${JSON.parse(process.env.E2E_OAUTH_CREDENTIALS).openai.access}`);
+  }
+  // What the runner's config prints when the suite's e2e has no e2e/oauth/chatgpt, before it fails to load.
+  if (process.env.SUITE_NO_CHATGPT) {
+    console.log("[runner] The suite's e2e has no e2e/oauth/chatgpt, which exploring on a Codex sign-in needs");
+    console.error("CONFIG_INVALID: Package subpath './oauth/chatgpt' is not defined by \"exports\" in node_modules/e2e/package.json");
+    process.exit(1);
+  }
   // What the runner's config prints when the suite's own model wins.
   if (process.env.SUITE_OWN_MODEL) console.log("[runner] Model: the suite's own model");
   // What it prints when the suite's agent has an executor of its own and takes no brief (TEAM-29).
@@ -164,12 +175,14 @@ const marker = path.join(folder, 'installs.txt');
 fs.mkdirSync(folder, { recursive: true });
 fs.appendFileSync(marker, `${process.argv.slice(2).join(' ')}\n`);
 fs.appendFileSync(path.join(folder, 'model-key-seen.txt'), `browser install: ${process.env.TEAM_HUB_MODEL_KEY ?? 'none'}\n`);
+fs.appendFileSync(path.join(folder, 'oauth-seen.txt'), `browser install: ${process.env.E2E_OAUTH_CREDENTIALS ?? 'none'}\n`);
 console.log(`browser ready in ${folder}`);
 "#;
 
 /// Makes `npx e2e` and `npx e2e-web` the two scripts above, without asking a registry.
 const INSTALL: &str = "set -e\nmkdir -p node_modules/.bin\n[ -n \"$SUITE_WITHOUT_E2E_PACKAGE\" ] || mkdir -p node_modules/e2e\nln -sf ../../tools/e2e.js node_modules/.bin/e2e\nln -sf ../../tools/e2e-web.js node_modules/.bin/e2e-web\n\
-     mkdir -p \"$PLAYWRIGHT_BROWSERS_PATH\"\necho \"install: ${TEAM_HUB_MODEL_KEY:-none}\" >> \"$PLAYWRIGHT_BROWSERS_PATH/model-key-seen.txt\"\necho installed\n";
+     mkdir -p \"$PLAYWRIGHT_BROWSERS_PATH\"\necho \"install: ${TEAM_HUB_MODEL_KEY:-none}\" >> \"$PLAYWRIGHT_BROWSERS_PATH/model-key-seen.txt\"\n\
+     echo \"install: ${E2E_OAUTH_CREDENTIALS:-none}\" >> \"$PLAYWRIGHT_BROWSERS_PATH/oauth-seen.txt\"\necho installed\n";
 
 static TOKENS: Once = Once::new();
 
@@ -1957,4 +1970,169 @@ async fn as_root_team_hubs_own_suite_is_the_jobs_users_and_its_packages_the_runn
     assert_eq!((&seen["packages"]["read"], &seen["packages"]["planted"]), (&json!("read"), &json!("EACCES")));
     let packages = hub_desktop_core::jobs::packages_folder(&versions, &hub_desktop_core::jobs::SUITE_PACKAGES);
     assert!(!packages.join("node_modules/ai/planted.js").exists());
+}
+
+// ---------- an exploration on the requester's own Codex (ChatGPT) sign-in (TEAM-134) ----------
+
+/// A JWT as a ChatGPT sign-in's access token looks: it lasts until `exp`, with the account and its
+/// residency in the auth claim, and a signature nobody checks.
+fn access_token(exp: i64) -> String {
+    fn encoded(bytes: &[u8]) -> String {
+        const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut text = String::new();
+        for chunk in bytes.chunks(3) {
+            let block = chunk.iter().enumerate().fold(0u32, |block, (index, byte)| block | (u32::from(*byte) << (16 - 8 * index)));
+            for index in 0..=chunk.len() {
+                text.push(ALPHABET[(block >> (18 - 6 * index)) as usize & 63] as char);
+            }
+        }
+        text
+    }
+    let claims = json!({ "exp": exp, "https://api.openai.com/auth": { "chatgpt_account_id": "acct-0001", "chatgpt_compute_residency": "eu" } });
+
+    format!("{}.{}.c2lnbmF0dXJlLTAwMDE", encoded(br#"{"alg":"RS256"}"#), encoded(claims.to_string().as_bytes()))
+}
+
+/// The desktop app's Codex sign-in, as `codex login` leaves it, its access token lasting `minutes`
+/// from now; and a job runner that holds it, as the desktop app's does.
+fn signed_in_runner(bench: &Bench, minutes: i64) -> (hub_desktop_core::jobs::JobRunner, tokio::sync::watch::Sender<bool>, tokio::sync::watch::Receiver<bool>, String) {
+    let sign_in = std::sync::Arc::new(hub_desktop_core::codex_login::CodexSignIn::new(&bench.data.path().join("codex-state"), None));
+    let access = access_token(chrono::Utc::now().timestamp() + minutes * 60);
+    write(
+        sign_in.home(),
+        "auth.json",
+        &json!({ "auth_mode": "chatgpt", "OPENAI_API_KEY": null, "last_refresh": "2026-12-01T10:00:00Z",
+                 "tokens": { "id_token": "id.token.0001", "access_token": access, "refresh_token": "rt-never-handed-0001", "account_id": "acct-0001" } })
+        .to_string(),
+    );
+    let folders = hub_desktop_core::headless::Folders::under(bench.data.path());
+    let mut options = hub_desktop_core::jobs::JobOptions::new(folders, JobUser::Same);
+    options.log_every = Duration::from_millis(200);
+    options.look_every = Duration::from_millis(200);
+    options.idle_every = Duration::from_millis(100);
+    options.codex_sign_in = Some(sign_in);
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+
+    (hub_desktop_core::jobs::JobRunner::new(std::sync::Arc::clone(bench.desktop.core()), options), stop, stopped, access)
+}
+
+/// Queues an exploration on its requester's Codex sign-in, as the server hands it: the model it names,
+/// and no model of the organization's with the claim.
+fn queue_codex_exploration(hub: &FakeHub, model: Option<&str>) -> i64 {
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+    let mut state = hub.state();
+    let index = state.e2e.jobs.iter().position(|queued| queued["id"] == job).unwrap();
+
+    state.e2e.jobs[index]["modelSource"] = json!("codex-login");
+    state.e2e.jobs[index]["model"] = json!(model);
+    state.e2e.model = Value::Null;
+
+    job
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_on_the_requesters_codex_sign_in_hands_its_access_token_to_e2e_explore_alone_and_masks_it() {
+    let (bench, hub, _host) = ready("explore-codex", "pass").await;
+    let (runner, _stop, mut stopped, access) = signed_in_runner(&bench, 600);
+    // The model's packages in the runner's folder, as an install leaves them; nothing of the organization's.
+    organization_model(&hub, &bench, "openai");
+    let job = queue_codex_exploration(&hub, Some("gpt-6.2-sol"));
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    let log = hub.job_log(job);
+    assert_eq!(done["state"], "succeeded", "{done:#} {log:#?}");
+    let artifacts = hub.artifacts_of(done["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+
+    // e2e's ChatGPT login, the access token alone: no refresh token, so that e2e never renews it.
+    let handed: Value = serde_json::from_str(seen["env"]["E2E_OAUTH_CREDENTIALS"].as_str().unwrap()).unwrap();
+    assert_eq!(handed, json!({ "openai": { "access": access, "refresh": "", "expires": 0, "accountId": "acct-0001", "residency": "eu" } }));
+    assert!(seen["env"].get("TEAM_HUB_MODEL_KEY").is_none(), "no key of the organization's: {seen:#}");
+    // chatgpt() of e2e builds the model in the config; nothing of the sign-in is in it.
+    let config = seen["config"].as_str().unwrap();
+    assert!(config.contains("await import(\"e2e/oauth/chatgpt\")") && config.contains("return chatgpt(\"gpt-6.2-sol\");"), "{config}");
+    assert!(!config.contains(&access) && !config.contains("TEAM_HUB_MODEL_KEY") && !config.contains("rt-never-handed"), "{config}");
+    assert!(log.iter().any(|line| line.contains("Added ai, @ai-sdk/openai for the model of your Codex sign-in")), "{log:#?}");
+
+    // Not in the install command's environment, nor the browser's install.
+    let browsers = hub_desktop_core::headless::Folders::under(bench.data.path()).browsers;
+    assert_eq!(std::fs::read_to_string(browsers.join("oauth-seen.txt")).unwrap(), "install: none\nbrowser install: none\n");
+
+    // Never in the log, whole or the token alone; never in a file of the runner's but the app's own.
+    assert!(log.iter().any(|line| line == "oauth ***") && log.iter().any(|line| line == "access ***"), "{log:#?}");
+    assert!(!log.iter().any(|line| line.contains(&access) || line.contains("acct-0001") || line.contains("rt-never-handed")), "{log:#?}");
+    let kept: Vec<_> = holds(bench.data.path(), &access).into_iter().filter(|path| !path.ends_with("codex-state/codex-login/auth.json")).collect();
+    assert!(kept.is_empty(), "{kept:?}");
+    assert!(said_suite_model(&hub, job).is_empty());
+
+    // No model named: Codex's default for explorations.
+    let default = queue_codex_exploration(&hub, None);
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    let done = hub.job(default);
+    assert_eq!(done["state"], "succeeded", "{done:#}");
+    let artifacts = hub.artifacts_of(done["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+    assert!(seen["config"].as_str().unwrap().contains("return chatgpt(\"gpt-6.3-astra\");"), "{seen:#}");
+
+    // A suite that brings its own model still has the sign-in in its environment (the config decides
+    // when it loads which model runs), and the config registers its access token as a secret all the same.
+    hub.state().e2e.settings["env"]["SUITE_OWN_MODEL"] = json!("1");
+    let own = queue_codex_exploration(&hub, None);
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    let done = hub.job(own);
+    assert_eq!(done["state"], "succeeded", "{done:#}");
+    let artifacts = hub.artifacts_of(done["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+    assert!(seen["env"]["E2E_OAUTH_CREDENTIALS"].as_str().is_some_and(|value| value.contains(&access)), "{seen:#}");
+    assert!(seen["config"].as_str().unwrap().contains("{ ...config.secrets, TEAM_HUB_CODEX_ACCESS_TOKEN: access }"), "{seen:#}");
+    assert!(!said_suite_model(&hub, own).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_on_a_codex_sign_in_that_runs_out_too_soon_or_is_not_there_fails_before_e2e_explore_runs() {
+    let (bench, hub, _host) = ready("explore-codex-expiring", "pass").await;
+    // Ten minutes left; the project's limit for a job is 30.
+    let (runner, _stop, mut stopped, access) = signed_in_runner(&bench, 10);
+    let job = queue_codex_exploration(&hub, None);
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let ended = hub.job(job);
+    let log = hub.job_log(job);
+    assert_eq!(ended["state"], "failed");
+    assert_eq!(
+        ended["error"],
+        "Your Codex sign-in expires before this exploration would end: open a Codex thread in the desktop app to renew it, or sign in again under Settings → Codex."
+    );
+    assert!(steps(&hub, job).is_empty(), "nothing was started: {log:#?}");
+    assert!(!log.iter().any(|line| line.starts_with("$ ") || line.contains(&access)), "{log:#?}");
+
+    // A runner with no sign-in (one nobody sits at, or signed out) explores on none.
+    let (plain, _stop, mut plain_stopped) = job_runner(&bench, JobUser::Same);
+    let job = queue_codex_exploration(&hub, None);
+    assert!(plain.run_next(&mut plain_stopped).await.unwrap());
+    let ended = hub.job(job);
+    assert_eq!(
+        ended["error"],
+        "This computer is not signed in to Codex: sign in under Settings → Codex in the desktop app, then start the exploration again, or start it on the organization's key."
+    );
+    assert!(steps(&hub, job).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_on_a_codex_sign_in_in_a_suite_whose_e2e_has_no_chatgpt_fails_saying_so() {
+    let (bench, hub, _host) = ready("explore-codex-old-e2e", "pass").await;
+    let (runner, _stop, mut stopped, _access) = signed_in_runner(&bench, 600);
+    organization_model(&hub, &bench, "openai");
+    hub.state().e2e.settings["env"]["SUITE_NO_CHATGPT"] = json!("1");
+    let job = queue_codex_exploration(&hub, None);
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let ended = hub.job(job);
+    assert_eq!(ended["state"], "failed");
+    // Not e2e's error line of the config it could not load.
+    assert_eq!(ended["error"], "Exploring on a Codex sign-in needs an e2e in the suite that has e2e/oauth/chatgpt (0.25 or newer).", "{:#?}", hub.job_log(job));
 }

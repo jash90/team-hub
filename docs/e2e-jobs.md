@@ -133,8 +133,8 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 
 | Request | Answer |
 |---|---|
-| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[], brief?: string }` (`model` only for an `explore` job: "Exploring the app"; `brief` only for an `explore` job, to a runner that names `"explore-brief"`: "What the next exploration starts with"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; no `credentials` for a job without a `repo`); `null` when there is none |
-| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite?, briefDropped? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job"). `briefDropped: true`: an exploration's suite explored without the brief it was handed, and the job keeps none (see "What the next exploration starts with") |
+| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[], brief?: string }` (`model` only for an `explore` job, and `null` for one on its requester's own Codex sign-in: "Exploring the app"; `brief` only for an `explore` job, to a runner that names `"explore-brief"`: "What the next exploration starts with"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; no `credentials` for a job without a `repo`); `null` when there is none |
+| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite?, briefDropped? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, or was to run on its requester's Codex sign-in, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job"). `briefDropped: true`: an exploration's suite explored without the brief it was handed, and the job keeps none (see "What the next exploration starts with") |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
 | `PUT /runs/{runId}/artifacts?path=<path>` (raw body, `content-type` set) | `{ id }` — `path` is the artifact's path exactly as the report names it |
@@ -191,6 +191,14 @@ runner that does not is refused (400 "That runner is from an older desktop app o
 set an exploration's steps or time limit…"), since an older one would drop both and explore with
 e2e's defaults, 8 steps and 10 minutes. An exploration that names neither goes to any runner that
 explores, as before.
+`"explore-codex-login"` says a person's own desktop app holds their Codex (ChatGPT) sign-in and
+explores on it ("Exploring the app" → "The model and its key", TEAM-134). The desktop app names it
+only while it is signed in to Codex (the same moment it announces the `codex-login` engine for agent
+runs, `docs/runners.md`); a runner nobody sits at and the team's runner never do. An exploration on
+the requester's sign-in (`modelSource: "codex-login"`) is handed only to the runner it was sent to,
+when that is the requester's own (`interactive`, not `shared`, its person the job's requester) and
+names `"explore-codex-login"` beside `"explore"`; signed out, the job waits for it. Sending one
+anywhere else is refused when it is asked for (400, below).
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners, people's own keys and git access"). It is accepted only from an instance
@@ -389,7 +397,7 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   change is `settings.changed` on `e2e` like every other test setting. Sign-in data belongs in the
   project's secrets, which the suite reads as for a run. The agent clicks freely and can change data,
   and the video is not masked: point it at a test or staging copy, not production.
-- **Starting one**: `POST /projects/{key}/jobs` `{ kind: "explore", goal, model?, session?, withoutBrief?, maxSteps?, timeoutMs?, video?, trace?, onRunner? }`
+- **Starting one**: `POST /projects/{key}/jobs` `{ kind: "explore", goal, model?, modelSource?, session?, withoutBrief?, maxSteps?, timeoutMs?, video?, trace?, onRunner? }`
   by a member who can edit the project (403 for a viewer). The goal is some text (400 when blank),
   at most 2000 characters as `e2e explore` takes it (400), and cannot start with `-`, which `e2e`
   would read as an option (400); lines are kept, other control characters dropped. 409 "This project
@@ -402,6 +410,9 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   goes as "Run tests" does, from the runners that say they explore: inside the desktop app its own
   runner first (it takes only what is sent to it), else one's own runners and connected services,
   or the queue, with a warning when no connected runner that takes the queue explores.
+  `modelSource` (TEAM-134) is `"org"` (left out: the same), the organization's model as below, or
+  `"codex-login"`, the requester's own Codex (ChatGPT) sign-in ("The model and its key"); any other
+  value is refused (400). Only an exploration keeps it; another kind of job drops it.
 - **The hint about the file chooser** (TEAM-88, `modules/e2e/src/file_chooser.rs`). In the
   runner's headless browser a tap on a control that opens the system file chooser shows nothing:
   the chooser is a native window, so the agent gets no signal and reports that the button does
@@ -485,6 +496,30 @@ for a run. Any project with a repository and an app to explore has it; nothing n
     is refused (409 "The organization has spent this month's budget for the model…") while the
     organization has a key, and a runner claiming one that was asked for before is refused the same
     way, which fails the job with that reason.
+  - **On the requester's own Codex (ChatGPT) sign-in** (TEAM-134): with `modelSource: "codex-login"`
+    the exploration runs on the sign-in the requester's desktop app holds (TEAM-100, Settings →
+    Codex; `docs/runners.md`), on their ChatGPT plan, with `chatgpt(model)` of e2e
+    (`e2e/oauth/chatgpt`). Nothing of the organization's is used: no key is needed or handed, no
+    owner's switch applies, nothing is written to the audit log (`secret.handed` is for the
+    organization's key), and nothing is charged or counted toward the monthly cap, which does not
+    refuse it either (`modelProvider` stays `null`, which every charge goes by). `model` is a Codex
+    model id, `gpt-6.3-astra` when left out: 1 to 64 characters of lowercase letters, digits, `.` and
+    `-`, starting with a letter (400 "A Codex model is named like gpt-6.3-astra…" otherwise), checked
+    against no list, since the person's plan decides what it serves (`e2e models openai` lists it).
+    `onRunner` is required and must be the requester's own desktop app whose last claim named
+    `"explore-codex-login"` (400 "An exploration on your Codex sign-in goes to your own desktop app:
+    pick it…" without one, or for somebody else's computer, a service or the team's runner; 400 "Your
+    desktop app is not signed in to Codex: sign in under Settings → Codex (an older app: update it
+    first)…" for one that is signed out or from before TEAM-134). A scheduled exploration never runs on it (400
+    for a job with a task, and "On the schedule" carries no `modelSource`). The job keeps the model
+    and the source (`model`, `modelSource`); the claim's `model` is `null`. The tests made from such
+    an exploration, and a scenario's run, still go by the organization's model. The dialog offers
+    "Model: the organization's key / my Codex (ChatGPT) sign-in" only when the job goes to one's own
+    desktop app whose agent work announces the `codex-login` engine in `GET /api/runners` (the agents
+    run picker's rule), with suggestions of `gpt-6.3-astra`, `gpt-6.2-astra`, `gpt-6.2-sol` and
+    `gpt-6-luna`; the job's page shows "<model> (Codex sign-in)". When the suite brings its own model
+    the runner says so (`suiteModel`), and the job forgets the source (`modelSource` `null`) and
+    shows the suite's own.
 - **Starting signed in**: `session` names a session a setup test of the suite saves (e2e's
   `--session`, [authentication](https://e2e.com/docs/authentication)): letters, digits, `.`, `_`
   and `-`, at most 64, starting with a letter or a digit (400 otherwise), so no option can pass for
@@ -578,6 +613,51 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   error, and the suite's own model is used (not Yarn Plug'n'Play either). The suite's package.json
   and lockfile are not touched; the links go with the job's folder. The runner needs the npm
   registry for that first install.
+
+  On the requester's Codex sign-in (`modelSource: "codex-login"`, TEAM-134), only the desktop app
+  that holds it explores, and before anything runs it reads the app's sign-in
+  (`<state>/codex-login/auth.json`, TEAM-100; read as it is, nothing lent or written back). The
+  exploration fails at once, with nothing run, when there is none ("This computer is not signed in to
+  Codex…") or when its access token (a JWT whose `exp` the runner reads) runs out before the job's
+  time limit would ("Your Codex sign-in expires before this exploration would end: open a Codex thread
+  in the desktop app to renew it, or sign in again under Settings → Codex."). Otherwise
+  `E2E_OAUTH_CREDENTIALS`, which e2e reads in place of its `oauth.json`, holds e2e's ChatGPT login:
+
+  ```json
+  {"openai":{"access":"<tokens.access_token>","refresh":"","expires":0,"accountId":"<tokens.account_id>","residency":"<chatgpt_compute_residency>"}}
+  ```
+
+  `residency` only when the access token's `chatgpt_compute_residency` claim is there and not
+  `no_constraint`, as e2e's own login takes it. The refresh token is never handed (`refresh` empty,
+  `expires` 0), so e2e never renews the login: a renewal replaces the refresh token Codex keeps, and
+  spends the one the app holds for good ("refresh_token_reused"), while e2e keeps a renewal of a login
+  from the environment in that process alone. Codex renews the app's sign-in itself, during a Codex
+  thread's turn (TEAM-100); an access token that runs out during an exploration ends it with e2e's
+  `LOGIN_REQUIRED`. Like `TEAM_HUB_MODEL_KEY`, the variable is in the environment of `e2e explore`
+  alone (not the install command, not the browser's install; on Linux, inside the sandbox, in the
+  environment only), never in a file; the log masks the whole value and the access token, and the
+  config registers the access token as one of the run's e2e secrets (`TEAM_HUB_CODEX_ACCESS_TOKEN`,
+  beside the suite's own, when it has at least 6 characters), whichever model runs, so that e2e
+  redacts it in the report and its files from the start (`chatgpt()` registers it itself only at its
+  first request). `TEAM_HUB_MODEL_KEY` is not set. The config, for a suite
+  that brings no model or executor of its own, sets `agents.default.model` to `chatgpt(model)` of a
+  guarded `await import("e2e/oauth/chatgpt")` (no `providerOptions`: `chatgpt()` keeps no copy on
+  the server already), and prints `[runner] Model: chatgpt / <model> (your Codex sign-in)`, or the
+  suite's own, which the runner passes on (`suiteModel`). An e2e in the suite from before
+  `e2e/oauth/chatgpt` (0.25) cannot load that config: it prints so, and the job fails with
+  "Exploring on a Codex sign-in needs an e2e in the suite that has e2e/oauth/chatgpt (0.25 or
+  newer)." The packages are `ai` and `@ai-sdk/openai`, the latter linked where e2e itself finds it
+  (`e2e/oauth/chatgpt` imports it): beside e2e's real folder, which with pnpm and bun is in their
+  store. What reaches the suite's code is the person's ChatGPT access token, valid for days: the
+  suite's config, its setup tests and fixtures can read it and send it anywhere, as they can the
+  organization's key, also when the suite brings its own model (the token is in the environment
+  before the config decides), so explore on it only a ref whose code the person trusts, which the
+  dialog says. For that process the variable also stands in for e2e's own `oauth.json`, so a suite
+  whose own model is an e2e OAuth login stored on that computer does not find it there. Outside the
+  Linux sandbox (macOS, Windows, Linux without bwrap) a test job runs as the person's own user with
+  the app's state readable, so a job's code can also read the sign-in file itself,
+  `<state>/codex-login/auth.json`, refresh token included; this was so of every desktop test job
+  before TEAM-134.
 - **The report** is `.e2e/report.json`, sent with `POST /projects/{key}/runs?job={id}` as for a run.
   Its one result is under the virtual file `explore`, titled by the goal, and its files (the
   recording, a finding's screenshot) are uploaded as for a run, so the session view shows it; it is

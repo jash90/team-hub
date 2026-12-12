@@ -669,6 +669,12 @@ CREATE INDEX e2e_library_step_by_stale_run ON e2e_library_step (stale_run_id) WH
 ALTER TABLE e2e_job ADD COLUMN max_steps INTEGER;
 ALTER TABLE e2e_job ADD COLUMN timeout_ms INTEGER;
 "#,
+    r#"
+-- Whose model an exploration runs on (TEAM-134): 'codex-login', the requester's own Codex (ChatGPT)
+-- sign-in on their desktop app, which hands the organization nothing and is charged nothing. NULL: the
+-- organization's model, as before (or the suite's own).
+ALTER TABLE e2e_job ADD COLUMN model_source TEXT;
+"#,
 ];
 
 #[cfg(test)]
