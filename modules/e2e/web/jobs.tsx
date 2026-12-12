@@ -242,9 +242,16 @@ function JobRow({ job, project, runners }: { job: E2eJob; project: Project; runn
   );
 }
 
+/** The live jobs older than the first page's last finished one: only they can end up on an older page. */
+function olderLive(running: E2eJob[], queued: E2eJob[], history: E2eJob[]): string {
+  const boundary = history[HISTORY_PAGE - 1]?.id;
+
+  return boundary === undefined ? '' : [...running, ...queued].map((job) => job.id).filter((id) => id < boundary).sort((a, b) => a - b).join(',');
+}
+
 function JobPages({ project, live, queued, history, runners }: {
   project: Project;
-  /** The ids of every job under way or waiting: when one of them ends, it may belong on an older page. */
+  /** The ids of the jobs under way or waiting that would land on an older page when they end. */
   live: string;
   queued: E2eJob[];
   history: E2eJob[];
@@ -252,8 +259,8 @@ function JobPages({ project, live, queued, history, runners }: {
 }) {
   const [requested, setRequested] = useState(1);
   // Older pages continue from the last finished job of the first page. They are dropped (to be
-  // loaded again) when that job changes, or when a job under way or waiting ends, as an old one
-  // may then belong on them; the page shown stays.
+  // loaded again) when that job changes, or when a job older than it that was under way or waiting
+  // ends, as it then belongs on them; the page shown stays. A newly queued job changes neither.
   const boundary = `${history[HISTORY_PAGE - 1]?.id ?? ''}|${live}`;
   const [loaded, setLoaded] = useState<{ after: string; jobs: E2eJob[]; hasNext: boolean }>();
   const older = loaded?.after === boundary ? loaded : undefined;
@@ -311,7 +318,7 @@ export function JobsPanel({ project, jobs }: { project: Project; jobs: E2eJob[] 
       {running.map((job) => (
         <JobRow key={job.id} job={job} project={project} runners={runners.data} />
       ))}
-      <JobPages project={project} live={[...running, ...queued].map((job) => job.id).sort((a, b) => a - b).join(',')} queued={queued} history={history} runners={runners.data} />
+      <JobPages project={project} live={olderLive(running, queued, history)} queued={queued} history={history} runners={runners.data} />
     </section>
   );
 }
