@@ -8,11 +8,12 @@ import type { Sprint } from '../bindings/Sprint.ts';
 import type { User } from '../bindings/User.ts';
 import { useIssueDrag, type DropSpot } from '../components/dnd.ts';
 import { Icon } from '../components/icon.tsx';
-import { DueDate, EpicChip, ModuleBadges, PriorityIcon, TypeIcon, canEdit, openIssue } from '../components/issue-bits.tsx';
+import { canEdit } from '../components/issue-bits.tsx';
 import { Avatar, Button, Dialog, Empty, personName, ErrorNote, Field, Picker, ProgressBar, attempt, useBusy } from '../components/ui.tsx';
 import { countOf, formatDate, t } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
 import { changesIssues, useProject, useRemote, useSession, useStored } from '../session.tsx';
+import { Card } from './board-card.tsx';
 import { BOARD_ORDER, isBoardOrder, moveBody, movedRow, placeInColumn, readSort, sortIssues, type BoardSort, type SortKey } from './board-sort.ts';
 import type { CreateDefaults } from './create-issue.tsx';
 import { CreateIssueDialog } from './lazy.ts';
@@ -20,6 +21,12 @@ import { BoardPlaceholder } from './placeholders.tsx';
 
 type Grouping = 'none' | 'epic' | 'assignee';
 type Lane = { id: string; title: string; assigneeId?: number | null; matches: (issue: IssueRow) => boolean };
+/** The board's version filter: every card, the cards with no version, or one version's cards. */
+type VersionFilter = 'any' | 'none' | number;
+
+function matchesVersion(issue: IssueRow, filter: VersionFilter): boolean {
+  return filter === 'any' || (filter === 'none' ? issue.versionId === null : issue.versionId === filter);
+}
 
 
 export type IssueFilter = { text: string; assignees: number[]; unassigned: boolean };
@@ -84,53 +91,6 @@ export function FilterBar({ issues, filter, onChange, children }: { issues: Issu
   );
 }
 
-function Card({ issue, project, showEpic }: { issue: IssueRow; project: Project; showEpic: boolean }) {
-  const { userById } = useSession();
-  const type = project.types.find((candidate) => candidate.id === issue.typeId);
-  const done = project.statuses.find((status) => status.id === issue.statusId)?.category === 'done';
-
-  return (
-    <button type="button" className="card" onClick={() => openIssue(issue.key)}>
-      <span className="card-summary">{issue.summary}</span>
-      {(showEpic && issue.parentSummary) || issue.labels.length > 0 ? (
-        <span className="card-tags">
-          {showEpic && issue.parentKey && issue.parentSummary && <EpicChip epicKey={issue.parentKey} summary={issue.parentSummary} nested />}
-          {issue.labels.slice(0, 2).map((label) => (
-            <span key={label} className="label">
-              {label}
-            </span>
-          ))}
-        </span>
-      ) : null}
-      <span className="card-foot">
-        <span className="card-foot-group">
-          <TypeIcon type={type} />
-          <span className={done ? 'issue-key issue-key-done' : 'issue-key'}>{issue.key}</span>
-          <ModuleBadges issue={issue} />
-        </span>
-        <span className="card-foot-group card-foot-end">
-          <DueDate date={issue.dueDate} done={done} short />
-          {issue.subtasks.total > 0 && (
-            <span className="subtasks" title={t('Subtasks')}>
-              <Icon name="check" size={12} />
-              {issue.subtasks.done}/{issue.subtasks.total}
-            </span>
-          )}
-          {issue.commentCount > 0 && (
-            <span className="subtasks" title={t('Comments')}>
-              <Icon name="message" size={12} />
-              {issue.commentCount}
-            </span>
-          )}
-          {issue.points !== null && <span className="points">{issue.points}</span>}
-          <PriorityIcon priority={issue.priority} />
-          <Avatar user={userById(issue.assigneeId)} size={22} />
-        </span>
-      </span>
-    </button>
-  );
-}
-
 export function BoardView() {
   const project = useProject();
   const { userById } = useSession();
@@ -145,6 +105,7 @@ export function BoardView() {
   const [storedSort, setSort] = useStored<BoardSort>(`board-sort:${project.key}`, BOARD_ORDER);
   const sort = readSort(storedSort);
   const sorted = !isBoardOrder(sort);
+  const [versionFilter, setVersionFilter] = useState<VersionFilter>('any');
   const [creating, setCreating] = useState<CreateDefaults | null>(null);
   const [completing, setCompleting] = useState(false);
 
@@ -199,7 +160,26 @@ export function BoardView() {
     await board.reload();
   }
 
+  /** Gives an issue a version, or takes it away, through the same endpoint as the issue's own page. */
+  async function setVersion(key: string, versionId: number | null): Promise<void> {
+    const current = board.data;
+
+    if (current) {
+      board.set({ ...current, columns: current.columns.map((column) => ({ ...column, issues: column.issues.map((issue) => (issue.key === key ? { ...issue, versionId } : issue)) })) });
+    }
+
+    await attempt(() => api.patch(`/api/issues/${key}`, { versionId }));
+    await board.reload();
+  }
+
   const all = useMemo(() => board.data?.columns.flatMap((column) => column.issues) ?? [], [board.data]);
+  // The versions the cards carry, released ones too (a done card may keep one), in the server's order.
+  const versionOptions = useMemo(() => {
+    const used = new Set(all.map((issue) => issue.versionId));
+
+    return project.versions.filter((version) => used.has(version.id) || version.id === versionFilter);
+  }, [all, project.versions, versionFilter]);
+  const shown = (issue: IssueRow) => matchesFilter(issue, filter) && matchesVersion(issue, versionFilter);
   const lanes = useMemo<Lane[]>(() => {
     if (grouping === 'epic') {
       const epics = new Map<string, string>();
@@ -277,6 +257,21 @@ export function BoardView() {
       ) : (
         <>
           <FilterBar issues={all} filter={filter} onChange={setFilter}>
+            {(versionOptions.length > 0 || versionFilter !== 'any') && (
+              <label className="inline-field">
+                <span className="muted">{t('Version')}</span>
+                <Picker
+                  value={versionFilter}
+                  options={[
+                    { value: 'any' as VersionFilter, label: t('All versions') },
+                    { value: 'none' as VersionFilter, label: t('No version') },
+                    ...versionOptions.map((version) => ({ value: version.id as VersionFilter, label: version.released ? `${version.name} · ${t('released')}` : version.name })),
+                  ]}
+                  onChange={setVersionFilter}
+                  align="end"
+                />
+              </label>
+            )}
             <label className="inline-field">
               <span className="muted">{t('Group by')}</span>
               <Picker
@@ -331,7 +326,7 @@ export function BoardView() {
             })}
 
             {lanes.map((lane) => {
-              const laneIssues = all.filter((issue) => lane.matches(issue) && matchesFilter(issue, filter));
+              const laneIssues = all.filter((issue) => lane.matches(issue) && shown(issue));
 
               if (grouping !== 'none' && laneIssues.length === 0) {
                 return null;
@@ -349,7 +344,7 @@ export function BoardView() {
                   {data.columns.map((column) => {
                     const zone = `${column.status.id}|${lane.id}`;
                     const cards = sortIssues(
-                      column.issues.filter((issue) => lane.matches(issue) && matchesFilter(issue, filter)),
+                      column.issues.filter((issue) => lane.matches(issue) && shown(issue)),
                       sort,
                     );
 
@@ -359,7 +354,7 @@ export function BoardView() {
                           <Fragment key={issue.key}>
                             {!sorted && drag.lineBefore(zone, issue.key) && <div className="drop-line" />}
                             <div className={drag.dragging === issue.key ? 'card-slot card-dragging' : 'card-slot'} {...drag.item(issue.key, editable)}>
-                              <Card issue={issue} project={project} showEpic={grouping !== 'epic'} />
+                              <Card issue={issue} project={project} showEpic={grouping !== 'epic'} onVersion={editable ? (versionId) => void setVersion(issue.key, versionId) : undefined} />
                             </div>
                           </Fragment>
                         ))}

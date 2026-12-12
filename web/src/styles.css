@@ -2230,6 +2230,48 @@ td > .picker-field {
   box-shadow: 0 2px 8px rgb(16 24 40 / 10%);
 }
 
+/* The summary is the card's button for the keyboard; a click anywhere on the card opens the issue. */
+.card-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.card-open:focus-visible {
+  outline: none;
+}
+
+.card:has(.card-open:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.card-version {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.card-version-pick .picker-inline {
+  min-height: 0;
+  padding: 1px 4px;
+}
+
+.card-version-empty {
+  opacity: 0.45;
+}
+
+.card:hover .card-version-empty,
+.card-version-empty:focus-within {
+  opacity: 1;
+}
+
 .card-summary {
   line-height: 1.4;
   overflow-wrap: anywhere;

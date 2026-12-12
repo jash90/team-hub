@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
 import type { IssueRow } from '../bindings/IssueRow.ts';
@@ -7,7 +7,8 @@ import { IssueLine, canEdit } from '../components/issue-bits.tsx';
 import { Markdown } from '../components/markdown.tsx';
 import { Button, ConfirmDialog, Dialog, Empty, Field, Menu, ErrorNote, Picker, ProgressBar, SkeletonRows, SkeletonText, Tag, attempt, copyText, useBusy } from '../components/ui.tsx';
 import { countOf, formatDate, t } from '../i18n/index.ts';
-import { changesIssues, useProject, useProjectReload, useRemote, useStored } from '../session.tsx';
+import { changesIssues, useLive, useProject, useProjectReload, useRemote, useStored } from '../session.tsx';
+import { RELEASE_ORDER, readReleaseSort, sortVersions, type ReleaseSort, type ReleaseSortKey } from './releases-sort.ts';
 
 type Open = { kind: 'new' } | { kind: 'edit' | 'release' | 'notes' | 'delete'; version: Version };
 
@@ -17,8 +18,14 @@ export function ReleasesView() {
   const editable = canEdit(project);
   const [dialog, setDialog] = useState<Open | null>(null);
   const [showReleased, setShowReleased] = useStored(`releases-all:${project.key}`, true);
+  const [storedSort, setSort] = useStored<ReleaseSort>(`releases-sort:${project.key}`, RELEASE_ORDER);
+  const sort = readReleaseSort(storedSort);
   const [expanded, setExpanded] = useState<number | null>(null);
-  const versions = project.versions.filter((version) => !version.archived && (showReleased || !version.released));
+  const versions = sortVersions(
+    project.versions.filter((version) => !version.archived && (showReleased || !version.released)),
+    sort,
+  );
+  useFreshCounts(project.id, reload);
   const today = new Date().toISOString().slice(0, 10);
 
   return (
@@ -33,6 +40,22 @@ export function ReleasesView() {
             <input type="checkbox" checked={showReleased} onChange={(event) => setShowReleased(event.target.checked)} />
             <span>{t('Show released')}</span>
           </label>
+          <label className="inline-field">
+            <span className="muted">{t('Sort by')}</span>
+            <Picker
+              value={sort.key}
+              options={[
+                { value: 'release' as ReleaseSortKey, label: t('Release date') },
+                { value: 'name' as ReleaseSortKey, label: t('Name') },
+                { value: 'start' as ReleaseSortKey, label: t('Start date') },
+              ]}
+              onChange={(key) => setSort({ ...sort, key })}
+              align="end"
+            />
+          </label>
+          <Button size="sm" title={t('Reverse the order')} onClick={() => setSort({ ...sort, direction: sort.direction === 'asc' ? 'desc' : 'asc' })}>
+            {sort.direction === 'asc' ? t('Ascending') : t('Descending')}
+          </Button>
           {editable && (
             <Button variant="primary" icon="plus" onClick={() => setDialog({ kind: 'new' })}>
               {t('New version')}
@@ -107,6 +130,32 @@ export function ReleasesView() {
       )}
     </div>
   );
+}
+
+/**
+ * A version's counts come with the project, which reloads on its own only when the configuration
+ * changes. An issue that gets or loses a version, or changes status, alters them too, here or on
+ * the board a moment ago: reload on entry and on every issue change in the project.
+ */
+function useFreshCounts(projectId: number, reload: () => Promise<void>): void {
+  const timer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    void reload();
+
+    return () => window.clearTimeout(timer.current);
+    // Once per visit of the view; the live events below cover the rest.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useLive((event) => {
+    if (event.projectId !== projectId || !changesIssues(event)) {
+      return;
+    }
+
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => void reload(), 300);
+  });
 }
 
 function VersionIssues({ version }: { version: Version }) {
