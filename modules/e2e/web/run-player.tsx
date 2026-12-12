@@ -12,7 +12,7 @@ import { Link } from '@/router.tsx';
 import { partLabel } from './flow.tsx';
 import { partsOf, type Flow } from './flows.ts';
 import { Player, recordingsOf, type Recording } from './player.tsx';
-import { nextPlayable, partsToWatch } from './recordings.ts';
+import { localRecording, nextPlayable, partsToWatch } from './recordings.ts';
 import { BASE, StatusMark, sessionPath } from './shared.tsx';
 
 /** What is known of a result's recordings: not yet fetched, fetched, or not to be had. */
@@ -101,6 +101,13 @@ export function RunPlayer({ flows, project, onClose }: { flows: Flow<E2eRunResul
     const found = flows[index] ? flowRecordings(flows[index], loaded) : undefined;
 
     return found !== undefined && found.length > 0 && found.every((recording) => recording.artifact.removed);
+  }
+
+  /** Whether the test's recordings stayed on the desktop runner that ran it. */
+  function local(index: number): boolean {
+    const found = flows[index] ? flowRecordings(flows[index], loaded) : undefined;
+
+    return found !== undefined && found.length > 0 && found.every((recording) => recording.url === null && localRecording(recording.artifact) !== null);
   }
 
   /**
@@ -230,7 +237,7 @@ export function RunPlayer({ flows, project, onClose }: { flows: Flow<E2eRunResul
                     </span>
                   )}
                   {missing && (
-                    <span className="muted" title={removed(index) ? t('The recording was removed: recordings of test runs are kept for 30 days') : t('The runner has not sent this file')}>
+                    <span className="muted" title={local(index) ? t('Recording saved locally') : removed(index) ? t('The recording was removed: recordings of test runs are kept for 30 days') : t('The runner has not sent this file')}>
                       <Icon name="clock" size={12} />
                     </span>
                   )}

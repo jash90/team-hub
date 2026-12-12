@@ -596,6 +596,9 @@ test('a recording that cannot be watched says why: removed, or not sent yet', ()
   assert.equal(recordingNote([part(null, true), part('/files/2', false)]), null);
   assert.equal(recordingNote([part(null, true)]), 'The recording was removed: recordings of test runs are kept for 30 days');
   assert.equal(recordingNote([part(null, false)]), 'The runner has not sent the recording.');
+  // Kept by the desktop app that explored: where it is on that computer.
+  const local = { url: null, startsAt: 0, artifact: { removed: false, path: 'recordings/12/1.webm', url: null, artifactId: null } } as unknown as Part;
+  assert.equal(recordingNote([local]), 'On the runner computer, open recordings/12/1.webm in the TeamHub data folder.');
 });
 
 test('the step the recording is at is marked for a screen reader too', () => {

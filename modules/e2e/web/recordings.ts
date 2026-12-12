@@ -25,3 +25,9 @@ export function partsToWatch<A, P extends { url: string | null }>(attempts: A[],
 
   return playable ?? all.at(-1) ?? [];
 }
+
+/** Only display relative locators emitted by Desktop. Never open a report-provided local URL. */
+export function localRecording(artifact?: { path: string | null; url: string | null; artifactId: number | null } | null): string | null {
+  if (!artifact?.path || artifact.url || artifact.artifactId !== null) return null;
+  return /^recordings\/\d+\/\d+\.(webm|mp4|mov|video)$/.test(artifact.path) ? artifact.path : null;
+}

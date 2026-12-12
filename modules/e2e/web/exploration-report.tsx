@@ -47,7 +47,7 @@ import {
 import { librarySources, stepsToSave } from './library.ts';
 import { SaveToLibraryDialog } from './library.tsx';
 import { Player, offsetIn, recordingFor, recordingsOf, stepAt, type Recording } from './player.tsx';
-import { partsToWatch } from './recordings.ts';
+import { localRecording, partsToWatch } from './recordings.ts';
 import { ScenariosPanel } from './scenarios.tsx';
 import { BASE, RunStatusTag, Stat, artifactUrl, duration, isOurs, runPath } from './shared.tsx';
 
@@ -244,6 +244,12 @@ export function FindingCard({
 export function recordingNote(recordings: Recording[]): string | null {
   if (recordings.length === 0 || recordings.some((recording) => recording.url !== null)) {
     return null;
+  }
+
+  const local = recordings.map((recording) => localRecording(recording.artifact)).find((path) => path !== null);
+
+  if (local) {
+    return t('On the runner computer, open {path} in the TeamHub data folder.', { path: local });
   }
 
   return recordings.some((recording) => recording.artifact.removed) ? t('The recording was removed: recordings of test runs are kept for 30 days') : t('The runner has not sent the recording.');

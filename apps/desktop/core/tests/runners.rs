@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use support::cloud::{github, open_headless};
 use support::{fake_agent, git, repo, write, FakeHub, Repo, TempDir, TOKEN};
 
-/// A suite whose `e2e` writes a report with one file: what its process was given and could read.
+/// A suite whose `e2e` reports a video and a file with what its process could read.
 const SUITE_E2E: &str = r#"#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
@@ -29,7 +29,9 @@ fs.writeFileSync(path.join(attempt, 'seen.json'), JSON.stringify({
   probes: Object.fromEntries((process.env.SUITE_PROBE || '').split(',').filter(Boolean).map((file) => [file, probe(file)])),
   outside: (() => { try { fs.writeFileSync(path.join(process.env.SUITE_OUTSIDE, 'planted.txt'), 'x'); return 'written'; } catch (error) { return error.code; } })(),
 }));
+fs.writeFileSync(path.join(attempt, 'video.webm'), 'private recording');
 fs.writeFileSync(path.join('.e2e', 'report.json'), JSON.stringify({ schemaVersion: 'report-1', run: { id: 'r', results: [{ id: '0123456789abcdef', attempts: [{ artifacts: [
+  { kind: 'video', mediaType: 'video/webm', path: 'smoke-works-0123456789abcdef/attempt-1/video.webm' },
   { kind: 'download', mediaType: 'application/json', path: 'smoke-works-0123456789abcdef/attempt-1/seen.json' },
 ] }] }] } }));
 console.log('suite ran');
@@ -138,7 +140,14 @@ async fn the_desktop_app_runs_the_test_jobs_sent_to_it_by_name_on_the_computer()
     assert_eq!(git(&computer.repo.clone, &["worktree", "list", "--porcelain"]).matches("worktree ").count(), 1);
 
     // The suite got the settings' variables and none of the app's own.
-    let files = hub.artifacts_of(detail["job"]["runId"].as_i64().unwrap());
+    let run_id = detail["job"]["runId"].as_i64().unwrap();
+    let files = hub.artifacts_of(run_id);
+    let local = format!("recordings/{id}/1.webm");
+    assert_eq!(files.len(), 1);
+    assert!(!files.values().any(|(media, _)| media.starts_with("video/")));
+    assert!(!computer.data.path().join(format!("jobs/{id}")).exists());
+    assert_eq!(std::fs::read(computer.data.path().join(&local)).unwrap(), b"private recording");
+    assert_eq!(hub.state().e2e.reports[&run_id]["run"]["results"][0]["attempts"][0]["artifacts"][0]["path"], local);
     let seen: Value = serde_json::from_slice(&files["smoke-works-0123456789abcdef/attempt-1/seen.json"].1).unwrap();
     let names: Vec<&str> = seen["env"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
 

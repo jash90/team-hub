@@ -7,6 +7,7 @@ import { Icon } from '@/components/icon.tsx';
 import { t } from '@/i18n/index.ts';
 
 import { ExpandIcon, PauseIcon } from './icons.tsx';
+import { localRecording } from './recordings.ts';
 import { artifactUrl } from './shared.tsx';
 
 const SPEEDS = [0.5, 1, 1.5, 2, 4];
@@ -285,7 +286,9 @@ export function Player({
                   disabled={part.url === null}
                   title={
                     part.url === null
-                      ? part.artifact.removed
+                      ? localRecording(part.artifact)
+                        ? t('Recording saved locally')
+                        : part.artifact.removed
                         ? t('The recording was removed: recordings of test runs are kept for 30 days')
                         : t('The runner has not sent this file')
                       : t('Recording {number} of {count}', { number: partIndex + 1, count: recordings.length })

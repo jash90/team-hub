@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { nextPlayable, partsToWatch, playlistOf } from '../../web/recordings.ts';
+import { localRecording, nextPlayable, partsToWatch, playlistOf } from '../../web/recordings.ts';
 
 test('the next part is the next one that has arrived', () => {
   const parts = [{ url: '/a' }, { url: null }, { url: '/c' }];
@@ -34,4 +34,13 @@ test('the parts to watch are those of the latest attempt that has one to play', 
   // Named but not sent: the last attempt's parts, so the player can say so.
   assert.deepEqual(partsToWatch([{ parts: [] }, { parts: [{ url: null }] }], partsOf), [{ url: null }]);
   assert.deepEqual(partsToWatch([], partsOf), []);
+});
+
+test('only local recordings without a hosted or uploaded copy show the desktop location', () => {
+  const local = { path: 'recordings/79/1.webm', artifactId: null, url: null };
+  assert.equal(localRecording(local), local.path);
+  assert.equal(localRecording({ ...local, artifactId: 1 }), null);
+  assert.equal(localRecording({ ...local, url: 'https://example.test/video' }), null);
+  assert.equal(localRecording({ ...local, path: 'recordings/../1.webm' }), null);
+  assert.equal(localRecording({ ...local, path: 'attempt-1/video/video.webm' }), null);
 });
