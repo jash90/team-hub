@@ -8,7 +8,7 @@ import type { E2eSettings } from '@/bindings/E2eSettings.ts';
 import type { Project } from '@/bindings/Project.ts';
 import type { Runner } from '@/bindings/Runner.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Avatar, Button, Empty, ErrorNote, SkeletonDetail, Tag, attempt } from '@/components/ui.tsx';
+import { Avatar, Button, Empty, ErrorNote, SkeletonDetail, Tag, attempt, useBusy } from '@/components/ui.tsx';
 import { hereRunner } from '@/desktop.ts';
 import { currentLanguage, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
@@ -17,12 +17,13 @@ import { useProject, useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { modelFact, timeLimitFact } from './exploration.ts';
 import { BackIcon } from './icons.tsx';
+import { jobList, jobPage } from './job-list.ts';
 import { ScenarioFacts } from './scenarios.tsx';
 import { BASE, Origin, duration, jobPath, runPath } from './shared.tsx';
 
 /** As many lines as the server keeps of a job's log. */
 const LOG_LINES_KEPT = 2000;
-const JOBS_SHOWN = 4;
+const HISTORY_PAGE = 40;
 
 const STATE_TEXT: Record<E2eJobState, string> = {
   queued: 'Waiting for a runner',
@@ -106,8 +107,18 @@ export function JobStateTag({ job }: { job: E2eJob }) {
   return <Tag tone={STATE_TONE[job.state]}>{job.cancelRequested && isActive(job) ? t('Stopping…') : t(text)}</Tag>;
 }
 
+// One extra finished row tells us whether a further page exists.
+function panelJobs(project: Project, before?: number): Promise<E2eJob[]> {
+  const params = query({ panel: true, limit: HISTORY_PAGE + 1, before });
+  return api.get<E2eJob[]>(`${BASE}/projects/${project.key}/jobs${params}`);
+}
+
 export function useJobs(project: Project): Remote<E2eJob[]> {
-  return useRemote(() => api.get<E2eJob[]>(`${BASE}/projects/${project.key}/jobs`), [project.key], (event) => event.projectId === project.id && event.kind === 'e2e.job');
+  return useRemote(
+    () => panelJobs(project),
+    [project.key],
+    (event) => event.projectId === project.id && event.kind === 'e2e.job',
+  );
 }
 
 export function useTestSettings(project: Project): Remote<E2eSettings> {
@@ -231,17 +242,69 @@ function JobRow({ job, project, runners }: { job: E2eJob; project: Project; runn
   );
 }
 
-/** The project's jobs: what is waiting or running, and the last ones that ended. */
-export function JobsPanel({ project, jobs }: { project: Project; jobs: E2eJob[] }) {
-  const [all, setAll] = useState(false);
-  const runners = useTestRunners(project);
-  // A list that was found is in the dialog it was asked for; one that failed says why here.
-  const listed = jobs.filter((job) => job.kind !== 'list' || job.state !== 'succeeded');
-  const active = listed.filter(isActive).length;
-  // Whatever is under way is always shown; of what has ended, the newest few.
-  const shown = all ? listed : listed.filter((job, index) => isActive(job) || index < JOBS_SHOWN);
+/** The live jobs older than the first page's last finished one: only they can end up on an older page. */
+function olderLive(running: E2eJob[], queued: E2eJob[], history: E2eJob[]): string {
+  const boundary = history[HISTORY_PAGE - 1]?.id;
 
-  if (listed.length === 0) {
+  return boundary === undefined ? '' : [...running, ...queued].map((job) => job.id).filter((id) => id < boundary).sort((a, b) => a - b).join(',');
+}
+
+function JobPages({ project, live, queued, history, runners }: {
+  project: Project;
+  /** The ids of the jobs under way or waiting that would land on an older page when they end. */
+  live: string;
+  queued: E2eJob[];
+  history: E2eJob[];
+  runners: Runner[] | undefined;
+}) {
+  const [requested, setRequested] = useState(1);
+  // Older pages continue from the last finished job of the first page. They are dropped (to be
+  // loaded again) when that job changes, or when a job older than it that was under way or waiting
+  // ends, as it then belongs on them; the page shown stays. A newly queued job changes neither.
+  const boundary = `${history[HISTORY_PAGE - 1]?.id ?? ''}|${live}`;
+  const [loaded, setLoaded] = useState<{ after: string; jobs: E2eJob[]; hasNext: boolean }>();
+  const older = loaded?.after === boundary ? loaded : undefined;
+  const [busy, run] = useBusy();
+  const finished = [...history.slice(0, HISTORY_PAGE), ...(older?.jobs ?? [])];
+  const more = older ? older.hasNext : history.length > HISTORY_PAGE;
+  const { page, pages, rows } = jobPage([...queued, ...finished], requested);
+
+  async function next() {
+    if (page === pages && more) {
+      const cursor = finished[finished.length - 1].id;
+      const batch = await panelJobs(project, cursor);
+      setLoaded({ after: boundary, jobs: [...(older?.jobs ?? []), ...batch.slice(0, HISTORY_PAGE)], hasNext: batch.length > HISTORY_PAGE });
+    }
+    setRequested(page + 1);
+  }
+
+  return (
+    <>
+      {rows.map((job) => (
+        <JobRow key={job.id} job={job} project={project} runners={runners} />
+      ))}
+      {(pages > 1 || more) && (
+        <nav className="e2e-job-pages" aria-label={t('Test job pages')}>
+          <Button size="sm" disabled={busy || page === 1} onClick={() => setRequested(page - 1)}>
+            {t('Previous page')}
+          </Button>
+          <span aria-live="polite">
+            {more ? t('Page {page}', { page }) : t('Page {page} of {pages}', { page, pages })}
+          </span>
+          <Button size="sm" disabled={busy || (page === pages && !more)} onClick={() => void run(next)}>
+            {t('Next page')}
+          </Button>
+        </nav>
+      )}
+    </>
+  );
+}
+
+export function JobsPanel({ project, jobs }: { project: Project; jobs: E2eJob[] }) {
+  const runners = useTestRunners(project);
+  const { running, queued, history } = jobList(jobs);
+
+  if (!running.length && !queued.length && !history.length) {
     return null;
   }
 
@@ -249,17 +312,13 @@ export function JobsPanel({ project, jobs }: { project: Project; jobs: E2eJob[] 
     <section className="panel e2e-jobs" aria-label={t('Test jobs')}>
       <header className="panel-head">
         <h2>{t('Test jobs')}</h2>
-        {active > 0 && <span className="tab-count">{t('{count} under way', { count: active })}</span>}
-        <span className="filter-spacer" />
-        {listed.length > shown.length || all ? (
-          <button type="button" className="link-button" onClick={() => setAll(!all)}>
-            {all ? t('Show fewer') : t('Show all {count}', { count: listed.length })}
-          </button>
-        ) : null}
+        {running.length > 0 && <span className="tab-count">{t('{count} under way', { count: running.length })}</span>}
+        {queued.length > 0 && <span className="tab-count">{t('{count} queued', { count: queued.length })}</span>}
       </header>
-      {shown.map((job) => (
+      {running.map((job) => (
         <JobRow key={job.id} job={job} project={project} runners={runners.data} />
       ))}
+      <JobPages project={project} live={olderLive(running, queued, history)} queued={queued} history={history} runners={runners.data} />
     </section>
   );
 }

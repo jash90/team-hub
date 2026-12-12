@@ -358,6 +358,28 @@ async fn a_job_is_queued_by_a_member_with_the_projects_defaults() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_tests_panel_keeps_the_whole_queue_and_pages_only_finished_jobs() {
+    let Hub { dev, runner, viewer, .. } = hub().await;
+    let mut ids = Vec::new();
+    for _ in 0..34 {
+        ids.push(dev.post("/projects/WEB/jobs", json!({})).await["id"].as_i64().unwrap());
+    }
+    for id in &ids[31..] {
+        dev.post(&format!("/jobs/{id}/cancel"), json!({})).await;
+    }
+    assert_eq!(runner.post("/jobs/claim", claim_body()).await["job"]["id"], ids[0]);
+    assert_eq!(viewer.get("/projects/WEB/jobs").await.as_array().unwrap().len(), 20);
+    let panel = viewer.get("/projects/WEB/jobs?panel=true&limit=2").await;
+    let shown: Vec<_> = panel.as_array().unwrap().iter().map(|job| job["id"].as_i64().unwrap()).collect();
+    assert_eq!(&shown[..2], &[ids[33], ids[32]]);
+    assert_eq!(shown[2..].iter().rev().copied().collect::<Vec<_>>(), ids[..31]);
+    let older = viewer.get(&format!("/projects/WEB/jobs?panel=true&limit=2&before={}", ids[32])).await;
+    assert_eq!(older.as_array().unwrap().len(), 1);
+    assert_eq!(older[0]["id"], ids[31]);
+    assert_eq!(runner.post("/jobs/claim", claim_body()).await["job"]["id"], ids[1]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_runner_claims_the_oldest_job_it_may_run() {
     let Hub { app, admin, dev, runner, viewer } = hub().await;
     project(&app, &admin, "SEC", true);

@@ -115,6 +115,7 @@ type E2eJobDetail = { job: E2eJob; log: { seq: number; text: string }[]; logTrun
 |---|---|
 | `POST /projects/{key}/jobs` `{ ref?, branch?, filter?, suite?, video?, trace?, taskId?, onRunner? }` | `E2eJob` (members; 409 when the project has no `repo`). `branch` names the branch `ref` was taken from when `ref` is a commit; the run its report makes is shown under that branch. `suite` runs that suite's folder (a path inside the repository, `""` for the root; 400 otherwise, and 400 with an `onRunner` that does not find suites itself); `filter` is then relative to it. With `onRunner` the job waits for that runner (`docs/runners.md` → "Sending work to one runner": 400 for a runner this module has not heard from or one that does not work for the project, 403 for somebody else's computer) |
 | `GET /projects/{key}/jobs?limit=` | `E2eJob[]`, newest first |
+| `GET /projects/{key}/jobs?panel=true&limit=&before=` | The Tests panel (TEAM-136): `E2eJob[]`, newest first. Up to `limit` finished jobs with an id below `before` (successful `list` jobs left out; the run dialog shows them), and, without `before`, every queued, claimed and running job however many there are. The panel asks for one more finished job than it shows to know whether there is an older page |
 | `GET /jobs/{id}?after=<seq>` | `E2eJobDetail`; `log` holds the lines after `after` (the last 2000 lines are kept) |
 | `POST /jobs/{id}/cancel` | `E2eJob` (members); a queued job is cancelled at once, a running one when the runner next looks |
 
