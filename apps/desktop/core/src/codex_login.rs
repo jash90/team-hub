@@ -4,7 +4,9 @@
 //! The person signs in once, with `codex login`, into a Codex home the app owns
 //! (`<state>/codex-login`, closed to every thread like the rest of the app's state). That sign-in is
 //! the person's, and no other program's: their own `~/.codex` is never read, and nothing the app
-//! keeps there is shared with other tools.
+//! keeps there is shared with other tools, but for one: an exploration the person asks for on their
+//! sign-in (TEAM-134) is handed its access token alone, never the refresh token, in the environment
+//! of its `e2e explore` (`e2e_credentials`).
 //!
 //! A thread on the `codex-login` engine gets a Codex home of its own (`<state>/codex-threads/
 //! thread-<id>`), into which only the sign-in file (`auth.json`) is copied when a turn starts, with
@@ -63,6 +65,14 @@ pub const FILE_STORE: [&str; 2] = ["-c", "cli_auth_credentials_store=\"file\""];
 /// What a person is told when a thread needs the sign-in and there is none.
 pub const NOT_SIGNED_IN: &str =
     "This computer is not signed in to Codex. Sign in under Settings → Codex in the desktop app, then start the run again.";
+/// What a person is told when an exploration on their sign-in (TEAM-134) finds none.
+pub const NOT_SIGNED_IN_TO_EXPLORE: &str =
+    "This computer is not signed in to Codex: sign in under Settings → Codex in the desktop app, then start the exploration again, or start it on the organization's key.";
+/// ... and when the access token it would hand over runs out before the exploration's time does.
+pub const EXPIRES_TOO_SOON: &str =
+    "Your Codex sign-in expires before this exploration would end: open a Codex thread in the desktop app to renew it, or sign in again under Settings → Codex.";
+/// The claim of the tokens of a ChatGPT sign-in that holds the account and its residency.
+const AUTH_CLAIM: &str = "https://api.openai.com/auth";
 
 /// How long `start` waits for `codex login` to say the address of its sign-in page.
 const ADDRESS_WAIT: Duration = Duration::from_secs(10);
@@ -377,6 +387,20 @@ impl CodexSignIn {
         Ok(Lease { home, owner: Arc::clone(self) })
     }
 
+    /// What an exploration on the person's sign-in hands `e2e explore` (TEAM-134): the app's sign-in,
+    /// read as it is (no copy, no lease: nothing is written back), turned into e2e's credentials
+    /// (`e2e_credentials`), when its access token lasts past `until` (seconds since the epoch). Err,
+    /// with what the person is told, when there is no sign-in, or it runs out before then.
+    pub fn e2e_credentials(&self, until: i64) -> Result<E2eCredentials, String> {
+        let sign_in = {
+            let _guard = lock(&self.copies);
+
+            std::fs::read(self.home.join(AUTH_FILE)).ok().filter(|bytes| is_chatgpt_sign_in(bytes)).ok_or(NOT_SIGNED_IN_TO_EXPLORE)?
+        };
+
+        e2e_credentials(&sign_in, until)
+    }
+
     /// Ends a turn's use of its copy (`hand_back`).
     fn give_back(&self, home: &Path) {
         let _guard = lock(&self.copies);
@@ -488,6 +512,95 @@ impl Drop for Lease {
             lent.swap_remove(index);
         }
     }
+}
+
+/// The value of `E2E_OAUTH_CREDENTIALS` for an exploration on the person's sign-in (TEAM-134), and
+/// the access token in it: both are kept from the job's log (`Session::masked`). Never written to a
+/// file. Its `Debug` shows neither.
+#[derive(Clone, PartialEq, Eq)]
+pub struct E2eCredentials {
+    pub value: String,
+    pub access: String,
+}
+
+impl std::fmt::Debug for E2eCredentials {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("E2eCredentials(***)")
+    }
+}
+
+/// A Codex `auth.json` with a ChatGPT sign-in as e2e's `oauth.json` holds a ChatGPT login, the one
+/// entry "openai" (`dist/oauth/providers/openai.js` of e2e 0.26: `toCredentials`, and `isCredentials`
+/// of `store.js`, which drops an entry without a string `access` and `refresh` and a number
+/// `expires`): `access` the access token; `refresh` empty and `expires` 0, so that e2e never renews
+/// it, since a renewal would spend the refresh token the app keeps (Codex replaces it with each
+/// renewal and refuses a spent one for good), and e2e keeps a renewal of a login from the
+/// environment in that process alone; `accountId` the account (`tokens.account_id`, else the access
+/// token's `chatgpt_account_id`); `residency` the access token's `chatgpt_compute_residency` unless
+/// it is "no_constraint", as e2e's own login takes it. Refused when the access token is missing, or
+/// says it expires before `until` (seconds since the epoch). One whose expiry cannot be read is
+/// handed as it is: e2e then ends at the first answer that refuses it.
+pub fn e2e_credentials(auth: &[u8], until: i64) -> Result<E2eCredentials, String> {
+    let stored: Value = serde_json::from_slice(auth).map_err(|_| NOT_SIGNED_IN_TO_EXPLORE.to_string())?;
+    let tokens = &stored["tokens"];
+    let access = tokens["access_token"].as_str().map(str::trim).filter(|token| !token.is_empty()).ok_or(EXPIRES_TOO_SOON)?;
+    let claims = jwt_claims(access).unwrap_or(Value::Null);
+    let auth_claim = &claims[AUTH_CLAIM];
+    let expires = claims["exp"].as_i64().or_else(|| claims["exp"].as_f64().map(|exp| exp as i64));
+
+    if expires.is_some_and(|expires| expires <= until) {
+        return Err(EXPIRES_TOO_SOON.to_string());
+    }
+
+    let text = |value: &Value| value.as_str().map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
+    let account = text(&tokens["account_id"]).or_else(|| text(&auth_claim["chatgpt_account_id"])).or_else(|| text(&claims["chatgpt_account_id"]));
+    let residency = text(&auth_claim["chatgpt_compute_residency"]).or_else(|| text(&claims["chatgpt_compute_residency"])).filter(|residency| residency != "no_constraint");
+    let mut login = serde_json::json!({ "access": access, "refresh": "", "expires": 0 });
+
+    if let Some(account) = account {
+        login["accountId"] = Value::String(account);
+    }
+
+    if let Some(residency) = residency {
+        login["residency"] = Value::String(residency);
+    }
+
+    Ok(E2eCredentials { value: serde_json::json!({ "openai": login }).to_string(), access: access.to_string() })
+}
+
+/// The claims of a JWT, read without checking its signature (as e2e's `decodeJwtPayload` does): only
+/// for what the token says of itself, never to trust it.
+fn jwt_claims(token: &str) -> Option<Value> {
+    let payload = token.split('.').nth(1)?;
+
+    serde_json::from_slice(&base64url(payload)?).ok()
+}
+
+/// Base64url (or plain base64), with or without its padding.
+fn base64url(text: &str) -> Option<Vec<u8>> {
+    let (mut bits, mut held, mut bytes) = (0u32, 0u32, Vec::with_capacity(text.len() * 3 / 4));
+
+    for character in text.trim_end_matches('=').bytes() {
+        let value = match character {
+            b'A'..=b'Z' => character - b'A',
+            b'a'..=b'z' => character - b'a' + 26,
+            b'0'..=b'9' => character - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => return None,
+        };
+
+        bits = (bits << 6) | u32::from(value);
+        held += 6;
+
+        if held >= 8 {
+            held -= 8;
+            bytes.push((bits >> held) as u8);
+            bits &= (1 << held) - 1;
+        }
+    }
+
+    Some(bytes)
 }
 
 /// Whether `bytes` are an `auth.json` with a ChatGPT sign-in: its tokens, and no other auth mode
@@ -996,5 +1109,100 @@ mod tests {
         assert!(renewed_later(sign_in("r2", "2026-12-01T10:00:00.5Z", "a").as_bytes(), kept.as_bytes()));
         assert!(!renewed_later(sign_in("r2", "2026-12-01T10:00:00.1Z", "a").as_bytes(), kept.as_bytes()));
         assert!(!renewed_later(kept.as_bytes(), kept.as_bytes()));
+    }
+
+    /// A JWT as a ChatGPT sign-in's tokens look, with these claims and a signature nobody checks.
+    fn jwt(claims: serde_json::Value) -> String {
+        fn encoded(bytes: &[u8]) -> String {
+            const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+            let mut text = String::new();
+
+            for chunk in bytes.chunks(3) {
+                let block = chunk.iter().enumerate().fold(0u32, |block, (index, byte)| block | (u32::from(*byte) << (16 - 8 * index)));
+
+                for index in 0..=chunk.len() {
+                    text.push(ALPHABET[(block >> (18 - 6 * index)) as usize & 63] as char);
+                }
+            }
+
+            text
+        }
+
+        format!("{}.{}.c2lnbmF0dXJl", encoded(br#"{"alg":"RS256","typ":"JWT"}"#), encoded(claims.to_string().as_bytes()))
+    }
+
+    fn codex_auth(access: &str, account: Option<&str>) -> Vec<u8> {
+        serde_json::json!({
+            "auth_mode": "chatgpt", "OPENAI_API_KEY": null, "last_refresh": "2026-12-01T10:00:00Z",
+            "tokens": { "id_token": jwt(serde_json::json!({ "exp": 1 })), "access_token": access, "refresh_token": "refresh-never-handed-0001", "account_id": account },
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn a_codex_sign_in_becomes_e2es_chatgpt_login_with_the_access_token_alone() {
+        // Codex's access token: 240 hours, the account and the residency nested in the auth claim.
+        let access = jwt(serde_json::json!({ "exp": 2_000_000_000, "iat": 1_999_136_000,
+            AUTH_CLAIM: { "chatgpt_account_id": "acct-from-claim", "chatgpt_compute_residency": "eu" } }));
+        let handed = e2e_credentials(&codex_auth(&access, Some("acct-1")), 1_999_000_000).unwrap();
+        let value: Value = serde_json::from_str(&handed.value).unwrap();
+
+        assert_eq!(value, serde_json::json!({ "openai": { "access": access, "refresh": "", "expires": 0, "accountId": "acct-1", "residency": "eu" } }));
+        assert_eq!(handed.access, access);
+        // Nothing else of the sign-in: no refresh token, no id token.
+        assert!(!handed.value.contains("refresh-never-handed") && !handed.value.contains("id_token"), "{}", handed.value);
+        assert_eq!(format!("{handed:?}"), "E2eCredentials(***)");
+
+        // No account in the file: the access token's; "no_constraint" is no residency, as e2e takes it.
+        let access = jwt(serde_json::json!({ "exp": 2_000_000_000, AUTH_CLAIM: { "chatgpt_account_id": "acct-from-claim", "chatgpt_compute_residency": "no_constraint" } }));
+        let value: Value = serde_json::from_str(&e2e_credentials(&codex_auth(&access, None), 0).unwrap().value).unwrap();
+        assert_eq!(value["openai"], serde_json::json!({ "access": access, "refresh": "", "expires": 0, "accountId": "acct-from-claim" }));
+
+        // A token whose claims cannot be read is handed as it is: nothing says it runs out.
+        let value: Value = serde_json::from_str(&e2e_credentials(&codex_auth("opaque-token", Some("a")), 0).unwrap().value).unwrap();
+        assert_eq!(value["openai"], serde_json::json!({ "access": "opaque-token", "refresh": "", "expires": 0, "accountId": "a" }));
+    }
+
+    #[test]
+    fn a_codex_sign_in_that_runs_out_before_the_exploration_would_end_is_not_handed() {
+        let access = jwt(serde_json::json!({ "exp": 2_000_000_000 }));
+
+        assert!(e2e_credentials(&codex_auth(&access, Some("a")), 1_999_999_999).is_ok());
+        assert_eq!(e2e_credentials(&codex_auth(&access, Some("a")), 2_000_000_000).unwrap_err(), EXPIRES_TOO_SOON);
+        assert_eq!(e2e_credentials(&codex_auth(&access, Some("a")), 2_100_000_000).unwrap_err(), EXPIRES_TOO_SOON);
+        // A sign-in with no access token at all has nothing to hand.
+        assert_eq!(e2e_credentials(&codex_auth("", Some("a")), 0).unwrap_err(), EXPIRES_TOO_SOON);
+        assert_eq!(e2e_credentials(b"not json", 0).unwrap_err(), NOT_SIGNED_IN_TO_EXPLORE);
+    }
+
+    #[test]
+    fn an_exploration_reads_the_apps_sign_in_as_it_is_and_lends_nothing() {
+        let folder = Folder::new("explore");
+        let codex = signed_in(&folder);
+        let access = jwt(serde_json::json!({ "exp": 2_000_000_000 }));
+
+        std::fs::write(codex.home().join(AUTH_FILE), codex_auth(&access, Some("acct-1"))).unwrap();
+        let before = std::fs::read(codex.home().join(AUTH_FILE)).unwrap();
+        let handed = codex.e2e_credentials(1_900_000_000).unwrap();
+
+        assert_eq!(handed.access, access);
+        // Read, not lent: no turn waits for it, and the app's file is as it was.
+        assert!(!codex.lent());
+        assert_eq!(std::fs::read(codex.home().join(AUTH_FILE)).unwrap(), before);
+        assert_eq!(codex.e2e_credentials(2_000_000_000).unwrap_err(), EXPIRES_TOO_SOON);
+
+        codex.sign_out().unwrap();
+        assert_eq!(codex.e2e_credentials(0).unwrap_err(), NOT_SIGNED_IN_TO_EXPLORE);
+    }
+
+    #[test]
+    fn base64url_reads_what_jwts_hold_with_or_without_padding() {
+        assert_eq!(base64url("eyJhIjoxfQ").unwrap(), br#"{"a":1}"#);
+        assert_eq!(base64url("eyJhIjoxfQ==").unwrap(), br#"{"a":1}"#);
+        assert_eq!(base64url("-_-_").unwrap(), vec![0xfb, 0xff, 0xbf]);
+        assert_eq!(base64url("+/+/").unwrap(), vec![0xfb, 0xff, 0xbf]);
+        assert!(base64url("a.b").is_none());
+        assert_eq!(base64url("").unwrap(), Vec::<u8>::new());
     }
 }

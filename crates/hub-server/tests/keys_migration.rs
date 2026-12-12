@@ -114,9 +114,12 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
     }
 
     // The scaffold a `scenarios` job was handed, and a runner that found the repository's suite
-    // after all (TEAM-63), the columns before those of TEAM-29 and TEAM-133: none for what was there.
+    // after all (TEAM-63), the columns before those of TEAM-29, TEAM-133 and TEAM-134: none for what
+    // was there.
     for row in dump.get_mut("e2e_job").into_iter().flatten() {
-        // An exploration's budgets (TEAM-133), the last two: e2e's defaults.
+        // Whose model an exploration runs on (TEAM-134), the last: the organization's, as before.
+        assert_eq!(row.pop().as_deref(), Some("NULL"), "e2e_job: model_source is empty: {row:?}");
+        // An exploration's budgets (TEAM-133), the two before: e2e's defaults.
         assert_eq!(row.pop().as_deref(), Some("NULL"), "e2e_job: timeout_ms is empty: {row:?}");
         assert_eq!(row.pop().as_deref(), Some("NULL"), "e2e_job: max_steps is empty: {row:?}");
         // What the next exploration starts with (TEAM-29), the two before: none handed, none refused.

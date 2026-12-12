@@ -146,6 +146,7 @@ async fn the_desktop_offers_codex_on_the_persons_sign_in_only_while_they_are_sig
     let (bench, hub, _repo, _tools) = desktop("codex-announce").await;
 
     let before = announced(&bench, &hub).await;
+    assert!(!bench.desktop.core().job_identity().unwrap().codex_sign_in);
 
     assert!(before.contains(&"codex".to_string()) && !before.contains(&"codex-login".to_string()), "{before:?}");
     assert!(!bench.desktop.run(|core| Ok(core.codex_sign_in())).await.unwrap().signed_in);
@@ -153,6 +154,8 @@ async fn the_desktop_offers_codex_on_the_persons_sign_in_only_while_they_are_sig
     sign_in(&bench).await;
 
     assert!(announced(&bench, &hub).await.contains(&"codex-login".to_string()));
+    // Its test-job claims say from then on that it explores on the sign-in (TEAM-134).
+    assert!(bench.desktop.core().job_identity().unwrap().codex_sign_in);
     // Signed in in the app's own Codex folder, closed to everyone but its owner.
     assert_eq!(std::fs::metadata(login_home(&bench)).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(std::fs::metadata(login_home(&bench).join(AUTH_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
@@ -161,6 +164,7 @@ async fn the_desktop_offers_codex_on_the_persons_sign_in_only_while_they_are_sig
 
     assert!(!out.signed_in);
     assert!(!announced(&bench, &hub).await.contains(&"codex-login".to_string()));
+    assert!(!bench.desktop.core().job_identity().unwrap().codex_sign_in);
 }
 
 #[tokio::test(flavor = "multi_thread")]

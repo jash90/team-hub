@@ -2242,6 +2242,7 @@ impl Core {
                 pinned_only: false,
                 shared: headless.shared,
                 engines,
+                codex_sign_in: false,
             });
         }
 
@@ -2250,8 +2251,11 @@ impl Core {
         projects.sort();
         projects.dedup();
 
-        // Codex on the person's own sign-in only while they are signed in (TEAM-100).
-        engines.retain(|engine| engine != policy::CODEX_LOGIN_ENGINE || self.codex_sign_in.as_ref().is_some_and(|sign_in| sign_in.signed_in()));
+        // Codex on the person's own sign-in only while they are signed in (TEAM-100); so are
+        // explorations on it (TEAM-134).
+        let codex_sign_in = self.codex_sign_in.as_ref().is_some_and(|sign_in| sign_in.signed_in());
+
+        engines.retain(|engine| engine != policy::CODEX_LOGIN_ENGINE || codex_sign_in);
 
         Ok(RunnerIdentity {
             id: settings.runner_id,
@@ -2263,6 +2267,7 @@ impl Core {
             pinned_only: false,
             shared: false,
             engines: engines.into_iter().map(AnnouncedEngine::Id).collect(),
+            codex_sign_in,
         })
     }
 
@@ -3372,7 +3377,8 @@ impl Desktop {
             codex_sign_in: codex_sign_in.clone(),
         };
         let is_headless = options.headless.is_some();
-        let job_options = JobOptions::for_desktop(&options.paths, sandbox);
+        // An exploration the person asks for on their Codex sign-in explores on it (TEAM-134).
+        let job_options = JobOptions { codex_sign_in: codex_sign_in.clone(), ..JobOptions::for_desktop(&options.paths, sandbox) };
         let headless = options.headless.map(|headless| HeadlessState {
             shared: headless.shared,
             keys: Mutex::new(HashMap::new()),

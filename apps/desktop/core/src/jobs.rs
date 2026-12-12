@@ -22,6 +22,7 @@ use tokio::time::Instant;
 
 use crate::api::HubClient;
 use crate::app::Core;
+use crate::codex_login::{CodexSignIn, E2eCredentials};
 use crate::config::Paths;
 use crate::error::{CoreError, CoreResult};
 use crate::git;
@@ -78,6 +79,23 @@ const MAX_SCENARIO_BYTES: usize = 1024 * 1024;
 /// The environment variable of `e2e explore` that holds the organization's model key, and only
 /// that process's (docs/e2e-jobs.md → "Exploring the app").
 pub const MODEL_KEY_VARIABLE: &str = "TEAM_HUB_MODEL_KEY";
+/// The environment variable of `e2e explore` that holds the requester's own Codex (ChatGPT) sign-in
+/// as e2e's credentials (`E2eCredentials`), and only that process's, for an exploration on it
+/// (TEAM-134, docs/e2e-jobs.md → "The model and its key"): e2e reads it in place of its `oauth.json`.
+pub const OAUTH_CREDENTIALS_VARIABLE: &str = "E2E_OAUTH_CREDENTIALS";
+/// The name the config of an exploration on the requester's Codex sign-in registers the sign-in's
+/// access token under, as one of the run's e2e secrets, so that e2e redacts it from the start.
+pub const CODEX_ACCESS_SECRET: &str = "TEAM_HUB_CODEX_ACCESS_TOKEN";
+/// The model an exploration on the requester's Codex sign-in takes when it names none (the server's
+/// `hub_mod_e2e::jobs::DEFAULT_CODEX_MODEL`).
+pub const DEFAULT_CODEX_MODEL: &str = "gpt-6.3-astra";
+/// The packages `chatgpt()` of e2e needs: `ai` for e2e's agent, and `@ai-sdk/openai`, which
+/// `e2e/oauth/chatgpt` imports itself, so that it has to be found from e2e's own folder.
+const CODEX_LOGIN_PACKAGES: [&str; 2] = ["ai", "@ai-sdk/openai"];
+/// What an exploration's config prints when the suite's e2e has no `e2e/oauth/chatgpt`.
+const NO_CHATGPT_SAID: &str = "[runner] The suite's e2e has no e2e/oauth/chatgpt, which exploring on a Codex sign-in needs";
+/// Why such an exploration then failed.
+pub const NO_CHATGPT: &str = "Exploring on a Codex sign-in needs an e2e in the suite that has e2e/oauth/chatgpt (0.25 or newer).";
 /// The AI SDK packages an exploration with the organization's model needs: `ai`, which e2e itself
 /// loads for its built-in agent, and the provider package each model is built with
 /// (`JobModel::package`): `@ai-sdk/anthropic` for "messages", `@ai-sdk/openai` for OpenAI (its
@@ -146,6 +164,14 @@ pub struct TestJob {
     /// The session an exploration starts signed in as (`e2e explore --session`).
     #[serde(default)]
     pub session: Option<String>,
+    /// The model an exploration asked for: the organization's (whose model goes with the claim), or,
+    /// with `model_source` "codex-login", the Codex model it explores with on its requester's sign-in.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// "codex-login": an exploration on its requester's own Codex (ChatGPT) sign-in, which this desktop
+    /// app holds (TEAM-134); none: the organization's model, or the suite's own.
+    #[serde(default)]
+    pub model_source: Option<String>,
     /// The steps an exploration takes at most (`e2e explore --max-steps`, 1 to 100, TEAM-133); none:
     /// e2e's default, 8.
     #[serde(default)]
@@ -188,6 +214,11 @@ impl TestJob {
     /// team-hub's own suite (`scenario-run`, TEAM-84).
     pub fn runs_scenario(&self) -> bool {
         self.kind == "scenario-run"
+    }
+
+    /// An exploration on its requester's own Codex (ChatGPT) sign-in (TEAM-134).
+    pub fn on_codex_login(&self) -> bool {
+        self.explores() && self.model_source.as_deref() == Some(crate::codex_login::ENGINE)
     }
 
     /// Its tests or exploration take agent steps: the organization's model goes with it.
@@ -518,6 +549,42 @@ impl JobModel {
     }
 }
 
+/// An exploration on its requester's own Codex (ChatGPT) sign-in (TEAM-134): the Codex model it asked
+/// for, and the sign-in as e2e takes it, read from this desktop app's when the job was claimed. The
+/// sign-in goes into the environment of `e2e explore` alone (`OAUTH_CREDENTIALS_VARIABLE`), never into
+/// a file, and never shows in the log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodexLoginModel {
+    pub model: String,
+    pub credentials: E2eCredentials,
+}
+
+/// The model a config of the runner's builds for a suite that brings none: the organization's, with
+/// its key, or a Codex model on the requester's own sign-in (TEAM-134), `chatgpt(model)` of e2e.
+#[derive(Debug, Clone, Copy)]
+enum Built<'a> {
+    Org(&'a JobModel),
+    CodexLogin(&'a str),
+}
+
+impl<'a> Built<'a> {
+    /// The organization's model, which every other job than an exploration on a sign-in takes.
+    fn org(self) -> Option<&'a JobModel> {
+        match self {
+            Self::Org(model) => Some(model),
+            Self::CodexLogin(_) => None,
+        }
+    }
+
+    /// Whether this runner can build it.
+    fn is_known(self) -> bool {
+        match self {
+            Self::Org(model) => model.is_known(),
+            Self::CodexLogin(_) => true,
+        }
+    }
+}
+
 /// `PATCH /jobs/{id}`: only what is set is sent.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct JobPatch {
@@ -609,6 +676,9 @@ pub struct JobOptions {
     /// the disk read-only, write only in the job's own folder and the browsers' folder, and
     /// are shown nothing of these folders (credentials, the app's own state).
     pub hidden: Option<Vec<PathBuf>>,
+    /// The person's Codex (ChatGPT) sign-in, on the desktop app: an exploration they asked for on it
+    /// explores on it (TEAM-134). None on a runner nobody sits at, which never has one.
+    pub codex_sign_in: Option<Arc<CodexSignIn>>,
 }
 
 impl JobOptions {
@@ -621,6 +691,7 @@ impl JobOptions {
             idle_every: Duration::from_secs(10),
             minute: Duration::from_secs(60),
             hidden: None,
+            codex_sign_in: None,
         }
     }
 
@@ -681,6 +752,8 @@ struct Session {
     unknown_command: bool,
     /// The suite's e2e did not know `--max-steps` or `--timeout` (TEAM-133).
     unknown_budget: bool,
+    /// The config said the suite's e2e has no `e2e/oauth/chatgpt` (TEAM-134, `NO_CHATGPT_SAID`).
+    no_chatgpt: bool,
     /// The organization's model went with the job, but the suite's own runs: its model could not
     /// be added, or the config said the suite brings one. Every word to the server says so, so
     /// that the job costs the key nothing.
@@ -722,6 +795,10 @@ impl Session {
 
             if said == SUITE_MODEL_SAID {
                 self.suite_model = true;
+            }
+
+            if said == NO_CHATGPT_SAID {
+                self.no_chatgpt = true;
             }
 
             if said == BRIEF_NOT_HANDED_SAID {
@@ -922,10 +999,12 @@ fn reap_leftovers(groups: &[u32], user: &JobUser) {
 fn reap_leftovers(_groups: &[u32], _user: &JobUser) {}
 
 /// What a claim hands with a job beside its settings: the organization's model, the tests a
-/// `scenarios` job verifies, and team-hub's own suite.
+/// `scenarios` job verifies, and team-hub's own suite; and what the runner adds of its own for an
+/// exploration on its requester's Codex sign-in (TEAM-134).
 #[derive(Clone, Copy)]
 struct Handed<'a> {
     model: Option<&'a JobModel>,
+    codex_login: Option<&'a CodexLoginModel>,
     scenarios: Option<&'a JobScenarios>,
     scaffold: Option<&'a JobScaffold>,
     test_files: &'a [JobTestFile],
@@ -1032,6 +1111,8 @@ impl JobRunner {
         let work = credentials.map(|keys| keys.git());
         let folder = self.options.folders.jobs.join(job.id.to_string());
         let (timeout_minutes, explore_minutes) = job_minutes(&job, settings.timeout_minutes);
+        // An exploration on its requester's Codex sign-in takes it now, or fails before anything runs.
+        let codex_login = job.on_codex_login().then(|| self.codex_login_model(&job, timeout_minutes));
         let mut session = Session {
             id: job.id,
             step: "cloning",
@@ -1046,18 +1127,33 @@ impl JobRunner {
             said: None,
             unknown_command: false,
             unknown_budget: false,
+            no_chatgpt: false,
             suite_model: false,
             repo_suite: false,
             brief_dropped: false,
         };
+
+        // The sign-in, whole and its access token alone, is kept from the log: the whole first, which
+        // holds the token.
+        if let Some(Ok(login)) = &codex_login {
+            session.masked.splice(0..0, [login.credentials.value.clone(), login.credentials.access.clone()]);
+        }
 
         say(&match job.has_repository() {
             true => format!("Test job {} for {}: {} at {}", job.id, job.project_key, job.repo, job.reference),
             false => format!("Test job {} for {}: the app alone, no repository", job.id, job.project_key),
         });
 
-        let handed = Handed { model: model.as_ref(), scenarios: scenarios.as_ref(), scaffold: scaffold.as_ref(), test_files: &test_files, brief: brief.as_deref() };
-        let outcome = self.carry_out(&job, &settings, work, handed, &folder, &mut session, stop).await;
+        let outcome = match &codex_login {
+            Some(Err(reason)) => Err(Failure::because(reason.clone())),
+            _ => {
+                let codex_login = codex_login.as_ref().and_then(|login| login.as_ref().ok());
+                let handed =
+                    Handed { model: model.as_ref(), codex_login, scenarios: scenarios.as_ref(), scaffold: scaffold.as_ref(), test_files: &test_files, brief: brief.as_deref() };
+
+                self.carry_out(&job, &settings, work, handed, &folder, &mut session, stop).await
+            }
+        };
         let error = outcome.as_ref().err().map(Failure::text);
 
         if let Some(error) = &error {
@@ -1085,6 +1181,18 @@ impl JobRunner {
         .await;
 
         Ok(true)
+    }
+
+    /// The model an exploration on its requester's own Codex sign-in explores with (TEAM-134): the
+    /// Codex model it asked for, and this desktop app's sign-in as e2e takes it, when its access token
+    /// lasts past the job's `minutes` from now. Err, with why for the person, when there is none (a
+    /// runner nobody sits at never has one) or it runs out before then.
+    fn codex_login_model(&self, job: &TestJob, minutes: u64) -> Result<CodexLoginModel, String> {
+        let sign_in = self.options.codex_sign_in.as_ref().ok_or(crate::codex_login::NOT_SIGNED_IN_TO_EXPLORE)?;
+        let until = chrono::Utc::now().timestamp().saturating_add(i64::try_from(minutes.saturating_mul(60)).unwrap_or(i64::MAX));
+        let model = job.model.as_deref().map(str::trim).filter(|model| !model.is_empty()).unwrap_or(DEFAULT_CODEX_MODEL).to_string();
+
+        Ok(CodexLoginModel { model, credentials: sign_in.e2e_credentials(until)? })
     }
 
     /// Tells the server which step the job is at; refuses to go on when it was cancelled.
@@ -1231,19 +1339,19 @@ impl JobRunner {
     /// repository has none or there is no repository: made in the job's folder beside the checkout
     /// from the `scaffold` the server handed, with the runner's own packages of `SUITE_PACKAGES`
     /// (installed once for the runner and linked as its `node_modules`) and the browser. Nothing of
-    /// the repository is installed or run. It brings no model of its own: the organization's is
-    /// taken as it is.
+    /// the repository is installed or run. It brings no model of its own: the organization's, or the
+    /// requester's Codex model on their sign-in (TEAM-134), is taken as it is.
     #[allow(clippy::too_many_arguments)]
     async fn own_suite<'a>(
         &self,
         job: &TestJob,
         scaffold: &JobScaffold,
-        model: Option<&'a JobModel>,
+        model: Option<Built<'a>>,
         folder: &Path,
         owner: Option<(u32, u32)>,
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
-    ) -> Result<(Place, Option<&'a JobModel>), Failure> {
+    ) -> Result<(Place, Option<Built<'a>>), Failure> {
         let (dir, files) = checked_scaffold(scaffold).map_err(Failure::Because)?;
 
         // The tests made from an exploration bring the suite into the repository with them: nothing
@@ -1294,7 +1402,8 @@ impl JobRunner {
 
         let model = match model {
             Some(model) if model.is_known() => Some(model),
-            Some(model) => {
+            Some(Built::CodexLogin(_)) => None,
+            Some(Built::Org(model)) => {
                 session.push(&format!("[runner] The organization's model speaks \"{}\", which this runner does not know; update it. team-hub's own suite has no model of its own.", model.wire));
                 // The key went with the job, but no model of it runs: it costs the key nothing.
                 session.suite_model = true;
@@ -1359,7 +1468,10 @@ impl JobRunner {
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<(), Failure> {
-        let Handed { model, scenarios, scaffold, test_files, brief } = handed;
+        let Handed { model, codex_login, scenarios, scaffold, test_files, brief } = handed;
+        // What the suite is to explore with when it brings no model: the requester's Codex model on
+        // their sign-in (TEAM-134), else the organization's.
+        let wanted = codex_login.map(|login| Built::CodexLogin(&login.model)).or(model.map(Built::Org));
 
         if let JobUser::Missing { name } = &self.options.user {
             return Err(Failure::because(format!(
@@ -1406,7 +1518,7 @@ impl JobRunner {
                     self.step(session, "installing", false).await?;
                 }
 
-                self.own_suite(job, scaffold, model, folder, owner, session, stop).await?
+                self.own_suite(job, scaffold, wanted, folder, owner, session, stop).await?
             }
             Some(picked) => {
                 // Handed team-hub's own suite, the job runs in the repository's: the server hears it
@@ -1429,7 +1541,7 @@ impl JobRunner {
                 // adding its packages is part of installing, and the server hears with that step
                 // when the suite's own model is used instead.
                 let model = match job.takes_model() {
-                    true => self.organization_model(session, stop, folder, &picked.dir, model, owner).await?,
+                    true => self.organization_model(session, stop, folder, &picked.dir, wanted, owner).await?,
                     false => None,
                 };
                 let place = Place { below: Path::new("src").join(&picked.dir), config: picked.config.clone(), dir: picked.dir.clone(), own: false };
@@ -1441,11 +1553,12 @@ impl JobRunner {
 
         // 3. The suite, recording as the job asks; or the exploration, with a config of its own
         // that opens the address it was asked for.
-        // What only the command of the job gets in its environment: an exploration's model key.
+        // What only the command of the job gets in its environment: an exploration's model key, or the
+        // requester's Codex sign-in.
         let mut only_for_it: BTreeMap<String, String> = BTreeMap::new();
 
         if job.verifies_scenarios() {
-            return self.verify_scenarios(job, scenarios, folder, &place, model, owner, session, stop).await;
+            return self.verify_scenarios(job, scenarios, folder, &place, model.and_then(Built::org), owner, session, stop).await;
         }
 
         let (command, output, arguments) = if job.runs_scenario() {
@@ -1459,6 +1572,8 @@ impl JobRunner {
             // come fails the job here, with nothing run.
             self.fetch_test_files(job, test_files, folder, &place, owner, session).await?;
             self.step(session, "running", false).await?;
+
+            let model = model.and_then(Built::org);
 
             if let Some(model) = model {
                 only_for_it.insert(MODEL_KEY_VARIABLE.to_string(), model.api_key.clone());
@@ -1475,14 +1590,23 @@ impl JobRunner {
             let app_url = job.app_url.as_deref().filter(|url| !url.trim().is_empty()).ok_or_else(|| Failure::because("The job names no address of an app to explore."))?;
             let arguments = explore_arguments(job).map_err(Failure::Because)?;
 
-            if let Some(model) = model {
-                only_for_it.insert(MODEL_KEY_VARIABLE.to_string(), model.api_key.clone());
+            match (model, codex_login) {
+                (Some(Built::Org(model)), _) => {
+                    only_for_it.insert(MODEL_KEY_VARIABLE.to_string(), model.api_key.clone());
+                }
+                // The sign-in whenever its model could be built (its packages were added), as the organization's
+                // key: the config decides when it loads whether the suite's own model wins, so a suite that
+                // brings one still has the sign-in in its environment (docs/e2e-jobs.md).
+                (Some(Built::CodexLogin(_)), Some(login)) => {
+                    only_for_it.insert(OAUTH_CREDENTIALS_VARIABLE.to_string(), login.credentials.value.clone());
+                }
+                _ => {}
             }
 
             // Into `suite`, by way of the job's folder.
             let brief = brief.filter(|brief| !brief.trim().is_empty());
 
-            write_below(folder, &place.below, EXPLORE_CONFIG, explore_config(&place.config, app_url, job.id, model, brief).as_bytes(), owner)
+            write_below(folder, &place.below, EXPLORE_CONFIG, team_hub_config(&place.config, Purpose::Explore(app_url, brief), job.id, model).as_bytes(), owner)
                 .map_err(|error| Failure::because(format!("The config of the exploration could not be written: {error}")))?;
             session.push(&match place.own {
                 true => format!("[runner] Exploring {app_url} with {EXPLORE_CONFIG} (team-hub's own suite pointed at it)"),
@@ -1529,7 +1653,12 @@ impl JobRunner {
 
         let (core, wanted, results) = (Arc::clone(&self.core), job.clone(), suite.join(&output).join("results"));
         let shown = Path::new(&place.shown()).join(&output).join(REPORT_FILE).display().to_string();
-        let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command, unknown_budget: session.unknown_budget };
+        let said = Said {
+            error_line: session.said.clone(),
+            unknown_command: session.unknown_command,
+            unknown_budget: session.unknown_budget,
+            no_chatgpt: session.no_chatgpt,
+        };
         let sent = tokio::task::spawn_blocking(move || send_results(&core, &wanted, &report, &results, &shown, command, ended, &said)).await;
 
         match sent {
@@ -1787,30 +1916,38 @@ impl JobRunner {
     }
 
     /// The organization's `model` for an exploration, when it went with the job and this runner can
-    /// build it in the suite of `suite_dir`. Otherwise the suite's own model is used, and when the
-    /// organization's went with the job, the server is told so (`Session::suite_model`).
+    /// build it in the suite of `suite_dir`; or the Codex model of an exploration on its requester's
+    /// sign-in (TEAM-134). Otherwise the suite's own model is used, and when the organization's went
+    /// with the job (or the sign-in was to be used), the server is told so (`Session::suite_model`).
     async fn organization_model<'a>(
         &self,
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
         folder: &Path,
         suite_dir: &str,
-        model: Option<&'a JobModel>,
+        model: Option<Built<'a>>,
         owner: Option<(u32, u32)>,
-    ) -> Result<Option<&'a JobModel>, Failure> {
-        let Some(model) = model else {
+    ) -> Result<Option<Built<'a>>, Failure> {
+        let Some(built) = model else {
             session.push("[runner] Model: the suite's own model (team-hub handed no model key of the organization)");
 
             return Ok(None);
         };
         // Built in the config from packages the suite may not have: the runner's own, linked into
-        // the suite's node_modules for this job.
-        let unusable = match model.is_known() {
-            false => format!("The organization's model speaks \"{}\", which this runner does not know; update it.", model.wire),
-            true => match self.add_model_packages(session, stop, folder, suite_dir, model, owner).await? {
-                Ok(()) => return Ok(Some(model)),
+        // the suite's node_modules for this job (`@ai-sdk/openai` of a Codex model beside e2e, whose
+        // `e2e/oauth/chatgpt` imports it).
+        let unusable = match built {
+            Built::Org(model) if !model.is_known() => format!("The organization's model speaks \"{}\", which this runner does not know; update it.", model.wire),
+            Built::Org(model) => match self.add_model_packages(session, stop, folder, suite_dir, &["ai", model.package()], &[], "the organization's model", owner).await? {
+                Ok(()) => return Ok(Some(built)),
                 Err(reason) => format!("The organization's model could not be added: {reason}"),
             },
+            Built::CodexLogin(_) => {
+                match self.add_model_packages(session, stop, folder, suite_dir, &CODEX_LOGIN_PACKAGES, &["@ai-sdk/openai"], "the model of your Codex sign-in", owner).await? {
+                    Ok(()) => return Ok(Some(built)),
+                    Err(reason) => format!("The model of your Codex sign-in could not be added: {reason}"),
+                }
+            }
         };
 
         session.push(&format!("[runner] {unusable} The suite's own model is used."));
@@ -1823,28 +1960,34 @@ impl JobRunner {
     /// runner's own, installed once, linked where the suite and e2e lack them. Why they could not
     /// be added, as the inner error; the job cancelled, out of time or the runner stopping, as the
     /// outer one.
+    ///
+    /// `wanted` are the packages, those of `from_e2e` among them found from e2e's own folder; `what`
+    /// says in the log what they are for.
+    #[allow(clippy::too_many_arguments)]
     async fn add_model_packages(
         &self,
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
         folder: &Path,
         suite_dir: &str,
-        model: &JobModel,
+        wanted: &[&'static str],
+        from_e2e: &'static [&'static str],
+        what: &str,
         owner: Option<(u32, u32)>,
     ) -> Result<Result<(), String>, Failure> {
-        let packages = match self.model_packages(session, stop, &MODEL_PACKAGES, "the organization's model").await? {
+        let packages = match self.model_packages(session, stop, &MODEL_PACKAGES, what).await? {
             Ok(packages) => packages,
             Err(reason) => return Ok(Err(reason)),
         };
-        let (place, dir, wanted) = (folder.to_path_buf(), suite_dir.to_string(), vec!["ai", model.package()]);
-        let linked = match tokio::task::spawn_blocking(move || link_model_packages(&place, &dir, &packages, &wanted, owner)).await {
+        let (place, dir, wanted) = (folder.to_path_buf(), suite_dir.to_string(), wanted.to_vec());
+        let linked = match tokio::task::spawn_blocking(move || link_packages(&place, &dir, &packages, &wanted, from_e2e, owner)).await {
             Ok(Ok(linked)) => linked,
             Ok(Err(reason)) => return Ok(Err(reason)),
             Err(error) => return Ok(Err(format!("adding the model's packages failed: {error}."))),
         };
 
         if !linked.is_empty() {
-            session.push(&format!("[runner] Added {} for the organization's model: the runner's own, not the suite's, for this job only", linked.join(", ")));
+            session.push(&format!("[runner] Added {} for {what}: the runner's own, not the suite's, for this job only", linked.join(", ")));
         }
 
         Ok(Ok(()))
@@ -2239,21 +2382,31 @@ pub fn explore_arguments(job: &TestJob) -> Result<Vec<String>, String> {
 /// its own keeps it as it is: e2e refuses `system` beside `executor` (`INVALID_CONFIG`). The config
 /// says in the log which it was.
 pub fn explore_config(suite_config: &str, app_url: &str, job_id: i64, model: Option<&JobModel>, brief: Option<&str>) -> String {
-    team_hub_config(suite_config, Purpose::Explore(app_url, brief), job_id, model)
+    team_hub_config(suite_config, Purpose::Explore(app_url, brief), job_id, model.map(Built::Org))
+}
+
+/// The config of an exploration on its requester's own Codex (ChatGPT) sign-in (TEAM-134), as
+/// `explore_config` writes it, with `chatgpt(model)` of e2e (`e2e/oauth/chatgpt`) for a suite that
+/// brings no model of its own. The sign-in is not in the file: e2e reads it from
+/// `OAUTH_CREDENTIALS_VARIABLE`, and the config registers its access token as one of the run's
+/// secrets (`CODEX_ACCESS_SECRET`), also for a suite that brings its own model. A suite whose e2e has no
+/// `e2e/oauth/chatgpt` (one from before 0.25) makes the config say so (`NO_CHATGPT_SAID`) and fail.
+pub fn codex_login_explore_config(suite_config: &str, app_url: &str, job_id: i64, model: &str, brief: Option<&str>) -> String {
+    team_hub_config(suite_config, Purpose::Explore(app_url, brief), job_id, Some(Built::CodexLogin(model)))
 }
 
 /// The config the tests made from an exploration are verified with (docs/e2e-jobs.md → "Scenarios
 /// from an exploration"): the suite's own, as it is, so they run as they will once merged, with the
 /// organization's `model` as for an exploration (`explore_config`) when one went with the job.
 pub fn scenarios_config(suite_config: &str, job_id: i64, model: Option<&JobModel>) -> String {
-    team_hub_config(suite_config, Purpose::Scenarios, job_id, model)
+    team_hub_config(suite_config, Purpose::Scenarios, job_id, model.map(Built::Org))
 }
 
 /// The config a scenario composed in team-hub runs with (docs/e2e-jobs.md → "Running a scenario"):
 /// team-hub's own suite's, as it is (it opens the app from `APP_URL` and registers the secrets the
 /// scenario's steps name), with the organization's `model` as for an exploration (`explore_config`).
 pub fn scenario_run_config(suite_config: &str, job_id: i64, model: Option<&JobModel>) -> String {
-    team_hub_config(suite_config, Purpose::ScenarioRun, job_id, model)
+    team_hub_config(suite_config, Purpose::ScenarioRun, job_id, model.map(Built::Org))
 }
 
 /// What a config of the runner's is for.
@@ -2272,7 +2425,7 @@ enum Purpose<'a> {
 /// own: e2e redacts the key variables of the providers it knows, but not this one, which a key passed
 /// in code is (`docs/reference/security.mdx` → "Provider keys"), so a key that showed on a page or in
 /// a tool result would otherwise reach the report and the trace as it is.
-fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model: Option<&JobModel>) -> String {
+fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model: Option<Built<'_>>) -> String {
     let text = |value: &str| serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
     let base = text(&format!("./{suite_config}"));
     let app_url = match purpose {
@@ -2352,6 +2505,14 @@ fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model:
         return config;
     };
 
+    let model = match model {
+        Built::Org(model) => model,
+        Built::CodexLogin(id) => {
+            config.push_str(&codex_login_model(id, &targets));
+
+            return config;
+        }
+    };
     let id = text(&model.model);
     let built = match model.wire.as_str() {
         "messages" => format!(
@@ -2446,6 +2607,78 @@ fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model:
     ));
 
     config
+}
+
+/// The end of `codex_login_explore_config`: `chatgpt(model)` of e2e for a suite that brings no model
+/// (its own model or executor wins, as over the organization's), and what the log is told of it.
+/// Nothing of the sign-in is written: `chatgpt()` reads it from `OAUTH_CREDENTIALS_VARIABLE` and keeps
+/// no copy on the server (`store: false`). Its access token is registered as one of the run's secrets
+/// (`CODEX_ACCESS_SECRET`), whichever model runs: `chatgpt()` registers it only at its first request,
+/// so without that a suite with a model of its own, or what runs before the first request, would
+/// leave it unredacted in the report and its files.
+fn codex_login_model(model: &str, targets: &str) -> String {
+    let text = |value: &str| serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
+    let said = text(&format!("[runner] Model: chatgpt / {model} (your Codex sign-in)"));
+
+    format!(
+        "\n\
+         // The model of the requester's own Codex (ChatGPT) sign-in, for a suite that brings none: its own model or\n\
+         // executor wins. e2e reads the sign-in from {OAUTH_CREDENTIALS_VARIABLE}; an e2e from before 0.25 has no chatgpt().\n\
+         const own = config.agents?.default;\n\
+         const suiteHasModel = own?.model !== undefined || own?.executor !== undefined;\n\
+         \n\
+         async function codexModel() {{\n\
+         \x20 let chatgpt;\n\
+         \n\
+         \x20 try {{\n\
+         \x20   ({{ chatgpt }} = await import(\"e2e/oauth/chatgpt\"));\n\
+         \x20 }} catch (error) {{\n\
+         \x20   // Node's error for a subpath an exports map leaves out, or, for an e2e without one, for a file not\n\
+         \x20   // there; Bun's names the package e2e, which loaded this config, so is there. Not one about a\n\
+         \x20   // package e2e/oauth/chatgpt itself imports (that names the package, or a path with e2e/dist/oauth).\n\
+         \x20   const message = String(error?.message);\n\
+         \x20   const missing = error?.code === \"ERR_MODULE_NOT_FOUND\" && (/[\\\\/]e2e[\\\\/]oauth[\\\\/]chatgpt\\b/.test(message) || message.includes(\"Cannot find package 'e2e' \"));\n\
+         \n\
+         \x20   if (error?.code === \"ERR_PACKAGE_PATH_NOT_EXPORTED\" || message.includes(\"'e2e/oauth/chatgpt'\") || missing) {{\n\
+         \x20     console.log({});\n\
+         \x20   }}\n\
+         \n\
+         \x20   throw error;\n\
+         \x20 }}\n\
+         \n\
+         \x20 return chatgpt({});\n\
+         }}\n\
+         \n\
+         const agents = suiteHasModel ? config.agents : {{ ...config.agents, default: {{ ...own, model: await codexModel() }} }};\n\
+         \n\
+         // The sign-in's access token is one of the run's secrets, beside the suite's own, so that e2e redacts it\n\
+         // from the start, also when the suite's own model runs: chatgpt() registers it only at its first request.\n\
+         let access;\n\
+         \n\
+         try {{\n\
+         \x20 access = JSON.parse(process.env.{OAUTH_CREDENTIALS_VARIABLE} ?? \"\")?.openai?.access;\n\
+         }} catch {{\n\
+         \x20 access = undefined;\n\
+         }}\n\
+         \n\
+         const secrets = typeof access === \"string\" && [...access].length >= 6 ? {{ ...config.secrets, {CODEX_ACCESS_SECRET}: access }} : config.secrets;\n\
+         \n\
+         // Once, though every process of the run loads the config.\n\
+         if (process.env.TEAM_HUB_MODEL_SAID === undefined) {{\n\
+         \x20 process.env.TEAM_HUB_MODEL_SAID = \"1\";\n\
+         \x20 console.log(suiteHasModel ? {} : {said});\n\
+         }}\n\
+         \n\
+         export default {{\n\
+         \x20 ...config,\n\
+         \x20 agents,\n\
+         \x20 ...(secrets === undefined ? {{}} : {{ secrets }}),\n\
+         {targets}\
+         }};\n",
+        text(NO_CHATGPT_SAID),
+        text(model),
+        text(SUITE_MODEL_SAID),
+    )
 }
 
 /// The folder of `MODEL_PACKAGES` in the runner's folder for them, named after their versions, so
@@ -2610,6 +2843,12 @@ fn readable_by_all(folder: &Path) {
     let _ = folder;
 }
 
+/// `link_packages` with nothing found from e2e's own folder.
+#[cfg(test)]
+fn link_model_packages(folder: &Path, suite_dir: &str, packages: &Path, wanted: &[&str], owner: Option<(u32, u32)>) -> Result<Vec<String>, String> {
+    link_packages(folder, suite_dir, packages, wanted, &[], owner)
+}
+
 /// Makes `wanted` packages (of `MODEL_PACKAGES`) resolvable where they are imported, in the job's
 /// checkout, by a link to each in the runner's `packages` folder where nothing of that name is
 /// found. Node resolves a package from the real path of the file that imports it (links followed)
@@ -2622,7 +2861,11 @@ fn readable_by_all(folder: &Path) {
 /// same one. A link that leads out of the checkout is an error. What the suite has of them is its
 /// own and is left alone; nothing else in the checkout changes, and the links go with the job's
 /// folder. The names linked.
-fn link_model_packages(folder: &Path, suite_dir: &str, packages: &Path, wanted: &[&str], owner: Option<(u32, u32)>) -> Result<Vec<String>, String> {
+///
+/// The packages of `from_e2e` are found from e2e's own folder, as `ai` is from its core's: what e2e
+/// itself imports (`@ai-sdk/openai`, which `e2e/oauth/chatgpt` does, TEAM-134). Where e2e is in the
+/// suite's own node_modules (npm), that is the same folder.
+fn link_packages(folder: &Path, suite_dir: &str, packages: &Path, wanted: &[&str], from_e2e: &[&str], owner: Option<(u32, u32)>) -> Result<Vec<String>, String> {
     let source = folder.join("src");
     let checkout = source.canonicalize().map_err(|error| format!("the checkout could not be read: {error}."))?;
     let mut upward: Vec<PathBuf> = Vec::new();
@@ -2650,18 +2893,23 @@ fn link_model_packages(folder: &Path, suite_dir: &str, packages: &Path, wanted: 
     let e2e = real(&source.join(&upward[root]).join("node_modules/e2e"))?;
     let core = match resolve_from(&checkout, &e2e, "@e2e-dev/core") {
         Some(core) => real(&core)?,
-        None => e2e,
+        None => e2e.clone(),
     };
     let mut linked = Vec::new();
 
     for name in wanted {
-        let below = if *name == "ai" {
-            if resolve_from(&checkout, &core, name).is_some() {
+        let from = match *name {
+            "ai" => Some((&core, "e2e's core")),
+            _ if from_e2e.contains(name) => Some((&e2e, "e2e")),
+            _ => None,
+        };
+        let below = if let Some((from, what)) = from {
+            if resolve_from(&checkout, from, name).is_some() {
                 continue;
             }
 
-            let holder = core.ancestors().find(|dir| dir.file_name() == Some(std::ffi::OsStr::new("node_modules")));
-            let holder = holder.ok_or_else(|| format!("e2e's core, {}, is in no node_modules folder.", shown(&core)))?;
+            let holder = from.ancestors().find(|dir| dir.file_name() == Some(std::ffi::OsStr::new("node_modules")));
+            let holder = holder.ok_or_else(|| format!("{what}, {}, is in no node_modules folder.", shown(from)))?;
 
             Path::new("src").join(holder.strip_prefix(&checkout).unwrap_or(holder))
         } else {
@@ -3007,12 +3255,20 @@ pub struct Said {
     pub unknown_command: bool,
     /// e2e did not know `--max-steps` or `--timeout` (TEAM-133).
     pub unknown_budget: bool,
+    /// The config said the suite's e2e has no `e2e/oauth/chatgpt` (TEAM-134).
+    pub no_chatgpt: bool,
 }
 
-/// Why an exploration left no report, from what its command said: e2e's own error line when it
-/// printed one, that the suite's e2e has no explore command, or none that takes steps or a time
-/// limit, when it said so, else the log.
+/// Why an exploration left no report, from what its command said: that the suite's e2e has no
+/// `e2e/oauth/chatgpt` for an exploration on a Codex sign-in, whatever error line e2e printed of the
+/// config it then could not load (TEAM-134); else e2e's own error line when it printed one, that the
+/// suite's e2e has no explore command, or none that takes steps or a time limit, when it said so,
+/// else the log.
 pub fn no_exploration_report(shown: &str, command: &str, ended: Option<i32>, said: &Said) -> String {
+    if said.no_chatgpt {
+        return NO_CHATGPT.to_string();
+    }
+
     match (&said.error_line, said.unknown_command, said.unknown_budget) {
         (Some(line), _, _) => format!("The exploration left no report at {shown} ({command} ended with {}): {line}", exit_text(ended)),
         (None, true, _) => format!(
@@ -3415,6 +3671,7 @@ mod tests {
             said: None,
             unknown_command: false,
             unknown_budget: false,
+            no_chatgpt: false,
             suite_model: false,
             repo_suite: false,
             brief_dropped: false,
@@ -3428,7 +3685,7 @@ mod tests {
         session.push(" RUN  e2e v0.26.1");
         session.push(&format!("\u{1b}[31m{unavailable}\u{1b}[39m"));
         session.push("CI: true");
-        let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command, unknown_budget: session.unknown_budget };
+        let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command, unknown_budget: session.unknown_budget, no_chatgpt: false };
 
         assert_eq!(said.error_line.as_deref(), Some(unavailable));
         assert_eq!(
@@ -3439,7 +3696,7 @@ mod tests {
         // An e2e without the command: the sentence about the explore command stays.
         let mut older = Session { said: None, ..session };
         older.push("error: unknown command 'explore'");
-        let said = Said { error_line: older.said.clone(), unknown_command: older.unknown_command, unknown_budget: older.unknown_budget };
+        let said = Said { error_line: older.said.clone(), unknown_command: older.unknown_command, unknown_budget: older.unknown_budget, no_chatgpt: false };
         assert!(no_exploration_report("e2e/.e2e/report.json", "e2e explore", Some(1), &said).contains("has the explore command"));
         assert!(!no_exploration_report("x", "e2e explore", Some(1), &Said::default()).contains("explore command"));
 
@@ -3450,6 +3707,7 @@ mod tests {
             error_line: before_budgets.said.clone(),
             unknown_command: before_budgets.unknown_command,
             unknown_budget: before_budgets.unknown_budget,
+            no_chatgpt: before_budgets.no_chatgpt,
         };
         assert_eq!(
             no_exploration_report("e2e/.e2e/report.json", "e2e explore", Some(1), &said),
@@ -3461,6 +3719,103 @@ mod tests {
         before_budgets.unknown_budget = false;
         before_budgets.push("error: unknown option '--headed'");
         assert!(!before_budgets.unknown_budget, "only the budgets' options are told apart");
+
+        // An e2e from before ChatGPT sign-ins (TEAM-134): what the config said wins over the error
+        // line e2e printed of the config it could not load.
+        let mut no_chatgpt = Session { said: None, ..before_budgets };
+        no_chatgpt.push(NO_CHATGPT_SAID);
+        no_chatgpt.push("CONFIG_INVALID: Package subpath './oauth/chatgpt' is not defined by \"exports\" in node_modules/e2e/package.json");
+        assert!(no_chatgpt.no_chatgpt && no_chatgpt.said.is_some());
+        let said = Said { error_line: no_chatgpt.said.clone(), unknown_command: false, unknown_budget: false, no_chatgpt: no_chatgpt.no_chatgpt };
+        assert_eq!(
+            no_exploration_report("e2e/.e2e/report.json", "e2e explore", Some(1), &said),
+            "Exploring on a Codex sign-in needs an e2e in the suite that has e2e/oauth/chatgpt (0.25 or newer)."
+        );
+    }
+
+    #[test]
+    fn an_exploration_on_a_codex_sign_in_builds_chatgpt_in_the_config_and_names_nothing_of_the_sign_in() {
+        let config = codex_login_explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, "gpt-6.3-astra", None);
+
+        // The suite's own model or executor wins, decided when the config loads, as over the organization's.
+        assert!(config.contains("const suiteHasModel = own?.model !== undefined || own?.executor !== undefined;"), "{config}");
+        assert!(config.contains("  ({ chatgpt } = await import(\"e2e/oauth/chatgpt\"));\n"), "{config}");
+        assert!(config.contains("  return chatgpt(\"gpt-6.3-astra\");\n"), "{config}");
+        assert!(config.contains("const agents = suiteHasModel ? config.agents : { ...config.agents, default: { ...own, model: await codexModel() } };"), "{config}");
+        assert!(config.contains("\"[runner] Model: the suite's own model\" : \"[runner] Model: chatgpt / gpt-6.3-astra (your Codex sign-in)\""), "{config}");
+        // An e2e without `e2e/oauth/chatgpt` says so before the config fails to load.
+        assert!(config.contains("error?.code === \"ERR_PACKAGE_PATH_NOT_EXPORTED\""), "{config}");
+        assert!(config.contains(&format!("console.log({});", serde_json::to_string(NO_CHATGPT_SAID).unwrap())), "{config}");
+        // Its first target opens the address, as every exploration's.
+        assert!(
+            config.contains("\n  ...config,\n  agents,\n  ...(secrets === undefined ? {} : { secrets }),\n  targets: [{ ...first, app: { ...first.app, url, command: undefined, readyUrl: undefined } }, ...others],\n};\n"),
+            "{config}"
+        );
+        // An e2e without an exports map fails on the file instead (Bun on the package), which says so too;
+        // a package that e2e/oauth/chatgpt imports itself is missing from e2e/dist/oauth, which does not.
+        assert!(
+            config.contains(r#"const missing = error?.code === "ERR_MODULE_NOT_FOUND" && (/[\\/]e2e[\\/]oauth[\\/]chatgpt\b/.test(message) || message.includes("Cannot find package 'e2e' "));"#),
+            "{config}"
+        );
+        // The sign-in's access token is one of the run's secrets whichever model runs (chatgpt() registers
+        // it only at its first request), read from the environment, never written into the file.
+        assert!(config.contains(&format!("  access = JSON.parse(process.env.{OAUTH_CREDENTIALS_VARIABLE} ?? \"\")?.openai?.access;\n")), "{config}");
+        assert!(
+            config.contains(&format!("const secrets = typeof access === \"string\" && [...access].length >= 6 ? {{ ...config.secrets, {CODEX_ACCESS_SECRET}: access }} : config.secrets;")),
+            "{config}"
+        );
+        assert!(!config.contains(&format!("{OAUTH_CREDENTIALS_VARIABLE}:")), "{config}");
+        // No key of the organization's, no provider options (chatgpt() keeps no copy on the server already).
+        for absent in [MODEL_KEY_VARIABLE, "providerOptions", "createOpenAI", "apiKey"] {
+            assert!(!config.contains(&format!("process.env.{absent}")) && !config.contains(&format!("{absent}:")), "{absent}: {config}");
+        }
+
+        // With the brief of earlier runs, as any exploration's.
+        let briefed = codex_login_explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, "gpt-6.2-sol", Some("Known steps: sign in"));
+        assert!(briefed.contains("const brief = \"Known steps: sign in\";") && briefed.contains("return chatgpt(\"gpt-6.2-sol\");"), "{briefed}");
+    }
+
+    #[test]
+    fn a_job_says_when_it_explores_on_its_requesters_codex_sign_in() {
+        let job: TestJob = serde_json::from_value(json!({
+            "id": 7, "projectKey": "WEB", "kind": "explore", "goal": "g", "model": "gpt-6.3-astra", "modelSource": "codex-login",
+        }))
+        .unwrap();
+        assert!(job.on_codex_login());
+        assert_eq!(job.model.as_deref(), Some("gpt-6.3-astra"));
+
+        // A server from before names none; another kind never explores on it.
+        let before: TestJob = serde_json::from_value(json!({ "id": 7, "projectKey": "WEB", "kind": "explore", "goal": "g" })).unwrap();
+        assert!(!before.on_codex_login());
+        assert!(!TestJob { kind: "scenarios".to_string(), ..job.clone() }.on_codex_login());
+        assert!(!TestJob { model_source: Some("org".to_string()), ..job }.on_codex_login());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn with_pnpm_the_openai_package_of_a_codex_model_is_linked_where_e2e_itself_finds_it() {
+        let root = std::env::temp_dir().join(format!("hub-desktop-link-codex-{}", std::process::id()));
+        let (job, packages) = (root.join("job"), root.join("packages/node_modules"));
+        let store = job.join("src/node_modules/.pnpm");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(store.join("e2e@0.26.1/node_modules/e2e")).unwrap();
+        std::fs::create_dir_all(job.join("src/apps/e2e/node_modules")).unwrap();
+        std::os::unix::fs::symlink("../../../node_modules/.pnpm/e2e@0.26.1/node_modules/e2e", job.join("src/apps/e2e/node_modules/e2e")).unwrap();
+        std::fs::create_dir_all(packages.join("@ai-sdk/openai")).unwrap();
+        std::fs::create_dir_all(packages.join("ai")).unwrap();
+
+        // `e2e/oauth/chatgpt` imports `@ai-sdk/openai` from e2e's own folder in the store, not the suite's.
+        let linked = link_packages(&job, "apps/e2e", &packages, &CODEX_LOGIN_PACKAGES, &["@ai-sdk/openai"], None).unwrap();
+        assert_eq!(linked, vec!["ai", "@ai-sdk/openai"]);
+        assert_eq!(std::fs::read_link(store.join("e2e@0.26.1/node_modules/@ai-sdk/openai")).unwrap(), packages.join("@ai-sdk/openai"));
+        assert!(std::fs::symlink_metadata(job.join("src/apps/e2e/node_modules/@ai-sdk/openai")).is_err());
+        let e2e = store.join("e2e@0.26.1/node_modules/e2e").canonicalize().unwrap();
+        assert!(resolve_from(&job.join("src").canonicalize().unwrap(), &e2e, "@ai-sdk/openai").is_some());
+
+        // Found there already: left alone.
+        assert_eq!(link_packages(&job, "apps/e2e", &packages, &CODEX_LOGIN_PACKAGES, &["@ai-sdk/openai"], None).unwrap(), Vec::<String>::new());
+
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(unix)]
@@ -3995,6 +4350,7 @@ mod tests {
             said: None,
             unknown_command: false,
             unknown_budget: false,
+            no_chatgpt: false,
             suite_model: false,
             repo_suite: false,
             brief_dropped: false,

@@ -725,3 +725,134 @@ async fn a_scheduled_exploration_offers_the_models_of_the_provider_of_exploratio
     assert!(ids.contains(&"gpt-6-luna"), "{options}");
     assert!(!ids.iter().any(|id| id.starts_with("claude")), "{options}");
 }
+
+/// A claim from the member's own desktop app while it holds their Codex (ChatGPT) sign-in (TEAM-134).
+fn codex_claim(runner_id: &str) -> Value {
+    json!({ "runnerId": runner_id, "runnerName": "Daria's laptop", "kinds": ["run", "list", "suites", "explore", "org-model", "explore-codex-login"] })
+}
+
+const NOT_YOUR_DESKTOP: &str =
+    "An exploration on your Codex sign-in goes to your own desktop app: pick it under Where it is carried out, or use the organization's key";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_on_the_requesters_codex_sign_in_hands_nothing_of_the_organizations_and_costs_it_nothing() {
+    let Scene { app, mut admin, mut dev, mut runner } = scene().await;
+    // The organization's key is there, and its month's budget is spent: neither matters to the sign-in.
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "monthlyCapUsd": 0.0, "exploreKeyToRunners": true })).await;
+    assert_eq!(refused(&mut dev, json!({ "kind": "explore", "goal": GOAL })).await.0, StatusCode::CONFLICT);
+    // The desktop app says it is there, signed in to Codex.
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await, Value::Null);
+
+    let job = explore(&mut dev, json!({ "modelSource": "codex-login", "onRunner": "darias-laptop" })).await;
+    let id = job["id"].as_i64().unwrap();
+    // No model named: Codex's default for explorations.
+    assert_eq!((&job["model"], &job["modelSource"], &job["modelProvider"]), (&json!("gpt-6.3-astra"), &json!("codex-login"), &Value::Null), "{job}");
+
+    let claimed = runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await;
+    assert_eq!(claimed["job"]["id"], id);
+    // Present and null: no key of the organization's; the job says what to explore on.
+    assert_eq!(claimed.get("model"), Some(&Value::Null), "{claimed}");
+    assert_eq!((&claimed["job"]["model"], &claimed["job"]["modelSource"], &claimed["job"]["modelProvider"]), (&json!("gpt-6.3-astra"), &json!("codex-login"), &Value::Null));
+    assert!(audited(&app, "secret.handed").is_empty());
+    assert!(!claimed.to_string().contains(KEY));
+
+    // Cancelled while exploring, with no report: nothing is charged.
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+    dev.post(&format!("/api/m/e2e/jobs/{id}/cancel"), json!({})).await;
+    assert_eq!(runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "step": "exploring" })).await["state"], "cancelled");
+    assert_eq!(admin.get("/api/m/agents/settings").await["spentThisMonthUsd"].as_f64(), Some(0.0));
+
+    // One with a model of its own, and a report whose steps used it: still nothing charged.
+    let id = explore(&mut dev, json!({ "modelSource": "codex-login", "model": "gpt-6.2-sol", "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    let claimed = runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await;
+    assert_eq!((claimed["job"]["id"].as_i64(), &claimed["job"]["model"]), (Some(id), &json!("gpt-6.2-sol")));
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+    deliver(&mut runner, id, &report(&[("gpt-6.2-sol", 300_000, 10_000, 0)])).await;
+    let settings = admin.get("/api/m/agents/settings").await;
+    assert_eq!(settings["spentThisMonthUsd"].as_f64(), Some(0.0), "{settings}");
+    let done = dev.get(&format!("/api/m/e2e/jobs/{id}")).await;
+    assert_eq!((&done["job"]["modelSource"], &done["job"]["modelProvider"]), (&json!("codex-login"), &Value::Null), "{done}");
+    assert!(audited(&app, "secret.handed").is_empty());
+
+    // A suite that brings its own model: the job shows the suite's own, as for the organization's.
+    let id = explore(&mut dev, json!({ "modelSource": "codex-login", "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await;
+    let told = runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring", "suiteModel": true })).await;
+    assert_eq!((&told["modelSource"], &told["modelProvider"]), (&Value::Null, &Value::Null), "{told}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_on_the_requesters_codex_sign_in_goes_only_to_their_own_desktop_app_signed_in() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "exploreKeyToRunners": true })).await;
+    let asked = |extra: Value| {
+        let mut body = json!({ "kind": "explore", "goal": GOAL, "modelSource": "codex-login" });
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        body
+    };
+
+    // The member's desktop app, signed in; the same app before it signed in; a service of theirs; the
+    // admin's computer; the team's runner.
+    runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await;
+    runner.post("/api/m/e2e/jobs/claim", claim("darias-other-laptop")).await;
+    runner
+        .post("/api/m/e2e/jobs/claim", json!({ "runnerId": "darias-service", "interactive": false, "kinds": ["run", "explore", "org-model", "explore-codex-login"] }))
+        .await;
+    let admins = admin.post("/api/me/tokens", json!({ "name": "runner" })).await["token"].as_str().unwrap().to_string();
+    let mut admins_runner = Client::new(admin.router.clone());
+    admins_runner.bearer = Some(admins);
+    admins_runner.post("/api/m/e2e/jobs/claim", codex_claim("admins-laptop")).await;
+    admins_runner
+        .post("/api/m/e2e/jobs/claim", json!({ "runnerId": "team-runner", "interactive": false, "shared": true, "kinds": ["run", "explore", "org-model", "explore-codex-login"] }))
+        .await;
+
+    // Left to the queue, or sent to anything but the member's own desktop app: each says so.
+    for (extra, why) in [
+        (json!({}), NOT_YOUR_DESKTOP),
+        (json!({ "onRunner": "admins-laptop" }), NOT_YOUR_DESKTOP),
+        (json!({ "onRunner": "darias-service" }), NOT_YOUR_DESKTOP),
+        (json!({ "onRunner": "team-runner" }), NOT_YOUR_DESKTOP),
+        (json!({ "onRunner": "nobodys-laptop" }), NOT_YOUR_DESKTOP),
+        (json!({ "onRunner": "darias-other-laptop" }), "Your desktop app is not signed in to Codex: sign in under Settings → Codex (an older app: update it first), or use the organization's key"),
+        (json!({ "onRunner": "darias-laptop", "model": "GPT 6" }), "A Codex model is named like gpt-6.3-astra: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter"),
+        (json!({ "onRunner": "darias-laptop", "model": "openai/gpt-6.3-astra" }), "A Codex model is named like gpt-6.3-astra: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter"),
+        (json!({ "onRunner": "darias-laptop", "modelSource": "chatgpt" }), "An exploration runs on the organization's key (\"org\") or on your own Codex sign-in (\"codex-login\")"),
+        (
+            json!({ "onRunner": "darias-laptop", "taskId": 1 }),
+            "A scheduled exploration runs on the organization's key: an exploration on your Codex sign-in is started by you, on your desktop app",
+        ),
+    ] {
+        let (status, message) = refused(&mut dev, asked(extra.clone())).await;
+        assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, why), "{extra}");
+    }
+
+    // Any other kind of job keeps nothing of it.
+    let run = dev.post("/api/m/e2e/projects/WEB/jobs", json!({ "kind": "run", "modelSource": "codex-login", "onRunner": "darias-laptop" })).await;
+    assert_eq!(run["modelSource"], Value::Null, "{run}");
+    dev.post(&format!("/api/m/e2e/jobs/{}/cancel", run["id"]), json!({})).await;
+
+    // Sent to the member's own app, it waits while that app is signed out, and goes to nobody else.
+    let id = explore(&mut dev, json!({ "modelSource": "codex-login", "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await, Value::Null);
+    assert_eq!(admins_runner.post("/api/m/e2e/jobs/claim", codex_claim("admins-laptop")).await, Value::Null);
+    // A service of the member's own that says the same is not their desktop app.
+    let service = json!({ "runnerId": "darias-laptop", "interactive": false, "kinds": ["run", "explore", "org-model", "explore-codex-login"] });
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", service).await, Value::Null);
+    // Signed in again: it takes it.
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await["job"]["id"], id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_on_the_requesters_codex_sign_in_needs_no_runner_that_takes_the_organizations_model() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "exploreKeyToRunners": true })).await;
+    // The member's desktop app signed in to Codex, but saying nothing of the organization's model: the
+    // Codex model it is handed is not the organization's, so neither sending it there nor its claim asks that.
+    let without_org_model = json!({ "runnerId": "darias-laptop", "runnerName": "Daria's laptop", "kinds": ["run", "list", "suites", "explore", "explore-codex-login"] });
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", without_org_model.clone()).await, Value::Null);
+
+    let id = explore(&mut dev, json!({ "modelSource": "codex-login", "model": "gpt-6.2-sol", "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    let claimed = runner.post("/api/m/e2e/jobs/claim", without_org_model).await;
+    assert_eq!((claimed["job"]["id"].as_i64(), &claimed["job"]["model"], &claimed["job"]["modelSource"]), (Some(id), &json!("gpt-6.2-sol"), &json!("codex-login")), "{claimed}");
+    assert_eq!(claimed.get("model"), Some(&Value::Null), "{claimed}");
+}

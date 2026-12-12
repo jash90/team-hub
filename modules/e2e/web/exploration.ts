@@ -296,11 +296,16 @@ export function noRunTab(stored: string): string {
 
 /**
  * What a job's page says of an exploration's model, as a text to translate and its values
- * (`E2eJob.model`, `modelProvider`): the organization's key once a runner was handed it. Until a
- * runner takes the job nothing is decided, since the key goes with the claim; after that, a job
- * with no key went with the suite's own model (or its runner said the suite's own ran instead).
+ * (`E2eJob.model`, `modelProvider`, `modelSource`): the requester's own Codex sign-in when it asked
+ * for that (TEAM-134); the organization's key once a runner was handed it. Until a runner takes the
+ * job nothing is decided, since the key goes with the claim; after that, a job with no key went with
+ * the suite's own model (or its runner said the suite's own ran instead, which also ends the sign-in's).
  */
-export function modelFact(job: { state: string; model: string | null; modelProvider: string | null }): [string, Record<string, string>] {
+export function modelFact(job: { state: string; model: string | null; modelProvider: string | null; modelSource?: string | null }): [string, Record<string, string>] {
+  if (job.modelSource === 'codex-login' && job.model) {
+    return ['{model} (Codex sign-in)', { model: job.model }];
+  }
+
   if (job.modelProvider) {
     return ['{model}, with the organization’s key', { model: job.model ?? '' }];
   }

@@ -384,7 +384,10 @@ computer's processor, memory and disk. The same list and the same work as on the
   Settings → Codex says why (no sandbox, no CLI, another CLI version, or the agent runtime that
   brings the Codex helper is not ready yet). An installed app looks for the Codex helper again
   when its agent runtime has been fetched or placed, so Codex and Codex (ChatGPT) are offered
-  without a restart (TEAM-117).
+  without a restart (TEAM-117). While signed in, the app also explores on the sign-in an
+  exploration you send it on *my Codex (ChatGPT) sign-in* (TEAM-134): `e2e explore` gets the access
+  token alone, never the refresh token, and the suite's code can read it, so explore only a branch
+  whose code you trust (outside the Linux sandbox a job's code can read the sign-in file itself).
 - **My work**, the tracker's start page, lists your runs wherever they are carried out, each
   with its runner's name.
 - **Tests** in the tracker's sidebar is the project's page of test jobs: it starts the suite

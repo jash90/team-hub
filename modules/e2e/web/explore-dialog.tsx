@@ -5,7 +5,9 @@
 // an owner set it in Settings → AI agents (TEAM-27): its runner is handed the provider, the model
 // and the key, unless the suite's own config sets a model of its own. A project needs no repository
 // to explore (TEAM-24): without one, or without an e2e suite in it, the runner explores in
-// team-hub's own suite, which signs in as the project's test accounts.
+// team-hub's own suite, which signs in as the project's test accounts. Sent to the person's own
+// desktop app while it holds their Codex (ChatGPT) sign-in, it can explore on that sign-in instead
+// (TEAM-134): a Codex model on their ChatGPT plan, nothing of the organization's.
 
 import { useState, type FormEvent } from 'react';
 
@@ -40,6 +42,92 @@ export const MINUTES_RANGE = [3, 120] as const;
 export type Budgets = { steps: string; minutes: string };
 
 export const NO_BUDGETS: Budgets = { steps: '', minutes: '' };
+
+/**
+ * The Codex models an exploration on a person's own Codex (ChatGPT) sign-in suggests (TEAM-134), the
+ * first its default; any other id the person's plan serves may be typed.
+ */
+export const CODEX_MODELS = ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna'] as const;
+
+/**
+ * Whether a runner is the person's own desktop app and holds their Codex sign-in: somebody's computer
+ * of theirs, not shared, whose agent work announces Codex on the sign-in (`codex-login`), which the app
+ * does only while it is signed in. The agents run picker's rule for `codex-login` (`onOwnSignIn`).
+ */
+export function codexSignedIn(runner: Runner | null, userId: number): boolean {
+  return (
+    runner !== null &&
+    runner.interactive &&
+    !runner.shared &&
+    runner.userId === userId &&
+    runner.work.some((work) => work.module === 'agents' && work.engines.some((engine) => engine === 'codex-login' || engine.startsWith('codex-login/')))
+  );
+}
+
+/** Whether a Codex model as typed can be sent, as the server takes it; empty: the default. */
+export function codexModelProblem(text: string): string | null {
+  const typed = text.trim();
+
+  return typed === '' || /^[a-z][a-z0-9.-]{0,63}$/.test(typed) ? null : t('A Codex model is named like gpt-6.3-astra: lowercase letters, digits, “.” and “-”, at most 64 characters, starting with a letter.');
+}
+
+/**
+ * What “Start exploring” adds for an exploration on the person's Codex sign-in (TEAM-134): where its
+ * model comes from, and the Codex model typed (its default when empty). Nothing otherwise: the
+ * organization's model, as before.
+ */
+export function codexLoginPayload(onCodexLogin: boolean, model: string): { modelSource?: 'codex-login'; model?: string } {
+  return onCodexLogin ? { modelSource: 'codex-login', model: model.trim() === '' ? CODEX_MODELS[0] : model.trim() } : {};
+}
+
+/**
+ * “Model: the organization’s key / my Codex (ChatGPT) sign-in” (TEAM-134), offered when the job goes
+ * to the person's own desktop app signed in to Codex; with the sign-in, the Codex model, typed or
+ * picked from the suggestions, and what it means: the person's plan, and a token the suite's code
+ * can read.
+ */
+export function CodexLoginFields({ on, model, onChange }: { on: boolean; model: string; onChange: (on: boolean, model: string) => void }) {
+  const issue = codexModelProblem(model);
+
+  return (
+    <>
+      <div className="field" role="radiogroup" aria-label={t('Model')}>
+        <strong>{t('Model')}</strong>
+        <label className="check">
+          <input type="radio" name="e2e-explore-model-source" checked={!on} onChange={() => onChange(false, model)} />
+          <span>{t('the organization’s key')}</span>
+        </label>
+        <label className="check">
+          <input type="radio" name="e2e-explore-model-source" checked={on} onChange={() => onChange(true, model)} />
+          <span>{t('my Codex (ChatGPT) sign-in')}</span>
+        </label>
+      </div>
+      {on && (
+        <Field
+          label={t('Codex model')}
+          hint={
+            issue ??
+            t('It runs on your ChatGPT plan, through your desktop app’s Codex sign-in, and costs the organization nothing. The sign-in’s access token reaches the suite’s code while it explores: explore a branch whose code you trust.')
+          }
+        >
+          <input
+            className="input"
+            list="e2e-codex-models"
+            value={model}
+            placeholder={CODEX_MODELS[0]}
+            aria-label={t('Codex model')}
+            onChange={(event) => onChange(true, event.target.value)}
+          />
+          <datalist id="e2e-codex-models">
+            {CODEX_MODELS.map((id) => (
+              <option key={id} value={id} />
+            ))}
+          </datalist>
+        </Field>
+      )}
+    </>
+  );
+}
 
 /** Whether the project's tests have a repository: without one, an exploration runs in team-hub's own suite. */
 export function hasRepository(settings: E2eSettings): boolean {
@@ -318,22 +406,31 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
   const [budgets, setBudgets] = useState<Budgets>(NO_BUDGETS);
   // The model a member picked; null: the provider's default.
   const [model, setModel] = useState<string | null>(null);
+  // On the person's own Codex sign-in instead (TEAM-134), with the Codex model as typed.
+  const [onCodexLogin, setOnCodexLogin] = useState(false);
+  const [codexModel, setCodexModel] = useState('');
   const [touched, setTouched] = useState(false);
   // Everyone in the organization may read it; a 404 is an instance with AI agents switched off.
   const agents = useRemote(() => api.get<AgentSettings>('/api/m/agents/settings').catch(() => null), []);
   const orgModel = organizationModel(agents.data ?? null);
-  const warning = agents.data === undefined ? null : modelWarning(agents.data);
-  // With the organization's model ready to hand on, the one warning left is a spent budget.
-  const capReached = orgModel !== null && modelWarning(agents.data ?? null) !== null;
   // A runner's id when the job is sent to that one; null leaves it to the queue. Inside the
   // desktop app the computer it runs on comes first, when it explores this project: its runner
   // takes only what is sent to it by default.
   const [onRunner, setOnRunner] = useState<string | null>(hereRunner);
   const [busy, run] = useBusy();
-  const goalIssue = goalProblem(goal);
-  const problem = goalIssue ?? budgetProblem(budgets.steps, STEPS_RANGE) ?? budgetProblem(budgets.minutes, MINUTES_RANGE);
   const { nameable, queueExplores } = explorers(runners.data ?? [], user.id, settings);
   const pinned = nameable.find((runner) => runner.id === onRunner) ?? null;
+  // Only on the person's own desktop app signed in to Codex: picking another runner, or the queue, ends it.
+  const codexOffered = codexSignedIn(pinned, user.id);
+  const codexLogin = codexOffered && onCodexLogin;
+  // The organization's key, its owner's switch and its monthly cap have nothing to do with the sign-in.
+  const warning = agents.data === undefined || codexLogin ? null : modelWarning(agents.data);
+  // With the organization's model ready to hand on, the one warning left is a spent budget.
+  const capReached = !codexLogin && orgModel !== null && modelWarning(agents.data ?? null) !== null;
+  const goalIssue = goalProblem(goal);
+  const problem = goalIssue ?? budgetProblem(budgets.steps, STEPS_RANGE) ?? budgetProblem(budgets.minutes, MINUTES_RANGE);
+  // A Codex model the server would refuse holds the job back too.
+  const blocked = problem ?? (codexLogin ? codexModelProblem(codexModel) : null);
   // Sent once the runners are known, so the job goes where the dialog says it goes.
   const runnersKnown = runners.data !== undefined || runners.error !== null;
 
@@ -341,17 +438,18 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
     event.preventDefault();
     setTouched(true);
 
-    if (problem) {
+    if (blocked) {
       return;
     }
 
     void run(async () => {
       // The model only one a member picked, and only with a key to ask it with: left out, the
-      // provider's default when a runner takes the job, or the suite's own model without a key.
-      const job = await api.post<E2eJob>(
-        `${BASE}/projects/${project.key}/jobs`,
-        explorePayload(goal, pinned?.id ?? null, orgModel ? model : null, session, withoutBrief, budgets),
-      );
+      // provider's default when a runner takes the job, or the suite's own model without a key. On the
+      // person's Codex sign-in, the Codex model instead.
+      const job = await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, {
+        ...explorePayload(goal, pinned?.id ?? null, orgModel && !codexLogin ? model : null, session, withoutBrief, budgets),
+        ...codexLoginPayload(codexLogin, codexModel),
+      });
 
       onClose();
       navigate(jobPath(project.key, job.id));
@@ -365,7 +463,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
       footer={
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button variant="primary" icon="play" type="submit" form="e2e-explore-form" disabled={busy || !runnersKnown || capReached || (touched && problem !== null)}>
+          <Button variant="primary" icon="play" type="submit" form="e2e-explore-form" disabled={busy || !runnersKnown || capReached || (touched && blocked !== null)}>
             {t('Start exploring')}
           </Button>
         </>
@@ -391,7 +489,17 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
         <SessionField settings={settings} value={session} onChange={setSession} />
         <WithoutBriefField value={withoutBrief} onChange={setWithoutBrief} />
         <BudgetFields value={budgets} onChange={setBudgets} />
-        {orgModel && orgModel.models.length > 0 && (
+        {codexOffered && (
+          <CodexLoginFields
+            on={codexLogin}
+            model={codexModel}
+            onChange={(on, typed) => {
+              setOnCodexLogin(on);
+              setCodexModel(typed);
+            }}
+          />
+        )}
+        {!codexLogin && orgModel && orgModel.models.length > 0 && (
           <Field label={t('Model')} hint={t('{provider}, with the organization’s key. A model your suite sets itself is used instead.', { provider: orgModel.provider })}>
             <select className="input" value={model ?? orgModel.defaultModel} aria-label={t('Model')} onChange={(event) => setModel(event.target.value)}>
               {orgModel.models.map((option) => (
@@ -433,6 +541,12 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
           <p className="e2e-hold">
             <Icon name="alert" size={14} />
             {t('No connected runner that takes jobs from the queue can explore an app: an up-to-date desktop app or runner can. The job waits until one connects.')}
+          </p>
+        )}
+        {!pinned && (budgets.steps.trim() !== '' || budgets.minutes.trim() !== '') && (
+          <p className="e2e-hold">
+            <Icon name="alert" size={14} />
+            {t('Steps and a time limit need an up-to-date desktop app or runner: an older one does not take this job, so it waits in the queue until one that can takes it.')}
           </p>
         )}
         {pinned && !pinned.online && (

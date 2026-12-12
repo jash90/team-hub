@@ -17,6 +17,11 @@ const { createElement: h } = await import('react');
 const {
   BudgetFields,
   budgetProblem,
+  CODEX_MODELS,
+  CodexLoginFields,
+  codexLoginPayload,
+  codexModelProblem,
+  codexSignedIn,
   ExploreButton,
   exploreBlocker,
   explorePayload,
@@ -952,6 +957,10 @@ test('an exploration takes the steps and the time limit typed in, whole numbers 
   const body = dialog.slice(dialog.indexOf('function ExploreDialog('), dialog.indexOf('export function ExploreButton('));
   assert.match(body, /<BudgetFields value=\{budgets\} onChange=\{setBudgets\} \/>/);
   assert.match(body, /const problem = goalIssue \?\? budgetProblem\(budgets\.steps, STEPS_RANGE\) \?\? budgetProblem\(budgets\.minutes, MINUTES_RANGE\);/);
+  // Left to the queue, a budgeted exploration says it waits for an up-to-date runner: the dialog
+  // cannot tell which runners take budgets, so it says so whenever one is typed.
+  assert.match(body, /\{!pinned && \(budgets\.steps\.trim\(\) !== '' \|\| budgets\.minutes\.trim\(\) !== ''\) && \(\s*<p className="e2e-hold">\s*<Icon name="alert" size=\{14\} \/>\s*\{t\('Steps and a time limit need an up-to-date desktop app or runner: an older one does not take this job, so it waits in the queue until one that can takes it\.'\)\}/);
+  assert.match(polish['Steps and a time limit need an up-to-date desktop app or runner: an older one does not take this job, so it waits in the queue until one that can takes it.'], /poczeka ono w kolejce/);
 
   // The job's page shows them, in minutes.
   assert.deepEqual(timeLimitFact(7_200_000), ['{minutes} min', { minutes: '120' }]);
@@ -1024,4 +1033,124 @@ test('the report shows what the agent was handed of earlier runs, folded, and no
   // The run's page hands the report the brief of its detail.
   const runPage = readFileSync(new URL('../../web/run.tsx', import.meta.url), 'utf8');
   assert.match(runPage, /<ExplorationReportView [^>]*brief=\{detail\.data\.brief \?\? null\}/);
+});
+
+// ---------- an exploration on the person's own Codex (ChatGPT) sign-in (TEAM-134) ----------
+
+test('the Codex sign-in is offered only for the person’s own desktop app whose agent work announces it', () => {
+  const runner = (fields: { userId?: number; interactive?: boolean; shared?: boolean; engines?: string[]; module?: string }): Runner =>
+    ({
+      id: 'darias-laptop',
+      name: 'Daria’s laptop',
+      userId: fields.userId ?? 1,
+      interactive: fields.interactive ?? true,
+      shared: fields.shared ?? false,
+      online: true,
+      lastSeenAt: '2026-12-12T10:00:00Z',
+      version: '0.7.4',
+      work: [
+        { module: 'e2e', what: ['tests', 'explorations'], projects: null, pinnedOnly: true, online: true, lastSeenAt: '2026-12-12T10:00:00Z', active: [], engines: [] },
+        {
+          module: fields.module ?? 'agents',
+          what: ['implement'],
+          projects: null,
+          pinnedOnly: false,
+          online: true,
+          lastSeenAt: '2026-12-12T10:00:00Z',
+          active: [],
+          engines: fields.engines ?? ['claude-code/anthropic', 'codex-login/openai'],
+        },
+      ],
+    }) as Runner;
+
+  assert.equal(codexSignedIn(runner({}), 1), true);
+  // Signed out: the app announces no codex-login.
+  assert.equal(codexSignedIn(runner({ engines: ['claude-code/anthropic', 'codex/openai'] }), 1), false);
+  // Somebody else's computer, a service, the team's runner: never.
+  assert.equal(codexSignedIn(runner({ userId: 2 }), 1), false);
+  assert.equal(codexSignedIn(runner({ interactive: false }), 1), false);
+  assert.equal(codexSignedIn(runner({ shared: true }), 1), false);
+  // Only the agent work's engines count; the queue (no runner) offers nothing.
+  assert.equal(codexSignedIn(runner({ module: 'e2e' }), 1), false);
+  assert.equal(codexSignedIn(null, 1), false);
+});
+
+test('an exploration on the Codex sign-in posts where its model comes from and the Codex model, and nothing of it otherwise', () => {
+  // Off: the payload is the one of before, model and all.
+  const plain = { ...explorePayload('Explore the cart', 'darias-laptop', null, ''), ...codexLoginPayload(false, 'gpt-6.2-sol') };
+  assert.deepEqual(plain, { kind: 'explore', goal: 'Explore the cart', onRunner: 'darias-laptop', model: null, session: null, withoutBrief: false });
+
+  // On: the Codex model typed, or the default when empty, in place of the organization's.
+  const on = { ...explorePayload('Explore the cart', 'darias-laptop', null, ''), ...codexLoginPayload(true, ' gpt-6.2-sol ') };
+  assert.deepEqual([on.modelSource, on.model], ['codex-login', 'gpt-6.2-sol']);
+  assert.deepEqual(codexLoginPayload(true, '  '), { modelSource: 'codex-login', model: 'gpt-6.3-astra' });
+  assert.deepEqual([...CODEX_MODELS], ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna']);
+
+  // As the server takes a Codex model id.
+  for (const fits of ['', 'gpt-6.3-astra', 'gpt-6-luna', 'o9']) {
+    assert.equal(codexModelProblem(fits), null, fits);
+  }
+  for (const wrong of ['GPT-6', 'openai/gpt-6', '-gpt', 'gpt 6', '6.3-astra', `g${'1'.repeat(64)}`]) {
+    assert.equal(codexModelProblem(wrong), 'A Codex model is named like gpt-6.3-astra: lowercase letters, digits, “.” and “-”, at most 64 characters, starting with a letter.', wrong);
+  }
+
+  // The dialog adds it beside what it posted before, and shows the choice only for the own app signed in.
+  const dialog = readFileSync(new URL('../../web/explore-dialog.tsx', import.meta.url), 'utf8');
+  const body = dialog.slice(dialog.indexOf('function ExploreDialog('), dialog.indexOf('export function ExploreButton('));
+  assert.match(body, /\.\.\.codexLoginPayload\(codexLogin, codexModel\)/);
+  assert.match(body, /const codexOffered = codexSignedIn\(pinned, user\.id\);/);
+  assert.match(body, /\{codexOffered && \(\s*<CodexLoginFields/);
+  // With the sign-in, neither the organization's warnings nor its spent budget hold the job back.
+  assert.match(body, /const warning = agents\.data === undefined \|\| codexLogin \? null : modelWarning\(agents\.data\);/);
+  assert.match(body, /const capReached = !codexLogin && /);
+});
+
+test('the choice of model says what the Codex sign-in costs and what reaches the suite, with the suggested models', () => {
+  const off = render(h(CodexLoginFields, { on: false, model: '', onChange: () => undefined }));
+  assert.match(off, /the organization’s key/);
+  assert.match(off, /my Codex \(ChatGPT\) sign-in/);
+  assert.doesNotMatch(off, /datalist/);
+
+  const on = render(h(CodexLoginFields, { on: true, model: '', onChange: () => undefined }));
+  assert.match(on, /<input class="input" list="e2e-codex-models" placeholder="gpt-6.3-astra" aria-label="Codex model" value=""\/>/);
+  assert.match(on, /<datalist id="e2e-codex-models"><option value="gpt-6.3-astra"><\/option><option value="gpt-6.2-astra"><\/option><option value="gpt-6.2-sol"><\/option><option value="gpt-6-luna"><\/option><\/datalist>/);
+  assert.match(on, /runs on your ChatGPT plan/);
+  assert.match(on, /access token reaches the suite’s code/);
+  assert.match(render(h(CodexLoginFields, { on: true, model: 'GPT 6', onChange: () => undefined })), /A Codex model is named like gpt-6\.3-astra/);
+
+  for (const phrase of [
+    'the organization’s key',
+    'my Codex (ChatGPT) sign-in',
+    'Codex model',
+    'A Codex model is named like gpt-6.3-astra: lowercase letters, digits, “.” and “-”, at most 64 characters, starting with a letter.',
+    '{model} (Codex sign-in)',
+  ]) {
+    assert.ok(polish[phrase], phrase);
+  }
+});
+
+test('a job on the Codex sign-in says so as its model, until a suite of its own ran instead', () => {
+  const job = (state: string, modelSource: string | null, model: string | null = 'gpt-6.3-astra') => ({ state, model, modelProvider: null, modelSource });
+
+  for (const state of ['queued', 'running', 'succeeded']) {
+    assert.deepEqual(modelFact(job(state, 'codex-login')), ['{model} (Codex sign-in)', { model: 'gpt-6.3-astra' }], state);
+  }
+  // The runner said the suite's own model ran: the server forgets the sign-in, and so does the page.
+  assert.deepEqual(modelFact(job('succeeded', null)), ['the suite’s own', {}]);
+});
+
+test('what the server and the runner say of an exploration on the Codex sign-in has its Polish', () => {
+  const translate = serverTranslator(exact, patterns);
+  for (const said of [
+    "An exploration on your Codex sign-in goes to your own desktop app: pick it under Where it is carried out, or use the organization's key",
+    "Your desktop app is not signed in to Codex: sign in under Settings → Codex (an older app: update it first), or use the organization's key",
+    'An exploration runs on the organization\'s key ("org") or on your own Codex sign-in ("codex-login")',
+    "A Codex model is named like gpt-6.3-astra: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter",
+    "A scheduled exploration runs on the organization's key: an exploration on your Codex sign-in is started by you, on your desktop app",
+    "This computer is not signed in to Codex: sign in under Settings → Codex in the desktop app, then start the exploration again, or start it on the organization's key.",
+    'Your Codex sign-in expires before this exploration would end: open a Codex thread in the desktop app to renew it, or sign in again under Settings → Codex.',
+    'Exploring on a Codex sign-in needs an e2e in the suite that has e2e/oauth/chatgpt (0.25 or newer).',
+  ]) {
+    assert.notEqual(translate.translate(said), said, said);
+  }
 });

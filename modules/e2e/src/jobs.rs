@@ -61,6 +61,18 @@ const NO_MODEL_KEY: &str =
     "The organization has no model key for explorations in Settings → AI agents, so an exploration cannot name a model: leave the model out to use the suite's own";
 const MODEL_CAP_REACHED: &str =
     "The organization has spent this month's budget for the model, so an exploration cannot use its key: an owner raises the monthly cap in Settings → AI agents";
+/// `model_source` of an exploration on its requester's own Codex (ChatGPT) sign-in (TEAM-134): the same
+/// word as the agents engine that runs Codex on it (`docs/runners.md`).
+pub const CODEX_LOGIN: &str = "codex-login";
+/// The model an exploration on the requester's Codex sign-in takes when it names none.
+pub const DEFAULT_CODEX_MODEL: &str = "gpt-6.3-astra";
+/// The longest Codex model id a job takes.
+const MAX_CODEX_MODEL_CHARS: usize = 64;
+const BAD_MODEL_SOURCE: &str = "An exploration runs on the organization's key (\"org\") or on your own Codex sign-in (\"codex-login\")";
+const BAD_CODEX_MODEL: &str =
+    "A Codex model is named like gpt-6.3-astra: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter";
+const SCHEDULED_ON_CODEX_LOGIN: &str =
+    "A scheduled exploration runs on the organization's key: an exploration on your Codex sign-in is started by you, on your desktop app";
 const JOBS_SHOWN: i64 = 20;
 const MAX_JOBS_SHOWN: i64 = 100;
 
@@ -114,12 +126,17 @@ pub struct NewJob {
     /// An exploration's time limit in ms (TEAM-133, `e2e explore --timeout`, 180000 to 7200000); left
     /// out: e2e's default, 600000. Only taken for `explore`.
     pub timeout_ms: Option<i64>,
+    /// Whose model an exploration runs on (TEAM-134): "org" (left out: the same), the organization's;
+    /// or "codex-login", the requester's own Codex (ChatGPT) sign-in, held by their desktop app, which
+    /// `on_runner` must name. `model` is then a Codex model id (`DEFAULT_CODEX_MODEL` when left out),
+    /// and nothing of the organization's goes with the job. Only taken for `explore`.
+    pub model_source: Option<String>,
 }
 
 const JOB_COLUMNS: &str =
     "j.id, p.key, j.state, j.repo, j.git_ref, j.commit_sha, j.filter, j.video, j.trace, j.requested_by, j.runner_name, j.run_id,
     j.error, j.cancel_requested, j.step, j.created_at, j.started_at, j.finished_at, j.on_runner, j.on_runner_name, j.kind, j.branch, j.suite, j.goal, j.app_url,
-    j.model, j.model_provider, j.session, j.source_run_id, j.pull_request_url, j.max_steps, j.timeout_ms";
+    j.model, j.model_provider, j.session, j.source_run_id, j.pull_request_url, j.max_steps, j.timeout_ms, j.model_source";
 
 fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
     let state: String = row.get(2)?;
@@ -138,6 +155,7 @@ fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
         app_url: row.get(24)?,
         model: row.get(25)?,
         model_provider: row.get(26)?,
+        model_source: row.get(32)?,
         session: row.get(27)?,
         max_steps: row.get(30)?,
         timeout_ms: row.get(31)?,
@@ -172,7 +190,7 @@ pub(crate) fn held(connection: &Connection, id: Id) -> ApiResult<Held> {
         connection,
         &format!("SELECT {JOB_COLUMNS}, j.project_id, j.runner_user_id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE j.id = ?1"),
         [id],
-        |row| Ok(Held { job: map_job(row)?, project_id: row.get(32)?, runner_user_id: row.get(33)? }),
+        |row| Ok(Held { job: map_job(row)?, project_id: row.get(33)?, runner_user_id: row.get(34)? }),
     )?
     .ok_or_else(|| ApiError::not_found("Job"))
 }
@@ -239,6 +257,8 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
         E2eJobKind::Run => tidy(new.filter.as_deref(), 500),
         E2eJobKind::List | E2eJobKind::Explore | E2eJobKind::Scenarios | E2eJobKind::ScenarioRun => None,
     };
+    // On the requester's own Codex sign-in (TEAM-134): only an exploration, sent to their desktop app.
+    let codex_login = new.kind == E2eJobKind::Explore && checked_model_source(new.model_source.as_deref())?;
     let (goal, app_url, model, session, max_steps, timeout_ms) = match new.kind {
         E2eJobKind::Explore => {
             let app_url = settings.app_url.clone().ok_or_else(|| ApiError::conflict(NO_APP_URL))?;
@@ -247,7 +267,13 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             let max_steps = new.max_steps.map(checked_max_steps).transpose()?;
             let timeout_ms = new.timeout_ms.map(checked_timeout_ms).transpose()?;
 
-            (Some(goal), Some(app_url), checked_model(tx, user.org, new.model.as_deref())?, session, max_steps, timeout_ms)
+            // A Codex model asks nothing of the organization: no key, no list of its provider's, no cap.
+            let model = match codex_login {
+                true => Some(checked_codex_model(new.model.as_deref())?),
+                false => checked_model(tx, user.org, new.model.as_deref())?,
+            };
+
+            (Some(goal), Some(app_url), model, session, max_steps, timeout_ms)
         }
         E2eJobKind::Run | E2eJobKind::List | E2eJobKind::Scenarios | E2eJobKind::ScenarioRun => (None, None, None, None, None, None),
     };
@@ -273,6 +299,21 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     let trace = new.trace.as_deref().map(settings::checked_trace).transpose()?.unwrap_or(settings.trace);
 
     let on_runner = tidy(new.on_runner.as_deref(), 200);
+
+    // Only to the requester's own desktop app that holds a Codex sign-in, by name: before `pinnable`,
+    // so that each way it does not fit says so. Never from a schedule, which runs with nobody there.
+    if codex_login {
+        if new.task_id.is_some() {
+            return Err(ApiError::bad_request(SCHEDULED_ON_CODEX_LOGIN));
+        }
+
+        let runner_id = on_runner.as_deref().ok_or_else(|| ApiError::bad_request(runners::NOT_YOUR_DESKTOP))?;
+
+        if let Some(why) = runners::codex_login_runner(tx, user, runner_id)? {
+            return Err(ApiError::bad_request(why));
+        }
+    }
+
     let on_runner_name = on_runner.as_deref().map(|runner_id| runners::pinnable(tx, user, &access, runner_id)).transpose()?;
 
     // A runner from before suites were found would list or run the folder of the settings; one
@@ -290,7 +331,8 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             ));
         }
 
-        if (session.is_some() || model.is_some()) && !runners::runner_takes_org_model(tx, user.org, runner_id)? {
+        // A Codex model is not the organization's: the runner explores on its own sign-in.
+        if (session.is_some() || (model.is_some() && !codex_login)) && !runners::runner_takes_org_model(tx, user.org, runner_id)? {
             return Err(ApiError::bad_request(
                 "That runner is from an older desktop app or runner: it cannot start signed in or use the organization's model. Update it, or leave the job to any runner that fits",
             ));
@@ -309,8 +351,8 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
 
     tx.execute(
         "INSERT INTO e2e_job (project_id, state, repo, git_ref, filter, video, trace, requested_by, task_id, on_runner, on_runner_name, created_at, kind, branch, suite,
-                             goal, app_url, model, session, own_suite, without_brief, max_steps, timeout_ms)
-         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                             goal, app_url, model, session, own_suite, without_brief, max_steps, timeout_ms, model_source)
+         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
         rusqlite::params![
             access.id,
             repo.unwrap_or_default(),
@@ -333,7 +375,8 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             own_suite,
             new.kind == E2eJobKind::Explore && new.without_brief,
             max_steps,
-            timeout_ms
+            timeout_ms,
+            codex_login.then_some(CODEX_LOGIN)
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -425,6 +468,32 @@ fn checked_timeout_ms(ms: i64) -> ApiResult<i64> {
     match EXPLORE_TIMEOUT_MS.contains(&ms) {
         true => Ok(ms),
         false => Err(ApiError::bad_request(BAD_TIMEOUT)),
+    }
+}
+
+/// Whether an exploration runs on its requester's own Codex sign-in (TEAM-134): "codex-login"; "org",
+/// or nothing, is the organization's model, as before.
+fn checked_model_source(source: Option<&str>) -> ApiResult<bool> {
+    match source.map(str::trim) {
+        None | Some("" | "org") => Ok(false),
+        Some(CODEX_LOGIN) => Ok(true),
+        Some(_) => Err(ApiError::bad_request(BAD_MODEL_SOURCE)),
+    }
+}
+
+/// The Codex model an exploration on the requester's sign-in names, as `chatgpt(model)` of e2e takes
+/// it (TEAM-134): an id such as gpt-6.3-astra, `DEFAULT_CODEX_MODEL` when none is named. Not checked
+/// against any list: the plan of the person's ChatGPT account decides what it serves, and the
+/// organization's provider has nothing to do with it.
+fn checked_codex_model(named: Option<&str>) -> ApiResult<String> {
+    let Some(model) = named.map(str::trim).filter(|model| !model.is_empty()) else { return Ok(DEFAULT_CODEX_MODEL.to_string()) };
+    let fits = model.chars().count() <= MAX_CODEX_MODEL_CHARS
+        && model.chars().next().is_some_and(|first| first.is_ascii_lowercase())
+        && model.chars().all(|character| character.is_ascii_lowercase() || character.is_ascii_digit() || matches!(character, '.' | '-'));
+
+    match fits {
+        true => Ok(model.to_string()),
+        false => Err(ApiError::bad_request(BAD_CODEX_MODEL)),
     }
 }
 
@@ -833,6 +902,11 @@ struct Queued {
     own_suite: bool,
     files: bool,
     budgets: bool,
+    /// On its requester's own Codex sign-in (TEAM-134).
+    codex_login: bool,
+    /// Sent to this runner by name.
+    pinned_here: bool,
+    requested_by: Id,
 }
 
 /// The job this runner takes next, in a project its person may edit (and that it names,
@@ -841,8 +915,10 @@ struct Queued {
 fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id, Id)>> {
     let queued: Vec<Queued> = query_all(
         tx,
-        "SELECT j.id, j.project_id, p.key, j.kind, j.suite IS NOT NULL, j.session IS NOT NULL OR j.model IS NOT NULL, j.own_suite,
-                EXISTS (SELECT 1 FROM e2e_job_test_file f WHERE f.job_id = j.id), j.max_steps IS NOT NULL OR j.timeout_ms IS NOT NULL
+        "SELECT j.id, j.project_id, p.key, j.kind, j.suite IS NOT NULL,
+                j.session IS NOT NULL OR (j.model IS NOT NULL AND j.model_source IS NOT 'codex-login'), j.own_suite,
+                EXISTS (SELECT 1 FROM e2e_job_test_file f WHERE f.job_id = j.id), j.max_steps IS NOT NULL OR j.timeout_ms IS NOT NULL,
+                j.model_source IS 'codex-login', j.on_runner IS ?1, j.requested_by
          FROM e2e_job j JOIN project p ON p.id = j.project_id
          WHERE j.state = 'queued' AND (j.on_runner = ?1 OR (j.on_runner IS NULL AND NOT ?2))
          ORDER BY j.on_runner IS NULL, j.id",
@@ -858,6 +934,9 @@ fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id
                 own_suite: row.get(6)?,
                 files: row.get(7)?,
                 budgets: row.get(8)?,
+                codex_login: row.get(9)?,
+                pinned_here: row.get(10)?,
+                requested_by: row.get(11)?,
             })
         },
     )?;
@@ -868,8 +947,8 @@ fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id
         // A list job, and a run of one suite, only for a runner that finds suites itself: an
         // older one would list or run the folder of the settings.
         .filter(|job| !(job.kind == "list" || job.one_suite) || runners::finds_suites(&runner.kinds))
-        // An exploration that names a session or a model only for a runner that takes them: an
-        // older one would explore signed out, with the suite's own model.
+        // An exploration that names a session or a model of the organization's only for a runner that
+        // takes them: an older one would explore signed out, with the suite's own model.
         .filter(|job| !job.asks_org_model || runners::takes_org_model(&runner.kinds))
         // A job that may need a suite of the runner's own only for a runner that makes one: an older
         // one would fail it for want of a suite in the repository, or of a repository.
@@ -880,6 +959,16 @@ fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id
         // An exploration with steps or a time limit of its own only for a runner that passes them on
         // (TEAM-133): an older one would explore with e2e's defaults, 8 steps and 10 minutes.
         .filter(|job| !job.budgets || runners::takes_explore_budgets(&runner.kinds))
+        // An exploration on its requester's own Codex sign-in only for the desktop app it was sent to,
+        // when that is the requester's own computer and holds a sign-in now (TEAM-134): nobody else's
+        // runner, no service and no shared runner. One signed out leaves it queued until it signs in.
+        // The requester and shared checks are defence in depth: the query takes only jobs pinned to this
+        // runner id, `runners::seen` refuses an id of somebody else's runner and a shared runner with
+        // somebody at it.
+        .filter(|job| {
+            !job.codex_login
+                || (job.pinned_here && job.requested_by == user.id && runner.interactive && !runner.shared && runners::explores_on_codex_login(&runner.kinds))
+        })
         .filter(|job| runner.projects.as_ref().is_none_or(|wanted| wanted.iter().any(|name| name.eq_ignore_ascii_case(&job.key))))
         .find(|job| project_access_by_id(tx, user, job.project_id).is_ok_and(|access| access.can_edit()))
         .map(|job| (job.id, job.project_id)))
@@ -1023,7 +1112,10 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
         // Once the runner has what it clones with: a key that went with a job that then failed
         // would be in the audit log for nothing. Only to a runner that builds the model: an older
         // one would drop the key, and its job would be charged for a model that never ran.
-        if claimed.job.kind.takes_model() && runners::takes_org_model(&runner.kinds) {
+        // Never for an exploration on its requester's own Codex sign-in (TEAM-134): nothing of the
+        // organization's goes with it, so no key is handed or audited, the model it named stays, and it is
+        // charged nothing (`model_provider` stays empty).
+        if claimed.job.kind.takes_model() && runners::takes_org_model(&runner.kinds) && claimed.job.model_source.as_deref() != Some(CODEX_LOGIN) {
             match hand_model(app, &user, &runner, project_id, &claimed.job) {
                 Ok(model) => {
                     claimed.model = Handed::Model(model);
@@ -1058,8 +1150,9 @@ struct Patch {
     step: Option<String>,
     commit: Option<String>,
     error: Option<String>,
-    /// An exploration's runner was handed the organization's model, but the suite's own ran
-    /// instead (it brings one, or the runner could not add the organization's).
+    /// An exploration's runner was handed the organization's model, or was to explore on its
+    /// requester's Codex sign-in (TEAM-134), but the suite's own ran instead (it brings one, or the
+    /// runner could not add the other).
     #[serde(rename = "suiteModel")]
     suite_model: bool,
     /// An exploration's or a `scenarios` job's runner found the repository's own suite and runs in
@@ -1086,9 +1179,10 @@ async fn patch_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, J
             }
 
             // The organization's key went with the job but its model did not run: the job costs
-            // the key nothing (`charge_model`, `charge_unreported`), and shows the suite's own.
+            // the key nothing (`charge_model`, `charge_unreported`), and shows the suite's own. So
+            // does one on its requester's Codex sign-in whose suite brought a model of its own.
             if patch.suite_model {
-                tx.execute("UPDATE e2e_job SET model_provider = NULL WHERE id = ?1", [id])?;
+                tx.execute("UPDATE e2e_job SET model_provider = NULL, model_source = NULL WHERE id = ?1", [id])?;
             }
 
             if patch.repo_suite && matches!(held.job.kind, E2eJobKind::Explore | E2eJobKind::Scenarios) {
@@ -1502,6 +1596,27 @@ mod tests {
         assert!(checked_goal("--max-steps 100").is_err());
         assert!(checked_goal(&"x".repeat(MAX_GOAL_CHARS + 1)).is_err());
         assert_eq!(checked_goal(&"x".repeat(MAX_GOAL_CHARS)).unwrap().chars().count(), MAX_GOAL_CHARS);
+    }
+
+    #[test]
+    fn an_exploration_on_a_codex_sign_in_names_a_codex_model_id_or_takes_the_default() {
+        assert_eq!(checked_codex_model(None).unwrap(), DEFAULT_CODEX_MODEL);
+        assert_eq!(checked_codex_model(Some("  ")).unwrap(), "gpt-6.3-astra");
+
+        for fits in ["gpt-6.3-astra", " gpt-6.2-sol ", "gpt-6-luna", "o9", &format!("g{}", "1".repeat(63))] {
+            assert_eq!(checked_codex_model(Some(fits)).unwrap(), fits.trim(), "{fits}");
+        }
+
+        // Nothing an option, a path or another provider's id could pass for.
+        for wrong in ["-gpt", "6.3-astra", "GPT-6.3", "openai/gpt-6.3", "gpt 6", "gpt_6", "gpt-6\nrm", "żółw", &format!("g{}", "1".repeat(64))] {
+            let refused = checked_codex_model(Some(wrong)).unwrap_err();
+            assert_eq!((refused.status.as_u16(), refused.message.as_str()), (400, BAD_CODEX_MODEL), "{wrong}");
+        }
+
+        assert!(!checked_model_source(None).unwrap());
+        assert!(!checked_model_source(Some("org")).unwrap());
+        assert!(checked_model_source(Some("codex-login")).unwrap());
+        assert_eq!(checked_model_source(Some("chatgpt")).unwrap_err().message, BAD_MODEL_SOURCE);
     }
 
     #[test]
