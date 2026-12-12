@@ -249,19 +249,21 @@ function JobPages({ project, queued, history, runners }: {
   runners: Runner[] | undefined;
 }) {
   const [requested, setRequested] = useState(1);
-  const [older, setOlder] = useState<E2eJob[]>([]);
-  const [hasNext, setHasNext] = useState<boolean>();
+  // Older pages continue from the last finished job of the first page. When a job finishes, that
+  // job changes and they are dropped (to be loaded again), but the page shown stays.
+  const boundary = history[HISTORY_PAGE - 1]?.id ?? null;
+  const [loaded, setLoaded] = useState<{ after: number | null; jobs: E2eJob[]; hasNext: boolean }>();
+  const older = loaded?.after === boundary ? loaded : undefined;
   const [busy, run] = useBusy();
-  const finished = [...history.slice(0, HISTORY_PAGE), ...older];
-  const more = hasNext ?? (history.length > HISTORY_PAGE);
+  const finished = [...history.slice(0, HISTORY_PAGE), ...(older?.jobs ?? [])];
+  const more = older ? older.hasNext : history.length > HISTORY_PAGE;
   const { page, pages, rows } = jobPage([...queued, ...finished], requested);
 
   async function next() {
     if (page === pages && more) {
       const cursor = finished[finished.length - 1].id;
       const batch = await panelJobs(project, cursor);
-      setHasNext(batch.length > HISTORY_PAGE);
-      setOlder((previous) => [...previous, ...batch.slice(0, HISTORY_PAGE)]);
+      setLoaded({ after: boundary, jobs: [...(older?.jobs ?? []), ...batch.slice(0, HISTORY_PAGE)], hasNext: batch.length > HISTORY_PAGE });
     }
     setRequested(page + 1);
   }
@@ -306,7 +308,7 @@ export function JobsPanel({ project, jobs }: { project: Project; jobs: E2eJob[] 
       {running.map((job) => (
         <JobRow key={job.id} job={job} project={project} runners={runners.data} />
       ))}
-      <JobPages key={history[HISTORY_PAGE - 1]?.id ?? 'first'} project={project} queued={queued} history={history} runners={runners.data} />
+      <JobPages project={project} queued={queued} history={history} runners={runners.data} />
     </section>
   );
 }
