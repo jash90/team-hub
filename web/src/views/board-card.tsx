@@ -28,7 +28,9 @@ function CardVersion({ issue, project, onChange }: { issue: IssueRow; project: P
   }
 
   return (
-    <span className={name ? 'card-version-pick' : 'card-version-pick card-version-empty'}>
+    // A click here, or in the picker's list (a portal, whose clicks React still passes up this tree),
+    // is the picker's own and must not reach the card, which would open the issue.
+    <span className={name ? 'card-version-pick' : 'card-version-pick card-version-empty'} onClick={(event) => event.stopPropagation()}>
       <VersionPicker
         project={project}
         value={issue.versionId}
@@ -46,9 +48,9 @@ function CardVersion({ issue, project, onChange }: { issue: IssueRow; project: P
 }
 
 /**
- * One issue on the board. The whole card opens the issue through its summary button, stretched
- * over the card (see `.card-open` in `styles.css`), so that the version picker can sit on it as
- * a control of its own instead of a button inside a button.
+ * One issue on the board. A click anywhere on the card opens the issue; the summary is the button
+ * that keyboard and screen reader users reach, and its click bubbles to the card. The card itself
+ * is no button, so that the version picker can sit on it as a control of its own.
  */
 export function Card({ issue, project, showEpic, onVersion }: { issue: IssueRow; project: Project; showEpic: boolean; onVersion?: (versionId: number | null) => void }) {
   const { userById } = useSession();
@@ -56,8 +58,8 @@ export function Card({ issue, project, showEpic, onVersion }: { issue: IssueRow;
   const done = project.statuses.find((status) => status.id === issue.statusId)?.category === 'done';
 
   return (
-    <div className="card">
-      <button type="button" className="card-open card-summary" onClick={() => openIssue(issue.key)}>
+    <div className="card" onClick={() => openIssue(issue.key)}>
+      <button type="button" className="card-open card-summary">
         {issue.summary}
       </button>
       {(showEpic && issue.parentSummary) || issue.labels.length > 0 ? (

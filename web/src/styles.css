@@ -2210,7 +2210,6 @@ td > .picker-field {
 }
 
 .card {
-  position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2231,8 +2230,7 @@ td > .picker-field {
   box-shadow: 0 2px 8px rgb(16 24 40 / 10%);
 }
 
-/* The summary opens the issue; its overlay stretches over the whole card, so a click anywhere on
-   it opens the issue, while the controls lifted above it (epic, version) act on their own. */
+/* The summary is the card's button for the keyboard; a click anywhere on the card opens the issue. */
 .card-open {
   padding: 0;
   border: 0;
@@ -2243,26 +2241,13 @@ td > .picker-field {
   cursor: pointer;
 }
 
-.card-open::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: var(--radius);
-}
-
 .card-open:focus-visible {
   outline: none;
 }
 
-.card-open:focus-visible::after {
+.card:has(.card-open:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
-}
-
-.card .epic-chip,
-.card-version-pick {
-  position: relative;
-  z-index: 1;
 }
 
 .card-version {
