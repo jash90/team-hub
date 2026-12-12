@@ -1,11 +1,25 @@
-# TeamHub desktop 0.7.3
+# TeamHub desktop 0.7.4
 
-The desktop app for [team-hub](https://github.com/jash90/team-hub). A TeamHub 0.7.1 or 0.7.2
+The desktop app for [team-hub](https://github.com/jash90/team-hub). A TeamHub 0.7.1 or newer
 finds this release when it starts (or from Settings → Updates and the tray), shows its notes
 and installs it when you click *Update*. Coming from 0.6.0 or older, install it by hand once,
 as described below.
 
-New in 0.7.3:
+New in 0.7.4:
+
+- **Longer explorations.** *Explore the app* takes the number of steps (up to 100) and a time
+  limit (up to 2 hours) in place of e2e's 8 steps and 10 minutes, so one exploration can go
+  through a whole module. The app passes both to `e2e explore`, and the job's own limit grows
+  with the exploration's. Older apps and runners are not handed such an exploration.
+- **Explorations on your own Codex (ChatGPT) sign-in.** While the app is signed in to Codex
+  (Settings → Codex), *Explore the app* sent to this app can run on that sign-in instead of
+  the organization's key, with a model such as `gpt-6.3-astra`: it uses your ChatGPT plan, and
+  costs the organization nothing. The exploration gets the sign-in's access token alone, never
+  its refresh token, so it cannot spend the app's sign-in; the token is masked in the log and
+  redacted from the report. The token reaches the code of the branch being explored, so explore
+  only branches you trust this way.
+
+## What 0.7.3 brought
 
 - **A thread continues the issue's branch as it is on GitHub.** Before a thread makes a
   working tree, or takes over the tree of an earlier thread, the app fetches the clone from
@@ -92,7 +106,7 @@ team-hub of 11 December 2026 or later:
   engine of runs a runner took.
 - The explore dialog has *Without knowledge from earlier runs*.
 
-From 0.7.1 and 0.7.2 the app updates itself to 0.7.3. Otherwise install 0.7.3 over 0.6.0, 0.5.0 or 0.4.0 (0.7.0 was built but never published). Coming from 0.3.0 or older, the program installs
+From 0.7.1 and 0.7.2 the app updates itself to 0.7.4. Otherwise install 0.7.4 over 0.6.0, 0.5.0 or 0.4.0 (0.7.0 was built but never published). Coming from 0.3.0 or older, the program installs
 under its new name TeamHub, so on Windows the old one stays beside it: uninstall "team-hub"
 from Settings → Apps. On macOS drag the old `team-hub.app` to the Trash. The `.deb` and `.rpm`
 replace the old package.
@@ -116,7 +130,7 @@ ChatGPT account, took a run sent to it from the web with Codex (ChatGPT), worked
 working tree and reported back. The Intel Mac, Windows and Linux installers were not installed
 by a person, and the Windows build has never been run at all. The Windows installer is not
 signed. Updating in place was tried on the Mac, from 0.7.1 to 0.7.2, on 11 December 2026.
-Treat 0.7.3 as a preview and [report](https://github.com/jash90/team-hub/issues) what does not work.
+Treat 0.7.4 as a preview and [report](https://github.com/jash90/team-hub/issues) what does not work.
 
 ## What it is
 
@@ -200,13 +214,13 @@ needs other versions:
 
 | System | File |
 |---|---|
-| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.7.3-macos-arm64.dmg` |
-| macOS 13 or newer, Intel | `team-hub-desktop-0.7.3-macos-x64.dmg` |
-| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.7.3-windows-x64-setup.exe` |
-| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.7.3-linux-x64.deb` |
-| Fedora (other RPM systems are untried) | `team-hub-desktop-0.7.3-linux-x64.rpm` |
-| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.7.3-linux-x64.AppImage` |
-| The `hub` command line alone | `hub-0.7.3-macos-arm64.tar.gz`, `hub-0.7.3-macos-x64.tar.gz`, `hub-0.7.3-linux-x64.tar.gz`, `hub-0.7.3-windows-x64.zip` |
+| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.7.4-macos-arm64.dmg` |
+| macOS 13 or newer, Intel | `team-hub-desktop-0.7.4-macos-x64.dmg` |
+| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.7.4-windows-x64-setup.exe` |
+| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.7.4-linux-x64.deb` |
+| Fedora (other RPM systems are untried) | `team-hub-desktop-0.7.4-linux-x64.rpm` |
+| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.7.4-linux-x64.AppImage` |
+| The `hub` command line alone | `hub-0.7.4-macos-arm64.tar.gz`, `hub-0.7.4-macos-x64.tar.gz`, `hub-0.7.4-linux-x64.tar.gz`, `hub-0.7.4-windows-x64.zip` |
 | Checksums of all of the above | `SHA256SUMS` |
 
 Check a download: `sha256sum --ignore-missing -c SHA256SUMS` (macOS:
@@ -231,9 +245,9 @@ needs the internet).
 ### Linux
 
 ```bash
-sudo apt install ./team-hub-desktop-0.7.3-linux-x64.deb      # Debian, Ubuntu
-sudo dnf install ./team-hub-desktop-0.7.3-linux-x64.rpm      # Fedora
-chmod +x team-hub-desktop-0.7.3-linux-x64.AppImage && ./team-hub-desktop-0.7.3-linux-x64.AppImage
+sudo apt install ./team-hub-desktop-0.7.4-linux-x64.deb      # Debian, Ubuntu
+sudo dnf install ./team-hub-desktop-0.7.4-linux-x64.rpm      # Fedora
+chmod +x team-hub-desktop-0.7.4-linux-x64.AppImage && ./team-hub-desktop-0.7.4-linux-x64.AppImage
 ```
 
 The packages need WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`), which the `.deb` and `.rpm` ask

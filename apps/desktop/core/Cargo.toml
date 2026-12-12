@@ -4,7 +4,7 @@ description = "Everything of the team-hub desktop app that is not a window: conn
 # The desktop release's version, not the workspace's: the app's Settings, the User-Agent, the
 # runner's heartbeat and `hub --version` all say it (TEAM-118). scripts/check-version.mjs keeps
 # it equal to src-tauri's, so a release cannot carry another one.
-version = "0.7.3"
+version = "0.7.4"
 edition.workspace = true
 publish.workspace = true
 
