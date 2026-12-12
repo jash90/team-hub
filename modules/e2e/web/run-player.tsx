@@ -13,15 +13,15 @@ import { partLabel } from './flow.tsx';
 import { partsOf, type Flow } from './flows.ts';
 import { Player, recordingsOf, type Recording } from './player.tsx';
 import { localRecording, nextPlayable, partsToWatch } from './recordings.ts';
+import { BASE, StatusMark, sessionPath } from './shared.tsx';
+
+/** What is known of a result's recordings: not yet fetched, fetched, or not to be had. */
+type Loaded = Recording[] | 'failed';
 
 /** Where a test's recordings are on the desktop runner that kept them, when none can be played. */
 function localPath(recordings: Recording[]): string | null {
   return recordings.map((recording) => (recording.url === null ? localRecording(recording.artifact) : null)).find((path) => path !== null) ?? null;
 }
-import { BASE, StatusMark, sessionPath } from './shared.tsx';
-
-/** What is known of a result's recordings: not yet fetched, fetched, or not to be had. */
-type Loaded = Recording[] | 'failed';
 
 /**
  * A flow's recordings, its setups' before its test's, once all of them are fetched. A part
