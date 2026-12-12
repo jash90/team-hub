@@ -1,11 +1,25 @@
-# TeamHub desktop 0.7.3
+# TeamHub desktop 0.7.4
 
-The desktop app for [team-hub](https://github.com/jash90/team-hub). A TeamHub 0.7.1 or 0.7.2
+The desktop app for [team-hub](https://github.com/jash90/team-hub). A TeamHub 0.7.1 or newer
 finds this release when it starts (or from Settings → Updates and the tray), shows its notes
 and installs it when you click *Update*. Coming from 0.6.0 or older, install it by hand once,
 as described below.
 
-New in 0.7.3:
+New in 0.7.4:
+
+- **Longer explorations.** *Explore the app* takes the number of steps (up to 100) and a time
+  limit (up to 2 hours) in place of e2e's 8 steps and 10 minutes, so one exploration can go
+  through a whole module. The app passes both to `e2e explore`, and the job's own limit grows
+  with the exploration's. Older apps and runners are not handed such an exploration.
+- **Explorations on your own Codex (ChatGPT) sign-in.** While the app is signed in to Codex
+  (Settings → Codex), *Explore the app* sent to this app can run on that sign-in instead of
+  the organization's key, with a model such as `gpt-6.3-astra`: it uses your ChatGPT plan, and
+  costs the organization nothing. The exploration gets the sign-in's access token alone, never
+  its refresh token, so it cannot spend the app's sign-in; the token is masked in the log and
+  redacted from the report. The token reaches the code of the branch being explored, so explore
+  only branches you trust this way.
+
+## What 0.7.3 brought
 
 - **A thread continues the issue's branch as it is on GitHub.** Before a thread makes a
   working tree, or takes over the tree of an earlier thread, the app fetches the clone from
