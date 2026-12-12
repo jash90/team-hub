@@ -494,6 +494,11 @@ export const pl: Record<string, string> = {
   // releases
   'Versions gather the issues that ship together.': 'Wersja zbiera zadania, które wychodzą razem.',
   'Show released': 'Pokaż wydane',
+  'Start date': 'Data startu',
+  Version: 'Wersja',
+  'All versions': 'Wszystkie wersje',
+  'No version': 'Bez wersji',
+  'Set the version': 'Ustaw wersję',
   'New version': 'Nowa wersja',
   'No versions yet': 'Nie ma jeszcze wersji',
   overdue: 'po terminie',

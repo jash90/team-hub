@@ -97,7 +97,7 @@ export function SprintPicker({ project, value, onChange, variant, disabled }: { 
   return <Picker value={value} options={options} onChange={onChange} variant={variant} disabled={disabled} label={t('Sprint')} />;
 }
 
-export function VersionPicker({ project, value, onChange, variant, disabled }: { project: Project; value: number | null; onChange: (value: number | null) => void; variant?: 'field' | 'inline'; disabled?: boolean }) {
+export function VersionPicker({ project, value, onChange, variant, disabled, display, align }: { project: Project; value: number | null; onChange: (value: number | null) => void; variant?: 'field' | 'inline'; disabled?: boolean; display?: ReactNode; align?: 'start' | 'end' }) {
   const options: Option<number | null>[] = [
     { value: null, label: t('None') },
     ...project.versions
@@ -105,5 +105,5 @@ export function VersionPicker({ project, value, onChange, variant, disabled }: {
       .map((version) => ({ value: version.id as number | null, label: version.released ? `${version.name} · ${t('released')}` : version.name })),
   ];
 
-  return <Picker value={value} options={options} onChange={onChange} variant={variant} disabled={disabled} label={t('Fix version')} />;
+  return <Picker value={value} options={options} onChange={onChange} variant={variant} disabled={disabled} label={t('Fix version')} display={display} align={align} />;
 }

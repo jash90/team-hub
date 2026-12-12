@@ -2210,6 +2210,7 @@ td > .picker-field {
 }
 
 .card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2228,6 +2229,62 @@ td > .picker-field {
 .card:hover {
   border-color: var(--line-strong);
   box-shadow: 0 2px 8px rgb(16 24 40 / 10%);
+}
+
+/* The summary opens the issue; its overlay stretches over the whole card, so a click anywhere on
+   it opens the issue, while the controls lifted above it (epic, version) act on their own. */
+.card-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.card-open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius);
+}
+
+.card-open:focus-visible {
+  outline: none;
+}
+
+.card-open:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.card .epic-chip,
+.card-version-pick {
+  position: relative;
+  z-index: 1;
+}
+
+.card-version {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.card-version-pick .picker-inline {
+  min-height: 0;
+  padding: 1px 4px;
+}
+
+.card-version-empty {
+  opacity: 0.45;
+}
+
+.card:hover .card-version-empty,
+.card-version-empty:focus-within {
+  opacity: 1;
 }
 
 .card-summary {
