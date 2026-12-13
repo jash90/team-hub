@@ -1056,4 +1056,40 @@ CREATE TABLE oauth_grant (
 CREATE INDEX oauth_grant_by_user ON oauth_grant (user_id, org_id);
 CREATE INDEX oauth_grant_by_client ON oauth_grant (client_id);
 "#,
+    r#"
+-- The mail queue carries news of somebody who joined an organization by accepting an invitation:
+-- to each of its active owners, about the organization `org_id` and the person `actor_id`, with
+-- the role they joined with in `topic`. The invitation itself is gone by then, so nothing else can
+-- name it. SQLite cannot change a CHECK, so the table is made again and its rows copied with their
+-- ids; nothing points to it. Deleting the organization takes its rows with it.
+-- Rolling back: the previous version reads such a row as about an issue that is gone and gives it
+-- up; nothing needs undoing.
+CREATE TABLE mail_outbox_next (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    issue_id INTEGER REFERENCES issue (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    excerpt TEXT NOT NULL DEFAULT '',
+    actor_id INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT NOT NULL,
+    sent_at TEXT,
+    given_up_at TEXT,
+    error TEXT,
+    batch_id INTEGER,
+    request_id INTEGER REFERENCES org_join_request (id) ON DELETE CASCADE,
+    org_id INTEGER REFERENCES organization (id) ON DELETE CASCADE,
+    CHECK (issue_id IS NOT NULL OR request_id IS NOT NULL OR org_id IS NOT NULL)
+);
+INSERT INTO mail_outbox_next (id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, next_attempt_at, sent_at,
+                              given_up_at, error, batch_id, request_id)
+SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, next_attempt_at, sent_at, given_up_at, error, batch_id,
+       request_id
+FROM mail_outbox;
+DROP TABLE mail_outbox;
+ALTER TABLE mail_outbox_next RENAME TO mail_outbox;
+CREATE INDEX mail_outbox_due ON mail_outbox (next_attempt_at) WHERE sent_at IS NULL AND given_up_at IS NULL;
+"#,
 ];

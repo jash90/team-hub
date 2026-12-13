@@ -200,7 +200,9 @@ session reaches the start screen, its own profile, its requests to join and sign
 other request answers `403 no_organization`. From there the person either founds an organization
 (`POST /api/orgs`), becomes its owner and finds it empty, with no example data, or asks to join one
 with the code or link its owners share (`POST /api/org/join`); an owner's yes moves the waiting
-session into that organization. One account founds one organization at most. The page at
+session into that organization. The owner who says yes chooses the role (`role` of
+`POST /api/org/join-requests/{id}/approve`: `member`, the default, or `owner`); the code and the link
+carry none, so whoever has them only asks. One account founds one organization at most. The page at
 `/register` asks first which of the two the person means: founding an organization, or joining one
 with a code or link, which it then asks for with the account. While registration is off, the page
 says so and leads to signing in.
@@ -247,7 +249,9 @@ expired, the invitation takes that account with it once nothing else holds it, s
 can register or be added afresh. An account that can sign in already accepts with its own
 session, in the browser (an API token answers no invitation); it joins the organization and
 nothing else changes: its password, its name and what it has in its other organizations stay as
-they are. Somebody who left, or was removed, comes back the same way, by accepting.
+they are. Somebody who left, or was removed, comes back the same way, by accepting. While the
+instance sends e-mail, every active owner of the organization, the one who invited among them, is
+mailed who joined and with what role; the person who joined is not.
 
 Addresses are not verified when they are typed, so the link is what proves that the person
 reads the mail an invitation went to. From their profile, without the link, a person answers

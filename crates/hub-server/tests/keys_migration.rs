@@ -90,7 +90,7 @@ const RESHAPED_LATER: [&str; 2] = ["invitation", "password_link"];
 
 /// Takes off the columns core migrations after the rebuild add (TEAM-62, TEAM-63): `user.email_proven`,
 /// which is 0 for every account, as no address was proven before it; `mail_outbox.request_id`
-/// and `org_join_request.asked_from`, empty for every row made before there were requests to join;
+/// (and `mail_outbox.org_id` after it) and `org_join_request.asked_from`, empty for every row made before there were requests to join;
 /// and `organization.founded_by` (TEAM-64), empty for every organization nobody founded through the
 /// application. And those the wiki's migration after its rebuild adds (TEAM-58): `wiki_page.synced_version`,
 /// the page's version for a mirrored page (every page the filler writes has a source id), and
@@ -105,6 +105,12 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         assert_eq!(row.pop().as_deref(), Some("NULL"), "wiki_page: no page has a reason to be locked: {row:?}");
         let synced = row.pop();
         assert_eq!(synced.as_ref(), row.get(6), "wiki_page: a mirrored page is synced at its version: {row:?}");
+    }
+
+    // `mail_outbox.org_id`, after `request_id`: empty for every row made before somebody who
+    // accepted an invitation was mailed about.
+    for row in dump.get_mut("mail_outbox").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("NULL"), "mail_outbox: org_id is empty: {row:?}");
     }
 
     for table in ["mail_outbox", "org_join_request", "organization"] {

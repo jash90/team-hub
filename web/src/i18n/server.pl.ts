@@ -50,6 +50,7 @@ export const exact: Record<string, string> = {
   'Too many attempts to join; try again in an hour': 'Zbyt wiele prób dołączenia; spróbuj ponownie za godzinę',
   'Requests to join are made in the browser, signed in, not with an API token': 'Prośby o dołączenie wysyła się w przeglądarce, po zalogowaniu, nie tokenem API',
   'You have 5 requests to join waiting already; withdraw one first': 'Masz już 5 oczekujących próśb o dołączenie; najpierw wycofaj którąś',
+  'The role is either owner or member': 'Rola to właściciel albo członek',
   'The organization needs a name of 1 to 80 characters': 'Organizacja potrzebuje nazwy od 1 do 80 znaków',
   'An API token acts in its own organization; only a browser session switches': 'Token API działa w swojej organizacji; organizację przełącza tylko sesja w przeglądarce',
   'This page shows another organization than the one you are in now; reload it': 'Ta strona pokazuje inną organizację niż ta, w której teraz jesteś; odśwież ją',

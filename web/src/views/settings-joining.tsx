@@ -3,7 +3,7 @@ import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import type { JoinRequest } from '../bindings/JoinRequest.ts';
 import type { OwnJoinRequest } from '../bindings/OwnJoinRequest.ts';
-import { Button, SettingsCard, copyText, useBusy } from '../components/ui.tsx';
+import { Button, Picker, SettingsCard, copyText, useBusy } from '../components/ui.tsx';
 import { t, timeAgo } from '../i18n/index.ts';
 import { useLive, useRemote, useSession } from '../session.tsx';
 import { ConfirmAddressNote, addressUnconfirmed } from './auth.tsx';
@@ -60,10 +60,15 @@ export function JoinCodeCard() {
   );
 }
 
-/** Requests to join this organization, which any owner accepts or declines. */
+type JoinRole = 'member' | 'owner';
+
+/** Requests to join this organization, which any owner accepts, with the role they choose, or declines. */
 export function JoinRequestsCard() {
   const { refresh } = useSession();
   const requests = useRemote(() => api.get<JoinRequest[]>('/api/org/join-requests'), []);
+  // The role each request is accepted with: a member unless the owner chooses otherwise. Never the
+  // link's: whoever has the code only asks.
+  const [roles, setRoles] = useState<Record<number, JoinRole>>({});
   const [busy, run] = useBusy();
 
   // Another owner may answer, or somebody ask or withdraw, while the page is open.
@@ -76,7 +81,11 @@ export function JoinRequestsCard() {
   function answer(request: JoinRequest, approve: boolean): void {
     void run(
       async () => {
-        await api.post(`/api/org/join-requests/${request.id}/${approve ? 'approve' : 'reject'}`, {});
+        if (approve) {
+          await api.post(`/api/org/join-requests/${request.id}/approve`, { role: roles[request.id] ?? 'member' });
+        } else {
+          await api.post(`/api/org/join-requests/${request.id}/reject`, {});
+        }
         await requests.reload();
 
         if (approve) {
@@ -89,7 +98,10 @@ export function JoinRequestsCard() {
   }
 
   return (
-    <SettingsCard title={t('Requests to join')} lead={t('People who asked to join with the code. Accepting makes them a member; nothing else about them changes.')}>
+    <SettingsCard
+      title={t('Requests to join')}
+      lead={t('People who asked to join with the code. Accepting makes them a member, or an owner if you choose so; nothing else about them changes.')}
+    >
       {requests.data?.length === 0 && <p className="muted">{t('Nobody is waiting.')}</p>}
       {requests.data && requests.data.length > 0 && (
         <table className="table table-plain">
@@ -102,6 +114,18 @@ export function JoinRequestsCard() {
                   <span className="muted">
                     {request.email} · {timeAgo(request.createdAt)}
                   </span>
+                </td>
+                <td>
+                  <Picker
+                    label={t('Role for {name}', { name: request.name })}
+                    value={roles[request.id] ?? 'member'}
+                    disabled={busy}
+                    options={[
+                      { value: 'member', label: t('Member') },
+                      { value: 'owner', label: t('Owner') },
+                    ]}
+                    onChange={(role: JoinRole) => setRoles({ ...roles, [request.id]: role })}
+                  />
                 </td>
                 <td className="cell-actions">
                   <Button size="sm" variant="primary" disabled={busy} onClick={() => answer(request, true)}>

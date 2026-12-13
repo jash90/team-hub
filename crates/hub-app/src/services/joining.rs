@@ -236,11 +236,16 @@ fn no_request() -> ApiError {
 /// An owner of the caller's organization answers one of its waiting requests. A request of
 /// another organization is refused as a missing one: ids are counted across all of them.
 ///
-/// Yes makes the person a member of this organization, and nothing else changes: their sessions,
-/// their tokens and what they have in their other organizations stay where they were. Somebody
-/// who left or was removed comes back as a member; somebody who became one of the people here
-/// meanwhile (an invitation) stays as they are. Either way, the person hears the answer.
-pub fn decide(tx: &Tx, caller: &AuthUser, request_id: Id, approve: bool) -> ApiResult<()> {
+/// `approve` is the role the owner gives with yes (`OrgRole::Member` unless they chose otherwise),
+/// None for no. The role is the owner's choice at this moment, never the code's: a link that leaked
+/// must not let anybody in as an owner.
+///
+/// Yes makes the person one of this organization's people with that role, and nothing else
+/// changes: their sessions, their tokens and what they have in their other organizations stay where
+/// they were. Somebody who left or was removed has no membership left, so they come back with the
+/// role chosen now, not the one they had; somebody who became one of the people here meanwhile (an
+/// invitation) stays as they are, role and all. Either way, the person hears the answer.
+pub fn decide(tx: &Tx, caller: &AuthUser, request_id: Id, approve: Option<OrgRole>) -> ApiResult<()> {
     caller.require_owner()?;
     let org_id = caller.org;
     let found: Option<(Id, Option<Id>)> = query_one(
@@ -256,24 +261,31 @@ pub fn decide(tx: &Tx, caller: &AuthUser, request_id: Id, approve: bool) -> ApiR
 
     tx.execute(
         "UPDATE org_join_request SET decision = ?1, decided_by = ?2, decided_at = ?3 WHERE id = ?4",
-        (if approve { "approved" } else { "rejected" }, caller.id, &tx.now, request_id),
+        (if approve.is_some() { "approved" } else { "rejected" }, caller.id, &tx.now, request_id),
     )?;
 
-    if approve {
+    if let Some(role) = approve {
         // A former member's record stays, as when one comes back through an invitation: the pages
         // show nobody who is a member as a former one (`users::former_members`).
-        orgs::add_member(tx, org_id, user_id, OrgRole::Member)?;
+        orgs::add_member(tx, org_id, user_id, role)?;
         // A newcomer waiting in no organization finds themselves in this one.
         orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
         // An invitation into this organization has nothing left to offer.
         tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
     }
 
-    let decided = if approve { AuditKind::JoinRequestApproved } else { AuditKind::JoinRequestRejected };
-    tx.audit(org_id, decided, Target::user(tx, user_id)?, json!({ "request": request_id }))?;
+    let (decided, details) = match approve {
+        // The role they have now: the one chosen, unless they were one of the people here already.
+        Some(_) => {
+            let role: String = tx.query_row("SELECT role FROM org_member WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id), |row| row.get(0))?;
+            (AuditKind::JoinRequestApproved, json!({ "request": request_id, "role": role }))
+        }
+        None => (AuditKind::JoinRequestRejected, json!({ "request": request_id })),
+    };
+    tx.audit(org_id, decided, Target::user(tx, user_id)?, details)?;
 
     let organization: String = tx.query_row("SELECT name FROM organization WHERE id = ?1", [org_id], |row| row.get(0))?;
-    let text = if approve {
+    let text = if approve.is_some() {
         format!("Your request to join {organization} was accepted")
     } else {
         format!("Your request to join {organization} was declined")
