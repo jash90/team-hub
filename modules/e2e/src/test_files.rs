@@ -28,7 +28,7 @@ use hub_app::db::{query_all, query_one};
 use hub_app::services::audit::Target;
 use hub_app::services::org_deletion;
 use hub_app::services::retention::Removed;
-use hub_app::services::{orgs, storage};
+use hub_app::services::storage;
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::{AuditKind, Id};
 use rusqlite::Connection;
@@ -39,6 +39,7 @@ use tokio::io::AsyncWriteExt;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
+use crate::limits;
 use crate::types::{E2eTestFile, E2eTestFiles};
 
 type Reply<T> = ApiResult<Json<T>>;
@@ -242,7 +243,8 @@ pub fn list_files(app: &App, user: &AuthUser, key: &str) -> ApiResult<E2eTestFil
 
 /// Records a received file as a test file of project `key`. The file is on disk by now: it is
 /// refused, and the caller removes it, when its name is taken meanwhile, when it took the disk
-/// below the room kept for the database, or when it would take the organization past its quota.
+/// below the room kept for the database, or when it would take the project past a quota of its own
+/// or the organization past its quota (`limits::quota_caps`).
 fn record(app: &App, user: &AuthUser, key: &str, name: &str, mime: &str, received: &Received) -> ApiResult<E2eTestFile> {
     storage::check_disk(&app.config, 0)?;
 
@@ -251,8 +253,9 @@ fn record(app: &App, user: &AuthUser, key: &str, name: &str, mime: &str, receive
         access.require_edit()?;
         clash(tx, access.id, name)?;
 
-        let org_id = orgs::project_org(tx, access.id)?;
-        storage::check_quota(tx, app, org_id, received.size)?;
+        let limits = limits::for_project(tx, access.id)?;
+        let org_id = limits.org_id;
+        limits::check(&limits::quota_caps(tx, app, &limits, 0)?, received.size)?;
 
         tx.execute(
             "INSERT INTO e2e_test_file (project_id, org_id, name, mime, size, sha256, stored, uploaded_by, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -275,8 +278,8 @@ struct Received {
 }
 
 /// Writes the request body to `file`, hashing it as it goes, and stops as soon as it is larger than
-/// a test file may be, or than the `room` left in the organization's storage quota.
-async fn receive(body: Body, file: &FilePath, room: u64) -> ApiResult<(u64, String)> {
+/// a test file may be, or passes one of the quotas in `caps` (`limits::quota_caps`).
+async fn receive(body: Body, file: &FilePath, caps: &[limits::Cap]) -> ApiResult<(u64, String)> {
     let mut body = body;
     let mut out = tokio::fs::File::create(file).await?;
     let mut hash = Sha256::new();
@@ -291,8 +294,8 @@ async fn receive(body: Body, file: &FilePath, room: u64) -> ApiResult<(u64, Stri
             return Err(too_large());
         }
 
-        if size > room {
-            return Err(storage::quota_full());
+        if let Some(refusal) = limits::refusal(caps, size) {
+            return Err(refusal);
         }
 
         hash.update(&bytes);
@@ -306,8 +309,9 @@ async fn receive(body: Body, file: &FilePath, room: u64) -> ApiResult<(u64, Stri
 
 /// Takes a test file of project `key`: the raw request body, named by `x-filename` (percent-encoded),
 /// of the type `content-type` says. Whether the caller may edit the project, whether the name is
-/// free, and whether the disk and the organization's quota have room for what the body says it
-/// holds, is settled before a byte is taken; the bytes go to disk as they arrive.
+/// free, and whether the disk, the project's quota (when it has one) and the organization's quota
+/// have room for what the body says it holds, is settled before a byte is taken; the bytes go to disk
+/// as they arrive.
 async fn upload(State(app): State<App>, user: AuthUser, Path(key): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<(StatusCode, Json<E2eTestFile>)> {
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).map(str::to_string);
     let name = checked_name(&percent_decode(&header("x-filename").unwrap_or_default()))?;
@@ -318,7 +322,7 @@ async fn upload(State(app): State<App>, user: AuthUser, Path(key): Path<String>,
         return Err(too_large());
     }
 
-    let (project_id, room) = app
+    let (project_id, caps) = app
         .run({
             let (user, key, name) = (user.clone(), key.clone(), name.clone());
 
@@ -328,10 +332,11 @@ async fn upload(State(app): State<App>, user: AuthUser, Path(key): Path<String>,
                     access.require_edit()?;
                     clash(connection, access.id, &name)?;
 
-                    let org_id = orgs::project_org(connection, access.id)?;
-                    storage::check_upload(connection, app, org_id, declared.unwrap_or(0))?;
+                    storage::check_disk(&app.config, declared.unwrap_or(0))?;
+                    let caps = limits::quota_caps(connection, app, &limits::for_project(connection, access.id)?, 0)?;
+                    limits::check(&caps, declared.unwrap_or(0))?;
 
-                    Ok((access.id, storage::room(connection, app, org_id)?))
+                    Ok((access.id, caps))
                 })
             }
         })
@@ -343,7 +348,7 @@ async fn upload(State(app): State<App>, user: AuthUser, Path(key): Path<String>,
     // The name on disk is made here; nothing of the client's name reaches the file system.
     let stored = random_token()?[..24].to_string();
     let file = directory.join(&stored);
-    let recorded = match receive(body, &file, room).await {
+    let recorded = match receive(body, &file, &caps).await {
         Ok((size, sha256)) => {
             let received = Received { stored, size, sha256 };
 

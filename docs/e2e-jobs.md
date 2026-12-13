@@ -134,7 +134,7 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 
 | Request | Answer |
 |---|---|
-| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[], brief?: string }` (`model` only for an `explore` job, and `null` for one on its requester's own Codex sign-in: "Exploring the app"; `brief` only for an `explore` job, to a runner that names `"explore-brief"`: "What the next exploration starts with"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; no `credentials` for a job without a `repo`); `null` when there is none |
+| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[], brief?: string, artifactLimits: { maxFileBytes, maxRunBytes } }` (`model` only for an `explore` job, and `null` for one on its requester's own Codex sign-in: "Exploring the app"; `brief` only for an `explore` job, to a runner that names `"explore-brief"`: "What the next exploration starts with"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; `artifactLimits`, what one file of the run and its files together may take in the job's project: "Artifacts" below; no `credentials` for a job without a `repo`); `null` when there is none |
 | `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite?, briefDropped? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, or was to run on its requester's Codex sign-in, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job"). `briefDropped: true`: an exploration's suite explored without the brief it was handed, and the job keeps none (see "What the next exploration starts with") |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
@@ -222,7 +222,15 @@ it: 403 for any other token. `PATCH` and `log` on a job that has ended answer 40
 tells a runner that came back late to stop. A log line is stored without terminal escape
 sequences.
 
-Artifacts: at most 200 MB each and 2 GB per run; kinds by extension (`.webm`/`.mp4` video,
+Artifacts: at most 200 MB each and 2 GB per run, unless the instance's operator set other defaults
+or limits for the project (docs/architecture.md → "How much an organization may store"). The claim
+hands the runner the job's project's (`artifactLimits: { maxFileBytes, maxRunBytes }`), and the
+runner leaves out a file larger than one may take, or one past what the run may hold with what it
+sent before, with a line in the job's log that says which ("[runner] a/video.webm is left out: 250
+MB is more than one file may take (200 MB)"); a server from before sends none, and the runner keeps
+200 MB and 2 GB. An upload past a limit is refused with 413 naming it (the limit per file, the limit
+per run, the project's quota, the organization's quota), and every byte of a run's files counts
+toward its project's total and its organization's quota. Kinds by extension (`.webm`/`.mp4` video,
 `.png`/`.jpg` screenshot, `.md`/`.txt`/`.json`/`.log` text, anything else a download).
 `GET /artifacts/{id}` serves one to whoever can see the project, with `Range` support so a
 video can be seeked, `content-disposition: inline` for media and `attachment` plus
@@ -1228,8 +1236,10 @@ the screen `modules/e2e/web/test-files.tsx`.
   uploaded it and when, `UNIQUE (project_id, name COLLATE NOCASE)`). The bytes are on disk under
   `<data>/e2e-test-files/<project id>/<stored>`, a name made by the server; nothing of the uploaded
   name reaches the file system. Triggers keep `e2e_storage.used_bytes` (the organization's running
-  total of the module's files, beside its artifacts) as rows come and go, and
-  `Module::recount_stored_bytes` counts both again. Test files never expire.
+  total of the module's files, beside its artifacts) and `e2e_project_storage.used_bytes` (the
+  project's) as rows come and go, and `Module::recount_stored_bytes` counts them again. A test file
+  counts toward its project's quota, when the operator set one, and its organization's; its own
+  limit stays 25 MB, whatever the limit per file of the project's artifacts. Test files never expire.
 - **Routes.** Who sees the project lists and downloads; who edits it uploads and deletes; a file of a
   project the caller does not see is 404 "Test file not found". `GET /projects/{key}/test-files`
   answers `{ files: [{ id, name, mime, size, sha256, uploadedBy, createdAt, usedBy, expectedBy }],

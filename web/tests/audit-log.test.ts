@@ -63,6 +63,11 @@ test('what changed reads as before → after, field by field', () => {
   );
   // A storage quota in bytes, or none for the instance's default.
   assert.deepEqual(auditDetails({ ...base, kind: 'org.quota_changed', detail: { quota: { from: null, to: 1610612736 } } }), ['Quota: Default → 1.5 GB']);
+  // A project's limits (its quota, per file and per run) in bytes, or none for the default.
+  assert.deepEqual(
+    auditDetails({ ...base, kind: 'project.storage_limits_changed', project: 'WEB', detail: { quota: { from: 1073741824, to: null }, maxFile: { from: null, to: 52428800 }, maxRun: { from: 209715200, to: 104857600 } } }),
+    ['Project: WEB', 'Quota: 1 GB → Default', 'Limit per file: Default → 50 MB', 'Limit per run: 200 MB → 100 MB'],
+  );
 });
 
 test('a system, the instance and an invited person are named without an account', () => {

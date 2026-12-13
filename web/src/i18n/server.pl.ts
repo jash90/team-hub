@@ -260,6 +260,10 @@ export const exact: Record<string, string> = {
     'Na serwerze kończy się miejsce na dysku, więc na razie nie przyjmuje plików. Poproś operatora instancji o zwolnienie miejsca',
   "A quota is a number of bytes from 0 to 1 PB, or none for the instance's default":
     'Limit to liczba bajtów od 0 do 1 PB albo brak, czyli domyślny limit instancji',
+  // the parts of "{what} is a number of bytes from 0 to 1 PB", for the limits of a project's files
+  "A project's quota": 'Limit projektu',
+  'The limit per file': 'Limit na plik',
+  'The limit per run': 'Limit na przebieg',
   // ---- the archive of an organization's data (TEAM-63) ----
   'An archive of this organization is being made already; wait until it is ready': 'Archiwum tej organizacji już powstaje; poczekaj, aż będzie gotowe',
   'This archive has expired; ask for a new one': 'To archiwum wygasło; utwórz nowe',
@@ -921,8 +925,6 @@ export const exact: Record<string, string> = {
   "The address of the app cannot hold a user name or password: keep those in the project's secrets":
     'Adres aplikacji nie może zawierać nazwy użytkownika ani hasła: trzymaj je w sekretach projektu',
   'the runner could not run the suite': 'runnerowi nie udało się uruchomić testów',
-  'An artifact can be at most 200 MB': 'Jeden plik może mieć najwyżej 200 MB',
-  'The artifacts of one run can take at most 2 GB together': 'Pliki jednego przebiegu mogą zajmować razem najwyżej 2 GB',
   '"path" is the artifact\'s path as the report names it: relative, with / between its parts, and no ..':
     'Pole "path" to ścieżka pliku taka, jak podaje ją raport: względna, z / między częściami i bez ..',
   'Write the repository as owner/name, for example acme/shop': 'Podaj repozytorium jako właściciel/nazwa, na przykład acme/shop',
@@ -1032,6 +1034,14 @@ export const exact: Record<string, string> = {
 };
 
 export const patterns: Record<string, string> = {
+  // ---- the limits of a project's files, and the organization's quota with its numbers ----
+  '{what} is a number of bytes from 0 to 1 PB': '{t:what} to liczba bajtów od 0 do 1 PB',
+  'An artifact can be at most {size}: the limit per file': 'Jeden plik może mieć najwyżej {size}: limit na plik',
+  'The artifacts of one run can take at most {size} together: the limit per run': 'Pliki jednego przebiegu mogą zajmować razem najwyżej {size}: limit na przebieg',
+  "Project {project} has used up its storage limit of {quota} ({used} used). Delete files it no longer needs, or ask the instance's operator for more room":
+    'Projekt {project} wyczerpał swój limit miejsca ({quota}, zajęte: {used}). Usuń pliki, których już nie potrzebuje, albo poproś operatora instancji o więcej miejsca',
+  "This organization's files have used up its storage quota of {quota} ({used} used). Delete files it no longer needs, or ask the instance's operator for more room":
+    'Pliki tej organizacji wyczerpały jej limit miejsca ({quota}, zajęte: {used}). Usuń pliki, których już nie potrzebuje, albo poproś operatora instancji o więcej miejsca',
   // ---- engines and providers of runs (TEAM-33) ----
   'The {engine} engine does not work with {provider}': 'Silnik {engine} nie działa z dostawcą {provider}',
   'That runner does not announce the {engine} engine with {provider}': 'Ten runner nie ogłasza silnika {engine} z dostawcą {provider}',

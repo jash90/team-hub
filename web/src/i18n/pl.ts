@@ -736,6 +736,16 @@ export const pl: Record<string, string> = {
   'Quota (GB)': 'Limit (GB)',
   'Own quota': 'Własny limit',
   Default: 'Domyślny',
+  // the storage limits of each project, and the instance's defaults per file and per run of test run files
+  'What each project’s test run files and test files take. A project without a quota of its own is limited by the organization’s quota alone.':
+    'Ile zajmują pliki przebiegów testów i pliki testowe każdego projektu. Projekt bez własnego limitu ogranicza tylko limit organizacji.',
+  'Limit per file': 'Limit na plik',
+  'Limit per run': 'Limit na przebieg',
+  'Limit per file (MB)': 'Limit na plik (MB)',
+  'Limit per run (MB)': 'Limit na przebieg (MB)',
+  'The organization’s': 'Limit organizacji',
+  'Test run files, unless a project has its own limits:': 'Pliki przebiegów testów, o ile projekt nie ma własnych limitów:',
+  Limits: 'Limity',
   // the audit log of an organization (TEAM-63)
   'Audit log': 'Dziennik zmian',
   'Who changed the people, settings, keys, connections and projects of this organization, and when. A key is only ever named, never shown. Entries are kept for a year.':
@@ -759,6 +769,8 @@ export const pl: Record<string, string> = {
   'Renamed the organization: {target}': 'Zmieniono nazwę organizacji: {target}',
   'Founded the organization: {target}': 'Założono organizację: {target}',
   'Changed the storage quota: {target}': 'Zmieniono limit miejsca na pliki: {target}',
+  'Changed the limits per file and per run of test run files for the whole instance': 'Zmieniono limity na plik i na przebieg dla plików przebiegów testów w całej instancji',
+  'Changed the storage limits of a project: {target}': 'Zmieniono limity miejsca na pliki projektu: {target}',
   'Asked for an archive of the organization’s data': 'Zlecono utworzenie archiwum danych organizacji',
   'Asked to delete the organization: {target}': 'Zażądano usunięcia organizacji: {target}',
   'Kept the organization instead of deleting it: {target}': 'Wycofano usunięcie organizacji: {target}',

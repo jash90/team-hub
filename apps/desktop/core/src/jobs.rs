@@ -39,6 +39,8 @@ use crate::threads::kill_group;
 const MAX_LINE: usize = 2000;
 /// More lines than this waiting to be sent means the suite prints faster than anyone reads.
 const MAX_WAITING_LINES: usize = 1000;
+/// What one file of a run, and the files of one run together, may take on a server that hands no
+/// limits with the job (one from before they were the operator's to set): its fixed ones then.
 const MAX_ARTIFACT_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_RUN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_REPORT_BYTES: u64 = 256 * 1024 * 1024;
@@ -318,6 +320,44 @@ pub struct ClaimedJob {
     /// for an exploration asked without it.
     #[serde(default)]
     pub brief: Option<String>,
+    /// What one file of the run, and the run's files together, may take in the job's project, as the
+    /// instance's operator set them (docs/e2e-jobs.md → "Artifacts"). A server from before sends none:
+    /// its fixed 200 MB and 2 GB then.
+    #[serde(default, rename = "artifactLimits")]
+    pub artifact_limits: ArtifactLimits,
+}
+
+/// What the server takes of a run's files (`artifactLimits` of a claim): the most one file may take,
+/// and all of them together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactLimits {
+    pub max_file_bytes: u64,
+    pub max_run_bytes: u64,
+}
+
+impl Default for ArtifactLimits {
+    fn default() -> Self {
+        Self { max_file_bytes: MAX_ARTIFACT_BYTES, max_run_bytes: MAX_RUN_BYTES }
+    }
+}
+
+impl ArtifactLimits {
+    /// Why a file of `size` bytes is left out of a run whose files sent so far take `sent` bytes,
+    /// for the job's log; `None` when the server would take it.
+    pub fn left_out(&self, path: &str, size: u64, sent: u64) -> Option<String> {
+        let megabytes = |bytes: u64| bytes / (1024 * 1024);
+
+        if size > self.max_file_bytes {
+            return Some(format!("[runner] {path} is left out: {} MB is more than one file may take ({} MB)", megabytes(size), megabytes(self.max_file_bytes)));
+        }
+
+        if sent.saturating_add(size) > self.max_run_bytes {
+            return Some(format!("[runner] {path} is left out: {} MB is past what a run may hold ({} MB)", megabytes(size), megabytes(self.max_run_bytes)));
+        }
+
+        None
+    }
 }
 
 /// A test file a scenario's run is handed (docs/e2e-jobs.md → "Test files"): downloaded from
@@ -1011,6 +1051,7 @@ struct Handed<'a> {
     scaffold: Option<&'a JobScaffold>,
     test_files: &'a [JobTestFile],
     brief: Option<&'a str>,
+    artifact_limits: ArtifactLimits,
 }
 
 /// The suite a job works in, below the job's folder: the repository's own (`src/<dir>`), or
@@ -1108,7 +1149,7 @@ impl JobRunner {
     pub async fn run_next(&self, stop: &mut watch::Receiver<bool>) -> CoreResult<bool> {
         let identity = self.core.job_identity()?;
         let claimed = self.api(move |client| client.claim_job(&identity)).await?;
-        let Some(ClaimedJob { job, settings, credentials, model, scenarios, scaffold, test_files, brief }) = claimed else { return Ok(false) };
+        let Some(ClaimedJob { job, settings, credentials, model, scenarios, scaffold, test_files, brief, artifact_limits }) = claimed else { return Ok(false) };
         // Held for this job only, and dropped with it.
         let work = credentials.map(|keys| keys.git());
         let folder = self.options.folders.jobs.join(job.id.to_string());
@@ -1150,8 +1191,15 @@ impl JobRunner {
             Some(Err(reason)) => Err(Failure::because(reason.clone())),
             _ => {
                 let codex_login = codex_login.as_ref().and_then(|login| login.as_ref().ok());
-                let handed =
-                    Handed { model: model.as_ref(), codex_login, scenarios: scenarios.as_ref(), scaffold: scaffold.as_ref(), test_files: &test_files, brief: brief.as_deref() };
+                let handed = Handed {
+                    model: model.as_ref(),
+                    codex_login,
+                    scenarios: scenarios.as_ref(),
+                    scaffold: scaffold.as_ref(),
+                    test_files: &test_files,
+                    brief: brief.as_deref(),
+                    artifact_limits,
+                };
 
                 self.carry_out(&job, &settings, work, handed, &folder, &mut session, stop).await
             }
@@ -1470,7 +1518,7 @@ impl JobRunner {
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<(), Failure> {
-        let Handed { model, codex_login, scenarios, scaffold, test_files, brief } = handed;
+        let Handed { model, codex_login, scenarios, scaffold, test_files, brief, artifact_limits } = handed;
         // What the suite is to explore with when it brings no model: the requester's Codex model on
         // their sign-in (TEAM-134), else the organization's.
         let wanted = codex_login.map(|login| Built::CodexLogin(&login.model)).or(model.map(Built::Org));
@@ -1661,7 +1709,7 @@ impl JobRunner {
             unknown_budget: session.unknown_budget,
             no_chatgpt: session.no_chatgpt,
         };
-        let sent = tokio::task::spawn_blocking(move || send_results(&core, &wanted, &report, &results, &shown, command, ended, &said)).await;
+        let sent = tokio::task::spawn_blocking(move || send_results(&core, &wanted, &report, &results, &shown, command, ended, &said, artifact_limits)).await;
 
         match sent {
             Ok(Ok(lines)) => lines.iter().for_each(|line| session.push(line)),
@@ -3450,6 +3498,7 @@ fn send_results(
     command: &str,
     ended: Option<i32>,
     said: &Said,
+    limits: ArtifactLimits,
 ) -> Result<Vec<String>, String> {
     let no_report = || match (job.explores(), job.runs_scenario(), &said.error_line) {
         (true, _, _) => no_exploration_report(shown, command, ended, said),
@@ -3512,8 +3561,8 @@ fn send_results(
             _ => (file, size, None),
         };
 
-        if size > MAX_ARTIFACT_BYTES || total + size > MAX_RUN_BYTES {
-            lines.push(format!("[runner] {path} is left out: {} MB is past what a run may hold", size / (1024 * 1024)));
+        if let Some(line) = limits.left_out(&path, size, total) {
+            lines.push(line);
             continue;
         }
 
@@ -3765,6 +3814,33 @@ mod tests {
         // A server from before sends no model.
         let older: ClaimedJob = serde_json::from_value(json!({ "job": { "id": 7, "projectKey": "WEB", "repo": "acme/web", "ref": "main" }, "settings": {} })).unwrap();
         assert_eq!(older.model, None);
+    }
+
+    #[test]
+    fn the_limits_on_a_runs_files_come_with_the_job_or_are_the_fixed_ones() {
+        let claimed: ClaimedJob = serde_json::from_value(json!({
+            "job": { "id": 7, "projectKey": "WEB", "repo": "acme/web", "ref": "main" },
+            "settings": {},
+            "artifactLimits": { "maxFileBytes": 10 * 1024 * 1024, "maxRunBytes": 25 * 1024 * 1024 },
+        }))
+        .unwrap();
+        let limits = claimed.artifact_limits;
+        assert_eq!(limits, ArtifactLimits { max_file_bytes: 10 * 1024 * 1024, max_run_bytes: 25 * 1024 * 1024 });
+
+        // What the server takes is sent; a file larger than one may take, or one past what the run may
+        // hold with what was sent before it, is left out with a line that says which.
+        let megabytes = |count: u64| count * 1024 * 1024;
+        assert_eq!(limits.left_out("a/shot.png", megabytes(10), 0), None);
+        assert!(limits.left_out("a/video.webm", megabytes(11), 0).unwrap().contains("more than one file may take (10 MB)"));
+        assert_eq!(limits.left_out("a/second.webm", megabytes(10), megabytes(15)), None);
+        assert!(limits.left_out("a/third.webm", megabytes(10), megabytes(20)).unwrap().contains("past what a run may hold (25 MB)"));
+
+        // A server from before hands none: the fixed 200 MB and 2 GB.
+        let older: ClaimedJob = serde_json::from_value(json!({ "job": { "id": 7, "projectKey": "WEB", "repo": "acme/web", "ref": "main" }, "settings": {} })).unwrap();
+        assert_eq!(older.artifact_limits, ArtifactLimits { max_file_bytes: MAX_ARTIFACT_BYTES, max_run_bytes: MAX_RUN_BYTES });
+        assert_eq!(older.artifact_limits.left_out("a/video.webm", megabytes(200), 0), None);
+        assert!(older.artifact_limits.left_out("a/video.webm", megabytes(201), 0).is_some());
+        assert!(older.artifact_limits.left_out("a/video.webm", megabytes(100), megabytes(1950)).is_some());
     }
 
     #[test]

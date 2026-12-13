@@ -730,6 +730,58 @@ CREATE TRIGGER e2e_artifact_removed_from_node AFTER DELETE ON e2e_artifact WHEN 
     VALUES (OLD.node_id, OLD.run_id, OLD.stored, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
 END;
 "#,
+    r#"
+-- What each project's files take, and the limits the instance's operator sets for it (`limits.rs`,
+-- docs/architecture.md → "Storage and quotas"). `e2e_project_storage.used_bytes` is a running total
+-- of the project's artifacts and test files, kept by triggers beside the organization's total in
+-- `e2e_storage`, however a row comes or goes. The artifact keeps its project in `project_id`, filled
+-- in when it is written, as it keeps `org_id`: by the time it goes with its run, the run is gone and
+-- could no longer say whose it was. No REFERENCES on it: the run's own reference already ties the
+-- row to the project, and deleting the project deletes both in one statement.
+ALTER TABLE e2e_artifact ADD COLUMN project_id INTEGER;
+UPDATE e2e_artifact SET project_id = (SELECT r.project_id FROM e2e_run r WHERE r.id = e2e_artifact.run_id);
+CREATE TABLE e2e_project_storage (
+    project_id INTEGER PRIMARY KEY REFERENCES project (id) ON DELETE CASCADE,
+    used_bytes INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO e2e_project_storage (project_id, used_bytes)
+SELECT p.id, (SELECT coalesce(sum(size), 0) FROM e2e_artifact a WHERE a.project_id = p.id) + (SELECT coalesce(sum(size), 0) FROM e2e_test_file f WHERE f.project_id = p.id)
+FROM project p WHERE true;
+-- The operator's limits of one project. NULL: the project has no quota of its own (only the
+-- organization's applies), and the instance's default per file and per run.
+CREATE TABLE e2e_project_limit (
+    project_id INTEGER PRIMARY KEY REFERENCES project (id) ON DELETE CASCADE,
+    quota_bytes INTEGER,
+    max_file_bytes INTEGER,
+    max_run_bytes INTEGER
+);
+-- These run beside the triggers that keep `e2e_storage`, in no set order, so each finds the project
+-- from the run itself rather than from what another trigger wrote. Filling in `project_id` changes
+-- no size and fires nothing here.
+CREATE TRIGGER e2e_artifact_project_counted AFTER INSERT ON e2e_artifact BEGIN
+    UPDATE e2e_artifact SET project_id = (SELECT project_id FROM e2e_run WHERE id = NEW.run_id) WHERE id = NEW.id AND project_id IS NULL;
+    INSERT OR IGNORE INTO e2e_project_storage (project_id) SELECT project_id FROM e2e_run WHERE id = NEW.run_id;
+    UPDATE e2e_project_storage SET used_bytes = used_bytes + NEW.size WHERE project_id = (SELECT project_id FROM e2e_run WHERE id = NEW.run_id);
+END;
+CREATE TRIGGER e2e_artifact_project_uncounted AFTER DELETE ON e2e_artifact WHEN OLD.project_id IS NOT NULL BEGIN
+    UPDATE e2e_project_storage SET used_bytes = max(0, used_bytes - OLD.size) WHERE project_id = OLD.project_id;
+END;
+CREATE TRIGGER e2e_artifact_project_recounted AFTER UPDATE OF size ON e2e_artifact WHEN OLD.project_id IS NOT NULL BEGIN
+    UPDATE e2e_project_storage SET used_bytes = max(0, used_bytes - OLD.size + NEW.size) WHERE project_id = OLD.project_id;
+END;
+CREATE TRIGGER e2e_test_file_project_counted AFTER INSERT ON e2e_test_file BEGIN
+    INSERT OR IGNORE INTO e2e_project_storage (project_id) VALUES (NEW.project_id);
+    UPDATE e2e_project_storage SET used_bytes = used_bytes + NEW.size WHERE project_id = NEW.project_id;
+END;
+CREATE TRIGGER e2e_test_file_project_uncounted AFTER DELETE ON e2e_test_file BEGIN
+    UPDATE e2e_project_storage SET used_bytes = max(0, used_bytes - OLD.size) WHERE project_id = OLD.project_id;
+END;
+CREATE TRIGGER e2e_test_file_project_recounted AFTER UPDATE OF size, project_id ON e2e_test_file BEGIN
+    UPDATE e2e_project_storage SET used_bytes = max(0, used_bytes - OLD.size) WHERE project_id = OLD.project_id;
+    INSERT OR IGNORE INTO e2e_project_storage (project_id) VALUES (NEW.project_id);
+    UPDATE e2e_project_storage SET used_bytes = used_bytes + NEW.size WHERE project_id = NEW.project_id;
+END;
+"#,
 ];
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { bytesToGb, changesQuota, formatBytes, gbToBytes, share } from '../src/bytes.ts';
+import { bytesToGb, bytesToMb, changesQuota, formatBytes, gbToBytes, mbToBytes, optionalBytes, share } from '../src/bytes.ts';
 
 const GB = 1024 ** 3;
 
@@ -33,6 +33,19 @@ test('a field of gigabytes reads a number with a dot or a comma', () => {
 
   assert.equal(bytesToGb(5 * GB), '5');
   assert.equal(bytesToGb(1.5 * GB), '1.5');
+});
+
+test('a field of megabytes, and a limit left empty for none of its own', () => {
+  assert.equal(mbToBytes('200'), 200 * 1024 * 1024);
+  assert.equal(mbToBytes('0,5'), 512 * 1024);
+  assert.equal(bytesToMb(200 * 1024 * 1024), '200');
+  assert.equal(bytesToMb(2 * GB), '2048');
+
+  assert.equal(optionalBytes('  ', mbToBytes), null);
+  assert.equal(optionalBytes('50', mbToBytes), 50 * 1024 * 1024);
+  assert.equal(optionalBytes('1,5', gbToBytes), 1.5 * GB);
+  assert.equal(optionalBytes('fifty', mbToBytes), undefined);
+  assert.equal(optionalBytes('-1', gbToBytes), undefined);
 });
 
 test('how full a quota is stays between empty and full', () => {

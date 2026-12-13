@@ -131,6 +131,41 @@ organization, so a total also goes down when the row goes with its issue, projec
 the cleanup above; a check reads a row per total, never walks the disk. The cleanup counts every
 total again from the rows at the end of each round.
 
+Inside an organization the operator can limit each project (`modules/e2e/src/limits.rs`). A
+project's files are its test runs' artifacts and its test files; `e2e_project_storage` keeps their
+running total with triggers on `e2e_artifact` and `e2e_test_file` beside the organization's (the
+artifact keeps its project in `project_id`, as it keeps its organization, since its run is gone by
+the time it goes with it), and the cleanup counts it again with the rest. Attachments of issues
+count only toward the organization. The limits (`e2e_project_limit`, each `NULL` for none of its
+own):
+
+- a project's own quota: without one a project is limited only by its organization's quota; with
+  one an upload must fit both;
+- what one artifact and the artifacts of one run may take: the instance's defaults (200 MB and
+  2 GB unless the operator sets others, kept in `setting` as `e2e:max_file_bytes` and
+  `e2e:max_run_bytes`), or the project's own. The runner that claims a job is handed the
+  project's (`artifactLimits`, docs/e2e-jobs.md) and leaves out what would be refused. A test file
+  keeps its own limit of 25 MB.
+
+An upload is checked in this order, and the 413 names the first limit it would pass, with the
+numbers: the limit per file ("An artifact can be at most 50 MB: the limit per file"), the limit per
+run, the project's quota ("Project WEB has used up its storage limit of 1 GB (1 GB used)…", code
+`project_quota`), the organization's quota ("…its storage quota of 5 GB (5 GB used)…", code
+`storage_quota`). The free disk kept for the database (507, below) comes before all of them:
+raising a limit does not help when the disk is short. Lowering a limit deletes nothing, as lowering
+a quota does not.
+
+Only the operator sets them, in Settings → Storage: per organization a list of its projects with
+what each takes and its limits (`GET /api/m/e2e/admin/orgs/{id}/projects`, which says of a project
+only its key, name, usage and limits and opens nothing else of it; `PUT
+/api/m/e2e/admin/orgs/{id}/projects/{key}/limits` with `{ quotaBytes, maxFileBytes, maxRunBytes }`,
+`null` for none of its own), and the instance's defaults (`GET`/`PUT /api/m/e2e/admin/limits` with
+`{ maxFileBytes, maxRunBytes }`). A change of a project's limits is in its organization's audit log
+(`project.storage_limits_changed`); a change of the defaults in every organization's
+(`storage.defaults_changed`), as a module switched for the instance is. Owners see their projects'
+usage and limits read-only on the organization's Storage card (`GET /api/m/e2e/org/storage`);
+members see none of it.
+
 The database and the files share one disk. The instance keeps room on it for the database
 (`TEAM_HUB_DISK_RESERVE`, 2 GB): once a file would leave less free than that, every upload is
 refused with 507, whatever the quotas say, while everything else goes on writing. The Jira CSV
@@ -149,7 +184,7 @@ where their bytes are.
 Each organization has an append-only log (`org_audit`, `crates/hub-app/src/services/audit.rs`) of
 who changed its people (roles, switching off and on, adding, removing, leaving, invitations, links
 to set a new password an owner sends, requests to join, the join code), its founding and its name,
-its storage quota, the archives of its data an owner asks for, its settings and keys, its
+its storage quota and the storage limits of its projects, the archives of its data an owner asks for, its settings and keys, its
 connections to Atlassian and GitHub, the modules, API tokens, and the administration of its projects (their settings, statuses, issue types, components,
 members, transitions and modules). What belongs to an account rather than to an organization
 (registering, confirming an address, a person changing their own address) is in no organization's
@@ -217,8 +252,9 @@ marked failed when it starts again, and one still being made after a day by the 
   pasted in yet: removing the app here and registering it again makes a new app, which every
   account then installs again.
 - The instance's operator (its administrator) sees the name and storage use of every
-  organization and sets its quota (Settings → Storage), and gets no rights inside any of them:
-  an organization's projects, issues and settings are only its members'.
+  organization and sets its quota (Settings → Storage), and the key, name, storage use and limits
+  of each of its projects, and gets no rights inside any of them: an organization's projects,
+  issues and settings are only its members'.
 - A private project is indistinguishable from a missing one for people outside it.
 - Attachments are served so that nothing in them can run script.
 

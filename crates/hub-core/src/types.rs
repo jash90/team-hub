@@ -969,11 +969,17 @@ string_enum!(
     /// What an entry of an organization's audit log records (TEAM-63). The web gives each one its
     /// words; a module adds none of its own: an organization's settings it keeps are
     /// `SettingsChanged` with the module's area as the target, its keys `SecretSet`,
-    /// `SecretRotated` and `SecretRemoved`.
+    /// `SecretRotated` and `SecretRemoved`. Storage is the core's (`services::storage`), so the
+    /// operator's limits of a project and the instance's defaults are kinds of the core's, though
+    /// the module whose files they limit records them.
     AuditKind {
         OrgRenamed => "org.renamed",
         OrgFounded => "org.founded",
         OrgQuotaChanged => "org.quota_changed",
+        /// The instance's operator changed the defaults that limit every project's files: the most
+        /// one file of a test run and one run may take. In every organization's log, as a module
+        /// switched for the instance is.
+        StorageDefaultsChanged => "storage.defaults_changed",
         OrgExported => "org.exported",
         OrgDeletionRequested => "org.deletion_requested",
         OrgDeletionCancelled => "org.deletion_cancelled",
@@ -1026,6 +1032,9 @@ string_enum!(
         ProjectMemberRemoved => "project.member_removed",
         ProjectTransitionsChanged => "project.transitions_changed",
         ProjectModuleSwitched => "project.module_switched",
+        /// The instance's operator changed a project's storage limits: its quota, or what one file
+        /// of a test run and one run may take in it.
+        ProjectStorageLimitsChanged => "project.storage_limits_changed",
     }
 );
 

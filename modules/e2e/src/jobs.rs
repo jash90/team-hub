@@ -847,6 +847,11 @@ struct Claimed {
     /// `agents.default.system` of the config it explores with. Never added to the goal.
     #[serde(skip_serializing_if = "Option::is_none")]
     brief: Option<String>,
+    /// What one file of the run, and its files together, may take in the job's project (`limits`),
+    /// so that the runner leaves out what the server would refuse rather than send it. A runner from
+    /// before these were handed keeps its own 200 MB and 2 GB.
+    #[serde(rename = "artifactLimits")]
+    artifact_limits: crate::types::E2eArtifactLimits,
 }
 
 /// The model the runner of an exploration, or of the tests made from one, is handed with the job,
@@ -1100,9 +1105,20 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
                 _ => None,
             };
             let test_files = crate::test_files::handed_to(tx, job.id)?;
+            let artifact_limits = crate::limits::for_project(tx, project_id)?.for_runner();
             Ok(Some((
                 project_id,
-                Claimed { job, settings: RunnerSettings { settings, secrets, install_auto }, credentials: None, model, scenarios: None, scaffold, test_files, brief },
+                Claimed {
+                    job,
+                    settings: RunnerSettings { settings, secrets, install_auto },
+                    credentials: None,
+                    model,
+                    scenarios: None,
+                    scaffold,
+                    test_files,
+                    brief,
+                    artifact_limits,
+                },
                 scenarios,
                 scenario_run,
             )))
