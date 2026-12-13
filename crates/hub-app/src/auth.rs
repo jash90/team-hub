@@ -65,6 +65,16 @@ pub struct AuthUser {
 #[derive(Debug, Clone, Copy)]
 pub struct ModuleScope(pub &'static str);
 
+/// Marks a request to a module's routes under `/admin` ([`INSTANCE_ROUTES`]): the instance's
+/// administrator's, about the whole instance (the e2e module's storage nodes and storage limits),
+/// not about the organization the request acts in. A module the administrator switched off for
+/// their own organization keeps these routes for them; switched off for the instance, it has none.
+#[derive(Debug, Clone, Copy)]
+pub struct InstanceRoute;
+
+/// The routes of a module, below its own prefix, that are the instance's administrator's alone.
+pub const INSTANCE_ROUTES: &str = "/admin";
+
 impl AuthUser {
     /// The same person acting through a module: for the host when it hands the user to a
     /// module's hook, and for a module that authenticates its callers itself.
@@ -525,10 +535,13 @@ fn member(app: &App, parts: &Parts) -> ApiResult<AuthUser> {
 /// `user` acting through the module whose routes the request is in, if it is in one: a module the
 /// instance's administrator switched off for the organization the request acts in has no routes
 /// for it (`services::limits::modules_off`), as a module switched off for the instance has none.
+/// The administrator keeps the module's instance routes ([`InstanceRoute`]) whatever their own
+/// organization has.
 fn in_module(app: &App, parts: &Parts, user: AuthUser) -> ApiResult<AuthUser> {
     let Some(ModuleScope(module_id)) = parts.extensions.get::<ModuleScope>() else { return Ok(user) };
+    let instance = parts.extensions.get::<InstanceRoute>().is_some() && user.is_operator();
 
-    if app.read(|connection| crate::services::limits::module_off_in_org(connection, user.org, module_id))? {
+    if !instance && app.read(|connection| crate::services::limits::module_off_in_org(connection, user.org, module_id))? {
         return Err(ApiError::not_found("Module"));
     }
 

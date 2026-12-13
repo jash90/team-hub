@@ -6,11 +6,15 @@
 
 mod common;
 
+use std::sync::Arc;
+
+use axum::routing::get;
+use axum::{Json, Router};
 use axum::http::{Method, StatusCode};
 use common::{join_org, other_org, test_app, Client};
 use hub_app::db::query_all;
 use hub_app::services::limits;
-use hub_app::App;
+use hub_app::{ApiResult, App, AuthUser, Module, ModuleMeta};
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
 
@@ -302,6 +306,62 @@ async fn a_module_switched_off_for_one_organization_is_gone_there_alone() {
     assert_eq!(answer["result"]["isError"], json!(false), "{answer}");
 
     assert_eq!(admin.refused(Method::PUT, "/api/admin/orgs/2/modules/nothing", Some(json!({ "enabled": false }))).await, StatusCode::NOT_FOUND);
+}
+
+/// A module with a route about the whole instance, under its `/admin`, for the instance's
+/// administrator alone, and one about the organization the request acts in.
+struct Ledger;
+
+impl Module for Ledger {
+    fn meta(&self) -> ModuleMeta {
+        ModuleMeta { id: "ledger", name: "Ledger", description: "Totals.", version: "0", depends_on: &[], default_enabled: true }
+    }
+
+    fn routes(&self) -> Option<Router<App>> {
+        async fn instance(user: AuthUser) -> ApiResult<Json<Value>> {
+            user.require_operator()?;
+            Ok(Json(json!({ "instance": true })))
+        }
+
+        async fn own(user: AuthUser) -> Json<Value> {
+            Json(json!({ "org": user.org }))
+        }
+
+        Some(Router::new().route("/admin/totals", get(instance)).route("/admin", get(instance)).route("/administrators", get(own)).route("/totals", get(own)))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_module_switched_off_for_the_administrators_own_organization_keeps_its_instance_routes_for_them() {
+    let mut all = modules();
+    all.push(Arc::new(Ledger) as Arc<dyn Module>);
+    let app = test_app(all);
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    let (mut olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    let (mut mike, _) = admin.member("Mike Member", "mike@example.com").await;
+
+    // Off for organization 1, the administrator's own, and for organization 2.
+    admin.put("/api/admin/orgs/1/modules/ledger", json!({ "enabled": false })).await;
+    admin.put("/api/admin/orgs/2/modules/ledger", json!({ "enabled": false })).await;
+
+    // The administrator keeps what is the instance's, under `/admin` alone; what is the
+    // organization's is gone for them as for everyone in it.
+    assert_eq!(admin.get("/api/m/ledger/admin/totals").await, json!({ "instance": true }));
+    assert_eq!(admin.get("/api/m/ledger/admin").await, json!({ "instance": true }));
+    assert_eq!(admin.refused(Method::GET, "/api/m/ledger/totals", None).await, StatusCode::NOT_FOUND);
+    assert_eq!(admin.refused(Method::GET, "/api/m/ledger/administrators", None).await, StatusCode::NOT_FOUND);
+
+    // Nobody else gets them: not where the module is off, nor where it is on.
+    assert_eq!(mike.refused(Method::GET, "/api/m/ledger/admin/totals", None).await, StatusCode::NOT_FOUND);
+    assert_eq!(olga.refused(Method::GET, "/api/m/ledger/admin/totals", None).await, StatusCode::NOT_FOUND);
+    admin.put("/api/admin/orgs/2/modules/ledger", json!({ "enabled": true })).await;
+    assert_eq!(olga.refused(Method::GET, "/api/m/ledger/admin/totals", None).await, StatusCode::FORBIDDEN);
+    assert_eq!(olga.get("/api/m/ledger/totals").await, json!({ "org": 2 }));
+
+    // Switched off for the instance, the module has no routes for anybody.
+    admin.put("/api/admin/modules/ledger", json!({ "enabled": false })).await;
+    assert_eq!(admin.refused(Method::GET, "/api/m/ledger/admin/totals", None).await, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test(flavor = "multi_thread")]

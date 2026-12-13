@@ -24,6 +24,8 @@ type Session = {
   refresh: () => Promise<void>;
   userById: (id: number | null | undefined) => User | undefined;
   moduleEnabled: (id: string) => boolean;
+  /** Switched on for the instance, even if switched off for this organization: for the administrator's instance settings. */
+  moduleOnInstance: (id: string) => boolean;
 };
 
 const SessionContext = createContext<Session | null>(null);
@@ -78,6 +80,7 @@ export function SessionProvider({ boot, refresh, children }: { boot: Bootstrap; 
     const users = new Map([...boot.users, ...(boot.formerUsers ?? [])].map((user) => [user.id, user]));
     // On for the instance and not switched off for this organization by its administrator.
     const enabled = new Set(boot.modules.filter((module) => module.enabled && !module.offInOrg).map((module) => module.id));
+    const onInstance = new Set(boot.modules.filter((module) => module.enabled).map((module) => module.id));
 
     return {
       boot,
@@ -85,6 +88,7 @@ export function SessionProvider({ boot, refresh, children }: { boot: Bootstrap; 
       refresh,
       userById: (id) => (id === null || id === undefined ? undefined : users.get(id)),
       moduleEnabled: (id) => enabled.has(id),
+      moduleOnInstance: (id) => onInstance.has(id),
     };
   }, [boot, refresh]);
   const userId = boot.user?.id;

@@ -283,6 +283,8 @@ See [modules.md](modules.md). A module adds tables, routes, webhooks, query-lang
 badges on cards, a panel on the issue page, a section of "My work", tools for AI agents,
 kinds of task for [the schedule](schedule.md) and its own screens, and can be switched off at runtime: for the whole instance, for one
 organization by the instance's operator (`operator:modules_off` in `org_setting`: the module's routes answer 404 for it,
-`ModuleInfo::off_in_org` hides its screens, and it counts as off in every one of its projects), or for one
+`ModuleInfo::off_in_org` hides its screens, and it counts as off in every one of its projects; its routes under
+`/api/m/<module>/admin/`, about the whole instance, stay for the operator even when it is off for the operator's own
+organization, and so do the screens' pieces for them, `useInstanceModules`), or for one
 project (the `project_module_off` table lists what is off where; the host then leaves the
 module's badges and panel out of that project's issues, and the interface its navigation).
