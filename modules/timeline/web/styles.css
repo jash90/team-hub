@@ -703,3 +703,10 @@
     padding: 4px 6px 4px 14px;
   }
 }
+
+/* Phones: the legend's words wrap instead of being cut at the edge. */
+@media (max-width: 640px) {
+  .timeline-legend span {
+    white-space: normal;
+  }
+}
