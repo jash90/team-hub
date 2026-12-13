@@ -1,0 +1,6 @@
+### Non-blocking
+
+- **The server and the web app order findings differently when a severity is out of range.** [`finding_rank`](https://github.com/jash90/team-hub/blob/e0ff52d1ec1e1d3e25cc36d794f61d9b82dd444e/modules/e2e/src/report.rs#L733-L742) ranks the raw `as_i64` severity. [`orderFindings`](https://github.com/jash90/team-hub/blob/e0ff52d1ec1e1d3e25cc36d794f61d9b82dd444e/modules/e2e/web/exploration.ts#L164-L169) treats anything outside 1–5 as `null`, which sorts last. A record over 2 MB with a stray `severity: 9` therefore keeps that finding ahead of real critical ones, then lists it last. Clamping it the same way in Rust (out of range → 0) would make the doc comment's "as the report lists them" hold.
+- **The explorations list shows stale older rows for one render after the first page changes.** [`ExplorationList`](https://github.com/jash90/team-hub/blob/e0ff52d1ec1e1d3e25cc36d794f61d9b82dd444e/modules/e2e/web/exploration-report.tsx#L428-L438) clears `older` in a `useEffect`. The render that sees the new first page still joins it to the old `older` rows. When a new exploration arrives after "Show older" was used, that render can show the same run twice and trigger a duplicate-`key` warning. Storing the key that `older` belongs to, and ignoring `older` when it differs from `key`, would avoid that render.
+
+<!-- PULLFROG_DIVIDER_DO_NOT_REMOVE_PLZ -->

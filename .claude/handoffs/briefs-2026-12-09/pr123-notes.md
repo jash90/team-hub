@@ -1,0 +1,7 @@
+### Non-blocking
+
+- **While the first fetch is still running, other callers are told OpenRouter is unreachable.** When no catalog is kept yet, `catalog()` sets `fresh_until = now + FETCH_TIMEOUT` and then fetches ([`openrouter.rs:163-164`](https://github.com/jash90/team-hub/blob/b7a30e5bf256615489a0ea01b0a50a674cc16e81/modules/agents/src/providers/openrouter.rs#L163-L164)). Any caller that arrives during that fetch gets `served(&entry)`, which is a 502 `UNREACHABLE` ("OpenRouter could not be reached…") even though OpenRouter is up and answering. For example, a `PUT /settings` from `catalog_for_save` that arrives during that window is rejected with "cannot be checked". The worker in that window gets `None` and runs an unchecked, unpriced model. Your own test accepts `BAD_GATEWAY` for these callers. A separate "being fetched, try again shortly" message would at least stop it looking like an outage.
+- **The model picker keeps showing the previous address's catalog after the OpenRouter address changes.** `useProviderModels` only re-fetches when `[live, provider]` changes ([`runs.tsx:202`](https://github.com/jash90/team-hub/blob/b7a30e5bf256615489a0ea01b0a50a674cc16e81/modules/agents/web/runs.tsx#L202)). So after an owner saves a new `apiUrl`, the picker keeps offering the old address's models until the page remounts. The models listed in the `PUT /settings` response itself are already for the new address. Adding the provider's `apiUrl` to the dependencies fixes it.
+
+
+<!-- PULLFROG_DIVIDER_DO_NOT_REMOVE_PLZ -->

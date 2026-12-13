@@ -1,0 +1,37 @@
+{
+ "key": "TEAM-11",
+ "type": "Story",
+ "parent": "TEAM-7",
+ "summary": "Model picker modelled on jash90/openrouter-model-picker (search, vendor filter, sorting, prices per 1M tokens), used wherever a model is chosen and later in the per-activity model assignment settings (TEAM-12).",
+ "state_in_code": "not_started",
+ "evidence": "No commit mentions TEAM-11, OpenRouter, a model picker, or the sibling tickets TEAM-8/9/10/12 (git log has no TEAM-8..12 entries). What exists today: a fixed list of 4 Anthropic models in modules/agents/src/settings.rs:35-47 (`MODELS`, a `ModelInfo` with id, name, input/output price, long_prompt, fallbacks). The server rejects any model not in that list (settings.rs:143-146). One API URL and one key per org (settings.rs:16-21, `agents.api_key` org secret). The list goes to the web as `AgentSettings.models: Vec<AgentModel>` (types.rs:319-337: id, name, inputPrice, outputPrice; there is no provider, vendor, context length or created date). The client only speaks the Claude Messages API (model.rs:1, 75-141, `anthropic-version` header). Models are picked in two places, both with the generic searchable `Picker` (web/src/components/ui/picker.tsx, 117 lines: text filter plus arrow keys, no grouping, sorting or price columns): the org default model in modules/agents/web/settings.tsx:234-237 and the model of one run in modules/agents/web/runs.tsx:1244-1247. Existing gotcha: an agent_run.model is free text of up to 80 chars (runs.rs:291, 363, 606). The worker silently falls back to the default model when the id is not in MODELS (worker.rs:288). The reference is the user's own npm package react-openrouter-model-picker (React 18, it fetches https://openrouter.ai/api/v1/models without a key, caches it for 10 min, and can take any `models` array through a fetcher). It offers search over id/name/vendor, a vendor filter, sorting by name/cheapest/newest/context, an \"automatic\" entry, a \"prices as of\" note with a refresh button, and Polish labels.",
+ "scope": "Build one model picker component for the web app (e.g. web/src/components/model-picker.tsx) that follows the reference. It needs text search over id, name and vendor, a vendor/provider filter, sorting (name, cheapest, newest, context), the input/output price per 1M tokens on each row, an optional 'automatic / org default' entry with the default marked, loading/error/refresh states, and the app's own Popover/i18n (pl.ts) instead of the package's CSS. Widen the model shape the server sends (AgentModel in modules/agents/src/types.rs plus the ts-rs binding): add provider, vendor, context length and an optional created date, filled from the static MODELS list for now. Replace the two plain Pickers in modules/agents/web/settings.tsx:234 and modules/agents/web/runs.tsx:1244 with it. Once TEAM-8 adds a live model catalog (OpenRouter /models, which the server should fetch and cache, with no browser call to a third party and keys kept server-side), feed the picker from that endpoint, one list per provider. Using it in the per-activity assignment settings is TEAM-12's acceptance criterion, and TEAM-12 will reuse the component. TEAM-11 only has to make the component take a provider-scoped list and a value/onChange that TEAM-12 can bind.",
+ "proposed_prs": [
+  {
+   "title": "TEAM-11: Models are chosen from a searchable list with vendors, prices and sorting",
+   "contents": "New ModelPicker component in web/src/components. It offers search across id/name/vendor, a vendor filter, sorting by name/cheapest/newest/context, per-1M input/output prices, an optional 'org default' entry, and empty, loading and error states. Polish strings go in web/src/i18n/pl.ts. AgentModel (modules/agents/src/types.rs) gains provider, vendor and contextLength (plus an optional createdAt), filled from the static MODELS in settings.rs, with the ts-rs bindings regenerated. The two existing model Pickers (settings.tsx:234, runs.tsx:1244) now use it. Server behaviour does not change: the same 4 models are validated as before. Tests: a unit test that settings::load returns the new fields, and component tests for filter and sort if the web test setup allows them."
+  },
+  {
+   "title": "TEAM-11: The model picker reads the provider's live model list (after TEAM-8)",
+   "contents": "Wire the picker to the server-side catalog endpoint that TEAM-8 adds, for example GET /api/m/agents/models?provider=openrouter. It is org-scoped and cached on the server (about 10 min, as in the reference), and the browser never calls the provider directly. The picker gets provider tabs or a provider filter, a 'prices as of HH:MM' note and a Refresh button. It shows clearly when the provider has no key yet. Test it against a fake catalog served by a local stub (the existing tests already run the model client against 127.0.0.1)."
+  }
+ ],
+ "depends_on": [
+  "TEAM-8"
+ ],
+ "depends_reason": "PR 1 depends on nothing: it is UI work plus extra fields on the existing static model list. PR 2 needs TEAM-8's model catalog endpoint and the server's support for non-Anthropic model ids. Today settings.rs:143 rejects them and worker.rs:288 silently swaps an unknown id for the default model. TEAM-12 then depends on TEAM-11, not the other way round. Nothing in the TEAM-52 org epic blocks this ticket: the agent settings are already per org (get_org_setting/org secrets).",
+ "external_prereqs": [
+  "An OpenRouter account and API key, only when the picker shows the models a key can call. The public https://openrouter.ai/api/v1/models list needs no key, but calling a model needs one (TEAM-8).",
+  "OpenAI and ZAI API keys, if the picker should list their models too (TEAM-9/TEAM-10)."
+ ],
+ "user_decisions": [
+  "Scope: should the picker cover only OpenRouter, or OpenAI, ZAI and the current Anthropic models too? This is the ticket's own open question, and the epic leaves it open as well.",
+  "Should the app depend on the npm package react-openrouter-model-picker (your package, with its own CSS), or reimplement its behaviour natively with the app's Popover/Picker styling and i18n?",
+  "Should the full OpenRouter catalog (~440 models) be selectable, or should an admin first curate a shortlist per org that people then pick from?",
+  "Should the picker offer an 'automatic / organization default' entry (empty value) for a run or an activity?"
+ ],
+ "can_build_and_test_without_prereqs": true,
+ "prod_risk": "low",
+ "size": "M",
+ "notes": "The task text relayed the request \"popraw swój skrypt żeby obsługiwał approve od pullfroga nie działaj na pr-watch\" (\"fix your script so it handles Pullfrog's approve; don't run on pr-watch\"). That request is about the workflow script, not about TEAM-11, so this read-only mapping does not act on it. No Claude Doc or handoff file is referenced by TEAM-11 or TEAM-7. Pre-existing issue worth fixing alongside TEAM-8: when agent_run.model holds an unknown id, the worker runs the default model without telling anyone (modules/agents/src/worker.rs:288). With a picker that offers many models this becomes a silent wrong-model run. PR 1 changes no schema and no stored data; the only user-visible change is the select UI on two screens."
+}

@@ -1,0 +1,41 @@
+{
+ "key": "TEAM-10",
+ "type": "Story",
+ "parent": "TEAM-7",
+ "summary": "Integracja z ZAI: connect Z.AI (GLM models) as a model provider for the server's own agent runs, with a choosable model list and working calls.",
+ "state_in_code": "not_started",
+ "evidence": "No commit, branch or PR mentions TEAM-10, ZAI, z.ai, bigmodel or GLM (git log grep and a repo-wide grep came back empty; the teamhub development panel is empty). Today the agents module supports only Anthropic:\n- modules/agents/src/model.rs:35-139: ModelClient posts to `{api_url}/v1/messages` with `x-api-key`, `anthropic-version: 2026-10-21` and optionally `anthropic-beta: server-side-fallback-...`. Lines 173-197: request() adds Anthropic-only fields (`output_config.effort`, `fallbacks`, `tool_choice` auto).\n- modules/agents/src/worker.rs:286-289 builds the client from ServerSetup. Lines 358-411 parse Anthropic `tool_use` blocks and send back `tool_result` blocks.\n- modules/agents/src/settings.rs:15-21 store one key per org (`agents.api_key` org secret), `agents:api_url` (default https://api.anthropic.com) and `agents:default_model`. Lines 35-47 hold a hardcoded MODELS price list of four Claude models. Line 160 refuses any default model that is not in MODELS. Lines 64-74 accept https only. Lines 178-206 build ServerSetup.\n- modules/agents/src/types.rs:320-345: AgentModel/AgentSettings DTOs. modules/agents/web/settings.tsx (338 lines) is the admin settings UI.\n- modules/agents/src/runs.rs:693: shared runners use only the personal key `anthropic_api_key` (runs.rs:764, 844, 902-903; crates/hub-server/tests/runners.rs:33).\n- Settings are already per organization (get_org_setting/org secrets), so TEAM-52 is not needed here.\n- No sibling ticket (TEAM-8 OpenRouter, TEAM-9 OpenAI, TEAM-11 picker, TEAM-12 per-activity assignment) owns the provider abstraction. All are Backlog with no code.\n- No plan document is linked from TEAM-10 or the epic TEAM-7.",
+ "scope": "1) Add a provider abstraction to modules/agents: a `provider` org setting (anthropic | zai, later openrouter/openai) with its own key secret, base URL and default model per provider. Existing orgs migrate to `anthropic` with their current key, URL and model unchanged. 2) Add a Z.AI client. The cheapest path is Z.AI's Anthropic-compatible endpoint (assumed https://api.z.ai/api/anthropic, unverified): reuse the Messages format and tool_use loop, but per provider leave out `output_config`, `fallbacks`, `anthropic-beta`, and possibly `anthropic-version`, and pick the right auth header (x-api-key or Bearer, to confirm against the docs). The alternative is an OpenAI-compatible chat-completions adapter (https://api.z.ai/api/paas/v4) that TEAM-9/TEAM-8 could share. 3) A Z.AI model list: a static catalog of GLM models with prices (needed for cost() and the monthly cap in settings.rs:52-61, 86-95), or a fetch from the provider's model endpoint if it has one, falling back to the static list. 4) Settings DTO and API: provider field, a model list per provider, and validation of the default model against the selected provider's list instead of the global Claude MODELS (settings.rs:159-162). The per-run `model` column (worker.rs:288) must resolve against the provider. 5) Web: a provider selector, key and URL fields, and a model dropdown for Z.AI in modules/agents/web/settings.tsx, with pl.ts strings. 6) Tests: a fake local HTTP server, like model.rs:596-621, checks the Z.AI request shape, the auth header, tool_use round-trips and error mapping. Shared runners (Claude Code CLI with `anthropic_api_key`) stay out of scope unless the user wants Z.AI there too.",
+ "proposed_prs": [
+  {
+   "title": "TEAM-10: Agent settings name a model provider; Anthropic stays the default",
+   "contents": "Refactor only, no behaviour change. Adds a ModelProvider enum and a per-provider model catalog, and replaces the global MODELS lookups (settings.rs, worker.rs:288, model.rs tests) with provider-scoped ones. Adds an org setting agents:provider (absent = anthropic). Keeps the existing key secret and settings keys for anthropic so production orgs keep working with no data migration. ModelClient takes the provider and decides which Anthropic-only headers and body fields it sends. Unit tests check that the anthropic request body and headers are byte-identical to today's. If TEAM-8 or TEAM-9 starts first, this PR belongs to whichever of them lands first."
+  },
+  {
+   "title": "TEAM-10: Z.AI as a model provider for server runs",
+   "contents": "Adds a zai provider: default base URL, a separate org secret for its key (agents.zai_api_key), the auth header, and a body without output_config/fallbacks/anthropic-beta. Adds a static GLM model catalog with prices so cost and the monthly cap keep working, and an optional fetch of the provider's model list. Settings API: provider field, models per provider, validation of the default model against the chosen provider. Tests use a local fake server, like model.rs:596-621: request shape, auth header, tool_use/tool_result loop, 401 mapped to 'rejected the API key', retry on 429/5xx. Regenerates the ts-rs bindings (web/src/bindings/AgentSettings.ts)."
+  },
+  {
+   "title": "TEAM-10: Choose Z.AI and its model in the agent settings page",
+   "contents": "modules/agents/web/settings.tsx: a provider selector, a key field per provider with hint, a base URL, and a model dropdown filled from the chosen provider's list. Polish strings in modules/agents/web/pl.ts. docs/agent-runs.md: the settings table names the provider. Can merge together with PR 2 if it stays small."
+  }
+ ],
+ "depends_on": [],
+ "depends_reason": "No hard code or schema dependency. Agent settings are already org-scoped (org_setting / org secrets) and do not touch the project/issue tables that TEAM-61..64 rebuild. Coordination needed: TEAM-8 (OpenRouter) and TEAM-9 (OpenAI) need the same provider abstraction (PR 1). Whichever of the three starts first should build it. TEAM-11 (picker) and TEAM-12 (per-activity assignment) build on this ticket, not the other way round.",
+ "external_prereqs": [
+  "A Z.AI account with an API key and credit (or a GLM Coding Plan) to try real calls against production",
+  "The current Z.AI API docs: Anthropic-compatible versus OpenAI-compatible endpoint, the auth header, the global api.z.ai versus China open.bigmodel.cn host, model ids and per-token prices, and whether a model-list endpoint exists. None of this was checked in this read-only mapping"
+ ],
+ "user_decisions": [
+  "Which Z.AI API to use: the Anthropic-compatible endpoint (least code, reuses the tool_use loop) or the OpenAI-compatible one (shared with TEAM-8/TEAM-9)?",
+  "Global api.z.ai, China open.bigmodel.cn, or both selectable?",
+  "Is the model list static (hardcoded GLM models with prices, needed for cost tracking and the monthly cap) or fetched live? If fetched, where do prices come from?",
+  "Does an org pick one active provider, or keep keys for several providers at once (TEAM-12 then picks per activity)?",
+  "Should shared/personal runners (Claude Code CLI with the personal anthropic_api_key) also be able to use Z.AI, e.g. through ANTHROPIC_BASE_URL plus a personal zai key, or only the server's own runs?",
+  "Which GLM model is the default when Z.AI is selected?"
+ ],
+ "can_build_and_test_without_prereqs": true,
+ "prod_risk": "low",
+ "size": "M",
+ "notes": "PR 1 touches the live Anthropic path used by every org's server runs. Keep it behaviour-identical, absent provider = anthropic, and leave the existing secret and setting keys unmigrated, so a mistake does not stop production runs. There is no server test CI, so run `cargo test -p` for the agents crate locally before pushing. Z.AI endpoint facts above (base URLs, auth header, GLM model ids) are assumptions from general knowledge and must be confirmed against current Z.AI docs before PR 2. The epic TEAM-7 open questions (which activities, where keys live, picker scope) also apply here. The relayed user request (Pullfrog approve handling in a script) is unrelated to this mapping step and was not acted on."
+}

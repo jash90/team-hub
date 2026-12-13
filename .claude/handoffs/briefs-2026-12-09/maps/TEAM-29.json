@@ -1,0 +1,46 @@
+{
+ "key": "TEAM-29",
+ "type": "Story",
+ "parent": "TEAM-24",
+ "summary": "Later runs of the site-testing agent start from what earlier runs learned (reports and recorded paths, e.g. how to log in), so a known path is replayed instead of found again and each run gets better and faster.",
+ "state_in_code": "not_started",
+ "evidence": "TEAM-29 has no comments, subtasks, links, PRs or wiki pages. Its parent, epic TEAM-24, has six children (TEAM-25 to TEAM-30), all in Backlog with no PRs. No plan document exists: `grep TEAM-2[4-9]|TEAM-30|e2e.com|end2end` over .claude/handoffs, docs and README finds nothing. `git log` has no commit for TEAM-24 to TEAM-30.\n\nWhat the code has today:\n(1) modules/agents runs issue-bound agent runs. AgentRunKind (modules/agents/src/types.rs:35-44) is refine, breakdown, summarize, triage, implement, review, custom or intake. There is no site-exploration kind and no target URL. The agent_run table (modules/agents/src/schema.rs:5-32) has issue_id, project_id, instructions, repo, branch and summary, and no field for scope, paths or knowledge.\n(2) modules/e2e only takes in finished test runs and runs suites as jobs: tables e2e_run, e2e_test, e2e_result, e2e_job, e2e_artifact, e2e_runner and e2e_catalog (modules/e2e/src/schema.rs:4-207). It has no recorded exploration paths.\n(3) A grep for explor, crawl, knowledge, 'previous run' and learn over modules/e2e/src, modules/agents/src and crates/hub-core/src finds nothing relevant.\n(4) 'e2e.com' is most likely the e2e framework the repo already uses: e2e/package.json has `e2e` ^0.26.1 and `@e2e-dev/web` ^0.17.2, e2e/README.md links github.com/e2e-inc/e2e, and e2e/tests/agent.example.e2e.ts uses `agent.act` and `agent.assert` with E2E_AGENT_MODEL.\n\nBuilding blocks to reuse: runners (agent_runner, e2e_runner, docs/cloud-runner.md), personal model keys (hub_app::services::personal_keys, used in modules/agents/src/runs.rs) and the agent tool catalog (modules/agents/src/catalog.rs).",
+ "scope": "Prerequisites first: the exploring agent (TEAM-27) must exist and save paths in a fixed format, and runs must produce reports (TEAM-28), started with a scope (TEAM-25). On top of that, TEAM-29 needs four things.\n(1) A per-project store of site knowledge. Each entry is keyed by the site's origin and a named path (e.g. 'login'). It holds the replayable steps (from the TEAM-27 path format), the run it came from, last_verified_at, success and failure counters, and a status: active, stale or superseded. Free-text facts taken from reports are stored too.\n(2) When a site run starts, the server builds a bounded, ranked brief of what is known for that origin and scope and hands it to the agent, through the run's context or a read-only runner tool such as get_site_knowledge.\n(3) The runner replays a known active path (e.g. login) as deterministic e2e steps without asking the model. If the replay fails, the path is marked stale, the agent falls back to discovery, and the newly found path is saved as a new version. This needs the user's answer to the 'path stopped working' question.\n(4) Each run records metrics: steps, time, tokens and cost, paths replayed and replays that failed. A view compares runs of the same site and scope, and lists the stored knowledge so a person can delete it or mark it stale.\nNew tables are keyed by project_id, so they follow the organization scoping of TEAM-52/TEAM-61. They must not take site credentials from reports; credentials stay in whatever secret store the epic chooses.",
+ "proposed_prs": [
+  {
+   "title": "TEAM-29: Site knowledge is kept per project: known paths and facts from earlier runs",
+   "contents": "Additive migration for a site_knowledge table (project_id, origin, name, kind path|fact, steps JSON in the TEAM-27 path format, source_run_id, status, success_count, failure_count, last_verified_at, created_at) with a unique key per project, origin and name/version. A service layer saves a path or fact at the end of a run (upsert, keep the previous version as superseded) and lists the active ones for an origin and scope, ranked and limited in size. Read access is checked through project_access. Rust tests on an in-memory database with fake runs. No UI and nothing calls it yet, so the PR is inert in production."
+  },
+  {
+   "title": "TEAM-29: A site run starts with what earlier runs learned and replays known paths",
+   "contents": "When a site-exploration run (from TEAM-25/27) is claimed, the server attaches a knowledge brief to it. A runner tool get_site_knowledge serves it, and report_path_outcome reports whether a path worked. The runner replays an active path (e.g. login) as e2e steps without the model. On failure it marks the path stale, falls back to discovery, and saves the new path. The outcome of each path is written back (counters, last_verified_at). Tests use a fake runner and fake paths."
+  },
+  {
+   "title": "TEAM-29: Runs of a site are compared, and its stored knowledge can be reviewed",
+   "contents": "Per-run metrics are stored with the run report: steps, duration, tokens, cost, paths replayed and replays that failed. A web view on the site or run page shows the trend across runs of the same origin and scope, and the list of stored paths and facts, which a person can mark stale or delete. Includes i18n strings (Polish UI copy) and a web test."
+  }
+ ],
+ "depends_on": [
+  "TEAM-27",
+  "TEAM-28",
+  "TEAM-25"
+ ],
+ "depends_reason": "TEAM-27 defines what a recorded path is and saves it, and TEAM-28 produces the report that knowledge is taken from. Without them nothing can be stored or replayed. TEAM-25 adds the site run with its scope (link, page fragment or full regression), which the knowledge is keyed and filtered by. Under TEAM-52, new tables should be added after TEAM-61's org-scoped rebuild, but that ordering is a convention, not a hard dependency.",
+ "external_prereqs": [
+  "A model provider key for the exploring agent (personal model keys already exist; TEAM-7 may change the provider choice)",
+  "A runner with a browser that can run the e2e framework (@e2e-dev/web) against the target site: the desktop app or the cloud runner",
+  "A target site to test, plus test-account credentials kept in a secret store chosen at epic level (TEAM-24's open question); none of this belongs in knowledge entries",
+  "Possibly an account or licence for 'e2e.com' if it means a hosted service rather than the npm e2e framework already in the repo (unclear)"
+ ],
+ "user_decisions": [
+  "When a saved path stops working (the site changed): mark it stale and rediscover automatically, try to repair it, or ask a person? How many failures before a path is retired?",
+  "How is 'better between iterations' measured: fewer steps, shorter time, lower tokens and cost, more of the site covered, or fewer flaky replays? Which of these appear on the comparison view?",
+  "What identifies 'the same site' for shared knowledge: origin only, origin plus scope, or per project? Is knowledge shared across projects of one organization?",
+  "Which knowledge is kept besides replayable paths (free-text facts taken from reports?), and can a person edit or curate it?",
+  "Does 'e2e.com' mean the e2e framework the repo already uses (e2e-inc/e2e, agent.act/agent.assert), or a separate hosted service?"
+ ],
+ "can_build_and_test_without_prereqs": false,
+ "prod_risk": "low",
+ "size": "L",
+ "notes": "Nothing of epic TEAM-24 exists in code. TEAM-29 is the fifth step of the chain TEAM-25 -> TEAM-27 -> TEAM-28 -> TEAM-29 (TEAM-30 builds on the same paths). The storage PR could be written with fake path data, but the step format belongs to TEAM-27, so writing it earlier would mean guessing the schema. That is why can_build_and_test_without_prereqs is false. Production risk is low: the migrations only add tables and the feature is off until site runs exist. One real risk: knowledge entries must never hold credentials taken from run reports. I could not read a plan document because none is referenced, so the Claude Docs tools were not needed. Everything here was read only; nothing was changed."
+}

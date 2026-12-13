@@ -1,0 +1,1450 @@
+diff --git a/crates/hub-app/src/app.rs b/crates/hub-app/src/app.rs
+index 58480a4..0f735ca 100644
+--- a/crates/hub-app/src/app.rs
++++ b/crates/hub-app/src/app.rs
+@@ -18,6 +18,7 @@ use crate::db::{now_iso, query_one, Db};
+ use crate::error::{ApiError, ApiResult};
+ use crate::module::{IssueDraft, IssueTicket, KeySource, Module};
+ use crate::schema;
++use crate::services::orgs::FIRST_ORG;
+ 
+ /// Who is doing something: a signed-in person, or a system acting under a label.
+ #[derive(Debug, Clone, Default, PartialEq)]
+@@ -139,9 +140,12 @@ impl Tx<'_> {
+     }
+ 
+     fn announce(&self, kind: &str, project_id: Option<Id>, issue_id: Option<Id>, payload: serde_json::Value, admins_only: bool) -> ApiResult<()> {
++        // The project's organization; an event about no project, or about one already deleted,
++        // stays in the first one until the stream is cut by organization (TEAM-59).
+         self.connection.execute(
+-            "INSERT INTO event (at, actor_id, actor_label, kind, project_id, issue_id, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+-            (&self.now, self.actor.user_id, &self.actor.label, kind, project_id, issue_id, payload.to_string()),
++            "INSERT INTO event (at, actor_id, actor_label, kind, project_id, issue_id, payload, org_id)
++             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, coalesce((SELECT org_id FROM project WHERE id = ?5), ?8))",
++            (&self.now, self.actor.user_id, &self.actor.label, kind, project_id, issue_id, payload.to_string(), FIRST_ORG),
+         )?;
+         self.events.borrow_mut().push(Event {
+             id: self.connection.last_insert_rowid(),
+diff --git a/crates/hub-app/src/auth.rs b/crates/hub-app/src/auth.rs
+index bd82266..5c3e253 100644
+--- a/crates/hub-app/src/auth.rs
++++ b/crates/hub-app/src/auth.rs
+@@ -18,6 +18,7 @@ use crate::app::{Actor, App};
+ use crate::client::{self, ClientIp, Limiter};
+ use crate::db::{now_iso, query_one};
+ use crate::error::{ApiError, ApiResult};
++use crate::services::orgs;
+ 
+ pub const SESSION_COOKIE: &str = "th_session";
+ pub const CSRF_HEADER: &str = "x-csrf-token";
+@@ -30,6 +31,9 @@ pub struct AuthUser {
+     pub name: String,
+     pub email: String,
+     pub role: Role,
++    /// The organization the request acts in: the session's, or the token's. The caller is an
++    /// active member of it, checked on every request.
++    pub org: Id,
+     /// Signed in with an API token rather than a browser session.
+     pub via_token: bool,
+     /// The modules this request passes through. A project that has switched one of them off
+@@ -184,14 +188,16 @@ pub struct Session {
+     pub csrf: String,
+ }
+ 
++/// A new session of `user_id`, in the first organization they belong to.
+ pub fn create_session(connection: &Connection, user_id: Id) -> ApiResult<Session> {
++    let org_id = orgs::home_org(connection, user_id)?.ok_or_else(|| ApiError::forbidden("You are not a member of any organization"))?;
+     let session = Session { token: random_token()?, csrf: random_token()? };
+     let expires = (Utc::now() + ChronoDuration::days(SESSION_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
+ 
+     connection.execute("DELETE FROM session WHERE expires_at < ?1", [now_iso()])?;
+     connection.execute(
+-        "INSERT INTO session (id, user_id, csrf, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+-        (digest(&session.token), user_id, &session.csrf, now_iso(), expires),
++        "INSERT INTO session (id, user_id, csrf, created_at, expires_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
++        (digest(&session.token), user_id, &session.csrf, now_iso(), expires, org_id),
+     )?;
+ 
+     Ok(session)
+@@ -233,7 +239,7 @@ fn bearer_token(parts: &Parts) -> Option<String> {
+ fn user_from_row(row: &rusqlite::Row, via_token: bool) -> rusqlite::Result<AuthUser> {
+     let role: String = row.get(3)?;
+ 
+-    Ok(AuthUser { id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, role: Role::parse(&role).unwrap_or(Role::Member), via_token, through: Vec::new() })
++    Ok(AuthUser { id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, role: Role::parse(&role).unwrap_or(Role::Member), org: row.get(4)?, via_token, through: Vec::new() })
+ }
+ 
+ /// The user an API token belongs to. Also used by modules that accept tokens on their own routes.
+@@ -242,10 +248,11 @@ pub fn user_for_token(app: &App, token: &str) -> ApiResult<Option<AuthUser>> {
+     let found = app.read(|connection| {
+         query_one(
+             connection,
+-            "SELECT u.id, u.name, u.email, u.role, t.id, t.last_used_at FROM api_token t JOIN user u ON u.id = t.user_id
++            "SELECT u.id, u.name, u.email, u.role, t.org_id, t.id, t.last_used_at FROM api_token t JOIN user u ON u.id = t.user_id
++             JOIN org_member m ON m.org_id = t.org_id AND m.user_id = u.id AND m.active = 1
+              WHERE t.token_hash = ?1 AND u.active = 1",
+             [&hash],
+-            |row| Ok((user_from_row(row, true)?, row.get::<_, Id>(4)?, row.get::<_, Option<String>>(5)?)),
++            |row| Ok((user_from_row(row, true)?, row.get::<_, Id>(5)?, row.get::<_, Option<String>>(6)?)),
+         )
+     })?;
+     let Some((user, token_id, last_used)) = found else { return Ok(None) };
+@@ -269,10 +276,11 @@ fn authenticate(app: &App, parts: &Parts) -> ApiResult<MaybeUser> {
+     let found = app.read(|connection| {
+         query_one(
+             connection,
+-            "SELECT u.id, u.name, u.email, u.role, s.csrf FROM session s JOIN user u ON u.id = s.user_id
++            "SELECT u.id, u.name, u.email, u.role, s.org_id, s.csrf FROM session s JOIN user u ON u.id = s.user_id
++             JOIN org_member m ON m.org_id = s.org_id AND m.user_id = u.id AND m.active = 1
+              WHERE s.id = ?1 AND s.expires_at > ?2 AND u.active = 1",
+             (digest(&token), now_iso()),
+-            |row| Ok((user_from_row(row, false)?, row.get::<_, String>(4)?)),
++            |row| Ok((user_from_row(row, false)?, row.get::<_, String>(5)?)),
+         )
+     })?;
+     let Some((user, csrf)) = found else { return Ok(MaybeUser { user: None, csrf: None }) };
+diff --git a/crates/hub-app/src/schema.rs b/crates/hub-app/src/schema.rs
+index 86e250d..db0ff75 100644
+--- a/crates/hub-app/src/schema.rs
++++ b/crates/hub-app/src/schema.rs
+@@ -446,5 +446,101 @@ CREATE TABLE mail_digest (
+     tried_at TEXT,
+     error TEXT
+ );
++"#,
++    r#"
++-- Organizations (TEAM-54): each company sees only its own. Everything there is so far belongs
++-- to organization 1, and everybody is its member; administrators of the instance are its owners.
++-- `org_id` has no default: a write that forgets the organization must fail, not land in the
++-- first one (the triggers come in a migration of their own).
++CREATE TABLE organization (
++    id INTEGER PRIMARY KEY,
++    name TEXT NOT NULL,
++    join_code TEXT NOT NULL UNIQUE,
++    created_at TEXT NOT NULL
++);
++CREATE TABLE org_member (
++    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
++    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
++    role TEXT NOT NULL DEFAULT 'member',
++    active INTEGER NOT NULL DEFAULT 1,
++    created_at TEXT NOT NULL,
++    PRIMARY KEY (org_id, user_id)
++);
++CREATE INDEX org_member_by_user ON org_member (user_id);
++-- Somebody asking to join with an organization's code; it gives no access until an owner says yes.
++CREATE TABLE org_join_request (
++    id INTEGER PRIMARY KEY,
++    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
++    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
++    created_at TEXT NOT NULL,
++    decided_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
++    decided_at TEXT,
++    decision TEXT
++);
++CREATE TABLE org_setting (
++    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
++    key TEXT NOT NULL,
++    value TEXT NOT NULL,
++    PRIMARY KEY (org_id, key)
++);
++CREATE TABLE org_secret (
++    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
++    key TEXT NOT NULL,
++    value TEXT NOT NULL,
++    PRIMARY KEY (org_id, key)
++);
++
++INSERT INTO organization (id, name, join_code, created_at)
++VALUES (1, 'team-hub', lower(hex(randomblob(16))), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
++INSERT INTO org_member (org_id, user_id, role, active, created_at)
++SELECT 1, id, CASE WHEN role = 'admin' THEN 'owner' ELSE 'member' END, 1, created_at FROM user;
++
++ALTER TABLE project ADD COLUMN org_id INTEGER REFERENCES organization (id);
++ALTER TABLE filter ADD COLUMN org_id INTEGER REFERENCES organization (id);
++ALTER TABLE notification ADD COLUMN org_id INTEGER REFERENCES organization (id);
++ALTER TABLE event ADD COLUMN org_id INTEGER REFERENCES organization (id);
++ALTER TABLE session ADD COLUMN org_id INTEGER REFERENCES organization (id);
++ALTER TABLE api_token ADD COLUMN org_id INTEGER REFERENCES organization (id);
++-- Empty until somebody says yes: the organization of the session that did.
++ALTER TABLE desktop_pairing ADD COLUMN org_id INTEGER REFERENCES organization (id);
++UPDATE project SET org_id = 1;
++UPDATE filter SET org_id = 1;
++UPDATE notification SET org_id = 1;
++UPDATE event SET org_id = 1;
++UPDATE session SET org_id = 1;
++UPDATE api_token SET org_id = 1;
++UPDATE desktop_pairing SET org_id = 1 WHERE user_id IS NOT NULL;
++CREATE INDEX project_by_org ON project (org_id);
++"#,
++    r#"
++-- Organizations (TEAM-54): a row without its organization is refused.
++CREATE TRIGGER project_needs_org BEFORE INSERT ON project WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'project needs an organization'); END;
++CREATE TRIGGER project_keeps_org BEFORE UPDATE OF org_id ON project WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'project needs an organization'); END;
++CREATE TRIGGER filter_needs_org BEFORE INSERT ON filter WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'filter needs an organization'); END;
++CREATE TRIGGER filter_keeps_org BEFORE UPDATE OF org_id ON filter WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'filter needs an organization'); END;
++CREATE TRIGGER notification_needs_org BEFORE INSERT ON notification WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'notification needs an organization'); END;
++CREATE TRIGGER notification_keeps_org BEFORE UPDATE OF org_id ON notification WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'notification needs an organization'); END;
++CREATE TRIGGER event_needs_org BEFORE INSERT ON event WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'event needs an organization'); END;
++CREATE TRIGGER event_keeps_org BEFORE UPDATE OF org_id ON event WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'event needs an organization'); END;
++CREATE TRIGGER session_needs_org BEFORE INSERT ON session WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'session needs an organization'); END;
++CREATE TRIGGER session_keeps_org BEFORE UPDATE OF org_id ON session WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'session needs an organization'); END;
++CREATE TRIGGER api_token_needs_org BEFORE INSERT ON api_token WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'api_token needs an organization'); END;
++CREATE TRIGGER api_token_keeps_org BEFORE UPDATE OF org_id ON api_token WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'api_token needs an organization'); END;
++CREATE TRIGGER desktop_pairing_needs_org BEFORE INSERT ON desktop_pairing WHEN NEW.user_id IS NOT NULL AND NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'desktop_pairing needs an organization'); END;
++CREATE TRIGGER desktop_pairing_keeps_org BEFORE UPDATE OF user_id, org_id ON desktop_pairing WHEN NEW.user_id IS NOT NULL AND NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'desktop_pairing needs an organization'); END;
+ "#,
+ ];
+diff --git a/crates/hub-app/src/seed.rs b/crates/hub-app/src/seed.rs
+index 1e9df4d..4000448 100644
+--- a/crates/hub-app/src/seed.rs
++++ b/crates/hub-app/src/seed.rs
+@@ -18,6 +18,7 @@ use crate::services::issues::{add_comment, add_link, add_worklog, create_issue,
+ use crate::services::projects::{add_component, create_project, ComponentInput, NewProject};
+ use crate::services::schedule::Ticker;
+ use crate::services::sprints::{complete_sprint, create_sprint, start_sprint, SprintInput};
++use crate::services::orgs::home_org;
+ use crate::services::users::{create_user, get_user, NewUser};
+ use crate::services::versions::{create_version, set_released, VersionInput};
+ 
+@@ -651,8 +652,8 @@ fn seed_comments(app: &App, language: DemoLanguage, people: &[Id], comments: &[C
+     Ok(())
+ }
+ 
+-/// The demo people: whoever set the instance up, then the team.
+-fn seed_people(app: &App, language: DemoLanguage, owner_id: Id) -> ApiResult<Vec<Id>> {
++/// The demo people: whoever set the instance up, then the team, in the owner's organization.
++fn seed_people(app: &App, language: DemoLanguage, owner_id: Id, org_id: Id) -> ApiResult<Vec<Id>> {
+     let mut people = vec![owner_id];
+ 
+     for person in TEAM {
+@@ -663,7 +664,7 @@ fn seed_people(app: &App, language: DemoLanguage, owner_id: Id) -> ApiResult<Vec
+             role: Some(Role::Member),
+             github_login: Some(person.github_login.pick(language).to_string()),
+         };
+-        people.push(app.db.write(|tx| create_user(tx, &new))?.id);
++        people.push(app.db.write(|tx| create_user(tx, org_id, &new))?.id);
+     }
+ 
+     Ok(people)
+@@ -793,9 +794,17 @@ fn seed_api(app: &App, language: DemoLanguage, admin: &AuthUser, people: &[Id])
+ /// written in `language`.
+ pub fn seed_demo(app: &App, owner_id: Id, language: DemoLanguage) -> ApiResult<()> {
+     let owner = app.read(|connection| get_user(connection, owner_id))?;
+-    let admin =
+-        AuthUser { id: owner.id, name: owner.name.clone(), email: owner.email.clone(), role: Role::Admin, via_token: false, through: Vec::new() };
+-    let people = seed_people(app, language, owner.id)?;
++    let org = app.read(|connection| home_org(connection, owner_id))?.ok_or_else(|| ApiError::forbidden("You are not a member of any organization"))?;
++    let admin = AuthUser {
++        id: owner.id,
++        name: owner.name.clone(),
++        email: owner.email.clone(),
++        role: Role::Admin,
++        org,
++        via_token: false,
++        through: Vec::new(),
++    };
++    let people = seed_people(app, language, owner.id, org)?;
+ 
+     seed_web(app, language, &admin, &people)?;
+     seed_api(app, language, &admin, &people)?;
+diff --git a/crates/hub-app/src/services/mod.rs b/crates/hub-app/src/services/mod.rs
+index 6b6f29d..6549504 100644
+--- a/crates/hub-app/src/services/mod.rs
++++ b/crates/hub-app/src/services/mod.rs
+@@ -4,6 +4,7 @@ pub mod invitations;
+ pub mod issues;
+ pub mod mail;
+ pub mod notifications;
++pub mod orgs;
+ pub mod outbox;
+ pub mod overview;
+ pub mod pairing;
+diff --git a/crates/hub-app/src/services/notifications.rs b/crates/hub-app/src/services/notifications.rs
+index 19cd0bf..d5fce29 100644
+--- a/crates/hub-app/src/services/notifications.rs
++++ b/crates/hub-app/src/services/notifications.rs
+@@ -20,15 +20,17 @@ pub fn notify(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, text: &str) -> Api
+         return Ok(());
+     }
+ 
+-    let project_id: Option<Id> = query_one(tx, "SELECT project_id FROM issue WHERE id = ?1", [issue_id], |row| row.get(0))?;
++    let project: Option<(Id, Id)> =
++        query_one(tx, "SELECT p.id, p.org_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.id = ?1", [issue_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
++    let Some((project_id, org_id)) = project else { return Ok(()) };
+ 
+-    if !project_id.map(|project_id| access::user_sees_project(tx, user_id, project_id)).transpose()?.unwrap_or(false) {
++    if !access::user_sees_project(tx, user_id, project_id)? {
+         return Ok(());
+     }
+ 
+     tx.execute(
+-        "INSERT INTO notification (user_id, kind, issue_id, actor_id, text, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+-        (user_id, kind, issue_id, tx.actor.user_id, text, &tx.now),
++        "INSERT INTO notification (user_id, kind, issue_id, actor_id, text, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
++        (user_id, kind, issue_id, tx.actor.user_id, text, &tx.now, org_id),
+     )?;
+ 
+     Ok(())
+diff --git a/crates/hub-app/src/services/overview.rs b/crates/hub-app/src/services/overview.rs
+index 2a9eea2..dd4c1c8 100644
+--- a/crates/hub-app/src/services/overview.rs
++++ b/crates/hub-app/src/services/overview.rs
+@@ -280,8 +280,8 @@ pub fn save_filter(connection: &Connection, user: &AuthUser, id: Option<Id>, inp
+                 .ok_or_else(|| ApiError::bad_request("The filter needs a name"))?;
+ 
+             connection.execute(
+-                "INSERT INTO filter (owner_id, name, query, shared, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+-                (user.id, name, input.query.as_deref().unwrap_or("").trim(), input.shared.unwrap_or(false), now_iso()),
++                "INSERT INTO filter (owner_id, name, query, shared, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
++                (user.id, name, input.query.as_deref().unwrap_or("").trim(), input.shared.unwrap_or(false), now_iso(), user.org),
+             )?;
+ 
+             connection.last_insert_rowid()
+diff --git a/crates/hub-app/src/services/pairing.rs b/crates/hub-app/src/services/pairing.rs
+index 20ed8ea..a6fb8e5 100644
+--- a/crates/hub-app/src/services/pairing.rs
++++ b/crates/hub-app/src/services/pairing.rs
+@@ -168,7 +168,7 @@ pub fn approve(connection: &Connection, user: &AuthUser, code: &str) -> ApiResul
+         return Err(ApiError::conflict("Somebody else has connected this app already"));
+     }
+ 
+-    connection.execute("UPDATE desktop_pairing SET user_id = ?1 WHERE id = ?2", (user.id, &waiting.id))?;
++    connection.execute("UPDATE desktop_pairing SET user_id = ?1, org_id = ?2 WHERE id = ?3", (user.id, user.org, &waiting.id))?;
+     waiting.pairing.approved = true;
+ 
+     Ok(waiting.pairing)
+@@ -192,12 +192,12 @@ pub fn decline(connection: &Connection, user: &AuthUser, code: &str) -> ApiResul
+ /// The app comes to collect. A token is made only now, handed over once, and the pairing is
+ /// gone with it.
+ pub fn claim(app: &App, id: &str, secret: &str) -> ApiResult<Claim> {
+-    let found: Option<(String, String, String, Option<Id>)> = app.read(|connection| {
+-        query_one(connection, "SELECT secret_hash, name, expires_at, user_id FROM desktop_pairing WHERE id = ?1", [id], |row| {
+-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
++    let found: Option<(String, String, String, Option<Id>, Option<Id>)> = app.read(|connection| {
++        query_one(connection, "SELECT secret_hash, name, expires_at, user_id, org_id FROM desktop_pairing WHERE id = ?1", [id], |row| {
++            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+         })
+     })?;
+-    let Some((secret_hash, name, expires_at, user_id)) = found else { return Err(gone()) };
++    let Some((secret_hash, name, expires_at, user_id, org_id)) = found else { return Err(gone()) };
+ 
+     // Compared by digest, so that the time it takes says nothing about the secret.
+     if auth::digest(secret) != secret_hash {
+@@ -210,7 +210,8 @@ pub fn claim(app: &App, id: &str, secret: &str) -> ApiResult<Claim> {
+         return Err(gone());
+     }
+ 
+-    let Some(user_id) = user_id else { return Ok(Claim::Pending) };
++    // The app's token acts in the organization of the session that said yes.
++    let (Some(user_id), Some(org_id)) = (user_id, org_id) else { return Ok(Claim::Pending) };
+ 
+     app.db.write(|tx| {
+         // Whoever removes the row has the token: two requests at once get one between them.
+@@ -224,7 +225,7 @@ pub fn claim(app: &App, id: &str, secret: &str) -> ApiResult<Claim> {
+             return Err(gone());
+         }
+ 
+-        let token = users::create_token(tx, user_id, &name)?;
++        let token = users::create_token(tx, user_id, org_id, &name)?;
+ 
+         Ok(Claim::Granted { token, token_id: tx.last_insert_rowid() })
+     })
+diff --git a/crates/hub-app/src/services/projects.rs b/crates/hub-app/src/services/projects.rs
+index 0266973..dff96db 100644
+--- a/crates/hub-app/src/services/projects.rs
++++ b/crates/hub-app/src/services/projects.rs
+@@ -201,8 +201,8 @@ pub fn create_project(tx: &Tx, user: &AuthUser, new: &NewProject) -> ApiResult<P
+     let project_id = last.max(get_setting(tx, LAST_DELETED)?.unwrap_or(0)) + 1;
+ 
+     tx.execute(
+-        "INSERT INTO project (id, key, name, description, lead_id, board_mode, is_private, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+-        (project_id, &key, name, new.description.trim(), new.lead_id.unwrap_or(user.id), mode.as_str(), new.is_private, &tx.now),
++        "INSERT INTO project (id, key, name, description, lead_id, board_mode, is_private, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
++        (project_id, &key, name, new.description.trim(), new.lead_id.unwrap_or(user.id), mode.as_str(), new.is_private, &tx.now, user.org),
+     )?;
+ 
+     for (position, template) in DEFAULT_TYPES.iter().enumerate() {
+diff --git a/crates/hub-app/src/services/schedule/running.rs b/crates/hub-app/src/services/schedule/running.rs
+index 7bfdb1d..342b4bc 100644
+--- a/crates/hub-app/src/services/schedule/running.rs
++++ b/crates/hub-app/src/services/schedule/running.rs
+@@ -18,6 +18,7 @@ use crate::app::{Actor, App, Tx};
+ use crate::auth::AuthUser;
+ use crate::db::query_all;
+ use crate::error::{ApiError, ApiResult};
++use crate::services::orgs;
+ use crate::services::users::get_user;
+ 
+ /// Who the journal names for what the schedule does by itself.
+@@ -114,6 +115,9 @@ fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str
+         name: person.name.clone(),
+         email: person.email.clone(),
+         role: person.role,
++        // The project's organization, never the person's: work in the background acts where
++        // the project is.
++        org: orgs::project_org(connection, row.project_id)?,
+         via_token: false,
+         through: vec![module_id],
+     };
+diff --git a/crates/hub-app/src/services/users.rs b/crates/hub-app/src/services/users.rs
+index 6a26460..a2fe26b 100644
+--- a/crates/hub-app/src/services/users.rs
++++ b/crates/hub-app/src/services/users.rs
+@@ -9,6 +9,7 @@ use crate::client::ClientIp;
+ use crate::db::{now_iso, query_all, query_one};
+ use crate::error::{ApiError, ApiResult};
+ use crate::services::invitations;
++use crate::services::orgs::{self, OrgRole};
+ 
+ const COLUMNS: &str = "id, name, email, role, active, color, github_login";
+ const COLORS: [&str; 10] = ["#2563eb", "#db2777", "#059669", "#d97706", "#7c3aed", "#0891b2", "#dc2626", "#4d7c0f", "#c026d3", "#475569"];
+@@ -80,7 +81,8 @@ pub struct NewUser {
+     pub github_login: Option<String>,
+ }
+ 
+-pub fn create_user(connection: &Connection, new: &NewUser) -> ApiResult<User> {
++/// Creates an account and makes it a member of `org_id`.
++pub fn create_user(connection: &Connection, org_id: Id, new: &NewUser) -> ApiResult<User> {
+     let name = clean_name(&new.name)?;
+     let email = clean_email(&new.email)?;
+     let hash = new.password.as_deref().map(auth::hash_password).transpose()?;
+@@ -94,12 +96,16 @@ pub fn create_user(connection: &Connection, new: &NewUser) -> ApiResult<User> {
+     let color = COLORS[count as usize % COLORS.len()];
+     let github_login = new.github_login.as_deref().map(str::trim).filter(|login| !login.is_empty());
+ 
++    let role = new.role.unwrap_or(Role::Member);
++
+     connection.execute(
+         "INSERT INTO user (email, name, password_hash, role, color, github_login, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+-        (&email, &name, hash, new.role.unwrap_or(Role::Member).as_str(), color, github_login, now_iso()),
++        (&email, &name, hash, role.as_str(), color, github_login, now_iso()),
+     )?;
++    let id = connection.last_insert_rowid();
++    orgs::add_member(connection, org_id, id, OrgRole::for_role(role))?;
+ 
+-    get_user(connection, connection.last_insert_rowid())
++    get_user(connection, id)
+ }
+ 
+ #[derive(Debug, Clone, Default, Deserialize)]
+@@ -249,8 +255,9 @@ pub fn list_tokens(connection: &Connection, user_id: Id) -> ApiResult<Vec<ApiTok
+     })
+ }
+ 
+-/// Creates an API token and returns it in the clear, once; only its hash is stored.
+-pub fn create_token(connection: &Connection, user_id: Id, name: &str) -> ApiResult<String> {
++/// Creates an API token for `user_id` in `org_id` and returns it in the clear, once; only its
++/// hash is stored.
++pub fn create_token(connection: &Connection, user_id: Id, org_id: Id, name: &str) -> ApiResult<String> {
+     let name = name.trim();
+ 
+     if name.is_empty() {
+@@ -261,8 +268,8 @@ pub fn create_token(connection: &Connection, user_id: Id, name: &str) -> ApiResu
+     let hint = format!("…{}", &token[token.len() - 4..]);
+ 
+     connection.execute(
+-        "INSERT INTO api_token (user_id, name, token_hash, hint, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+-        (user_id, name, auth::digest(&token), hint, now_iso()),
++        "INSERT INTO api_token (user_id, name, token_hash, hint, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
++        (user_id, name, auth::digest(&token), hint, now_iso(), org_id),
+     )?;
+ 
+     Ok(token)
+diff --git a/crates/hub-app/tests/key_source.rs b/crates/hub-app/tests/key_source.rs
+index e65658b..30ea7c7 100644
+--- a/crates/hub-app/tests/key_source.rs
++++ b/crates/hub-app/tests/key_source.rs
+@@ -96,6 +96,7 @@ fn hub() -> Hub {
+         .write(Actor::default(), |tx| {
+             let user = users::create_user(
+                 tx,
++                hub_app::services::orgs::FIRST_ORG,
+                 &users::NewUser {
+                     name: "Anna".into(),
+                     email: "anna@example.com".into(),
+@@ -111,6 +112,7 @@ fn hub() -> Hub {
+                     name: user.name.clone(),
+                     email: user.email.clone(),
+                     role: Role::Admin,
++                    org: hub_app::services::orgs::FIRST_ORG,
+                     via_token: false,
+                     through: Vec::new(),
+                 };
+diff --git a/crates/hub-app/tests/similar.rs b/crates/hub-app/tests/similar.rs
+index ed89084..82d7d46 100644
+--- a/crates/hub-app/tests/similar.rs
++++ b/crates/hub-app/tests/similar.rs
+@@ -106,9 +106,9 @@ struct Tracker {
+ 
+ fn person(app: &App, name: &str, email: &str, role: Role) -> AuthUser {
+     let new = NewUser { name: name.to_string(), email: email.to_string(), password: None, role: Some(role), github_login: None };
+-    let user = app.write(Actor::default(), |tx| create_user(tx, &new)).expect("a user");
++    let user = app.write(Actor::default(), |tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)).expect("a user");
+ 
+-    AuthUser { id: user.id, name: user.name, email: user.email, role, via_token: false, through: Vec::new() }
++    AuthUser { id: user.id, name: user.name, email: user.email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: false, through: Vec::new() }
+ }
+ 
+ fn new(project: &str, summary: &str, description: &str) -> NewIssue {
+diff --git a/crates/hub-server/src/api/session.rs b/crates/hub-server/src/api/session.rs
+index 7b94f67..7ff4511 100644
+--- a/crates/hub-server/src/api/session.rs
++++ b/crates/hub-server/src/api/session.rs
+@@ -8,6 +8,7 @@ use axum::routing::{delete, get, post};
+ use axum::{Json, Router};
+ use hub_app::auth::{self, MaybeUser};
+ use hub_app::client::ClientIp;
++use hub_app::services::orgs::FIRST_ORG;
+ use hub_app::services::users::NewUser;
+ use hub_app::services::{notifications, projects, users};
+ use hub_app::{seed, ApiError, ApiResult, App, AuthUser};
+@@ -106,7 +107,7 @@ async fn setup(State(app): State<App>, Json(request): Json<SetupRequest>) -> Api
+                     github_login: None,
+                 };
+ 
+-                users::create_user(tx, &new)
++                users::create_user(tx, FIRST_ORG, &new)
+             })?;
+ 
+             if request.demo {
+@@ -159,7 +160,8 @@ async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<
+                     role: Some(Role::Member),
+                     github_login: None,
+                 };
+-                let user = users::create_user(tx, &new)?;
++                // Into the first organization until registration founds or joins one (TEAM-64).
++                let user = users::create_user(tx, FIRST_ORG, &new)?;
+                 let session = auth::create_session(tx, user.id)?;
+ 
+                 Ok((user, session))
+@@ -200,7 +202,7 @@ struct NameRequest {
+ }
+ 
+ async fn create_token(State(app): State<App>, user: AuthUser, Json(request): Json<NameRequest>) -> Reply<Value> {
+-    let token = app.run(move |app| app.db.write(|tx| users::create_token(tx, user.id, &request.name))).await?;
++    let token = app.run(move |app| app.db.write(|tx| users::create_token(tx, user.id, user.org, &request.name))).await?;
+ 
+     Ok(Json(json!({ "token": token })))
+ }
+diff --git a/crates/hub-server/src/api/users.rs b/crates/hub-server/src/api/users.rs
+index d99cbcc..29ce3bc 100644
+--- a/crates/hub-server/src/api/users.rs
++++ b/crates/hub-server/src/api/users.rs
+@@ -20,7 +20,7 @@ async fn list_users(State(app): State<App>, _user: AuthUser) -> Reply<Vec<User>>
+ 
+ async fn create_user(State(app): State<App>, user: AuthUser, Json(new): Json<NewUser>) -> Reply<User> {
+     user.require_admin()?;
+-    app.run(move |app| app.db.write(|tx| users::create_user(tx, &new))).await.map(Json)
++    app.run(move |app| app.db.write(|tx| users::create_user(tx, user.org, &new))).await.map(Json)
+ }
+ 
+ async fn update_user(State(app): State<App>, user: AuthUser, headers: HeaderMap, Path(id): Path<Id>, Json(patch): Json<UserPatch>) -> Reply<User> {
+diff --git a/crates/hub-server/tests/invitations.rs b/crates/hub-server/tests/invitations.rs
+index 0f25926..074aede 100644
+--- a/crates/hub-server/tests/invitations.rs
++++ b/crates/hub-server/tests/invitations.rs
+@@ -36,6 +36,7 @@ fn imported(app: &App) -> i64 {
+         .write(|tx| {
+             tx.execute_batch(
+                 "INSERT INTO user (email, name, role, active, color, created_at) VALUES ('jira-1@imported.invalid', 'Zofia <b>Maj</b>', 'member', 0, '#fff', '2026-01-01');
++                 INSERT INTO org_member (org_id, user_id, created_at) SELECT 1, max(id), '2026-01-01' FROM user;
+                  UPDATE issue SET assignee_id = (SELECT max(id) FROM user) WHERE key = 'WEB-10';",
+             )?;
+ 
+diff --git a/crates/hub-server/tests/project_deletion.rs b/crates/hub-server/tests/project_deletion.rs
+index 6295850..6d04e5c 100644
+--- a/crates/hub-server/tests/project_deletion.rs
++++ b/crates/hub-server/tests/project_deletion.rs
+@@ -42,7 +42,7 @@ async fn a_deleted_project_leaves_nothing_behind() {
+         .write(|tx| {
+             tx.execute_batch(&format!(
+                 "INSERT INTO attachment (issue_id, uploader_id, filename, mime, size, path, created_at) VALUES ({issue}, 1, 'f', 'text/plain', 1, 'a-file', '2026-01-01');
+-                 INSERT INTO wiki_space (key, name, project_id, created_at) VALUES ('SECRET', 'Only for the project', {web}, '2026-01-01');
++                 INSERT INTO wiki_space (key, name, project_id, created_at, org_id) VALUES ('SECRET', 'Only for the project', {web}, '2026-01-01', 1);
+                  INSERT INTO wiki_page (space_id, title, created_at, updated_at) SELECT id, 'Page', '', '' FROM wiki_space WHERE key = 'SECRET';
+                  INSERT INTO secret (name, nonce, sealed, hint, updated_at) VALUES ('e2e:{web}:TOKEN', x'00', x'00', '', ''), ('e2e:{web}0:TOKEN', x'00', x'00', '', '');
+                  INSERT INTO setting (key, value) VALUES ('agents:trust:{web}', '[]');
+diff --git a/modules/agents/src/proposals.rs b/modules/agents/src/proposals.rs
+index 19af13b..8d345c7 100644
+--- a/modules/agents/src/proposals.rs
++++ b/modules/agents/src/proposals.rs
+@@ -12,6 +12,7 @@ use hub_app::access::{project_access, project_access_by_id};
+ use hub_app::app::{get_setting, set_setting};
+ use hub_app::db::{query_all, query_one};
+ use hub_app::services::history::clean_date;
++use hub_app::services::orgs;
+ use hub_app::services::issues;
+ use hub_app::services::projects::{load_transitions, strict_workflow};
+ use hub_app::services::users::{get_user, user_name};
+@@ -259,15 +260,24 @@ fn new_item(connection: &Connection, project_id: Id, mut item: NewItem, epic: bo
+     Ok(item)
+ }
+ 
+-/// The person a run was requested by, as a caller: proposals are checked against what they may do.
+-pub fn person(connection: &Connection, id: Id) -> ApiResult<AuthUser> {
++/// The person a run was requested by, as a caller in the organization of the run's project:
++/// proposals are checked against what they may do.
++pub fn person(connection: &Connection, id: Id, project_id: Id) -> ApiResult<AuthUser> {
+     let user = get_user(connection, id)?;
+ 
+     if !user.active {
+         return Err(ApiError::forbidden("The person who asked for this run is no longer active"));
+     }
+ 
+-    Ok(AuthUser { id: user.id, name: user.name, email: user.email, role: user.role, via_token: false, through: vec![crate::catalog::OWN_MODULE] })
++    Ok(AuthUser {
++        id: user.id,
++        name: user.name,
++        email: user.email,
++        role: user.role,
++        org: orgs::project_org(connection, project_id)?,
++        via_token: false,
++        through: vec![crate::catalog::OWN_MODULE],
++    })
+ }
+ 
+ fn issue_level(connection: &Connection, issue_id: Id) -> ApiResult<String> {
+@@ -315,7 +325,7 @@ fn check(connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload
+ 
+             let assignee = match blank_as_none(&fields.assignee) {
+                 Some(Some(name)) => {
+-                    let requester = person(connection, row.run.requested_by)?;
++                    let requester = person(connection, row.run.requested_by, row.project_id)?;
+ 
+                     Some(user_name(connection, Some(names::user_id(connection, &requester, name)?))?)
+                 }
+@@ -355,7 +365,7 @@ fn check(connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload
+         }
+         AgentProposalKind::CreateIssue => {
+             let mut issue: IssuePayload = parse(payload)?;
+-            let requester = person(connection, row.run.requested_by)?;
++            let requester = person(connection, row.run.requested_by, row.project_id)?;
+             let access = project_access(connection, &requester, &issue.project_key)?;
+             access.require_edit()?;
+             issue.project_key = access.key.clone();
+@@ -373,7 +383,7 @@ fn check(connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload
+         }
+         AgentProposalKind::CreateIssues => {
+             let wanted: IssuesPayload = parse(payload)?;
+-            let requester = person(connection, row.run.requested_by)?;
++            let requester = person(connection, row.run.requested_by, row.project_id)?;
+             project_access_by_id(connection, &requester, row.project_id)?.require_edit()?;
+ 
+             if wanted.epic.is_some() && wanted.parent_key.is_some() {
+@@ -865,7 +875,7 @@ pub fn submit(app: &App, actor: Actor, run_id: Id, kind: AgentProposalKind, payl
+     })?;
+ 
+     if trusted {
+-        let requester = app.read(|connection| person(connection, row.run.requested_by));
++        let requester = app.read(|connection| person(connection, row.run.requested_by, row.project_id));
+         let decision = Decision { approve: true, note: Some("Applied at once: the project trusts this kind of proposal".to_string()), payload: None };
+ 
+         match requester {
+diff --git a/modules/agents/src/runs.rs b/modules/agents/src/runs.rs
+index e1b6e10..396ed9d 100644
+--- a/modules/agents/src/runs.rs
++++ b/modules/agents/src/runs.rs
+@@ -720,7 +720,7 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
+     let kinds: Vec<&str> = beat.kinds.iter().map(|kind| kind.as_str()).collect();
+ 
+     tx.execute(
+-        "INSERT INTO agent_runner (id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
++        "INSERT INTO agent_runner (id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+          ON CONFLICT (id) DO UPDATE SET name = ?2, kinds = ?4, projects = ?5, version = ?6, last_seen_at = ?7, interactive = ?8, pinned_only = ?9, shared = ?10",
+         (
+             id,
+@@ -733,6 +733,7 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
+             beat.interactive,
+             beat.pinned_only,
+             beat.shared,
++            user.org,
+         ),
+     )?;
+ 
+diff --git a/modules/agents/src/scheduled.rs b/modules/agents/src/scheduled.rs
+index 271818a..7e401a7 100644
+--- a/modules/agents/src/scheduled.rs
++++ b/modules/agents/src/scheduled.rs
+@@ -287,17 +287,17 @@ const DEMO: &[Demo] = &[
+ /// page has something to show. They are real: the next slot runs them. Their names and
+ /// instructions are written in the language of the demo.
+ pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
+-    let found: Option<(String, Id)> = app.read(|connection| {
++    let found: Option<(String, Id, Id)> = app.read(|connection| {
+         query_one(
+             connection,
+-            "SELECT p.key, u.id FROM project p, user u WHERE p.key = 'WEB' AND u.role = 'admin' AND u.active = 1 ORDER BY u.id LIMIT 1",
++            "SELECT p.key, u.id, p.org_id FROM project p, user u WHERE p.key = 'WEB' AND u.role = 'admin' AND u.active = 1 ORDER BY u.id LIMIT 1",
+             [],
+-            |row| Ok((row.get(0)?, row.get(1)?)),
++            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+         )
+     })?;
+-    let Some((key, admin_id)) = found else { return Ok(()) };
++    let Some((key, admin_id, org)) = found else { return Ok(()) };
+     let person = app.read(|connection| get_user(connection, admin_id))?;
+-    let admin = AuthUser { id: person.id, name: person.name, email: person.email, role: person.role, via_token: false, through: Vec::new() };
++    let admin = AuthUser { id: person.id, name: person.name, email: person.email, role: person.role, org, via_token: false, through: Vec::new() };
+ 
+     for demo in DEMO {
+         let config = json!({ "query": demo.query, "kind": demo.kind.as_str(), "instructions": demo.instructions.pick(language), "limit": 3 });
+diff --git a/modules/agents/src/schema.rs b/modules/agents/src/schema.rs
+index e8bb0c1..c0b6cd1 100644
+--- a/modules/agents/src/schema.rs
++++ b/modules/agents/src/schema.rs
+@@ -147,4 +147,17 @@ INSERT INTO agent_run_changes SELECT * FROM agent_run_changes_kept;
+ DROP TABLE agent_run_event_kept;
+ DROP TABLE agent_proposal_kept;
+ DROP TABLE agent_run_changes_kept;
++"#,
++r#"
++-- Organizations (TEAM-54): what was here belongs to organization 1. No default, so a write that
++-- forgets the organization fails rather than landing in the first one.
++ALTER TABLE agent_runner ADD COLUMN org_id INTEGER REFERENCES organization (id);
++UPDATE agent_runner SET org_id = 1;
++"#,
++r#"
++-- Organizations (TEAM-54): a row without its organization is refused.
++CREATE TRIGGER agent_runner_needs_org BEFORE INSERT ON agent_runner WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'agent_runner needs an organization'); END;
++CREATE TRIGGER agent_runner_keeps_org BEFORE UPDATE OF org_id ON agent_runner WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'agent_runner needs an organization'); END;
+ "#];
+diff --git a/modules/agents/src/worker.rs b/modules/agents/src/worker.rs
+index fcbc95b..d66331e 100644
+--- a/modules/agents/src/worker.rs
++++ b/modules/agents/src/worker.rs
+@@ -260,7 +260,7 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
+         Ok(())
+     })?;
+ 
+-    let requester = app.read(|connection| proposals::person(connection, row.run.requested_by))?;
++    let requester = app.read(|connection| proposals::person(connection, row.run.requested_by, row.project_id))?;
+     let data = context(app, row, &requester)?;
+     let system = model::system_prompt(kind);
+     let mut messages = vec![model::first_message(kind, &row.run.instructions, &data, row.run.parent_key.as_deref())];
+diff --git a/modules/agents/tests/intake_eval.rs b/modules/agents/tests/intake_eval.rs
+index 0179119..09a68d4 100644
+--- a/modules/agents/tests/intake_eval.rs
++++ b/modules/agents/tests/intake_eval.rs
+@@ -138,13 +138,13 @@ impl World {
+         let (admin, token) = app
+             .db
+             .write(|tx| {
+-                let user = create_user(tx, &new)?;
+-                let token = create_token(tx, user.id, "eval")?;
++                let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)?;
++                let token = create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "eval")?;
+ 
+                 Ok((user, token))
+             })
+             .expect("an administrator");
+-        let admin = AuthUser { id: admin.id, name: admin.name, email: admin.email, role: Role::Admin, via_token: true, through: Vec::new() };
++        let admin = AuthUser { id: admin.id, name: admin.name, email: admin.email, role: Role::Admin, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() };
+         let router = Router::new().nest("/api/m/agents", AgentsModule.routes().unwrap()).with_state(app.clone());
+         let project = NewProject {
+             key: "WEB".into(),
+diff --git a/modules/agents/tests/mcp.rs b/modules/agents/tests/mcp.rs
+index 43253cd..9742756 100644
+--- a/modules/agents/tests/mcp.rs
++++ b/modules/agents/tests/mcp.rs
+@@ -174,14 +174,14 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String)
+     let (user, token) = app
+         .db
+         .write(|tx| {
+-            let user = create_user(tx, &new)?;
+-            let token = create_token(tx, user.id, "agent")?;
++            let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)?;
++            let token = create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "agent")?;
+ 
+             Ok((user, token))
+         })
+         .expect("a user with a token");
+ 
+-    (AuthUser { id: user.id, name: user.name, email: user.email, role, via_token: true, through: Vec::new() }, token)
++    (AuthUser { id: user.id, name: user.name, email: user.email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() }, token)
+ }
+ 
+ fn project(world: &World, key: &str, is_private: bool) {
+diff --git a/modules/agents/tests/migration.rs b/modules/agents/tests/migration.rs
+index ed925f8..bbf5b14 100644
+--- a/modules/agents/tests/migration.rs
++++ b/modules/agents/tests/migration.rs
+@@ -66,8 +66,8 @@ fn runs_and_what_hangs_on_them_survive_the_rebuild_and_a_run_may_then_have_no_is
+         let app = App::new(Config::for_tests(directory.clone()), vec![Arc::new(Before)]).expect("the application before");
+         let new =
+             NewUser { name: "Ada".to_string(), email: "ada@example.com".to_string(), password: None, role: Some(Role::Admin), github_login: None };
+-        let user = app.db.write(|tx| create_user(tx, &new)).expect("a user");
+-        let admin = AuthUser { id: user.id, name: user.name, email: user.email, role: Role::Admin, via_token: false, through: Vec::new() };
++        let user = app.db.write(|tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)).expect("a user");
++        let admin = AuthUser { id: user.id, name: user.name, email: user.email, role: Role::Admin, org: hub_app::services::orgs::FIRST_ORG, via_token: false, through: Vec::new() };
+         let project = NewProject {
+             key: "WEB".to_string(),
+             name: "Web".to_string(),
+diff --git a/modules/agents/tests/runs.rs b/modules/agents/tests/runs.rs
+index 5d64bb3..49ba2ab 100644
+--- a/modules/agents/tests/runs.rs
++++ b/modules/agents/tests/runs.rs
+@@ -360,14 +360,14 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String)
+     let (user, token) = app
+         .db
+         .write(|tx| {
+-            let user = create_user(tx, &new)?;
+-            let token = create_token(tx, user.id, "agent")?;
++            let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)?;
++            let token = create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "agent")?;
+ 
+             Ok((user, token))
+         })
+         .expect("a user with a token");
+ 
+-    (AuthUser { id: user.id, name: user.name, email: user.email, role, via_token: true, through: Vec::new() }, token)
++    (AuthUser { id: user.id, name: user.name, email: user.email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() }, token)
+ }
+ 
+ fn issue(world: &World, project: &str, summary: &str, description: &str) {
+diff --git a/modules/confluence/src/import.rs b/modules/confluence/src/import.rs
+index dc5cc85..a11ca6f 100644
+--- a/modules/confluence/src/import.rs
++++ b/modules/confluence/src/import.rs
+@@ -5,6 +5,7 @@
+ use std::collections::{HashMap, HashSet};
+ 
+ use hub_app::db::query_one;
++use hub_app::services::orgs::FIRST_ORG;
+ use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
+ use hub_core::text::fold;
+ use hub_core::Id;
+@@ -146,6 +147,9 @@ fn store_pages(
+         let space = store::upsert_space(
+             tx,
+             &ImportedSpace {
++                // Confluence is set up for the instance, which is the first organization's until
++                // settings move into organizations (TEAM-55).
++                org_id: FIRST_ORG,
+                 key: target_key,
+                 name: space_name.as_deref().unwrap_or(&config.space_key),
+                 description: &format!("Imported from the Confluence space {}.", config.space_key),
+diff --git a/modules/confluence/tests/common/mod.rs b/modules/confluence/tests/common/mod.rs
+index f1c919e..e04073a 100644
+--- a/modules/confluence/tests/common/mod.rs
++++ b/modules/confluence/tests/common/mod.rs
+@@ -47,10 +47,10 @@ pub struct Client {
+ pub fn person(app: &App, name: &str, role: Role) -> Client {
+     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
+     let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role), github_login: None };
+-    let user = app.db.write(|tx| create_user(tx, &new)).expect("a user");
+-    let token = app.db.write(|tx| create_token(tx, user.id, "tests")).expect("a token");
++    let user = app.db.write(|tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)).expect("a user");
++    let token = app.db.write(|tx| create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "tests")).expect("a token");
+ 
+-    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, via_token: true, through: Vec::new() } }
++    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() } }
+ }
+ 
+ impl Client {
+diff --git a/modules/e2e/src/runners.rs b/modules/e2e/src/runners.rs
+index 28b8113..b1cd10f 100644
+--- a/modules/e2e/src/runners.rs
++++ b/modules/e2e/src/runners.rs
+@@ -96,7 +96,7 @@ pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
+     }
+ 
+     tx.execute(
+-        "INSERT INTO e2e_runner (id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
++        "INSERT INTO e2e_runner (id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+          ON CONFLICT (id) DO UPDATE SET name = ?3, projects = ?4, interactive = ?5, pinned_only = ?6, version = ?7, last_seen_at = ?8, shared = ?9, kinds = ?10",
+         rusqlite::params![
+             presence.id,
+@@ -109,6 +109,7 @@ pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
+             &tx.now,
+             presence.shared,
+             serde_json::to_string(&presence.kinds)?,
++            user.org,
+         ],
+     )?;
+ 
+diff --git a/modules/e2e/src/schema.rs b/modules/e2e/src/schema.rs
+index d72f1b0..6f0390c 100644
+--- a/modules/e2e/src/schema.rs
++++ b/modules/e2e/src/schema.rs
+@@ -227,5 +227,17 @@ ALTER TABLE e2e_job ADD COLUMN suite TEXT;
+     // it still fits.
+     r#"
+ UPDATE e2e_settings SET install_command = '' WHERE install_command = 'npm ci';
++"#,    r#"
++-- Organizations (TEAM-54): what was here belongs to organization 1. No default, so a write that
++-- forgets the organization fails rather than landing in the first one.
++ALTER TABLE e2e_runner ADD COLUMN org_id INTEGER REFERENCES organization (id);
++UPDATE e2e_runner SET org_id = 1;
++"#,
++    r#"
++-- Organizations (TEAM-54): a row without its organization is refused.
++CREATE TRIGGER e2e_runner_needs_org BEFORE INSERT ON e2e_runner WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'e2e_runner needs an organization'); END;
++CREATE TRIGGER e2e_runner_keeps_org BEFORE UPDATE OF org_id ON e2e_runner WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'e2e_runner needs an organization'); END;
+ "#,
+ ];
+diff --git a/modules/e2e/tests/common/mod.rs b/modules/e2e/tests/common/mod.rs
+index 5a2063c..64d255b 100644
+--- a/modules/e2e/tests/common/mod.rs
++++ b/modules/e2e/tests/common/mod.rs
+@@ -54,13 +54,13 @@ pub struct Client {
+ pub fn person(app: &App, name: &str, role: Role) -> Client {
+     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
+     let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role), github_login: None };
+-    let user = app.db.write(|tx| create_user(tx, &new)).expect("a user");
+-    let token = app.db.write(|tx| create_token(tx, user.id, "ci")).expect("a token");
++    let user = app.db.write(|tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)).expect("a user");
++    let token = app.db.write(|tx| create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "ci")).expect("a token");
+ 
+     Client {
+         router: router(app),
+         bearer: Some(token),
+-        user: AuthUser { id: user.id, name: user.name, email, role, via_token: true, through: Vec::new() },
++        user: AuthUser { id: user.id, name: user.name, email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() },
+     }
+ }
+ 
+diff --git a/modules/github/src/app.rs b/modules/github/src/app.rs
+index 676c049..0b36788 100644
+--- a/modules/github/src/app.rs
++++ b/modules/github/src/app.rs
+@@ -12,7 +12,7 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
+ use hub_app::app::get_setting;
+ use hub_app::db::{query_all, query_one};
+ use hub_app::secrets::get_secret;
+-use hub_app::{ApiError, ApiResult, App};
++use hub_app::{ApiError, ApiResult, App, AuthUser};
+ use hub_core::Id;
+ use ring::rand::SystemRandom;
+ use ring::signature::{RsaKeyPair, RSA_PKCS1_SHA256};
+@@ -247,14 +247,16 @@ pub fn user_installation_ids(app: &App, user_token: &str) -> ApiResult<Vec<i64>>
+ }
+ 
+ /// Records an installation; `claimed_by` is set only once its owner has been checked, and a
+-/// later report of the same installation never unsets it. An uninstalled one stays uninstalled:
++/// later report of the same installation never unsets it. The installation belongs to the
++/// organization of whoever claimed it, and to none before. An uninstalled one stays uninstalled:
+ /// GitHub gives a new installation a new number, and deliveries can arrive out of order.
+-pub fn upsert_installation(connection: &Connection, info: &InstallationInfo, claimed_by: Option<Id>, now: &str) -> ApiResult<()> {
++pub fn upsert_installation(connection: &Connection, info: &InstallationInfo, claimed_by: Option<&AuthUser>, now: &str) -> ApiResult<()> {
+     let suspended = info.suspended.then_some(now);
++    let (claimed_by, org_id) = claimed_by.map(|user| (user.id, user.org)).unzip();
+ 
+     connection.execute(
+-        "INSERT INTO gh_installation (id, account_login, account_type, repository_selection, claimed_by, claimed_at, suspended_at, created_at, updated_at)
+-         VALUES (?1, ?2, ?3, ?4, ?5, CASE WHEN ?5 IS NULL THEN NULL ELSE ?7 END, ?6, ?7, ?7)
++        "INSERT INTO gh_installation (id, account_login, account_type, repository_selection, claimed_by, claimed_at, suspended_at, created_at, updated_at, org_id)
++         VALUES (?1, ?2, ?3, ?4, ?5, CASE WHEN ?5 IS NULL THEN NULL ELSE ?7 END, ?6, ?7, ?7, ?8)
+          ON CONFLICT (id) DO UPDATE SET
+              account_login = excluded.account_login,
+              account_type = excluded.account_type,
+@@ -262,8 +264,9 @@ pub fn upsert_installation(connection: &Connection, info: &InstallationInfo, cla
+              suspended_at = CASE WHEN excluded.suspended_at IS NULL THEN NULL ELSE coalesce(gh_installation.suspended_at, excluded.suspended_at) END,
+              claimed_by = coalesce(excluded.claimed_by, gh_installation.claimed_by),
+              claimed_at = CASE WHEN excluded.claimed_by IS NULL THEN gh_installation.claimed_at ELSE excluded.claimed_at END,
++             org_id = coalesce(excluded.org_id, gh_installation.org_id),
+              updated_at = excluded.updated_at",
+-        (info.id, &info.account_login, &info.account_type, &info.repository_selection, claimed_by, suspended, now),
++        (info.id, &info.account_login, &info.account_type, &info.repository_selection, claimed_by, suspended, now, org_id),
+     )?;
+ 
+     Ok(())
+diff --git a/modules/github/src/app_routes.rs b/modules/github/src/app_routes.rs
+index f087ed3..d77f7cf 100644
+--- a/modules/github/src/app_routes.rs
++++ b/modules/github/src/app_routes.rs
+@@ -359,7 +359,7 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
+             let repos = fetch_installation_repos(app, installation)?;
+ 
+             app.db.write(|tx| {
+-                upsert_installation(tx, &info, Some(user.id), &now_iso())?;
++                upsert_installation(tx, &info, Some(&user), &now_iso())?;
+                 store_installation_repos(tx, installation, &repos)
+             })?;
+ 
+diff --git a/modules/github/src/schema.rs b/modules/github/src/schema.rs
+index 049e278..eb3ecbb 100644
+--- a/modules/github/src/schema.rs
++++ b/modules/github/src/schema.rs
+@@ -154,5 +154,18 @@ UPDATE gh_repo SET pulls_backfilled = 0;
+ -- The last rule a pull request ran: 'opened' or 'merged', NULL once it was closed unmerged. A
+ -- delivery that repeats it (GitHub's webhook after team-hub merged from the app) runs no rule.
+ ALTER TABLE gh_pr ADD COLUMN rules_ran TEXT;
++"#,    r#"
++-- Organizations (TEAM-54): what was here belongs to organization 1. No default, so a write that
++-- forgets the organization fails rather than landing in the first one.
++-- An installation belongs to the organization of whoever claimed it, and to none before.
++ALTER TABLE gh_installation ADD COLUMN org_id INTEGER REFERENCES organization (id);
++UPDATE gh_installation SET org_id = 1 WHERE claimed_by IS NOT NULL;
++"#,
++    r#"
++-- Organizations (TEAM-54): a row without its organization is refused.
++CREATE TRIGGER gh_installation_needs_org BEFORE INSERT ON gh_installation WHEN NEW.claimed_by IS NOT NULL AND NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'gh_installation needs an organization'); END;
++CREATE TRIGGER gh_installation_keeps_org BEFORE UPDATE OF claimed_by, org_id ON gh_installation WHEN NEW.claimed_by IS NOT NULL AND NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'gh_installation needs an organization'); END;
+ "#,
+ ];
+diff --git a/modules/jira/src/import.rs b/modules/jira/src/import.rs
+index 43e3f14..db7e3ad 100644
+--- a/modules/jira/src/import.rs
++++ b/modules/jira/src/import.rs
+@@ -1320,8 +1320,8 @@ impl Importer {
+ 
+         if let Some(id) = found {
+             tx.execute(
+-                "INSERT INTO jira_user (account, user_id, name) VALUES (?1, ?2, ?3) ON CONFLICT (account) DO UPDATE SET user_id = ?2, name = ?3",
+-                (&person.account, id, &person.name),
++                "INSERT INTO jira_user (account, user_id, name, org_id) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (account) DO UPDATE SET user_id = ?2, name = ?3",
++                (&person.account, id, &person.name, self.admin.org),
+             )?;
+         }
+ 
+@@ -1341,8 +1341,8 @@ impl Importer {
+         let placeholder =
+             format!("jira-{}@imported.invalid", if slug.is_empty() { hex::encode(&Sha256::digest(person.account.as_bytes())[..8]) } else { slug });
+         let user = match person.email.as_deref() {
+-            Some(email) => create_user(tx, &new(email.to_string())).or_else(|_| create_user(tx, &new(placeholder)))?,
+-            None => create_user(tx, &new(placeholder))?,
++            Some(email) => create_user(tx, self.admin.org, &new(email.to_string())).or_else(|_| create_user(tx, self.admin.org, &new(placeholder)))?,
++            None => create_user(tx, self.admin.org, &new(placeholder))?,
+         };
+ 
+         update_user(tx, &self.admin, user.id, &UserPatch { active: Some(false), ..Default::default() })?;
+diff --git a/modules/jira/src/jobs.rs b/modules/jira/src/jobs.rs
+index 3744844..486193d 100644
+--- a/modules/jira/src/jobs.rs
++++ b/modules/jira/src/jobs.rs
+@@ -2,7 +2,7 @@
+ //! survives the page that started it.
+ 
+ use hub_app::db::{now_iso, query_all, query_one};
+-use hub_app::{ApiError, ApiResult, App, Tx};
++use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
+ use hub_core::Id;
+ use rusqlite::Connection;
+ use serde_json::json;
+@@ -46,7 +46,7 @@ pub fn list(connection: &Connection, limit: i64) -> ApiResult<Vec<JiraJob>> {
+ 
+ /// Queues a job. One import runs at a time: two would wait for the same writer anyway, and
+ /// two of the same project would trip over each other.
+-pub fn create(tx: &Tx, kind: &str, project_key: &str, started_by: Id) -> ApiResult<JiraJob> {
++pub fn create(tx: &Tx, kind: &str, project_key: &str, started_by: &AuthUser) -> ApiResult<JiraJob> {
+     let busy: Option<String> = query_one(tx, "SELECT project_key FROM jira_job WHERE state IN ('queued', 'running') LIMIT 1", [], |row| row.get(0))?;
+ 
+     if let Some(key) = busy {
+@@ -54,8 +54,8 @@ pub fn create(tx: &Tx, kind: &str, project_key: &str, started_by: Id) -> ApiResu
+     }
+ 
+     tx.execute(
+-        "INSERT INTO jira_job (kind, project_key, state, step, started_by, created_at) VALUES (?1, ?2, 'queued', 'waiting', ?3, ?4)",
+-        (kind, project_key, started_by, &tx.now),
++        "INSERT INTO jira_job (kind, project_key, state, step, started_by, created_at, org_id) VALUES (?1, ?2, 'queued', 'waiting', ?3, ?4, ?5)",
++        (kind, project_key, started_by.id, &tx.now, started_by.org),
+     )?;
+ 
+     let job = get(tx, tx.last_insert_rowid())?;
+diff --git a/modules/jira/src/lib.rs b/modules/jira/src/lib.rs
+index 5c5b410..22e85bd 100644
+--- a/modules/jira/src/lib.rs
++++ b/modules/jira/src/lib.rs
+@@ -368,6 +368,31 @@ CREATE TABLE jira_pushed_change (
+     MEND_IMPORTS,
+     ORDER,
+     PLACEMENT,
++    r#"
++-- Organizations (TEAM-54): what was here belongs to organization 1. No default, so a write that
++-- forgets the organization fails rather than landing in the first one.
++ALTER TABLE jira_job ADD COLUMN org_id INTEGER REFERENCES organization (id);
++ALTER TABLE jira_upload ADD COLUMN org_id INTEGER REFERENCES organization (id);
++ALTER TABLE jira_user ADD COLUMN org_id INTEGER REFERENCES organization (id);
++UPDATE jira_job SET org_id = 1;
++UPDATE jira_upload SET org_id = 1;
++UPDATE jira_user SET org_id = 1;
++"#,
++    r#"
++-- Organizations (TEAM-54): a row without its organization is refused.
++CREATE TRIGGER jira_job_needs_org BEFORE INSERT ON jira_job WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'jira_job needs an organization'); END;
++CREATE TRIGGER jira_job_keeps_org BEFORE UPDATE OF org_id ON jira_job WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'jira_job needs an organization'); END;
++CREATE TRIGGER jira_upload_needs_org BEFORE INSERT ON jira_upload WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'jira_upload needs an organization'); END;
++CREATE TRIGGER jira_upload_keeps_org BEFORE UPDATE OF org_id ON jira_upload WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'jira_upload needs an organization'); END;
++CREATE TRIGGER jira_user_needs_org BEFORE INSERT ON jira_user WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'jira_user needs an organization'); END;
++CREATE TRIGGER jira_user_keeps_org BEFORE UPDATE OF org_id ON jira_user WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'jira_user needs an organization'); END;
++"#,
+ ];
+ 
+ impl Module for JiraModule {
+diff --git a/modules/jira/src/push.rs b/modules/jira/src/push.rs
+index 6a0ed23..2340c44 100644
+--- a/modules/jira/src/push.rs
++++ b/modules/jira/src/push.rs
+@@ -40,10 +40,13 @@ pub struct Session {
+ fn admin(connection: &Connection, project_id: Id) -> ApiResult<AuthUser> {
+     query_one(
+         connection,
+-        "SELECT u.id, u.name, u.email FROM jira_project j JOIN user u ON u.id = j.write_back_by
++        "SELECT u.id, u.name, u.email, p.org_id FROM jira_project j JOIN user u ON u.id = j.write_back_by JOIN project p ON p.id = j.project_id
+          WHERE j.project_id = ?1 AND u.active = 1 AND u.role = 'admin'",
+         [project_id],
+-        |row| Ok(AuthUser { id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, role: Role::Admin, via_token: false, through: Vec::new() }),
++        |row| {
++            // In the project's organization, as all work in the background is.
++            Ok(AuthUser { id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, role: Role::Admin, org: row.get(3)?, via_token: false, through: Vec::new() })
++        },
+     )?
+     .ok_or_else(|| ApiError::conflict("Whoever switched on sending changes to Jira is no longer an administrator; switch it on again"))
+ }
+@@ -113,7 +116,10 @@ impl Session {
+ 
+         if let Some(account) = &found {
+             app.write(Actor::system(LABEL), |tx| {
+-                tx.execute("INSERT OR IGNORE INTO jira_user (account, user_id, name) VALUES (?1, ?2, ?3)", (account, user_id, &name))?;
++                tx.execute(
++                    "INSERT OR IGNORE INTO jira_user (account, user_id, name, org_id) VALUES (?1, ?2, ?3, (SELECT org_id FROM project WHERE id = ?4))",
++                    (account, user_id, &name, self.project_id),
++                )?;
+ 
+                 Ok(())
+             })?;
+diff --git a/modules/jira/src/routes.rs b/modules/jira/src/routes.rs
+index f52a3b0..633b3ef 100644
+--- a/modules/jira/src/routes.rs
++++ b/modules/jira/src/routes.rs
+@@ -276,7 +276,7 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
+         .run(move |app| {
+             // Fails here, with a message for the form, when nothing is configured yet.
+             app.read(|connection| Client::new(&load_settings(connection, &app.config.secret_key)?))?;
+-            app.write(user.actor(), |tx| jobs::create(tx, "api", &key, user.id))
++            app.write(user.actor(), |tx| jobs::create(tx, "api", &key, &user))
+         })
+         .await?;
+     let options = Options {
+@@ -402,8 +402,8 @@ async fn upload_csv(State(app): State<App>, user: AuthUser, headers: HeaderMap,
+ 
+             tx.execute("DELETE FROM jira_upload WHERE created_at < ?1", [stale])?;
+             tx.execute(
+-                "INSERT INTO jira_upload (filename, content, uploaded_by, created_at) VALUES (?1, ?2, ?3, ?4)",
+-                (if filename.is_empty() { "export.csv" } else { &filename }, &content, user.id, now_iso()),
++                "INSERT INTO jira_upload (filename, content, uploaded_by, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5)",
++                (if filename.is_empty() { "export.csv" } else { &filename }, &content, user.id, now_iso(), user.org),
+             )?;
+ 
+             Ok(tx.last_insert_rowid())
+@@ -443,7 +443,7 @@ async fn import_csv(State(app): State<App>, user: AuthUser, Path(id): Path<Id>,
+                 return Err(ApiError::bad_request(format!("The file has no issues of {}", preview.project_key)));
+             }
+ 
+-            let job = app.write(user.actor(), |tx| jobs::create(tx, "csv", &preview.project_key, user.id))?;
++            let job = app.write(user.actor(), |tx| jobs::create(tx, "csv", &preview.project_key, &user))?;
+ 
+             Ok((job, parsed, request.mapping))
+         })
+@@ -588,7 +588,7 @@ async fn switch_write_back(
+             let _exclusive = write_back::exclusive();
+             let job = app.write(user.actor(), |tx| {
+                 write_back::switch_on(tx, project_id, &user)?;
+-                jobs::create(tx, "api", &remote_key, user.id)
++                jobs::create(tx, "api", &remote_key, &user)
+             })?;
+             let options = Options { into_existing: true, overwrite_local: false, full: true };
+             let request = Request { job_id: job.id, admin: user.clone(), project_key: remote_key, options, mapping: None };
+diff --git a/modules/jira/tests/common/mod.rs b/modules/jira/tests/common/mod.rs
+index a07a223..2a351b4 100644
+--- a/modules/jira/tests/common/mod.rs
++++ b/modules/jira/tests/common/mod.rs
+@@ -42,10 +42,10 @@ pub struct Client {
+ pub fn person(app: &App, name: &str, role: Role) -> Client {
+     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
+     let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role), github_login: None };
+-    let user = app.db.write(|tx| create_user(tx, &new)).expect("a user");
+-    let token = app.db.write(|tx| create_token(tx, user.id, "tests")).expect("a token");
++    let user = app.db.write(|tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)).expect("a user");
++    let token = app.db.write(|tx| create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "tests")).expect("a token");
+ 
+-    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, via_token: true, through: Vec::new() } }
++    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() } }
+ }
+ 
+ impl Client {
+diff --git a/modules/jira/tests/host_import.rs b/modules/jira/tests/host_import.rs
+index a050136..32909dc 100644
+--- a/modules/jira/tests/host_import.rs
++++ b/modules/jira/tests/host_import.rs
+@@ -21,8 +21,8 @@ fn setup() -> (App, AuthUser, Project) {
+     let app = App::new(Config::for_tests(directory), Vec::new()).expect("the test application starts");
+     let new =
+         NewUser { name: "Ada Admin".to_string(), email: "ada@example.com".to_string(), password: None, role: Some(Role::Admin), github_login: None };
+-    let user = app.db.write(|tx| create_user(tx, &new)).unwrap();
+-    let admin = AuthUser { id: user.id, name: user.name, email: user.email, role: Role::Admin, via_token: true, through: Vec::new() };
++    let user = app.db.write(|tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)).unwrap();
++    let admin = AuthUser { id: user.id, name: user.name, email: user.email, role: Role::Admin, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() };
+     let project = NewProject {
+         key: "WEB".to_string(),
+         name: "Web".to_string(),
+diff --git a/modules/jira/tests/import_safety.rs b/modules/jira/tests/import_safety.rs
+index 397e88c..b04b308 100644
+--- a/modules/jira/tests/import_safety.rs
++++ b/modules/jira/tests/import_safety.rs
+@@ -3495,8 +3495,8 @@ async fn an_edit_made_while_another_project_was_imported_is_kept() {
+             &format!(
+                 "UPDATE jira_item SET body_digest = NULL;
+                  DELETE FROM jira_job;
+-                 INSERT INTO jira_job (kind, project_key, state, created_at, finished_at)
+-                     SELECT 'import', '{project}', 'done', updated_at, updated_at FROM comment WHERE id = {comment};"
++                 INSERT INTO jira_job (kind, project_key, state, created_at, finished_at, org_id)
++                     SELECT 'import', '{project}', 'done', updated_at, updated_at, 1 FROM comment WHERE id = {comment};"
+             ),
+         );
+         fake.with(|upstream| {
+diff --git a/modules/reports/tests/demo.rs b/modules/reports/tests/demo.rs
+index 7ed202a..ca65303 100644
+--- a/modules/reports/tests/demo.rs
++++ b/modules/reports/tests/demo.rs
+@@ -31,14 +31,14 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String)
+     let (user, token) = app
+         .db
+         .write(|tx| {
+-            let user = create_user(tx, &new)?;
+-            let token = create_token(tx, user.id, "tests")?;
++            let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)?;
++            let token = create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "tests")?;
+ 
+             Ok((user, token))
+         })
+         .expect("a user with a token");
+ 
+-    (AuthUser { id: user.id, name: user.name, email: user.email, role, via_token: true, through: Vec::new() }, token)
++    (AuthUser { id: user.id, name: user.name, email: user.email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() }, token)
+ }
+ 
+ fn demo() -> Demo {
+diff --git a/modules/timeline/tests/common/mod.rs b/modules/timeline/tests/common/mod.rs
+index ec7c941..1a80864 100644
+--- a/modules/timeline/tests/common/mod.rs
++++ b/modules/timeline/tests/common/mod.rs
+@@ -48,13 +48,13 @@ pub struct Client {
+ pub fn person(app: &App, name: &str, role: Role) -> Client {
+     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
+     let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role), github_login: None };
+-    let user = app.db.write(|tx| create_user(tx, &new)).expect("a user");
+-    let token = app.db.write(|tx| create_token(tx, user.id, "tests")).expect("a token");
++    let user = app.db.write(|tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)).expect("a user");
++    let token = app.db.write(|tx| create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "tests")).expect("a token");
+ 
+     Client {
+         router: router(app),
+         bearer: Some(token),
+-        user: AuthUser { id: user.id, name: user.name, email, role, via_token: true, through: Vec::new() },
++        user: AuthUser { id: user.id, name: user.name, email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() },
+     }
+ }
+ 
+diff --git a/modules/wiki/src/lib.rs b/modules/wiki/src/lib.rs
+index 7a8a091..86d29d8 100644
+--- a/modules/wiki/src/lib.rs
++++ b/modules/wiki/src/lib.rs
+@@ -82,6 +82,19 @@ CREATE TABLE wiki_detached (
+ 
+ -- Holds folded text (hub_core::text::fold); rowid is the page id.
+ CREATE VIRTUAL TABLE wiki_fts USING fts5 (title, body, tokenize = 'unicode61');
++"#,
++r#"
++-- Organizations (TEAM-54): what was here belongs to organization 1. No default, so a write that
++-- forgets the organization fails rather than landing in the first one.
++ALTER TABLE wiki_space ADD COLUMN org_id INTEGER REFERENCES organization (id);
++UPDATE wiki_space SET org_id = 1;
++"#,
++r#"
++-- Organizations (TEAM-54): a row without its organization is refused.
++CREATE TRIGGER wiki_space_needs_org BEFORE INSERT ON wiki_space WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'wiki_space needs an organization'); END;
++CREATE TRIGGER wiki_space_keeps_org BEFORE UPDATE OF org_id ON wiki_space WHEN NEW.org_id IS NULL
++BEGIN SELECT RAISE(ABORT, 'wiki_space needs an organization'); END;
+ "#];
+ 
+ impl Module for WikiModule {
+diff --git a/modules/wiki/src/routes.rs b/modules/wiki/src/routes.rs
+index b2d787a..7761e3e 100644
+--- a/modules/wiki/src/routes.rs
++++ b/modules/wiki/src/routes.rs
+@@ -72,6 +72,7 @@ async fn create_space(State(app): State<App>, user: AuthUser, Json(request): Jso
+             let space = spaces::create_space(
+                 tx,
+                 &NewSpace {
++                    org_id: user.org,
+                     key: &request.key,
+                     name: &request.name,
+                     description: request.description.as_deref().unwrap_or(""),
+diff --git a/modules/wiki/src/seed.rs b/modules/wiki/src/seed.rs
+index 9c3feb9..2a29a5d 100644
+--- a/modules/wiki/src/seed.rs
++++ b/modules/wiki/src/seed.rs
+@@ -6,6 +6,7 @@
+ 
+ use chrono::{Duration, SecondsFormat, Utc};
+ use hub_app::db::{query_all, query_one};
++use hub_app::services::orgs;
+ use hub_app::{Actor, ApiError, ApiResult, App};
+ use hub_core::demo::{DemoLanguage, DemoText as Text};
+ use hub_core::Id;
+@@ -242,11 +243,13 @@ const TEAM_SPACE: Space = Space {
+     description: Text::new("How we work: rules, meetings, onboarding.", "Jak pracujemy: zasady, spotkania, wdrażanie nowych osób."),
+ };
+ 
+-fn seed_space(app: &App, language: DemoLanguage, owner: Id, space: &Space, project_id: Option<Id>, when: String) -> ApiResult<SpaceRecord> {
++fn seed_space(app: &App, language: DemoLanguage, owner: Id, space: &Space, demo_project: Id, project_id: Option<Id>, when: String) -> ApiResult<SpaceRecord> {
+     app.write_at(Actor::user(owner), when, |tx| {
+         spaces::create_space(
+             tx,
+             &NewSpace {
++                // The demo's spaces are where its project is.
++                org_id: orgs::project_org(tx, demo_project)?,
+                 key: space.key,
+                 name: space.name.pick(language),
+                 description: space.description.pick(language),
+@@ -270,8 +273,8 @@ pub fn seed_demo(app: &App, language: DemoLanguage) -> ApiResult<()> {
+         return Ok(());
+     };
+ 
+-    let web = seed_space(app, language, owner, &WEB_SPACE, Some(project_id), at(-28, 0))?;
+-    let team = seed_space(app, language, owner, &TEAM_SPACE, None, at(-29, 1))?;
++    let web = seed_space(app, language, owner, &WEB_SPACE, project_id, Some(project_id), at(-28, 0))?;
++    let team = seed_space(app, language, owner, &TEAM_SPACE, project_id, None, at(-29, 1))?;
+ 
+     seed_pages(app, language, &web, WEB_PAGES, &people)?;
+     seed_pages(app, language, &team, TEAM_PAGES, &people)?;
+diff --git a/modules/wiki/src/spaces.rs b/modules/wiki/src/spaces.rs
+index dcf81d9..30934f3 100644
+--- a/modules/wiki/src/spaces.rs
++++ b/modules/wiki/src/spaces.rs
+@@ -7,6 +7,7 @@
+ use axum::http::StatusCode;
+ use hub_app::access::{project_access, project_access_by_id, visible_projects, ProjectAccess};
+ use hub_app::db::{query_all, query_one};
++use hub_app::services::orgs;
+ use hub_app::{ApiError, ApiResult, AuthUser, Tx};
+ use hub_core::keys::is_project_key;
+ use hub_core::{Id, ProjectRole};
+@@ -192,6 +193,8 @@ fn clean_description(description: &str) -> ApiResult<String> {
+ }
+ 
+ pub struct NewSpace<'a> {
++    /// The organization of a space bound to no project; a bound one is in its project's.
++    pub org_id: Id,
+     pub key: &'a str,
+     pub name: &'a str,
+     pub description: &'a str,
+@@ -210,9 +213,14 @@ pub fn create_space(tx: &Tx, new: &NewSpace) -> ApiResult<SpaceRecord> {
+         return Err(ApiError::conflict(format!("The space key {key} is already taken")));
+     }
+ 
++    let org_id = match new.project_id {
++        Some(project_id) => orgs::project_org(tx, project_id)?,
++        None => new.org_id,
++    };
++
+     tx.execute(
+-        "INSERT INTO wiki_space (key, name, description, project_id, source, source_ref, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+-        (&key, &name, &description, new.project_id, new.source, new.source_ref.map(serde_json::Value::to_string), &tx.now),
++        "INSERT INTO wiki_space (key, name, description, project_id, source, source_ref, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
++        (&key, &name, &description, new.project_id, new.source, new.source_ref.map(serde_json::Value::to_string), &tx.now, org_id),
+     )?;
+ 
+     space_by_id(tx, tx.last_insert_rowid())?.ok_or_else(|| ApiError::not_found("Space"))
+diff --git a/modules/wiki/src/store.rs b/modules/wiki/src/store.rs
+index dca563c..5057037 100644
+--- a/modules/wiki/src/store.rs
++++ b/modules/wiki/src/store.rs
+@@ -21,6 +21,8 @@ pub use crate::spaces::{space_access, space_by_key, spaces_by_source, SpaceAcces
+ const MAX_TITLE: usize = 255;
+ 
+ pub struct ImportedSpace<'a> {
++    /// The organization the import runs for.
++    pub org_id: Id,
+     pub key: &'a str,
+     pub name: &'a str,
+     pub description: &'a str,
+@@ -42,6 +44,7 @@ pub fn upsert_space(tx: &Tx, space: &ImportedSpace) -> ApiResult<SpaceRecord> {
+         return create_space(
+             tx,
+             &NewSpace {
++                org_id: space.org_id,
+                 key: space.key,
+                 name: space.name,
+                 description: space.description,
+diff --git a/modules/wiki/tests/common/mod.rs b/modules/wiki/tests/common/mod.rs
+index ae969e8..f18996e 100644
+--- a/modules/wiki/tests/common/mod.rs
++++ b/modules/wiki/tests/common/mod.rs
+@@ -39,10 +39,10 @@ pub struct Client {
+ pub fn person(app: &App, name: &str, role: Role) -> Client {
+     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
+     let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role), github_login: None };
+-    let user = app.db.write(|tx| create_user(tx, &new)).expect("a user");
+-    let token = app.db.write(|tx| create_token(tx, user.id, "tests")).expect("a token");
++    let user = app.db.write(|tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, &new)).expect("a user");
++    let token = app.db.write(|tx| create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "tests")).expect("a token");
+ 
+-    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, via_token: true, through: Vec::new() } }
++    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, org: hub_app::services::orgs::FIRST_ORG, via_token: true, through: Vec::new() } }
+ }
+ 
+ pub fn project(app: &App, owner: &Client, key: &str, is_private: bool) -> Id {
+diff --git a/modules/wiki/tests/wiki_api.rs b/modules/wiki/tests/wiki_api.rs
+index 7a24c8c..6007ff3 100644
+--- a/modules/wiki/tests/wiki_api.rs
++++ b/modules/wiki/tests/wiki_api.rs
+@@ -41,7 +41,7 @@ fn import_page(app: &App, space_key: &str, source_id: &str, version: i64, title:
+     app.write(Actor::system("Confluence"), |tx| {
+         let space = store::upsert_space(
+             tx,
+-            &ImportedSpace { key: space_key, name: "Imported", description: "", source: "confluence", source_ref: &json!({ "spaceKey": "DOC" }) },
++            &ImportedSpace { org_id: hub_app::services::orgs::FIRST_ORG, key: space_key, name: "Imported", description: "", source: "confluence", source_ref: &json!({ "spaceKey": "DOC" }) },
+         )?;
+         let imported = store::upsert_imported_page(
+             tx,
+@@ -370,7 +370,7 @@ async fn a_mirrored_page_is_read_only_until_it_is_detached() {
+     // A local space is never turned into a mirror.
+     space(&admin, "LOCAL", None).await;
+     let refused = app.write(Actor::system("Confluence"), |tx| {
+-        store::upsert_space(tx, &ImportedSpace { key: "LOCAL", name: "x", description: "", source: "confluence", source_ref: &json!({}) })
++        store::upsert_space(tx, &ImportedSpace { org_id: hub_app::services::orgs::FIRST_ORG, key: "LOCAL", name: "x", description: "", source: "confluence", source_ref: &json!({}) })
+     });
+     assert_eq!(refused.unwrap_err().status, StatusCode::CONFLICT);
+ }
+diff --git a/web/src/i18n/server.pl.ts b/web/src/i18n/server.pl.ts
+index 4b4f052..0544dd0 100644
+--- a/web/src/i18n/server.pl.ts
++++ b/web/src/i18n/server.pl.ts
+@@ -143,6 +143,7 @@ export const exact: Record<string, string> = {
+   'The board of this project has no backlog of its own': 'Tablica tego projektu nie ma własnego backlogu',
+   'Only a project administrator can do that': 'To może zrobić tylko administrator projektu',
+   'Only an administrator can do that': 'To może zrobić tylko administrator',
++  'You are not a member of any organization': 'Nie należysz do żadnej organizacji',
+   'Only an administrator can change roles': 'Role może zmieniać tylko administrator',
+   'This is the last administrator': 'To ostatni administrator',
+   'You can only change your own account': 'Możesz zmieniać tylko własne konto',

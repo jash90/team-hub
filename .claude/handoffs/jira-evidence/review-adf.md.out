@@ -1,0 +1,152 @@
+I found 3 high-severity schema defects, 1 high-severity mention defect and 12 lower-severity ones. None of this was run: I had no shell, so each "resulting ADF" below is traced by hand through the cited lines. Where an existing test already pins the parser's behaviour I cite it; where none does, I mark the finding **not executed**. The ADF schema rules come from my memory of Atlassian's `listItem_node` / `panel_node` definitions and need checking against the current `full.json`. The code uses pulldown-cmark 0.13 (from the workspace Cargo.toml).
+
+## 1. Inputs that give ADF Jira's schema forbids
+
+**D1 — High — `blockquote` inside `listItem`** (to_adf.rs:550, tests/to_adf.rs:30)
+```rust
+(Block::Quote(inside), Place::Quote | Place::Panel | Place::Cell) => out.extend(...)   // no Place::ListItem
+```
+So a quote inside a list item goes through `write_quote` and comes out as a `blockquote` node.
+- **Input:** `- a\n\n  > cytat`
+- **ADF:** `bulletList > listItem > [paragraph "a", blockquote > paragraph "cytat"]`. The test at tests:493-498 asserts exactly this, and the corpus entry at tests:864 produces it.
+- **Why it fails:** `listItem_node` allows paragraph, bulletList, orderedList, codeBlock and mediaSingle (newer versions possibly also taskList). It allows no `blockquote` and no `panel`.
+- **Same problem:** `> - a\n>\n>   > b` gives `blockquote > bulletList > listItem > blockquote`. The deep-nesting test (tests:731-736) builds exactly this shape about 13 levels deep and passes.
+- **Fix:** add `Place::ListItem` to that match arm, and remove `"blockquote"` and `"panel"` from `allowed("listItem")` at tests:30.
+- **Missing test:** a validator case "blockquote in listItem" in `the_validator_sees_what_jira_refuses`.
+
+**D2 — High — `code` combined with `strong`** (to_adf.rs:607, :681, :850)
+```rust
+let content = self.inline_content(&text.inline, text.heading.is_some() && heading.is_none());
+Inline::Text { text, marks } => text_value(text, &Marks { strong: marks.strong || bold, ..marks.clone() }),
+```
+Line 398 strips other marks from code, but a heading that is turned into a bold paragraph adds `strong` back onto every node, code included.
+- **Inputs:** `- # Use \`npm\``, `> # \`x\``, `- [ ] a\n\n  # \`b\`` (the task path, :681).
+- **ADF:** `{"type":"text","text":"npm","marks":[{"type":"strong"},{"type":"code"}]}`. Jira refuses this, because `code` combines only with `link`.
+- **Fix:** `strong: (marks.strong || bold) && !marks.code`.
+- **Missing test:** these three inputs in the corpus (`ALL`).
+
+**D3 — High — empty text nodes from code inside a panel** (to_adf.rs:244, :566, :797-802)
+```rust
+for (index, line) in text.split('\n').enumerate() { ... content.push(text_value(line, &Marks { code: true, .. })); }
+```
+- **Input 1:** `> **Info**\n>\n> \`\`\`\n> a\n>\n> b\n> \`\`\``
+  - **ADF:** `panel > paragraph [code "a", hardBreak, {"type":"text","text":""}, hardBreak, code "b"]`
+- **Input 2:** `> **Info**\n>\n> \`\`\`\n> \`\`\``. Line :244 keeps an empty `Block::Code`, and `"".split('\n')` yields one empty line.
+  - **ADF:** `panel > paragraph > {"type":"text","text":""}`
+- **Fix:** skip empty lines (push only the `hardBreak`), and return `None` when no text is left.
+- **Missing test:** both inputs in the corpus.
+
+**D4 — Medium, unconfirmed — `taskList` inside `listItem`** (to_adf.rs:638)
+Only `Quote` and `Panel` are excluded, so `- a\n  - [ ] b` gives `listItem > taskList`. Older `listItem_node` versions don't allow this. Check the current schema before relying on it.
+
+## 2. Inputs that lose or change text, or let an unsafe link through
+
+**D5 — High — mentions and bare URLs not recognised at the start of a tight list item or after a hard break** (to_adf.rs:442, :470, :495)
+```rust
+let glued = if index == 0 { self.after_word } else { ... };
+self.after_word = characters.last().is_some_and(|character| character.is_alphanumeric());
+```
+`after_word` is reset only in `open_text`. Tight list items never call it (their text block is created lazily at :526), and neither does `hard_break` (:409).
+- **Inputs:** `- @anna.nowak\n- @jan.kowalski`, `abc\\\n@anna.nowak`, `- abc\n- https://a.b/x`.
+- **ADF:** the second item is `{"type":"text","text":"@jan.kowalski"}`, not a mention; the URL stays unlinked.
+- **Effect on Jira data:** a Jira list of two mentions goes through `adf_to_markdown` and back, and the second mention silently becomes plain text.
+- **Fix:** set `self.after_word = false` in `finish_text` and after pushing the `HardBreak`.
+- **Missing tests:** these inputs in the corpus, and a `from_jira` case with a `bulletList` of two mentions.
+
+**D6 — Medium — a link inside an image's alt text inserts its URL into the paragraph** (to_adf.rs:343, :355, :392)
+While an image is open, text goes to the alt (:392). So in `end_link`, `text[start..]` is empty, `all()` on it is `true`, and the code takes the path for "a link in which nothing is written".
+- **Input:** `![see [x](https://a.b)](img.png)`
+- **ADF:** `[text "https://a.b" link https://a.b, text "see x" link img.png]`. The visible text becomes "https://a.bsee x".
+- **Fix:** `let blank = self.images.is_empty() && ...`
+- **Missing test:** this input.
+
+**D7 — Medium — ordered-list numbering restarts after a task** (to_adf.rs:624, :631, :644)
+Every group gets the same `start`.
+- **Input:** `1. a\n2. [ ] b\n3. c`
+- **ADF:** `orderedList{order:1}[a], taskList[b], orderedList{order:1}[c]`. Jira shows "1. c" where the source said "3. c".
+- **Fix:** pass `start.map(|s| s + items_before as u64)` to each group.
+- **Missing test:** this input.
+
+**D8 — Medium — leading heading text lost or changed after one trip** (adf.rs:112)
+```rust
+format!("{} {}", "#".repeat(level), title.trim_start_matches('\\'))
+```
+This strips the backslashes that `md::escape` added (md.rs:53, :59), not only the one `guard_line` added.
+- `# \\&copy; 2026`: a1 has the text "&copy; 2026", m1 is `# &copy; 2026`, and a2 has "© 2026".
+- ``# \\`a\\` ``: a1 has "\`a\`"; m1 is ``# `a\` ``, which parses as a code span "a\\" — mark and text both change.
+- `# \\\\`: a1 has "\\"; m1 is `#`, and the heading is dropped.
+- RESHAPED (tests:899) already records the `\path` loss as accepted.
+- **Fix:** strip one backslash, and only when it precedes a character `guard_line` escapes (`#`, `>`, `-`, `+`, `=`).
+
+**D9 — Low — the depth cap moves a task marker onto the wrong item** (to_adf.rs:193-197, :291)
+When the inner item is skipped, `frames.last_mut()` is the outer `Item`.
+- **Input:** 20 nested list levels whose deepest item is `- [ ] x`.
+- **Result:** the outer item becomes the task, and the inner `[ ]` disappears.
+
+**D10 — Low — removing a control character joins words** (to_adf.rs:762, tests:940)
+`i\u{b}pionowym` becomes "ipionowym". Fix: map whitespace controls (`\u{b}`, `\u{c}`, `\u{85}`) to a space instead of dropping them.
+
+**D11 — Medium, depends on names — mention names outside `[alnum . _ -]`** (crates/hub-core/src/text.rs:120 vs to_adf.rs:479)
+`handle_of` keeps characters that `mention_at` stops at.
+- **Example:** a Jira mention "@Anna O'Neil" is written as `@anna.o'neil`, then looked up as `anna.o`, so it becomes text or resolves to the wrong person.
+- **Fix:** make the alphabets agree.
+
+## 3. Unstable after a second round trip, panics, stack depth, time
+
+**D12 — Medium — the suite accepts four instabilities** (tests:892-903, :1016: `assert_ne!(a2, a1, ...)`)
+In each case below, a1 differs from a2, so an unchanged issue looks edited:
+- **Two adjacent lists of the same kind:** `* a\n+ b` gives two `bulletList`s. `adf_to_markdown` writes them as one list.
+  - Not covered in the corpus: `- a\n\n\`\`\`\n\`\`\`\n\n- b`. The empty code block is dropped, which leaves two adjacent lists.
+  - **Fix:** in `write_blocks`, merge consecutive `bulletList`/`bulletList` and `taskList`/`taskList`, and `orderedList`s whose numbering continues.
+- **An empty task at the end of the document:** `- [ ]\n- [x]`. adf.rs:22 and :197 trim the trailing newline, and without it `[x]` is not read as a task. tests:506 shows the same marker *is* read when a newline follows.
+  - **Fix:** parse `format!("{markdown}\n")` at to_adf.rs:125.
+- **The heading backslash case:** that is D8.
+
+**D13 — Low — hard break in a setext heading** (adf.rs:107 vs to_adf.rs:409)
+- **Input:** `a\\\nb\n===`
+- **Trip:** a1 is `heading[a, hardBreak, b]`, m1 is `# a b`, and a2 is `heading["a b"]`.
+- **Fix:** in to_adf, write a `HardBreak` inside a heading as a space.
+
+**D14 — Low — code span with a space at both ends** (md.rs:100)
+The pad is only added for backticks or blank content.
+- **Input:** `` `  a  ` ``
+- **Trip:** a1 has code " a ", m1 is `` ` a ` ``, and the parser strips the spaces, so a2 has code "a".
+- **Fix:** also pad when the text starts *and* ends with a space.
+
+**D15 — Low — quadratic time, not executed** (to_adf.rs:909-911, :962-964: `out.remove(0)` in a loop)
+- **Input:** `"\\\n".repeat(100_000) + "x"`. Leading hard breaks; a line holding only `\` is a hard break, per tests:678.
+- **Other route:** a single-column table with an empty header inside a quote (through `rows_text`).
+- **Fix:** count the leading blank nodes, then `drain(..n)`.
+
+**D16 — Medium — documents written in Jira come back changed** (not covered by `from_jira`)
+- **Nested task list:** Jira's `taskList > [taskItem, taskList]` is read by adf.rs:180-186, but to_adf.rs:68-70 cannot write it back. The parent task becomes the bullet text `[ ] …`, losing its checkbox. The validator at tests:37 even forbids the valid form.
+- **Table without a header row:** md.rs:169 invents an empty header, and to_adf.rs:722 keeps it as a real `tableHeader` row of blank cells, so Jira gets an extra row.
+- **Fix:** write nested `taskList`s as siblings inside the `taskList`; drop a header row whose cells are all empty.
+
+## 4. Do the validator and corpus enforce the rules?
+
+Mostly they repeat the converter's own assumptions:
+- **`allowed()` (tests:25-42) copies the converter's places, not the schema:**
+  - `listItem` allows `blockquote` and `panel` (D1).
+  - `taskList` forbids a nested `taskList` (D16).
+  - `listItem` must start with a paragraph, which is stricter than the schema (it also allows `codeBlock` first). That is why the converter adds a `" "` paragraph to Jira items that start with code, which changes Jira-written documents.
+  - From memory, panel children omit `codeBlock`, `taskList` and `rule`, which current Jira panels can hold, so panels written in Jira lose them. **Unconfirmed.**
+- **No unsafe-link rule in `walk`:** link marks, `href` presence and scheme are never checked over every output; only the specific examples at tests:413 and :834 cover them.
+- **`orderedList.order` is not checked.**
+- **RESHAPED plus `assert_ne!` (tests:1016) treats instability as correct.**
+- **The corpus has none of D2, D3, D5-D8 or D13-D16.**
+- **The deep-nesting test (tests:735) validates a document Jira would refuse.**
+
+## Checked and found sound
+- **Unsafe links:** `link_href` (to_adf.rs:780-785) runs for inline links, reference links, autolinks (`<javascript:…>`) and images. It lower-cases, strips whitespace and control characters, and runs after entity decoding. Bare addresses only become links for http(s) (md.rs:26).
+- **Duplicate marks** are impossible, because `Marks` is a struct of booleans (:87-94, :857-868).
+- **Empty text** is guarded in `push_text` (:943), `code_block` (:789) and `marked` (:823); `code_paragraph` (D3) is the only gap.
+- **Heading levels** come from the parser's 1-6.
+- **Task items** hold inline nodes only. **Task ids** come from a per-document counter hashed with SHA-256, so they are deterministic and unique within a document.
+- **Stack depth:** parsing uses an explicit frame stack; writing recurses at most about 40 frames deep.
+- **No panics:** slicing at :895-900, the `end_link` slice (a pop in `hard_break` is always followed by a push) and `local_id`.
+- **Linear time:** the mention and URL scans are linear.
+- **Tables:** the first row is the header, rows are padded to the widest, empty cells hold `" "`.
+- **Tasks inside a quote or panel** become bullets with the marker written out.
+- **No media nodes** are emitted.
+- **Mention lookup:** `fold` and `handle_of` are consistent for names made of letters, dots and hyphens.

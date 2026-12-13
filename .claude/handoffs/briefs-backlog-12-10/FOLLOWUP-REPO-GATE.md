@@ -1,0 +1,7 @@
+# Follow-ups found by the review-notes sweep (REPO-GATE) — fix each with a test that fails without the fix; say why if one does not hold
+
+## Gate amounts to 'connected', so a connected repo with no installation is still saved
+PR #154 (TEAM-96), modules/e2e/src/settings.rs:329-333. With the real GitHub module the check comes down to 'the repo is connected': `reaching_installation` returns something only for a repo that has a gh_repo row, and those repos already pass through `known`. A repository that is connected but that no installation reaches is saved with only a warning. The refusal's own advice ('połącz repozytorium…') also gets past the gate without fixing reach. Why it matters: the TEAM-96 failure (every exploration fails at claim) can still happen in that case. The stub CodeHost in modules/e2e/tests/common/mod.rs:76-77 reaches any acme/* repo whether or not it is connected, so the jobs_api tests cover a state production cannot reach. The note was acknowledged in a TEAM-96 comment, but no ticket was made. Suggested ticket: 'Tests settings: refuse or clearly flag a connected repository that no GitHub App installation reaches, and make the test CodeHost require a connected repo'.
+
+Evidence: PR 154 review 2026-12-10T10:43 Non-blocking; main settings.rs:329-333 `|| known.iter().any(...) || app.repository_reachable(...)`; modules/github/src/app.rs:453-466 requires a gh_repo row; tests/common/mod.rs:77 `starts_with("acme/")`; TEAM-96 comment 11:29 only acknowledges the note; no TEAM-9x ticket covers it.
+

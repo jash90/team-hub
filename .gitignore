@@ -11,3 +11,7 @@ integrations/e2e-reporter/dist/
 apps/desktop/ui/dist/
 apps/desktop/sidecar/.run/
 apps/desktop/src-tauri/gen/
+
+# Local agent tooling
+.ruv-swarm/
+.claude/worktrees/

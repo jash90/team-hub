@@ -1,0 +1,106 @@
+I'm not running anything here, as the review is read-only. Lines are `modules/jira/src/import.rs` in the working tree unless another file is named.
+
+**The short answer:** most of the earlier findings are fixed, but there is one new silent-loss defect in `jira_pending` that should be fixed first. It is defect N1 below: a version that was never stored gets recorded, and Jira's change is then lost without a report.
+
+## 1. D1–D8 and A–E
+
+| | Status | Evidence |
+|---|---|---|
+| D1 | **fixed** | `close` :2307 `let mark = self.has_history.then(\|\| self.mark()).flatten();` and `wait` :763 `if !self.has_history \|\| …`. Tests at diff 3080 and 3116. |
+| D2 | **fixed** | The query is built once before paging (:261–262). `window_start` gives an absolute date, so the result set can only grow. Tests run for Cloud and Server with `clock_step`. |
+| D3 | **fixed** (cursor pinning) | Nothing holds the mark any more. `mark()` :870–878 is only `undated`, `newest` and the `started` cap. Skipped, failed and incomplete issues go to `jira_pending` through `wait`/`through`/`reread`. The cap brings a new defect, N4. |
+| D4 | **partly** | The window no longer uses "now", but the cap compares Jira's timestamps with this machine's clock: `let started = Utc::now();` (:250) and `if *newest > self.started` (:877). See N3. |
+| D5 | **partly** | `make_whole` (:1825–1829, :2198–2216) works, but the version it relies on can be one that was never stored. See N1. |
+| D6 | **fixed** | `remote.rs` `short`: `more \|\| (shown > 0 && full)`. `read` :200 `issue.history_short &= client.cloud;`. Server's changelog shape is back in the fake (diff 2004–2008). |
+| D7 | **fixed** | `during_import` (:1601). The fallback at about :2084 is `… && !self.during_import(tx, &updated_at)?`. Test at diff 4159. |
+| D8a | **fixed** | :1297 `jira.written(if local.state == "future" && jira.state == "active" { "future" } …)` |
+| D8b | **fixed** | :1342 falls back to `snapshot.remote_state == "active"` when `sprint_info` has no entry. |
+| D8c | **fixed** | :1584 `.filter(\|comment\| !comment.body.to_markdown().trim().is_empty())` |
+| A | **partly** | Every item in the decision is implemented (re-reads :791–851, 404 goes to `gone`, the cap, collisions pending, `undated`, `make_whole`). N1, N4 and N5 break parts of it. |
+| B | **fixed, with a weak fallback** | The zone comes from `/myself` (client.rs:343). Ambiguous local times step back to before the repeated hour (:182–188), which is stricter than the decision and safe. The fallback without a zone is wrong in N2. |
+| C | **fixed** | As in D1 and D6. |
+| D | **fixed** | `remote.rs` has no `restricted`/`security` fields. `wanted` (client.rs:469) has no `security`. Tests at diff 3928–3968. |
+| E | **fixed** | Every new report text in the diff has a `server.pl.ts` entry (diff 2309–2336), with correct diacritics. |
+
+## 2. New defects
+
+**N1. High: `jira_pending.remote_updated` is set to a version that was never stored, so Jira's change is lost without a report.** (:1568, :769, :1813–1829, :2210–2212)
+- **Code:** `Some(left) => self.wait(tx, &issue.key, &left, issue.missing.is_some().then_some(&issue.updated))?` runs for `Skipped` and `Err` too. For `Err`, the savepoint has already been rolled back. `wait` then does `remote_updated = coalesce(?4, remote_updated)`.
+- **Sequence:**
+  1. Run 1 stores WEB-2 at V1 with its comments missing. `jira_issue.remote_updated` is NULL and the pending row holds V1.
+  2. Someone edits WEB-2 here.
+  3. Jira changes WEB-2 to V2, and the comment fetch fails again.
+  4. Run 2 skips it as edited here, but the pending row's `remote_updated` becomes V2.
+  5. Run 3, with the fetch working: `stored` is V2 and equals `issue.updated`, so `changed` is false. With `incomplete && !changed && edited`, `make_whole` runs and sets `jira_issue.remote_updated = V2`. The issue counts as Updated, `through` deletes the row, and the conflict is no longer reported.
+  6. Jira's V2 fields are never applied, and later imports see V2 as already known.
+- **Smallest fix:** pass the version only when the issue's fields were actually written: `matches!(outcome, Ok(Outcome::Created | Outcome::Updated)) && issue.missing.is_some()`.
+- **Missing test:** `incomplete_and_edited_here`, then change the issue in Jira while `forbidden` still blocks the fetch, import, then clear `forbidden` and import again. Expect "edited here" still in `skipped`, `remote_updated` still NULL, and the pending row still there. The existing test at diff 3017 clears `forbidden` before the skip, so it can't see this.
+
+**N2. Medium: without a usable zone, a capped mark is written as `+0000` and Jira reads the window hours late.** (:877, :175–176)
+- **Code:** `self.started.format("%Y-%m-%dT%H:%M:%S%.3f%z")` writes `+0000`. With no zone, `window_start` uses `start.with_timezone(&mark.own)`, which is then UTC.
+- **Sequence:**
+  1. A Server whose `/myself` has no parseable `timeZone`, with the account in Chicago (UTC−6).
+  2. An issue is updated during the run, so the mark is capped to `started` in UTC.
+  3. The next query says `updated >= "<UTC clock time>"`. Jira reads that as Chicago time, so the window starts six hours after the mark. Changes in those six hours are lost.
+- **Related:** the offset the mark was written with is also wrong after a DST change. A mark written in summer (+0200) and read in winter (+0100) starts the window 45 minutes after the mark.
+- **Smallest fix:** in `mark()`, write the cap in the offset of `raw`: `self.started.with_timezone(&remote::offset(raw)?)`. In the branch without a zone, subtract one more hour.
+- **Missing test:** the fake's fallback is hard-coded to +01:00 (diff 2026), so it only checks the safe direction. Make that offset configurable, set it west of UTC, set `time_zone = ""`, add a change during the run, and assert that a change one hour after `started` is found.
+
+**N3. Medium-low: the cap uses this machine's clock (D4's other direction).** (:250, :877)
+- **Sequence:**
+  1. This machine's clock is 30 minutes ahead of Jira's, and the run takes 25 minutes.
+  2. WEB-3 changes at Jira time S+4, after its page was read.
+  3. WEB-50 changes at S+20 and is read later in the run. S+20 is less than `started` (S+30 by Jira's clock), so the cap does nothing and the mark is S+20.
+  4. The next window starts at S+5, so WEB-3 is lost.
+- **Fix:** take `started` from `serverInfo.serverTime`, which `detect()` already fetches, or use the earlier of the two clocks.
+- **Missing test:** the fake only has `clock_ahead` in Jira's favour. It needs a setting where Jira is behind, plus `changed_mid_run` on an early page.
+
+**N4. Medium-low: the 500 cap can starve rows.** (:793, :769)
+- **Code:** rows are read `ORDER BY since, remote_key`, and `ON CONFLICT … DO UPDATE SET reason = ?3, remote_updated = …` never changes `since`.
+- **Sequence:**
+  1. 500 rows stay pending indefinitely: collisions, "edited here" conflicts, or a permanent 403 on `/comment`.
+  2. Those 500 are re-read first in every import.
+  3. A newer incomplete issue that Jira doesn't change is never re-read, so it is never made whole.
+- **Fix:** add `tried_at`, set it on every re-read (in `wait` and in `fail` during the re-read phase), and order by it.
+- **Missing test:** 502 rows that stay pending (for example, collisions) plus one incomplete row with a later `since`. That row must be re-read within two imports. The existing cap test (diff 2908) only uses rows that resolve.
+
+**N5. Low-medium: a 401, a persistent 429 or an unreachable Jira during re-reads goes through all 500 keys one by one.** (:827–843, client.rs:215–270)
+- **Code:** `Err(error) => self.fail(key, &error.message, None)`, then the loop continues. Each key does up to four tries, with `Retry-After` capped at 30 s, so a persistent 429 costs about 90 s per key. That is roughly 12 hours for 500 keys.
+- **Cancel:** it is only checked every 50 keys (:818–819), which can mean over an hour before a cancel takes effect.
+- **Job state:** a 401 still ends the job as "done", and each row's original reason (for example "edited here") is overwritten by the transport error.
+- **Fix:** stop re-reading at the first error that isn't about the issue (`REJECTED`, "Could not reach Jira", "kept answering") and leave the rest pending. Better still, have `Client::issue` return the status.
+- **Missing test:** queue 429s and a 401 for `/issue/`. Expect one request, then the re-reads stop, rows and reasons unchanged, and the import done.
+
+**N6. Low: a 404 drops the row, but Jira also answers 404 for an issue the account can't see.** (client.rs:514, :839–842)
+- A temporary permission or security-level change removes the row for good ("not read again"). An incomplete or skipped issue then waits until it changes in Jira.
+- **Fix:** keep the row with a note on 404, and remove it only after N consecutive 404s.
+
+**N7. Low (existed before, now cheap to fix): a child whose parent fails is marked whole and stays without its parent.** (:2242–2251)
+- When the parent isn't found, `remote_updated` is set anyway (unless the child is incomplete). The parent arrives later through `jira_pending`, but the child is never re-read.
+- **Fix:** in `relations`, call `wait(deferred.key, "its parent is not here yet", None)` and keep `remote_updated` NULL.
+
+**What I checked and found sound:**
+- **Moved issues:** :828 `answered == key` sends a moved issue to `gone`, so no other project's key is written. A keyless answer stays pending.
+- **Duplicate reads:** the `read` set stops the same issue being read twice.
+- **Cancellation:** a cancel doesn't write the mark; `close` still runs `relations` and `keep`.
+- **Atomicity:** `keep` runs inside the write that sets the mark, so `unstored` and `gone` are written in the same transaction.
+- **Mark in normal cases:** it is never later than the start except in N2 and N3. Index lag under 15 minutes is covered whether the mark is raw or capped. `coalesce(mark, cursor)` can move backwards but corrects itself.
+- **Zone and DST:** ambiguous local times step back; a gap can't occur because the start is computed as an instant.
+- **`make_whole`:** it writes no issue field and leaves the fingerprint alone, so the edit here still counts as an edit.
+- **Server:** never asks for `/changelog`.
+- **Sprint and comment changes:** match D7 and D8.
+
+## 3. Is it safe to build write-back on?
+
+Only after N1 is fixed, and only if write-back follows this contract:
+
+- **Unchanged, no field echo: yes.** :1818 `changed = stored != Some(issue.updated.as_str())` and :1811 compare the fingerprint. Write-back must store `remote::instant(updated_raw)` exactly, read from a GET after the PUT. It must also store `fingerprint(tx, id)`, which is private to `import.rs` and would need exporting. The issue is then Unchanged and `through` runs.
+- **Later changes arrive:** yes. A new `updated` means `changed`; if the issue was also edited here, it is skipped and goes to `jira_pending`.
+- **History echo:** `write_history` takes `step.history > last_history` (:2129ff). Write-back must move `last_history`/`history_through` past its own changelog entry. Otherwise the next real Jira change imports the push as a duplicate history entry.
+- **Comments and work logs:** a pushed comment with no `jira_item` row (`remote_updated`, `body_digest`) goes through the `before == None` branch and is imported again as a duplicate. Work logs are the same.
+- **Incomplete issues:** NULL `remote_updated` is also the "incomplete" flag (:1819). If write-back sets it, the next import finds the issue Unchanged and calls `through`, and the missing parts are never fetched. In that case write-back must write `jira_pending.remote_updated` instead.
+- **Stale reads (a real gap):** `changed` uses `!=`, not "newer than". Take an import that reads a page at V_old, then a push sets V_push, then the import stores that page. It sees `changed` and not `edited`, applies the stale V_old over the pushed values, and moves `remote_updated` back.
+  - **Fix:** `changed = stored.is_none_or(|s| issue.updated.as_str() > s)`; the normalized text sorts correctly. Also, never run push and import for the same project at the same time.
+- **Pending "edited here" rows:** if one exists, Jira has a change that was never applied. Pushing over it and setting `remote_updated` hides that change. Write-back has to check Jira's current `updated` against the stored one before the PUT.
+
+VERDICT: fix first

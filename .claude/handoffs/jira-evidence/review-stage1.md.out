@@ -1,0 +1,153 @@
+I found eight defects that the code supports: two high, three medium, three low. In short: yes. Some sequences can skip issues forever, pin the cursor permanently, or leave a project that only a manual fix or `overwriteLocal` can repair. I changed nothing and ran nothing. The advisor call timed out, so this review is mine alone.
+
+## Defects
+
+### D1. High: a CSV import now moves the API cursor, and can move it forward past changes it never read
+- **Where:** `import.rs:1380-1382` and `1386`, `mark()` at `693-703`, `close()` at `2087-2093`; `csv.rs:454-497` (`..Default::default()` leaves `updated_raw` empty); `csv.rs:214` (`naive.and_utc()`).
+- **Why:** CSV issues never set `newest` (it needs a non-empty `updated_raw`). But a skipped or failed CSV issue calls `hold(&issue.updated)`. `mark()` then returns `Some(held)` because `newest` is `None`. Before this change a CSV import never touched the cursor; now `run_csv` → `close()` writes it.
+- **Sequence:**
+  1. An API import leaves the cursor at 1 Jan.
+  2. Someone uploads a CSV exported on 10 Mar. One row hits the key collision or an "edited here" conflict, with `updated` = 9 Mar.
+  3. The cursor becomes 9 Mar. That time is also wrong by the exporter's UTC offset, because the CSV's naive time is read as UTC.
+  4. The next incremental API import asks for issues changed since 9 Mar minus 15 minutes.
+  5. Every Jira change from 1 Jan to 9 Mar that the CSV didn't carry is lost. That includes all history and attachments, issues missing from a capped or filtered export, and exact sprint states.
+- **CSV-only project:** the cursor used to stay NULL, so the first API import was full. Now it is incremental from a CSV row's date, so most issues never get their history.
+- **Fix:** never hold or mark from a CSV run. Either make `hold` a no-op when `!self.has_history`, or have `close()` write the cursor only for `Source::Api`.
+- **Test:** a CSV import into an API-imported project with one colliding row should leave `jira_project.cursor` unchanged. A CSV-only project should then get a first API import with no `updated >=` in its JQL.
+
+### D2. High (Server certainly; Cloud for runs over 15 minutes): the relative JQL window moves while the import pages, so issues are skipped
+- **Where:** `import.rs:195-196` (query built once), `209` (reused for every page); `client.rs:455-464` (`startAt` offset, `total` re-read each page).
+- **Why:** Jira works out `updated >= "-Nm"` against its own clock on every page request. After E minutes the window start has moved E minutes later, so issues near the start drop out of the result set. The old absolute date gave a set that only grew; this one shrinks from the front.
+- **Server sequence:**
+  1. An incremental import has more than 50 issues in its window, for example after a pause. D3 makes big windows the normal case.
+  2. One issue on page 1 was updated about 14 minutes before the old cursor.
+  3. Two minutes into the run it drops out of the window.
+  4. Every later item shifts down by one, so `startAt=50` skips one issue at the page boundary.
+  5. That issue can be any recently changed issue. The cursor moves past it, and it is lost.
+- **Cloud:** if Jira re-runs the query for `nextPageToken`, issues updated in [old cursor, old cursor + E − 15m] whose keys come after the current page are lost once the run lasts more than 15 minutes. D6's extra requests per issue make long runs likely.
+- **Fix:**
+  - Server: rebuild the JQL before each page with the current `Utc::now()`. The window start then stays fixed; rounding only widens it, which gives harmless duplicates.
+  - Cloud: if the run lasted longer than `OVERLAP_MINUTES`, don't let the mark pass `since + OVERLAP_MINUTES`.
+  - Alternative that also removes D4: format an absolute date in the account's `timeZone` from `/myself`.
+- **Test:** give the fake a clock offset that advances, say, 3 minutes per search request, set `page_size = 2`, and put an issue just inside the window start on page 1. Assert that every issue changed after the mark is imported and none is behind the new cursor.
+
+### D3. High: permanent or long-lived skips pin the cursor, so every import re-reads ever more of the project
+- **Where:** `import.rs:1657` (collision → `Skipped`), `1668-1670` (edited here → `Skipped`), `1362-1365` (`Skipped` → `through = false`), `1380-1382` (`hold`), `698-699` (`mark` returns `held`).
+- **Sequence 1, permanent:** Jira's WEB-10 collides with a local WEB-10. Point 1 makes this skip permanent, even with `overwriteLocal`. Every run re-holds the cursor at WEB-10's Jira `updated`, so the cursor never passes that moment again. Over months every incremental import approaches a full read, and nothing short of deleting the local issue repairs it.
+- **Sequence 2, indefinite:** any issue edited here that Jira also changed holds the cursor until someone reverts the edit or runs `overwriteLocal`. Once write-back exists, local edits are the normal case.
+- **Sequence 3:** an issue whose comments, work logs or changelog Jira always refuses (403 on that list) stays not fully imported and holds the cursor forever.
+- **Fix:**
+  - Collision: return a non-holding outcome, like `Restricted`. Re-reading it can never change anything.
+  - Edited here / incomplete: keep track per issue instead of holding the cursor. `jira_issue.remote_updated IS NULL` already marks incomplete issues; add a column for the skipped Jira `updated`. Re-fetch those issues one by one with `GET /issue/{key}`, which is not `key in (...)` JQL.
+  - This partly contradicts the brief's point 2; the brief didn't foresee permanent skips.
+- **Test:** add a collision issue older than a later Jira change and assert the cursor reaches the later change. `an_issue_that_did_not_come_from_jira_is_never_overwritten` never checks the cursor, and its WEB-10 is the newest issue, so `held == newest` hides the pin.
+
+### D4. Medium: clock difference beyond 15 minutes loses changes
+- **Where:** `import.rs:139-143` and `196`.
+- **Why:** the cursor is Jira's time, N is measured on our clock, and Jira applies N on its own clock. The window starts at cursor + D − 15m, where D is how far Jira's clock is ahead of ours. With D > 15 minutes, changes in [cursor, cursor + D − 15m] are skipped and the cursor moves past them.
+- **The clamp:** `.max(0)` makes it worse. It is exactly the "cursor in the future" case, and the unit test `minutes_since(…16:00…) == 15` enshrines it.
+- **When:** a desktop app or an on-prem Jira with an unsynced clock.
+- **Fix:** measure "now" on Jira's clock. Take `serverTime` from `serverInfo` (already called in `detect()`) and add local time elapsed since then.
+- **Test:** the fake applies a clock offset of +30 minutes to its relative evaluation; an issue changed 10 minutes after the mark must be found.
+
+### D5. Medium: an issue stored incomplete and then edited here is skipped forever, with a wrong reason
+- **Where:** `import.rs:1982` (`remote_updated` NULL), `1660` (`changed` is always true against NULL), `1668-1670`.
+- **Sequence:**
+  1. Run 1 stores WEB-2 with `Missing::Items`.
+  2. Someone edits WEB-2 here. Jira doesn't change it.
+  3. Every later run: `changed` is true and `edited` is true, so it is skipped as "Edited here after it was imported; the newer version in Jira was not applied". Jira has no newer version.
+  4. The missing comments, work logs or history are never fetched, and D3 pins the cursor.
+- **Repair:** only `overwriteLocal`, which throws away the local edit.
+- **Fix:** store the Jira `updated` even for incomplete issues, plus a separate "incomplete" flag. When Jira hasn't changed and the issue was edited here, still add the missing comments, work logs and history. None of those are in the fingerprint. Write no issue fields.
+- **Test:** an incomplete import, a local `update_issue`, the fake unblocked, import again. Assert the missing comments arrive, the summary stays local, and no "skipped" entry appears.
+
+### D6. Medium (high on Data Center if the changelog endpoint is missing): "page full" is true for almost every issue
+- **Where:** `remote.rs:428-432`, `517-519`; `import.rs:166-173`.
+- **Why:** `shown > 0 && shown >= maxResults` is true whenever Jira's `maxResults` equals the number it embeds. Server embeds the whole changelog with maxResults = total = count. The old fake modelled exactly that: `"maxResults": histories.len()`. The diff changed the fake to `embedded(…, self.embedded_history)`, which sends `maxResults: 100`, so no test sees a Server-shaped answer anymore. The new unit test `block(0, Some(0))` also shows that Jira sends maxResults equal to the count.
+- **Effect:** one extra changelog request for every issue with history, and one extra comment request for every issue with comments. More 429s mean more failures, and every failure means another incomplete issue holding the cursor.
+- **Data Center:** I don't know of an `/rest/api/2/issue/{key}/changelog` resource on Jira Server/DC. Please check against your target version. If it is absent, every issue with history gets a 404 and `Missing::History`, no history is ever written, and the cursor stays pinned at the oldest such issue.
+- **Fix:**
+  - Treat a list as short only when `total > shown`, or when `shown` has reached the fixed embed limit (20 comments/work logs, 100 changelog entries). Ignore a `maxResults` that merely equals the count.
+  - Never treat the Server changelog as short.
+  - This narrows the brief's point 5.
+- **Test:** restore Server's changelog shape in the fake (maxResults = total = len) and assert there is no `/changelog` request on Server and history is written.
+
+### D7. Medium: older comments that the old importer once updated count as "edited here" forever
+- **Where:** `import.rs:1890-1893`. The old code called `update_comment` (diff line 888), which sets `updated_at = tx.now` (`hub-app/src/services/issues/comments.rs:89`).
+- **Sequence:**
+  1. Before the upgrade, a comment was edited in Jira and re-imported. Its `comment.updated_at` is the time of that import, which differs from `jira_item.remote_updated`.
+  2. After the upgrade, Jira edits the comment again.
+  3. The fallback for rows without a digest sees `text != body` and `updated_at != seen`, so it treats the comment as edited here.
+  4. The local text is kept, the "edited here and in Jira" note repeats, and Jira's edits never arrive.
+  5. The digest backfill (`1868`) only runs when Jira's comment is unchanged and the issue is processed anyway. That rarely happens before the next comment edit.
+- **Fix:** in the fallback, also require that `updated_at` doesn't fall inside any import run: `NOT EXISTS (SELECT 1 FROM jira_job WHERE ?updated_at BETWEEN created_at AND coalesce(finished_at, created_at))`.
+- **Test:** set `body_digest = NULL`, set `comment.updated_at` to a time inside a `jira_job` run, leave the text equal to Jira's previous body, edit in Jira. Assert Jira's text arrives and there is no note. `a_comment_of_an_import_that_remembered_no_body_is_told_by_its_time` doesn't model this kind of row.
+
+### D8. Low (three small ones)
+- **a) Old two-active sprints raise a false note forever.** The old code wrote the second Jira-active sprint as `future` (diff lines 607-611). After the upgrade there is no snapshot, and local `future` ≠ Jira `active`, so `1120` sets `apply = false` and `1210-1212` repeats "differs from Jira and may have been planned here" until `overwriteLocal`.
+  - *Fix:* when there is no snapshot, compare with `state` folded the way the old code wrote it.
+  - *Test:* drop the snapshot after the two-active setup and assert no note.
+- **b) A sprint of another board that runs here is called "runs here but not in Jira".** At `1151-1152`, `jira_runs` reads `sprint_info`, which at structure time holds only board sprints (`638`). So the note is wrong, and that sprint blocks the board's Jira-active sprint.
+  - *Fix:* also store Jira's state in the snapshot and use `snapshot.remote_state` when `sprint_info` has no entry.
+  - Related, already there before this change: `sprint()` (`1273-1274`) never syncs a mapped sprint of another board again.
+- **c) With `overwriteLocal`, an issue with an empty-body Jira comment is "updated" on every run.** Such a comment gets no `jira_item` row (`1837-1839`), so `comments_changed` (`1394-1406`) returns true forever and the issue is re-applied each time.
+  - *Fix:* skip comments with an empty body in `comments_changed` too.
+
+## Tests that prove less than they claim
+- `an_issue_that_did_not_come_from_jira_is_never_overwritten`: no cursor assertion, and the collision issue is the newest (D3).
+- The fake's changelog now sends `maxResults: 100`, so Server's real shape is untested (D6). `comments_beyond_those_in_the_search_result_are_fetched` in `jira_import.rs` was changed to expect the extra request.
+- The fake evaluates relative dates on the real clock against 2024 data (N ≈ 1.4 million minutes). It can show neither window drift during a run (D2) nor clock skew (D4).
+- The unit test `minutes_since(16:00, 15:04:05) == 15` makes the future-cursor clamp look right.
+- `a_comment_of_an_import_that_remembered_no_body_is_told_by_its_time` misses rows written by the old `update_comment` (D7).
+
+## Reversing point 6: what to remove
+**No migration belongs to point 6.** Migration 2 (`body_digest`) is point 7 and migration 3 (`snapshot`) is point 8; keep both. The runner applies by position (`db.rs:95-110`), and they are correctly appended after the first. If `glm-stage1.md` or the report says point 6 has a migration, that is wrong.
+
+- **`remote.rs`:**
+  - the `restricted` fields and their parsing: `86-88`, `98-99`, `380`, `391`;
+  - `security`: `175-177`, `550`;
+  - `restricted_comments` / `restricted_worklogs`: `180-182`, `555-556`;
+  - `trait Entry`, `kept`, `take_comments`, `take_worklogs`: `434-480`;
+  - `524-527`.
+  - Removing `kept` also removes a double count: `take_*` extends the restricted list already filled from the search page.
+- **`import.rs`:**
+  - `154` and `161` become plain assignments;
+  - `219-224`: always call `complete()`;
+  - `Outcome::Restricted` (`371-373`) and its arm in `store_one` (`1366-1369`);
+  - `counted` (`521-535`);
+  - `imported_before` and `say_restricted` (`1411-1451`);
+  - the early return (`1638-1641`);
+  - the block at `1790-1799`;
+  - the unit test and its import (`2104`, `2128-2135`).
+- **`client.rs:440`:** drop `security` from the searched fields. **`csv.rs`:** `280-281`, `304`.
+- **`import_safety.rs`:** remove section 6 (`SECURITY`, `worklog_notes`, `restricted_comments_work_logs_and_issues_stay_in_jira` with its cloud and server variants, `what_was_imported_before_it_became_restricted_is_left_as_it_is`). Replace it with tests asserting that a `visibility` comment and work log, a `jsdPublic: false` comment and an issue with `security` are all imported.
+- **Fake switches** (`restricted`, `restricted_worklogs`, `internal_comments`, the `visibility`/`jsdPublic` rendering): keep them for the new tests. Only remove them if `audit.rs` doesn't use them; I read only its header.
+
+## What breaks for items already skipped as restricted
+This only matters for databases that ran this uncommitted build.
+- **Security-skipped issues:** they counted as done (`1366-1369`), so the cursor passed them. An incremental import won't read them until they change in Jira; a `full` import is needed.
+- **Restricted comments and work logs on imported issues:** the issue was stored whole, so it shows as Unchanged on incremental and full imports alike (`1664`).
+  - Comments arrive only with `full` + `overwriteLocal`: they have no `jira_item` row, so `comments_changed` fires. That also overwrites local issue edits.
+  - Work logs don't arrive even then, because `comments_changed` ignores work logs. They wait for a change in Jira.
+  - Repair: a one-off `UPDATE jira_issue SET remote_updated = NULL` for affected projects, then an import.
+- **Number collision:** `issue_seq` is raised only by `import_issue` (`issues/import.rs:146`). If the skipped issues had the highest numbers, issues created here have taken those numbers. They now hit the permanent collision skip, and D3 pins the cursor.
+- **Children of a skipped parent:** `relations()` stored them with `parent_id` NULL but `remote_updated` set (`2029-2035` runs even when the parent wasn't found). They won't be re-parented until each child changes in Jira.
+- **Links:** fine. The formerly skipped issue lists them itself.
+
+## Checked and found sound
+- **Rollback of one issue:** savepoint, `rewind`, `incomplete.truncate`, `hold` after the outcome. A deferred issue that is incomplete keeps NULL in `relations()`. A cancelled or failed run doesn't write the cursor. `undated` keeps the old cursor through `coalesce`.
+- **`mark()`:** comparisons on normalised UTC text. A failed raw issue newer than `newest` is left ahead of the cursor. Old cursor texts still parse through `moment`.
+- **Rounding up plus 15 minutes** covers index lag, as long as the lag stays under 15 minutes. Very old cursors only give a large N.
+- **Repeated re-imports with `remote_updated` NULL:** `jira_item` stops duplicate comments and work logs. Changelog ids stop duplicate history; history worked out from the timeline relies on `history_through`. `Missing::History` leaves `last_history` and `history_through` alone, and the full changelog later fills the gap.
+- **Fingerprint:** written after the incomplete store, and recomputed in `relations()`.
+- **Comment digests:** taken of trimmed text on both sides. A local edit with Jira unchanged is left. A kept comment keeps the old `jira_item` state. A comment deleted here stays deleted.
+- **Sprints:**
+  - There is no UNIQUE or one-active constraint on `sprint` (`schema.rs:107-117`), so update order can't fail.
+  - Two Jira-active sprints get one running here and the correct note.
+  - A sprint the import itself planned is re-applied when Jira changes.
+  - A sprint started here stays silent.
+  - No sprint that was active here ends up planned without a note. A sprint removed in Jira that is still active here keeps running, with the note.
+  - A sprint matched by name is left alone and noted.
+  - A failed snapshot parse counts as no snapshot.
+- **Key collision with `overwriteLocal`:** now skipped (`1657`).
+- **The appended migrations** are safe on a database that has run the first one.

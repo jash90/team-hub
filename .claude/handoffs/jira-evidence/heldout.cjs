@@ -1,0 +1,13 @@
+const fs=require('fs');const Ajv=require('ajv-draft-04').default||require('ajv-draft-04');
+const v=new Ajv({strict:false,validateFormats:false}).compile(JSON.parse(fs.readFileSync(process.argv[2])));
+const rows=fs.readFileSync(process.argv[3],'utf8').trim().split('\n').map(l=>JSON.parse(l)).sort((a,b)=>a.md.length-b.md.length);
+const words=s=>[...new Set(s.match(/zq[0-9a-z]+?x(?![0-9a-z])/g)||[])];
+const bad=rows.filter(r=>!v(r.adf));const bad2=rows.filter(r=>!v(r.adf2));
+const lost=rows.filter(r=>{const j=JSON.stringify(r.adf);return words(r.md).some(x=>!j.includes(x))});
+const lost2=rows.filter(r=>{const j=JSON.stringify(r.adf2);return words(JSON.stringify(r.adf)).some(x=>!j.includes(x))});
+const men=rows.filter(r=>{const want=(r.md.match(/@anna/g)||[]).length;const c=o=>JSON.stringify(o).split('"type":"mention"').length-1;return c(r.adf)!==want});
+const u1=rows.filter(r=>!r.stable1),u2=rows.filter(r=>!r.stable2);
+console.log({rows:rows.length,avg:Math.round(rows.reduce((a,r)=>a+r.md.length,0)/rows.length),invalid:bad.length,invalidAfterTrip:bad2.length,lostWords:lost.length,lostOnTrip:lost2.length,mentionsDiffer:men.length,unstable1:u1.length,unstable2:u2.length});
+const show=(t,a,k=6)=>a.slice(0,k).forEach(r=>console.log(t,JSON.stringify(r.md).slice(0,200),'->',JSON.stringify(r.back).slice(0,160)));
+show('BAD',bad);show('LOST',lost);show('LOST2',lost2);show('MENTION',men,4);show('U2',u2,5);
+const nested=r=>/> .*> /.test(r.md);show('U1',u1.filter(r=>!nested(r)),8);console.log('u1 without nested quote',u1.filter(r=>!nested(r)).length);

@@ -1,0 +1,71 @@
+Brama jest zielona, testy przechodzą dwa razy z rzędu, nic nie zostało zacommitowane.
+
+## Brama
+
+```
+rows 22356 distinct 18311 invalid 0 unstable1 88 unstable2 0
+```
+
+Wyjściowo było `invalid 3867 unstable1 2169 unstable2 72`. Tej linii nie wypisałem osobno, wynika z pierwszego pomiaru przed zmianami.
+
+- **`unstable2 0`**: osiągnięte.
+- **`unstable1 88`**: wszystkie 88 wierszy to cytat w cytacie, którego ADF nie umie zapisać (zwykły cytat nie może zawierać `blockquote`). Sprawdziłem to zapytaniem jq po `dump.jsonl`.
+- **Poza listą D**: po drodze naprawiłem jeszcze listę uporządkowaną zaczynającą się od liczby innej niż 1, stojącą w elemencie listy pod akapitem. Markdown czyta ją jako tekst tego akapitu, więc po podrożce lista znikała. To obniżyło `unstable1` z 242 do 88.
+
+## Testy
+
+`cargo test -p hub-mod-jira`, dwa przebiegi, oba identyczne:
+
+| binarka | wynik |
+|---|---|
+| lib | 62 passed |
+| `host_import` | 3 passed |
+| `jira_api` | 6 passed |
+| `jira_import` | 13 passed |
+| `to_adf` | 24 passed |
+
+**Jedno oczekiwanie istniejącego testu zmieniłem:** `nested_lists` w `src/adf.rs` ma teraz pustą linię przed zagnieżdżoną listą `- two\n\n  3. first`. To cena wspomnianej naprawy; powrót to usunięcie `&& !continues_text(child, previous)` w `item()` (`adf.rs:288`).
+
+## Znaleziska D1–D16
+
+| D | Co zrobiłem | Gdzie |
+|---|---|---|
+| D1 | Cytat w elemencie listy jest bez obramowania: to, co mówi, jest treścią elementu. | `to_adf.rs:626`, `:90` |
+| D2 | Pogrubienie nagłówka omija kod (`bold()` pogrubia i potem czyści). | `to_adf.rs:942`, `:685`, `:754` |
+| D3 | Kod w panelu, cytacie i elemencie to `codeBlock`, co schemat pozwala; puste linie w kodzie pisanym jako akapit nie dają pustego tekstu. | `to_adf.rs:892` |
+| D4 | Nie jest defektem: schemat 57.7.63 pozwala na `taskList` w `listItem`. Zostawione i przypięte testem. | — |
+| D5 | Mention i adres rozpoznawane na początku ciasnego elementu i po twardym łamaniu. | `to_adf.rs:494`, `:573` |
+| D6 | Link w tekście alternatywnym obrazka nie wstawia już swojego adresu do akapitu. | `to_adf.rs:414` |
+| D7 | Lista uporządkowana ciągnie numerację przez listę zadań, która ją przecina. | `to_adf.rs:707`, `:715` |
+| D8 | Z nagłówka znika tylko backslash dodany przed nim, nie ten, który jest częścią tekstu. | `adf.rs:187` |
+| D9 | Marker zadania w elemencie poza limitem głębokości trafia do tekstu właściwego elementu. | `to_adf.rs:248` |
+| D10 | Znak kontrolny będący białym znakiem staje się spacją. | `to_adf.rs:850` |
+| D11 | Alfabet handle'a: litery, cyfry, `.`, `_`, `-` i apostrof między dwiema literami. | `to_adf.rs:918` |
+| D12 | Parser dostaje tekst z `\n` na końcu; sąsiednie listy tego samego rodzaju są scalane. | `to_adf.rs:162`, `:956`, `:973` |
+| D13 | Twarde łamanie w nagłówku jest spacją. | `to_adf.rs:926` |
+| D14 | Kod ze spacją na obu końcach dostaje wypełnienie. | `md.rs:89` |
+| D15 | Usuwanie węzłów z początku przez `drain`, nie `remove(0)` w pętli. | `to_adf.rs:1078`, `:1130` |
+| D16 | Zagnieżdżone listy zadań wracają jako rodzeństwo w `taskList`; pusty wiersz nagłówka tabeli nie jest wierszem w Jirze. | `to_adf.rs:754`, `:794` |
+
+## Walidator i testy
+
+- **Walidator** ma teraz tabelę `NODES` odczytaną ze `full.json`, z poleceniem jq w komentarzu. Wyrzuciłem reguły powtarzające założenia konwertera (m.in. „`listItem` zaczyna się od akapitu"). Poza schematem sprawdza tylko dwie rzeczy, z opisem: `localId` i ta sama marka nie mogą się powtórzyć.
+- **Przypadki negatywne i pozytywne**: 61 odrzuconych i 15 przyjętych dokumentów, w tym wszystko, czego nie wolno degradować.
+- **`RESHAPED` i `assert_ne!`**: usunięte. Wszystkie cztery próbki są teraz stabilne i mają się tak samo z obu stron.
+- **Korpus**: oryginalne 89 próbek i przypadki `from_jira` zachowane, dołożone przypadki dla każdego D.
+- **Plik `tests/to_adf.rs`** przepisałem w całości.
+
+## Co nadal nie przeżywa podroży
+
+- **Cytat w cytacie**: spłaszczony do akapitów zewnętrznego cytatu.
+- **Handlename**: `handle_of` zachowuje każdy znak nazwy poza białymi. Konwerter rozpoznaje węższy alfabet, więc nazwa z innym znakiem nie znajdzie osoby. `mentioned_handles` w hub-core skanuje jeszcze węziej (m.in. bez apostrofu) i nie było ruszane, więc `@anna.o'neil` rozpozna konwerter, ale nie ono.
+- **Apostrof z jedną literą** kończy handle (angielski dopełniacz), więc nazwa faktycznie kończąca się na `’s` nie zostanie znaleziona.
+- **Dwie sąsiednie listy tego samego rodzaju** po podroży są jedną.
+- **Węzły, których Markdown nie zapisze**: `status` jako kod, data i emoji jako tekst, `expand` jako pogrubienie i akapit, panel inny niż sześć nazwanych jako `note`, nagłówek poziomu powyżej 6 jako poziom 6.
+- **Z dokumentu pisanego w Jirze**: `localId` zadań są nadawane na nowo, wg pozycji; atrybuty tabeli i spacje przed twardym łamaniem znikają.
+
+## Porządek
+
+- `cargo fmt` w szerokości 150 zastosowany do czterech plików, które dotknąłem. `tests/common/mod.rs` był już wcześniej sformatowany inaczej; nie jest mój i nie ruszyłem go.
+- Osiem linii w `adf.rs` i siedem w `tests/to_adf.rs` ma ponad 150 znaków. To długie literały z poprzedniej wersji tych plików, rustfmt ich nie łamie; nie dodałem żadnej nowej.
+- Tymczasowe pliki sondy usunięte, po bramce nie został `tests/dump.rs`.

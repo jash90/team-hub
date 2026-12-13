@@ -1,0 +1,10 @@
+# TEAM-55 map (from code survey, 2026-12-06)
+- Today: global `setting(key,value JSON)` + `secret(name,nonce,sealed,hint,updated_at)`; API app.rs:494 get_setting / :500 set_setting; secrets.rs set_secret/:39 clear/:45 get/:57 hint (ChaCha20, Config.secret_key).
+- `org_setting(org_id,key,value)` ok; `org_secret(org_id,key,value TEXT)` does NOT fit sealed layout -> recreate (table empty) with nonce/sealed/hint/updated_at.
+- Agents keys settings.rs:15-19; load :95 save :142 server_setup :187; cap spent_this_month :85 (agent_run runner_id='server', join project for org). Callers: routes.rs:97/101 (AuthUser), runs.rs:332 (project), scheduled.rs:216 (actor org=project org), worker.rs:54 take() loads setup BEFORE picking run -> must pick run first, then org setup by project.
+- Jira: client.rs:22-24 keys, load_settings :129; routes.rs:67/80/86/122/278/581/610 (AuthUser admin); import.rs:279/352 (Request.admin.org); push.rs:67/1298 background via push::admin() (org=p.org_id); create.rs:155 JiraKeys::create (Actor w/o org, has drafts[0].project_id).
+- Confluence: client.rs:14-16, load_settings :36; routes.rs:30/42/48/85; import.rs:254 run() lacks AuthUser (pass org).
+- Schedule key "schedule": services/schedule/settings.rs:11/14/25; api/tasks.rs:63/67; ticker.rs:79/101 background over all projects (per project -> org); outbox.rs:423 digests timezone per user (use home_org).
+- Stay instance: mail:resend, mail.from, module:{id}.
+- URL checks: agents settings.rs:64 clean_api_url; jira client.rs:160 clean_base_url/:144 is_loopback/:266 Client::new; confluence client.rs:65/:51/:141. No private-IP check anywhere; crates/hub-app/src/client.rs:74 is_public (inbound IPs) reusable. Need env e.g. TEAM_HUB_ALLOW_PRIVATE_URLS (config.rs:83-106) + resolve DNS check at connect.
+- Tests: agents tests/runs.rs (:445,:779,:805-821,:834,:1794); hub-server tests/schedule_agents.rs:255, schedule.rs; jira tests/jira_api.rs; confluence tests/confluence_api.rs; raw rows runners.rs:53, project_deletion.rs:47-90.

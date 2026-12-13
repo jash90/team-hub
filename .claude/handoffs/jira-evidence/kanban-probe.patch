@@ -1,0 +1,46 @@
+diff --git a/modules/jira/src/client.rs b/modules/jira/src/client.rs
+index 9919aab..f6d65b4 100644
+--- a/modules/jira/src/client.rs
++++ b/modules/jira/src/client.rs
+@@ -307,6 +307,7 @@ impl Client {
+     /// are tried again after a pause (the one Jira asks for, when it does); every other status
+     /// is final. What creates something is not tried again after a 5xx: Jira may have created it.
+     fn exchange(&self, call: &Call<'_>) -> ApiResult<(u16, Value)> {
++        assert_eq!(call.method, "GET", "this copy only reads");
+         let url = format!("{}{}", self.base, call.path);
+         let mut pause = BACKOFF;
+         let mut last_status = 0;
+diff --git a/modules/jira/src/placement.rs b/modules/jira/src/placement.rs
+index f44ec2e..e863ad2 100644
+--- a/modules/jira/src/placement.rs
++++ b/modules/jira/src/placement.rs
+@@ -268,3 +268,29 @@ fn placed(connection: &Connection, project_id: Id) -> ApiResult<Vec<Placed>> {
+         },
+     )
+ }
++
++#[cfg(test)]
++mod probe {
++    use super::*;
++
++    #[test]
++    #[ignore]
++    fn reads_the_board() {
++        let of = |name: &str| std::env::var(name).unwrap();
++        let client = Client::new(&crate::client::Settings { base_url: of("JIRA_BASE"), email: of("JIRA_LOGIN"), token: Some(of("KV_JIRA")) }).unwrap();
++        let boards = client.boards("AT").unwrap();
++        println!("boards {:?}", boards.iter().map(|b| (b.id.clone(), b.simple)).collect::<Vec<_>>());
++        let board = &boards[0];
++        let is_on = client.board_features(&board.id).unwrap();
++        println!("backlog {:?} sprints {:?}", is_on("jsw.agility.backlog").ok(), is_on("jsw.agility.sprints").ok());
++        let silent = client.columns(&board.id).unwrap().into_iter().rfind(|s| !s.is_empty()).unwrap();
++        println!("silent {silent:?}");
++        let question = format!("project = \"AT\" AND {SHOWN} AND status NOT IN ({}) ORDER BY Rank ASC", silent.join(", "));
++        let listed: HashSet<String> = client.keys(&question).unwrap().into_iter().collect();
++        let waiting = client.board_backlog(&board.id, SHOWN);
++        println!("waiting {:?}", waiting.as_ref().map(|w| w.len()).map_err(|e| e.message.clone()));
++        let still: HashSet<String> = client.keys(&question).unwrap().into_iter().collect();
++        let waiting = waiting.unwrap();
++        println!("listed {} still {} not waiting {}", listed.len(), still.len(), listed.iter().filter(|k| still.contains(*k) && !waiting.contains(*k)).count());
++    }
++}
