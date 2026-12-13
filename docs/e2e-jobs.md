@@ -232,6 +232,11 @@ screenshots, text and downloads stay, and so do the run and its results. Each re
 noted (`e2e_artifact_removed`), and the sessions mark those files `removed: true`; a file the
 runner never sent stays `removed: false`.
 
+A headless runner sends each WebM recording as a lighter copy made with ffmpeg, under the same
+path (docs/cloud-runner.md → "Recordings"); the server cannot tell it from the original. The
+server may keep a recording on a storage node instead of under its data directory ("Where the bytes
+are", below).
+
 The desktop app (an interactive runner, not a headless one) sends no videos (TEAM-137). It copies
 each video the report names into `recordings/<job id>/<n>.<ext>` in its data folder (folders
 `0700`, files `0600`; a file already there is never overwritten, the next free `n` is taken) and
@@ -253,6 +258,59 @@ U+FFFD, which no Rust JSON parser accepts otherwise.
   `trace.md` under the path it has below `<output>/results`, e.g.
   `checkout-applies-the-coupon-1a2b3c4d5e6f7a8b/trace.md`; the module finds the result by
   the end of the directory's name, which is the start of the report's result id.
+
+### Where the bytes are: the data directory and storage nodes
+
+Every upload is written under the data directory, `e2e-artifacts/<run id>/<stored>` with a name
+made by the server, and is checked there against the disk reserve (507) and the organization's
+quota (413) as before. A **recording** may then move to a **storage node**: a Linux server the
+instance's operator added, reached over SSH and written with SFTP (`modules/e2e/src/storage_nodes.rs`,
+`node_transfer.rs`, `sftp.rs`). Screenshots, text and downloads always stay under the data
+directory: the expected-result check reads downloads from there (`result_check.rs`).
+
+- **Which node.** The operator picks a default node for every organization (none: the data
+  directory, as before nodes existed), and may give an organization a choice of its own: another
+  node, or the data directory whatever the default (`e2e_org_storage_node`: no row follows the
+  default, a row without a node keeps recordings local). A choice made for one organization goes to
+  its audit log as the operator's (`settings.changed`, "Storage of test recordings"). Recordings
+  already on a node stay where they are when the choice changes.
+- **Moving.** A thread of the module (`e2e-storage-nodes`, every 30 s) takes recordings still
+  under the data directory whose organization's node is switched on and not backing off, 20 at a
+  time: each is copied to `<root>/<run id>/<stored>.part` on the node, renamed into place, its size
+  checked, then its row gets `e2e_artifact.node_id` and the local file goes. A row deleted
+  meanwhile leaves its copy to the removal journal. When the node's SFTP server says what is free
+  (`statvfs@openssh.com`, as OpenSSH does), nothing moves that would leave less than the node's
+  reserve.
+- **Serving.** `GET /artifacts/{id}` of a recording on a node reads it over SFTP and streams it with
+  the same headers as a local file, whole or one byte range (`bytes=a-b`, `a-`, `-n`; 206 with
+  `content-range`, 416 past the end).
+- **Removing.** However a row goes (the cleanup after 30 days, a replaced upload, a run, project
+  or organization deleted), a trigger notes the file of a recording on a node in
+  `e2e_storage_node_removal`; the same thread removes it there (a file already gone counts as
+  removed) and the run's folder once empty. None of the ways of deleting knows about nodes.
+- **A node that is down.** Uploads go on as before and recordings wait under the data directory,
+  counted as "waiting to move"; files to remove wait in the journal; a recording on the node is
+  answered with 503 `storage_node_unreachable`, "The recording is on storage node <name>, which
+  cannot be reached now", which the player shows instead of a broken video. A node that failed is
+  left alone for five minutes (`retry_after`), then tried again; its last error is on the
+  operator's list.
+- **The quota** is a sum of rows, so a recording counts the same wherever its bytes are.
+- **SSH.** The server signs in with an ed25519 key it makes when the node is added (or one the
+  operator pastes, OpenSSH form without a passphrase), sealed with the instance key
+  (`e2e_storage_node:<id>:key`) and never answered by any route; the operator puts its public half
+  into the node user's `authorized_keys`. Before saving a node the operator probes it and confirms
+  the fingerprint of its host key; every connection checks that key and refuses another, and the
+  node shows "host key changed" until the operator confirms the new one. A node's connection is
+  kept and used again until it breaks or goes unused for five minutes.
+- **Routes** (the operator's alone, 403 for everyone else): `GET /storage-nodes` (the nodes with
+  their public keys, status, what they hold and what waits; the default; each organization's
+  choice), `POST /storage-nodes/probe { host, port }` → `{ hostKeySha256 }`, `POST /storage-nodes`,
+  `PUT /storage-nodes/{id}` (any of name, host, port, username, rootPath, hostKeySha256,
+  reserveBytes, enabled, privateKey), `POST /storage-nodes/{id}/check` (writes and removes a file
+  there; `{ ok, error, freeBytes }`), `DELETE /storage-nodes/{id}` (409 while recordings are on it
+  or files wait to be removed: switch it off instead), `PUT /storage-nodes/default { nodeId }`,
+  `PUT /storage-nodes/orgs/{orgId} { followDefault, nodeId }`. The web has them on Settings →
+  Storage.
 
 ## What a run remembers for the session view
 

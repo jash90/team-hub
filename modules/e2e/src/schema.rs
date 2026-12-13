@@ -675,6 +675,61 @@ ALTER TABLE e2e_job ADD COLUMN timeout_ms INTEGER;
 -- organization's model, as before (or the suite's own).
 ALTER TABLE e2e_job ADD COLUMN model_source TEXT;
 "#,
+    r#"
+-- Storage nodes (`storage_nodes.rs`): Linux servers reached over SSH, where recordings are kept
+-- instead of under the data directory, chosen by a rule the instance's operator sets. The key the
+-- server signs in with is a sealed secret (`e2e_storage_node:<id>:key`), never a column.
+CREATE TABLE e2e_storage_node (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 22,
+    username TEXT NOT NULL,
+    -- The folder the recordings go into, a folder per run inside it.
+    root_path TEXT NOT NULL,
+    -- The fingerprint of the host key the operator confirmed (`SHA256:…`): no other is talked to.
+    host_key_sha256 TEXT NOT NULL,
+    -- What the mover leaves free on the node's disk, when its SFTP server says what is free.
+    reserve_bytes INTEGER NOT NULL DEFAULT 0,
+    -- A node switched off takes no new recordings; those on it are still served and removed.
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_ok_at TEXT,
+    last_error TEXT,
+    -- After a failure the node is tried again from then on; NULL: whenever there is work.
+    retry_after TEXT,
+    -- The host key the node showed when it was not the confirmed one, until the operator confirms one again.
+    host_key_seen TEXT,
+    created_at TEXT NOT NULL
+);
+-- Where an artifact's bytes are: NULL, under the data directory; else on that node, under the same
+-- run folder and name. Only recordings ever move.
+ALTER TABLE e2e_artifact ADD COLUMN node_id INTEGER REFERENCES e2e_storage_node (id);
+CREATE INDEX e2e_artifact_by_node ON e2e_artifact (node_id) WHERE node_id IS NOT NULL;
+CREATE INDEX e2e_artifact_local_recordings ON e2e_artifact (id) WHERE node_id IS NULL AND kind = 'video';
+-- The node an organization's recordings go to. No row: the instance's default (the setting
+-- `e2e:default_storage_node`, none: the data directory); a row with no node: the data directory.
+CREATE TABLE e2e_org_storage_node (
+    org_id INTEGER PRIMARY KEY REFERENCES organization (id) ON DELETE CASCADE,
+    node_id INTEGER REFERENCES e2e_storage_node (id)
+);
+-- Files on nodes whose rows are gone, to be removed there. A trigger fills it however the row goes
+-- (the cleanup of old recordings, a replaced upload, a run, project or organization deleted), so no
+-- way of deleting needs to know about nodes; the removal worker empties it.
+CREATE TABLE e2e_storage_node_removal (
+    id INTEGER PRIMARY KEY,
+    node_id INTEGER NOT NULL REFERENCES e2e_storage_node (id),
+    run_id INTEGER NOT NULL,
+    stored TEXT NOT NULL,
+    queued_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+);
+CREATE INDEX e2e_storage_node_removal_by_node ON e2e_storage_node_removal (node_id, id);
+CREATE TRIGGER e2e_artifact_removed_from_node AFTER DELETE ON e2e_artifact WHEN OLD.node_id IS NOT NULL BEGIN
+    INSERT INTO e2e_storage_node_removal (node_id, run_id, stored, queued_at)
+    VALUES (OLD.node_id, OLD.run_id, OLD.stored, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+END;
+"#,
 ];
 
 #[cfg(test)]

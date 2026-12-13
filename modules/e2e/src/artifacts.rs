@@ -1,7 +1,14 @@
 //! The files a run's report names: recordings, screenshots, trace pages, downloads. A runner
 //! uploads each under the path the report gives it; the bytes go to disk under the data
-//! directory, in a folder per run, under a name made here. They are served with `Range`
-//! support (a video is seeked, not downloaded whole) and so that nothing in them can run.
+//! directory, in a folder per run, under a name made here. A recording may move from there to a
+//! storage node afterwards (`storage_nodes.rs`, `node_transfer.rs`), under the same folder and
+//! name; everything else stays. They are served with `Range` support (a video is seeked, not
+//! downloaded whole) and so that nothing in them can run.
+//!
+//! The ways rows go (the cleanup of old recordings, a replaced upload, a run, project or
+//! organization deleted) remove local files only and need not know about nodes: a row of a
+//! recording on a node, deleted, queues its file there for removal by a trigger, and its local
+//! file, which is not there, is simply not found.
 
 use std::path::{Path as FilePath, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -9,7 +16,7 @@ use std::time::{Duration, SystemTime};
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::header::{
-    HeaderValue, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS,
+    HeaderValue, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE, RANGE, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -66,7 +73,7 @@ impl Kind {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Kind::Video => "video",
             Kind::Screenshot => "screenshot",
@@ -279,21 +286,30 @@ async fn upload(
 
 struct Stored {
     path: String,
-    file: PathBuf,
+    run_id: Id,
+    stored: String,
+    /// The storage node the bytes are on; none: under the data directory.
+    node_id: Option<Id>,
+}
+
+impl Stored {
+    fn file(&self, app: &App) -> PathBuf {
+        run_dir(app, self.run_id).join(&self.stored)
+    }
 }
 
 /// An artifact and where its bytes are, for a caller who may see the run's project.
-fn readable(app: &App, connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<Stored> {
-    let found: Option<(Id, Id, String, String)> = query_one(
+fn readable(connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<Stored> {
+    let found: Option<(Id, Id, String, String, Option<Id>)> = query_one(
         connection,
-        "SELECT a.run_id, r.project_id, a.path, a.stored FROM e2e_artifact a JOIN e2e_run r ON r.id = a.run_id WHERE a.id = ?1",
+        "SELECT a.run_id, r.project_id, a.path, a.stored, a.node_id FROM e2e_artifact a JOIN e2e_run r ON r.id = a.run_id WHERE a.id = ?1",
         [id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
     )?;
-    let (run_id, project_id, path, stored) = found.ok_or_else(|| ApiError::not_found("Artifact"))?;
+    let (run_id, project_id, path, stored, node_id) = found.ok_or_else(|| ApiError::not_found("Artifact"))?;
     project_access_by_id(connection, user, project_id).map_err(|_| ApiError::not_found("Artifact"))?;
 
-    Ok(Stored { file: run_dir(app, run_id).join(stored), path })
+    Ok(Stored { path, run_id, stored, node_id })
 }
 
 /// The name a browser saves the file under: the last part of its path, in plain characters.
@@ -314,24 +330,49 @@ fn download_name(path: &str) -> String {
     }
 }
 
-/// Serves an artifact, whole or the byte range asked for. Recordings and screenshots are
-/// shown in place, under a media type decided here from the extension; everything else is a
-/// download. Nothing may run script, whatever it holds.
+/// Serves an artifact, whole or the byte range asked for, from the data directory or from the
+/// storage node it is on (`node_transfer::serve`). Recordings and screenshots are shown in place,
+/// under a media type decided here from the extension; everything else is a download. Nothing may
+/// run script, whatever it holds.
 async fn serve(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, request: Request) -> ApiResult<Response> {
-    let stored = app.run(move |app| app.read(|connection| readable(app, connection, &user, id))).await?;
+    let stored = app.run({
+        let user = user.clone();
+        move |app| app.read(|connection| readable(connection, &user, id))
+    })
+    .await?;
     let (kind, media_type) = Kind::of(&stored.path);
-    let mime: mime::Mime = media_type.parse().map_err(|_| ApiError::internal("the media type of an artifact does not parse"))?;
+    let range = request.headers().get(RANGE).cloned();
 
-    // `ServeFile` answers `Range`, `If-Range` and `If-Modified-Since` and streams from disk.
-    let answer =
-        ServeFile::new_with_mime(&stored.file, &mime).oneshot(request).await.map_err(|error| ApiError::internal(format!("artifact: {error}")))?;
+    let answer = match stored.node_id {
+        Some(node_id) => crate::node_transfer::serve(&app, node_id, stored.run_id, &stored.stored, range.as_ref()).await?,
+        None => {
+            let mime: mime::Mime = media_type.parse().map_err(|_| ApiError::internal("the media type of an artifact does not parse"))?;
+            // `ServeFile` answers `Range`, `If-Range` and `If-Modified-Since` and streams from disk.
+            let answer = ServeFile::new_with_mime(stored.file(&app), &mime)
+                .oneshot(request)
+                .await
+                .map_err(|error| ApiError::internal(format!("artifact: {error}")))?;
 
-    if answer.status() == StatusCode::NOT_FOUND {
-        return Err(ApiError::not_found("Artifact"));
-    }
+            if answer.status() == StatusCode::NOT_FOUND {
+                // The mover may have taken it to its node since the row was read.
+                let moved = app.run(move |app| app.read(|connection| readable(connection, &user, id))).await?;
 
-    let mut answer = answer.map(Body::new).into_response();
-    let disposition = format!("{}; filename=\"{}\"", if kind.inline() { "inline" } else { "attachment" }, download_name(&stored.path));
+                match moved.node_id {
+                    Some(node_id) => crate::node_transfer::serve(&app, node_id, moved.run_id, &moved.stored, range.as_ref()).await?,
+                    None => return Err(ApiError::not_found("Artifact")),
+                }
+            } else {
+                answer.map(Body::new).into_response()
+            }
+        }
+    };
+
+    with_artifact_headers(answer, kind, media_type, &stored.path)
+}
+
+/// The headers every artifact is answered with, wherever its bytes are.
+fn with_artifact_headers(mut answer: Response, kind: Kind, media_type: &'static str, path: &str) -> ApiResult<Response> {
+    let disposition = format!("{}; filename=\"{}\"", if kind.inline() { "inline" } else { "attachment" }, download_name(path));
     let headers = answer.headers_mut();
 
     headers.insert(CONTENT_TYPE, HeaderValue::from_static(media_type));
@@ -444,7 +485,7 @@ fn remove_plain_file(run_id: Id, file: &FilePath) -> bool {
 /// Removes the file `stored` of run `run_id`, only when it is a plain file right inside the run's
 /// folder, under the data directory (see `safe_run_dir`). A name that is not a plain name or a
 /// link is left alone. Answers whether a file went.
-fn remove_stored(app: &App, run_id: Id, stored: &str) -> bool {
+pub(crate) fn remove_stored(app: &App, run_id: Id, stored: &str) -> bool {
     let plain = !stored.is_empty() && stored.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
 
     if !plain {
@@ -468,8 +509,11 @@ pub fn sweep(app: &App) -> ApiResult<()> {
 
     for folder in folders.flatten() {
         let Some(run_id) = folder.file_name().to_str().and_then(|name| name.parse::<Id>().ok()) else { continue };
-        let known: Vec<String> =
-            app.read(|connection| query_all(connection, "SELECT stored FROM e2e_artifact WHERE run_id = ?1", [run_id], |row| row.get(0)))?;
+        // A file whose row says it is on a storage node is a copy the mover left (it stopped between
+        // marking the row and removing the file): it goes like any other unnamed file.
+        let known: Vec<String> = app.read(|connection| {
+            query_all(connection, "SELECT stored FROM e2e_artifact WHERE run_id = ?1 AND node_id IS NULL", [run_id], |row| row.get(0))
+        })?;
         let run_exists =
             app.read(|connection| query_one(connection, "SELECT id FROM e2e_run WHERE id = ?1", [run_id], |row| row.get::<_, Id>(0)))?.is_some();
 

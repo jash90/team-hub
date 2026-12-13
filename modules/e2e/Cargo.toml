@@ -36,6 +36,13 @@ lopdf = { version = "0.48", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
+# Storage nodes: recordings moved to Linux servers reached over SSH, read and written with SFTP.
+# Pure Rust on tokio; `ring` instead of the default aws-lc-rs, which would need a C toolchain and cmake.
+russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "key-ecdsa", "key-rsa"] }
+russh-sftp = "4"
+# A recording on a node is streamed to the browser as it is read.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
 [target.'cfg(unix)'.dependencies]
 # The child process that compares the files (TEAM-92, TEAM-97) limits its own address space, processor
 # time and core dumps (`setrlimit`) and dies with the server (`prctl`, Linux), without `unsafe`.

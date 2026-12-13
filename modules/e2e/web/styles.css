@@ -3469,3 +3469,18 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
     opacity: 1;
   }
 }
+
+/* Storage nodes on the operator's Settings → Storage. */
+.e2e-storage-node {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.e2e-storage-node-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

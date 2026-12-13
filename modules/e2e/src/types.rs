@@ -1750,3 +1750,94 @@ pub struct E2eTestFileChoice {
     pub id: Id,
     pub name: String,
 }
+
+/// How a storage node is doing, as the operator reads it (`storage_nodes.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum E2eStorageNodeStatus {
+    /// It worked the last time it was used or checked.
+    Ok,
+    /// Never used nor checked yet.
+    Unchecked,
+    /// The last use or check failed; `lastError` says why, and it is tried again after `retryAfter`.
+    Failing,
+    /// It showed another host key than the one confirmed (`hostKeySeen`): nothing is sent to it
+    /// until the operator confirms one again.
+    HostKeyChanged,
+    /// Switched off: it takes no new recordings, and those on it are still served and removed.
+    Disabled,
+}
+
+/// A storage node for the instance's operator: where it is, the public key to put into the node
+/// user's `authorized_keys` (the private one is never sent), how it is doing, and what it holds.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eStorageNode {
+    pub id: Id,
+    pub name: String,
+    pub host: String,
+    pub port: i64,
+    pub username: String,
+    pub root_path: String,
+    pub host_key_sha256: String,
+    pub reserve_bytes: i64,
+    pub enabled: bool,
+    pub public_key: String,
+    pub status: E2eStorageNodeStatus,
+    pub last_ok_at: Option<String>,
+    pub last_error: Option<String>,
+    pub retry_after: Option<String>,
+    pub host_key_seen: Option<String>,
+    pub created_at: String,
+    /// The recordings on it, and their bytes.
+    pub files: i64,
+    pub bytes: i64,
+    /// Recordings still under the data directory that are to move to it.
+    pub pending_moves: i64,
+    /// Files whose rows are gone, still to be removed from it.
+    pub pending_removals: i64,
+    pub is_default: bool,
+}
+
+/// Where one organization's recordings go: with `ownChoice` false, the instance's default;
+/// otherwise `nodeId`, none for the server's data directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eOrgStorageNode {
+    pub org_id: Id,
+    pub name: String,
+    pub own_choice: bool,
+    pub node_id: Option<Id>,
+}
+
+/// Every storage node, the instance's default (none: the data directory) and each organization's choice.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eStorageNodes {
+    pub nodes: Vec<E2eStorageNode>,
+    pub default_node_id: Option<Id>,
+    pub organizations: Vec<E2eOrgStorageNode>,
+}
+
+/// The host key a server showed, for the operator to confirm before a node is saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eStorageNodeProbe {
+    pub host_key_sha256: String,
+}
+
+/// What a check of a node found: whether a file could be written there and removed, why not, and
+/// what is free on it when its SFTP server says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eStorageNodeCheck {
+    pub ok: bool,
+    pub error: Option<String>,
+    pub free_bytes: Option<i64>,
+}

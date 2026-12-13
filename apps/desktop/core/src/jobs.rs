@@ -28,6 +28,7 @@ use crate::error::{CoreError, CoreResult};
 use crate::git;
 use crate::headless::Folders;
 use crate::model::SandboxState;
+use crate::recording_compression;
 use crate::runner::say;
 use crate::repos::WorkGit;
 use crate::runs::WorkKeys;
@@ -3482,11 +3483,33 @@ fn send_results(
         lines.push(format!("[runner] Replaced {replaced} unpaired UTF-16 surrogates in the report with U+FFFD."));
     }
     let (mut sent, mut total) = (0, 0u64);
+    // A headless runner sends a lighter copy of each WebM recording, under the same path; the
+    // desktop app keeps its recordings on the desktop and has none here to send.
+    let ffmpeg = core.is_headless().then(recording_compression::ffmpeg_from_env);
 
     for (path, media_type) in named.into_iter().chain(traces) {
         let Some((file, size)) = open_artifact(results, &path) else {
             lines.push(format!("[runner] {path} is named by the report but is not a file in its results folder; left out"));
             continue;
+        };
+        // The limits below hold for what is sent: a recording past them may fit once compressed.
+        // The copy's file goes once it is sent (`_copy` is dropped at the end of the turn).
+        let (file, size, _copy) = match &ffmpeg {
+            Some(ffmpeg) if recording_compression::is_webm(&path) => {
+                let copy = lighter_copy(ffmpeg, &path, file, size, &mut lines);
+                // The original went to ffmpeg; without a copy it is opened again to be sent.
+                let chosen = match &copy {
+                    Some(copy) => copy.open().ok().map(|file| (file, copy.size)),
+                    None => open_artifact(results, &path),
+                };
+                let Some((file, size)) = chosen else {
+                    lines.push(format!("[runner] {path} could not be opened again to be sent; left out"));
+                    continue;
+                };
+
+                (file, size, copy)
+            }
+            _ => (file, size, None),
         };
 
         if size > MAX_ARTIFACT_BYTES || total + size > MAX_RUN_BYTES {
@@ -3508,6 +3531,25 @@ fn send_results(
     lines.push(format!("[runner] {sent} files sent ({} KB).", total / 1024));
 
     Ok(lines)
+}
+
+/// A compressed copy of the recording at `path`, read from `file`, `size` bytes long, with a line
+/// for the job's log either way. None when the original is to go as it is.
+fn lighter_copy(ffmpeg: &Path, path: &str, file: std::fs::File, size: u64, lines: &mut Vec<String>) -> Option<recording_compression::Compressed> {
+    match recording_compression::compress(ffmpeg, file, size) {
+        Ok(copy) => {
+            lines.push(format!(
+                "[runner] {path} compressed from {} MB to {} MB",
+                recording_compression::megabytes(size),
+                recording_compression::megabytes(copy.size)
+            ));
+            Some(copy)
+        }
+        Err(reason) => {
+            lines.push(format!("[runner] {path} sent uncompressed: {reason}"));
+            None
+        }
+    }
 }
 
 impl From<Failure> for CoreError {

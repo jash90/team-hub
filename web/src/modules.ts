@@ -12,6 +12,9 @@ import { useSession } from './session.tsx';
 
 export type NavEntry = { id: string; label: () => string; icon: IconName; path: string };
 
+/** A column a module adds to the operator's table of organizations' storage: a header, and a cell per organization. */
+export type StorageColumn = { label: () => string; Cell: (props: { orgId: number }) => ReactNode };
+
 /** A field of a scheduled task's form that the module draws itself; the value is text. */
 export type TaskFieldInput = (props: { projectKey: string; value: string; onChange: (value: string) => void }) => ReactNode;
 
@@ -43,6 +46,16 @@ export type WebModule = {
   /** Tabs in the settings; `adminOnly` ones are shown to the organization's owners alone, and
    *  to the instance's administrator too when they are also `operator`. */
   settings?: { id: string; label: () => string; adminOnly?: boolean; operator?: boolean; render: () => ReactNode }[];
+  /**
+   * The instance operator's Settings → Storage: a card of the module's own under the
+   * organizations' storage, and a column of the organizations' table. `Provider` wraps both, so
+   * that the card and every cell of the column share what the module loads once.
+   */
+  instanceStorage?: {
+    Provider: (props: { children: ReactNode }) => ReactNode;
+    card: () => ReactNode;
+    column?: StorageColumn;
+  };
   /** Where projects can be brought from, offered while there is none (an `adminOnly` one to owners). */
   projectSource?: { label: () => string; path: string; adminOnly?: boolean };
   /** Another way to start a project, offered in the New project dialog beside an empty project and

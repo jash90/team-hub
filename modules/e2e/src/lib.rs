@@ -18,6 +18,7 @@ pub mod library_scenarios;
 pub mod library_test;
 pub mod metrics;
 pub mod model;
+pub mod node_transfer;
 pub mod report;
 pub mod result_check;
 pub mod routes;
@@ -29,7 +30,9 @@ mod schema;
 mod seed;
 pub mod session;
 pub mod settings;
+pub mod sftp;
 pub mod stale;
+pub mod storage_nodes;
 pub mod test_files;
 pub mod types;
 
@@ -58,6 +61,8 @@ pub struct E2eModule;
 /// How often the background thread looks for jobs whose runner went quiet.
 const CHECK_JOBS_EVERY: Duration = Duration::from_secs(30);
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
+/// How long one turn of the storage nodes thread goes on moving recordings while there are more.
+const MOVING_FOR: Duration = Duration::from_secs(300);
 
 /// `tests = failing`, `tests in (failing, flaky)`, `tests != passing`, `tests is empty`.
 /// The value is what the issue's tests say together; `none` is an issue without tests.
@@ -109,6 +114,54 @@ fn brief(test: &E2eTest) -> Value {
         "recent": test.history.iter().map(|point| point.status).collect::<Vec<_>>(),
         "issues": test.issues.iter().map(|issue| json!({ "key": issue.key, "summary": issue.summary, "status": issue.status, "done": issue.done })).collect::<Vec<_>>(),
     })
+}
+
+/// The thread that moves recordings to storage nodes and removes from them the files whose rows
+/// went (`node_transfer`), every `CHECK_JOBS_EVERY`. A thread of its own, not the jobs thread's
+/// turn: copying a large recording to a slow node must not hold up failing the jobs of runners
+/// gone quiet. SSH runs on a small runtime of its own, which keeps the nodes' connections alive
+/// between turns; the server's requests use those connections too.
+fn start_storage_nodes(app: &App) {
+    let app = app.clone();
+    let spawned = std::thread::Builder::new().name("e2e-storage-nodes".to_string()).spawn(move || {
+        let runtime = match tokio::runtime::Builder::new_multi_thread().worker_threads(1).thread_name("e2e-storage-io").enable_all().build() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                tracing::error!("could not start the runtime of storage nodes: {error}");
+                return;
+            }
+        };
+
+        loop {
+            if app.module_enabled("e2e") {
+                let now = chrono::Utc::now();
+
+                if let Err(error) = runtime.block_on(node_transfer::remove_pending(&app, now)) {
+                    tracing::warn!("could not remove files from storage nodes: {}", error.message);
+                }
+
+                // Batch after batch while recordings move, for a few minutes at most in one turn.
+                let started = Instant::now();
+
+                loop {
+                    match runtime.block_on(node_transfer::move_recordings(&app, chrono::Utc::now())) {
+                        Ok(moved) if moved > 0 && started.elapsed() < MOVING_FOR => continue,
+                        Ok(_) => break,
+                        Err(error) => {
+                            tracing::warn!("could not move recordings to storage nodes: {}", error.message);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            std::thread::sleep(CHECK_JOBS_EVERY);
+        }
+    });
+
+    if let Err(error) = spawned {
+        tracing::error!("could not start the storage nodes thread: {error}");
+    }
 }
 
 impl Module for E2eModule {
@@ -185,6 +238,11 @@ impl Module for E2eModule {
             ),
             OrgTable::of_org("e2e_runner"),
             OrgTable::of_org("e2e_storage"),
+            // Storage nodes are the instance operator's: where an organization's recordings are
+            // kept is no data of its own, and a node's address and keys never leave the server.
+            OrgTable::left("e2e_storage_node", "the instance operator's storage nodes"),
+            OrgTable::left("e2e_org_storage_node", "which storage node the instance's operator chose for the organization's recordings"),
+            OrgTable::left("e2e_storage_node_removal", "files on storage nodes whose rows are gone, waiting to be removed there"),
         ]
     }
 
@@ -452,6 +510,7 @@ impl Module for E2eModule {
     /// Jobs whose runner went quiet are failed here when nobody is looking at them, and
     /// files no run names any more are removed.
     fn start(&self, app: &App) {
+        start_storage_nodes(app);
         let app = app.clone();
 
         // Before any comparison of this server's: checks a comparison started and never decided

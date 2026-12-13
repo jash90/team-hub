@@ -35,6 +35,7 @@ sets. `apps/runner/README.md` points here.
 | `RUNNER_ALLOW_SHELL` | `1` lets agent threads use a shell where no OS sandbox is available. Off by default: see Safety | |
 | `RUNNER_DATA_DIR` | Clones, working trees, browsers, state; default `/data` (mount a volume) | `/data` |
 | `RUNNER_JOB_USER` | The user test jobs run as when the runner is root; default `job`. Root without such a user runs no jobs | `job` |
+| `TEAM_HUB_FFMPEG` | The ffmpeg that compresses recordings before they are sent (Recordings, below); default `ffmpeg` on the `PATH` | |
 | `RUNNER_GIT_BASE` | Where `owner/name` is cloned from when the server says no address with the work; default `https://github.com` | |
 | `TEAM_HUB_SIDECAR` | The default engine's (`claude-code`) helper: the program, then its arguments. The bundled Codex helper is looked for beside the `main.ts` it names (`codex-main.ts`) | `node /app/sidecar/src/main.ts` |
 | `TEAM_HUB_SIDECAR_<ENGINE>` | The helper program of another agent engine, e.g. `TEAM_HUB_SIDECAR_CODEX`: the program, then its arguments. A run for an engine the runner has no helper for is refused with the reason. A helper named this way is used as it is: for Codex, the runner then skips its own checks of the CLI's version and of the sandbox. Only a shared runner announces Codex: one that is not shared (`RUNNER_SHARED=0`) announces Claude Code alone, whatever helpers it has (Engines, below; `docs/runners.md`). See `docs/sidecar-protocol.md` | |
@@ -109,6 +110,25 @@ dependencies and the pinned CLI, and runs every Codex check with
 skipped. With Codex CLI 0.175.0 it passed all ten Codex checks, none skipped (TEAM-40). No CI
 workflow runs it: no workflow has the CLI or a sandbox. No bot proposes the bump either: the
 repository has no Dependabot or Renovate configuration.
+
+## Recordings
+
+Before sending a WebM recording, the runner makes a lighter copy of it with ffmpeg, which the image
+carries, and sends the copy under the report's path for the original
+(`apps/desktop/core/src/recording_compression.rs`): repeated frames are dropped (`mpdecimate`, at
+least one kept a second) and the rest encoded as VP9 at constant quality (`-crf 30`), with a key frame
+at least every two seconds so that the player seeks close. Measured on e2e's recordings: about a
+tenth of the size at SSIM 0.992–0.996, text still readable. ffmpeg reads the recording from a file
+the runner opened and checked (never a path the job's code could swap), told that it is Matroska, and
+writes to a file of the runner's own in the temporary folder, removed once sent.
+
+It never fails a test: when ffmpeg is missing, fails, runs past its time (a minute and three seconds
+per megabyte, at most five minutes, below the ten the server waits before failing a quiet job), writes nothing or nothing smaller, the original goes and
+the job's log says `[runner] <path> sent uncompressed: <reason>`; otherwise it says
+`[runner] <path> compressed from X MB to Y MB`. The size limits (200 MB a file, 2 GB a run) hold for
+what is sent, so a recording past them may still go once compressed. `TEAM_HUB_FFMPEG` names another
+ffmpeg than the one on the `PATH`. The desktop app keeps its recordings on its computer and never
+compresses or sends them.
 
 ## Repositories
 

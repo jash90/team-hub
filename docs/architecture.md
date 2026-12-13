@@ -136,6 +136,14 @@ The database and the files share one disk. The instance keeps room on it for the
 refused with 507, whatever the quotas say, while everything else goes on writing. The Jira CSV
 export, which waits in the database for a few days, is refused then too, but counts against no quota.
 
+Recordings of test runs need not stay on that disk. The instance's operator can add **storage
+nodes**, Linux servers the e2e module reaches over SSH (Settings → Storage; `docs/e2e-jobs.md` →
+"Where the bytes are"), and choose one for every organization or per organization. A recording is
+still uploaded to the data directory and checked against the reserve and the quota there, then moved
+to its node within a minute and served from it; screenshots, text, downloads, attachments and test
+files always stay under the data directory. The quota does not change with it: it counts rows, not
+where their bytes are.
+
 ### The audit log of an organization
 
 Each organization has an append-only log (`org_audit`, `crates/hub-app/src/services/audit.rs`) of
