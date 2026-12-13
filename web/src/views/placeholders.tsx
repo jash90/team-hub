@@ -87,8 +87,8 @@ export function AppFrameSkeleton() {
       </aside>
       <div className="main">
         <header className="topbar">
-          <Skeleton width={320} height={30} />
-          <Skeleton width={84} height={30} />
+          <Skeleton width={320} height={32} />
+          <Skeleton width={84} height={32} />
         </header>
         <main className="content">
           <SkeletonPage />
