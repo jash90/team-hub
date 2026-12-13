@@ -3432,12 +3432,12 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
     flex-basis: calc(100% - 30px);
   }
 
+  /* Under the title, indented like it by the 760px rule's padding. */
   .e2e-issue-test-side {
-    flex: 1 1 calc(100% - 25px);
+    flex: 1 1 100%;
     align-items: flex-start;
     min-width: 0;
     max-width: none;
-    margin-left: 25px;
   }
 
   .e2e-issue-test-side .e2e-sub {
