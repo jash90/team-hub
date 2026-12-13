@@ -100,6 +100,11 @@ export function formatSize(bytes: number): string {
   return formatBytes(bytes, locale()).replace(' ', '\u00a0');
 }
 
+/** Joins the words of a short value (a date) with no-break spaces. */
+function keepTogether(text: string): string {
+  return text.replace(/ /g, '\u00a0');
+}
+
 export function formatDate(iso: string | null | undefined): string {
   if (!iso) {
     return '';
@@ -107,7 +112,8 @@ export function formatDate(iso: string | null | undefined): string {
 
   const date = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
 
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' });
+  // A date is read as one thing: it never breaks across lines.
+  return Number.isNaN(date.getTime()) ? iso : keepTogether(date.toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' }));
 }
 
 /** "16 Nov": for places with little room, where the year is obvious. */
@@ -118,7 +124,7 @@ export function formatShortDate(iso: string | null | undefined): string {
 
   const date = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
 
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString(locale(), { day: 'numeric', month: 'short' });
+  return Number.isNaN(date.getTime()) ? iso : keepTogether(date.toLocaleDateString(locale(), { day: 'numeric', month: 'short' }));
 }
 
 export function formatDateTime(iso: string | null | undefined): string {

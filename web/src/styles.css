@@ -3160,6 +3160,21 @@ td > .picker-field {
   white-space: nowrap;
 }
 
+/* An invitation's two buttons stay in the row (two actions are not hidden behind a menu) and go
+   onto a second line inside the cell when the card is too narrow for one. */
+.people-table .cell-actions {
+  white-space: normal;
+}
+
+.people-table .cell-actions > .button {
+  margin-block: 2px;
+}
+
+/* A long address breaks inside the name's column, the one meant to give way, not the buttons'. */
+.people-table td:first-child .muted {
+  overflow-wrap: anywhere;
+}
+
 /* A person's row: the action used most, then the menu with the others. */
 .person-actions {
   display: inline-flex;

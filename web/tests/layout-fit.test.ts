@@ -8,7 +8,7 @@ import { Fragment, createElement as h } from 'react';
 import { render } from './render.ts';
 
 const { SettingsCard } = await import('../src/components/ui/settings-card.tsx');
-const { bindShortWords, formatSize } = await import('../src/i18n/index.ts');
+const { bindShortWords, formatDate, formatShortDate, formatSize } = await import('../src/i18n/index.ts');
 
 const app = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 const agents = readFileSync(new URL('../../modules/agents/web/styles.css', import.meta.url), 'utf8');
@@ -126,6 +126,9 @@ test('a Polish one-letter word is joined to the next one, and a size keeps its u
   // Longer words and words ending in such a letter stay as they are.
   assert.equal(bindShortWords('Kolumny tablicy'), 'Kolumny tablicy');
   assert.equal(formatSize(5 * 1024 ** 3), '5\u00a0GB');
+  // A date never breaks across lines.
+  assert.doesNotMatch(formatDate('2026-12-20'), / /);
+  assert.doesNotMatch(formatShortDate('2026-12-20'), / /);
 });
 
 test('a person stacked under the name keeps role, state and buttons on one line', () => {
@@ -138,4 +141,12 @@ test('a person stacked under the name keeps role, state and buttons on one line'
 test('on a phone-sized card a field and its button each take the whole width, except in a table', () => {
   const phone = block(app, '@container settings-card (max-width: 420px)');
   assert.match(phone, /\.inline-form:not\(\.table \.inline-form\) > :is\(\.input, \.suggest-input, \.button, code\) \{\s*flex: 1 1 100%;/);
+});
+
+test('an invitation keeps its two buttons in the row, wrapping inside the cell, and a long address breaks in the name column', () => {
+  assert.match(rule(app, '.people-table .cell-actions'), /white-space: normal;/);
+  assert.match(rule(app, '.people-table .cell-actions > .button'), /margin-block: 2px;/);
+  assert.match(rule(app, '.people-table td:first-child .muted'), /overflow-wrap: anywhere;/);
+  // A person's own row keeps its action and menu on one line.
+  assert.doesNotMatch(rule(app, '.person-actions'), /wrap/);
 });
