@@ -295,7 +295,8 @@ test('the AI settings, the run dialog and the intake form all pick the model wit
 
   for (const source of [settings, runs, intake]) {
     assert.doesNotMatch(source, /modelOptions/, 'the old pickers are gone');
-    assert.match(source, /<ModelPicker\n\s+provider=\{[^}]+\}\n\s+models=\{offered\.models\}/);
+    // The settings offer only what the instance's administrator allows of them.
+    assert.match(source, /<ModelPicker\n\s+provider=\{[^}]+\}\n\s+models=\{(offered\.models|onlyAllowed\(offered\.models, allowedModels\([^)]+\)\))\}/);
     assert.match(source, /onRefresh=\{offered\.refresh\}\n\s+refreshing=\{offered\.refreshing\}/);
   }
 

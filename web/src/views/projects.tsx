@@ -109,7 +109,7 @@ function templateFacts(template: ProjectTemplateSummary, withPages: boolean): st
 
 function NewProjectDialog({ onClose }: { onClose: () => void }) {
   const { refresh, boot, user } = useSession();
-  const wikiOn = boot.modules.some((module) => module.id === 'wiki' && module.enabled);
+  const wikiOn = boot.modules.some((module) => module.id === 'wiki' && module.enabled && !module.offInOrg);
   // Other ways to start, from the modules (from Jira: for the organization's owners only).
   const sources = useModules().flatMap((module) =>
     module.newProject && (!module.newProject.adminOnly || user.orgRole === 'owner') ? [{ id: module.id, ...module.newProject }] : [],

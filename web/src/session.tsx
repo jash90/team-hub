@@ -76,7 +76,8 @@ export function SessionProvider({ boot, refresh, children }: { boot: Bootstrap; 
 
     // Former members too, whom the organization's issues still name (TEAM-62).
     const users = new Map([...boot.users, ...(boot.formerUsers ?? [])].map((user) => [user.id, user]));
-    const enabled = new Set(boot.modules.filter((module) => module.enabled).map((module) => module.id));
+    // On for the instance and not switched off for this organization by its administrator.
+    const enabled = new Set(boot.modules.filter((module) => module.enabled && !module.offInOrg).map((module) => module.id));
 
     return {
       boot,

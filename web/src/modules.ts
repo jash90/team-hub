@@ -110,7 +110,7 @@ const reported = new Set<string>();
  * though a browser may remember the failure until the page is reloaded.
  */
 export async function loadModules(boot: Bootstrap): Promise<string[]> {
-  const wanted = boot.modules.filter((module) => module.enabled && module.id in SCREENS && !loaded.has(module.id));
+  const wanted = boot.modules.filter((module) => module.enabled && !module.offInOrg && module.id in SCREENS && !loaded.has(module.id));
   const failed: string[] = [];
 
   await Promise.all(

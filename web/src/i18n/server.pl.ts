@@ -20,6 +20,16 @@
  * This file imports nothing: the build's check loads it as it is.
  */
 export const exact: Record<string, string> = {
+  // ---- limits set by the instance's administrator ----
+  'The administrator of this instance has turned AI off for this organization': 'Administrator tej instancji wyłączył AI w tej organizacji',
+  'The monthly ceiling is an amount in US dollars': 'Miesięczny pułap to kwota w dolarach USA',
+  'The number of agent runs at once': 'Liczba zleceń agentów naraz',
+  'The number of comparisons at once': 'Liczba porównań naraz',
+  'The most tokens of a run': 'Najwięcej tokenów na zlecenie',
+  'The most tokens of an answer': 'Najwięcej tokenów na odpowiedź',
+  'The most steps of a run': 'Najwięcej kroków na zlecenie',
+  'The number of mails a second': 'Liczba maili na sekundę',
+  'The number of invitations a day': 'Liczba zaproszeń na dzień',
   // ---- Organizations ----
   'This person is already in this organization': 'Ta osoba już jest w tej organizacji',
   'This invitation is for another account': 'To zaproszenie jest dla innego konta',
@@ -1042,6 +1052,17 @@ export const patterns: Record<string, string> = {
     'Projekt {project} wyczerpał swój limit miejsca ({quota}, zajęte: {used}). Usuń pliki, których już nie potrzebuje, albo poproś operatora instancji o więcej miejsca',
   "This organization's files have used up its storage quota of {quota} ({used} used). Delete files it no longer needs, or ask the instance's operator for more room":
     'Pliki tej organizacji wyczerpały jej limit miejsca ({quota}, zajęte: {used}). Usuń pliki, których już nie potrzebuje, albo poproś operatora instancji o więcej miejsca',
+  // ---- limits set by the instance's administrator ----
+  '{what} is a whole number from {min} to {max}': '{t:what}: liczba całkowita od {min} do {max}',
+  '{id} is not a provider the server can ask': '{id} nie jest dostawcą, o którego serwer może pytać',
+  '{model} is not one of the models of {provider}': '{model} nie jest jednym z modeli dostawcy {provider}',
+  'The administrator of this instance does not allow {provider} in this organization': 'Administrator tej instancji nie zezwala w tej organizacji na dostawcę {provider}',
+  'The administrator of this instance does not allow the model {model} of {provider} in this organization':
+    'Administrator tej instancji nie zezwala w tej organizacji na model {model} dostawcy {provider}',
+  'The monthly cap cannot be above {ceiling} US dollars, the ceiling the administrator of this instance set':
+    'Miesięczny limit nie może przekraczać {ceiling} USD, pułapu ustawionego przez administratora tej instancji',
+  'The administrator of this instance set a ceiling of {ceiling} US dollars a month, so the cap cannot be removed':
+    'Administrator tej instancji ustawił pułap {ceiling} USD miesięcznie, więc limitu nie można usunąć',
   // ---- engines and providers of runs (TEAM-33) ----
   'The {engine} engine does not work with {provider}': 'Silnik {engine} nie działa z dostawcą {provider}',
   'That runner does not announce the {engine} engine with {provider}': 'Ten runner nie ogłasza silnika {engine} z dostawcą {provider}',
