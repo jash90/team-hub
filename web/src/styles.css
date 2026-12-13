@@ -5443,8 +5443,11 @@ td > .picker-field {
   }
 
   /* The bar of what to do with the chosen issues wraps rather than running off the screen. */
+  /* As wide as its contents up to its max-width: from left: 50% it would otherwise take only the
+     right half of the screen and wrap one item per row. */
   .selection-bar {
     flex-wrap: wrap;
+    width: max-content;
     bottom: calc(12px + env(safe-area-inset-bottom));
   }
 }
