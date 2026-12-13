@@ -8,7 +8,7 @@ import { Markdown } from '../components/markdown.tsx';
 import { Button, ConfirmDialog, Dialog, Empty, Field, Menu, ErrorNote, Picker, ProgressBar, SkeletonRows, SkeletonText, Tag, attempt, copyText, useBusy } from '../components/ui.tsx';
 import { countOf, formatDate, t } from '../i18n/index.ts';
 import { changesIssues, useLive, useProject, useProjectReload, useRemote, useStored } from '../session.tsx';
-import { RELEASE_ORDER, readReleaseSort, sortVersions, type ReleaseSort, type ReleaseSortKey } from './releases-sort.ts';
+import { DEFAULT_RELEASE_SORT, readReleaseSort, sortVersions, type ReleaseSort, type ReleaseSortKey } from './releases-sort.ts';
 
 type Open = { kind: 'new' } | { kind: 'edit' | 'release' | 'notes' | 'delete'; version: Version };
 
@@ -18,7 +18,7 @@ export function ReleasesView() {
   const editable = canEdit(project);
   const [dialog, setDialog] = useState<Open | null>(null);
   const [showReleased, setShowReleased] = useStored(`releases-all:${project.key}`, true);
-  const [storedSort, setSort] = useStored<ReleaseSort>(`releases-sort:${project.key}`, RELEASE_ORDER);
+  const [storedSort, setSort] = useStored<ReleaseSort>(`releases-sort:${project.key}`, DEFAULT_RELEASE_SORT);
   const sort = readReleaseSort(storedSort);
   const [expanded, setExpanded] = useState<number | null>(null);
   const versions = sortVersions(
