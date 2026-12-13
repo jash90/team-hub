@@ -5,10 +5,12 @@ import type { E2eSessionAttempt } from '@/bindings/E2eSessionAttempt.ts';
 import type { E2eSessionStep } from '@/bindings/E2eSessionStep.ts';
 import { Icon } from '@/components/icon.tsx';
 import { t } from '@/i18n/index.ts';
+import { translateServer } from '@/i18n/server.ts';
 
 import { ExpandIcon, PauseIcon } from './icons.tsx';
 import { localRecording } from './recordings.ts';
 import { artifactUrl } from './shared.tsx';
+import { unreachableNode } from './storage-nodes.ts';
 
 const SPEEDS = [0.5, 1, 1.5, 2, 4];
 /** A step counts as showing from a moment before its start: a seek lands a hair off. */
@@ -72,6 +74,26 @@ export function clock(seconds: number): string {
   return `${Math.floor(tenths / 600)}:${((tenths % 600) / 10).toFixed(1).padStart(4, '0')}`;
 }
 
+/**
+ * Why a recording that would not play cannot be played, when it is on a storage node that cannot be
+ * reached: the server says so with 503, which a video element does not show. Asked for one byte.
+ */
+async function whyUnplayable(url: string): Promise<string | null> {
+  try {
+    const answer = await fetch(url, { headers: { Range: 'bytes=0-0' }, credentials: 'same-origin' });
+
+    if (answer.status !== 503) {
+      return null;
+    }
+
+    const message = unreachableNode(answer.status, await answer.json());
+
+    return message === null ? null : translateServer(message);
+  } catch {
+    return null;
+  }
+}
+
 /** How long a recording is. One without a length in its header says Infinity; what can be seeked to still ends where the file does. */
 export function lengthOf(video: HTMLVideoElement): number {
   if (Number.isFinite(video.duration)) {
@@ -120,8 +142,12 @@ export function Player({
   const [length, setLength] = useState(0);
   const [speed, setSpeed] = useState(1);
   const [broken, setBroken] = useState(false);
+  // Why it cannot be played, when the storage node it is on cannot be reached.
+  const [unreachable, setUnreachable] = useState<string | null>(null);
   const recording = recordings[index];
   const url = recording?.url ?? null;
+  const shown = useRef(url);
+  shown.current = url;
 
   const follow = useRef(onTime);
   follow.current = onTime;
@@ -131,6 +157,7 @@ export function Player({
     setTime(0);
     setLength(0);
     setBroken(false);
+    setUnreachable(null);
     setPaused(true);
   }, [url]);
 
@@ -200,7 +227,12 @@ export function Player({
 
   return (
     <div className={large ? 'e2e-player e2e-player-large' : 'e2e-player'} ref={frame}>
-      {broken ? (
+      {broken && unreachable !== null ? (
+        <div className="e2e-stage-empty">
+          <strong>{t('This recording cannot be played now')}</strong>
+          <span className="muted">{unreachable}</span>
+        </div>
+      ) : broken ? (
         <div className="e2e-stage-empty">
           <strong>{t('This recording cannot be played here')}</strong>
           <span className="muted">{t('The browser does not play this kind of video, or the file is damaged.')}</span>
@@ -226,7 +258,11 @@ export function Player({
           onDurationChange={(event) => loaded(event.currentTarget)}
           onTimeUpdate={(event) => tick(event.currentTarget)}
           onSeeked={(event) => tick(event.currentTarget)}
-          onError={() => setBroken(true)}
+          onError={() => {
+            setBroken(true);
+            // Only for the recording still shown when the answer comes.
+            void whyUnplayable(url).then((why) => shown.current === url && setUnreachable(why));
+          }}
         />
       )}
       <div className="e2e-player-bar">

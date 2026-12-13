@@ -36,9 +36,11 @@ FROM node:22-bookworm-slim
 #   make namespaces; the runner tries it at start and gives threads no shell when it cannot.
 # - the fonts and libraries Chromium needs: what `npx playwright install-deps chromium`
 #   installs on Debian 12. The browser itself is downloaded by each suite into /data/browsers.
+# - ffmpeg: each WebM recording is sent as a lighter copy (apps/desktop/core/src/recording_compression.rs);
+#   without it the originals go as they are.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates git bubblewrap socat \
+        ca-certificates git bubblewrap socat ffmpeg \
         xvfb fonts-noto-color-emoji fonts-unifont libfontconfig1 libfreetype6 xfonts-scalable fonts-liberation \
         fonts-ipafont-gothic fonts-wqy-zenhei fonts-tlwg-loma-otf fonts-freefont-ttf \
         libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcairo2 libcups2 libdbus-1-3 libdrm2 libgbm1 \

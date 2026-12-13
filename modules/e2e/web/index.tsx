@@ -38,6 +38,7 @@ import { polish } from './pl.ts';
 import { RunView } from './run.tsx';
 import { TestSettings } from './settings.tsx';
 import { TestFiles } from './test-files.tsx';
+import { OrgStorageNodeCell, StorageNodesCard, StorageNodesProvider } from './storage-nodes.tsx';
 import { BASE, Counts, History, IssueChips, Origin, RunLine, RunStatusTag, RunSummary, STATE_TEXT, StatusMark, duration, runPath, useTests } from './shared.tsx';
 import './styles.css';
 
@@ -540,6 +541,13 @@ const e2eModule: WebModule = {
   dashboard: DashboardPart,
   projectSettings: [{ id: 'e2e', label: () => t('Tests'), render: (project) => <ProjectSettings project={project} /> }],
   runnerWork: () => t('Test suites (e2e)'),
+  // Storage nodes, where the operator keeps recordings over SSH: a card on Settings → Storage, and
+  // each organization's choice in its table.
+  instanceStorage: {
+    Provider: StorageNodesProvider,
+    card: () => <StorageNodesCard />,
+    column: { label: () => t('Recordings kept on'), Cell: OrgStorageNodeCell },
+  },
   polish,
   // The branch a scheduled test run checks out, picked like the one in the test settings.
   taskFields: {

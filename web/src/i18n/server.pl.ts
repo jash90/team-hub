@@ -779,6 +779,21 @@ export const exact: Record<string, string> = {
   'Pick at least one finding to file': 'Wybierz co najmniej jedno znalezisko do zgłoszenia',
   'Every finding needs a summary': 'Każde znalezisko potrzebuje podsumowania',
   'A finding is filed as an issue of a standard type, not an epic or a subtask': 'Znalezisko zgłasza się jako zadanie zwykłego typu, nie jako epik ani podzadanie',
+  // ---- tests (e2e): storage nodes, where recordings are kept over SSH ----
+  'Storage node': 'węzeł przechowywania',
+  'The host is a name or an address, such as storage-1.example.com': 'Host to nazwa albo adres, np. storage-1.example.com',
+  'The port is a number from 1 to 65535': 'Port to liczba od 1 do 65535',
+  'A storage node needs a name, a host, a user and a folder': 'Węzeł przechowywania potrzebuje nazwy, hosta, użytkownika i folderu',
+  'The folder is an absolute path on the node, such as /srv/recordings': 'Folder to ścieżka bezwzględna na węźle, np. /srv/recordings',
+  "Confirm the node's host key: probe the node and confirm the fingerprint it shows":
+    'Potwierdź klucz hosta węzła: sprawdź węzeł i potwierdź odcisk klucza, który pokazuje',
+  'The reserve is a number of bytes, 0 or more': 'Rezerwa to liczba bajtów, 0 lub więcej',
+  'This private key has a passphrase; paste one without': 'Ten klucz prywatny ma hasło; wklej klucz bez hasła',
+  'This private key cannot be read; paste it in OpenSSH form': 'Nie można odczytać tego klucza prywatnego; wklej go w formacie OpenSSH',
+  'Recordings are still kept on this storage node; switch it off instead, so that it takes no new ones':
+    'Na tym węźle wciąż są nagrania; zamiast tego go wyłącz, by nie przyjmował nowych',
+  'Files on this storage node still wait to be removed; delete it once they are gone':
+    'Pliki na tym węźle wciąż czekają na usunięcie; usuń węzeł, gdy znikną',
   // ---- The step library of a project (TEAM-84) ----
   'This run is no exploration: the library takes the steps of an exploration': 'Ten przebieg nie jest eksploracją: do biblioteki trafiają kroki eksploracji',
   'Pick at least one step to save to the library': 'Wybierz co najmniej jeden krok do zapisania w bibliotece',
@@ -1540,6 +1555,9 @@ export const patterns: Record<string, string> = {
     '{name} nie może być nazwą sekretu: runner dostaje login i hasło każdego konta testowego w zmiennych zaczynających się od E2E_USER_',
   '{name} cannot name a secret: every JavaScript object has a property of that name': '{name} nie może być nazwą sekretu: każdy obiekt JavaScript ma właściwość o tej nazwie',
   'The test accounts {first} and {second} are one account to e2e: rename one of them': 'Konta testowe {first} i {second} to dla e2e jedno konto: zmień nazwę jednego z nich',
+
+  'The recording is on storage node {name}, which cannot be reached now': 'Nagranie jest na węźle przechowywania {name}, z którym nie ma teraz połączenia',
+  '{host} cannot be reached over SSH: {why}': 'Nie można połączyć się z {host} przez SSH: {why}',
 
   // ---- the schedule ----
   '{name} has been deactivated, and the task runs with their permissions; save the task again to run it as yourself':

@@ -18,7 +18,7 @@ import { MailCard } from './settings-mail.tsx';
 import { NotificationsCard } from './settings-notifications.tsx';
 import { JoinAnotherCard } from './settings-joining.tsx';
 import { OrganizationSettings } from './settings-organization.tsx';
-import { InstanceStorageCard } from './settings-storage.tsx';
+import { InstanceStorageTab } from './settings-storage.tsx';
 
 export function SettingsView({ tab }: { tab?: string }) {
   const { user } = useSession();
@@ -74,7 +74,7 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'audit' && (owner || operator) && <AuditLog />}
         {active === 'mail' && operator && <MailCard />}
         {active === 'modules' && operator && <Modules />}
-        {active === 'storage' && operator && <InstanceStorageCard />}
+        {active === 'storage' && operator && <InstanceStorageTab />}
         {active === 'atlassian' && (owner || operator) && <AtlassianSettings />}
         {moduleTabs.find((entry) => entry.id === active)?.render()}
       </div>

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 
 import { api } from '../api.ts';
 import type { InstanceStorage } from '../bindings/InstanceStorage.ts';
@@ -6,6 +6,7 @@ import type { OrgStorage } from '../bindings/OrgStorage.ts';
 import { bytesToGb, changesQuota, gbToBytes, share } from '../bytes.ts';
 import { Button, ErrorNote, ProgressBar, SettingsCard, SkeletonRows, Tag, useBusy } from '../components/ui.tsx';
 import { formatDateTime, formatSize, t } from '../i18n/index.ts';
+import { useModules, type StorageColumn } from '../modules.ts';
 import { useRemote } from '../session.tsx';
 
 /** "1.2 GB of 5 GB", with the bar that shows it. */
@@ -45,8 +46,27 @@ export function OrgStorageCard() {
   );
 }
 
+/**
+ * The operator's Storage tab: every organization's storage, with the columns modules add to it,
+ * and the cards of modules (the e2e module's storage nodes), inside the modules' providers.
+ */
+export function InstanceStorageTab() {
+  const parts = useModules().flatMap((module) => (module.instanceStorage ? [module.instanceStorage] : []));
+  const columns = parts.flatMap((part) => (part.column ? [part.column] : []));
+  const content = (
+    <>
+      <InstanceStorageCard columns={columns} />
+      {parts.map((part, index) => (
+        <Fragment key={index}>{part.card()}</Fragment>
+      ))}
+    </>
+  );
+
+  return parts.reduceRight<ReactNode>((children, part) => <part.Provider>{children}</part.Provider>, content);
+}
+
 /** Every organization's storage and quota, and the instance's disk, for the instance's operator. */
-export function InstanceStorageCard() {
+export function InstanceStorageCard({ columns = [] }: { columns?: StorageColumn[] }) {
   const storage = useRemote(() => api.get<InstanceStorage>('/api/admin/orgs'), []);
   const data = storage.data;
 
@@ -75,11 +95,14 @@ export function InstanceStorageCard() {
                 <th>{t('Organization')}</th>
                 <th>{t('Used')}</th>
                 <th>{t('Quota (GB)')}</th>
+                {columns.map((column, index) => (
+                  <th key={index}>{column.label()}</th>
+                ))}
               </tr>
             </thead>
             <tbody>
               {data.organizations.map((organization) => (
-                <QuotaRow key={organization.orgId} storage={organization} onSaved={() => void storage.reload()} />
+                <QuotaRow key={organization.orgId} storage={organization} columns={columns} onSaved={() => void storage.reload()} />
               ))}
             </tbody>
           </table>
@@ -89,7 +112,7 @@ export function InstanceStorageCard() {
   );
 }
 
-function QuotaRow({ storage, onSaved }: { storage: OrgStorage; onSaved: () => void }) {
+function QuotaRow({ storage, columns, onSaved }: { storage: OrgStorage; columns: StorageColumn[]; onSaved: () => void }) {
   const [text, setText] = useState(bytesToGb(storage.quotaBytes));
   const [busy, run] = useBusy();
   const bytes = gbToBytes(text);
@@ -133,6 +156,11 @@ function QuotaRow({ storage, onSaved }: { storage: OrgStorage; onSaved: () => vo
           )}
         </form>
       </td>
+      {columns.map((column, index) => (
+        <td key={index}>
+          <column.Cell orgId={storage.orgId} />
+        </td>
+      ))}
     </tr>
   );
 }

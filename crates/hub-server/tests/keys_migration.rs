@@ -175,6 +175,12 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         }
     }
 
+    // Storage nodes, the last column of `e2e_artifact`: every file that was there is under the data
+    // directory.
+    for row in dump.get_mut("e2e_artifact").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("NULL"), "e2e_artifact: node_id is empty: {row:?}");
+    }
+
     // The storage quota (TEAM-63): every attachment and test run file gets its organization, through
     // its issue or run and project, and `org_storage` and `e2e_storage` are filled from them
     // (checked in the test itself).
@@ -623,6 +629,19 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         "e2e_library_step_by_stale_run".to_string(),
         "CREATE INDEX e2e_library_step_by_stale_run ON e2e_library_step (stale_run_id) WHERE stale_run_id IS NOT NULL".to_string(),
     );
+    // Storage nodes: the recordings on each node and those still under the data directory, the
+    // files waiting to be removed from a node, and the trigger that notes them (taken word for word
+    // as the migration made it).
+    for (name, sql) in [
+        ("e2e_artifact_by_node", "CREATE INDEX e2e_artifact_by_node ON e2e_artifact (node_id) WHERE node_id IS NOT NULL"),
+        ("e2e_artifact_local_recordings", "CREATE INDEX e2e_artifact_local_recordings ON e2e_artifact (id) WHERE node_id IS NULL AND kind = 'video'"),
+        ("e2e_storage_node_removal_by_node", "CREATE INDEX e2e_storage_node_removal_by_node ON e2e_storage_node_removal (node_id, id)"),
+    ] {
+        expected.insert(name.to_string(), sql.to_string());
+    }
+    let noted = attached(&connection).remove("e2e_artifact_removed_from_node").expect("the trigger e2e_artifact_removed_from_node");
+    assert!(noted.contains("WHEN OLD.node_id IS NOT NULL") && noted.contains("e2e_storage_node_removal"), "{noted}");
+    expected.insert("e2e_artifact_removed_from_node".to_string(), noted);
     for name in ["e2e_test_file_counted", "e2e_test_file_uncounted", "e2e_test_file_recounted"] {
         let sql = attached(&connection).remove(name).unwrap_or_else(|| panic!("the trigger {name}"));
         assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")) && sql.contains("e2e_storage"), "{sql}");
