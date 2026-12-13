@@ -508,9 +508,10 @@ pub fn has_founded(connection: &Connection, user_id: Id) -> ApiResult<bool> {
 }
 
 /// Whether `user_id` may found an organization now: the instance takes new ones (the same switch
-/// as new accounts, `TEAM_HUB_REGISTRATION`) and they have founded none.
+/// as new accounts, `TEAM_HUB_REGISTRATION` or the instance's administrator's, `limits::registration`)
+/// and they have founded none.
 pub fn can_found(app: &App, connection: &Connection, user_id: Id) -> ApiResult<bool> {
-    Ok(app.config.registration && !has_founded(connection, user_id)?)
+    Ok(crate::services::limits::registration(connection, &app.config)? && !has_founded(connection, user_id)?)
 }
 
 /// A new organization, and the browser session that founded it acts in it from now on.
@@ -528,7 +529,7 @@ pub struct Founded {
 /// With `withdraw_requests` the person founds their own instead of waiting: their requests to join
 /// that still wait are withdrawn with the founding, or not at all when it fails.
 pub fn found(app: &App, caller: &Account, name: &str, client: &ClientIp, session_token: Option<&str>, withdraw_requests: bool) -> ApiResult<Founded> {
-    if !app.config.registration {
+    if !app.read(|connection| crate::services::limits::registration(connection, &app.config))? {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "founding_closed",

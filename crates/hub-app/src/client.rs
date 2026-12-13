@@ -102,6 +102,12 @@ impl Limiter {
 
     /// Counts a try; false once there have been more than the limit within the window.
     pub fn hit(&self, key: &str) -> bool {
+        self.hit_up_to(key, self.limit)
+    }
+
+    /// `hit` against `limit` in place of the one the limiter was made with: for a limit the
+    /// instance's administrator may change while the server runs.
+    pub fn hit_up_to(&self, key: &str, limit: u32) -> bool {
         let mut tries = self.tries.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
         if !tries.contains_key(key) && tries.len() >= self.capacity {
@@ -124,7 +130,7 @@ impl Limiter {
 
         entry.0 = entry.0.saturating_add(1);
 
-        entry.0 <= self.limit
+        entry.0 <= limit
     }
 
     /// Takes back one try: one that went well and should not count against the caller.

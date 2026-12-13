@@ -172,8 +172,11 @@ pub fn let_go(tx: &Tx, project_id: Id) -> ApiResult<()> {
 /// it, those that have not switched the module off. Not those of an organization that is to be
 /// deleted (TEAM-63), which nothing changes, from Jira either: neither the worker nor a delivery
 /// of Jira's webhooks touches them. A project let go of (`link::release`) has no row at all.
-const TIED: &str = "p.id NOT IN (SELECT project_id FROM project_module_off WHERE module_id = 'jira')
-    AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL)";
+/// The module switched off for the project's whole organization by the instance's administrator
+/// counts too (`project_modules::on_in_project`).
+fn tied() -> String {
+    format!("{} AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL)", hub_app::services::project_modules::on_in_project("jira", "p.id"))
+}
 
 /// The projects whose changes go to Jira: id, key here, and the same in Jira.
 pub fn projects(app: &App, connection: &Connection) -> ApiResult<Vec<(Id, String, String)>> {
@@ -183,7 +186,7 @@ pub fn projects(app: &App, connection: &Connection) -> ApiResult<Vec<(Id, String
 
     query_all(
         connection,
-        &format!("SELECT p.id, p.key, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id WHERE j.write_back = 1 AND {TIED} ORDER BY p.id"),
+        &format!("SELECT p.id, p.key, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id WHERE j.write_back = 1 AND {tied} ORDER BY p.id", tied = tied()),
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
@@ -198,7 +201,7 @@ pub fn read_only(app: &App, connection: &Connection) -> ApiResult<Vec<(Id, Strin
 
     query_all(
         connection,
-        &format!("SELECT p.id, p.key, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id WHERE j.write_back = 0 AND {TIED} ORDER BY p.id"),
+        &format!("SELECT p.id, p.key, j.remote_key FROM jira_project j JOIN project p ON p.id = j.project_id WHERE j.write_back = 0 AND {tied} ORDER BY p.id", tied = tied()),
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
@@ -213,7 +216,8 @@ pub fn tied_in(connection: &Connection, org_id: Id) -> ApiResult<Vec<(Id, String
         connection,
         &format!(
             "SELECT p.id, j.remote_key, j.base_url, j.remote_board FROM jira_project j JOIN project p ON p.id = j.project_id
-             WHERE p.org_id = ?1 AND {TIED} ORDER BY p.id"
+             WHERE p.org_id = ?1 AND {tied} ORDER BY p.id",
+            tied = tied()
         ),
         [org_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
@@ -380,7 +384,8 @@ fn kept(app: &App, connection: &Connection, org_id: Option<Id>, now: DateTime<Ut
         connection,
         &format!(
             "SELECT p.id, p.org_id, j.remote_key, j.base_url, j.write_back, j.write_back_error IS NOT NULL FROM jira_project j JOIN project p ON p.id = j.project_id
-             WHERE {TIED} AND (?1 IS NULL OR p.org_id = ?1) ORDER BY p.id"
+             WHERE {tied} AND (?1 IS NULL OR p.org_id = ?1) ORDER BY p.id",
+            tied = tied()
         ),
         [org_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),

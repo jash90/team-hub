@@ -104,3 +104,7 @@ ring = "0.17"
 [[test]]
 name = "private_addresses"
 required-features = ["github", "jira", "confluence", "agents"]
+
+[[test]]
+name = "operator_limits"
+required-features = ["wiki", "confluence", "timeline", "e2e", "agents"]

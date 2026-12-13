@@ -236,6 +236,7 @@ pub fn final_error(status: u16, value: &Value) -> Option<ApiError> {
 mod tests {
     use super::*;
     use crate::model::{max_output_tokens, tools};
+    use hub_app::services::limits::RunLimits;
     use crate::providers::{provider, AgentProvider};
     use crate::types::AgentRunKind;
 
@@ -253,7 +254,7 @@ mod tests {
     #[test]
     fn a_request_carries_the_tools_as_functions_and_the_effort_the_model_takes() {
         let (dialect, sol, luna) = openai();
-        let body = body(dialect, &sol, "Be careful.", &tools(AgentRunKind::Triage), &[Message::user("Run kind: triage")], max_output_tokens(AgentRunKind::Triage));
+        let body = body(dialect, &sol, "Be careful.", &tools(AgentRunKind::Triage), &[Message::user("Run kind: triage")], max_output_tokens(AgentRunKind::Triage, &RunLimits::default()));
 
         assert_eq!(body["messages"], json!([{ "role": "developer", "content": "Be careful." }, { "role": "user", "content": "Run kind: triage" }]));
         assert_eq!((&body["model"], &body["max_completion_tokens"], &body["reasoning_effort"]), (&json!("gpt-6.2-sol"), &json!(16_000), &json!("medium")));

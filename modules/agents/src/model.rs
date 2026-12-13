@@ -4,16 +4,13 @@
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
+use hub_app::services::limits::RunLimits;
 use serde_json::{json, Value};
 
 use crate::builtin;
 use crate::providers::Message;
 use crate::types::{AgentProposalKind, AgentRunKind};
 
-/// The most a single answer may be.
-const MAX_OUTPUT_TOKENS: i64 = 8000;
-/// The most times the model is asked within one run.
-const MAX_STEPS: usize = 6;
 /// How long one answer may take to come. An answer is written whole before it is sent, so
 /// this grows with the most it may be.
 const TIMEOUT: Duration = Duration::from_secs(180);
@@ -27,21 +24,23 @@ pub const REPORT_DUPLICATES: &str = "report_duplicates";
 /// The pause before the first retry of a model request, doubled each time. Tests shorten it.
 pub static RETRY_BASE_MS: AtomicU64 = AtomicU64::new(1000);
 
-/// The most times the model is asked within a run of this kind.
-pub fn max_steps(kind: AgentRunKind) -> usize {
+/// The most times the model is asked within a run of this kind: what the instance's administrator
+/// allows a run (`limits::run_limits`), except for an intake run, which keeps its own room to
+/// search first and then write a whole tree of issues.
+pub fn max_steps(kind: AgentRunKind, limits: &RunLimits) -> usize {
     if kind == AgentRunKind::Intake {
         INTAKE_MAX_STEPS
     } else {
-        MAX_STEPS
+        limits.max_steps
     }
 }
 
-/// The most one answer may be in a run of this kind.
-pub fn max_output_tokens(kind: AgentRunKind) -> i64 {
+/// The most one answer may be in a run of this kind, as `max_steps` decides it.
+pub fn max_output_tokens(kind: AgentRunKind, limits: &RunLimits) -> i64 {
     if kind == AgentRunKind::Intake {
         INTAKE_MAX_OUTPUT_TOKENS
     } else {
-        MAX_OUTPUT_TOKENS
+        limits.max_output_tokens
     }
 }
 
@@ -436,8 +435,12 @@ mod tests {
         assert_eq!(names(AgentRunKind::Triage), ["find_similar_issues", "search_issues", "propose_update_fields", "propose_comment"]);
         assert_eq!(names(AgentRunKind::Intake), ["find_similar_issues", "search_issues", "get_issue", "report_duplicates", "propose_issues"]);
         assert!(last_step_note(AgentRunKind::Intake).contains("Call propose_issues or report_duplicates now"));
-        assert_eq!((max_steps(AgentRunKind::Intake), max_output_tokens(AgentRunKind::Intake)), (8, 16_000));
-        assert_eq!((max_steps(AgentRunKind::Triage), max_output_tokens(AgentRunKind::Triage)), (6, 8000));
+        let limits = RunLimits::default();
+        assert_eq!((max_steps(AgentRunKind::Intake, &limits), max_output_tokens(AgentRunKind::Intake, &limits)), (8, 16_000));
+        assert_eq!((max_steps(AgentRunKind::Triage, &limits), max_output_tokens(AgentRunKind::Triage, &limits)), (6, 8000));
+        let lower = RunLimits { max_steps: 3, max_output_tokens: 2000, ..limits };
+        assert_eq!((max_steps(AgentRunKind::Triage, &lower), max_output_tokens(AgentRunKind::Triage, &lower)), (3, 2000), "the administrator's limits hold");
+        assert_eq!((max_steps(AgentRunKind::Intake, &lower), max_output_tokens(AgentRunKind::Intake, &lower)), (8, 16_000), "an intake run keeps its own room");
         assert_eq!(ReadTool::of("search_issues"), Some(ReadTool::SearchIssues));
         assert_eq!(ReadTool::of("create_issue"), None, "a built-in tool that changes something is not one of them");
         assert_eq!(proposal_of("propose_subtasks"), Some(AgentProposalKind::CreateSubtasks));

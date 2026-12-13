@@ -16,7 +16,7 @@
 //!   once: the comparison notes when it starts (`compare_started_at`), and one already started is not
 //!   started again. A check started and not decided when the server starts was being compared when it
 //!   stopped, perhaps taken down by the files: it is unreadable (`abandon_unfinished`).
-//! - At most `Config::comparisons_at_once` comparisons run at a time (`gate`, TEAM-97): each child may
+//! - At most `limits::comparisons_at_once` comparisons run at a time (`gate`, TEAM-97): each child may
 //!   take 2 GB. A comparison takes its slot before it notes that it started, so one that waits for a
 //!   slot is not counted as started when the server stops. The background thread never waits, for a
 //!   slot or for a comparison: it starts as many as there are free slots, each on a thread of its own,
@@ -208,12 +208,16 @@ fn compared(app: &App, pending: &Pending) -> ApiResult<(E2eResultCheckOutcome, V
     Ok((outcome, comparison.differences, Some(artifact_id)))
 }
 
-/// The comparisons of this server: at most `Config::comparisons_at_once` at a time. Sized by the
-/// first `App` that compares; a server has one.
+/// The comparisons of this server: at most `limits::comparisons_at_once` at a time
+/// (`TEAM_HUB_COMPARISONS`, or what the instance's administrator set since), read again each time
+/// a comparison asks, so that a change holds without a restart. A server has one `App`.
 pub fn gate(app: &App) -> &'static Gate {
     static GATE: OnceLock<Gate> = OnceLock::new();
+    let size = hub_app::services::limits::comparisons_at_once(app);
+    let gate = GATE.get_or_init(|| Gate::new(size));
+    gate.resize(size);
 
-    GATE.get_or_init(|| Gate::new(app.config.comparisons_at_once))
+    gate
 }
 
 /// Compares the files of the check of the run of `job_id`, once its job has ended, and writes the

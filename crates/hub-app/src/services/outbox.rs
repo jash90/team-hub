@@ -326,7 +326,8 @@ fn queued_row(row: &rusqlite::Row) -> rusqlite::Result<Queued> {
     })
 }
 
-/// Works through the queue on a thread of its own, at most `mail_per_second` mails a second.
+/// Works through the queue on a thread of its own, at most `limits::mail_per_second` mails a second
+/// (`TEAM_HUB_MAIL_PER_SECOND`, or what the instance's administrator set), read every round.
 pub struct Postman {
     app: App,
     clock: Box<dyn Fn() -> DateTime<Utc> + Send>,
@@ -373,7 +374,7 @@ impl Postman {
                 "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id, org_id FROM mail_outbox
                  WHERE sent_at IS NULL AND given_up_at IS NULL AND next_attempt_at <= ?1 AND (batch_id IS NULL OR batch_id = id)
                  ORDER BY id LIMIT ?2",
-                (&now, i64::from(self.app.config.mail_per_second)),
+                (&now, crate::services::limits::mail_per_second(&self.app)),
                 queued_row,
             )
         })?;
@@ -493,7 +494,7 @@ impl Postman {
 
             orgs.into_iter().map(|org_id| Ok((org_id, crate::services::schedule::settings(connection, org_id)?.timezone))).collect()
         })?;
-        let mut room = i64::from(self.app.config.mail_per_second);
+        let mut room = crate::services::limits::mail_per_second(&self.app);
 
         for (org_id, timezone) in homes {
             if room <= 0 {

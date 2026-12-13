@@ -76,10 +76,7 @@ fn resolve(connection: &Connection, user: &AuthUser, found: Option<ProjectRow>) 
     let (id, key, _, _, _) = project;
 
     for module_id in &user.through {
-        let off: Option<i64> =
-            query_one(connection, "SELECT 1 FROM project_module_off WHERE project_id = ?1 AND module_id = ?2", (id, module_id), |row| row.get(0))?;
-
-        if off.is_some() {
+        if crate::services::project_modules::module_off_in_project(connection, id, module_id)? {
             return Err(ApiError::not_found("Project"));
         }
     }
@@ -132,7 +129,7 @@ pub fn user_sees_project(connection: &Connection, user_id: Id, project_id: Id) -
 /// A condition limiting `column` (a project id) to the projects `user` may see: those of the
 /// organization the request acts in, and of them the private ones only to their people.
 pub fn visible_projects(user: &AuthUser, column: &str) -> (String, Vec<Value>) {
-    let (mut condition, mut params) = if user.is_owner() {
+    let (mut condition, params) = if user.is_owner() {
         (format!("{column} IN (SELECT id FROM project WHERE org_id = ?)"), vec![Value::Integer(user.org)])
     } else {
         (
@@ -144,8 +141,7 @@ pub fn visible_projects(user: &AuthUser, column: &str) -> (String, Vec<Value>) {
     };
 
     for module_id in &user.through {
-        condition.push_str(&format!(" AND {column} NOT IN (SELECT project_id FROM project_module_off WHERE module_id = ?)"));
-        params.push(Value::Text(module_id.to_string()));
+        condition.push_str(&format!(" AND {}", crate::services::project_modules::on_in_project(module_id, column)));
     }
 
     (condition, params)

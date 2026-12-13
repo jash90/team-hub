@@ -6,6 +6,7 @@ pub mod history;
 pub mod invitations;
 pub mod issues;
 pub mod joining;
+pub mod limits;
 pub mod mail;
 pub mod membership;
 pub mod notifications;

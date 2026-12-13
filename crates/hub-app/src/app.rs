@@ -530,10 +530,37 @@ impl App {
         Ok(None)
     }
 
-    /// The AI model the organization set up, with its key, from the first module switched on that
-    /// keeps it (`Module::org_model`); `None` when none does.
-    pub fn org_model(&self, connection: &Connection, org_id: Id) -> ApiResult<Option<crate::module::OrgModel>> {
+    /// The modules switched on for the instance and not switched off for organization `org_id` by
+    /// the instance's administrator (`services::limits::modules_off`).
+    pub fn modules_on_in(&self, connection: &Connection, org_id: Id) -> ApiResult<Vec<&Arc<dyn Module>>> {
+        let off = crate::services::limits::modules_off(connection, org_id)?;
+
+        Ok(self.enabled_modules().filter(|module| !off.iter().any(|id| id == module.meta().id)).collect())
+    }
+
+    /// The providers of AI models the first module switched on that keeps the AI asks
+    /// (`Module::ai_providers`); empty when none does.
+    pub fn ai_providers(&self) -> Vec<hub_core::AiProviderInfo> {
+        self.enabled_modules().map(|module| module.ai_providers()).find(|providers| !providers.is_empty()).unwrap_or_default()
+    }
+
+    /// Organization `org_id`'s AI without its keys, for the instance's administrator, from the
+    /// first module switched on that keeps it (`Module::org_ai_view`); `None` when none does.
+    pub fn org_ai_view(&self, connection: &Connection, org_id: Id) -> ApiResult<Option<hub_core::OrgAiView>> {
         for module in self.enabled_modules() {
+            if let Some(view) = module.org_ai_view(self, connection, org_id) {
+                return view.map(Some);
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// The AI model the organization set up, with its key, from the first module switched on that
+    /// keeps it (`Module::org_model`); `None` when none does, or when that module is switched off
+    /// for the organization.
+    pub fn org_model(&self, connection: &Connection, org_id: Id) -> ApiResult<Option<crate::module::OrgModel>> {
+        for module in self.modules_on_in(connection, org_id)? {
             if let Some(model) = module.org_model(self, connection, org_id) {
                 return model.map(Some);
             }
@@ -543,9 +570,10 @@ impl App {
     }
 
     /// The AI model the organization set up for `activity` (TEAM-12), with its key, from the first
-    /// module switched on that keeps it (`Module::org_model_for`); `None` when none does.
+    /// module switched on that keeps it (`Module::org_model_for`); `None` when none does, or when
+    /// that module is switched off for the organization.
     pub fn org_model_for(&self, connection: &Connection, org_id: Id, activity: &str) -> ApiResult<Option<crate::module::OrgModel>> {
-        for module in self.enabled_modules() {
+        for module in self.modules_on_in(connection, org_id)? {
             if let Some(model) = module.org_model_for(self, connection, org_id, activity) {
                 return model.map(Some);
             }
@@ -657,9 +685,18 @@ impl App {
                     version: meta.version.to_string(),
                     enabled: self.module_enabled(meta.id),
                     depends_on: meta.depends_on.iter().map(|id| id.to_string()).collect(),
+                    off_in_org: false,
                 }
             })
             .collect()
+    }
+
+    /// Every module as the people of organization `org_id` have it: `off_in_org` for one the
+    /// instance's administrator switched off for it.
+    pub fn module_infos_in(&self, connection: &Connection, org_id: Id) -> ApiResult<Vec<ModuleInfo>> {
+        let off = crate::services::limits::modules_off(connection, org_id)?;
+
+        Ok(self.module_infos().into_iter().map(|info| ModuleInfo { off_in_org: off.contains(&info.id), ..info }).collect())
     }
 
     /// Switches a module on or off, on behalf of `actor` (the instance's administrator). A module

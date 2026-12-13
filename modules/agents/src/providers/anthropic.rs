@@ -97,6 +97,7 @@ pub fn reply(value: &Value) -> Reply {
 mod tests {
     use super::*;
     use crate::model::{max_output_tokens, tools};
+    use hub_app::services::limits::RunLimits;
     use crate::providers::{provider, AgentProvider};
     use crate::types::AgentRunKind;
 
@@ -105,7 +106,7 @@ mod tests {
         let anthropic = provider(AgentProvider::Anthropic);
         let sonnet = &Model::from(anthropic.model("claude-sonnet-5-5").expect("a model"));
         let haiku = &Model::from(anthropic.model("claude-haiku-5-5").expect("a model"));
-        let body = body(sonnet, "system", &tools(AgentRunKind::Refine), &[], max_output_tokens(AgentRunKind::Refine));
+        let body = body(sonnet, "system", &tools(AgentRunKind::Refine), &[], max_output_tokens(AgentRunKind::Refine, &RunLimits::default()));
 
         assert_eq!((&body["fallbacks"], &body["max_tokens"]), (&json!("default"), &json!(8000)));
         assert_eq!(body["tool_choice"], json!({ "type": "auto" }));

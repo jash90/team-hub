@@ -38,7 +38,7 @@ use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -195,13 +195,15 @@ fn child() -> std::io::Result<Child> {
 }
 
 /// Lets at most `size` comparisons run at a time, each holding a `Slot` while its child runs: every
-/// child may take `LIMITS.memory_bytes`, so the number at once decides what they take together.
+/// child may take `LIMITS.memory_bytes`, so the number at once decides what they take together. The
+/// size may change while comparisons run (`resize`): those running go on, and new ones wait until
+/// fewer than the new size are taken.
 #[derive(Debug, Clone)]
 pub struct Gate(Arc<GateState>);
 
 #[derive(Debug)]
 struct GateState {
-    size: usize,
+    size: AtomicUsize,
     taken: Mutex<usize>,
     freed: Condvar,
 }
@@ -213,23 +215,35 @@ pub struct Slot(Gate);
 impl Gate {
     /// A gate of `size` slots, at least one.
     pub fn new(size: usize) -> Self {
-        Self(Arc::new(GateState { size: size.max(1), taken: Mutex::new(0), freed: Condvar::new() }))
+        Self(Arc::new(GateState { size: AtomicUsize::new(size.max(1)), taken: Mutex::new(0), freed: Condvar::new() }))
     }
 
     pub fn size(&self) -> usize {
-        self.0.size
+        self.0.size.load(Ordering::SeqCst)
+    }
+
+    /// Gives the gate `size` slots, at least one; those waiting for a slot are woken when it grows.
+    pub fn resize(&self, size: usize) {
+        let size = size.max(1);
+        let before = self.0.size.swap(size, Ordering::SeqCst);
+
+        if size > before {
+            // Under the count's lock, so that no waiter misses it between reading the size and waiting.
+            let _taken = self.taken();
+            self.0.freed.notify_all();
+        }
     }
 
     /// How many slots are free now.
     pub fn free(&self) -> usize {
-        self.0.size - *self.taken()
+        self.size().saturating_sub(*self.taken())
     }
 
     /// A slot when one is free now, without waiting.
     pub fn try_take(&self) -> Option<Slot> {
         let mut taken = self.taken();
 
-        if *taken >= self.0.size {
+        if *taken >= self.size() {
             return None;
         }
 
@@ -241,7 +255,7 @@ impl Gate {
     pub fn take(&self) -> Slot {
         let mut taken = self.taken();
 
-        while *taken >= self.0.size {
+        while *taken >= self.size() {
             taken = self.0.freed.wait(taken).unwrap_or_else(|poisoned| poisoned.into_inner());
         }
 

@@ -183,8 +183,10 @@ struct Wanted {
 fn tied_keys(connection: &Connection, org_id: Id, site: Option<&str>) -> ApiResult<Vec<String>> {
     let tied: Vec<(String, String)> = query_all(
         connection,
-        "SELECT j.remote_key, j.base_url FROM jira_project j JOIN project p ON p.id = j.project_id
-         WHERE p.org_id = ?1 AND p.id NOT IN (SELECT project_id FROM project_module_off WHERE module_id = 'jira')",
+        &format!(
+            "SELECT j.remote_key, j.base_url FROM jira_project j JOIN project p ON p.id = j.project_id WHERE p.org_id = ?1 AND {}",
+            hub_app::services::project_modules::on_in_project("jira", "p.id")
+        ),
         [org_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
