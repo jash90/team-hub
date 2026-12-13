@@ -11,6 +11,8 @@ export const pl: Record<string, string> = {
   Releases: 'Wydania',
   'Project settings': 'Ustawienia projektu',
   'Toggle navigation': 'Zwiń lub rozwiń nawigację',
+  'Open navigation': 'Otwórz nawigację',
+  'Close navigation': 'Zamknij nawigację',
   Project: 'Projekt',
   Settings: 'Ustawienia',
   'Create issue (c)': 'Utwórz zadanie (c)',

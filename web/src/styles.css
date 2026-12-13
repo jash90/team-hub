@@ -4306,30 +4306,6 @@ td > .picker-field {
 }
 
 @media (max-width: 760px) {
-  .shell {
-    --sidebar: 56px;
-  }
-
-  .brand-name,
-  .nav-link span,
-  .project-select,
-  .nav-empty,
-  .brand-mark {
-    display: none;
-  }
-
-  .nav-link,
-  .nav-project,
-  .brand {
-    justify-content: center;
-    padding-left: 0;
-    padding-right: 0;
-  }
-
-  .content {
-    padding: 14px 12px 32px;
-  }
-
   .form-row {
     flex-direction: column;
   }
@@ -4683,12 +4659,13 @@ td > .picker-field {
     width: 100%;
   }
 
-  /* The backlog's header buttons go under the title instead of squeezing it. */
-  .view-head:has(.segmented) {
+  /* A page's buttons go under its title instead of squeezing it into a narrow column. */
+  .view-head {
     flex-direction: column;
+    gap: 10px;
   }
 
-  .view-head:has(.segmented) .view-head-side {
+  .view-head .view-head-side {
     flex-wrap: wrap;
     justify-content: flex-start;
   }
@@ -4712,4 +4689,243 @@ td > .picker-field {
 /* An organization its owners asked to delete (TEAM-63): read-only until the date. */
 .org-deletion {
   background: var(--amber-soft);
+}
+
+/* ---------- phones ----------
+ * Up to 760px the navigation is not a column beside the page: it slides in over it from the
+ * menu button in the top bar, with its words, the project and the organization switchers. Every
+ * rule here sits inside max-width queries, so wider screens look as they did. Controls grow to a
+ * finger's size, and fields are 16px, below which iOS zooms the page when one takes the focus. */
+
+.nav-open,
+.nav-close,
+.nav-backdrop {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .shell,
+  .shell-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 45;
+    width: min(300px, 86vw);
+    padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+    border-right: 0;
+    box-shadow: var(--shadow);
+    transform: translateX(-100%);
+    /* Hidden, not only moved away: a closed navigation takes no focus. */
+    visibility: hidden;
+    transition: transform 0.2s ease, visibility 0s linear 0.2s;
+  }
+
+  .sidebar-open {
+    transform: none;
+    visibility: visible;
+    transition: transform 0.2s ease;
+  }
+
+  .nav-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 44;
+    background: var(--shade);
+  }
+
+  .nav-open,
+  .nav-close {
+    display: inline-flex;
+  }
+
+  .nav-collapse {
+    display: none;
+  }
+
+  .nav-close {
+    margin-left: auto;
+  }
+
+  /* The icon rail a wide screen collapses to does not apply: the navigation always has its words. */
+  .shell-collapsed .brand-mark {
+    display: inline-flex;
+  }
+
+  .shell-collapsed .brand-name {
+    display: block;
+  }
+
+  .shell-collapsed .nav-link span {
+    display: inline;
+  }
+
+  .shell-collapsed .project-select,
+  .shell-collapsed .org-select,
+  .shell-collapsed .nav-empty {
+    display: block;
+  }
+
+  .shell .brand,
+  .shell-collapsed .brand {
+    justify-content: flex-start;
+    padding: 0 0 8px 6px;
+  }
+
+  .shell .nav-link,
+  .shell-collapsed .nav-link {
+    justify-content: flex-start;
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .shell .nav-project,
+  .shell-collapsed .nav-project {
+    justify-content: flex-start;
+    padding: 10px 6px 6px;
+  }
+
+  .shell .nav-org,
+  .shell-collapsed .nav-org {
+    justify-content: flex-start;
+    padding: 2px 10px 8px;
+  }
+
+  .project-select,
+  .org-select {
+    min-height: 44px;
+  }
+
+  .topbar {
+    position: relative;
+    gap: 4px;
+    padding: 6px 10px;
+  }
+
+  /* The boot frame's top bar (placeholders.tsx) fits the same width. */
+  .topbar > .skeleton {
+    flex-shrink: 1;
+    min-width: 0;
+  }
+
+  /* "Create" keeps its name for screen readers and its title; on screen it is the plus. */
+  .topbar-create {
+    width: 44px;
+    padding: 0;
+    font-size: 0;
+  }
+
+  .quick {
+    min-width: 0;
+    margin-right: 4px;
+  }
+
+  /* Typing, the search takes the whole bar. */
+  .quick:focus-within {
+    position: absolute;
+    inset: 6px 10px;
+    z-index: 5;
+    max-width: none;
+    margin: 0;
+  }
+
+  .content {
+    padding: 14px 12px 32px;
+  }
+
+  /* Finger-sized controls. */
+  .button {
+    height: 44px;
+  }
+
+  .button-sm {
+    height: 36px;
+  }
+
+  .button-icon {
+    width: 44px;
+  }
+
+  .button-sm.button-icon {
+    width: 36px;
+  }
+
+  .input {
+    min-height: 44px;
+  }
+
+  .input-inline {
+    min-height: 36px;
+  }
+
+  .tab {
+    padding: 12px 14px;
+  }
+
+  .menu-item {
+    min-height: 44px;
+  }
+
+  .segmented button {
+    height: 42px;
+  }
+
+  /* Never below 16px: iOS zooms into a smaller field when it takes the focus, and the page stays
+     zoomed. Important, because a module's own rule for a field would otherwise win. Titles edited
+     in place are larger already and keep their size. */
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not(.issue-title):not(.wiki-title-input),
+  select,
+  textarea:not(.issue-title) {
+    font-size: 16px !important;
+  }
+
+  /* Overlays fit the screen, their close buttons on it. */
+  .overlay {
+    padding: 12px;
+  }
+
+  .overlay-side {
+    padding: 0;
+  }
+
+  .dialog {
+    max-height: calc(100dvh - 24px);
+  }
+
+  .dialog-foot {
+    flex-wrap: wrap;
+  }
+
+  .drawer {
+    width: 100vw;
+  }
+
+  .popover {
+    max-width: calc(100vw - 16px);
+  }
+
+  .notifications header {
+    flex-wrap: wrap;
+    gap: 4px 12px;
+  }
+
+  .toaster {
+    right: 12px;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    left: 12px;
+  }
+
+  .toast {
+    max-width: none;
+  }
+}
+
+@media (max-width: 760px) and (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .sidebar-open {
+    transition: none;
+  }
 }
