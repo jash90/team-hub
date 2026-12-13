@@ -46,9 +46,17 @@ export function addTranslations(dictionary: Record<string, string>): void {
   Object.assign(extra, dictionary);
 }
 
+/**
+ * Polish typography: a one-letter word (a, i, o, u, w, z) never ends a line; it is joined to the
+ * next word with a no-break space. Applied to the interface's own Polish strings only.
+ */
+export function bindShortWords(text: string): string {
+  return text.replace(/(?<=^|[\s(„"])([aiouwzAIOUWZ]) /g, '$1\u00a0');
+}
+
 /** English is written in place; Polish comes from the dictionary. `{name}` is replaced from `vars`. */
 export function t(text: string, vars?: Vars): string {
-  const template = language === 'pl' ? (pl[text] ?? extra[text] ?? text) : text;
+  const template = language === 'pl' ? bindShortWords(pl[text] ?? extra[text] ?? text) : text;
 
   if (!vars) {
     return template;
@@ -87,9 +95,9 @@ function locale(): string {
   return language === 'pl' ? 'pl-PL' : 'en-GB';
 }
 
-/** A size of files in the interface's language: "1.5 GB", "1,5 GB". */
+/** A size of files in the interface's language: "1.5 GB", "1,5 GB"; the number and its unit stay on one line. */
 export function formatSize(bytes: number): string {
-  return formatBytes(bytes, locale());
+  return formatBytes(bytes, locale()).replace(' ', '\u00a0');
 }
 
 export function formatDate(iso: string | null | undefined): string {

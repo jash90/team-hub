@@ -283,9 +283,9 @@ test('every phrase and every class of the scenarios has its Polish and its style
   addTranslations(polish);
   setLanguage('pl');
   try {
-    assert.equal(t('Scenarios from steps'), 'Scenariusze z kroków');
+    assert.equal(t('Scenarios from steps'), 'Scenariusze z\u00a0kroków');
     assert.notEqual(t('Scenarios from steps'), t('Scenarios'), 'the tab is not the one of the tests made from an exploration');
-    assert.equal(t('used in {count} scenarios', { count: 2 }), 'używany w scenariuszach: 2');
+    assert.equal(t('used in {count} scenarios', { count: 2 }), 'używany w\u00a0scenariuszach: 2');
     assert.equal(t(STEP_STATUS_TEXT['not-run']), 'nieuruchomiony');
   } finally {
     setLanguage('en');
@@ -399,7 +399,7 @@ test('the history shows that a run matches its expected file, or what differs, w
     const pl = render(h(ResultCheck, { check }));
     assert.match(pl, /Wynik różni się od pliku orders\.csv:/);
     assert.match(pl, /<li>liczba stron: 2 zamiast 3<\/li><li>strona 2: tekst się różni \(oczekiwano „Total 120\.00”, jest „Total 99\.00”\)<\/li>/);
-    assert.match(render(h(ResultCheck, { check: { ...check, outcome: 'matches', differences: [] } })), /Wynik zgodny z plikiem oczekiwanym orders\.csv/);
+    assert.match(render(h(ResultCheck, { check: { ...check, outcome: 'matches', differences: [] } })), /Wynik zgodny z\u00a0plikiem oczekiwanym orders\.csv/);
     for (const text of Object.values(VERDICT_TEXT)) {
       assert.notEqual(t(text), text, text);
     }

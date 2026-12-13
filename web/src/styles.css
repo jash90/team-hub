@@ -106,6 +106,8 @@ h2,
 h3 {
   margin: 0;
   line-height: 1.25;
+  /* A heading that wraps splits into lines of similar length, not a long line and one orphaned word. */
+  text-wrap: balance;
 }
 
 h1 {
@@ -125,6 +127,8 @@ h3 {
 
 p {
   margin: 0;
+  /* Paragraphs avoid a single short word on their last line (where the browser supports it). */
+  text-wrap: pretty;
 }
 
 a {
@@ -1341,6 +1345,21 @@ a.issue-key:hover {
 
 .menu-danger {
   color: var(--red);
+}
+
+/* A destructive item is last, set apart from the others by a line. */
+.menu-item.menu-danger:not(:first-child) {
+  position: relative;
+  margin-top: 9px;
+}
+
+.menu-item.menu-danger:not(:first-child)::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  left: 6px;
+  right: 6px;
+  border-top: 1px solid var(--line);
 }
 
 .picker {
@@ -3141,15 +3160,12 @@ td > .picker-field {
   white-space: nowrap;
 }
 
-/* A person's buttons are what the row is for: they stay on one line while the table has room and
-   go onto a second line inside the cell when it has not, instead of pushing the table past its
-   card. Other tables keep their rows on one line and scroll inside the card (.table-scroll). */
-.people-table .cell-actions {
-  white-space: normal;
-}
-
-.people-table .cell-actions > .button {
-  margin-block: 2px;
+/* A person's row: the action used most, then the menu with the others. */
+.person-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .cell-actions > .button + .button {
@@ -3177,7 +3193,7 @@ td > .picker-field {
 
 /* A person's role, state and buttons go under the name when the card is too narrow for one line,
    whatever the window's width (the card is narrower beside the sidebar). */
-@container settings-card (max-width: 800px) {
+@container settings-card (max-width: 600px) {
   .people-table tr {
     display: flex;
     flex-wrap: wrap;
@@ -3194,9 +3210,22 @@ td > .picker-field {
     overflow-wrap: anywhere;
   }
 
-  /* Under the name, the buttons start where the rest of the row does. */
-  .people-table .cell-actions {
-    text-align: left;
+  /* Under the name: role and state on the left, the buttons at the right end of the same line. */
+  .people-table tr > td.cell-actions {
+    margin-left: auto;
+  }
+
+  /* The role as wide as its words, the instance administrator's mark under it, so the state still
+     fits beside them. */
+  .people-table tr > td:has(> .picker) {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .people-table td > .picker-field {
+    width: auto;
   }
 }
 
@@ -3778,12 +3807,18 @@ td > .picker-field {
   overflow-x: auto;
 }
 
-/* On a phone-sized card the cells keep less room on their sides, so a short table still fits. */
+/* On a phone-sized card the cells keep less room on their sides, so a short table still fits, and a
+   field with its button stack: the field, then the button, both as wide as the card. */
 @container settings-card (max-width: 420px) {
   .table th,
   .table td {
     padding-left: 6px;
     padding-right: 6px;
+  }
+
+  .inline-form:not(.table .inline-form) > :is(.input, .suggest-input, .button, code) {
+    flex: 1 1 100%;
+    max-width: none;
   }
 }
 
