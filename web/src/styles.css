@@ -5451,3 +5451,56 @@ td > .picker-field {
     bottom: calc(12px + env(safe-area-inset-bottom));
   }
 }
+
+/* Phones: settings. A field and its button stack instead of running off the screen; a person's
+   buttons wrap; a table of settings scrolls sideways in its own box rather than the page. */
+@media (max-width: 640px) {
+  .inline-form {
+    flex-wrap: wrap;
+  }
+
+  .inline-form .input,
+  .inline-form .suggest-input {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+
+  .inline-form > code {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .storage-table .inline-form {
+    flex-wrap: nowrap;
+  }
+
+  .storage-table .inline-form .input {
+    flex: none;
+  }
+
+  /* The box around such a table scrolls, so the table keeps its table layout and semantics and
+     a narrow one still fills its card. */
+  :is(div, section, fieldset, form):has(> .table-plain:not(.people-table)) {
+    min-width: 0;
+    overflow-x: auto;
+  }
+
+  .people-table .cell-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    white-space: normal;
+  }
+
+  .people-table .cell-actions > .button + .button {
+    margin-left: 0;
+  }
+}
+
+/* A notification's choice goes under its words, at their left, once the row stacks. */
+@media (max-width: 760px) {
+  .notification-row {
+    align-items: flex-start;
+    gap: 6px;
+  }
+}
