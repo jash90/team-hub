@@ -122,6 +122,11 @@ function usePdf(attachment: Attachment, enabled: boolean): Load<PDFDocumentProxy
   return load;
 }
 
+/** pdf.js rejects a page render that was cancelled because its canvas went away: not a failure. */
+function cancelled(error: unknown): boolean {
+  return error instanceof Error && error.name === 'RenderingCancelledException';
+}
+
 function iconOf(preview: Preview): IconName {
   switch (preview.kind) {
     case 'video':
@@ -198,7 +203,7 @@ function PdfThumb({ attachment, preview }: { attachment: Attachment; preview: Pr
       })
       .then(
         () => live && setDrawn('ready'),
-        (error: unknown) => live && !(error instanceof Error && error.name === 'RenderingCancelledException') && setDrawn('failed'),
+        (error: unknown) => live && !cancelled(error) && setDrawn('failed'),
       );
 
     return () => {
@@ -222,7 +227,7 @@ function PdfThumb({ attachment, preview }: { attachment: Attachment; preview: Pr
 function Thumb({ attachment }: { attachment: Attachment }) {
   const preview = previewOf(attachment.filename, attachment.mime);
 
-  if (tooLarge(preview.kind, attachment.size) === 'file') {
+  if (tooLarge(preview, attachment.size) === 'file') {
     return <IconTile attachment={attachment} preview={preview} />;
   }
 
@@ -251,11 +256,11 @@ export function AttachmentGrid({ attachments, uploaderName, onDelete }: { attach
   }
 
   // A file deleted (here, or live from someone else) while its preview is open closes the
-  // preview; focus goes back to the first thumbnail.
+  // preview; focus goes back to the thumbnail it was opened from, or to the first one.
   const index = attachments.findIndex((attachment) => attachment.id === openId);
   useEffect(() => {
     if (openId !== null && index === -1) {
-      setOpenId(null);
+      close();
     }
   }, [openId, index]);
 
@@ -399,7 +404,7 @@ function Failed({ attachment }: { attachment: Attachment }) {
 
 function Viewer({ attachment }: { attachment: Attachment }) {
   const preview = previewOf(attachment.filename, attachment.mime);
-  const large = tooLarge(preview.kind, attachment.size);
+  const large = tooLarge(preview, attachment.size);
 
   if (large) {
     return <NoPreview attachment={attachment}>{t('The file is too large to preview ({size}).', { size: formatSize(attachment.size) })}</NoPreview>;
@@ -569,7 +574,7 @@ function PdfPage({ document, number, shape }: { document: PDFDocumentProxy; numb
       })
       .then(
         () => live && setDrawn('ready'),
-        (error: unknown) => live && !(error instanceof Error && error.name === 'RenderingCancelledException') && setDrawn('failed'),
+        (error: unknown) => live && !cancelled(error) && setDrawn('failed'),
       );
 
     return () => {

@@ -119,12 +119,14 @@ export function previewOf(filename: string, mime: string): Preview {
 }
 
 /** Why a preview is not offered for a file of this size, or null when it is. */
-export function tooLarge(kind: PreviewKind, size: number): 'text' | 'file' | null {
+export function tooLarge({ kind, direct }: Pick<Preview, 'kind' | 'direct'>, size: number): 'text' | 'file' | null {
   if (kind === 'text' && size > TEXT_LIMIT) {
     return 'text';
   }
 
-  if (kind !== 'image' && kind !== 'none' && size > PREVIEW_LIMIT) {
+  // An image the server shows inline is loaded by the browser itself; every other preview,
+  // a mislabelled image included, first fetches the whole file into the page.
+  if (!direct && kind !== 'none' && size > PREVIEW_LIMIT) {
     return 'file';
   }
 

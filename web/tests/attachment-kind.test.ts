@@ -56,11 +56,14 @@ test('the extension is the last one, in lower case, or the whole dotless name', 
 });
 
 test('large files are not fetched for a preview', () => {
-  assert.equal(tooLarge('text', TEXT_LIMIT), null);
-  assert.equal(tooLarge('text', TEXT_LIMIT + 1), 'text');
-  assert.equal(tooLarge('pdf', PREVIEW_LIMIT + 1), 'file');
-  assert.equal(tooLarge('video', PREVIEW_LIMIT), null);
-  assert.equal(tooLarge('image', PREVIEW_LIMIT * 2), null, 'the browser loads images itself');
+  assert.equal(tooLarge({ kind: 'text', direct: false }, TEXT_LIMIT), null);
+  assert.equal(tooLarge({ kind: 'text', direct: false }, TEXT_LIMIT + 1), 'text');
+  assert.equal(tooLarge({ kind: 'pdf', direct: false }, PREVIEW_LIMIT + 1), 'file');
+  assert.equal(tooLarge({ kind: 'video', direct: false }, PREVIEW_LIMIT), null);
+  assert.equal(tooLarge({ kind: 'image', direct: true }, PREVIEW_LIMIT * 2), null, 'the browser loads an inline image itself');
+  assert.equal(tooLarge({ kind: 'image', direct: false }, PREVIEW_LIMIT + 1), 'file', 'a mislabelled image is fetched into the page');
+  assert.equal(tooLarge({ kind: 'svg', direct: false }, PREVIEW_LIMIT + 1), 'file');
+  assert.equal(tooLarge({ kind: 'none', direct: false }, PREVIEW_LIMIT * 2), null);
 });
 
 test('the arrows go round at either end', () => {

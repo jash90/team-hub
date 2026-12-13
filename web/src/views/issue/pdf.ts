@@ -3,7 +3,11 @@
 // from bytes the page fetched itself; the server keeps sending it as a download.
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist';
 
+import type { PDFWorker } from 'pdfjs-dist';
+
 let library: Promise<typeof import('pdfjs-dist')> | null = null;
+// One worker for every PDF on the page: without it each document starts a Web Worker of its own.
+let worker: PDFWorker | null = null;
 
 function load(): Promise<typeof import('pdfjs-dist')> {
   library ??= Promise.all([import('pdfjs-dist'), import('pdfjs-dist/build/pdf.worker.min.mjs?url')]).then(([pdfjs, worker]) => {
@@ -22,7 +26,12 @@ export async function openPdf(blob: Blob): Promise<OpenPdf> {
   const pdfjs = await load();
   // pdf.js takes the buffer over, so each document gets its own copy of the bytes.
   const data = new Uint8Array(await blob.arrayBuffer());
-  const task = pdfjs.getDocument({ data, enableXfa: false });
+  if (!worker || worker.destroyed) {
+    worker = new pdfjs.PDFWorker();
+  }
+
+  // A worker passed in stays alive when the document is destroyed.
+  const task = pdfjs.getDocument({ data, enableXfa: false, worker });
   const destroy = () => void task.destroy();
 
   try {
@@ -53,8 +62,4 @@ export function pageShape(page: PDFPageProxy): number {
   const viewport = page.getViewport({ scale: 1 });
 
   return viewport.height / viewport.width;
-}
-
-export function isCancelled(error: unknown): boolean {
-  return error instanceof Error && error.name === 'RenderingCancelledException';
 }
