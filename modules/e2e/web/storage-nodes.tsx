@@ -13,7 +13,7 @@ import { useRemote } from '@/session.tsx';
 import { BASE } from './shared.tsx';
 import { STATUS_TEXT, assignment, choiceOf, statusTone, type Choice } from './storage-nodes.ts';
 
-const NODES = `${BASE}/storage-nodes`;
+const NODES = `${BASE}/admin/storage-nodes`;
 const GB = 1024 ** 3;
 
 const Nodes = createContext<Remote<E2eStorageNodes> | null>(null);

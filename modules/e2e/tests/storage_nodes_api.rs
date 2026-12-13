@@ -46,12 +46,12 @@ fn ids(app: &App, sql: &str) -> Vec<Id> {
 /// Adds `node` as a storage node the way the operator does: probe, confirm the host key, save,
 /// and put the public key the server answers into the node's `authorized_keys`.
 async fn add_node(admin: &Client, node: &TestNode, name: &str) -> Value {
-    let probed = admin.post("/storage-nodes/probe", json!({ "host": "127.0.0.1", "port": node.port })).await;
+    let probed = admin.post("/admin/storage-nodes/probe", json!({ "host": "127.0.0.1", "port": node.port })).await;
     assert_eq!(probed["hostKeySha256"], node.fingerprint());
 
     let created = admin
         .post(
-            "/storage-nodes",
+            "/admin/storage-nodes",
             json!({ "name": name, "host": "127.0.0.1", "port": node.port, "username": "recordings", "rootPath": node.root_path(), "hostKeySha256": probed["hostKeySha256"] }),
         )
         .await;
@@ -70,7 +70,7 @@ async fn hub() -> Hub {
     let node = TestNode::start();
     let created = add_node(&admin, &node, "storage-1").await;
     let node_id = created["id"].as_i64().unwrap();
-    admin.put_json("/storage-nodes/default", json!({ "nodeId": node_id })).await;
+    admin.put_json("/admin/storage-nodes/default", json!({ "nodeId": node_id })).await;
 
     Hub { app, admin, runner, node, node_id }
 }
@@ -197,7 +197,7 @@ async fn a_recording_moves_to_its_node_and_is_served_from_there_as_it_was_before
     assert_eq!(fetched(runner, artifact, Some("bytes=1000-1999")).await.0, StatusCode::PARTIAL_CONTENT);
 
     // The node's status says it works, and what it holds.
-    let nodes = hub.admin.get("/storage-nodes").await;
+    let nodes = hub.admin.get("/admin/storage-nodes").await;
     assert_eq!(
         (nodes["nodes"][0]["status"].clone(), nodes["nodes"][0]["files"].clone(), nodes["nodes"][0]["bytes"].clone(), nodes["nodes"][0]["pendingMoves"].clone()),
         (json!("ok"), json!(1), json!(video.len()), json!(0))
@@ -285,7 +285,7 @@ async fn a_node_that_is_down_costs_nothing_but_time() {
     let waiting = upload(runner, run, "t-132be6b506b3b9cb/attempt-3/video/video.webm", b"a third recording").await;
     assert_eq!(move_now(app).await, 0);
     assert_eq!(local_files(app, run), vec![stored(app, waiting)]);
-    let nodes = hub.admin.get("/storage-nodes").await;
+    let nodes = hub.admin.get("/admin/storage-nodes").await;
     assert_eq!((nodes["nodes"][0]["status"].clone(), nodes["nodes"][0]["pendingMoves"].clone()), (json!("failing"), json!(1)));
     assert!(nodes["nodes"][0]["lastError"].as_str().unwrap().contains("cannot be reached"), "{nodes}");
 
@@ -313,7 +313,7 @@ async fn a_node_that_is_down_costs_nothing_but_time() {
     assert_eq!(hub.node.files().len(), 2);
     assert_eq!(local_files(app, run), Vec::<String>::new());
     assert_eq!(fetched(runner, on_node, None).await.2, video_bytes());
-    assert_eq!(hub.admin.get("/storage-nodes").await["nodes"][0]["status"], "ok");
+    assert_eq!(hub.admin.get("/admin/storage-nodes").await["nodes"][0]["status"], "ok");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -326,7 +326,7 @@ async fn a_node_that_shows_another_host_key_is_refused_until_the_operator_confir
     assert_eq!(move_now(&hub.app).await, 0);
     assert_eq!(node_of(&hub.app, artifact), None);
     assert!(hub.node.files().is_empty());
-    let nodes = hub.admin.get("/storage-nodes").await;
+    let nodes = hub.admin.get("/admin/storage-nodes").await;
     assert_eq!((nodes["nodes"][0]["status"].clone(), nodes["nodes"][0]["hostKeySeen"].clone()), (json!("host_key_changed"), json!(hub.node.fingerprint())));
 
     // The client refuses it itself, whatever the server's status says.
@@ -336,10 +336,10 @@ async fn a_node_that_shows_another_host_key_is_refused_until_the_operator_confir
     assert!(matches!(sftp::check(&target, &hub.node.root_path()).await, Err(SshError::HostKeyChanged { .. })));
 
     // Confirmed again, it takes recordings.
-    let probed = hub.admin.post("/storage-nodes/probe", json!({ "host": "127.0.0.1", "port": hub.node.port })).await;
-    hub.admin.put_json(&format!("/storage-nodes/{}", hub.node_id), json!({ "hostKeySha256": probed["hostKeySha256"] })).await;
+    let probed = hub.admin.post("/admin/storage-nodes/probe", json!({ "host": "127.0.0.1", "port": hub.node.port })).await;
+    hub.admin.put_json(&format!("/admin/storage-nodes/{}", hub.node_id), json!({ "hostKeySha256": probed["hostKeySha256"] })).await;
     assert_eq!(move_now(&hub.app).await, 1);
-    assert_eq!(hub.admin.get("/storage-nodes").await["nodes"][0]["status"], "ok");
+    assert_eq!(hub.admin.get("/admin/storage-nodes").await["nodes"][0]["status"], "ok");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -347,18 +347,18 @@ async fn storage_nodes_are_the_operators_alone_and_their_private_key_never_leave
     let hub = hub().await;
     let Hub { app, admin, runner, node, node_id } = &hub;
     let owner = owner_only(app);
-    let path = format!("/storage-nodes/{node_id}");
+    let path = format!("/admin/storage-nodes/{node_id}");
 
     for who in [&owner, runner] {
         for (method, route, body) in [
-            (Method::GET, "/storage-nodes".to_string(), None),
-            (Method::POST, "/storage-nodes".to_string(), Some(json!({ "name": "x" }))),
-            (Method::POST, "/storage-nodes/probe".to_string(), Some(json!({ "host": "127.0.0.1", "port": node.port }))),
+            (Method::GET, "/admin/storage-nodes".to_string(), None),
+            (Method::POST, "/admin/storage-nodes".to_string(), Some(json!({ "name": "x" }))),
+            (Method::POST, "/admin/storage-nodes/probe".to_string(), Some(json!({ "host": "127.0.0.1", "port": node.port }))),
             (Method::PUT, path.clone(), Some(json!({ "enabled": false }))),
             (Method::POST, format!("{path}/check"), None),
             (Method::DELETE, path.clone(), None),
-            (Method::PUT, "/storage-nodes/default".to_string(), Some(json!({ "nodeId": null }))),
-            (Method::PUT, format!("/storage-nodes/orgs/{FIRST_ORG}"), Some(json!({ "followDefault": false, "nodeId": null }))),
+            (Method::PUT, "/admin/storage-nodes/default".to_string(), Some(json!({ "nodeId": null }))),
+            (Method::PUT, format!("/admin/storage-nodes/orgs/{FIRST_ORG}"), Some(json!({ "followDefault": false, "nodeId": null }))),
         ] {
             assert_eq!(who.refused(method.clone(), &route, body).await.0, StatusCode::FORBIDDEN, "{} {method} {route}", who.user.name);
         }
@@ -368,31 +368,31 @@ async fn storage_nodes_are_the_operators_alone_and_their_private_key_never_leave
     // server made is ever answered, only their public halves.
     let other = TestNode::start();
     let (private, public) = sftp::generate_key().unwrap();
-    let probed = admin.post("/storage-nodes/probe", json!({ "host": "127.0.0.1", "port": other.port })).await;
+    let probed = admin.post("/admin/storage-nodes/probe", json!({ "host": "127.0.0.1", "port": other.port })).await;
     let created = admin
         .post(
-            "/storage-nodes",
+            "/admin/storage-nodes",
             json!({ "name": "storage-2", "host": "127.0.0.1", "port": other.port, "username": "recordings", "rootPath": other.root_path(),
                     "hostKeySha256": probed["hostKeySha256"], "privateKey": private }),
         )
         .await;
     assert_eq!(created["publicKey"], public);
     other.authorize(&public);
-    let checked = admin.post(&format!("/storage-nodes/{}/check", created["id"]), json!({})).await;
+    let checked = admin.post(&format!("/admin/storage-nodes/{}/check", created["id"]), json!({})).await;
     assert_eq!(checked, json!({ "ok": true, "error": null, "freeBytes": null }));
 
-    let (status, refused) = admin.send(Method::POST, "/storage-nodes", Some(json!({ "name": "x", "host": "h", "username": "u", "rootPath": "/r", "hostKeySha256": probed["hostKeySha256"], "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nnope\n-----END OPENSSH PRIVATE KEY-----" }))).await;
+    let (status, refused) = admin.send(Method::POST, "/admin/storage-nodes", Some(json!({ "name": "x", "host": "h", "username": "u", "rootPath": "/r", "hostKeySha256": probed["hostKeySha256"], "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nnope\n-----END OPENSSH PRIVATE KEY-----" }))).await;
     assert_eq!((status, refused["error"]["message"].as_str()), (StatusCode::BAD_REQUEST, Some("This private key cannot be read; paste it in OpenSSH form")));
 
     let changed = admin.put_json(&path, json!({ "name": "storage-1b", "reserveBytes": 1024 })).await;
-    let answers = [admin.get("/storage-nodes").await, created, changed, checked];
+    let answers = [admin.get("/admin/storage-nodes").await, created, changed, checked];
     for answer in &answers {
         let text = answer.to_string();
         assert!(!text.contains("PRIVATE KEY") && !text.contains(private.lines().nth(1).unwrap()), "{text}");
     }
 
     // An owner sees no more than a 503 of a recording on a node that cannot be reached.
-    assert_eq!(owner.refused(Method::GET, "/storage-nodes", None).await.1, "Only the administrator of this instance can do that");
+    assert_eq!(owner.refused(Method::GET, "/admin/storage-nodes", None).await.1, "Only the administrator of this instance can do that");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -404,25 +404,25 @@ async fn an_organizations_choice_beats_the_default_and_goes_to_its_audit_log() {
     let run = run_in(runner, "WEB").await;
 
     // The data directory, whatever the default.
-    admin.put_json(&format!("/storage-nodes/orgs/{FIRST_ORG}"), json!({ "followDefault": false, "nodeId": null })).await;
+    admin.put_json(&format!("/admin/storage-nodes/orgs/{FIRST_ORG}"), json!({ "followDefault": false, "nodeId": null })).await;
     let first = upload(runner, run, VIDEO_PATH, b"stays here").await;
     assert_eq!(move_now(app).await, 0);
     assert_eq!(node_of(app, first), None);
 
     // Another node than the default.
-    let overview = admin.put_json(&format!("/storage-nodes/orgs/{FIRST_ORG}"), json!({ "followDefault": false, "nodeId": second_id })).await;
+    let overview = admin.put_json(&format!("/admin/storage-nodes/orgs/{FIRST_ORG}"), json!({ "followDefault": false, "nodeId": second_id })).await;
     assert_eq!(overview["organizations"][0], json!({ "orgId": FIRST_ORG, "name": overview["organizations"][0]["name"], "ownChoice": true, "nodeId": second_id }));
     assert_eq!(move_now(app).await, 1);
     assert_eq!((node_of(app, first), node.files().len(), second.files().len()), (Some(second_id), 0, 1));
 
     // The default again.
-    admin.put_json(&format!("/storage-nodes/orgs/{FIRST_ORG}"), json!({ "followDefault": true })).await;
+    admin.put_json(&format!("/admin/storage-nodes/orgs/{FIRST_ORG}"), json!({ "followDefault": true })).await;
     let next = upload(runner, run, "t-132be6b506b3b9cb/attempt-2/video/video.webm", b"to the default").await;
     assert_eq!(move_now(app).await, 1);
     assert_eq!(node_of(app, next), Some(*node_id));
 
     // Each change is in the organization's log, as the operator's; saving the same choice is none.
-    admin.put_json(&format!("/storage-nodes/orgs/{FIRST_ORG}"), json!({ "followDefault": true })).await;
+    admin.put_json(&format!("/admin/storage-nodes/orgs/{FIRST_ORG}"), json!({ "followDefault": true })).await;
     let entries: Vec<(String, String, String)> = app
         .read(|connection| {
             query_all(connection, "SELECT kind, target_label, detail FROM org_audit WHERE org_id = ?1 AND target_label LIKE 'Storage of test recordings%' ORDER BY id", [FIRST_ORG], |row| {
@@ -443,22 +443,22 @@ async fn an_organizations_choice_beats_the_default_and_goes_to_its_audit_log() {
     assert_eq!(ids(app, &format!("SELECT actor_id FROM org_audit WHERE org_id = {FIRST_ORG} AND target_label LIKE 'Storage of test recordings%'")), vec![admin.user.id; 3]);
 
     // A node that holds recordings is not deleted; switched off, it takes no new ones.
-    let (status, _) = admin.send(Method::DELETE, &format!("/storage-nodes/{node_id}"), None).await;
+    let (status, _) = admin.send(Method::DELETE, &format!("/admin/storage-nodes/{node_id}"), None).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    admin.put_json(&format!("/storage-nodes/{node_id}"), json!({ "enabled": false })).await;
+    admin.put_json(&format!("/admin/storage-nodes/{node_id}"), json!({ "enabled": false })).await;
     let later = upload(runner, run, "t-132be6b506b3b9cb/attempt-3/video/video.webm", b"waits").await;
     assert_eq!(move_now(app).await, 0);
     assert_eq!(node_of(app, later), None);
-    assert_eq!(admin.get("/storage-nodes").await["nodes"][0]["status"], "disabled");
+    assert_eq!(admin.get("/admin/storage-nodes").await["nodes"][0]["status"], "disabled");
 
     // An empty node is deleted, and an organization that chose it follows the default again.
-    admin.put_json(&format!("/storage-nodes/orgs/{FIRST_ORG}"), json!({ "followDefault": false, "nodeId": second_id })).await;
+    admin.put_json(&format!("/admin/storage-nodes/orgs/{FIRST_ORG}"), json!({ "followDefault": false, "nodeId": second_id })).await;
     app.db.write(|tx| Ok(tx.execute("DELETE FROM e2e_artifact WHERE node_id = ?1", [second_id])?)).unwrap();
-    let (status, _) = admin.send(Method::DELETE, &format!("/storage-nodes/{second_id}"), None).await;
+    let (status, _) = admin.send(Method::DELETE, &format!("/admin/storage-nodes/{second_id}"), None).await;
     assert_eq!(status, StatusCode::CONFLICT, "files still wait to be removed");
     assert_eq!(node_transfer::remove_pending(app, Utc::now()).await.unwrap(), 1);
-    admin.delete(&format!("/storage-nodes/{second_id}")).await;
-    let overview = admin.get("/storage-nodes").await;
+    admin.delete(&format!("/admin/storage-nodes/{second_id}")).await;
+    let overview = admin.get("/admin/storage-nodes").await;
     assert_eq!((overview["nodes"].as_array().unwrap().len(), overview["organizations"][0]["ownChoice"].clone()), (1, json!(false)));
 }
 
@@ -494,6 +494,6 @@ async fn rows_whose_file_is_gone_and_files_the_node_will_not_remove_hold_nothing
         .unwrap();
     assert_eq!(node_transfer::remove_pending(app, Utc::now()).await.unwrap(), 1);
     assert_eq!(count(app, "SELECT attempts FROM e2e_storage_node_removal"), 1);
-    assert_eq!(hub.admin.get("/storage-nodes").await["nodes"][0]["status"], "ok");
+    assert_eq!(hub.admin.get("/admin/storage-nodes").await["nodes"][0]["status"], "ok");
     assert!(node.files().is_empty());
 }

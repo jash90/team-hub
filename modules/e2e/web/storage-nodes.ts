@@ -16,7 +16,7 @@ export function choiceOf(org: Pick<E2eOrgStorageNode, 'ownChoice' | 'nodeId'>): 
   return org.nodeId === null ? 'local' : `node:${org.nodeId}`;
 }
 
-/** What `PUT /storage-nodes/orgs/{id}` takes for a choice. */
+/** What `PUT /admin/storage-nodes/orgs/{id}` takes for a choice. */
 export function assignment(choice: Choice): { followDefault: boolean; nodeId: number | null } {
   if (choice === 'default') {
     return { followDefault: true, nodeId: null };

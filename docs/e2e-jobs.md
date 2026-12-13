@@ -302,14 +302,14 @@ directory: the expected-result check reads downloads from there (`result_check.r
   the fingerprint of its host key; every connection checks that key and refuses another, and the
   node shows "host key changed" until the operator confirms the new one. A node's connection is
   kept and used again until it breaks or goes unused for five minutes.
-- **Routes** (the operator's alone, 403 for everyone else): `GET /storage-nodes` (the nodes with
+- **Routes** (the operator's alone, 403 for everyone else): `GET /admin/storage-nodes` (the nodes with
   their public keys, status, what they hold and what waits; the default; each organization's
-  choice), `POST /storage-nodes/probe { host, port }` → `{ hostKeySha256 }`, `POST /storage-nodes`,
-  `PUT /storage-nodes/{id}` (any of name, host, port, username, rootPath, hostKeySha256,
-  reserveBytes, enabled, privateKey), `POST /storage-nodes/{id}/check` (writes and removes a file
-  there; `{ ok, error, freeBytes }`), `DELETE /storage-nodes/{id}` (409 while recordings are on it
-  or files wait to be removed: switch it off instead), `PUT /storage-nodes/default { nodeId }`,
-  `PUT /storage-nodes/orgs/{orgId} { followDefault, nodeId }`. The web has them on Settings →
+  choice), `POST /admin/storage-nodes/probe { host, port }` → `{ hostKeySha256 }`, `POST /admin/storage-nodes`,
+  `PUT /admin/storage-nodes/{id}` (any of name, host, port, username, rootPath, hostKeySha256,
+  reserveBytes, enabled, privateKey), `POST /admin/storage-nodes/{id}/check` (writes and removes a file
+  there; `{ ok, error, freeBytes }`), `DELETE /admin/storage-nodes/{id}` (409 while recordings are on it
+  or files wait to be removed: switch it off instead), `PUT /admin/storage-nodes/default { nodeId }`,
+  `PUT /admin/storage-nodes/orgs/{orgId} { followDefault, nodeId }`. The web has them on Settings →
   Storage.
 
 ## What a run remembers for the session view

@@ -37,12 +37,12 @@ pub const BACKOFF_SECONDS: i64 = 300;
 
 pub fn routes() -> Router<App> {
     Router::new()
-        .route("/storage-nodes", post(create).get(list))
-        .route("/storage-nodes/probe", post(probe))
-        .route("/storage-nodes/default", put(set_default))
-        .route("/storage-nodes/orgs/{org_id}", put(assign))
-        .route("/storage-nodes/{id}", put(update).delete(remove))
-        .route("/storage-nodes/{id}/check", post(check))
+        .route("/admin/storage-nodes", post(create).get(list))
+        .route("/admin/storage-nodes/probe", post(probe))
+        .route("/admin/storage-nodes/default", put(set_default))
+        .route("/admin/storage-nodes/orgs/{org_id}", put(assign))
+        .route("/admin/storage-nodes/{id}", put(update).delete(remove))
+        .route("/admin/storage-nodes/{id}/check", post(check))
 }
 
 /// A node as its row has it.
