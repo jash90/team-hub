@@ -2620,7 +2620,9 @@
   }
 
   .e2e-rrow-side {
+    flex: 1 1 100%;
     justify-content: flex-start;
+    min-width: 0;
     max-width: none;
     padding-left: 28px;
   }
@@ -3452,5 +3454,18 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
 @media (max-width: 640px) {
   .e2e-issue-test-side .e2e-sub {
     flex-wrap: wrap;
+  }
+}
+
+/* A touch screen has no hover: the button that unlinks a test from an issue is always shown, and
+   large enough to hit on purpose rather than by a tap meant for the issue's key beside it. */
+@media (hover: none) {
+  .e2e-unlink {
+    align-items: center;
+    justify-content: center;
+    min-width: 32px;
+    min-height: 32px;
+    margin-left: 4px;
+    opacity: 1;
   }
 }

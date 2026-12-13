@@ -862,3 +862,16 @@ span.wiki-node-fold:hover {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Phones: the page tree's rows and their fold and add buttons are finger-sized. */
+@media (max-width: 760px) {
+  .wiki-node {
+    min-height: 40px;
+  }
+
+  .wiki-node-fold,
+  .wiki-node-add {
+    width: 36px;
+    height: 36px;
+  }
+}
