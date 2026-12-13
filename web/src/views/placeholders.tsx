@@ -87,6 +87,7 @@ export function AppFrameSkeleton() {
       </aside>
       <div className="main">
         <header className="topbar">
+          <Skeleton width={44} height={44} className="nav-open" />
           <Skeleton width={320} height={32} />
           <Skeleton width={84} height={32} />
         </header>

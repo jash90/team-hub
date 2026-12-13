@@ -10,6 +10,7 @@ import { NoSuchProject, useCurrentProjects } from './components/no-projects.tsx'
 import { OrgDeletionNotice } from './components/org-deletion.tsx';
 import { ProjectExamples } from './components/project-examples.tsx';
 import { Avatar, Button, Drawer, Empty, ErrorNote, Menu, Popover, SkeletonPage, SkeletonRows, Toaster, attempt, toast } from './components/ui.tsx';
+import { useEscape } from './components/ui/use-escape.ts';
 import { currentLanguage, setLanguage, t, timeAgo } from './i18n/index.ts';
 import { translateServer } from './i18n/server.ts';
 import { whenIdle } from './lazy.tsx';
@@ -351,6 +352,9 @@ function Shell() {
   const [creating, setCreating] = useState(false);
   const [lastProject, setLastProject] = useStored<string | null>('last-project', null);
   const [collapsed, setCollapsed] = useStored('nav-collapsed', false);
+  // On a phone the navigation slides in over the page from a button in the top bar (styles.css,
+  // "phones"); on a wider screen it is always there and this stays false.
+  const [navOpen, setNavOpen] = useState(false);
   // The address names the project, or else the page on screen may (see `shell.ts`).
   const claimedProject = useClaimedProject();
   const pathProject = projectKeyOf(path) ?? claimedProject;
@@ -376,12 +380,16 @@ function Shell() {
         return;
       }
 
+      // On a phone's width the navigation may be open over the page: the shortcuts close it first,
+      // so the dialog is not drawn under it and the search is not inert.
       if (event.key === 'c') {
         event.preventDefault();
+        setNavOpen(false);
         setCreating(true);
       } else if (event.key === '/') {
         event.preventDefault();
-        document.querySelector<HTMLInputElement>('#quick-search')?.focus();
+        setNavOpen(false);
+        window.requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#quick-search')?.focus());
       }
     };
 
@@ -389,6 +397,43 @@ function Shell() {
 
     return () => window.removeEventListener('keydown', handle);
   }, []);
+
+  // A page opened from the navigation closes it. Escape, the backdrop and the close button close it
+  // too, and give the focus back to the button that opened it.
+  useEffect(() => setNavOpen(false), [path]);
+
+  const returnFocus = useRef(false);
+  const closeNav = useCallback(() => {
+    returnFocus.current = true;
+    setNavOpen(false);
+  }, []);
+
+  useEscape(closeNav, navOpen);
+
+  // A window widened past a phone's width shows the navigation beside the page again; one left
+  // open would keep the page inert under a backdrop that is no longer drawn.
+  useEffect(() => {
+    const phone = window.matchMedia('(max-width: 760px)');
+    const close = () => {
+      if (!phone.matches) {
+        setNavOpen(false);
+      }
+    };
+
+    phone.addEventListener('change', close);
+
+    return () => phone.removeEventListener('change', close);
+  }, []);
+
+  // After the render: the page under the open navigation is inert, and an inert button takes no focus.
+  useEffect(() => {
+    if (navOpen) {
+      document.querySelector<HTMLElement>('#sidebar .nav-close')?.focus();
+    } else if (returnFocus.current) {
+      returnFocus.current = false;
+      document.getElementById('nav-open')?.focus();
+    }
+  }, [navOpen]);
 
   // The first page is on screen; the code of the others is fetched while nothing else happens.
   useEffect(() => whenIdle(preloadViews), []);
@@ -441,7 +486,16 @@ function Shell() {
 
   return (
     <div className={collapsed ? 'shell shell-collapsed' : 'shell'}>
-      <aside className="sidebar">
+      <aside
+        id="sidebar"
+        className={navOpen ? 'sidebar sidebar-open' : 'sidebar'}
+        onClick={(event) => {
+          // A link to the page already on screen changes no path; it closes the navigation all the same.
+          if ((event.target as HTMLElement).closest('a')) {
+            setNavOpen(false);
+          }
+        }}
+      >
         <div className="brand">
           <Link href="/" className="brand-mark" aria-label="TeamHub">
             <svg viewBox="0 0 32 32" width="26" height="26">
@@ -450,7 +504,8 @@ function Shell() {
             </svg>
           </Link>
           <span className="brand-name">TeamHub</span>
-          <Button variant="ghost" icon="menu" onClick={() => setCollapsed(!collapsed)} aria-label={t('Toggle navigation')} />
+          <Button variant="ghost" icon="menu" className="nav-collapse" onClick={() => setCollapsed(!collapsed)} aria-label={t('Toggle navigation')} />
+          <Button variant="ghost" icon="x" className="nav-close" onClick={closeNav} aria-label={t('Close navigation')} />
         </div>
         <OrgSwitcher />
         <nav className="nav">
@@ -488,10 +543,12 @@ function Shell() {
           <NavLink entry={{ id: 'settings', label: () => t('Settings'), icon: 'puzzle', path: '/settings' }} path={path} />
         </div>
       </aside>
-      <div className="main">
+      {navOpen && <div className="nav-backdrop" onClick={closeNav} />}
+      <div className="main" inert={navOpen}>
         <header className="topbar">
+          <Button id="nav-open" variant="ghost" icon="menu" className="nav-open" onClick={() => setNavOpen(true)} aria-label={t('Open navigation')} aria-expanded={navOpen} aria-controls="sidebar" />
           <QuickSearch />
-          <Button variant="primary" icon="plus" onClick={() => setCreating(true)} title={t('Create issue (c)')}>
+          <Button variant="primary" icon="plus" className="topbar-create" onClick={() => setCreating(true)} title={t('Create issue (c)')}>
             {t('Create')}
           </Button>
           <Notifications />
