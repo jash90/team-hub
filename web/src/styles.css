@@ -1508,8 +1508,6 @@ td > .picker-field {
 .inline-edit {
   display: block;
   width: 100%;
-  /* A value with no spaces (an address pasted into a title) breaks inside the box. */
-  overflow-wrap: break-word;
   padding: 3px 6px;
   margin-left: -6px;
   border: 0;
@@ -2561,6 +2559,8 @@ td > .picker-field {
 }
 
 .issue-title {
+  /* A title with no spaces (an address pasted into it) breaks inside the column. */
+  overflow-wrap: break-word;
   font-size: 21px;
   font-weight: 650;
   line-height: 1.3;
@@ -3138,11 +3138,17 @@ td > .picker-field {
 
 .cell-actions {
   text-align: right;
+  white-space: nowrap;
 }
 
-/* The buttons of a row stay on one line while the table has room; when it has not, they go onto
-   a second line inside the cell instead of pushing the table past its card. */
-.cell-actions > .button {
+/* A person's buttons are what the row is for: they stay on one line while the table has room and
+   go onto a second line inside the cell when it has not, instead of pushing the table past its
+   card. Other tables keep their rows on one line and scroll inside the card (.table-scroll). */
+.people-table .cell-actions {
+  white-space: normal;
+}
+
+.people-table .cell-actions > .button {
   margin-block: 2px;
 }
 

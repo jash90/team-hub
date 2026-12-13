@@ -51,9 +51,10 @@ test('heads of views, cards, sections and dialogs put their buttons under the ti
   assert.match(rule(app, '.panel-head > h2,\n.panel-head > h3'), /min-width: 0;/);
 });
 
-test('the buttons of a table row wrap inside their cell instead of widening the table', () => {
-  assert.doesNotMatch(rule(app, '.cell-actions'), /nowrap/);
-  assert.match(rule(app, '.cell-actions > .button'), /margin-block: 2px;/);
+test('the buttons of a person wrap inside their cell; other tables keep rows on one line and scroll', () => {
+  assert.match(rule(app, '.cell-actions'), /white-space: nowrap;/);
+  assert.match(rule(app, '.people-table .cell-actions'), /white-space: normal;/);
+  assert.match(rule(app, '.people-table .cell-actions > .button'), /margin-block: 2px;/);
 });
 
 test('a settings card keeps its children inside and lays out its tables by its own width', () => {
@@ -84,11 +85,10 @@ test('a popover is never wider than the window, and a test’s branch line wraps
   assert.match(e2e, /@media \(max-width: 760px\) \{[^@]*\.e2e-rrow-side \{\s*flex: 1 1 100%;\s*justify-content: flex-start;\s*min-width: 0;/);
 });
 
-test('an inline-edited value with no spaces, like an address in a title, breaks inside its box', () => {
-  const edit = rule(app, '.inline-edit');
-  assert.match(edit, /overflow-wrap: break-word;/);
-  // `anywhere` would let a table squeeze a column of inline-edited names to one letter.
-  assert.doesNotMatch(edit, /anywhere/);
+test('an issue title with no spaces, like a pasted address, breaks inside its column', () => {
+  assert.match(rule(app, '.issue-title'), /overflow-wrap: break-word;/);
+  // Not on every inline edit: in a table it would let a column of names squeeze to one letter.
+  assert.doesNotMatch(rule(app, '.inline-edit'), /overflow-wrap/);
 });
 
 test('a settings card puts its tables, also those in a fragment, in a box that scrolls sideways', () => {
