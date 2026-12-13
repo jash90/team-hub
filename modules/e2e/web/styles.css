@@ -3484,3 +3484,8 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
   align-items: center;
   gap: 8px;
 }
+
+/* A host key's fingerprint is one long word: on a phone it breaks rather than run past the card. */
+.e2e-storage-node .mono {
+  overflow-wrap: anywhere;
+}
