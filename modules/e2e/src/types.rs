@@ -1841,3 +1841,48 @@ pub struct E2eStorageNodeCheck {
     pub error: Option<String>,
     pub free_bytes: Option<i64>,
 }
+
+/// What one file of a test run, and the files of one run together, may take wherever a project sets
+/// nothing of its own: the instance's defaults, which its operator sets (`limits.rs`). 200 MB and
+/// 2 GB until then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eStorageDefaults {
+    pub max_file_bytes: i64,
+    pub max_run_bytes: i64,
+}
+
+/// What a runner is handed with a job (`artifactLimits`): the most one file of the run, and all its
+/// files together, may take in the job's project, so that it leaves out what the server would refuse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eArtifactLimits {
+    pub max_file_bytes: i64,
+    pub max_run_bytes: i64,
+}
+
+/// One project as the instance's operator and its organization's owners see its storage: its key and
+/// name, what its files (test run files and test files) take, and its own limits. `None`: none of
+/// its own, so its organization's quota alone, and the instance's defaults per file and per run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eProjectStorage {
+    pub key: String,
+    pub name: String,
+    pub used_bytes: i64,
+    pub quota_bytes: Option<i64>,
+    pub max_file_bytes: Option<i64>,
+    pub max_run_bytes: Option<i64>,
+}
+
+/// The projects of one organization with their storage, by key, and the instance's defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct E2eProjectsStorage {
+    pub defaults: E2eStorageDefaults,
+    pub projects: Vec<E2eProjectStorage>,
+}

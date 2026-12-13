@@ -9,6 +9,9 @@
 //! - The instance keeps free disk for the database (`TEAM_HUB_DISK_RESERVE`, 2 GB): once less than
 //!   that would be left on the disk of the data directory, every upload is refused with 507,
 //!   whatever the quotas say, so that the database can go on writing.
+//! - Inside an organization the operator may also limit each project, and what one file of a test
+//!   run and one run take (the e2e module's `limits`): an upload must fit those and the quota, and
+//!   the refusal names the limit that ran out (`quota_full_of` for the quota, with its numbers).
 //!
 //! What an organization uses is a sum of running totals, each kept by triggers on the rows that
 //! name files: the core's for attachments (`org_storage.attachment_bytes`), and one of each module
@@ -38,6 +41,40 @@ pub fn quota_full() -> ApiError {
         "storage_quota",
         "This organization's files have used up its storage quota. Delete files it no longer needs, or ask the instance's operator for more room",
     )
+}
+
+/// The organization's files take all its quota allows, with the numbers: what they take and the
+/// quota. For a refusal that can say them; one made while a body arrives says `quota_full`.
+pub fn quota_full_of(storage: &OrgStorage) -> ApiError {
+    ApiError::new(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "storage_quota",
+        format!(
+            "This organization's files have used up its storage quota of {} ({} used). Delete files it no longer needs, or ask the instance's operator for more room",
+            size_text(storage.quota_bytes),
+            size_text(storage.used_bytes)
+        ),
+    )
+}
+
+/// `bytes` as people read a size, as the web writes it (`bytes.ts`): powers of 1024, in the largest
+/// unit it fills at least once, with at most one decimal and none when it is whole ("200 MB", "1.5 GB").
+pub fn size_text(bytes: i64) -> String {
+    const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
+    let mut value = bytes.max(0) as f64;
+    let mut unit = 0;
+
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+
+    let tenths = (value * 10.0).round() / 10.0;
+
+    match unit == 0 || tenths.fract() == 0.0 {
+        true => format!("{} {}", tenths.round() as i64, UNITS[unit]),
+        false => format!("{tenths:.1} {}", UNITS[unit]),
+    }
 }
 
 /// The disk holds no more than the room kept for the database.
@@ -212,4 +249,20 @@ pub fn recount(app: &App) -> ApiResult<Vec<Id>> {
 
         Ok(wrong)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::size_text;
+
+    #[test]
+    fn a_size_reads_as_the_web_writes_it() {
+        assert_eq!(size_text(0), "0 B");
+        assert_eq!(size_text(1023), "1023 B");
+        assert_eq!(size_text(1024), "1 KB");
+        assert_eq!(size_text(200 * 1024 * 1024), "200 MB");
+        assert_eq!(size_text(2 * 1024 * 1024 * 1024), "2 GB");
+        assert_eq!(size_text(3 * 1024 * 1024 * 1024 / 2), "1.5 GB");
+        assert_eq!(size_text(-5), "0 B");
+    }
 }

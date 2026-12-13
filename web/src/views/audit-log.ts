@@ -11,6 +11,7 @@ export const AUDIT_KINDS: Record<AuditKind, string> = {
   'org.renamed': 'Renamed the organization: {target}',
   'org.founded': 'Founded the organization: {target}',
   'org.quota_changed': 'Changed the storage quota: {target}',
+  'storage.defaults_changed': 'Changed the limits per file and per run of test run files for the whole instance',
   'org.exported': 'Asked for an archive of the organization’s data',
   'org.deletion_requested': 'Asked to delete the organization: {target}',
   'org.deletion_cancelled': 'Kept the organization instead of deleting it: {target}',
@@ -61,6 +62,7 @@ export const AUDIT_KINDS: Record<AuditKind, string> = {
   'project.member_removed': 'Removed from the project: {target}',
   'project.transitions_changed': 'Changed the transitions of the workflow',
   'project.module_switched': 'Switched a module in the project: {target}',
+  'project.storage_limits_changed': 'Changed the storage limits of a project: {target}',
 };
 
 /** The groups of kinds the log can be narrowed to: a group is the part of a kind before its dot. */
@@ -76,6 +78,7 @@ export const AUDIT_GROUPS: { value: string; label: string }[] = [
   { value: 'atlassian', label: 'Atlassian' },
   { value: 'github', label: 'GitHub' },
   { value: 'module', label: 'Modules' },
+  { value: 'storage', label: 'Storage' },
   { value: 'project', label: 'Projects' },
 ];
 
@@ -156,6 +159,9 @@ export function auditDetails(entry: AuditEntry): string[] {
     } else if (key === 'quota' && isChange(value)) {
       // Bytes, or none for the instance's default.
       lines.push(`${t('Quota')}: ${quota(value.from)} → ${quota(value.to)}`);
+    } else if ((key === 'maxFile' || key === 'maxRun') && isChange(value)) {
+      // What one file of a test run, or one run, may take: bytes, or none for the instance's default.
+      lines.push(`${key === 'maxFile' ? t('Limit per file') : t('Limit per run')}: ${quota(value.from)} → ${quota(value.to)}`);
     } else if (key === 'deleteAfter' && typeof value === 'string') {
       lines.push(`${t('To be deleted after')}: ${formatDateTime(value)}`);
     } else if (key === 'enabled' && typeof value === 'boolean') {

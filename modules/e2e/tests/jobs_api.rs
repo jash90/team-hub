@@ -955,6 +955,24 @@ async fn an_artifact_and_a_run_have_a_size_limit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_claimed_job_hands_its_runner_the_limits_on_the_runs_files() {
+    let Hub { admin, dev, runner, .. } = hub().await;
+
+    // Today's fixed values, until the operator sets others.
+    dev.post("/projects/WEB/jobs", json!({})).await;
+    let claimed = runner.post("/jobs/claim", claim_body()).await;
+    assert_eq!(claimed["artifactLimits"], json!({ "maxFileBytes": artifacts::MAX_ARTIFACT_BYTES, "maxRunBytes": artifacts::MAX_RUN_BYTES }));
+
+    // The instance's defaults, and over them what the operator set for the project.
+    admin.put_json("/admin/limits", json!({ "maxFileBytes": 1000, "maxRunBytes": 5000 })).await;
+    dev.post("/projects/WEB/jobs", json!({})).await;
+    assert_eq!(runner.post("/jobs/claim", claim_body()).await["artifactLimits"], json!({ "maxFileBytes": 1000, "maxRunBytes": 5000 }));
+    admin.put_json("/admin/orgs/1/projects/WEB/limits", json!({ "maxRunBytes": 3000 })).await;
+    dev.post("/projects/WEB/jobs", json!({})).await;
+    assert_eq!(runner.post("/jobs/claim", claim_body()).await["artifactLimits"], json!({ "maxFileBytes": 1000, "maxRunBytes": 3000 }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn artifacts_are_served_whole_or_by_range_with_safe_headers() {
     let hub = hub().await;
     let Hub { runner, viewer, .. } = &hub;

@@ -694,6 +694,7 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
                  SELECT (SELECT min(id) FROM e2e_job WHERE project_id = {project}), id, name, size, sha256 FROM e2e_test_file WHERE project_id = {project};
              INSERT INTO e2e_scenario_run_check (job_id, expected_file_id, expected_name, expected_sha256, expected_stored, download_position)
                  SELECT (SELECT min(id) FROM e2e_job WHERE project_id = {project}), id, name, sha256, stored, 1 FROM e2e_test_file WHERE project_id = {project};
+             INSERT INTO e2e_project_limit (project_id, quota_bytes) VALUES ({project}, 1000);
              INSERT INTO e2e_runner (org_id, id, user_id, name, last_seen_at) VALUES ({org}, 'runner-{tag}', {user}, 'r', {at});"
         ),
     );

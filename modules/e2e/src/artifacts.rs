@@ -27,7 +27,7 @@ use http_body_util::BodyExt;
 use hub_app::access::project_access_by_id;
 use hub_app::auth::random_token;
 use hub_app::db::{query_all, query_one};
-use hub_app::services::{orgs, retention, storage};
+use hub_app::services::{retention, storage};
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -38,7 +38,10 @@ use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
 use crate::jobs::heard_for_run;
+use crate::limits;
 
+/// What one artifact, and the artifacts of one run together, may take until the instance's operator
+/// sets other defaults or limits for a project (`limits`).
 pub const MAX_ARTIFACT_BYTES: u64 = 200 * 1024 * 1024;
 pub const MAX_RUN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_PATH_CHARS: usize = 500;
@@ -102,10 +105,6 @@ pub fn run_folder(run_id: Id) -> PathBuf {
     FilePath::new("e2e-artifacts").join(run_id.to_string())
 }
 
-fn too_large(message: impl Into<String>) -> ApiError {
-    ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "too_large", message)
-}
-
 /// The path as the report names it: relative, with `/` between its parts. It is a name to
 /// match the report by and never a place on this machine's disk, but one that points out of
 /// its folder is refused all the same, so that nothing downstream can be fooled by it.
@@ -143,9 +142,9 @@ struct Uploaded {
     id: Id,
 }
 
-/// Writes the request body to `file`, stopping as soon as it is larger than an artifact may be, or
-/// than the `room` left in the organization's storage quota.
-async fn receive(body: Body, file: &FilePath, room: u64) -> ApiResult<u64> {
+/// Writes the request body to `file`, stopping as soon as it passes one of the `caps` it was given
+/// room for (`limits::artifact_caps`), with the refusal that names it.
+async fn receive(body: Body, file: &FilePath, caps: &[limits::Cap]) -> ApiResult<u64> {
     let mut body = body;
     let mut out = tokio::fs::File::create(file).await?;
     let mut size: u64 = 0;
@@ -155,12 +154,8 @@ async fn receive(body: Body, file: &FilePath, room: u64) -> ApiResult<u64> {
         let Ok(bytes) = frame.into_data() else { continue };
         size += bytes.len() as u64;
 
-        if size > MAX_ARTIFACT_BYTES {
-            return Err(too_large("An artifact can be at most 200 MB"));
-        }
-
-        if size > room {
-            return Err(storage::quota_full());
+        if let Some(refusal) = limits::refusal(caps, size) {
+            return Err(refusal);
         }
 
         out.write_all(&bytes).await?;
@@ -174,7 +169,7 @@ async fn receive(body: Body, file: &FilePath, room: u64) -> ApiResult<u64> {
 /// Records a received file as the run's artifact at `path`, in place of an earlier upload
 /// of the same path. Returns the new artifact's id and the file the earlier one leaves behind.
 /// The file is on disk by now: it is refused, and the caller removes it, when it took the disk
-/// below the room kept for the database or would take the organization past its quota, with what
+/// below the room kept for the database or would pass one of the limits on it (`limits`), with what
 /// the earlier upload of the path took given back.
 fn record(app: &App, user: &AuthUser, run_id: Id, path: &str, stored: &str, size: u64) -> ApiResult<(Id, Option<PathBuf>)> {
     storage::check_disk(&app.config, 0)?;
@@ -190,13 +185,8 @@ fn record(app: &App, user: &AuthUser, run_id: Id, path: &str, stored: &str, size
             tx.execute("DELETE FROM e2e_artifact WHERE id = ?1", [id])?;
         }
 
-        let held: i64 = tx.query_row("SELECT coalesce(sum(size), 0) FROM e2e_artifact WHERE run_id = ?1", [run_id], |row| row.get(0))?;
-
-        if held as u64 + size > MAX_RUN_BYTES {
-            return Err(too_large("The artifacts of one run can take at most 2 GB together"));
-        }
-
-        storage::check_quota(tx, app, orgs::project_org(tx, project_id)?, size)?;
+        let limits = limits::for_project(tx, project_id)?;
+        limits::check(&limits::artifact_caps(tx, app, &limits, run_id, 0)?, size)?;
 
         tx.execute(
             "INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -224,15 +214,11 @@ async fn upload(
     let path = checked_path(named.path.as_deref().unwrap_or(""))?;
     let declared = headers.get(CONTENT_LENGTH).and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<u64>().ok());
 
-    if declared.is_some_and(|size| size > MAX_ARTIFACT_BYTES) {
-        return Err(too_large("An artifact can be at most 200 MB"));
-    }
-
-    // Whether the caller may post to the run, and whether the disk and the organization's quota
-    // have room for what the body says it holds, is settled before a byte is taken; the runner
-    // behind the run is heard from now, since a large file takes a while to arrive. An earlier
-    // upload of the same path gives its bytes back once this one replaces it.
-    let room = app
+    // Whether the caller may post to the run, and whether the disk and every limit on the file have
+    // room for what the body says it holds, is settled before a byte is taken; the runner behind the
+    // run is heard from now, since a large file takes a while to arrive. An earlier upload of the
+    // same path gives its bytes back once this one replaces it.
+    let caps = app
         .run({
             let user = user.clone();
             let path = path.clone();
@@ -242,15 +228,15 @@ async fn upload(
                     let project_id = writable_run(tx, &user, run_id)?;
                     heard_for_run(tx, run_id)?;
 
-                    let org_id = orgs::project_org(tx, project_id)?;
                     let replaced: i64 =
                         tx.query_row("SELECT coalesce(sum(size), 0) FROM e2e_artifact WHERE run_id = ?1 AND path = ?2", (run_id, &path), |row| row.get(0))?;
                     let replaced = u64::try_from(replaced).unwrap_or(0);
 
                     storage::check_disk(&app.config, declared.unwrap_or(0))?;
-                    storage::check_quota(tx, app, org_id, declared.unwrap_or(0).saturating_sub(replaced))?;
+                    let caps = limits::artifact_caps(tx, app, &limits::for_project(tx, project_id)?, run_id, replaced)?;
+                    limits::check(&caps, declared.unwrap_or(0))?;
 
-                    Ok(storage::room(tx, app, org_id)?.saturating_add(replaced))
+                    Ok(caps)
                 })
             }
         })
@@ -262,7 +248,7 @@ async fn upload(
     // The name on disk is made here; nothing of the client's path reaches the file system.
     let stored = random_token()?[..24].to_string();
     let file = directory.join(&stored);
-    let received = receive(body, &file, room).await;
+    let received = receive(body, &file, &caps).await;
     let recorded = match received {
         Ok(size) => app.run(move |app| record(app, &user, run_id, &path, &stored, size)).await,
         Err(error) => Err(error),

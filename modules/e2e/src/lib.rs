@@ -16,6 +16,7 @@ pub mod jobs;
 pub mod library;
 pub mod library_scenarios;
 pub mod library_test;
+pub mod limits;
 pub mod metrics;
 pub mod model;
 pub mod node_transfer;
@@ -201,7 +202,7 @@ impl Module for E2eModule {
             OrgTable::rows("e2e_scenario", format!("SELECT * FROM e2e_scenario WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
             OrgTable::rows("e2e_job_file", format!("SELECT * FROM e2e_job_file WHERE job_id IN (SELECT id FROM e2e_job WHERE project_id IN ({ORG_PROJECTS}))")),
             // The files of test runs stay out of the archive; what they were does not.
-            OrgTable::rows("e2e_artifact", format!("SELECT id, run_id, path, kind, size, created_at, org_id FROM e2e_artifact WHERE run_id IN ({runs})")),
+            OrgTable::rows("e2e_artifact", format!("SELECT id, run_id, path, kind, size, created_at, org_id, project_id FROM e2e_artifact WHERE run_id IN ({runs})")),
             OrgTable::rows("e2e_artifact_removed", format!("SELECT * FROM e2e_artifact_removed WHERE run_id IN ({runs})")),
             OrgTable::rows("e2e_finding_issue", format!("SELECT * FROM e2e_finding_issue WHERE run_id IN ({runs})")),
             OrgTable::of_projects("e2e_catalog"),
@@ -243,6 +244,8 @@ impl Module for E2eModule {
             OrgTable::left("e2e_storage_node", "the instance operator's storage nodes"),
             OrgTable::left("e2e_org_storage_node", "which storage node the instance's operator chose for the organization's recordings"),
             OrgTable::left("e2e_storage_node_removal", "files on storage nodes whose rows are gone, waiting to be removed there"),
+            OrgTable::of_projects("e2e_project_storage"),
+            OrgTable::of_projects("e2e_project_limit"),
         ]
     }
 
@@ -348,10 +351,11 @@ impl Module for E2eModule {
         Ok(query_one(connection, "SELECT used_bytes FROM e2e_storage WHERE org_id = ?1", [org_id], |row| row.get(0))?.unwrap_or(0))
     }
 
-    /// Counts that total again from the rows of `e2e_artifact` and `e2e_test_file`.
+    /// Counts that total again from the rows of `e2e_artifact` and `e2e_test_file`, and each
+    /// project's (`limits::recount_projects`).
     fn recount_stored_bytes(&self, connection: &Connection) -> ApiResult<Vec<Id>> {
         let total = "((SELECT coalesce(sum(size), 0) FROM e2e_artifact a WHERE a.org_id = o.id) + (SELECT coalesce(sum(size), 0) FROM e2e_test_file f WHERE f.org_id = o.id))";
-        let wrong = query_all(
+        let mut wrong: Vec<Id> = query_all(
             connection,
             &format!("SELECT o.id FROM organization o LEFT JOIN e2e_storage s ON s.org_id = o.id WHERE coalesce(s.used_bytes, 0) != {total} ORDER BY o.id"),
             [],
@@ -362,6 +366,10 @@ impl Module for E2eModule {
             &format!("INSERT INTO e2e_storage (org_id, used_bytes) SELECT o.id, {total} FROM organization o WHERE true ON CONFLICT (org_id) DO UPDATE SET used_bytes = excluded.used_bytes"),
             [],
         )?;
+
+        wrong.extend(limits::recount_projects(connection)?);
+        wrong.sort_unstable();
+        wrong.dedup();
 
         Ok(wrong)
     }

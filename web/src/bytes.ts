@@ -7,6 +7,7 @@
 
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'] as const;
 const GB = 1024 ** 3;
+const MB = 1024 ** 2;
 
 /** `bytes` in the largest unit it fills at least once, with at most one decimal: "1.5 GB". */
 export function formatBytes(bytes: number, locale = 'en-GB'): string {
@@ -28,18 +29,44 @@ export function bytesToGb(bytes: number): string {
   return String(Math.round((bytes / GB) * 100) / 100);
 }
 
-/**
- * What a person typed into a field of gigabytes, in bytes: a number of 0 or more, with a dot or
- * a comma before the decimals. `null` when it is not one.
- */
-export function gbToBytes(text: string): number | null {
+/** Bytes as whole megabytes with at most two decimals, for a field that asks for megabytes. */
+export function bytesToMb(bytes: number): string {
+  return String(Math.round((bytes / MB) * 100) / 100);
+}
+
+function unitsToBytes(text: string, unit: number): number | null {
   const trimmed = text.trim().replace(',', '.');
 
   if (!/^\d+(\.\d+)?$/.test(trimmed)) {
     return null;
   }
 
-  return Math.round(Number(trimmed) * GB);
+  return Math.round(Number(trimmed) * unit);
+}
+
+/**
+ * What a person typed into a field of gigabytes, in bytes: a number of 0 or more, with a dot or
+ * a comma before the decimals. `null` when it is not one.
+ */
+export function gbToBytes(text: string): number | null {
+  return unitsToBytes(text, GB);
+}
+
+/** The same for a field of megabytes. */
+export function mbToBytes(text: string): number | null {
+  return unitsToBytes(text, MB);
+}
+
+/**
+ * A limit a person may leave empty (a project's limits): `null` for an empty field, which means
+ * none of its own, the bytes of a number, `undefined` for anything else, which cannot be saved.
+ */
+export function optionalBytes(text: string, toBytes: (text: string) => number | null): number | null | undefined {
+  if (text.trim() === '') {
+    return null;
+  }
+
+  return toBytes(text) ?? undefined;
 }
 
 /**
