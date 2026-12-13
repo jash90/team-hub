@@ -810,7 +810,6 @@ export const pl: Record<string, string> = {
   'Switched a module for this organization: {target}': 'Przełączono moduł dla tej organizacji: {target}',
   'Changed what the organization’s AI may do: {target}': 'Zmieniono, co może AI organizacji: {target}',
   // limits set by the instance's operator
-  Limits: 'Limity',
   'Agent runs at once': 'Zlecenia agentów naraz',
   'How many runs the server’s own agent carries out at the same time, for every organization together.':
     'Ile zleceń własny agent serwera wykonuje jednocześnie, łącznie dla wszystkich organizacji.',

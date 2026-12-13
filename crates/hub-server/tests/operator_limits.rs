@@ -365,6 +365,42 @@ async fn a_module_switched_off_for_the_administrators_own_organization_keeps_its
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_e2e_modules_storage_nodes_and_limits_stay_the_administrators_with_e2e_off_in_their_own_organization() {
+    let Scene { mut admin, mut olga, .. } = scene().await;
+    admin.post("/api/projects", json!({ "key": "OPS", "name": "Operations" })).await;
+    let (mut mike, _) = admin.member("Mike Member", "mike@example.com").await;
+    admin.put("/api/admin/orgs/1/modules/e2e", json!({ "enabled": false })).await;
+    let boot = admin.get("/api/bootstrap").await;
+    assert_eq!(boot["modules"].as_array().unwrap().iter().find(|module| module["id"] == "e2e").unwrap()["offInOrg"], true);
+
+    // The storage nodes, the instance's defaults and every organization's project limits.
+    assert!(admin.get("/api/m/e2e/admin/storage-nodes").await["nodes"].is_array());
+    admin.put("/api/m/e2e/admin/storage-nodes/default", json!({ "nodeId": null })).await;
+    let defaults = admin.put("/api/m/e2e/admin/limits", json!({ "maxFileBytes": 1_000_000, "maxRunBytes": 5_000_000 })).await;
+    assert_eq!(defaults, json!({ "maxFileBytes": 1_000_000, "maxRunBytes": 5_000_000 }));
+    assert_eq!(admin.get("/api/m/e2e/admin/orgs/1/projects").await["projects"][0]["key"], "OPS");
+    assert_eq!(admin.get("/api/m/e2e/admin/orgs/2/projects").await["projects"][0]["key"], "OTH");
+    let limited = admin.put("/api/m/e2e/admin/orgs/1/projects/OPS/limits", json!({ "quotaBytes": 2_000_000 })).await;
+    assert_eq!(limited["quotaBytes"], 2_000_000);
+    admin.put("/api/m/e2e/admin/orgs/2/projects/OTH/limits", json!({ "maxFileBytes": 500_000 })).await;
+
+    // What is the organization's own stays gone for it, the administrator included.
+    assert_eq!(admin.refused(Method::GET, "/api/m/e2e/org/storage", None).await, StatusCode::NOT_FOUND);
+    assert_eq!(admin.refused(Method::GET, "/api/m/e2e/projects/OPS/jobs", None).await, StatusCode::NOT_FOUND);
+
+    // Nobody else gets the administrator's: 404 where e2e is off, 403 where it is on.
+    for path in ["/api/m/e2e/admin/storage-nodes", "/api/m/e2e/admin/limits", "/api/m/e2e/admin/orgs/1/projects"] {
+        assert_eq!(mike.refused(Method::GET, path, None).await, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(olga.refused(Method::GET, path, None).await, StatusCode::FORBIDDEN, "{path}");
+    }
+    assert_eq!(olga.refused(Method::PUT, "/api/m/e2e/admin/orgs/2/projects/OTH/limits", Some(json!({ "quotaBytes": null }))).await, StatusCode::FORBIDDEN);
+
+    // Switched off for the instance, they are gone for the administrator too.
+    admin.put("/api/admin/modules/e2e", json!({ "enabled": false })).await;
+    assert_eq!(admin.refused(Method::GET, "/api/m/e2e/admin/storage-nodes", None).await, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn every_change_of_an_organizations_limits_is_in_its_log_by_the_administrator_of_the_instance() {
     let Scene { app, mut admin, .. } = scene().await;
     let before = (log(&app, 1).len(), log(&app, 2).len());

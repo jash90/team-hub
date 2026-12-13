@@ -9,7 +9,7 @@ import type { OrgStorage } from '../bindings/OrgStorage.ts';
 import { bytesToGb, bytesToMb, changesQuota, gbToBytes, mbToBytes, optionalBytes, share } from '../bytes.ts';
 import { Button, ErrorNote, ProgressBar, SettingsCard, SkeletonRows, Tag, useBusy } from '../components/ui.tsx';
 import { formatDateTime, formatSize, t } from '../i18n/index.ts';
-import { useModules, type StorageColumn } from '../modules.ts';
+import { useInstanceModules, type StorageColumn } from '../modules.ts';
 import { useRemote, useSession } from '../session.tsx';
 
 /** "1.2 GB of 5 GB", with the bar that shows it. */
@@ -107,7 +107,8 @@ function OwnProjectsStorage() {
  * and the cards of modules (the e2e module's storage nodes), inside the modules' providers.
  */
 export function InstanceStorageTab() {
-  const parts = useModules().flatMap((module) => (module.instanceStorage ? [module.instanceStorage] : []));
+  // Even a module switched off for the operator's own organization: these are the instance's.
+  const parts = useInstanceModules().flatMap((module) => (module.instanceStorage ? [module.instanceStorage] : []));
   const columns = parts.flatMap((part) => (part.column ? [part.column] : []));
   const content = (
     <>
@@ -125,7 +126,7 @@ export function InstanceStorageTab() {
 export function InstanceStorageCard({ columns = [] }: { columns?: StorageColumn[] }) {
   const storage = useRemote(() => api.get<InstanceStorage>('/api/admin/orgs'), []);
   const data = storage.data;
-  const projects = useSession().moduleEnabled('e2e');
+  const projects = useSession().moduleOnInstance('e2e');
 
   return (
     <SettingsCard
