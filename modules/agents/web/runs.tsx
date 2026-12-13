@@ -24,7 +24,7 @@ import { Icon } from '@/components/icon.tsx';
 import { IssueKey, PRIORITIES } from '@/components/issue-bits.tsx';
 import { Markdown } from '@/components/markdown.tsx';
 import { ProjectRepositoryPicker } from '@/components/project-repository-picker.tsx';
-import { Avatar, Button, Dialog, ErrorNote, Field, Picker, SkeletonRows, SkeletonText, Spinner, Tag, useBusy } from '@/components/ui.tsx';
+import { Avatar, Button, Dialog, ErrorNote, Field, Picker, SkeletonRows, SkeletonText, Tag, Working, useBusy } from '@/components/ui.tsx';
 import { currentLanguage, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
@@ -784,9 +784,7 @@ function ProposalCard({ proposal, projectKey, canDecide, runnerInteractive, onDe
         <>
           <ProposalResult proposal={proposal} />
           {underway && (
-            <p className="muted agents-underway">
-              <Spinner /> {t('Approved. The runner does it on its next round and reports back here.')}
-            </p>
+            <Working className="agents-underway" label={t('Approved. The runner does it on its next round and reports back here.')} />
           )}
         </>
       )}

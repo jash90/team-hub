@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
-import { Button, ErrorNote, Field, Spinner } from '@web/components/ui.tsx';
+import { Button, ErrorNote, Field, SkeletonForm } from '@web/components/ui.tsx';
 import { t } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
 import type { ConnectionStatus } from '../bindings/ConnectionStatus.ts';
@@ -36,8 +36,8 @@ function Pairing({ pairing, onCancel }: { pairing: PairingView; onCancel: () => 
         <p className="muted">{inApp ? t('Sign in to {server} on the right, then confirm that the page shows this code.', { server: pairing.serverUrl }) : t('Sign in to {server} in the tab that opened, then confirm that the page shows this code.', { server: pairing.serverUrl })}</p>
         <p className="desk-pair-code">{grouped(pairing.code)}</p>
         <p className="muted">{t('Your password stays between you and the server: the app never sees it. Once you confirm, the server hands the app a token of its own, which is kept in the keychain of this computer.')}</p>
-        <div className="desk-pair-waiting">
-          <Spinner />
+        <div className="desk-pair-waiting" role="status">
+          <span className="pulse-dot" aria-hidden="true" />
           <span className="muted">{t('Waiting for you to confirm…')}</span>
         </div>
         <div>
@@ -45,7 +45,7 @@ function Pairing({ pairing, onCancel }: { pairing: PairingView; onCancel: () => 
         </div>
       </aside>
       <div className="desk-web desk-pair-web" ref={slot}>
-        {failure ? <ErrorNote message={failure} /> : inApp ? <Spinner /> : <p className="muted">{t('The page is open in a tab of your browser.')}</p>}
+        {failure ? <ErrorNote message={failure} /> : inApp ? <SkeletonForm fields={2} /> : <p className="muted">{t('The page is open in a tab of your browser.')}</p>}
       </div>
     </div>
   );

@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { Icon } from '@web/components/icon.tsx';
-import { Button, ErrorNote, Spinner, Tag, Toaster, toast } from '@web/components/ui.tsx';
+import { Button, ErrorNote, Skeleton, SkeletonGroup, SkeletonPage, Tag, Toaster, toast } from '@web/components/ui.tsx';
 import { t } from '@web/i18n/index.ts';
 import { core } from './api.ts';
 import type { ConnectionStatus } from './bindings/ConnectionStatus.ts';
@@ -151,7 +151,13 @@ export function App() {
   }, [refresh]);
 
   if (!status) {
-    return <div className="center-screen">{failure ? <ErrorNote message={failure} /> : <Spinner />}</div>;
+    return failure ? (
+      <div className="center-screen">
+        <ErrorNote message={failure} />
+      </div>
+    ) : (
+      <FrameSkeleton />
+    );
   }
 
   if (!connected) {
@@ -189,5 +195,27 @@ export function App() {
       </div>
       <Toaster />
     </SessionProvider>
+  );
+}
+
+/** The app's frame while the core is first asked how things stand: the tab bar over a page. */
+function FrameSkeleton() {
+  return (
+    <SkeletonGroup className="desk-shell">
+      <header className="desk-tabbar">
+        <nav className="tabs desk-tabs">
+          {[64, 72, 92].map((width) => (
+            <span key={width} className="tab">
+              <Skeleton width={width} />
+            </span>
+          ))}
+        </nav>
+      </header>
+      <div className="desk-body">
+        <main className="desk-main">
+          <SkeletonPage />
+        </main>
+      </div>
+    </SkeletonGroup>
   );
 }

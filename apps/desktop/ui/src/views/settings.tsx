@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import { Button, ConfirmDialog, ErrorNote, Field, Spinner, Tag, useBusy } from '@web/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, Field, SkeletonForm, Tag, useBusy } from '@web/components/ui.tsx';
 import { currentLanguage, setLanguage, t, timeAgo } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
 import { openExternal, web } from '../bridge.ts';
@@ -168,8 +168,8 @@ function CodexSignIn() {
       </p>
       {!view.available && <p className="muted">{codexUnavailable(view)}</p>}
       {view.signingIn ? (
-        <div className="list-row">
-          <Spinner />
+        <div className="list-row" role="status">
+          <span className="pulse-dot" aria-hidden="true" />
           <span>{t('Finish signing in in your browser.')}</span>
           {view.url && (
             <Button size="sm" onClick={() => void openExternal(view.url as string)}>
@@ -220,7 +220,7 @@ export function SettingsView({ onStatus }: { onStatus: (status: ConnectionStatus
   useEffect(() => setDraft(loaded.data), [loaded.data]);
 
   if (!draft) {
-    return loaded.error ? <ErrorNote message={loaded.error} /> : <Spinner />;
+    return loaded.error ? <ErrorNote message={loaded.error} /> : <SkeletonForm fields={4} />;
   }
 
   const change = <K extends keyof Settings>(name: K, value: Settings[K]) => setDraft({ ...draft, [name]: value });

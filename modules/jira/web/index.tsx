@@ -23,7 +23,7 @@ import type { StatusCategory } from '@/bindings/StatusCategory.ts';
 import type { TypeLevel } from '@/bindings/TypeLevel.ts';
 import { Icon } from '@/components/icon.tsx';
 import { PRIORITIES } from '@/components/issue-bits.tsx';
-import { Button, ConfirmDialog, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, Spinner, Tag, toast, useBusy } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, SkeletonGroup, SkeletonTable, SkeletonText, Tag, toast, useBusy } from '@/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import type { WebModule } from '@/modules.ts';
@@ -474,6 +474,18 @@ function TestResult({ result }: { result: JiraTestResult }) {
 
 // ---------- import from Jira ----------
 
+/** The list of Jira's projects while Jira is asked for it: the table's shape, and what is going on, since Jira can take a while. */
+function AskingJira() {
+  return (
+    <SkeletonGroup label={t('Asking Jira…')}>
+      <p className="muted" aria-hidden="true">
+        {t('Asking Jira…')}
+      </p>
+      <SkeletonTable rows={4} columns={4} />
+    </SkeletonGroup>
+  );
+}
+
 /** Jira's projects, each with the button that reads what it consists of. */
 function RemoteProjects({ projects, selected, choosing, onChoose }: { projects: JiraRemoteProject[]; selected: string | null; choosing: string | null; onChoose: (key: string) => void }) {
   if (projects.length === 0) {
@@ -597,7 +609,7 @@ function FromJira({ blocked, onStarted }: { blocked: boolean; onStarted: (job: J
         </Button>
       }
     >
-      {busy && !projects && <Spinner label={t('Asking Jira…')} />}
+      {busy && !projects && <AskingJira />}
       {projects && <RemoteProjects projects={projects} selected={preview?.projectKey ?? null} choosing={choosing} onChoose={(key) => void run(() => choose(key))} />}
 
       {preview && mapping && (
@@ -627,7 +639,7 @@ function NewFromJira({ onClose }: { onClose: () => void }) {
   const settings = useRemote(() => api.get<JiraSettings>(`${BASE}/settings`), []);
 
   if (!settings.data) {
-    return settings.error ? <ErrorNote message={settings.error} /> : <Spinner label={t('Asking Jira…')} />;
+    return settings.error ? <ErrorNote message={settings.error} /> : <SkeletonText lines={2} label={t('Asking Jira…')} />;
   }
 
   if (!settings.data.configured) {
@@ -663,7 +675,7 @@ function NewFromJiraProject({ onClose }: { onClose: () => void }) {
 
   return (
     <div className="jira-new">
-      {!projects.data && (projects.error ? <ErrorNote message={projects.error} /> : <Spinner label={t('Asking Jira…')} />)}
+      {!projects.data && (projects.error ? <ErrorNote message={projects.error} /> : <AskingJira />)}
       {projects.data && (
         <RemoteProjects
           projects={projects.data}

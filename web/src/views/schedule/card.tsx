@@ -72,7 +72,7 @@ function Outcome({ task, now }: { task: ScheduledTask; now: Date }) {
     <div className="task-outcome">
       {task.state === 'running' && (
         <p className="task-running">
-          <span className="spinner" />
+          <span className="pulse-dot" aria-hidden="true" />
           <span>
             {t('Running…')} {task.progress && <span>{translateServer(task.progress)} </span>}
             <span className="muted">{t('started {when}', { when: timeAgo(task.lastStartedAt) })}</span>

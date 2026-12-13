@@ -7,7 +7,7 @@ import type { GithubPrConversation } from '@/bindings/GithubPrConversation.ts';
 import type { GithubPrConversationEntry } from '@/bindings/GithubPrConversationEntry.ts';
 import type { ReviewEvent } from '@/bindings/ReviewEvent.ts';
 import { Markdown } from '@/components/markdown.tsx';
-import { Button, Spinner, Tag, useBusy } from '@/components/ui.tsx';
+import { Button, Skeleton, SkeletonGroup, SkeletonText, Tag, useBusy } from '@/components/ui.tsx';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
@@ -43,7 +43,18 @@ export function PullConversation({ pr, headSha, onReviewed }: { pr: GithubPr; he
       {conversation.error && !data ? (
         unread(conversation.error)
       ) : !data ? (
-        <Spinner />
+        <SkeletonGroup>
+          {[2, 3].map((lines) => (
+            <article key={lines} className="pr-said">
+              <header className="pr-said-head">
+                <Skeleton width={20} height={20} round />
+                <Skeleton width={110} />
+                <Skeleton width={56} />
+              </header>
+              <SkeletonText lines={lines} />
+            </article>
+          ))}
+        </SkeletonGroup>
       ) : (
         <>
           {data.error && unread(data.error)}

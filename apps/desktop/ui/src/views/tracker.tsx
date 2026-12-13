@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
-import { Button, ErrorNote, Spinner } from '@web/components/ui.tsx';
+import { Button, ErrorNote, SkeletonPage } from '@web/components/ui.tsx';
 import { t } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
 import { inApp, openExternal, web } from '../bridge.ts';
@@ -75,7 +75,7 @@ export function TrackerView() {
 
   return (
     <div className="desk-web" ref={slot}>
-      {failure ? <ErrorNote message={failure} /> : <Spinner />}
+      {failure ? <ErrorNote message={failure} /> : <SkeletonPage />}
     </div>
   );
 }

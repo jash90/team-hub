@@ -2,7 +2,7 @@
 // would go out and does nothing until the person clicks.
 import { useState } from 'react';
 
-import { Button, Dialog, ErrorNote, Field, Spinner, toast, useBusy } from '@web/components/ui.tsx';
+import { Button, Dialog, ErrorNote, Field, SkeletonForm, SkeletonText, toast, useBusy } from '@web/components/ui.tsx';
 import { Icon } from '@web/components/icon.tsx';
 import { countOf, t } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
@@ -45,7 +45,7 @@ export function PushDialog({ threadId, onClose }: { threadId: number; onClose: (
         </>
       }
     >
-      {preview.loading && !data && <Spinner label={t('Reading what would be pushed…')} />}
+      {!data && !preview.error && <SkeletonText lines={4} label={t('Reading what would be pushed…')} />}
       {preview.error && <ErrorNote message={preview.error} />}
       {data && (
         <div className="form">
@@ -154,7 +154,7 @@ export function PullRequestDialog({ threadId, onClose }: { threadId: number; onC
 
   return (
     <Dialog title={t('Open a pull request')} onClose={onClose} wide>
-      {preview.loading && !preview.data && <Spinner />}
+      {!preview.data && !preview.error && <SkeletonForm fields={3} />}
       {preview.error && <ErrorNote message={preview.error} />}
       {preview.data && <PullRequestForm preview={preview.data} onClose={onClose} />}
     </Dialog>

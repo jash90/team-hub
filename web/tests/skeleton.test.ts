@@ -190,3 +190,23 @@ test('a page sits in the app frame with its heading bar, and shows rows unless g
   assert.equal(count(board, 'class="skeleton-column"'), 2);
   assert.equal(count(board, 'aria-busy'), 1);
 });
+
+test("the app's frame, while the session is first asked about, says it loads once and shows nothing else", async () => {
+  // The placeholders import the whole `ui.tsx`, whose dialogs listen on the window at load.
+  Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
+  const { AppFrameSkeleton } = await import('../src/views/placeholders.tsx');
+  const html = render(h(AppFrameSkeleton));
+
+  assert.match(html, /^<div class="skeleton-group shell" aria-busy="true"><span class="visually-hidden">Loading…<\/span>/);
+  assert.equal(count(html, 'aria-busy'), 1, html);
+  assert.equal(html.replace(/<[^>]+>/g, ''), 'Loading…', html);
+  assert.ok(['sidebar', 'topbar', 'content'].every((part) => html.includes(`class="${part}"`)), html);
+});
+
+test('work under way is a status with a pulsing dot beside its words, never a wheel', async () => {
+  const { Working } = await import('../src/components/ui/feedback.tsx');
+  const html = render(h(Working, { label: 'The archive is being made.' }));
+
+  assert.equal(html, '<div class="working" role="status"><span class="pulse-dot" aria-hidden="true"></span><span class="muted">The archive is being made.</span></div>');
+  assert.match(render(h(Working, { className: 'agents-underway' })), /^<div class="working agents-underway" role="status">/);
+});

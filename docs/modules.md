@@ -268,14 +268,16 @@ every page waits for: keep a heavy part that only one page needs behind `lazyVie
     project all the same (a knowledge-base space bound to one): the shell then shows that
     project's navigation instead of the last one used.
   - `@/components/ui.tsx`: `Button`, `Dialog`, `ConfirmDialog`, `Picker`, `Menu`, `Popover`,
-    `Tabs`, `Tag`, `Field`, `Empty`, `Spinner`, `ErrorNote`, `ProgressBar`, `Avatar`,
+    `Tabs`, `Tag`, `Field`, `Empty`, `Working`, `ErrorNote`, `ProgressBar`, `Avatar`,
     `InlineEdit`, `SettingsCard`, `attempt()`, `useBusy()`, `toast()`, `copyText()`, and the
     skeleton placeholders for a first load (`Skeleton`, `SkeletonGroup`, `SkeletonText`,
     `SkeletonRows`, `SkeletonCard`, `SkeletonCards`, `SkeletonTable`, `SkeletonForm`, and the
     page-sized `SkeletonPage`, `SkeletonBoard`, `SkeletonDetail`: shown on `!data && !error`,
-    never on `loading`, with an error branch beside them; a spinner stays only for work in
-    progress, a redirect in flight, a labelled wait on a remote service and the app's boot;
-    a page returning early keeps the `.view` / `.view-head` frame its lazy fallback showed, so
+    never on `loading`, with an error branch beside them, and also for the app's boot, a
+    redirect in flight (the shape of where it leads) and a labelled wait on a remote service
+    (its words beside the shape); nothing spins: work in progress with nothing to sketch shows
+    `Working`, a pulsing dot beside its words, and `web/tests/no-spinner.test.ts` keeps the
+    spinner out; a page returning early keeps the `.view` / `.view-head` frame its lazy fallback showed, so
     it does not change shape on the way in). Each lives
     in its own file under `components/ui/`; import them from `ui.tsx`, which is what stays
     stable.

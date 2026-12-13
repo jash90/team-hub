@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 
 import { Icon } from '@web/components/icon.tsx';
-import { Button, Empty, ErrorNote, Spinner, Tag, toast, useBusy } from '@web/components/ui.tsx';
+import { Button, Empty, ErrorNote, Skeleton, SkeletonGroup, SkeletonRows, Tag, toast, useBusy } from '@web/components/ui.tsx';
 import { t } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
 import type { RepoCandidates } from '../bindings/RepoCandidates.ts';
@@ -210,7 +210,19 @@ function ProjectRepos({
       {candidates.map((group) => (
         <Candidates key={group.githubRepo} projectKey={projectKey} candidates={group} onChanged={onChanged} />
       ))}
-      {cloning && <Spinner label={t('Cloning {repo}; a large repository takes a while.', { repo: cloning })} />}
+      {cloning && (
+        <SkeletonGroup label={t('Cloning {repo}; a large repository takes a while.', { repo: cloning })}>
+          <div className="list-row">
+            <Icon name="folder" size={14} />
+            <strong>{cloning}</strong>
+            <Skeleton width={160} />
+            <span className="desk-grow" />
+            <span className="muted" aria-hidden="true">
+              {t('Cloning {repo}; a large repository takes a while.', { repo: cloning })}
+            </span>
+          </div>
+        </SkeletonGroup>
+      )}
       {cloneError && <ErrorNote message={cloneError} />}
       {connected.length === 0 && clones.length === 0 && <p className="muted">{t('No repository is connected to this project on the server. You can still map a clone; its origin is then not checked.')}</p>}
       {check && (
@@ -305,7 +317,7 @@ export function ReposView() {
         }}
       />
       {repos.error && <ErrorNote message={repos.error} />}
-      {!repos.data && !repos.error && <Spinner />}
+      {!repos.data && !repos.error && <SkeletonRows rows={4} />}
       {projects.length === 0 && <Empty icon="folder" title={t('No projects yet')} />}
       {repos.data &&
         projects.map((project) => (

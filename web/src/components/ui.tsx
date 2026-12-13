@@ -7,7 +7,7 @@ export { copyText } from './ui/clipboard.ts';
 export { ConfirmDialog } from './ui/confirm.tsx';
 export { Dialog } from './ui/dialog.tsx';
 export { Drawer } from './ui/drawer.tsx';
-export { Empty, ErrorNote, Spinner } from './ui/feedback.tsx';
+export { Empty, ErrorNote, Working } from './ui/feedback.tsx';
 export { Field } from './ui/field.tsx';
 export { InlineEdit } from './ui/inline-edit.tsx';
 export { Menu, type MenuItem } from './ui/menu.tsx';

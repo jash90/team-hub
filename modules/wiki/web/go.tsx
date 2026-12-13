@@ -4,13 +4,14 @@ import { api } from '@/api.ts';
 import type { WikiSpace } from '@/bindings/WikiSpace.ts';
 import type { WikiTreeNode } from '@/bindings/WikiTreeNode.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, Empty, ErrorNote, Picker, Spinner, Tag } from '@/components/ui.tsx';
+import { Button, Empty, ErrorNote, Picker, Tag } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { Link, navigate, useSearchParams } from '@/router.tsx';
-import { useRemote } from '@/session.tsx';
+import { useRemote, useStored } from '@/session.tsx';
 
 import { NewPageDialog } from './dialogs.tsx';
 import { BASE, fold, pagePath } from './lib.ts';
+import { SpaceSkeleton } from './placeholders.tsx';
 
 type Match = { spaceKey: string; spaceName: string; pageId: number; title: string };
 type Lookup = { title: string; space: WikiSpace | null; spaces: WikiSpace[]; matches: Match[] };
@@ -48,6 +49,7 @@ export function GoView() {
   const found = useRemote(() => lookUp(title, spaceKey), [title, spaceKey]);
   const [target, setTarget] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [treeHidden] = useStored('wiki-tree-hidden', false);
   const only = found.data?.matches.length === 1 ? found.data.matches[0] : null;
 
   useEffect(() => {
@@ -60,8 +62,9 @@ export function GoView() {
     return <ErrorNote message={found.error} />;
   }
 
+  // Most links name one page, which opens in its space: the space's skeleton stands in until then.
   if (!found.data || only) {
-    return <Spinner />;
+    return <SpaceSkeleton treeHidden={treeHidden} />;
   }
 
   const { matches, spaces, space } = found.data;

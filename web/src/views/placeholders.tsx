@@ -2,7 +2,7 @@
 // one while its code arrives (`lazyView`), while its project loads (`ProjectScope`) and while the
 // view fetches its first data, so the page keeps one shape until the content replaces it.
 
-import { Skeleton, SkeletonBoard, SkeletonCards, SkeletonDetail, SkeletonForm, SkeletonPage, SkeletonRows } from '../components/ui.tsx';
+import { Skeleton, SkeletonBoard, SkeletonCards, SkeletonDetail, SkeletonForm, SkeletonGroup, SkeletonPage, SkeletonRows } from '../components/ui.tsx';
 
 /** The board: the heading bar over columns of cards. */
 export function BoardPlaceholder({ columns }: { columns?: number }) {
@@ -58,6 +58,43 @@ export function SettingsPlaceholder() {
     <SkeletonPage className="view-narrow">
       <SkeletonForm fields={4} />
     </SkeletonPage>
+  );
+}
+
+const NAV_WIDTHS = ['62%', '48%', '56%', '40%'];
+
+/**
+ * The app's frame while the first answer about the session is on its way: the navigation at the
+ * side, the bar on top and a page of rows, in the places the real ones take. Most visits are by
+ * somebody signed in, so the frame is theirs; a sign-in form replaces it as a whole.
+ */
+export function AppFrameSkeleton() {
+  return (
+    <SkeletonGroup className="shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <Skeleton width={26} height={26} />
+          <Skeleton width={84} height={14} />
+        </div>
+        <nav className="nav">
+          {NAV_WIDTHS.map((width, index) => (
+            <span key={index} className="nav-link">
+              <Skeleton width={16} height={16} />
+              <Skeleton width={width} />
+            </span>
+          ))}
+        </nav>
+      </aside>
+      <div className="main">
+        <header className="topbar">
+          <Skeleton width={320} height={32} />
+          <Skeleton width={84} height={32} />
+        </header>
+        <main className="content">
+          <SkeletonPage />
+        </main>
+      </div>
+    </SkeletonGroup>
   );
 }
 

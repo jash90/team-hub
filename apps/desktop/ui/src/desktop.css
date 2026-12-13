@@ -830,7 +830,7 @@ h3.desk-pad {
   min-width: 0;
 }
 
-/* The Update and release-page buttons, and the spinner with its line, side by side. */
+/* The Update and release-page buttons, and the pulsing dot with its line, side by side. */
 .desk-update-actions {
   display: flex;
   align-items: center;

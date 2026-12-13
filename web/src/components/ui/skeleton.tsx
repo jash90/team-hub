@@ -1,6 +1,8 @@
 // Placeholders in the shape of what is coming, shown while a page or a section loads for the
-// first time. They stand in for content, not for work: a running import or a submit keeps its
-// spinner.
+// first time: the app's boot, a redirect in flight (the shape of where it leads) and a wait on
+// Jira or Confluence (with its words beside the shape) included. Nothing in the app spins.
+// Work under way with nothing to sketch yet (an archive being made, a task running) shows
+// `Working`, a pulsing dot beside its words; a button busy with a submit says so in its label.
 //
 // Show them on `!remote.data && !remote.error`, never on `remote.loading`: `useRemote` keeps the
 // old data while it reloads (a live event, a write), and `loading` is true then too, so keying

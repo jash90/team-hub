@@ -2,11 +2,17 @@ import type { ReactNode } from 'react';
 
 import { Icon, type IconName } from '../icon.tsx';
 
-export function Spinner({ label }: { label?: string }) {
+/**
+ * Work that is under way and has nothing to sketch yet (an archive being made, a task running, a
+ * runner on its way): a dot that pulses, not a wheel, next to what is going on. A wait for
+ * content shows a skeleton in its shape instead (`skeleton.tsx`).
+ */
+export function Working({ label, className, children }: { label?: ReactNode; className?: string; children?: ReactNode }) {
   return (
-    <div className="spinner-row">
-      <span className="spinner" />
+    <div className={className ? `working ${className}` : 'working'} role="status">
+      <span className="pulse-dot" aria-hidden="true" />
       {label && <span className="muted">{label}</span>}
+      {children}
     </div>
   );
 }

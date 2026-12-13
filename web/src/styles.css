@@ -782,7 +782,9 @@ a.issue-key:hover {
   width: 96px;
 }
 
-.spinner-row {
+/* Work under way with nothing to sketch (components/ui/feedback.tsx, `Working`): a pulsing dot
+   beside the words, never a wheel. Waits for content show skeletons, below. */
+.working {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -790,24 +792,24 @@ a.issue-key:hover {
   justify-content: center;
 }
 
-.spinner {
-  width: 18px;
-  height: 18px;
-  border: 2px solid var(--line-strong);
-  border-top-color: var(--accent);
+.pulse-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  animation: spin 0.7s linear infinite;
+  background: var(--accent);
+  animation: pulse-dot 1.2s ease-in-out infinite;
 }
 
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
+@keyframes pulse-dot {
+  50% {
+    opacity: 0.25;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .spinner {
-    animation-duration: 3s;
+  .pulse-dot {
+    animation: none;
   }
 }
 
@@ -4179,11 +4181,8 @@ td > .picker-field {
   gap: 8px;
 }
 
-.task-running .spinner {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  margin-top: 2px;
+.task-running .pulse-dot {
+  margin-top: 6px;
 }
 
 .task-result .icon {
