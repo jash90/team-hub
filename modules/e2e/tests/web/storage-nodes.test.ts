@@ -3,7 +3,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { assignment, choiceOf, statusTone, unreachableNode } from '../../web/storage-nodes.ts';
+import { STATUS_TEXT, assignment, choiceOf, statusTone, unreachableNode } from '../../web/storage-nodes.ts';
+
+const { polish } = await import('../../web/pl.ts');
+const { polish: agentsPolish } = await import('../../../agents/web/pl.ts');
 
 test('an organization follows the default, keeps its recordings here, or sends them to a node', () => {
   assert.equal(choiceOf({ ownChoice: false, nodeId: null }), 'default');
@@ -32,4 +35,12 @@ test('only a 503 about a storage node explains why a recording does not play', (
   assert.equal(unreachableNode(503, { error: { code: 'other', message: 'Down' } }), null);
   assert.equal(unreachableNode(503, 'Service Unavailable'), null);
   assert.equal(unreachableNode(503, null), null);
+});
+
+test('the status of a node reads in Polish as this module means it, whatever another module means by the same words', () => {
+  // One Polish table serves every module: a word another module also translates gets one meaning.
+  for (const text of Object.values(STATUS_TEXT)) {
+    assert.ok(polish[text], text);
+    assert.ok(agentsPolish[text] === undefined || agentsPolish[text] === polish[text], text);
+  }
 });

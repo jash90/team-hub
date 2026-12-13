@@ -26,7 +26,9 @@ export function assignment(choice: Choice): { followDefault: boolean; nodeId: nu
 }
 
 export const STATUS_TEXT: Record<E2eStorageNodeStatus, string> = {
-  ok: 'Working',
+  // Not "Working": the agents module has that word for runs under way ("W toku"), and one
+  // Polish table serves every module.
+  ok: 'Works',
   unchecked: 'Not checked yet',
   failing: 'Not working',
   host_key_changed: 'Host key changed',

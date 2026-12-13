@@ -796,7 +796,7 @@ export const polish: Record<string, string> = {
   'No storage node yet.': 'Nie ma jeszcze żadnego węzła przechowywania.',
   'Recordings kept on': 'Nagrania trzymane na',
   'Default ({name})': 'Domyślnie ({name})',
-  Working: 'Działa',
+  Works: 'Działa',
   'Not checked yet': 'Jeszcze niesprawdzony',
   'Not working': 'Nie działa',
   'Host key changed': 'Zmienił się klucz hosta',
