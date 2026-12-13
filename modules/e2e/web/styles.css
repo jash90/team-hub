@@ -3457,9 +3457,14 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
   }
 }
 
-/* A touch screen has no hover: the button that unlinks a test from an issue is always shown. */
+/* A touch screen has no hover: the button that unlinks a test from an issue is always shown, and
+   large enough to hit on purpose rather than by a tap meant for the issue's key beside it. */
 @media (hover: none) {
   .e2e-unlink {
+    justify-content: center;
+    min-width: 32px;
+    min-height: 32px;
+    margin-left: 4px;
     opacity: 1;
   }
 }
