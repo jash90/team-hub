@@ -11,7 +11,7 @@ use crate::services::issues::load_rows;
 use crate::services::projects::load_statuses;
 use crate::services::sprints::{active_sprint, load_sprints, sprint_of};
 
-/// Finished work leaves a kanban board after this many days.
+/// Finished work leaves a kanban board after this many days, or sooner when its version is released.
 const KANBAN_DONE_DAYS: i64 = 14;
 const NOT_EPIC: &str = "i.type_id IN (SELECT id FROM issue_type WHERE level != 'epic')";
 const PLANNABLE: &str = "i.type_id IN (SELECT id FROM issue_type WHERE level = 'standard')";
@@ -21,6 +21,10 @@ const PLANNABLE: &str = "i.type_id IN (SELECT id FROM issue_type WHERE level = '
 const PLACED: &str = "(CASE WHEN i.type_id NOT IN (SELECT id FROM issue_type WHERE level = 'subtask') THEN i.on_board
     WHEN par.type_id IN (SELECT id FROM issue_type WHERE level = 'standard') THEN par.on_board ELSE 1 END) = 1";
 const IN_COLUMN: &str = "i.status_id IN (SELECT id FROM status WHERE on_board = 1)";
+/// Not yet shipped: a finished issue leaves a kanban board once its version is released. A subtask
+/// without a version of its own goes with its parent's.
+const NOT_SHIPPED: &str = "NOT (i.status_id IN (SELECT id FROM status WHERE category = 'done')
+    AND coalesce(i.version_id, par.version_id, 0) IN (SELECT id FROM version WHERE released = 1))";
 
 /// How a project's board works, and whether a kanban one has a backlog of its own.
 fn board_mode(app: &App, project_id: Id) -> ApiResult<(BoardMode, bool)> {
@@ -50,7 +54,7 @@ pub fn board(app: &App, user: &AuthUser, project_key: &str, sprint_id: Option<Id
                 if mode == BoardMode::Kanban {
                     let placed = if with_backlog { PLACED } else { "1" };
                     let tail = format!(
-                        "WHERE i.project_id = ? AND {NOT_EPIC} AND {placed} AND (i.resolved_at IS NULL OR i.resolved_at >= ?) ORDER BY i.rank"
+                        "WHERE i.project_id = ? AND {NOT_EPIC} AND {placed} AND {NOT_SHIPPED} AND (i.resolved_at IS NULL OR i.resolved_at >= ?) ORDER BY i.rank"
                     );
 
                     return Ok((None, load_rows(app, connection, &tail, vec![Value::Integer(access.id), kanban_cutoff()])?));
@@ -97,7 +101,7 @@ pub fn backlog(app: &App, user: &AuthUser, project_key: &str) -> ApiResult<Backl
             "WHERE i.project_id = ? AND {PLANNABLE} AND i.status_id IN (SELECT id FROM status WHERE category != 'done') AND {waiting} ORDER BY i.rank"
         );
         let on_board = format!(
-            "WHERE i.project_id = ? AND {PLANNABLE} AND {PLACED} AND {IN_COLUMN} AND (i.resolved_at IS NULL OR i.resolved_at >= ?) ORDER BY i.rank"
+            "WHERE i.project_id = ? AND {PLANNABLE} AND {PLACED} AND {IN_COLUMN} AND {NOT_SHIPPED} AND (i.resolved_at IS NULL OR i.resolved_at >= ?) ORDER BY i.rank"
         );
 
         return app.read(|connection| {
