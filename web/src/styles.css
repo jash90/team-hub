@@ -5366,3 +5366,85 @@ td > .picker-field {
     height: 20px;
   }
 }
+
+/* Phones: an issue, on its page and in the drawer. The breadcrumb keeps its line and the buttons
+   go under it; the fields (status, assignee, sprint…) come right after the description instead
+   of below every comment, so changing the status needs no long scroll. */
+@media (max-width: 640px) {
+  .issue-drawer {
+    padding: 12px 14px 32px;
+  }
+
+  .issue-head {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    row-gap: 4px;
+  }
+
+  .crumbs {
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+  }
+
+  .crumb-current {
+    white-space: nowrap;
+  }
+
+  .issue-head-actions {
+    margin-left: auto;
+  }
+
+  .issue-columns {
+    gap: 22px;
+  }
+
+  /* The main column's sections and the side panel share one column, in this order. */
+  .issue-main {
+    display: contents;
+  }
+
+  .issue-main > * {
+    min-width: 0;
+  }
+
+  .issue-title {
+    order: -3;
+  }
+
+  .issue-title + .issue-section {
+    order: -2;
+  }
+
+  .issue-side {
+    order: -1;
+  }
+
+  /* The pickers of the fields and filters, finger-sized like the other controls. */
+  .picker {
+    min-height: 44px;
+  }
+
+  .picker-inline {
+    min-height: 40px;
+  }
+}
+
+/* Phones: the backlog's list keeps each row's checkbox beside its issue, not on a line of its own. */
+@media (max-width: 760px) {
+  .backlog-check {
+    align-self: flex-start;
+    width: 20px;
+    height: 20px;
+    margin-top: 9px;
+  }
+
+  .backlog-row .backlog-check + .issue-line {
+    flex-basis: calc(100% - 34px);
+  }
+
+  /* The bar of what to do with the chosen issues wraps rather than running off the screen. */
+  .selection-bar {
+    flex-wrap: wrap;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+}

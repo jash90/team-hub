@@ -3448,3 +3448,9 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
     padding-left: 14px;
   }
 }
+
+@media (max-width: 640px) {
+  .e2e-issue-test-side .e2e-sub {
+    flex-wrap: wrap;
+  }
+}
