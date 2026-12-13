@@ -60,6 +60,8 @@ test('a settings card keeps its children inside and lays out its tables by its o
   assert.match(rule(app, '.settings-card'), /container: settings-card \/ inline-size;/);
   assert.match(rule(app, '.settings-card > :where(:not(.panel-head))'), /max-width: calc\(100% - 28px\);/);
   assert.match(rule(app, '.table-scroll'), /overflow-x: auto;/);
+  // A loading form keeps its own narrower limit inside the card.
+  assert.match(rule(app, '.settings-card > .skeleton-form'), /max-width: min\(560px, calc\(100% - 28px\)\);/);
   assert.match(block(app, '@container settings-card (max-width: 800px)'), /\.people-table tr \{\s*display: flex;\s*flex-wrap: wrap;/);
   assert.match(block(app, '@container settings-card (max-width: 420px)'), /padding-left: 6px;/);
 });

@@ -3746,10 +3746,15 @@ td > .picker-field {
   margin-right: 14px;
 }
 
-/* Without this a child as wide as the card (width: 100%) would reach 28px past it. Kept weak, so
-   a child's own narrower limit (.settings-lead) still applies. */
+/* Without this a child as wide as the card (width: 100%) would reach 28px past it. Kept weak, so a
+   narrower limit of a child's own written after this rule (.settings-lead) still applies; one written
+   before it is restated here. */
 .settings-card > :where(:not(.panel-head)) {
   max-width: calc(100% - 28px);
+}
+
+.settings-card > .skeleton-form {
+  max-width: min(560px, calc(100% - 28px));
 }
 
 .settings-card > .panel-head {
