@@ -380,12 +380,16 @@ function Shell() {
         return;
       }
 
+      // On a phone's width the navigation may be open over the page: the shortcuts close it first,
+      // so the dialog is not drawn under it and the search is not inert.
       if (event.key === 'c') {
         event.preventDefault();
+        setNavOpen(false);
         setCreating(true);
       } else if (event.key === '/') {
         event.preventDefault();
-        document.querySelector<HTMLInputElement>('#quick-search')?.focus();
+        setNavOpen(false);
+        window.requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#quick-search')?.focus());
       }
     };
 
