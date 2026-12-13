@@ -34,7 +34,7 @@ test('a field and its button wrap as a row, and fields start narrow so they shar
   assert.match(field, /width: 12rem;/);
   assert.match(rule(app, '.inline-form .input'), /max-width: 320px;/);
   assert.match(rule(app, '.inline-form > .suggest-input'), /width: 12rem;/);
-  assert.match(rule(app, '.inline-form > code'), /overflow-wrap: anywhere;/);
+  assert.match(rule(app, '.inline-form > code'), /overflow-wrap: break-word;/);
   // Inside a table cell the row keeps to one line, or the table would squeeze the cell.
   assert.match(rule(app, '.table .inline-form'), /flex-wrap: nowrap;/);
   // A button's own label stays on one line: the row wraps, not the text.
@@ -85,7 +85,10 @@ test('a popover is never wider than the window, and a test’s branch line wraps
 });
 
 test('an inline-edited value with no spaces, like an address in a title, breaks inside its box', () => {
-  assert.match(rule(app, '.inline-edit'), /overflow-wrap: anywhere;/);
+  const edit = rule(app, '.inline-edit');
+  assert.match(edit, /overflow-wrap: break-word;/);
+  // `anywhere` would let a table squeeze a column of inline-edited names to one letter.
+  assert.doesNotMatch(edit, /anywhere/);
 });
 
 test('a settings card puts its tables, also those in a fragment, in a box that scrolls sideways', () => {

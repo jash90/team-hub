@@ -381,7 +381,7 @@ textarea.input {
    pushing the row wider than its card. */
 .inline-form > code {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .inline-form .input {
@@ -1230,7 +1230,7 @@ a.issue-key:hover {
 .dialog-head h2 {
   min-width: 0;
   font-size: 17px;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .dialog-body {
@@ -1509,7 +1509,7 @@ td > .picker-field {
   display: block;
   width: 100%;
   /* A value with no spaces (an address pasted into a title) breaks inside the box. */
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   padding: 3px 6px;
   margin-left: -6px;
   border: 0;
@@ -2058,7 +2058,7 @@ td > .picker-field {
 .view-head > :first-child {
   flex: 1 1 14rem;
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .view-head-side {
@@ -2088,7 +2088,7 @@ td > .picker-field {
 .panel-head > h2,
 .panel-head > h3 {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .panel-empty {
