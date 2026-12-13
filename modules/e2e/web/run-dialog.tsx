@@ -17,7 +17,7 @@ import type { E2eTest } from '@/bindings/E2eTest.ts';
 import type { Project } from '@/bindings/Project.ts';
 import type { Runner } from '@/bindings/Runner.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, Dialog, ErrorNote, Field, Skeleton, SkeletonGroup, SkeletonRows, Spinner, useBusy } from '@/components/ui.tsx';
+import { Button, Dialog, ErrorNote, Field, Skeleton, SkeletonGroup, SkeletonRows, useBusy } from '@/components/ui.tsx';
 import { hereRunner } from '@/desktop.ts';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
@@ -165,8 +165,8 @@ function Listing({ job, project }: { job: E2eJob; project: Project }) {
 
   return (
     <div className="e2e-listing">
-      <p className="e2e-hold">
-        <Spinner />
+      <p className="e2e-hold" role="status">
+        <span className="pulse-dot" aria-hidden="true" />
         {live.state === 'queued' ? t('Waiting for a runner to list the tests…') : t('A runner is finding the tests on this branch…')}
         <Link href={jobPath(project.key, job.id)} className="e2e-more">
           {t('Open the job')}

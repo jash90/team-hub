@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 
 import { api } from '../api.ts';
 import type { OrgExport } from '../bindings/OrgExport.ts';
-import { Button, ErrorNote, SettingsCard, SkeletonRows, Spinner, useBusy } from '../components/ui.tsx';
+import { Button, ErrorNote, SettingsCard, SkeletonRows, Working, useBusy } from '../components/ui.tsx';
 import { formatDateTime, formatSize, t } from '../i18n/index.ts';
 import { useRemote, useSession } from '../session.tsx';
 
@@ -64,7 +64,7 @@ export function OrgExportCard() {
 
 function ExportStatus({ exported }: { exported: OrgExport }) {
   if (exported.state === 'running') {
-    return <Spinner label={t('The archive is being made. This page shows the link once it is ready.')} />;
+    return <Working label={t('The archive is being made. This page shows the link once it is ready.')} />;
   }
 
   if (exported.state === 'failed') {

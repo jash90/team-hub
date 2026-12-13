@@ -2,7 +2,7 @@
 // its agent said and did, and its proposals. Nothing of it runs on this computer.
 import type { AgentProposal } from '@web/bindings/AgentProposal.ts';
 import { Icon } from '@web/components/icon.tsx';
-import { Button, ErrorNote, Spinner, Tag, useBusy } from '@web/components/ui.tsx';
+import { Button, ErrorNote, SkeletonDetail, Tag, useBusy } from '@web/components/ui.tsx';
 import { t, timeAgo } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
 import { IssueKeyLink } from '../components/bits.tsx';
@@ -63,7 +63,7 @@ export function RunView({ runId }: { runId: number }) {
   const [busy, run] = useBusy();
 
   if (!detail.data) {
-    return detail.error ? <ErrorNote message={detail.error} /> : <Spinner />;
+    return detail.error ? <ErrorNote message={detail.error} /> : <SkeletonDetail fields={4} />;
   }
 
   const { run: agentRun, events, proposals } = detail.data;

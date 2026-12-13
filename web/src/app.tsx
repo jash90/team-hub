@@ -9,7 +9,7 @@ import { Icon, type IconName } from './components/icon.tsx';
 import { NoSuchProject, useCurrentProjects } from './components/no-projects.tsx';
 import { OrgDeletionNotice } from './components/org-deletion.tsx';
 import { ProjectExamples } from './components/project-examples.tsx';
-import { Avatar, Button, Drawer, Empty, ErrorNote, Menu, Popover, SkeletonPage, SkeletonRows, Spinner, Toaster, attempt, toast } from './components/ui.tsx';
+import { Avatar, Button, Drawer, Empty, ErrorNote, Menu, Popover, SkeletonPage, SkeletonRows, Toaster, attempt, toast } from './components/ui.tsx';
 import { currentLanguage, setLanguage, t, timeAgo } from './i18n/index.ts';
 import { translateServer } from './i18n/server.ts';
 import { whenIdle } from './lazy.tsx';
@@ -19,6 +19,7 @@ import { ProjectProvider, SessionProvider, loadBootstrap, startLive, stopLive, s
 import { useClaimedProject } from './shell.ts';
 import { InviteView, JoinView, LoginView, RegisterView, SetupView } from './views/auth.tsx';
 import { ConfirmView, LobbyView } from './views/lobby.tsx';
+import { AppFrameSkeleton } from './views/placeholders.tsx';
 import {
   BacklogView,
   BoardView,
@@ -112,11 +113,7 @@ export function App() {
   }
 
   if (!boot) {
-    return (
-      <div className="center-screen">
-        <Spinner />
-      </div>
-    );
+    return <AppFrameSkeleton />;
   }
 
   if (boot.setupRequired) {
@@ -511,7 +508,7 @@ function Shell() {
           </Menu>
         </header>
         {archived && <ArchivedBar project={archived} pages={pagesOf(archived.key, archivedModules)} />}
-        <main className="content">{linkedOrg === 'switching' ? <Spinner /> : (view ?? <Empty icon="search" title={t('Page not found')} />)}</main>
+        <main className="content">{linkedOrg === 'switching' ? <SkeletonPage /> : (view ?? <Empty icon="search" title={t('Page not found')} />)}</main>
       </div>
       {openKey && (
         <Drawer onClose={() => setParam('issue', null)} label={openKey}>

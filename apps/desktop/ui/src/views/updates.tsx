@@ -5,7 +5,7 @@
 // language; the tray menu's look that found nothing to offer shows in the notice too.
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
-import { Button, ErrorNote, ProgressBar, Spinner } from '@web/components/ui.tsx';
+import { Button, ErrorNote, ProgressBar } from '@web/components/ui.tsx';
 import { t } from '@web/i18n/index.ts';
 import { inApp, openExternal, ShellError, updates, type UpdateFailure, type UpdateOffer, type UpdateProgress } from '../bridge.ts';
 
@@ -162,8 +162,8 @@ function Installing({ progress }: { progress: UpdateProgress }) {
 
   if (progress.phase === 'installing') {
     return (
-      <div className="desk-update-actions">
-        <Spinner />
+      <div className="desk-update-actions" role="status">
+        <span className="pulse-dot" aria-hidden="true" />
         <span>{t('Installing the update; TeamHub restarts when it is done.')}</span>
       </div>
     );

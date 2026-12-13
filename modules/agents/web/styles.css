@@ -793,9 +793,10 @@
 }
 
 .agents-underway {
-  display: flex;
-  align-items: center;
+  justify-content: flex-start;
   gap: 8px;
+  padding: 0;
+  margin: 1em 0;
 }
 
 .agents-intake-actions,

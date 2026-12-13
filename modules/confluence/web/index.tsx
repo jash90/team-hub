@@ -9,7 +9,7 @@ import type { ConfluenceRemoteSpace } from '@/bindings/ConfluenceRemoteSpace.ts'
 import type { ConfluenceSettings } from '@/bindings/ConfluenceSettings.ts';
 import type { ConfluenceTestResult } from '@/bindings/ConfluenceTestResult.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, ConfirmDialog, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, Spinner, Tag, attempt, toast, useBusy } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, SkeletonGroup, SkeletonText, Tag, attempt, toast, useBusy } from '@/components/ui.tsx';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import type { WebModule } from '@/modules.ts';
@@ -97,10 +97,22 @@ function Report({ report }: { report: ConfluenceImportReport }) {
   );
 }
 
+/** The import form while Confluence is asked for its spaces: the form's shape, and what is going on, since Confluence can take a while. */
+function AskingForSpaces() {
+  return (
+    <SkeletonGroup label={t('Asking Confluence for its spaces…')}>
+      <p className="muted" aria-hidden="true">
+        {t('Asking Confluence for its spaces…')}
+      </p>
+      <SkeletonForm fields={4} />
+    </SkeletonGroup>
+  );
+}
+
 function Working({ text }: { text: string }) {
   return (
     <div className="confluence-working" role="status">
-      <Spinner />
+      <span className="pulse-dot" aria-hidden="true" />
       <span>
         <strong>{text}</strong> {t('Every page is fetched and converted inside this one request, so this can take a while for a large space. Keep this tab open.')}
       </span>
@@ -306,7 +318,7 @@ function ImportForm({ onDone }: { onDone: () => void }) {
       }
     >
       {remote.error && <ErrorNote message={remote.error} />}
-      {!remote.data && !remote.error && <Spinner label={t('Asking Confluence for its spaces…')} />}
+      {!remote.data && !remote.error && <AskingForSpaces />}
       {remote.data && (
         <form className="form" onSubmit={(event) => void submit(event)}>
           <fieldset className="confluence-fields" disabled={running}>
@@ -488,7 +500,7 @@ function NewFromConfluence({ onClose, onBusy }: NewSpaceProps) {
   const settings = useRemote(() => api.get<ConfluenceSettings>(`${BASE}/settings`), []);
 
   if (!settings.data) {
-    return settings.error ? <ErrorNote message={settings.error} /> : <Spinner label={t('Asking Confluence…')} />;
+    return settings.error ? <ErrorNote message={settings.error} /> : <SkeletonText lines={2} label={t('Asking Confluence…')} />;
   }
 
   if (!settings.data.configured) {
@@ -569,7 +581,7 @@ function NewFromConfluenceSpace({ onClose, onBusy }: NewSpaceProps) {
   return (
     <form className="form confluence-new" onSubmit={(event) => void submit(event)}>
       {remote.error && <ErrorNote message={remote.error} />}
-      {!remote.data && !remote.error && <Spinner label={t('Asking Confluence for its spaces…')} />}
+      {!remote.data && !remote.error && <AskingForSpaces />}
       {remote.data && (
         <fieldset className="confluence-fields" disabled={running}>
           <div className="form-row">

@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { Icon } from '@web/components/icon.tsx';
-import { Button, ConfirmDialog, ErrorNote, Spinner, Tabs, Tag, useBusy } from '@web/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, SkeletonDetail, SkeletonText, Tabs, Tag, Working, useBusy } from '@web/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
 import type { Thread } from '../bindings/Thread.ts';
@@ -64,7 +64,7 @@ function Conversation({ detail }: { detail: ThreadDetail }) {
       {detail.events.map((event) => (
         <EventLine key={event.id} event={event} />
       ))}
-      {detail.thread.state === 'running' && <Spinner label={t('working…')} />}
+      {detail.thread.state === 'running' && <Working label={t('working…')} />}
       <div ref={end} />
     </div>
   );
@@ -110,7 +110,7 @@ function Changes({ thread }: { thread: Thread }) {
   }
 
   if (!diff.data) {
-    return diff.error ? <ErrorNote message={diff.error} /> : <Spinner />;
+    return diff.error ? <ErrorNote message={diff.error} /> : <SkeletonText lines={8} />;
   }
 
   return (
@@ -227,7 +227,7 @@ export function ThreadView({ threadId }: { threadId: number }) {
   });
 
   if (!detail) {
-    return loaded.error ? <ErrorNote message={loaded.error} /> : <Spinner />;
+    return loaded.error ? <ErrorNote message={loaded.error} /> : <SkeletonDetail fields={3} />;
   }
 
   const pending = detail.proposals.filter((proposal) => proposal.state === 'pending');

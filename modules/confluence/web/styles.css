@@ -55,9 +55,8 @@
   margin-bottom: 12px;
 }
 
-.confluence-working .spinner-row {
-  flex: none;
-  padding: 0;
+.confluence-working .pulse-dot {
+  margin: 0 4px;
 }
 
 .confluence-result {

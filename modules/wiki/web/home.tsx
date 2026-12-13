@@ -3,13 +3,14 @@ import { useEffect, useState } from 'react';
 import { api, query } from '@/api.ts';
 import type { WikiSearchHit } from '@/bindings/WikiSearchHit.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, Empty, ErrorNote, SkeletonCards, SkeletonGroup, SkeletonRows, Spinner, Tag } from '@/components/ui.tsx';
+import { Button, Empty, ErrorNote, SkeletonCards, SkeletonGroup, SkeletonRows, Tag } from '@/components/ui.tsx';
 import { countOf, t } from '@/i18n/index.ts';
 import { Link, navigate, setParam, useSearchParams } from '@/router.tsx';
-import { useRemote, useSession } from '@/session.tsx';
+import { useRemote, useSession, useStored } from '@/session.tsx';
 
 import { NewSpaceDialog } from './dialogs.tsx';
 import { BASE, pagePath, useSpaces } from './lib.ts';
+import { SpaceSkeleton } from './placeholders.tsx';
 import { Snippet } from './parts.tsx';
 
 /** The knowledge base: search over all pages, and the spaces. */
@@ -24,6 +25,8 @@ export function HomeView() {
   const [text, setText] = useState(wanted);
   const [creating, setCreating] = useState<{ forProject: { key: string; name: string } | null } | null>(null);
   const hits = useRemote(() => (wanted.trim() ? api.get<WikiSearchHit[]>(`${BASE}/search${query({ q: wanted, space: inSpace })}`) : Promise.resolve(null)), [wanted, inSpace]);
+  // The space a project's link goes on to is sketched in the shape it opens in.
+  const [treeHidden] = useStored('wiki-tree-hidden', false);
   const bound = projectKey ? spaces.data?.find((space) => space.projectKey === projectKey) : undefined;
 
   // "Knowledge" in a project's navigation lands here; a project with a space goes straight to it.
@@ -49,9 +52,9 @@ export function HomeView() {
     return <ErrorNote message={spaces.error} />;
   }
 
-  // On the way to the project's own space: nothing to sketch here, the space comes next.
+  // On the way to the project's own space: its skeleton, which the space itself shows next.
   if (bound) {
-    return <Spinner />;
+    return <SpaceSkeleton treeHidden={treeHidden} />;
   }
 
   if (!spaces.data) {
