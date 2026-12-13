@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { Version } from '../src/bindings/Version.ts';
-import { RELEASE_ORDER, compareVersionNames, readReleaseSort, sortVersions, type ReleaseSort } from '../src/views/releases-sort.ts';
+import { DEFAULT_RELEASE_SORT, RELEASE_ORDER, compareVersionNames, readReleaseSort, sortVersions, type ReleaseSort } from '../src/views/releases-sort.ts';
 
 let nextId = 1;
 
@@ -57,11 +57,11 @@ test('names sort naturally: 0.7.2 before 0.7.10', () => {
   assert.deepEqual(names(sortVersions(versions, by('name', 'desc'))), ['0.8.0', '0.7.10', '0.7.9', '0.7.2']);
 });
 
-test('start date puts versions without one last in both directions', () => {
+test('start date puts versions without one last in both directions, by name among themselves', () => {
   const versions = [version('none'), version('may', { startDate: '2026-05-01' }), version('jan', { startDate: '2026-01-01', released: true }), version('none-too')];
 
   assert.deepEqual(names(sortVersions(versions, by('start', 'asc'))), ['jan', 'may', 'none', 'none-too']);
-  assert.deepEqual(names(sortVersions(versions, by('start', 'desc'))), ['may', 'jan', 'none', 'none-too']);
+  assert.deepEqual(names(sortVersions(versions, by('start', 'desc'))), ['may', 'jan', 'none-too', 'none']);
 });
 
 test('the id settles ties', () => {
@@ -80,11 +80,28 @@ test('sorting returns a new array and leaves the input as it was', () => {
   assert.deepEqual(versions, before);
 });
 
-test('a stored choice is read back, and anything unknown falls back to the release order', () => {
+test('a stored choice is read back, and anything unknown falls back to the default: newest first', () => {
+  assert.deepEqual(DEFAULT_RELEASE_SORT, by('release', 'desc'));
   assert.deepEqual(readReleaseSort({ key: 'name', direction: 'desc' }), by('name', 'desc'));
+  assert.deepEqual(readReleaseSort({ key: 'release', direction: 'asc' }), RELEASE_ORDER);
   assert.deepEqual(readReleaseSort({ key: 'start', direction: 'sideways' }), by('start', 'asc'));
-  assert.deepEqual(readReleaseSort({ key: 'board', direction: 'asc' }), RELEASE_ORDER);
-  assert.deepEqual(readReleaseSort(null), RELEASE_ORDER);
-  assert.deepEqual(readReleaseSort(3), RELEASE_ORDER);
-  assert.deepEqual(readReleaseSort('name'), RELEASE_ORDER);
+  assert.deepEqual(readReleaseSort({ key: 'board', direction: 'asc' }), DEFAULT_RELEASE_SORT);
+  assert.deepEqual(readReleaseSort(null), DEFAULT_RELEASE_SORT);
+  assert.deepEqual(readReleaseSort(3), DEFAULT_RELEASE_SORT);
+  assert.deepEqual(readReleaseSort('name'), DEFAULT_RELEASE_SORT);
+});
+
+test('versions of the same date follow their names in the chosen direction, whatever their ids', () => {
+  // Formendo: 1.0.97 and 1.0.98 were both released on 2026-12-11, and created in that order.
+  const versions = [
+    version('1.0.96', { released: true, releaseDate: '2026-12-10' }),
+    version('1.0.98', { released: true, releaseDate: '2026-12-11' }),
+    version('1.0.97', { released: true, releaseDate: '2026-12-11' }),
+    version('1.0.99', { releaseDate: '2026-12-12' }),
+    version('1.0.10', { released: true, releaseDate: '2026-12-11' }),
+  ];
+
+  assert.deepEqual(names(sortVersions(versions, by('release', 'desc'))), ['1.0.99', '1.0.98', '1.0.97', '1.0.10', '1.0.96']);
+  assert.deepEqual(names(sortVersions(versions, by('release', 'asc'))), ['1.0.99', '1.0.96', '1.0.10', '1.0.97', '1.0.98']);
+  assert.deepEqual(names(sortVersions([version('b', { startDate: '2026-01-01' }), version('a', { startDate: '2026-01-01' })], by('start', 'desc'))), ['b', 'a']);
 });
