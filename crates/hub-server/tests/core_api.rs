@@ -649,6 +649,37 @@ async fn a_subtask_whose_parent_is_gone_stays_on_the_board() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn finished_issues_of_a_released_version_leave_the_kanban_board() {
+    let mut client = fresh().await;
+    let project = client.post("/api/projects", json!({ "key": "OPS", "name": "Operations", "boardMode": "kanban" })).await;
+    let doing = id_named(&project["statuses"], "In Progress");
+    let done = id_named(&project["statuses"], "Done");
+    let subtask = id_named(&project["types"], "Subtask");
+    let version = client.post("/api/projects/OPS/versions", json!({ "name": "1.0" })).await["id"].clone();
+    let on_board =
+        |board: &Value| -> Vec<String> { board["columns"].as_array().unwrap().iter().flat_map(|column| keys(&column["issues"])).collect() };
+
+    for (summary, status, version) in [("Shipped", done, version.clone()), ("Unfinished", doing, version.clone()), ("No version", done, Value::Null)] {
+        client.post("/api/issues", json!({ "projectKey": "OPS", "summary": summary, "statusId": status, "versionId": version })).await;
+    }
+
+    client.post("/api/issues", json!({ "projectKey": "OPS", "summary": "Part", "statusId": done, "typeId": subtask, "parentKey": "OPS-1" })).await;
+    assert_eq!(on_board(&client.get("/api/projects/OPS/board").await), ["OPS-2", "OPS-1", "OPS-3", "OPS-4"]);
+
+    // Released, the finished issues go, and a subtask with them; what is left to do stays.
+    client.post(&format!("/api/versions/{version}/release"), json!({ "released": true })).await;
+    assert_eq!(on_board(&client.get("/api/projects/OPS/board").await), ["OPS-2", "OPS-3"]);
+
+    client.patch("/api/projects/OPS", json!({ "kanbanBacklog": true })).await;
+    client.post("/api/issues/OPS-1/move", json!({ "onBoard": true })).await;
+    assert_eq!(keys(&client.get("/api/projects/OPS/backlog").await["board"]), ["OPS-2", "OPS-3"]);
+
+    // Taken back, they return.
+    client.post(&format!("/api/versions/{version}/release"), json!({ "released": false })).await;
+    assert_eq!(on_board(&client.get("/api/projects/OPS/board").await), ["OPS-2", "OPS-1", "OPS-3", "OPS-4"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn switching_the_kanban_backlog_on_places_what_was_begun_once() {
     let mut client = fresh().await;
     let project = client.post("/api/projects", json!({ "key": "OPS", "name": "Operations", "boardMode": "kanban" })).await;
