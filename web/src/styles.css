@@ -2674,7 +2674,7 @@ td > .picker-field {
   z-index: 70;
   display: flex;
   flex-direction: column;
-  background: rgb(12 14 20 / 0.94);
+  background: rgb(12 14 20);
   color: #f2f4f7;
 }
 
