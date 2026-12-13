@@ -6,7 +6,8 @@ export function Tabs({ tabs, active, onChange }: { tabs: TabItem[]; active: stri
   const list = useRef<HTMLDivElement>(null);
 
   // On a phone a row of tabs wider than the screen scrolls sideways, and the chosen one is brought
-  // into it. Wider screens keep the row as it is (the same width as the `phones` rules in styles.css).
+  // into it, again when the tabs or their labels change. Wider screens keep the row as it is (the
+  // same width as the `phones` rules in styles.css).
   useLayoutEffect(() => {
     const row = list.current;
     const tab = row?.querySelector<HTMLElement>('.tab-active');
@@ -21,7 +22,7 @@ export function Tabs({ tabs, active, onChange }: { tabs: TabItem[]; active: stri
     if (own.left < box.left || own.right > box.right) {
       row.scrollLeft += own.left - box.left - 24;
     }
-  }, [active]);
+  }, [active, tabs.map((tab) => `${tab.id}:${tab.label}:${tab.count ?? ''}`).join('|')]);
 
   return (
     <div className="tabs" role="tablist" ref={list}>

@@ -5478,9 +5478,10 @@ td > .picker-field {
     flex: none;
   }
 
-  .table-plain:not(.people-table) {
-    display: block;
-    max-width: 100%;
+  /* The box around such a table scrolls, so the table keeps its table layout and semantics and
+     a narrow one still fills its card. */
+  :is(div, section, fieldset, form):has(> .table-plain:not(.people-table)) {
+    min-width: 0;
     overflow-x: auto;
   }
 
