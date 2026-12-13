@@ -7,13 +7,14 @@ import { Icon } from '../../components/icon.tsx';
 import { IssueKey, IssueLine, TypeIcon, canEdit } from '../../components/issue-bits.tsx';
 import { Markdown, MarkdownEditor } from '../../components/markdown.tsx';
 import { Button, ConfirmDialog, Empty, ErrorNote, InlineEdit, Menu, ProgressBar, attempt, copyText } from '../../components/ui.tsx';
-import { t, timeAgo } from '../../i18n/index.ts';
+import { t } from '../../i18n/index.ts';
 import { withOrg } from '../../links.ts';
 import { useModules } from '../../modules.ts';
 import { Link, navigate, setParam } from '../../router.tsx';
 import { useProjectData, useRemote, useSession, type Remote } from '../../session.tsx';
 import { CreateIssueDialog } from '../lazy.ts';
 import { Activity } from './activity.tsx';
+import { AttachmentGrid } from './attachments.tsx';
 import { LinkDialog, WorkDialog } from './dialogs.tsx';
 import type { Patch } from './patch.ts';
 import { IssueSide } from './side.tsx';
@@ -197,20 +198,11 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
               <div className="section-head">
                 <h3>{t('Attachments')}</h3>
               </div>
-              <div className="attachments">
-                {issue.attachments.map((attachment) => (
-                  <div key={attachment.id} className="attachment">
-                    <Icon name="paperclip" />
-                    <a href={`/api/attachments/${attachment.id}`} target="_blank" rel="noreferrer">
-                      {attachment.filename}
-                    </a>
-                    <span className="muted">
-                      {Math.max(1, Math.round(attachment.size / 1024))} kB · {userById(attachment.uploaderId)?.name ?? ''} · {timeAgo(attachment.createdAt)}
-                    </span>
-                    {editable && <Button size="sm" variant="ghost" icon="trash" aria-label={t('Delete')} onClick={() => void attempt(() => api.del(`/api/attachments/${attachment.id}`)).then(reload)} />}
-                  </div>
-                ))}
-              </div>
+              <AttachmentGrid
+                attachments={issue.attachments}
+                uploaderName={(id) => userById(id)?.name ?? ''}
+                onDelete={editable ? (attachment) => void attempt(() => api.del(`/api/attachments/${attachment.id}`)).then(reload) : undefined}
+              />
             </section>
           )}
 

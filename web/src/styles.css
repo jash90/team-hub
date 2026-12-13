@@ -2534,16 +2534,344 @@ td > .picker-field {
   white-space: nowrap;
 }
 
-.attachments {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+/* Attachments: a grid of thumbnails; a click opens the full-screen preview (`.lightbox`). */
+.attachment-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.attachment {
+.attachment-tile {
+  position: relative;
+  min-width: 0;
+}
+
+.attachment-open {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 0 0 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.attachment-open:hover {
+  border-color: var(--line-strong);
+}
+
+.attachment-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.attachment-thumb {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: center;
+  height: 110px;
+  margin-bottom: 4px;
+  background: var(--sunk);
+  overflow: hidden;
+}
+
+.attachment-thumb img,
+.attachment-thumb .attachment-page {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+
+.attachment-thumb .attachment-page {
+  height: auto;
+  min-height: 100%;
+  align-self: flex-start;
+  background: #fff;
+}
+
+.attachment-thumb .attachment-loading {
+  opacity: 0;
+}
+
+.attachment-thumb .attachment-skeleton {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+
+.attachment-icon {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.attachment-badge {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.attachment-name,
+.attachment-meta {
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.attachment-meta {
+  font-size: 12px;
+}
+
+.attachment-delete {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--line);
+  opacity: 0;
+}
+
+.attachment-tile:hover .attachment-delete,
+.attachment-delete:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .attachment-delete {
+    opacity: 1;
+  }
+}
+
+/* The preview: dark in both themes, the way image viewers are. */
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  background: rgb(12 14 20);
+  color: #f2f4f7;
+}
+
+.lightbox .button-ghost,
+.lightbox .button-default {
+  color: #f2f4f7;
+}
+
+.lightbox .button-ghost:hover,
+.lightbox .button-default:hover {
+  background: rgb(255 255 255 / 0.12);
+}
+
+.lightbox .button-default {
+  background: rgb(255 255 255 / 0.06);
+  border-color: rgb(255 255 255 / 0.2);
+}
+
+.lightbox-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.1);
+}
+
+.lightbox-title {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.lightbox-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lightbox-meta {
+  font-size: 12px;
+  color: #98a2b3;
+}
+
+.lightbox-count {
+  font-variant-numeric: tabular-nums;
+  color: #d0d5dd;
+  white-space: nowrap;
+}
+
+.lightbox-download {
+  text-decoration: none;
+}
+
+.lightbox-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 16px 64px;
+}
+
+.lightbox-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.08);
+}
+
+.lightbox-prev {
+  left: 12px;
+}
+
+.lightbox-next {
+  right: 12px;
+}
+
+.lightbox-image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  background: repeating-conic-gradient(#2a2e38 0% 25%, #1f222a 0% 50%) 50% / 16px 16px;
+}
+
+.lightbox-video {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.lightbox-audio {
+  width: min(520px, 100%);
+}
+
+.lightbox-text {
+  align-self: stretch;
+  width: min(1000px, 100%);
+  margin: 0 auto;
+  padding: 16px;
+  border-radius: var(--radius);
+  background: #1b1f27;
+  color: #e4e7ec;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+
+.lightbox-pdf {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  overflow: auto;
+}
+
+.lightbox-pdf:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.lightbox-pdf-page {
+  position: relative;
+  flex: none;
+  width: min(860px, 100%);
+  background: #fff;
+  box-shadow: 0 2px 12px rgb(0 0 0 / 0.4);
+}
+
+.lightbox-pdf-page canvas {
+  display: block;
+  width: 100%;
+}
+
+.lightbox-pdf-page p {
+  padding: 24px;
+  text-align: center;
+}
+
+.lightbox-page-skeleton {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+}
+
+.lightbox-skeleton {
+  width: min(720px, 80%);
+  height: 70%;
+  border-radius: var(--radius);
+  opacity: 0.25;
+}
+
+.lightbox-none {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.lightbox-none .attachment-icon {
+  color: #d0d5dd;
+}
+
+.lightbox-none .attachment-badge {
+  background: transparent;
+  border-color: rgb(255 255 255 / 0.3);
+}
+
+.lightbox-none .button {
+  text-decoration: none;
+}
+
+@media (max-width: 640px) {
+  .lightbox-stage {
+    padding: 8px;
+  }
+
+  .lightbox-nav {
+    top: auto;
+    bottom: 12px;
+    transform: none;
+  }
+
+  .lightbox-meta,
+  .lightbox-download span {
+    display: none;
+  }
 }
 
 .issue-side {
