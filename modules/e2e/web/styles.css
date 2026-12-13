@@ -3421,3 +3421,30 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
   padding: 10px;
   font-size: 13px;
 }
+
+/* Phones: a test's row puts its history and origin under its title instead of beside it. */
+@media (max-width: 640px) {
+  .e2e-issue-test {
+    flex-wrap: wrap;
+  }
+
+  .e2e-issue-test-main {
+    flex-basis: calc(100% - 30px);
+  }
+
+  .e2e-issue-test-side {
+    flex: 1 1 calc(100% - 25px);
+    align-items: flex-start;
+    min-width: 0;
+    max-width: none;
+    margin-left: 25px;
+  }
+
+  .e2e-issue-test-side .e2e-sub {
+    justify-content: flex-start;
+  }
+
+  .e2e-dash-tests {
+    padding-left: 14px;
+  }
+}

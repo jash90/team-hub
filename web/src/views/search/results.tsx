@@ -34,7 +34,7 @@ export function ResultsTable({ issues, projects, selected, setSelected }: { issu
 
   return (
     <div className="table-wrap">
-      <table className="table">
+      <table className="table table-results">
         <thead>
           <tr>
             <th className="cell-check">
@@ -87,8 +87,8 @@ function ResultRow({ issue, project, selected, onToggle }: { issue: IssueRow; pr
           <DueDate date={issue.dueDate} done={status?.category === 'done'} />
         </span>
       </td>
-      <td>{status ? <StatusPill status={status} /> : null}</td>
-      <td className="cell-date">
+      <td className="cell-status">{status ? <StatusPill status={status} /> : null}</td>
+      <td className="cell-date cell-assignee">
         <span className="with-avatar">
           <Avatar user={assignee} size={20} />
           <span className={assignee ? '' : 'muted'}>{assignee ? personName(assignee) : t('Unassigned')}</span>

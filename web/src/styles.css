@@ -4929,3 +4929,112 @@ td > .picker-field {
     transition: none;
   }
 }
+
+/* Phones: lists. An issue's line, a pull request's row and a test's row wrap instead of
+   squeezing the title to a few letters; search results become one card per issue. */
+@media (max-width: 760px) {
+  .pr-row {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .pr-title {
+    flex: 1 1 60%;
+  }
+}
+
+@media (max-width: 640px) {
+  .issue-line {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  /* The title on up to two lines beside the key; the issue opens with all of it. */
+  .issue-line-summary {
+    flex: 1 1 0;
+    min-width: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+  }
+
+  .issue-line-meta {
+    flex-basis: 100%;
+    justify-content: flex-start;
+  }
+
+  .table-results thead tr {
+    display: flex;
+  }
+
+  .table-results thead th:not(.cell-check) {
+    display: none;
+  }
+
+  .table-results thead th.cell-check {
+    width: auto;
+    flex: 1;
+  }
+
+  .table-results tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 6px;
+    padding: 6px 4px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .table-results tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  .table-results td {
+    padding: 2px 4px;
+    border: 0;
+  }
+
+  .table-results .cell-status {
+    margin-left: auto;
+  }
+
+  .table-results .cell-summary {
+    order: 1;
+    flex-basis: 100%;
+    width: auto;
+    padding-left: 42px;
+  }
+
+  .table-results .cell-assignee,
+  .table-results .cell-assignee ~ td {
+    order: 2;
+  }
+
+  /* The assignee, priority, points and last change on one line: a long name gives way. */
+  .table-results .cell-assignee {
+    flex: 1;
+    min-width: 0;
+    padding-left: 42px;
+  }
+
+  .table-results .cell-assignee .with-avatar {
+    display: flex;
+    min-width: 0;
+  }
+
+  .table-results .cell-assignee .with-avatar > span:last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .table-results .cell-narrow {
+    width: auto;
+  }
+
+  .table-results .cell-check input {
+    width: 20px;
+    height: 20px;
+  }
+}
