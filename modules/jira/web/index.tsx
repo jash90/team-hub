@@ -474,7 +474,6 @@ function TestResult({ result }: { result: JiraTestResult }) {
 
 // ---------- import from Jira ----------
 
-/** Jira's projects, each with the button that reads what it consists of. */
 /** The list of Jira's projects while Jira is asked for it: the table's shape, and what is going on, since Jira can take a while. */
 function AskingJira() {
   return (
@@ -487,6 +486,7 @@ function AskingJira() {
   );
 }
 
+/** Jira's projects, each with the button that reads what it consists of. */
 function RemoteProjects({ projects, selected, choosing, onChoose }: { projects: JiraRemoteProject[]; selected: string | null; choosing: string | null; onChoose: (key: string) => void }) {
   if (projects.length === 0) {
     return <p className="muted">{t('The account behind the token sees no projects in Jira.')}</p>;

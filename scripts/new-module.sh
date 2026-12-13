@@ -235,7 +235,7 @@ EOF
 cat > "$dir/web/index.tsx" <<EOF
 import { api } from '@/api.ts';
 import type { ${pascal}Summary } from '@/bindings/${pascal}Summary.ts';
-import { Empty, ErrorNote, Spinner } from '@/components/ui.tsx';
+import { Empty, ErrorNote, SkeletonCard } from '@/components/ui.tsx';
 import { countOf, t } from '@/i18n/index.ts';
 import type { WebModule } from '@/modules.ts';
 import { changesIssues, useProject, useRemote } from '@/session.tsx';
@@ -256,7 +256,11 @@ function ${pascal}View() {
         </div>
       </header>
       {summary.error && <ErrorNote message={summary.error} />}
-      {!summary.data && !summary.error && <Spinner />}
+      {!summary.data && !summary.error && (
+        <section className="panel $id-summary">
+          <SkeletonCard lines={1} />
+        </section>
+      )}
       {summary.data && (
         <section className="panel $id-summary">
           <Empty icon="puzzle" title={countOf(summary.data.openIssues, 'open issue', 'open issues')}>

@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const modules = join(root, 'modules');
 const folders = [join(root, 'web/src'), join(root, 'apps/desktop/ui/src'), ...readdirSync(modules).map((name) => join(modules, name, 'web'))];
+// The scaffold writes the first screen of every new module.
+const scaffold = join(root, 'scripts/new-module.sh');
 
 function files(folder: string): string[] {
   let names: string[];
@@ -35,7 +37,7 @@ function files(folder: string): string[] {
 const WHEEL = /\bSpinner\b|\bspinner(-row)?\b|@keyframes spin\b/;
 
 test('no screen draws a spinner', () => {
-  const found = folders.flatMap(files).flatMap((path) =>
+  const found = [...folders.flatMap(files), scaffold].flatMap((path) =>
     readFileSync(path, 'utf8')
       .split('\n')
       .map((line, index) => ({ line, at: `${relative(root, path)}:${index + 1}` }))
