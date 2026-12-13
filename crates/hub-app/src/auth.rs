@@ -41,7 +41,12 @@ pub struct AuthUser {
     pub name: String,
     pub email: String,
     /// The role on the instance: [`Role::Admin`] is its operator, who sees every organization's
-    /// name and storage use and sets its quota, and has no other power in any organization.
+    /// name and storage use and sets its quota, and limits what costs: for the instance (agent run
+    /// slots, comparisons, a run's tokens and steps, registration, mail) and for each organization
+    /// (its AI off, its providers and models, a ceiling on its monthly spending, modules off for
+    /// it). The operator sees an organization's AI settings without any key, and nothing of its
+    /// content: no project, issue or page of an organization they are not in. Inside an
+    /// organization the operator has only the rights their membership gives.
     pub role: Role,
     /// The organization the request acts in: the session's, or the token's. The caller is an
     /// active member of it, checked on every request.
@@ -59,6 +64,16 @@ pub struct AuthUser {
 /// from the request carries it.
 #[derive(Debug, Clone, Copy)]
 pub struct ModuleScope(pub &'static str);
+
+/// Marks a request to a module's routes under `/admin` ([`INSTANCE_ROUTES`]): the instance's
+/// administrator's, about the whole instance (the e2e module's storage nodes and storage limits),
+/// not about the organization the request acts in. A module the administrator switched off for
+/// their own organization keeps these routes for them; switched off for the instance, it has none.
+#[derive(Debug, Clone, Copy)]
+pub struct InstanceRoute;
+
+/// The routes of a module, below its own prefix, that are the instance's administrator's alone.
+pub const INSTANCE_ROUTES: &str = "/admin";
 
 impl AuthUser {
     /// The same person acting through a module: for the host when it hands the user to a
@@ -89,8 +104,10 @@ impl AuthUser {
     }
 
     /// Whether the caller runs the instance: what is every organization's at once (the modules,
-    /// sending mail, the GitHub App, the disk: each organization's name, storage use and quota).
-    /// It gives no rights inside any organization.
+    /// sending mail, the GitHub App, the disk: each organization's name, storage use and quota),
+    /// and the limits on what costs, for the instance and for each organization
+    /// (`services::limits`). It gives no rights inside any organization: limits are set from
+    /// outside, through the administrator's own routes, never by acting as one of its owners.
     pub fn is_operator(&self) -> bool {
         self.role == Role::Admin
     }
@@ -512,10 +529,23 @@ fn member(app: &App, parts: &Parts) -> ApiResult<AuthUser> {
         (None, None) => return Err(ApiError::unauthorized()),
     };
 
-    Ok(match parts.extensions.get::<ModuleScope>() {
-        Some(ModuleScope(module_id)) => user.through(module_id),
-        None => user,
-    })
+    in_module(app, parts, user)
+}
+
+/// `user` acting through the module whose routes the request is in, if it is in one: a module the
+/// instance's administrator switched off for the organization the request acts in has no routes
+/// for it (`services::limits::modules_off`), as a module switched off for the instance has none.
+/// The administrator keeps the module's instance routes ([`InstanceRoute`]) whatever their own
+/// organization has.
+fn in_module(app: &App, parts: &Parts, user: AuthUser) -> ApiResult<AuthUser> {
+    let Some(ModuleScope(module_id)) = parts.extensions.get::<ModuleScope>() else { return Ok(user) };
+    let instance = parts.extensions.get::<InstanceRoute>().is_some() && user.is_operator();
+
+    if !instance && app.read(|connection| crate::services::limits::module_off_in_org(connection, user.org, module_id))? {
+        return Err(ApiError::not_found("Module"));
+    }
+
+    Ok(user.through(module_id))
 }
 
 /// A member, for a request that only reads, or that changes an organization which is not to be
@@ -620,10 +650,7 @@ impl FromRequestParts<App> for OAuthOrMember {
             let user = crate::services::oauth::user_for_access_token(app, &token, &resource).map_err(|error| challenge(error, false))?;
             let user = user.ok_or_else(|| challenge(ApiError::new(axum::http::StatusCode::UNAUTHORIZED, "invalid_token", "The access token is wrong, expired or revoked"), true))?;
 
-            return Ok(Self(match parts.extensions.get::<ModuleScope>() {
-                Some(ModuleScope(module_id)) => user.through(module_id),
-                None => user,
-            }));
+            return in_module(app, parts, user).map(Self).map_err(|error| challenge(error, false));
         }
 
         member(app, parts).map(Self).map_err(|error| challenge(error, false))

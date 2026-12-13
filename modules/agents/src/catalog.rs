@@ -80,7 +80,13 @@ pub fn call(app: &App, user: &AuthUser, name: &str, arguments: &Value) -> Option
         }
     }
 
+    // Not the tools of a module the instance's administrator switched off for the organization.
+    let modules = match app.read(|connection| app.modules_on_in(connection, user.org)) {
+        Ok(modules) => modules,
+        Err(error) => return Some(Err(error)),
+    };
+
     builtin::call(app, user, name, arguments)
         .or_else(|| runner_tools::call(app, user, name, arguments))
-        .or_else(|| app.enabled_modules().find_map(|module| module.call_tool(app, &user.through(module.meta().id), name, arguments)))
+        .or_else(|| modules.into_iter().find_map(|module| module.call_tool(app, &user.through(module.meta().id), name, arguments)))
 }

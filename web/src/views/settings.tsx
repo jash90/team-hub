@@ -18,6 +18,7 @@ import { MailCard } from './settings-mail.tsx';
 import { NotificationsCard } from './settings-notifications.tsx';
 import { JoinAnotherCard } from './settings-joining.tsx';
 import { OrganizationSettings } from './settings-organization.tsx';
+import { LimitsSettings } from './settings-limits.tsx';
 import { InstanceStorageTab } from './settings-storage.tsx';
 
 export function SettingsView({ tab }: { tab?: string }) {
@@ -41,6 +42,8 @@ export function SettingsView({ tab }: { tab?: string }) {
           { id: 'mail', label: t('E-mail') },
           { id: 'modules', label: t('Modules') },
           { id: 'storage', label: t('Storage') },
+          // What costs: the instance's limits and each organization's (its AI, its modules).
+          { id: 'limits', label: t('Limits') },
         ]
       : []),
     // The organization's connection is its owners'; the app it goes through, the operator's.
@@ -75,6 +78,7 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'mail' && operator && <MailCard />}
         {active === 'modules' && operator && <Modules />}
         {active === 'storage' && operator && <InstanceStorageTab />}
+        {active === 'limits' && operator && <LimitsSettings />}
         {active === 'atlassian' && (owner || operator) && <AtlassianSettings />}
         {moduleTabs.find((entry) => entry.id === active)?.render()}
       </div>

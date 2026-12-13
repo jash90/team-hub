@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
-use hub_app::auth::ModuleScope;
+use hub_app::auth::{InstanceRoute, ModuleScope, INSTANCE_ROUTES};
 use hub_app::{ApiError, App, Module};
 use tower_http::compression::predicate::{NotForContentType, Predicate};
 use tower_http::compression::{CompressionLayer, DefaultPredicate};
@@ -48,11 +48,22 @@ pub fn modules() -> Vec<Arc<dyn Module>> {
 
 /// Wraps a module's routes so that they do not exist while the module is switched off, and
 /// marks the request as the module's, so that a project which has switched the module off
-/// does not exist for it either.
-fn guarded(app: &App, id: &'static str, routes: Router<App>) -> Router<App> {
+/// does not exist for it either; and, among its API routes (`api`), those under its `/admin` as
+/// the instance's administrator's (`InstanceRoute`), which a module switched off for one
+/// organization keeps.
+fn guarded(app: &App, id: &'static str, api: bool, routes: Router<App>) -> Router<App> {
     routes.route_layer(middleware::from_fn_with_state(app.clone(), move |State(app): State<App>, mut request: Request, next: Next| async move {
         if app.module_enabled(id) {
+            // Below the module's own prefix, which nesting strips.
+            let path = request.uri().path();
+            let instance = api && path.strip_prefix(INSTANCE_ROUTES).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+
             request.extensions_mut().insert(ModuleScope(id));
+
+            if instance {
+                request.extensions_mut().insert(InstanceRoute);
+            }
+
             next.run(request).await
         } else {
             ApiError::not_found("Module").into_response()
@@ -92,11 +103,11 @@ pub fn build_router(app: App) -> Router {
         let id = module.meta().id;
 
         if let Some(routes) = module.routes() {
-            api = api.nest(&format!("/m/{id}"), guarded(&app, id, routes));
+            api = api.nest(&format!("/m/{id}"), guarded(&app, id, true, routes));
         }
 
         if let Some(routes) = module.hooks() {
-            hooks = hooks.nest(&format!("/{id}"), guarded(&app, id, routes));
+            hooks = hooks.nest(&format!("/{id}"), guarded(&app, id, false, routes));
         }
     }
 

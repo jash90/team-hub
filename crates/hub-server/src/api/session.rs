@@ -12,7 +12,7 @@ use hub_app::client::ClientIp;
 use hub_app::services::orgs::{self, OrgRole, FIRST_ORG};
 use hub_app::services::signup::{self, Registered, Registration};
 use hub_app::services::users::NewUser;
-use hub_app::services::{joining, notifications, projects, users};
+use hub_app::services::{joining, limits, notifications, projects, users};
 use hub_app::{seed, ApiError, ApiResult, App, AuthUser};
 use hub_core::{ApiToken, Bootstrap, DemoLanguage, Id, Lobby, Role, User};
 use serde::Deserialize;
@@ -61,12 +61,12 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
             Ok(Bootstrap {
                 setup_required,
                 setup_token_required: setup_required && app.config.setup_token.is_some(),
-                registration_open: app.config.registration && !setup_required,
+                registration_open: limits::registration(connection, &app.config)? && !setup_required,
                 csrf: caller.csrf.clone(),
                 users: signed_in.map(|user| users::list_users(connection, user.org)).transpose()?.unwrap_or_default(),
                 former_users: signed_in.map(|user| users::former_members(connection, user.org)).transpose()?.unwrap_or_default(),
                 projects: signed_in.map(|user| projects::list_projects(connection, user)).transpose()?.unwrap_or_default(),
-                modules: if signed_in.is_some() { app.module_infos() } else { Vec::new() },
+                modules: signed_in.map(|user| app.module_infos_in(connection, user.org)).transpose()?.unwrap_or_default(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 unread_notifications: signed_in.map(|user| notifications::unread_count(connection, user)).transpose()?.unwrap_or(0),
                 org: signed_in.map(|user| orgs::organization(connection, user.org)).transpose()?,
@@ -172,7 +172,7 @@ struct RegisterRequest {
 /// may ask (`signup::ask_pending`): at once without mail, otherwise when its address is confirmed.
 /// The answer is the same with a code or without, and whatever the code is.
 async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<RegisterRequest>) -> ApiResult<Response> {
-    if !app.config.registration {
+    if !app.read(|connection| limits::registration(connection, &app.config))? {
         return Err(ApiError::new(
             axum::http::StatusCode::FORBIDDEN,
             "registration_closed",

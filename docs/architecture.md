@@ -253,8 +253,27 @@ marked failed when it starts again, and one still being made after a day by the 
   account then installs again.
 - The instance's operator (its administrator) sees the name and storage use of every
   organization and sets its quota (Settings → Storage), and the key, name, storage use and limits
-  of each of its projects, and gets no rights inside any of them: an organization's projects,
-  issues and settings are only its members'.
+  of each of its projects, and limits what costs (Settings → Limits, `services::limits`,
+  `/api/admin/limits` and `/api/admin/orgs/{id}/…`):
+  - for the whole instance, without a restart: agent runs the server carries out at once,
+    comparisons at once, the most tokens of a run and of one answer and the most steps of a run,
+    whether anybody may register, mails a second and invitations a day for each organization.
+    Each is the environment's value until the operator sets it (`setting`, `limits:…`); the free
+    disk kept for the database stays the environment's alone and is only shown;
+  - for each organization, overriding what its owners chose: its AI turned off (no runs, no
+    explorations, no key to any runner), the providers and the models of each it may use, a
+    ceiling on its monthly spending (its owners' cap is held under it), and modules switched off
+    for it alone (kept in `org_setting` under `operator:…`, which the owners' saves never touch).
+    The owners' own settings are never rewritten: what points outside the limits stays and is
+    refused, with the reason, when a run would use it. Every such change is written to that
+    organization's audit log, by "the administrator of this instance" unless the operator is one
+    of its people.
+
+  The operator sees an organization's AI settings without any key (whether each provider has
+  one, yes or no, never the key or its last characters), and nothing of its content: an
+  organization's projects, issues, pages and members' work are only its members', and the
+  operator's own rights inside an organization are only those their membership gives. The
+  owners' `PUT /api/m/agents/settings` stays theirs alone.
 - A private project is indistinguishable from a missing one for people outside it.
 - Attachments are served so that nothing in them can run script.
 
@@ -262,6 +281,10 @@ marked failed when it starts again, and one still being made after a day by the 
 
 See [modules.md](modules.md). A module adds tables, routes, webhooks, query-language fields,
 badges on cards, a panel on the issue page, a section of "My work", tools for AI agents,
-kinds of task for [the schedule](schedule.md) and its own screens, and can be switched off at runtime: for the whole instance, or for one
+kinds of task for [the schedule](schedule.md) and its own screens, and can be switched off at runtime: for the whole instance, for one
+organization by the instance's operator (`operator:modules_off` in `org_setting`: the module's routes answer 404 for it,
+`ModuleInfo::off_in_org` hides its screens, and it counts as off in every one of its projects; its routes under
+`/api/m/<module>/admin/`, about the whole instance, stay for the operator even when it is off for the operator's own
+organization, and so do the screens' pieces for them, `useInstanceModules`), or for one
 project (the `project_module_off` table lists what is off where; the host then leaves the
 module's badges and panel out of that project's issues, and the interface its navigation).

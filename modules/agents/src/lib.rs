@@ -87,6 +87,15 @@ impl Module for AgentsModule {
         Some(settings::org_model(app, connection, org_id, types::AgentActivity::parse(activity)))
     }
 
+    fn ai_providers(&self) -> Vec<hub_core::AiProviderInfo> {
+        settings::ai_providers()
+    }
+
+    /// For the instance's administrator: no key, no hint of one, no address.
+    fn org_ai_view(&self, app: &App, connection: &Connection, org_id: Id) -> Option<ApiResult<hub_core::OrgAiView>> {
+        Some(settings::org_ai_view(app, connection, org_id))
+    }
+
     fn model_prices(&self, app: &App, connection: &Connection, org_id: Id, provider: &str, model: &str) -> ApiResult<Option<hub_app::ModelPrices>> {
         settings::model_prices(app, connection, org_id, provider, model)
     }

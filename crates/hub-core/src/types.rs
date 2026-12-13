@@ -517,6 +517,10 @@ pub struct ModuleInfo {
     pub version: String,
     pub enabled: bool,
     pub depends_on: Vec<String>,
+    /// On for the instance but switched off for the organization the request acts in by the
+    /// instance's administrator: its screens and routes are not there for it.
+    #[serde(default)]
+    pub off_in_org: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1016,6 +1020,11 @@ string_enum!(
         GithubDisconnected => "github.disconnected",
         GithubUninstalled => "github.uninstalled",
         ModuleSwitched => "module.switched",
+        /// The instance's administrator switched a module off, or on again, for this organization alone.
+        OrgModuleSwitched => "org.module_switched",
+        /// The instance's administrator changed what this organization's AI may do: off altogether,
+        /// its providers and models, the ceiling on its monthly spending.
+        OrgLimitsChanged => "org.limits_changed",
         ProjectCreated => "project.created",
         ProjectUpdated => "project.updated",
         ProjectDeleted => "project.deleted",

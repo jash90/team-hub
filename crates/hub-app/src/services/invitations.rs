@@ -42,13 +42,10 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
 use crate::services::mail::{self, escape, Message};
 use crate::services::membership::{CAN_SIGN_IN, NEWCOMER};
-use crate::services::{joining, oauth, orgs, outbox, signup};
+use crate::services::{joining, limits, oauth, orgs, outbox, signup};
 use crate::services::users::{self, clean_email, get_user};
 
 const DAYS: i64 = 7;
-/// Messages the owners of one organization send per day: invitations, ones sent again and links
-/// to set a new password.
-const MESSAGES_PER_ORG: u32 = 50;
 /// Such messages per day from one address that is the caller's own, whichever organizations
 /// they are sent for.
 const MESSAGES_PER_ADDRESS: u32 = 100;
@@ -68,7 +65,8 @@ pub struct InvitationLimits {
 impl Default for InvitationLimits {
     fn default() -> Self {
         Self {
-            per_org: Limiter::new(MESSAGES_PER_ORG, MESSAGE_WINDOW, LIMITED_KEYS),
+            // Its limit is the instance's (`limits::invitations_per_day`), given with each count.
+            per_org: Limiter::new(limits::DEFAULT_INVITATIONS_PER_DAY as u32, MESSAGE_WINDOW, LIMITED_KEYS),
             per_address: Limiter::new(MESSAGES_PER_ADDRESS, MESSAGE_WINDOW, LIMITED_KEYS),
             shared: Limiter::new(MESSAGES_SHARED, MESSAGE_WINDOW, 1),
         }
@@ -77,12 +75,13 @@ impl Default for InvitationLimits {
 
 impl InvitationLimits {
     /// Counts a message about to be sent for `org_id` from `client`; an error once the
-    /// organization, or the address, has sent too many within the day. A message the address's
-    /// count refuses is not counted against the organization.
-    pub fn count(&self, org_id: Id, client: &ClientIp) -> ApiResult<()> {
+    /// organization has sent `per_org` within the day (`limits::invitations_per_day`), or the
+    /// address too many. A message the address's count refuses is not counted against the
+    /// organization.
+    pub fn count(&self, org_id: Id, client: &ClientIp, per_org: u32) -> ApiResult<()> {
         let key = org_id.to_string();
 
-        if !self.per_org.hit(&key) {
+        if !self.per_org.hit_up_to(&key, per_org) {
             return Err(too_many_invitations());
         }
 
@@ -496,7 +495,7 @@ pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput
         Letter { inviter: &caller.name, organization: &organization, name: &person.name, email: &email, has_work: work, joins, polish: input.language == "pl" };
     let (token, link, invitation) = new_link(app, &email, InvitationKind::Invite)?;
 
-    app.invitation_limits.count(org_id, client)?;
+    app.invitation_limits.count(org_id, client, limits::invitations_per_day(app))?;
     mail::send(app, &message(&letter, &link, &shown(&invitation)))?;
 
     app.db.write(|tx| {
@@ -569,7 +568,7 @@ pub fn invite_address(
     let letter = message(&letter, &link, &shown(&invitation));
 
     if delivery == Delivery::Mail || (ready && reachable) {
-        app.invitation_limits.count(org_id, client)?;
+        app.invitation_limits.count(org_id, client, limits::invitations_per_day(app))?;
     }
 
     let mailed = match delivery {
@@ -670,7 +669,7 @@ pub fn password_link(app: &App, caller: &AuthUser, user_id: Id, language: &str, 
 
     let (token, link, invitation) = new_link(app, &person.email, InvitationKind::Password)?;
 
-    app.invitation_limits.count(org_id, client)?;
+    app.invitation_limits.count(org_id, client, limits::invitations_per_day(app))?;
     mail::send(app, &password_message(&caller.name, &person.name, &person.email, &link, &shown(&invitation), language == "pl"))?;
 
     app.db.write(|tx| {
@@ -1095,6 +1094,8 @@ mod tests {
     use super::*;
     use std::net::IpAddr;
 
+    const MESSAGES_PER_ORG: u32 = limits::DEFAULT_INVITATIONS_PER_DAY as u32;
+
     fn from(ip: &str) -> ClientIp {
         ClientIp { ip: Some(ip.parse::<IpAddr>().unwrap()), trusted: true }
     }
@@ -1103,9 +1104,18 @@ mod tests {
     fn an_organization_sends_fifty_a_day_and_another_is_counted_on_its_own() {
         let limits = InvitationLimits::default();
 
-        assert!((0..MESSAGES_PER_ORG).all(|n| limits.count(1, &from(&format!("203.0.113.{n}"))).is_ok()));
-        assert_eq!(limits.count(1, &from("198.51.100.1")).unwrap_err().code, "too_many_invitations");
-        assert!(limits.count(2, &from("198.51.100.1")).is_ok());
+        assert!((0..MESSAGES_PER_ORG).all(|n| limits.count(1, &from(&format!("203.0.113.{n}")), MESSAGES_PER_ORG).is_ok()));
+        assert_eq!(limits.count(1, &from("198.51.100.1"), MESSAGES_PER_ORG).unwrap_err().code, "too_many_invitations");
+        assert!(limits.count(2, &from("198.51.100.1"), MESSAGES_PER_ORG).is_ok());
+    }
+
+    #[test]
+    fn the_instances_administrator_changes_how_many_an_organization_sends_without_a_restart() {
+        let limits = InvitationLimits::default();
+
+        assert!((0..3).all(|n| limits.count(1, &from(&format!("203.0.113.{n}")), 3).is_ok()));
+        assert!(limits.count(1, &from("198.51.100.1"), 3).is_err(), "three a day once the administrator says three");
+        assert!(limits.count(1, &from("198.51.100.1"), 10).is_ok(), "and more at once when they raise it");
     }
 
     #[test]
@@ -1113,14 +1123,14 @@ mod tests {
         let limits = InvitationLimits::default();
         let address = from("203.0.113.9");
 
-        assert!((0..MESSAGES_PER_ADDRESS).all(|n| limits.count(Id::from(n % 4), &address).is_ok()));
-        assert_eq!(limits.count(9, &address).unwrap_err().code, "too_many_invitations");
+        assert!((0..MESSAGES_PER_ADDRESS).all(|n| limits.count(Id::from(n % 4), &address, MESSAGES_PER_ORG).is_ok()));
+        assert_eq!(limits.count(9, &address, MESSAGES_PER_ORG).unwrap_err().code, "too_many_invitations");
         // Organization 9 has sent nothing, so another address still sends its whole share for it.
-        assert!((0..MESSAGES_PER_ORG).all(|_| limits.count(9, &from("198.51.100.9")).is_ok()));
+        assert!((0..MESSAGES_PER_ORG).all(|_| limits.count(9, &from("198.51.100.9"), MESSAGES_PER_ORG).is_ok()));
 
         let shared = ClientIp::default();
-        assert!((0..MESSAGES_SHARED).all(|n| limits.count(Id::from(100 + n / 50), &shared).is_ok()));
-        assert!(limits.count(200, &shared).is_err(), "callers without an address of their own share one count");
-        assert!(limits.count(200, &from("198.51.100.10")).is_ok());
+        assert!((0..MESSAGES_SHARED).all(|n| limits.count(Id::from(100 + n / 50), &shared, MESSAGES_PER_ORG).is_ok()));
+        assert!(limits.count(200, &shared, MESSAGES_PER_ORG).is_err(), "callers without an address of their own share one count");
+        assert!(limits.count(200, &from("198.51.100.10"), MESSAGES_PER_ORG).is_ok());
     }
 }

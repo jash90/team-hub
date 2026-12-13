@@ -267,6 +267,10 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             let max_steps = new.max_steps.map(checked_max_steps).transpose()?;
             let timeout_ms = new.timeout_ms.map(checked_timeout_ms).transpose()?;
 
+            // No exploration at all, on a Codex sign-in neither, while the instance's administrator
+            // has turned the organization's AI off; `checked_model` refuses the rest of what they limit.
+            hub_app::services::limits::refuse_if_ai_off(tx, user.org)?;
+
             // A Codex model asks nothing of the organization: no key, no list of its provider's, no cap.
             let model = match codex_login {
                 true => Some(checked_codex_model(new.model.as_deref())?),

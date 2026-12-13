@@ -30,6 +30,7 @@ export function activityEntry(settings: AgentSettings, activity: AgentActivity):
       effectiveModel: settings.defaultModel,
       fallsBack: false,
       ready: settings.serverStatus === 'ready',
+      refusal: null,
     }
   );
 }
@@ -46,12 +47,25 @@ export function activityProvider(settings: AgentSettings, activity: AgentActivit
   return { provider, model: entry.effectiveModel, ready: entry.ready, own: entry.provider !== null && !entry.fallsBack };
 }
 
+/** Whether the instance's administrator lets the organization use `provider`; a server from before they could says nothing, which allows it. */
+export function providerAllowed(settings: AgentSettings, provider: AgentProvider): boolean {
+  const allowed = settings.limits?.allowedProviders ?? null;
+
+  return allowed === null || allowed.includes(provider);
+}
+
+/** The models of `provider` the administrator lets the organization use; null: every one. */
+export function allowedModels(settings: AgentSettings, provider: AgentProvider): string[] | null {
+  return settings.limits?.allowedModels[provider] ?? null;
+}
+
 /**
- * The providers an activity may be given: those with a key. The one assigned stays offered when
- * its key is gone, so the picker still shows what is set.
+ * The providers an activity may be given: those with a key that the instance's administrator
+ * allows. The one assigned stays offered when its key is gone or it is no longer allowed, so the
+ * picker still shows what is set.
  */
 export function assignableProviders(settings: AgentSettings, entry: AgentActivityModel): AgentProviderSettings[] {
-  return settings.providers.filter((provider) => provider.keyConfigured || provider.id === entry.provider);
+  return settings.providers.filter((provider) => (provider.keyConfigured && providerAllowed(settings, provider.id)) || provider.id === entry.provider);
 }
 
 /** What Save sends for one activity: a provider and one of its models (null: its default), or null for the organization's default. */
@@ -72,9 +86,15 @@ export function fallbackPhrase(entry: AgentActivityModel): string | null {
  * while one of them can be (its provider has a key and the month's cap is not spent),
  * `cap_reached` when the cap stops kinds that have a key, `no_key` when none has a provider with
  * a key. `serverStatus` describes the organization's default alone, which an organization whose
- * activities all have a provider of their own need not have set.
+ * activities all have a provider of their own need not have set. `ai_off` while the instance's
+ * administrator has turned the organization's AI off, `not_allowed` when they allow none of the
+ * providers and models the kinds would ask.
  */
-export function serverState(settings: AgentSettings): 'ready' | 'no_key' | 'cap_reached' {
+export function serverState(settings: AgentSettings): 'ready' | 'no_key' | 'cap_reached' | 'ai_off' | 'not_allowed' {
+  if (settings.limits?.aiOff) {
+    return 'ai_off';
+  }
+
   const entries = settings.serverKinds.flatMap((kind) => {
     const activity = activityOfKind(kind);
 
@@ -82,11 +102,15 @@ export function serverState(settings: AgentSettings): 'ready' | 'no_key' | 'cap_
   });
 
   if (entries.length === 0) {
-    return settings.serverStatus === 'ready' || settings.serverStatus === 'cap_reached' ? settings.serverStatus : 'no_key';
+    return settings.serverStatus === 'ready' || settings.serverStatus === 'cap_reached' || settings.serverStatus === 'not_allowed' ? settings.serverStatus : 'no_key';
   }
 
   if (entries.some((entry) => entry.ready)) {
     return 'ready';
+  }
+
+  if (entries.every((entry) => entry.refusal)) {
+    return 'not_allowed';
   }
 
   return entries.some((entry) => settings.providers.some((provider) => provider.id === entry.effectiveProvider && provider.keyConfigured)) ? 'cap_reached' : 'no_key';

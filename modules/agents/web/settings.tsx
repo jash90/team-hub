@@ -22,7 +22,7 @@ import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
 
-import { ACTIVITIES, activityChange, activityEntry, assignableProviders, fallbackPhrase, serverState } from './activities.ts';
+import { ACTIVITIES, activityChange, activityEntry, allowedModels, assignableProviders, fallbackPhrase, providerAllowed, serverState } from './activities.ts';
 import { EngineFields } from './engine-fields.tsx';
 import { FALLBACK_CHOICE, choiceLine, pairDefaultModel, pickablePairs } from './engines.ts';
 import { ModelPicker } from './model-picker.tsx';
@@ -185,6 +185,14 @@ export function AgentsSettings() {
 const SERVER_KINDS: AgentRunKind[] = ['refine', 'breakdown', 'summarize', 'triage', 'custom', 'intake'];
 
 function statusText(settings: AgentSettings): string {
+  if (serverState(settings) === 'ai_off') {
+    return t('The administrator of this instance has turned AI off for this organization: the server takes no runs, no run can be started and no exploration gets a key.');
+  }
+
+  if (serverState(settings) === 'not_allowed') {
+    return t('The administrator of this instance does not allow the provider or model the server would ask; choose one they allow.');
+  }
+
   if (serverState(settings) === 'no_key') {
     return t('No model key is set, so runs for the server wait in the queue.');
   }
@@ -269,14 +277,22 @@ function ServerSettings() {
     >
       <p className="muted settings-lead">
         {statusText(data)} {t('Spent this month: {spent}', { spent: dollars(data.spentThisMonthUsd) })}
-        {data.monthlyCapUsd !== null && ` / ${dollars(data.monthlyCapUsd)}`}
+        {(data.effectiveCapUsd ?? data.monthlyCapUsd) !== null && ` / ${dollars((data.effectiveCapUsd ?? data.monthlyCapUsd) as number)}`}
       </p>
+      {data.limits?.aiOff && (
+        <p className="agents-hold">
+          <Icon name="alert" size={14} />
+          {t('AI was turned off for this organization by the administrator of this instance. Your settings stay as they are until it is turned on again.')}
+        </p>
+      )}
       {admin && (
         <form className="form" onSubmit={submit}>
           <Field label={t('Model provider')} hint={t('Each provider has its own key, models and address; the server uses the one chosen here once it is saved.')}>
             <Picker
               value={chosen}
-              options={data.providers.map((provider) => ({ value: provider.id, label: provider.keyConfigured ? provider.name : t('{provider} (no key yet)', { provider: provider.name }) }))}
+              options={data.providers
+                .filter((provider) => providerAllowed(data, provider.id) || provider.id === chosen)
+                .map((provider) => ({ value: provider.id, label: providerLabel(data, provider) }))}
               onChange={(provider) => pick(provider as AgentProvider)}
             />
           </Field>
@@ -296,7 +312,7 @@ function ServerSettings() {
           >
             <ModelPicker
               provider={active.id}
-              models={offered.models}
+              models={onlyAllowed(offered.models, allowedModels(data, active.id))}
               value={active.defaultModel}
               onChange={(defaultModel) => defaultModel !== null && void saveProvider({ defaultModel })}
               onRefresh={offered.refresh}
@@ -306,6 +322,9 @@ function ServerSettings() {
               label={t('Default model')}
             />
             {offered.error && <ErrorNote message={offered.error} />}
+            {allowedModels(data, active.id) !== null && (
+              <span className="field-hint">{t('The administrator of this instance allows only these models of {provider}: {models}.', { provider: active.name, models: allowedModels(data, active.id)?.join(', ') || '—' })}</span>
+            )}
           </Field>
           <div className="agents-kinds">
             <span className="field-label">{t('What the server may do')}</span>
@@ -321,7 +340,14 @@ function ServerSettings() {
               </label>
             ))}
           </div>
-          <Field label={t('Monthly spending cap (US dollars)')} hint={t('Once this month’s runs, and explorations with the organization’s key, have cost this much, the server takes no more runs and no exploration gets the key. Blank means no cap.')}>
+          <Field
+            label={t('Monthly spending cap (US dollars)')}
+            hint={
+              data.limits?.monthlyCeilingUsd != null
+                ? t('Once this month’s runs, and explorations with the organization’s key, have cost this much, the server takes no more runs and no exploration gets the key. The administrator of this instance set a ceiling of {ceiling} a month: the cap cannot be above it, and without one of yours the ceiling holds.', { ceiling: dollars(data.limits.monthlyCeilingUsd) })
+                : t('Once this month’s runs, and explorations with the organization’s key, have cost this much, the server takes no more runs and no exploration gets the key. Blank means no cap.')
+            }
+          >
             <input className="input input-number" inputMode="decimal" value={cap ?? (data.monthlyCapUsd === null ? '' : String(data.monthlyCapUsd))} onChange={(event) => setCap(event.target.value)} />
           </Field>
           <Field label={t('API address')} hint={KEY_PLACES[active.id].address?.() ?? t('Only change this to go through a gateway of your own. It must be https.')}>
@@ -342,6 +368,20 @@ function ServerSettings() {
       <ActivityModels settings={data} admin={admin} onSaved={settings.set} />
     </SettingsCard>
   );
+}
+
+/** A provider as the picker offers it: with no key yet, or not allowed by the administrator of the instance. */
+function providerLabel(settings: AgentSettings, provider: AgentSettings['providers'][number]): string {
+  if (!providerAllowed(settings, provider.id)) {
+    return t('{provider} (not allowed by the administrator)', { provider: provider.name });
+  }
+
+  return provider.keyConfigured ? provider.name : t('{provider} (no key yet)', { provider: provider.name });
+}
+
+/** Of `models`, those the administrator of the instance allows; all of them while they name none. */
+function onlyAllowed<T extends { id: string }>(models: T[], allowed: string[] | null): T[] {
+  return allowed === null ? models : models.filter((model) => allowed.includes(model.id));
 }
 
 /** What an activity is called: a kind of run, or explorations. */
@@ -380,7 +420,14 @@ function ActivityRow({ settings, entry, admin, onSaved }: { settings: AgentSetti
   // Only the provider assigned is offered without a key: its key was removed since.
   const providers = [
     { value: null, label: t('Organization’s default') },
-    ...assignableProviders(settings, entry).map((provider) => ({ value: provider.id, label: provider.keyConfigured ? provider.name : t('{provider} (no key)', { provider: provider.name }) })),
+    ...assignableProviders(settings, entry).map((provider) => ({
+      value: provider.id,
+      label: !providerAllowed(settings, provider.id)
+        ? t('{provider} (not allowed by the administrator)', { provider: provider.name })
+        : provider.keyConfigured
+          ? provider.name
+          : t('{provider} (no key)', { provider: provider.name }),
+    })),
   ];
   const chosen = providers.find((option) => option.value === entry.provider)?.label ?? '';
 
@@ -398,7 +445,7 @@ function ActivityRow({ settings, entry, admin, onSaved }: { settings: AgentSetti
         {assigned ? (
           <ModelPicker
             provider={assigned.id}
-            models={offered.models}
+            models={onlyAllowed(offered.models, allowedModels(settings, assigned.id))}
             value={entry.model}
             orgDefault={assigned.defaultModel}
             defaultLabel={t('{provider}’s default', { provider: assigned.name })}
@@ -428,6 +475,12 @@ function ActivityRow({ settings, entry, admin, onSaved }: { settings: AgentSetti
             <span>{t('Hand the {provider} key to the runners of explorations', { provider: effective?.name ?? entry.effectiveProvider })}</span>
           </label>
         </Field>
+      )}
+      {entry.refusal && (
+        <p className="agents-hold">
+          <Icon name="alert" size={14} />
+          {translateServer(entry.refusal)}
+        </p>
       )}
       {fallback && (
         <p className="agents-hold">

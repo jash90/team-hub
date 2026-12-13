@@ -187,6 +187,32 @@ a job is checked against when it is asked for is the one its runner is handed.
 - Other modules ask for an activity's model through `App::org_model_for(connection, org, activity)` (e2e asks for
   `explore`); `App::org_model` stays the organization's default.
 
+### Limits of the instance's administrator
+
+The instance's operator limits each organization's AI from outside it (`PUT /api/admin/orgs/{id}/ai`
+`{ aiOff, allowedProviders, allowedModels, monthlyCeilingUsd }`, `services::limits`), and `GET /settings` shows the
+owners what holds in `limits`, with `effectiveCapUsd`:
+
+- `aiOff` wins over everything: the server takes none of the organization's runs (they wait in the queue), no run
+  can be started for the server or any runner (409, "The administrator of this instance has turned AI off for this
+  organization"), a runner claiming a run queued before is refused with that reason, no exploration starts and no key
+  goes to any runner (`App::org_model_for` answers the refusal). `serverStatus` is `ai_off`.
+- `allowedProviders` (absent: every one) and `allowedModels` by provider (a provider left out: every model). An owner's
+  save that chooses a provider or model outside them is refused (400), saying which; settings that already point
+  outside them stay, and each activity they hold back says why in `refusal` (`ready` false), runs of it are refused
+  with that reason, an exploration's model is not handed, and `serverStatus` is `not_allowed` when the default is held
+  back. A run naming a model outside the list fails with the reason at its turn.
+- `monthlyCeilingUsd`: the cap that holds is the owners' cap held under the ceiling, or the ceiling when they set
+  none. An owner cannot save a cap above it, nor remove the cap while there is one (400).
+
+The operator reads the organization's AI through `GET /api/admin/orgs/{id}/limits` (`OrgLimits.aiView`,
+`Module::org_ai_view`): which providers have a key (yes or no), the default and each activity's provider and model,
+the kinds the server carries out, the owners' cap, the cap that holds, what was spent this month and the status;
+never a key, its hint or the address it goes to. The instance-wide limits on a run (`GET`/`PUT /api/admin/limits`:
+`maxRunTokens`, `maxOutputTokens`, `maxSteps`, defaults 400,000, 8,000 and 6) are read as each run starts; an
+`intake` run keeps its own 16,000 tokens an answer and 8 steps. How many runs the server carries out at once
+(`serverAgentRuns`, the environment's `TEAM_HUB_SERVER_AGENT_RUNS` until set) is read each time a run is taken.
+
 ## For runners
 
 A runner authenticates with an API token and acts as that person.

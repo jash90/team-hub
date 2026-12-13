@@ -110,7 +110,10 @@ const reported = new Set<string>();
  * though a browser may remember the failure until the page is reloaded.
  */
 export async function loadModules(boot: Bootstrap): Promise<string[]> {
-  const wanted = boot.modules.filter((module) => module.enabled && module.id in SCREENS && !loaded.has(module.id));
+  // The instance's administrator keeps a module's pieces about the whole instance (`useInstanceModules`)
+  // even when it is switched off for their own organization.
+  const operator = boot.user?.role === 'admin';
+  const wanted = boot.modules.filter((module) => module.enabled && (!module.offInOrg || operator) && module.id in SCREENS && !loaded.has(module.id));
   const failed: string[] = [];
 
   await Promise.all(
@@ -135,6 +138,25 @@ export async function loadModules(boot: Bootstrap): Promise<string[]> {
   );
 
   return failed;
+}
+
+/**
+ * The modules that are compiled in and switched on for the instance, whether or not switched off
+ * for the organization the session acts in: for what the instance's administrator sets about the
+ * whole instance (Settings → Storage), which a module off for their own organization keeps.
+ */
+export function useInstanceModules(): WebModule[] {
+  const { moduleOnInstance } = useSession();
+
+  return useMemo(
+    () =>
+      Object.keys(SCREENS).flatMap((id) => {
+        const module = moduleOnInstance(id) ? loaded.get(id) : undefined;
+
+        return module ? [module] : [];
+      }),
+    [moduleOnInstance],
+  );
 }
 
 /**

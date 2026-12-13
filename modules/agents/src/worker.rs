@@ -4,13 +4,13 @@
 //! own, never on the worker pool.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::Utc;
 use hub_app::db::query_all;
-use hub_app::services::search;
+use hub_app::services::{limits, search};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::text::truncate;
 use hub_core::Id;
@@ -26,8 +26,6 @@ use crate::settings::{self, OrgSetup, ServerSetup};
 use crate::types::{AgentEventKind, AgentRunKind, AgentRunState};
 
 const SERVER_NAME: &str = "Server";
-/// The most tokens a run may use.
-const MAX_RUN_TOKENS: i64 = 400_000;
 /// How many issues `find_similar_issues` answers with, unless the model asks for another number.
 const SIMILAR_ISSUES: i64 = 10;
 const MAX_SIMILAR_ISSUES: i64 = 20;
@@ -69,9 +67,15 @@ struct Turns {
 /// (the oldest run first among those never served), and within it the oldest run. A long run
 /// of one organization then holds up nobody else's. Who was served is kept in memory: after a
 /// restart every organization starts again as never served.
+///
+/// How many runs go at once is the instance's (`limits::server_agent_runs`), read each time a run
+/// is taken: raised, more slots start; lowered, the slots beyond it take nothing new once their
+/// runs end.
 pub struct Dispatcher {
     app: App,
     turns: Mutex<Turns>,
+    /// The slots started so far.
+    slots: AtomicUsize,
     /// Set once the process is asked to stop: nothing new is taken.
     stopping: AtomicBool,
     /// Signalled whenever a run ends, for `stop` to wait on.
@@ -93,7 +97,7 @@ impl Drop for Slot<'_> {
 
 impl Dispatcher {
     pub fn new(app: &App) -> Self {
-        Self { app: app.clone(), turns: Mutex::new(Turns::default()), stopping: AtomicBool::new(false), ended: Condvar::new() }
+        Self { app: app.clone(), turns: Mutex::new(Turns::default()), slots: AtomicUsize::new(0), stopping: AtomicBool::new(false), ended: Condvar::new() }
     }
 
     fn turns(&self) -> MutexGuard<'_, Turns> {
@@ -116,12 +120,21 @@ impl Dispatcher {
             return Ok(None);
         }
 
+        // As many at once as the administrator allows now, however many slots are started.
+        if turns.busy.len() >= limits::server_agent_runs(app) {
+            return Ok(None);
+        }
+
+        // Not the organizations the administrator switched this module off for: their runs wait.
         let waiting: Vec<Id> = app.read(|connection| {
             query_all(
                 connection,
-                "SELECT DISTINCT p.org_id FROM agent_run r JOIN project p ON p.id = r.project_id
-                 WHERE r.state = 'queued' AND r.repo IS NULL AND r.engine = 'claude-code' AND r.engine_provider IS NULL
-                   AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL)",
+                &format!(
+                    "SELECT DISTINCT p.org_id FROM agent_run r JOIN project p ON p.id = r.project_id
+                     WHERE r.state = 'queued' AND r.repo IS NULL AND r.engine = 'claude-code' AND r.engine_provider IS NULL
+                       AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL) AND {}",
+                    hub_app::services::project_modules::on_in_org(crate::catalog::OWN_MODULE, "p.org_id")
+                ),
                 [],
                 |row| row.get(0),
             )
@@ -214,9 +227,33 @@ impl Dispatcher {
         Ok(true)
     }
 
-    /// One slot: carries out runs until the process stops.
-    fn work(&self) {
+    /// Starts slots until there are as many as the administrator allows now. Never stops one: a
+    /// slot beyond a lowered limit idles, as `take` gives it nothing.
+    fn grow(self: &Arc<Self>) {
+        let wanted = limits::server_agent_runs(&self.app);
+
         while !self.stopping.load(Ordering::SeqCst) {
+            let started = self.slots.load(Ordering::SeqCst);
+
+            if started >= wanted {
+                break;
+            }
+
+            if self.slots.compare_exchange(started, started + 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+                let dispatcher = self.clone();
+
+                spawn(&format!("agents-worker-{}", started + 1), move || dispatcher.work());
+            }
+        }
+    }
+
+    /// One slot: carries out runs until the process stops, and starts more slots when the
+    /// administrator raises how many runs go at once (as does `start`'s own thread, while every
+    /// slot is busy).
+    fn work(self: &Arc<Self>) {
+        while !self.stopping.load(Ordering::SeqCst) {
+            self.grow();
+
             let busy = self.app.module_enabled(crate::catalog::OWN_MODULE)
                 && self.run_next().unwrap_or_else(|error| {
                     tracing::warn!("the agent worker: {}", error.message);
@@ -413,7 +450,9 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
     let catalog = if setup.provider.catalog { openrouter::catalog_waiting(app, &setup.api_url).ok() } else { None };
     let chosen: Model = setup.model_for(row.run.model.as_deref(), catalog.as_ref().map(|catalog| catalog.as_slice()))?;
     let client = ModelClient::new(setup.provider, &setup.api_url, &setup.api_key, model::timeout(kind), &app.config.outbound).with_referer(setup.referer.clone());
-    let max_steps = model::max_steps(kind);
+    // What the instance's administrator allows a run now, read once as it starts.
+    let run_limits = limits::run_limits(app);
+    let max_steps = model::max_steps(kind, &run_limits);
 
     app.write(actor(), |tx| {
         tx.execute("UPDATE agent_run SET model = ?1, provider = ?2 WHERE id = ?3", (&chosen.id, setup.provider.id.as_str(), id))?;
@@ -468,7 +507,7 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
             providers::note(&mut messages, &model::last_step_note(kind));
         }
 
-        let reply = client.send(&chosen, &system, &tools, &messages, model::max_output_tokens(kind))?;
+        let reply = client.send(&chosen, &system, &tools, &messages, model::max_output_tokens(kind, &run_limits))?;
 
         usage.input += reply.input_tokens;
         usage.output += reply.output_tokens;
@@ -575,8 +614,8 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
             return Err(ApiError::upstream("The model's answer was cut off before it was complete"));
         }
 
-        if usage.input + usage.output > MAX_RUN_TOKENS {
-            return Err(ApiError::conflict(format!("The run used more than {MAX_RUN_TOKENS} tokens and was stopped")));
+        if usage.input + usage.output > run_limits.max_run_tokens {
+            return Err(ApiError::conflict(format!("The run used more than {} tokens and was stopped", run_limits.max_run_tokens)));
         }
 
         messages.push(Message::Assistant(reply));
@@ -636,8 +675,8 @@ fn started() -> MutexGuard<'static, Vec<Arc<Dispatcher>>> {
 }
 
 /// Starts the background threads: as many slots as the operator allows
-/// (`TEAM_HUB_SERVER_AGENT_RUNS`) carry out runs, and one returns runs to the queue when their
-/// runner has gone silent. Runs the server was carrying out when it last stopped are queued
+/// (`TEAM_HUB_SERVER_AGENT_RUNS`, or what they set since, `limits::server_agent_runs`) carry out
+/// runs, and one returns runs to the queue when their runner has gone silent. Runs the server was carrying out when it last stopped are queued
 /// again first, before any slot could take one.
 pub fn start(app: &App) {
     match app.write(actor(), runs::requeue_interrupted) {
@@ -648,12 +687,17 @@ pub fn start(app: &App) {
 
     let dispatcher = Arc::new(Dispatcher::new(app));
     started().push(dispatcher.clone());
+    dispatcher.grow();
 
-    for slot in 1..=app.config.server_agent_runs.max(1) {
-        let dispatcher = dispatcher.clone();
-
-        spawn(&format!("agents-worker-{slot}"), move || dispatcher.work());
-    }
+    // Slots busy with long runs cannot start more themselves: this one starts them when the
+    // administrator raises how many go at once.
+    let grower = dispatcher.clone();
+    spawn("agents-slots", move || {
+        while !grower.stopping.load(Ordering::SeqCst) {
+            std::thread::sleep(IDLE);
+            grower.grow();
+        }
+    });
 
     let sweeper = app.clone();
     spawn("agents-sweeper", move || loop {

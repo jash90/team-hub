@@ -576,9 +576,13 @@ pub struct AgentActivityModel {
     pub effective_model: String,
     /// The provider assigned has no key any more, so the organization's default is used.
     pub falls_back: bool,
-    /// Whether the activity can be carried out now: its provider has a key and this month's cap
-    /// is not spent.
+    /// Whether the activity can be carried out now: its provider has a key, this month's cap is
+    /// not spent and the instance's administrator allows it.
     pub ready: bool,
+    /// Why the instance's administrator does not let the activity run now: the organization's AI
+    /// turned off, or its provider or model not one the administrator allows. The settings stay as
+    /// they are; runs that would use them are refused with this.
+    pub refusal: Option<String>,
 }
 
 /// A provider's models after a refresh of its catalog, and how the refresh went.
@@ -606,10 +610,19 @@ pub struct AgentSettings {
     pub providers: Vec<AgentProviderSettings>,
     /// The kinds the server carries out itself when a key is configured.
     pub server_kinds: Vec<AgentRunKind>,
+    /// The owners' own cap.
     pub monthly_cap_usd: Option<f64>,
+    /// The cap that holds: the owners' cap, held under the ceiling of the instance's
+    /// administrator, or that ceiling when the owners set none.
+    pub effective_cap_usd: Option<f64>,
     pub spent_this_month_usd: f64,
-    /// "ready", "no_key" or "cap_reached": why the server does or does not take runs.
+    /// "ready", "no_key", "cap_reached", "ai_off" (the instance's administrator turned the
+    /// organization's AI off) or "not_allowed" (the default provider or model is not one the
+    /// administrator allows): why the server does or does not take runs.
     pub server_status: String,
+    /// What the instance's administrator allows the organization's AI, for its owners to see why
+    /// a provider, a model or a cap is not theirs to choose.
+    pub limits: hub_core::OrgAiLimits,
     /// An owner lets an exploration's runner have the organization's key (TEAM-27): it then goes,
     /// in plain text, to the computer of whoever runs the job. Off until an owner turns it on, and
     /// (TEAM-12) for the key of the provider explorations asked then: once they ask another, it

@@ -5,6 +5,7 @@ pub mod demo;
 pub mod dev;
 pub mod diff;
 pub mod keys;
+pub mod limits;
 pub mod query;
 pub mod rank;
 pub mod release_notes;
@@ -17,4 +18,5 @@ pub mod types;
 pub mod workflow;
 
 pub use demo::{DemoLanguage, DemoText};
+pub use limits::*;
 pub use types::*;

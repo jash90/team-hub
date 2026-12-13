@@ -214,7 +214,9 @@ pub struct OrgModel {
     /// The provider's models come from a catalog (OpenRouter), whose ids are always `vendor/model`.
     pub catalog: bool,
     /// The organization's key for the provider; none while nobody has set one, or while an owner
-    /// has not let explorations' runners have it.
+    /// has not let explorations' runners have it. The organization's AI being turned off by the
+    /// instance's administrator, or its provider or model not being allowed, gives no `OrgModel` at
+    /// all but the refusal (`Module::org_model`).
     pub api_key: Option<String>,
     /// The organization has spent this month's budget for the model.
     pub cap_reached: bool,
@@ -531,6 +533,22 @@ pub trait Module: Send + Sync + 'static {
     /// `App::model_prices`.
     fn model_prices(&self, _app: &App, _connection: &Connection, _org_id: Id, _provider: &str, _model: &str) -> ApiResult<Option<ModelPrices>> {
         Ok(None)
+    }
+
+    /// The providers of AI models this module asks, with their own models, when it keeps the
+    /// organizations' AI (the agents module): what the instance's administrator picks from when
+    /// limiting an organization's AI (`services::limits`). Other modules ask through
+    /// `App::ai_providers`.
+    fn ai_providers(&self) -> Vec<hub_core::AiProviderInfo> {
+        Vec::new()
+    }
+
+    /// Organization `org_id`'s AI as its owners set it up, for the instance's administrator: which
+    /// providers have a key (never the key nor any part of it), the models, the kinds of run, the
+    /// cap, the spending and whether it runs; when this module keeps that setting. Other modules ask
+    /// through `App::org_ai_view`.
+    fn org_ai_view(&self, _app: &App, _connection: &Connection, _org_id: Id) -> Option<ApiResult<hub_core::OrgAiView>> {
+        None
     }
 
     /// What this module's work spent of organization `org_id`'s model key (`org_model`) since

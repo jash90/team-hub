@@ -191,17 +191,7 @@ impl Snapshot {
 /// each key that was set, rotated or removed, by name alone. Nothing when nothing changed.
 pub fn settings_changed(connection: &Connection, actor: &Actor, org_id: Id, before: Snapshot) -> ApiResult<()> {
     let after = Snapshot::take(connection, org_id, before.area)?;
-    let parse = |text: Option<&String>| text.map(|text| serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone()))).unwrap_or(Value::Null);
-    let keys: BTreeSet<&String> = before.settings.keys().chain(after.settings.keys()).collect();
-    let mut changes = Map::new();
-
-    for key in keys {
-        let (old, new) = (before.settings.get(key), after.settings.get(key));
-
-        if old != new {
-            changes.insert(key.clone(), change(parse(old), parse(new)));
-        }
-    }
+    let changes = changed_settings(&before, &after);
 
     if !changes.is_empty() {
         record(connection, actor, org_id, AuditKind::SettingsChanged, Target::new("settings", None, before.area), json!({ "changes": changes }))?;
@@ -221,6 +211,34 @@ pub fn settings_changed(connection: &Connection, actor: &Actor, org_id: Id, befo
     }
 
     Ok(())
+}
+
+/// The settings whose values differ between two snapshots of one area, each as `change(before, after)`.
+fn changed_settings(before: &Snapshot, after: &Snapshot) -> Map<String, Value> {
+    let parse = |text: Option<&String>| text.map(|text| serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.clone()))).unwrap_or(Value::Null);
+    let keys: BTreeSet<&String> = before.settings.keys().chain(after.settings.keys()).collect();
+
+    keys.into_iter()
+        .filter_map(|key| {
+            let (old, new) = (before.settings.get(key), after.settings.get(key));
+
+            (old != new).then(|| (key.clone(), change(parse(old), parse(new))))
+        })
+        .collect()
+}
+
+/// Writes what the instance's administrator, `actor`, changed of `org_id`'s limits under `before`'s
+/// area: one entry of `kind` naming every setting that changed, with its values before and after,
+/// on behalf of whom `as_operator` names. Nothing when nothing changed.
+pub fn operator_changed(connection: &Connection, actor: &Actor, org_id: Id, before: Snapshot, kind: AuditKind, target: Target) -> ApiResult<()> {
+    let after = Snapshot::take(connection, org_id, before.area)?;
+    let changes = changed_settings(&before, &after);
+
+    if changes.is_empty() {
+        return Ok(());
+    }
+
+    record(connection, &as_operator(connection, actor, org_id)?, org_id, kind, target, json!({ "changes": changes }))
 }
 
 /// Which entries to read: older than `before` (an id), of a kind or a group of kinds (`member`

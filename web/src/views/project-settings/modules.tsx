@@ -9,7 +9,8 @@ import { Card, useChange } from './parts.tsx';
 export function Modules({ project }: { project: Project }) {
   const { boot } = useSession();
   const change = useChange();
-  const modules = boot.modules.filter((module) => module.enabled);
+  // A module the instance's administrator switched off for the whole organization is not this project's to switch.
+  const modules = boot.modules.filter((module) => module.enabled && !module.offInOrg);
 
   return (
     <Card title={t('Modules')} lead={t('A module switched off here keeps its data, but its navigation, its panel on issues and its marks on cards disappear from this project. Other projects are not affected.')}>

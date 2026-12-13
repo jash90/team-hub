@@ -13,7 +13,13 @@ export type AgentActivityModel = { activity: AgentActivity, provider: AgentProvi
  */
 fallsBack: boolean, 
 /**
- * Whether the activity can be carried out now: its provider has a key and this month's cap
- * is not spent.
+ * Whether the activity can be carried out now: its provider has a key, this month's cap is
+ * not spent and the instance's administrator allows it.
  */
-ready: boolean, };
+ready: boolean, 
+/**
+ * Why the instance's administrator does not let the activity run now: the organization's AI
+ * turned off, or its provider or model not one the administrator allows. The settings stay as
+ * they are; runs that would use them are refused with this.
+ */
+refusal: string | null, };

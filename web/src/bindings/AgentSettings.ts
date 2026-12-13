@@ -4,6 +4,7 @@ import type { AgentModel } from "./AgentModel";
 import type { AgentProvider } from "./AgentProvider";
 import type { AgentProviderSettings } from "./AgentProviderSettings";
 import type { AgentRunKind } from "./AgentRunKind";
+import type { OrgAiLimits } from "./OrgAiLimits";
 
 /**
  * How the server carries out runs. Everyone may read it (the keys themselves are never
@@ -14,11 +15,27 @@ export type AgentSettings = { keyConfigured: boolean, keyHint: string | null, ap
 /**
  * The kinds the server carries out itself when a key is configured.
  */
-serverKinds: Array<AgentRunKind>, monthlyCapUsd: number | null, spentThisMonthUsd: number, 
+serverKinds: Array<AgentRunKind>, 
 /**
- * "ready", "no_key" or "cap_reached": why the server does or does not take runs.
+ * The owners' own cap.
+ */
+monthlyCapUsd: number | null, 
+/**
+ * The cap that holds: the owners' cap, held under the ceiling of the instance's
+ * administrator, or that ceiling when the owners set none.
+ */
+effectiveCapUsd: number | null, spentThisMonthUsd: number, 
+/**
+ * "ready", "no_key", "cap_reached", "ai_off" (the instance's administrator turned the
+ * organization's AI off) or "not_allowed" (the default provider or model is not one the
+ * administrator allows): why the server does or does not take runs.
  */
 serverStatus: string, 
+/**
+ * What the instance's administrator allows the organization's AI, for its owners to see why
+ * a provider, a model or a cap is not theirs to choose.
+ */
+limits: OrgAiLimits, 
 /**
  * An owner lets an exploration's runner have the organization's key (TEAM-27): it then goes,
  * in plain text, to the computer of whoever runs the job. Off until an owner turns it on, and

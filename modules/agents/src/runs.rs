@@ -393,6 +393,9 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
 
     let (issue_id, access) = issue_access(tx, user, key)?;
     access.require_edit()?;
+    // No run at all, for the server or any runner, while the instance's administrator has turned
+    // the organization's AI off.
+    hub_app::services::limits::refuse_if_ai_off(tx, user.org)?;
     let instructions = new.instructions.trim();
 
     if instructions.chars().count() > MAX_INSTRUCTIONS {
@@ -1218,6 +1221,9 @@ const NO_REPOSITORY: &str =
 /// the run with: the caller ends the run (`refuse`).
 pub fn credentials(app: &App, id: Id) -> ApiResult<Option<Value>> {
     let (row, holder) = app.read(|connection| Ok((load(connection, id)?, holder_of(connection, id)?)))?;
+    // A run queued before the instance's administrator turned the organization's AI off goes to no
+    // runner, a person's own included: it ends, saying why.
+    app.read(|connection| hub_app::services::limits::refuse_if_ai_off(connection, hub_app::services::orgs::project_org(connection, row.project_id)?))?;
     let Some(holder) = holder.filter(|holder| !holder.interactive) else { return Ok(None) };
     let mut keys = serde_json::Map::new();
 

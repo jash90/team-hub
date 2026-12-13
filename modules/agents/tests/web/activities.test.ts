@@ -9,7 +9,7 @@ import { render } from '../../../../web/tests/render.ts';
 import type { AgentSettings } from '../../../../web/src/bindings/AgentSettings.ts';
 import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
 import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
-import { ACTIVITIES, activityChange, activityEntry, activityOfKind, activityProvider, assignableProviders, fallbackPhrase, serverState } from '../../web/activities.ts';
+import { ACTIVITIES, activityChange, activityEntry, activityOfKind, activityProvider, allowedModels, assignableProviders, fallbackPhrase, providerAllowed, serverState } from '../../web/activities.ts';
 import { refreshPhrase } from '../../web/models.ts';
 import { polish } from '../../web/pl.ts';
 
@@ -82,7 +82,23 @@ test('a run of an activity is offered the models of the activity’s provider, w
     effectiveModel: 'claude-sonnet-5-5',
     fallsBack: false,
     ready: true,
+    refusal: null,
   });
+});
+
+test('what the administrator of the instance does not allow is not offered, and the server says why it takes nothing', () => {
+  const limits = { aiOff: false, allowedProviders: ['anthropic'], allowedModels: { anthropic: ['claude-haiku-5-5'] }, monthlyCeilingUsd: null };
+  const limited = settings({ limits });
+  assert.deepEqual(assignableProviders(limited, activityEntry(limited, 'custom')).map((provider) => provider.id), ['anthropic']);
+  assert.equal(providerAllowed(limited, 'openai'), false);
+  assert.deepEqual(allowedModels(limited, 'anthropic'), ['claude-haiku-5-5']);
+  assert.equal(allowedModels(limited, 'openai'), null, 'a provider left out of the lists may use every model');
+  assert.equal(providerAllowed(settings(), 'openai'), true, 'a server from before the limits allows everything');
+
+  const refusal = 'The administrator of this instance does not allow the model claude-sonnet-5-5 of Anthropic in this organization';
+  const held = settings({ limits, activityModels: settings().activityModels.map((entry) => ({ ...entry, ready: false, refusal })) });
+  assert.equal(serverState(held), 'not_allowed');
+  assert.equal(serverState(settings({ limits: { ...limits, aiOff: true } })), 'ai_off');
 });
 
 test('only a provider with a key is offered, and the one assigned stays shown once its key is gone', () => {

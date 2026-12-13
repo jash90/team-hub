@@ -203,6 +203,16 @@ export const polish: Record<string, string> = {
   'Work that needs no repository (refining a description, breaking an issue down, summarising, triage) is done by the server itself, with a model of the provider chosen here. It only ever proposes; people decide.':
     'Pracę, która nie wymaga repozytorium (dopracowanie opisu, rozbicie zadania, podsumowanie, wstępna ocena), serwer wykonuje sam, modelem dostawcy wybranego tutaj. Zawsze tylko proponuje; decydują ludzie.',
   'ready for runs': 'gotowy',
+  'The administrator of this instance has turned AI off for this organization: the server takes no runs, no run can be started and no exploration gets a key.':
+    'Administrator tej instancji wyłączył AI w tej organizacji: serwer nie przyjmuje zleceń, nie można uruchomić żadnego zlecenia, a żadna eksploracja nie dostaje klucza.',
+  'The administrator of this instance does not allow the provider or model the server would ask; choose one they allow.':
+    'Administrator tej instancji nie zezwala na dostawcę lub model, o który pytałby serwer; wybierz dozwolony.',
+  'The administrator of this instance allows only these models of {provider}: {models}.': 'Administrator tej instancji zezwala tylko na te modele dostawcy {provider}: {models}.',
+  'Once this month’s runs, and explorations with the organization’s key, have cost this much, the server takes no more runs and no exploration gets the key. The administrator of this instance set a ceiling of {ceiling} a month: the cap cannot be above it, and without one of yours the ceiling holds.':
+    'Gdy zlecenia z tego miesiąca i eksploracje z kluczem organizacji będą tyle kosztować, serwer nie przyjmie kolejnych zleceń, a żadna eksploracja nie dostanie klucza. Administrator tej instancji ustawił pułap {ceiling} miesięcznie: limit nie może go przekroczyć, a bez Waszego limitu obowiązuje pułap.',
+  'AI was turned off for this organization by the administrator of this instance. Your settings stay as they are until it is turned on again.':
+    'Administrator tej instancji wyłączył AI w tej organizacji. Wasze ustawienia zostają bez zmian, dopóki nie zostanie znów włączone.',
+  '{provider} (not allowed by the administrator)': '{provider} (niedozwolony przez administratora)',
   'not taking runs': 'nie podejmuje zleceń',
   'Spent this month: {spent}': 'Wydano w tym miesiącu: {spent}',
   'Model provider': 'Dostawca modelu',

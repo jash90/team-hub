@@ -1248,6 +1248,39 @@ async fn the_operator_decides_how_many_runs_the_server_carries_out_at_once() {
     assert_eq!((state(&world, ours), state(&world, theirs)), ("succeeded".to_string(), "queued".to_string()));
 }
 
+/// The instance's administrator changes how many runs go at once while the server runs
+/// (`limits::server_agent_runs`): no restart, and the slots follow it both ways.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_operator_changes_how_many_runs_go_at_once_without_a_restart() {
+    let world = world_configured(Vec::new(), |config| Config { server_agent_runs: 2, ..config });
+    let (fake, address) = fake_model().await;
+    let olga_token = two_organizations(&world, &address).await;
+    // Lowered to one before anything starts: two slots by the environment, one by the administrator.
+    let lowered = hub_app::services::limits::InstanceLimitsInput { server_agent_runs: Some(Some(1)), ..Default::default() };
+    world.app.db.write(|tx| hub_app::services::limits::set_instance(tx, &world.app.config, &lowered)).expect("one at once");
+    let ours = world.start("WEB-1", "summarize", "[held]").await;
+    let theirs = start_theirs(&world, &olga_token, "OPS-1", "[held]").await;
+
+    AgentsModule.start(&world.app);
+    fake.wait_held(&[(OUR_KEY, 1)]).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!((fake.held(THEIR_KEY), state(&world, theirs)), (0, "queued".to_string()), "one at once, and it is busy");
+
+    // Raised to two: the other organization's run is taken while ours still holds its slot.
+    let raised = hub_app::services::limits::InstanceLimitsInput { server_agent_runs: Some(Some(2)), ..Default::default() };
+    world.app.db.write(|tx| hub_app::services::limits::set_instance(tx, &world.app.config, &raised)).expect("two at once");
+    fake.wait_held(&[(OUR_KEY, 1), (THEIR_KEY, 1)]).await;
+
+    let mut going = worker::stop(&world.app, std::time::Duration::ZERO);
+    going.sort();
+    assert_eq!(going, vec![ours, theirs]);
+
+    fake.gate.0.add_permits(2);
+    let app = world.app.clone();
+    assert!(tokio::task::spawn_blocking(move || worker::stop(&app, std::time::Duration::from_secs(30))).await.unwrap().is_empty());
+    assert_eq!((state(&world, ours), state(&world, theirs)), ("succeeded".to_string(), "succeeded".to_string()));
+}
+
 /// Freezes the administrator's organization as a request to delete it does (TEAM-63).
 fn freeze(world: &World) {
     world.app.db.write(|tx| Ok(tx.execute("UPDATE organization SET delete_after = '2099-01-01T00:00:00.000Z' WHERE id = 1", [])?)).expect("frozen");

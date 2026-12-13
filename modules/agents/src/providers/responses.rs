@@ -172,6 +172,7 @@ pub fn reply(value: &Value) -> Reply {
 mod tests {
     use super::*;
     use crate::model::{max_output_tokens, tools};
+    use hub_app::services::limits::RunLimits;
     use crate::providers::{provider, AgentProvider, Model};
     use crate::types::AgentRunKind;
 
@@ -182,13 +183,13 @@ mod tests {
     #[test]
     fn a_request_carries_the_instructions_flat_tools_the_effort_and_stores_nothing() {
         let sol = openai("gpt-6.2-sol");
-        let body = body(&sol, "You refine issues.", &tools(AgentRunKind::Refine), &[Message::user("WEB-1")], max_output_tokens(AgentRunKind::Refine));
+        let body = body(&sol, "You refine issues.", &tools(AgentRunKind::Refine), &[Message::user("WEB-1")], max_output_tokens(AgentRunKind::Refine, &RunLimits::default()));
 
         assert_eq!((&body["model"], &body["instructions"], &body["store"]), (&json!("gpt-6.2-sol"), &json!("You refine issues."), &json!(false)));
         assert_eq!(body["input"], json!([{ "role": "user", "content": "WEB-1" }]));
         assert_eq!(body["reasoning"], json!({ "effort": "medium" }));
         assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
-        assert_eq!(body["max_output_tokens"], json!(max_output_tokens(AgentRunKind::Refine) * 2), "room for the reasoning too");
+        assert_eq!(body["max_output_tokens"], json!(max_output_tokens(AgentRunKind::Refine, &RunLimits::default()) * 2), "room for the reasoning too");
         assert_eq!(body["tool_choice"], "auto");
         let first = &body["tools"][0];
         assert_eq!((&first["type"], &first["strict"]), (&json!("function"), &json!(false)));
@@ -198,11 +199,11 @@ mod tests {
         // Luna calls functions without reasoning: no reasoning to hand back, and the whole cap for the answer.
         let luna = body_for("gpt-6-luna");
         assert_eq!((&luna["reasoning"], luna.get("include")), (&json!({ "effort": "none" }), None));
-        assert_eq!(luna["max_output_tokens"], json!(max_output_tokens(AgentRunKind::Refine)));
+        assert_eq!(luna["max_output_tokens"], json!(max_output_tokens(AgentRunKind::Refine, &RunLimits::default())));
     }
 
     fn body_for(id: &str) -> Value {
-        body(&openai(id), "s", &tools(AgentRunKind::Refine), &[Message::user("WEB-1")], max_output_tokens(AgentRunKind::Refine))
+        body(&openai(id), "s", &tools(AgentRunKind::Refine), &[Message::user("WEB-1")], max_output_tokens(AgentRunKind::Refine, &RunLimits::default()))
     }
 
     #[test]

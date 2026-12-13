@@ -1,6 +1,6 @@
 //! An organization's owners run it, not the instance's administrator (TEAM-62). Owners are
 //! `org_member.role`; the administrator of the instance (`user.role`) switches modules, sets up
-//! sending mail and registers the GitHub App, and owns nothing for being it.
+//! sending mail, registers the GitHub App and limits what costs, and owns nothing for being it.
 
 mod common;
 
@@ -36,6 +36,12 @@ fn operator_only() -> Vec<(Method, &'static str, Option<Value>)> {
         (Method::PUT, "/api/admin/mail", Some(json!({}))),
         (Method::PUT, "/api/admin/modules/timeline", Some(json!({ "enabled": true }))),
         (Method::PUT, "/api/m/github/settings", Some(json!({}))),
+        // The limits on what costs (`services::limits`): the instance's, and each organization's.
+        (Method::GET, "/api/admin/limits", None),
+        (Method::PUT, "/api/admin/limits", Some(json!({}))),
+        (Method::GET, "/api/admin/orgs/1/limits", None),
+        (Method::PUT, "/api/admin/orgs/1/ai", Some(json!({}))),
+        (Method::PUT, "/api/admin/orgs/1/modules/timeline", Some(json!({ "enabled": true }))),
     ]
 }
 
