@@ -774,8 +774,11 @@
     flex-wrap: wrap;
   }
 
+  /* Under the test, as wide as the row: its branch and time wrap there instead of running past it. */
   .e2e-issue-test-side {
+    flex: 1 1 100%;
     align-items: flex-start;
+    min-width: 0;
     max-width: none;
     padding-left: 27px;
   }
@@ -2619,6 +2622,7 @@
     flex-basis: calc(100% - 30px);
   }
 
+  /* Under the test, as wide as the row: its facts and buttons wrap there instead of running past it. */
   .e2e-rrow-side {
     flex: 1 1 100%;
     justify-content: flex-start;

@@ -1,18 +1,14 @@
 import { useState, type ReactNode } from 'react';
 
-import { Button, Dialog, Field, Picker, attempt, useBusy } from '../../components/ui.tsx';
+import { Button, Dialog, Field, Picker, SettingsCard, attempt, useBusy } from '../../components/ui.tsx';
 import { t } from '../../i18n/index.ts';
 import { useProjectReload, useSession } from '../../session.tsx';
 
 export function Card({ title, lead, children }: { title: string; lead?: string; children: ReactNode }) {
   return (
-    <section className="panel settings-card">
-      <header className="panel-head">
-        <h2>{title}</h2>
-      </header>
-      {lead && <p className="muted settings-lead">{lead}</p>}
+    <SettingsCard title={title} lead={lead}>
       {children}
-    </section>
+    </SettingsCard>
   );
 }
 

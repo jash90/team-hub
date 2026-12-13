@@ -363,13 +363,36 @@ textarea.input {
 
 .inline-form {
   display: flex;
+  /* A field and its button share a line while they fit; when they do not, the button goes under
+     the field instead of reaching past the card. Labels of buttons never break (.button). */
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 12px;
 }
 
+/* In a table cell the row stays on one line: a row that may wrap lets the table squeeze its cell
+   to the narrowest width it allows. A table too wide for its card scrolls in it (.table-scroll). */
+.table .inline-form {
+  flex-wrap: nowrap;
+}
+
+/* A value shown in a row of its own (a callback address, a command) breaks anywhere rather than
+   pushing the row wider than its card. */
+.inline-form > code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .inline-form .input {
   max-width: 320px;
+}
+
+/* Fields of the row itself start narrower than it and grow into what is left, so two fields and a
+   button stay on one line wherever they fit, and the button goes under them only where they do not. */
+.inline-form > .input {
+  flex: 1 1 auto;
+  width: 12rem;
 }
 
 .inline-field {
@@ -778,7 +801,8 @@ a.issue-key:hover {
   margin-top: 0;
 }
 
-.storage-table .inline-form .input {
+.storage-table .inline-form > .input {
+  flex-grow: 0;
   width: 96px;
 }
 
@@ -1139,6 +1163,7 @@ a.issue-key:hover {
 
 .row-end {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
@@ -1196,13 +1221,16 @@ a.issue-key:hover {
 
 .dialog-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   padding: 14px 18px 0;
 }
 
 .dialog-head h2 {
+  min-width: 0;
   font-size: 17px;
+  overflow-wrap: anywhere;
 }
 
 .dialog-body {
@@ -1213,6 +1241,7 @@ a.issue-key:hover {
 
 .dialog-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
@@ -1265,6 +1294,8 @@ a.issue-key:hover {
   position: fixed;
   z-index: 60;
   min-width: 180px;
+  /* Never wider than the window, whatever width it was asked for (the notifications ask 420px). */
+  max-width: calc(100vw - 16px);
   max-height: min(420px, 70vh);
   overflow-y: auto;
   border: 1px solid var(--line);
@@ -1417,6 +1448,11 @@ td > .picker-field {
   max-width: 320px;
 }
 
+.inline-form > .suggest-input {
+  flex: 1 1 auto;
+  width: 12rem;
+}
+
 .suggest-input-field {
   padding-left: 30px;
   padding-right: 32px;
@@ -1472,6 +1508,8 @@ td > .picker-field {
 .inline-edit {
   display: block;
   width: 100%;
+  /* A value with no spaces (an address pasted into a title) breaks inside the box. */
+  overflow-wrap: anywhere;
   padding: 3px 6px;
   margin-left: -6px;
   border: 0;
@@ -2008,9 +2046,19 @@ td > .picker-field {
 
 .view-head {
   display: flex;
+  /* The buttons beside a title go under it when both do not fit on one line. */
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
+}
+
+/* The title gives way first (it wraps); the buttons go under it only when the title would be left
+   narrower than this. */
+.view-head > :first-child {
+  flex: 1 1 14rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .view-head-side {
@@ -2029,10 +2077,18 @@ td > .picker-field {
 
 .panel-head {
   display: flex;
+  /* A card's buttons go under its title when both do not fit on one line. */
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding: 11px 14px;
   border-bottom: 1px solid var(--line);
+}
+
+.panel-head > h2,
+.panel-head > h3 {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .panel-empty {
@@ -2523,6 +2579,7 @@ td > .picker-field {
 
 .section-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
   min-height: 26px;
@@ -3081,7 +3138,12 @@ td > .picker-field {
 
 .cell-actions {
   text-align: right;
-  white-space: nowrap;
+}
+
+/* The buttons of a row stay on one line while the table has room; when it has not, they go onto
+   a second line inside the cell instead of pushing the table past its card. */
+.cell-actions > .button {
+  margin-block: 2px;
 }
 
 .cell-actions > .button + .button {
@@ -3107,7 +3169,9 @@ td > .picker-field {
   margin: 0 14px 8px;
 }
 
-@media (max-width: 760px) {
+/* A person's role, state and buttons go under the name when the card is too narrow for one line,
+   whatever the window's width (the card is narrower beside the sidebar). */
+@container settings-card (max-width: 800px) {
   .people-table tr {
     display: flex;
     flex-wrap: wrap;
@@ -3122,6 +3186,11 @@ td > .picker-field {
   .people-table tr > td:first-child {
     flex-basis: 100%;
     overflow-wrap: anywhere;
+  }
+
+  /* Under the name, the buttons start where the rest of the row does. */
+  .people-table .cell-actions {
+    text-align: left;
   }
 }
 
@@ -3657,6 +3726,7 @@ td > .picker-field {
 
   .epics-panel > * {
     flex: 1 1 200px;
+    min-width: 0;
   }
 
   .epics-panel > .epics-panel-head,
@@ -3667,6 +3737,8 @@ td > .picker-field {
 
 .settings-card {
   padding-bottom: 14px;
+  /* Tables and rows inside lay themselves out by the card's width, not the window's. */
+  container: settings-card / inline-size;
 }
 
 .settings-card > :not(.panel-head) {
@@ -3674,13 +3746,34 @@ td > .picker-field {
   margin-right: 14px;
 }
 
+/* Without this a child as wide as the card (width: 100%) would reach 28px past it. Kept weak, so
+   a child's own narrower limit (.settings-lead) still applies. */
+.settings-card > :where(:not(.panel-head)) {
+  max-width: calc(100% - 28px);
+}
+
 .settings-card > .panel-head {
   margin-bottom: 12px;
 }
 
 .settings-card > .table,
-.settings-card > .table-wrap {
+.settings-card > .table-wrap,
+.settings-card > .table-scroll {
   width: calc(100% - 28px);
+}
+
+/* A table wider than its card (many columns, or a narrow window) scrolls inside the card. */
+.table-scroll {
+  overflow-x: auto;
+}
+
+/* On a phone-sized card the cells keep less room on their sides, so a short table still fits. */
+@container settings-card (max-width: 420px) {
+  .table th,
+  .table td {
+    padding-left: 6px;
+    padding-right: 6px;
+  }
 }
 
 .settings-lead {
@@ -3903,8 +3996,10 @@ td > .picker-field {
 
 .pr-row {
   display: flex;
+  /* The repository and the tags go under the title on a narrow screen. */
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 4px 10px;
   min-height: 36px;
   padding: 5px 14px;
   border-bottom: 1px solid var(--line);
@@ -3956,7 +4051,7 @@ td > .picker-field {
 }
 
 .pr-title {
-  flex: 1;
+  flex: 1 1 12em;
   min-width: 80px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4212,9 +4307,11 @@ td > .picker-field {
 
 .pr-tags {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   font-size: 12.5px;
 }
 
