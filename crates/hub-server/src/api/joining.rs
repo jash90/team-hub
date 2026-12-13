@@ -1,14 +1,15 @@
 //! Joining an organization with its code: the code its owners share, the requests people make
 //! with it, and the owners' answers (`hub_app::services::joining`).
 
+use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use hub_app::auth::Account;
 use hub_app::client::ClientIp;
 use hub_app::services::joining;
-use hub_app::{App, AuthUser};
-use hub_core::{Id, JoinRequest, OwnJoinRequest};
+use hub_app::{ApiError, App, AuthUser};
+use hub_core::{Id, JoinRequest, OrgRole, OwnJoinRequest};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -64,15 +65,32 @@ async fn waiting(State(app): State<App>, user: AuthUser) -> Reply<Vec<JoinReques
     app.run(move |app| app.read(|connection| joining::waiting(connection, user.org))).await.map(Json)
 }
 
-async fn approve(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
-    decide(app, user, id, true).await
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ApproveRequest {
+    /// The role the person joins with; a member when it is left out (or `null`), as before there
+    /// was a choice.
+    #[serde(default)]
+    role: Option<OrgRole>,
+}
+
+/// An owner says yes, with the role they choose. The body may be empty: a client that sends none,
+/// or `{}`, makes the person a member.
+async fn approve(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, body: Bytes) -> Reply<Value> {
+    let request: ApproveRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        ApproveRequest { role: None }
+    } else {
+        serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("The role is either owner or member"))?
+    };
+
+    decide(app, user, id, Some(request.role.unwrap_or(OrgRole::Member))).await
 }
 
 async fn reject(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
-    decide(app, user, id, false).await
+    decide(app, user, id, None).await
 }
 
-async fn decide(app: App, user: AuthUser, id: Id, approve: bool) -> Reply<Value> {
+async fn decide(app: App, user: AuthUser, id: Id, approve: Option<OrgRole>) -> Reply<Value> {
     user.require_owner()?;
     app.run(move |app| app.write(user.actor(), |tx| joining::decide(tx, &user, id, approve))).await?;
 

@@ -9,10 +9,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
+use chrono::Utc;
 use common::resend::Resend;
 use common::{join_org, other_org, Client};
 use hub_app::db::Db;
 use hub_app::schema::MIGRATIONS;
+use hub_app::services::outbox::Postman;
 use hub_app::services::{invitations, users};
 use hub_app::{App, Config};
 use hub_server::{build_router, modules};
@@ -799,4 +801,188 @@ async fn links_sent_before_the_migration_still_work() {
     assert_eq!((&accepted["user"]["id"], &accepted["user"]["email"]), (&json!(3), &json!("zofia@hub.dev")));
     assert_eq!(count(&app, "SELECT active FROM org_member WHERE org_id = 1 AND user_id = ?1", 3), 1);
     assert_eq!(zofia.get("/api/bootstrap").await["user"]["id"], 3);
+}
+
+// ---------- the owners hear who joined through an invitation ----------
+
+/// The mails `resend` took from the `from`th on: to whom, and what each says.
+fn mails_since(resend: &Resend, from: usize) -> Vec<(String, Value)> {
+    resend.sent.lock().unwrap()[from..].iter().map(|(_, mail)| (mail["to"][0].as_str().unwrap().to_string(), mail.clone())).collect()
+}
+
+fn set(app: &App, sql: &str, user_id: i64) {
+    app.db.write(|tx| Ok(tx.execute(sql, [user_id])?)).unwrap();
+}
+
+/// Every active owner of the organization is mailed who joined, with what role, and where to see the
+/// organization's people; a member, an owner switched off and the person who joined are not. The mail
+/// goes in the reader's language and nobody chooses it off.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_an_invitation_mails_the_active_owners_who_joined_and_with_what_role() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    let postman = Postman::new(&app, Utc::now);
+    let (_, otto_id) = person(&mut olga, "Otto Owner", "otto@other.dev").await;
+    olga.patch(&format!("/api/users/{otto_id}"), json!({ "orgRole": "owner" })).await;
+    set(&app, "UPDATE user SET language = 'pl' WHERE id = ?1", otto_id);
+    person(&mut olga, "Mia Member", "mia@other.dev").await;
+    let (_, ivy_id) = person(&mut olga, "Ivy Idle", "ivy@other.dev").await;
+    olga.patch(&format!("/api/users/{ivy_id}"), json!({ "orgRole": "owner" })).await;
+    set(&app, "UPDATE org_member SET active = 0 WHERE org_id = 2 AND user_id = ?1", ivy_id);
+    let (mut bart, _) = person(&mut admin, "Bart Hub", "bart@hub.dev").await;
+
+    olga.post("/api/invitations", json!({ "name": "Bart", "email": "bart@hub.dev", "orgRole": "member", "language": "en" })).await;
+    let token = link_token(&resend);
+    let before = resend.count();
+    bart.post("/api/invitations/accept", json!({ "token": token })).await;
+    assert_eq!(resend.count(), before, "nothing goes out while the membership is saved");
+    postman.round().unwrap();
+
+    let mut mails = mails_since(&resend, before);
+    mails.sort_by(|a, b| a.0.cmp(&b.0));
+    let to: Vec<&str> = mails.iter().map(|(to, _)| to.as_str()).collect();
+    assert_eq!(to, ["olga@other.dev", "otto@other.dev"], "the active owners alone");
+
+    let olgas = &mails[0].1;
+    assert_eq!(olgas["subject"], "Bart Hub joined \u{201c}Other company\u{201d}");
+    let text = olgas["text"].as_str().unwrap();
+    assert!(text.contains("Bart Hub (bart@hub.dev) accepted an invitation and joined the organization \u{201c}Other company\u{201d} on TeamHub."), "{text}");
+    assert!(text.contains("Role: member."), "{text}");
+    assert!(text.contains("https://hub.example/settings/organization?org=2\n"), "the organization's page, in that organization: {text}");
+    assert!(olgas["headers"]["List-Unsubscribe"].is_null(), "nobody chooses this mail off");
+
+    let ottos = mails[1].1["text"].as_str().unwrap();
+    assert!(ottos.contains("Bart Hub (bart@hub.dev) przyjmuje zaproszenie i dołącza do organizacji „Other company”"), "{ottos}");
+    assert!(ottos.contains("Rola: członek."), "{ottos}");
+}
+
+/// Somebody invited as an owner is an active owner by the time the owners are mailed, and is not
+/// mailed about themselves, also when they answer the link signed out, setting their password.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_who_joins_is_not_mailed_about_themselves() {
+    let Scene { app, mut olga, resend, .. } = scene().await;
+    let postman = Postman::new(&app, Utc::now);
+
+    olga.post("/api/invitations", json!({ "name": "Nina New", "email": "nina@new.dev", "orgRole": "owner", "language": "en" })).await;
+    let token = link_token(&resend);
+    let before = resend.count();
+    let mut guest = Client::new(olga.router.clone());
+    guest.post("/api/invitations/accept", json!({ "token": token, "password": "long enough" })).await;
+    let nina_id = user_id(&app, "nina@new.dev").unwrap();
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 2 AND user_id = ?1 AND role = 'owner' AND active = 1", nina_id), 1);
+    postman.round().unwrap();
+
+    let mails = mails_since(&resend, before);
+    assert_eq!(mails.iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>(), ["olga@other.dev"]);
+    let text = mails[0].1["text"].as_str().unwrap();
+    assert!(text.contains("Nina New (nina@new.dev) accepted an invitation"), "{text}");
+    assert!(text.contains("Role: owner."), "{text}");
+}
+
+/// Accepting from the profile, without the link, mails the owners as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_from_the_profile_mails_the_owners_too() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    let postman = Postman::new(&app, Utc::now);
+    let (mut paula, _) = proven(&mut admin, &resend, "Paula Proven", "paula@hub.dev").await;
+    // She came into organization 1 through its invitation, which its owner hears of first.
+    postman.round().unwrap();
+    assert_eq!(resend.last()["to"], json!(["admin@example.com"]));
+    olga.post("/api/invitations", json!({ "name": "Paula", "email": "paula@hub.dev", "orgRole": "owner", "language": "en" })).await;
+    let before = resend.count();
+
+    paula.post("/api/me/invitations/2/accept", json!({})).await;
+    postman.round().unwrap();
+
+    let mails = mails_since(&resend, before);
+    assert_eq!(mails.iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>(), ["olga@other.dev"]);
+    assert!(mails[0].1["text"].as_str().unwrap().contains("Role: owner."), "{:?}", mails[0].1);
+}
+
+/// The mail names the role the person has, which is the invitation's only when they were none of
+/// the organization's people: a membership that was switched off comes back with its own role.
+/// Somebody who left has no membership left and comes back with the invitation's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mail_names_the_role_the_person_has_once_they_joined() {
+    let Scene { app, mut olga, resend, .. } = scene().await;
+    let postman = Postman::new(&app, Utc::now);
+    let (_, kate_id) = person(&mut olga, "Kate Former", "kate@other.dev").await;
+    olga.patch(&format!("/api/users/{kate_id}"), json!({ "orgRole": "owner" })).await;
+    olga.delete(&format!("/api/users/{kate_id}/membership")).await;
+
+    olga.post("/api/invitations", json!({ "name": "Kate", "email": "kate@other.dev", "orgRole": "member", "language": "en" })).await;
+    let token = link_token(&resend);
+    // Before she answers, her old membership is back, switched off, with the role she had.
+    app.db
+        .write(|tx| Ok(tx.execute("INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (2, ?1, 'owner', 0, '2026-01-01')", [kate_id])?))
+        .unwrap();
+    let before = resend.count();
+    let mut guest = Client::new(olga.router.clone());
+    guest.post("/api/invitations/accept", json!({ "token": token, "password": "kate's new one" })).await;
+    postman.round().unwrap();
+
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 2 AND user_id = ?1 AND role = 'owner' AND active = 1", kate_id), 1);
+    let mails = mails_since(&resend, before);
+    assert_eq!(mails.iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>(), ["olga@other.dev"], "not Kate, an owner again");
+    assert!(mails[0].1["text"].as_str().unwrap().contains("Role: owner."), "the role she has, not the invitation's: {:?}", mails[0].1);
+
+    // She leaves; the next invitation, as a member, is what she comes back as.
+    guest.post("/api/org/leave", json!({})).await;
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 2 AND user_id = ?1", kate_id), 0);
+    olga.post("/api/invitations", json!({ "name": "Kate", "email": "kate@other.dev", "orgRole": "member", "language": "en" })).await;
+    let token = link_token(&resend);
+    let before = resend.count();
+    Client::new(olga.router.clone()).post("/api/invitations/accept", json!({ "token": token, "password": "kate's third one" })).await;
+    postman.round().unwrap();
+
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 2 AND user_id = ?1 AND role = 'member' AND active = 1", kate_id), 1);
+    let mails = mails_since(&resend, before);
+    assert_eq!(mails.len(), 1);
+    assert!(mails[0].1["text"].as_str().unwrap().contains("Role: member."), "{:?}", mails[0].1);
+}
+
+/// The mail goes only to whoever still owns the organization when it goes out, and only while the
+/// person who joined is still one of its people.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mail_about_who_joined_goes_only_while_it_still_holds() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    let postman = Postman::new(&app, Utc::now);
+    let (_, otto_id) = person(&mut olga, "Otto Owner", "otto@other.dev").await;
+    olga.patch(&format!("/api/users/{otto_id}"), json!({ "orgRole": "owner" })).await;
+    let (mut bart, bart_id) = person(&mut admin, "Bart Hub", "bart@hub.dev").await;
+    olga.post("/api/invitations", json!({ "name": "Bart", "email": "bart@hub.dev", "language": "en" })).await;
+    let token = link_token(&resend);
+    let before = resend.count();
+
+    bart.post("/api/invitations/accept", json!({ "token": token })).await;
+    // Otto is no longer an owner by the time the mail goes out.
+    olga.patch(&format!("/api/users/{otto_id}"), json!({ "orgRole": "member" })).await;
+    postman.round().unwrap();
+    assert_eq!(mails_since(&resend, before).iter().map(|(to, _)| to.clone()).collect::<Vec<_>>(), ["olga@other.dev"]);
+
+    // Ann joins and is removed before the mail goes out: it does not go.
+    let (mut ann, _) = person(&mut admin, "Ann Hub", "ann@hub.dev").await;
+    olga.post("/api/invitations", json!({ "name": "Ann", "email": "ann@hub.dev", "language": "en" })).await;
+    let token = link_token(&resend);
+    let ann_id = user_id(&app, "ann@hub.dev").unwrap();
+    ann.post("/api/invitations/accept", json!({ "token": token })).await;
+    olga.delete(&format!("/api/users/{ann_id}/membership")).await;
+    let before = resend.count();
+    postman.round().unwrap();
+    assert_eq!(resend.count(), before);
+    assert_eq!(count(&app, "SELECT count(*) FROM mail_outbox WHERE actor_id = ?1 AND error = 'The person who joined is no longer one of the organization''s people'", ann_id), 1);
+    assert_eq!(count(&app, "SELECT count(*) FROM mail_outbox WHERE actor_id = ?1 AND kind = 'member_joined'", bart_id), 2);
+}
+
+/// Without mail set up, accepting an invitation queues nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_mail_nothing_is_queued_about_who_joined() {
+    let (app, mut admin, mut olga) = scene_without_mail().await;
+    let (mut bart, bart_id) = person(&mut admin, "Bart Hub", "bart@hub.dev").await;
+    olga.post("/api/users", json!({ "name": "Bart", "email": "bart@hub.dev", "password": "typed by the owner" })).await;
+    set(&app, "UPDATE user SET email_proven = 1 WHERE id = ?1", bart_id);
+
+    bart.post("/api/me/invitations/2/accept", json!({})).await;
+
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 2 AND user_id = ?1 AND active = 1", bart_id), 1);
+    assert_eq!(count(&app, "SELECT count(*) FROM mail_outbox WHERE actor_id = ?1", bart_id), 0);
 }

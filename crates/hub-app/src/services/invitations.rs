@@ -42,7 +42,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
 use crate::services::mail::{self, escape, Message};
 use crate::services::membership::{CAN_SIGN_IN, NEWCOMER};
-use crate::services::{joining, oauth, orgs, signup};
+use crate::services::{joining, oauth, orgs, outbox, signup};
 use crate::services::users::{self, clean_email, get_user};
 
 const DAYS: i64 = 7;
@@ -979,7 +979,9 @@ fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, p
 
 /// Makes `user_id` an active member of `org_id`: with `role` when they were none of its people,
 /// switched on again with the role they had when they were. A newcomer's sessions in no
-/// organization act in it from now on.
+/// organization act in it from now on. Each active owner of the organization, the person
+/// themselves excepted, is mailed who joined and with what role: the owner who sent the invitation
+/// among them while they still own it.
 fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
     // An organization that is to be deleted takes nobody in (TEAM-63).
     super::org_deletion::refuse_if_frozen(tx, org_id)?;
@@ -994,6 +996,13 @@ fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
     joining::joined_otherwise(tx, org_id, user_id)?;
     // Whoever answers without a session is the person the link was for.
     audit::record(tx, &Actor::user(user_id), org_id, AuditKind::InvitationAccepted, Target::user(tx, user_id)?, json!({ "role": role }))?;
+
+    let owners: Vec<Id> =
+        query_all(tx, "SELECT user_id FROM org_member WHERE org_id = ?1 AND role = 'owner' AND active = 1 ORDER BY user_id", [org_id], |row| row.get(0))?;
+
+    for owner in owners {
+        outbox::queue_about_arrival(tx, owner, org_id, user_id, &role)?;
+    }
 
     Ok(())
 }

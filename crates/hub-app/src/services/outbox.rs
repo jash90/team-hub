@@ -30,6 +30,11 @@ pub const KINDS: [&str; 4] = ["assigned", "mention", "agent", "watching"];
 /// unsubscribe link.
 pub const JOIN_REQUEST: &str = "join_request";
 pub const JOIN_ANSWER: &str = "join_answer";
+/// Mail to each active owner of an organization when somebody joins it by accepting an invitation:
+/// who, and with what role. Like the mail about a request to join, it is about who is let into an
+/// organization, so nobody chooses it off or into the daily summary, and it carries no unsubscribe
+/// link.
+pub const MEMBER_JOINED: &str = "member_joined";
 const GROUPED: &str = "watching";
 const GROUP_MINUTES: i64 = 5;
 /// The first organization of the person `p.user_id`, as `orgs::home_org` picks it.
@@ -156,6 +161,24 @@ pub fn queue_about_request(tx: &Tx, user_id: Id, kind: &str, request_id: Id) -> 
     Ok(())
 }
 
+/// Queues a mail for `owner` telling them that `member_id` joined `org_id` by accepting an
+/// invitation, with `role` (`owner` or `member`), in the transaction that let them in. Nothing is
+/// queued while sending is not set up, for somebody who cannot sign in, or for the person who
+/// joined. What it says is written when it goes out, and only if it still holds then
+/// (`about_arrival`); the role is the one they joined with.
+pub fn queue_about_arrival(tx: &Tx, owner: Id, org_id: Id, member_id: Id, role: &str) -> ApiResult<()> {
+    if owner == member_id || !mail::ready(tx)? || !receives(tx, owner)? {
+        return Ok(());
+    }
+
+    tx.execute(
+        "INSERT INTO mail_outbox (user_id, org_id, kind, topic, actor_id, created_at, next_attempt_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+        (owner, org_id, MEMBER_JOINED, role, member_id, &tx.now),
+    )?;
+
+    Ok(())
+}
+
 // ---------- the person's settings ----------
 
 #[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
@@ -274,7 +297,8 @@ pub fn language_of(app: &App, user_id: Id) -> ApiResult<String> {
 struct Queued {
     id: Id,
     user_id: Id,
-    /// None for news about a request to join, which `request_id` names instead.
+    /// None for news about a request to join, which `request_id` names instead, and for news of
+    /// somebody who joined, which `org_id` names.
     issue_id: Option<Id>,
     kind: String,
     topic: String,
@@ -283,6 +307,7 @@ struct Queued {
     created_at: String,
     attempts: i64,
     request_id: Option<Id>,
+    org_id: Option<Id>,
 }
 
 fn queued_row(row: &rusqlite::Row) -> rusqlite::Result<Queued> {
@@ -297,6 +322,7 @@ fn queued_row(row: &rusqlite::Row) -> rusqlite::Result<Queued> {
         created_at: row.get(7)?,
         attempts: row.get(8)?,
         request_id: row.get(9)?,
+        org_id: row.get(10)?,
     })
 }
 
@@ -344,7 +370,7 @@ impl Postman {
         let due = self.app.read(|connection| {
             query_all(
                 connection,
-                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id FROM mail_outbox
+                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id, org_id FROM mail_outbox
                  WHERE sent_at IS NULL AND given_up_at IS NULL AND next_attempt_at <= ?1 AND (batch_id IS NULL OR batch_id = id)
                  ORDER BY id LIMIT ?2",
                 (&now, i64::from(self.app.config.mail_per_second)),
@@ -405,7 +431,7 @@ impl Postman {
 
             query_all(
                 connection,
-                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id FROM mail_outbox
+                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id, org_id FROM mail_outbox
                  WHERE batch_id = ?1 OR id = ?1 ORDER BY id",
                 [head.id],
                 queued_row,
@@ -568,6 +594,10 @@ fn letter(app: &App, connection: &Connection, batch: &[Queued]) -> ApiResult<Res
         return about_request(app, connection, queued, request_id, email);
     }
 
+    if let Some(org_id) = queued.org_id {
+        return about_arrival(app, connection, queued, org_id, email);
+    }
+
     if delivery(connection, queued.user_id, &queued.kind)? != Delivery::Now {
         return Ok(Err("The person no longer wants this mail at once"));
     }
@@ -688,6 +718,58 @@ fn about_request(app: &App, connection: &Connection, queued: &Queued, request_id
         }
         _ => return Ok(Err("There is no answer to tell")),
     };
+    let footer = words.organization_footer();
+    let paragraphs: String = lines.iter().map(|line| format!("<p>{}</p>", escape(line))).collect();
+
+    Ok(Ok(Message {
+        to: email,
+        subject,
+        text: format!("{}\n\n{button}:\n{link}\n\n--\n{footer}\n", lines.join("\n\n")),
+        html: format!(
+            "<div style=\"font-family:system-ui,sans-serif;font-size:15px;line-height:1.5;color:#1f2430;max-width:520px\">{paragraphs}\
+             <p><a href=\"{link}\" style=\"display:inline-block;padding:10px 18px;border-radius:6px;background:#4f46e5;color:#ffffff;text-decoration:none\">{}</a></p>\
+             <p style=\"font-size:13px;color:#667085\">{}</p></div>",
+            escape(&button),
+            escape(&footer),
+        ),
+        headers: Vec::new(),
+    }))
+}
+
+/// The mail to an owner about somebody who joined by accepting an invitation, or why it is no longer
+/// to be sent: it goes only while they still own the organization and the person is still active
+/// in it.
+fn about_arrival(app: &App, connection: &Connection, queued: &Queued, org_id: Id, email: String) -> ApiResult<Result<Message, &'static str>> {
+    if queued.kind != MEMBER_JOINED {
+        return Ok(Err("There is nothing to tell"));
+    }
+
+    let owns: Option<i64> = query_one(
+        connection,
+        "SELECT 1 FROM org_member WHERE org_id = ?1 AND user_id = ?2 AND role = 'owner' AND active = 1",
+        (org_id, queued.user_id),
+        |row| row.get(0),
+    )?;
+
+    if owns.is_none() {
+        return Ok(Err("The person no longer owns the organization"));
+    }
+
+    let found = query_one(
+        connection,
+        "SELECT o.name, u.name, u.email FROM org_member m JOIN organization o ON o.id = m.org_id JOIN user u ON u.id = m.user_id
+         WHERE m.org_id = ?1 AND m.user_id = ?2 AND m.active = 1",
+        (org_id, queued.actor_id),
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?)),
+    )?;
+    let Some((organization, name, address)) = found else {
+        return Ok(Err("The person who joined is no longer one of the organization's people"));
+    };
+    let language: String = query_one(connection, "SELECT language FROM user WHERE id = ?1", [queued.user_id], |row| row.get(0))?.unwrap_or_default();
+    let words = Words::of(&language);
+    let base = app.config.base_url.trim_end_matches('/');
+    let (subject, lines, button) = words.joined(&name, &address, &organization, queued.topic == "owner");
+    let link = format!("{base}/settings/organization?org={org_id}");
     let footer = words.organization_footer();
     let paragraphs: String = lines.iter().map(|line| format!("<p>{}</p>", escape(line))).collect();
 
@@ -986,6 +1068,36 @@ impl Words {
                 vec![format!("Your request to join the organization \u{201c}{organization}\u{201d} on TeamHub was declined.")],
                 "Open your profile".to_string(),
             ),
+        }
+    }
+
+    /// Somebody joined by accepting an invitation: the subject, the lines and the button of the mail
+    /// to an owner. `owner` is the role they joined with.
+    fn joined(&self, name: &str, address: &str, organization: &str, owner: bool) -> (String, Vec<String>, String) {
+        if self.polish {
+            let role = if owner { "właściciel" } else { "członek" };
+
+            (
+                format!("{name} dołącza do organizacji „{organization}”"),
+                vec![
+                    format!("{name} ({address}) przyjmuje zaproszenie i dołącza do organizacji „{organization}” w TeamHub."),
+                    format!("Rola: {role}."),
+                    "Rolę możesz zmienić, a osobę usunąć z organizacji w ustawieniach, w zakładce Osoby.".to_string(),
+                ],
+                "Zobacz osoby".to_string(),
+            )
+        } else {
+            let role = if owner { "owner" } else { "member" };
+
+            (
+                format!("{name} joined \u{201c}{organization}\u{201d}"),
+                vec![
+                    format!("{name} ({address}) accepted an invitation and joined the organization \u{201c}{organization}\u{201d} on TeamHub."),
+                    format!("Role: {role}."),
+                    "Change the role, or remove the person from the organization, in Settings, under People.".to_string(),
+                ],
+                "See the people".to_string(),
+            )
         }
     }
 

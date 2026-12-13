@@ -723,3 +723,127 @@ async fn an_owner_made_a_member_no_longer_reads_who_asked_to_join() {
     assert_eq!(scene.otto.get("/api/bootstrap").await["unreadNotifications"], 0);
     assert_eq!(scene.olga.get("/api/notifications").await.as_array().unwrap().len(), 1, "an owner still does");
 }
+
+// ---------- the owner chooses the role ----------
+
+async fn waiting_request(scene: &mut Scene) -> i64 {
+    ask(&mut scene.rita, "other").await;
+    ids(&scene.olga.get("/api/org/join-requests").await)[0]
+}
+
+/// The owner who says yes chooses the role: an owner, or a member, which is what a client that
+/// names none gets (an empty body, `{}` or `null`), as before there was a choice.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_who_accepts_chooses_the_role() {
+    let mut scene = scene().await;
+    let request = waiting_request(&mut scene).await;
+
+    scene.otto.post(&format!("/api/org/join-requests/{request}/approve"), json!({ "role": "owner" })).await;
+
+    assert_eq!(member(&scene.app, 2, scene.rita_id), Some(("owner".to_string(), true)));
+    let role: String = scene
+        .app
+        .read(|connection| Ok(connection.query_row("SELECT detail FROM org_audit WHERE kind = 'join_request.approved' AND org_id = 2", [], |row| row.get(0))?))
+        .unwrap();
+    assert!(role.contains("\"role\":\"owner\""), "the audit says with what role: {role}");
+    // As an owner she reads the requests of organization 2 now.
+    assert_eq!(scene.olga.get("/api/org/join-requests").await, json!([]));
+
+    for (index, body) in [None, Some(json!({})), Some(json!({ "role": null })), Some(json!({ "role": "member" }))].into_iter().enumerate() {
+        let (mut ann, ann_id) = confirmed_member(&scene.app, &mut scene.admin, "Ann", &format!("ann{index}@one.dev")).await;
+        ask(&mut ann, "other").await;
+        let request = ids(&scene.olga.get("/api/org/join-requests").await)[0];
+        let (status, answer) = scene.olga.send(Method::POST, &format!("/api/org/join-requests/{request}/approve"), body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body:?}: {answer}");
+        assert_eq!(member(&scene.app, 2, ann_id), Some(("member".to_string(), true)), "{body:?}");
+    }
+}
+
+/// A role that is neither is refused, and the request still waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_role_is_refused_and_the_request_still_waits() {
+    let mut scene = scene().await;
+    let request = waiting_request(&mut scene).await;
+
+    for body in [json!({ "role": "admin" }), json!({ "role": "Owner" }), json!("owner")] {
+        let (status, answer) = scene.olga.send(Method::POST, &format!("/api/org/join-requests/{request}/approve"), Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
+    }
+
+    assert_eq!(member(&scene.app, 2, scene.rita_id), None);
+    assert_eq!(ids(&scene.olga.get("/api/org/join-requests").await), vec![request]);
+    // A member of the organization chooses nothing: only an owner answers.
+    assert_eq!(scene.mia.refused(Method::POST, &format!("/api/org/join-requests/{request}/approve"), Some(json!({ "role": "owner" }))).await, StatusCode::FORBIDDEN);
+}
+
+/// Somebody who left or was removed has no membership left, so they come back with the role chosen
+/// now, whatever they had before.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_former_member_comes_back_with_the_role_chosen_now() {
+    let mut scene = scene().await;
+    join_org(&scene.app, 2, scene.rita_id);
+    scene.olga.delete(&format!("/api/users/{}/membership", scene.rita_id)).await;
+    let request = waiting_request(&mut scene).await;
+
+    scene.olga.post(&format!("/api/org/join-requests/{request}/approve"), json!({ "role": "owner" })).await;
+
+    assert_eq!(member(&scene.app, 2, scene.rita_id), Some(("owner".to_string(), true)), "an owner, though she was a member");
+}
+
+/// Somebody who became one of the people here while the request waited stays as they are: an owner
+/// saying yes with another role changes nothing about them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chosen_role_does_not_change_somebody_who_joined_meanwhile() {
+    let mut scene = scene().await;
+    let request = waiting_request(&mut scene).await;
+    join_org(&scene.app, 2, scene.rita_id);
+
+    scene.olga.post(&format!("/api/org/join-requests/{request}/approve"), json!({ "role": "owner" })).await;
+
+    assert_eq!(member(&scene.app, 2, scene.rita_id), Some(("member".to_string(), true)));
+    let details: String = scene
+        .app
+        .read(|connection| Ok(connection.query_row("SELECT detail FROM org_audit WHERE kind = 'join_request.approved' AND org_id = 2", [], |row| row.get(0))?))
+        .unwrap();
+    assert!(details.contains("\"role\":\"member\""), "the role she has: {details}");
+}
+
+/// Somebody whose request waits accepts an invitation instead: the owners are mailed once, that
+/// they joined, and the mail about the request that had not gone out yet does not go. One that went
+/// out already is followed by the news that they joined.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_an_invitation_mails_the_owners_that_the_person_joined_and_not_that_they_ask() {
+    let mut scene = scene().await;
+    let postman = Postman::new(&scene.app, Utc::now);
+    ask(&mut scene.rita, "other").await;
+    scene.olga.post("/api/invitations", json!({ "name": "Rita", "email": "rita@one.dev", "language": "en" })).await;
+    let text = scene.resend.last()["text"].as_str().unwrap().to_string();
+    let token = text.split("https://hub.example/invite#").nth(1).unwrap().lines().next().unwrap().to_string();
+    let before = scene.resend.count();
+
+    scene.rita.post("/api/invitations/accept", json!({ "token": token })).await;
+    postman.round().unwrap();
+
+    let mails: Vec<Value> = scene.resend.sent.lock().unwrap()[before..].iter().map(|(_, mail)| mail.clone()).collect();
+    let mut to: Vec<String> = mails.iter().map(|mail| mail["to"][0].as_str().unwrap().to_string()).collect();
+    to.sort();
+    assert_eq!(to, ["olga@other.dev", "otto@other.dev"], "one mail to each owner");
+    assert!(mails.iter().all(|mail| mail["text"].as_str().unwrap().contains("Rita Requester (rita@one.dev) accepted an invitation")), "{mails:?}");
+    assert_eq!(count(&scene.app, "SELECT count(*) FROM mail_outbox WHERE kind = 'join_request' AND error = 'The request was answered or withdrawn meanwhile'", []), 2);
+
+    // Ann's request was mailed before she accepted her invitation.
+    let (mut ann, _) = confirmed_member(&scene.app, &mut scene.admin, "Ann", "ann@one.dev").await;
+    ask(&mut ann, "other").await;
+    postman.round().unwrap();
+    scene.olga.post("/api/invitations", json!({ "name": "Ann", "email": "ann@one.dev", "language": "en" })).await;
+    let text = scene.resend.last()["text"].as_str().unwrap().to_string();
+    let token = text.split("https://hub.example/invite#").nth(1).unwrap().lines().next().unwrap().to_string();
+    let before = scene.resend.count();
+
+    ann.post("/api/invitations/accept", json!({ "token": token })).await;
+    postman.round().unwrap();
+
+    let texts: Vec<String> = scene.resend.sent.lock().unwrap()[before..].iter().map(|(_, mail)| mail["text"].as_str().unwrap().to_string()).collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(texts.iter().all(|text| text.contains("Ann (ann@one.dev) accepted an invitation")), "{texts:?}");
+}
