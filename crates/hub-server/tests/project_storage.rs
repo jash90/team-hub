@@ -405,3 +405,33 @@ async fn every_change_of_a_projects_limits_is_in_its_organizations_audit_log() {
     }
     assert_eq!(audit_rows(app, 2, "storage.defaults_changed")[0].0.as_deref(), Some("instance"));
 }
+
+/// A recording the mover takes to a storage node keeps its row, so its project's total and its
+/// organization's stay as they were; when the row goes, both give its bytes back and its file on
+/// the node is queued for removal there.
+#[tokio::test]
+async fn a_recording_moved_to_a_storage_node_stays_in_the_totals_until_its_row_goes() {
+    let hub = hub(1_000_000).await;
+    let Hub { app, admin, web_run, .. } = &hub;
+
+    assert_eq!(artifact(admin, *web_run, "a/video.webm", 120, true).await.0, StatusCode::OK);
+    assert_eq!(artifact(admin, *web_run, "a/shot.png", 30, true).await.0, StatusCode::OK);
+    assert_eq!((project_used(app, "WEB"), org_used(app, 1)), (Some(150), 150));
+
+    // As the mover marks a recording once its bytes are on the node (`node_transfer`).
+    exec(
+        app,
+        "INSERT INTO e2e_storage_node (id, name, host, username, root_path, host_key_sha256, created_at)
+         VALUES (1, 'archive', 'node.example', 'team-hub', '/srv/recordings', 'SHA256:test', '2027-01-01T00:00:00.000Z')",
+    );
+    exec(app, &format!("UPDATE e2e_artifact SET node_id = 1 WHERE run_id = {web_run} AND kind = 'video' AND node_id IS NULL"));
+    assert_eq!(count(app, "SELECT count(*) FROM e2e_artifact WHERE node_id = 1"), 1);
+    assert_eq!((project_used(app, "WEB"), org_used(app, 1)), (Some(150), 150));
+    assert_eq!(storage::recount(app).unwrap(), Vec::<i64>::new(), "moving changed no total");
+
+    // The run deleted: both totals give the bytes back, and the node's file waits to be removed.
+    admin.clone().delete(&format!("/api/m/e2e/runs/{web_run}")).await;
+    assert_eq!((project_used(app, "WEB"), org_used(app, 1)), (Some(0), 0));
+    assert_eq!(count(app, &format!("SELECT count(*) FROM e2e_storage_node_removal WHERE node_id = 1 AND run_id = {web_run}")), 1);
+    assert_eq!(storage::recount(app).unwrap(), Vec::<i64>::new());
+}

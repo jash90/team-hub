@@ -175,8 +175,15 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         }
     }
 
-    // Storage nodes, the last column of `e2e_artifact`: every file that was there is under the data
-    // directory.
+    // Each test run file gets its project too, for the running total of each project's files
+    // (`e2e_project_storage`, filled from them): the last column of `e2e_artifact`, added after
+    // the storage nodes' `node_id`.
+    for row in dump.get_mut("e2e_artifact").into_iter().flatten() {
+        let project = row.pop().unwrap_or_default();
+        assert!(project.parse::<i64>().is_ok(), "e2e_artifact: the row gets its project: {project} {row:?}");
+    }
+
+    // Storage nodes, the column before it: every file that was there is under the data directory.
     for row in dump.get_mut("e2e_artifact").into_iter().flatten() {
         assert_eq!(row.pop().as_deref(), Some("NULL"), "e2e_artifact: node_id is empty: {row:?}");
     }
@@ -184,13 +191,6 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
     // The storage quota (TEAM-63): every attachment and test run file gets its organization, through
     // its issue or run and project, and `org_storage` and `e2e_storage` are filled from them
     // (checked in the test itself).
-    // Each test run file gets its project too, the column after its organization, for the running
-    // total of each project's files (`e2e_project_storage`, filled from them).
-    for row in dump.get_mut("e2e_artifact").into_iter().flatten() {
-        let project = row.pop().unwrap_or_default();
-        assert!(project.parse::<i64>().is_ok(), "e2e_artifact: the row gets its project: {project} {row:?}");
-    }
-
     for table in ["attachment", "e2e_artifact"] {
         for row in dump.get_mut(table).into_iter().flatten() {
             let org = row.pop().unwrap_or_default();
