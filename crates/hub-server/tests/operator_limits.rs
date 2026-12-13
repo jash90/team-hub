@@ -276,6 +276,14 @@ async fn a_module_switched_off_for_one_organization_is_gone_there_alone() {
     let off = app.read(|connection| hub_app::services::project_modules::disabled_modules(connection, project)).unwrap();
     assert_eq!(off, vec!["confluence".to_string(), "wiki".to_string()]);
 
+    // Nor do its tools reach an agent through the MCP endpoint.
+    let token = olga.post("/api/me/tokens", json!({ "name": "agent" })).await["token"].as_str().unwrap().to_string();
+    let mut agent = Client::new(olga.router.clone());
+    agent.bearer = Some(token);
+    let search = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "search_pages", "arguments": { "query": "notes" } } });
+    let (_, answer) = agent.send(Method::POST, "/api/m/agents/mcp", Some(search.clone())).await;
+    assert_ne!(answer["result"]["isError"], json!(false), "{answer}");
+
     // Organization 1 keeps it, and the instance's switch is untouched.
     admin.get("/api/m/wiki/spaces").await;
     assert_eq!(admin.get("/api/bootstrap").await["modules"].as_array().unwrap().iter().find(|module| module["id"] == "wiki").unwrap()["offInOrg"], false);
@@ -290,6 +298,8 @@ async fn a_module_switched_off_for_one_organization_is_gone_there_alone() {
     admin.put("/api/admin/orgs/2/modules/agents", json!({ "enabled": true })).await;
     olga.get("/api/m/wiki/spaces/OTH").await;
     olga.get("/api/m/agents/settings").await;
+    let (_, answer) = agent.send(Method::POST, "/api/m/agents/mcp", Some(search)).await;
+    assert_eq!(answer["result"]["isError"], json!(false), "{answer}");
 
     assert_eq!(admin.refused(Method::PUT, "/api/admin/orgs/2/modules/nothing", Some(json!({ "enabled": false }))).await, StatusCode::NOT_FOUND);
 }

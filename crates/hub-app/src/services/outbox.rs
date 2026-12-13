@@ -374,7 +374,7 @@ impl Postman {
                 "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id, org_id FROM mail_outbox
                  WHERE sent_at IS NULL AND given_up_at IS NULL AND next_attempt_at <= ?1 AND (batch_id IS NULL OR batch_id = id)
                  ORDER BY id LIMIT ?2",
-                (&now, crate::services::limits::mail_per_second(&self.app)),
+                (&now, crate::services::limits::value(connection, &self.app.config, crate::services::limits::Knob::MailPerSecond)?.max(1)),
                 queued_row,
             )
         })?;

@@ -427,7 +427,10 @@ pub fn set_org_module(tx: &Tx, org_id: Id, module_id: &str, enabled: bool) -> Ap
         if let Some(missing) = module.meta().depends_on.iter().find(|dependency| off.iter().any(|id| id == *dependency)) {
             return Err(ApiError::conflict(format!("Enable the \"{missing}\" module first")));
         }
-    } else if let Some(dependant) = app.modules.iter().find(|other| other.meta().depends_on.contains(&module_id) && !off.iter().any(|id| id == other.meta().id)) {
+    } else if let Some(dependant) = app
+        .enabled_modules()
+        .find(|other| other.meta().depends_on.contains(&module_id) && !off.iter().any(|id| id == other.meta().id))
+    {
         return Err(ApiError::conflict(format!("The \"{}\" module depends on this one", dependant.meta().id)));
     }
 
