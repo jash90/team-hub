@@ -21,6 +21,15 @@ use crate::secrets::Secret;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// A recording can be 200 MB; it gets longer than a request does.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// The slowest upload a file is given time for (256 KB/s): a file larger than the instance's default
+/// limit, which the operator may allow, gets longer than `UPLOAD_TIMEOUT` in proportion.
+const SLOWEST_UPLOAD_BYTES_PER_SECOND: u64 = 256 * 1024;
+
+/// How long the upload of a file of `size` bytes may take: `UPLOAD_TIMEOUT`, or more for a file too
+/// large to arrive within it at the slowest rate it is given time for.
+pub fn upload_timeout(size: u64) -> Duration {
+    UPLOAD_TIMEOUT.max(Duration::from_secs(size / SLOWEST_UPLOAD_BYTES_PER_SECOND))
+}
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const AGENTS: &str = "/api/m/agents";
 const E2E: &str = "/api/m/e2e";
@@ -606,7 +615,16 @@ impl HubClient {
     /// One file of a run, under the path the report names it by.
     pub fn send_artifact(&self, run_id: i64, path: &str, content_type: &str, file: std::fs::File) -> CoreResult<()> {
         let url = format!("{}{E2E}/runs/{run_id}/artifacts?path={}", self.base, encode(path));
-        let request = self.upload_agent.put(url).header("Authorization", self.authorization()).header("Content-Type", content_type);
+        // A file the operator allows past 200 MB gets the time it needs (`upload_timeout`).
+        let size = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+        let request = self
+            .upload_agent
+            .put(url)
+            .header("Authorization", self.authorization())
+            .header("Content-Type", content_type)
+            .config()
+            .timeout_global(Some(upload_timeout(size)))
+            .build();
 
         Self::finish::<Value>(request.send(file)).map(|_| ())
     }
@@ -781,6 +799,16 @@ fn sparse(patch: &IssuePatch) -> CoreResult<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_past_the_default_limit_gets_longer_to_arrive() {
+        let megabytes = |count: u64| count * 1024 * 1024;
+
+        assert_eq!(upload_timeout(0), UPLOAD_TIMEOUT);
+        assert_eq!(upload_timeout(megabytes(200)), UPLOAD_TIMEOUT);
+        // 1 GB at 256 KB/s.
+        assert_eq!(upload_timeout(megabytes(1024)), Duration::from_secs(4096));
+    }
 
     #[test]
     fn a_patch_sends_set_fields_and_explicit_clears_only() {

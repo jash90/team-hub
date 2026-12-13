@@ -208,8 +208,14 @@ async fn only_the_operator_lists_and_sets_project_limits_and_the_instances_defau
     assert_eq!(admin.get("/api/m/e2e/admin/limits").await, changed);
 
     // Seeing an organization's projects gives the operator no way into them: not the project, its
-    // issues, its tests or its test files.
-    for path in ["/api/projects/OTH", "/api/issues/OTH-1", "/api/m/e2e/projects/OTH", "/api/m/e2e/projects/OTH/test-files"] {
+    // issues, its tests or its test files, nor the organization's pages.
+    olga.post("/api/m/wiki/spaces", json!({ "key": "NOTE", "name": "Notes" })).await;
+    let page = olga.post("/api/m/wiki/spaces/NOTE/pages", json!({ "title": "Ideas", "body": "Private notes." })).await;
+    let page = page["page"]["id"].as_i64().or_else(|| page["id"].as_i64()).expect("a page id");
+    let page = format!("/api/m/wiki/pages/{page}");
+    // Its owner reads it; the operator, who is no member, finds nothing there.
+    olga.get(&page).await;
+    for path in ["/api/projects/OTH", "/api/issues/OTH-1", "/api/m/e2e/projects/OTH", "/api/m/e2e/projects/OTH/test-files", page.as_str()] {
         assert_eq!(admin.refused(Method::GET, path, None).await, StatusCode::NOT_FOUND, "{path}");
     }
     let mine = admin.get("/api/projects").await;
