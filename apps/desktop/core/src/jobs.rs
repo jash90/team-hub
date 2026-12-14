@@ -1089,17 +1089,149 @@ pub struct JobRunner {
     options: JobOptions,
 }
 
+/// How long a just-claimed job waits for its lock while another process's start-up cleanup holds
+/// it for a moment (`clear_left_jobs`) before the job is taken to run elsewhere.
+const JOB_LOCK_WAIT: Duration = Duration::from_secs(3);
+
+/// The lock of one job's folder (`<root>/job-locks/<id>.lock`), held by the process that carries
+/// the job out from its claim until its folder is removed (TEAM-154). Another TeamHub process on
+/// the same data folder (the app, `hub-dev-server`, `hub tests run`, `hub-runner`) then leaves the
+/// folder alone when it starts. The system lets go of it when the process dies, so a folder a
+/// crash left is removed by the next start. The lock is in a folder of the runner's own, not in
+/// the job's folder: removing that folder must not remove the lock, and a job's own user must
+/// not be able to touch it.
+#[derive(Debug)]
+pub struct JobLock {
+    file: std::fs::File,
+    path: PathBuf,
+}
+
+/// The outcome of one attempt at a job's lock.
+#[derive(Debug)]
+pub enum JobLockAttempt {
+    Taken(JobLock),
+    /// Another process holds it: that job is running there.
+    Held,
+}
+
+impl JobLock {
+    /// The lock of job `name` in `locks`, if no other process holds it. The file is opened, then
+    /// locked; if it was meanwhile removed (by a process that cleared the job, `release`) and made
+    /// again, the lock taken is on a file nobody else can find, so it is taken again.
+    pub fn take(locks: &Path, name: &str) -> std::io::Result<JobLockAttempt> {
+        let path = locks.join(format!("{name}.lock"));
+
+        for _ in 0..5 {
+            let file = runner_only_file(&path)?;
+
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(JobLockAttempt::Held),
+                Err(std::fs::TryLockError::Error(error)) => return Err(error),
+            }
+
+            if same_file(&file, &path) {
+                return Ok(JobLockAttempt::Taken(Self { file, path }));
+            }
+        }
+
+        Err(std::io::Error::other(format!("{} kept being replaced while it was locked", path.display())))
+    }
+
+    /// Removes the lock's file while still holding it, then lets go: a process that opens it after
+    /// this finds a new file (`take` checks for that). On Windows the file stays: std opens files
+    /// there with delete sharing, so a removed lock file could still be held by a process that
+    /// opened it before, and `take` has no inode to tell the two files apart. One empty file per
+    /// job is left there instead.
+    pub fn release(self) {
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&self.path);
+
+        drop(self.file);
+    }
+}
+
+/// Whether `file` is still the file at `path`.
+#[cfg(unix)]
+fn same_file(file: &std::fs::File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    match (file.metadata(), std::fs::symlink_metadata(path)) {
+        (Ok(open), Ok(named)) => (open.dev(), open.ino()) == (named.dev(), named.ino()),
+        _ => false,
+    }
+}
+
+/// Lock files are never removed on Windows (`JobLock::release`), so the one at `path` is the one locked.
+#[cfg(not(unix))]
+fn same_file(_file: &std::fs::File, path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Removes the job folders an earlier run left, for jobs no TeamHub process is carrying out now:
+/// each only while holding its lock, and its lock file with it. A folder whose lock another
+/// process holds is that process's running job and stays. Lock files with no folder go too, unless
+/// held (a job just claimed takes its lock before it makes its folder).
+pub fn clear_left_jobs(folders: &Folders) {
+    let _ = std::fs::create_dir_all(&folders.job_locks);
+    crate::config::private_to_owner(&folders.job_locks);
+
+    for entry in std::fs::read_dir(&folders.jobs).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+
+        match JobLock::take(&folders.job_locks, &name) {
+            Ok(JobLockAttempt::Taken(lock)) => {
+                let _ = std::fs::remove_dir_all(entry.path());
+
+                lock.release();
+            }
+            Ok(JobLockAttempt::Held) => say(&format!("A job of another TeamHub process is running in jobs/{name}; left alone.")),
+            Err(error) => say(&format!("jobs/{name} was left alone: its lock could not be taken: {error}")),
+        }
+    }
+
+    for entry in std::fs::read_dir(&folders.job_locks).into_iter().flatten().flatten() {
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        let Some(name) = file_name.strip_suffix(".lock") else { continue };
+
+        if folders.jobs.join(name).exists() {
+            continue;
+        }
+
+        if let Ok(JobLockAttempt::Taken(lock)) = JobLock::take(&folders.job_locks, name) {
+            lock.release();
+        }
+    }
+}
+
 impl JobRunner {
-    /// Folders of jobs an earlier run of the runner left are removed: no job survives it.
+    /// Folders of jobs an earlier run left are removed, but never one another TeamHub process on
+    /// the same data folder is running a job in (`clear_left_jobs`).
     pub fn new(core: Arc<Core>, options: JobOptions) -> Self {
         let _ = std::fs::create_dir_all(&options.folders.jobs);
         let _ = std::fs::create_dir_all(&options.folders.browsers);
 
-        for entry in std::fs::read_dir(&options.folders.jobs).into_iter().flatten().flatten() {
-            let _ = std::fs::remove_dir_all(entry.path());
-        }
+        clear_left_jobs(&options.folders);
 
         Self { core, options }
+    }
+
+    /// The lock of a job just claimed. A process starting meanwhile may hold it for a moment while
+    /// it clears a folder left with the same name; one that holds it longer is running that job.
+    async fn job_lock(&self, id: i64) -> Result<JobLock, String> {
+        let (locks, name) = (self.options.folders.job_locks.clone(), id.to_string());
+        let _ = std::fs::create_dir_all(&locks);
+        crate::config::private_to_owner(&locks);
+        let started = Instant::now();
+
+        loop {
+            match JobLock::take(&locks, &name) {
+                Ok(JobLockAttempt::Taken(lock)) => return Ok(lock),
+                Ok(JobLockAttempt::Held) if started.elapsed() < JOB_LOCK_WAIT => tokio::time::sleep(Duration::from_millis(100)).await,
+                Ok(JobLockAttempt::Held) => return Err(format!("Job {id} is already running on this computer in another TeamHub process.")),
+                Err(error) => return Err(format!("Job {id} could not be locked on this computer: {error}.")),
+            }
+        }
     }
 
     async fn api<T: Send + 'static>(&self, call: impl FnOnce(&HubClient) -> CoreResult<T> + Send + 'static) -> CoreResult<T> {
@@ -1150,12 +1282,14 @@ impl JobRunner {
         let identity = self.core.job_identity()?;
         let claimed = self.api(move |client| client.claim_job(&identity)).await?;
         let Some(ClaimedJob { job, settings, credentials, model, scenarios, scaffold, test_files, brief, artifact_limits }) = claimed else { return Ok(false) };
+        // Taken before anything touches the job's folder, and let go once it is removed.
+        let lock = self.job_lock(job.id).await;
         // Held for this job only, and dropped with it.
         let work = credentials.map(|keys| keys.git());
         let folder = self.options.folders.jobs.join(job.id.to_string());
         let (timeout_minutes, explore_minutes) = job_minutes(&job, settings.timeout_minutes);
         // An exploration on its requester's Codex sign-in takes it now, or fails before anything runs.
-        let codex_login = job.on_codex_login().then(|| self.codex_login_model(&job, timeout_minutes));
+        let codex_login = (lock.is_ok() && job.on_codex_login()).then(|| self.codex_login_model(&job, timeout_minutes));
         let mut session = Session {
             id: job.id,
             step: "cloning",
@@ -1187,8 +1321,9 @@ impl JobRunner {
             false => format!("Test job {} for {}: the app alone, no repository", job.id, job.project_key),
         });
 
-        let outcome = match &codex_login {
-            Some(Err(reason)) => Err(Failure::because(reason.clone())),
+        let outcome = match (&lock, &codex_login) {
+            // Its folder is another process's: nothing is done in it.
+            (Err(reason), _) | (_, Some(Err(reason))) => Err(Failure::because(reason.clone())),
             _ => {
                 let codex_login = codex_login.as_ref().and_then(|login| login.as_ref().ok());
                 let handed = Handed {
@@ -1224,7 +1359,12 @@ impl JobRunner {
 
         let (groups, user) = (session.groups, self.options.user.clone());
         let _ = tokio::task::spawn_blocking(move || {
-            let _ = std::fs::remove_dir_all(&folder);
+            // Only the job's own folder, under its lock; never that of a process running the same job.
+            if let Ok(lock) = lock {
+                let _ = std::fs::remove_dir_all(&folder);
+
+                lock.release();
+            }
 
             reap_leftovers(&groups, &user);
         })
@@ -4720,5 +4860,87 @@ mod tests {
 
         assert_eq!((settings.install_command.as_str(), settings.timeout_minutes), ("npm ci", 30));
         assert!(format!("{settings:?}").contains("API_KEY") && !format!("{settings:?}").contains("s3cr3t-value"));
+    }
+
+    fn job_folders(label: &str) -> Folders {
+        let root = std::env::temp_dir().join(format!("hub-job-locks-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folders = Folders::under(&root);
+
+        std::fs::create_dir_all(folders.jobs.join("41").join("e2e")).unwrap();
+        std::fs::write(folders.jobs.join("41").join("e2e").join("video.webm"), b"segment").unwrap();
+        std::fs::create_dir_all(&folders.job_locks).unwrap();
+
+        folders
+    }
+
+    #[test]
+    fn a_jobs_folder_held_by_another_process_survives_a_new_runner() {
+        let folders = job_folders("held");
+        let JobLockAttempt::Taken(lock) = JobLock::take(&folders.job_locks, "41").unwrap() else { panic!("the lock was free") };
+
+        std::fs::create_dir_all(folders.jobs.join("40")).unwrap();
+        clear_left_jobs(&folders);
+
+        assert!(folders.jobs.join("41").join("e2e").join("video.webm").is_file(), "the running job's folder is left alone");
+        assert!(folders.job_locks.join("41.lock").is_file());
+        assert!(!folders.jobs.join("40").exists(), "a folder nobody holds is removed");
+        assert!(matches!(JobLock::take(&folders.job_locks, "41").unwrap(), JobLockAttempt::Held));
+
+        // Once the job is over its process removes the folder and the lock, and lets go.
+        std::fs::remove_dir_all(folders.jobs.join("41")).unwrap();
+        lock.release();
+
+        assert!(!folders.job_locks.join("41.lock").exists());
+        assert!(matches!(JobLock::take(&folders.job_locks, "41").unwrap(), JobLockAttempt::Taken(_)));
+
+        let _ = std::fs::remove_dir_all(folders.jobs.parent().unwrap());
+    }
+
+    #[test]
+    fn a_folder_left_by_a_crash_is_removed_and_its_lock_with_it() {
+        let folders = job_folders("crash");
+
+        // A crash lets go of the lock and leaves its file; a lock file with no folder is left too.
+        std::fs::write(folders.job_locks.join("41.lock"), b"").unwrap();
+        std::fs::write(folders.job_locks.join("39.lock"), b"").unwrap();
+        // A lock held for a job just claimed, whose folder is not there yet.
+        let JobLockAttempt::Taken(claimed) = JobLock::take(&folders.job_locks, "42").unwrap() else { panic!("the lock was free") };
+
+        clear_left_jobs(&folders);
+
+        assert!(!folders.jobs.join("41").exists());
+        assert!(!folders.job_locks.join("41.lock").exists());
+        assert!(!folders.job_locks.join("39.lock").exists());
+        assert!(folders.job_locks.join("42.lock").is_file(), "a held lock stays, folder or not");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            assert_eq!(std::fs::metadata(&folders.job_locks).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+
+        claimed.release();
+
+        let _ = std::fs::remove_dir_all(folders.jobs.parent().unwrap());
+    }
+
+    #[test]
+    fn a_lock_whose_file_was_replaced_is_taken_on_the_new_file() {
+        let folders = job_folders("replaced");
+        let JobLockAttempt::Taken(first) = JobLock::take(&folders.job_locks, "41").unwrap() else { panic!("the lock was free") };
+
+        // Released: its file is gone, and the next to take it makes a new one.
+        first.release();
+
+        let JobLockAttempt::Taken(second) = JobLock::take(&folders.job_locks, "41").unwrap() else { panic!("the lock was free") };
+
+        assert!(folders.job_locks.join("41.lock").is_file());
+        assert!(matches!(JobLock::take(&folders.job_locks, "41").unwrap(), JobLockAttempt::Held));
+
+        second.release();
+
+        let _ = std::fs::remove_dir_all(folders.jobs.parent().unwrap());
     }
 }

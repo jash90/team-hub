@@ -617,19 +617,20 @@ async fn run(cli: Cli, desktop: &Desktop) -> CoreResult<ExitCode> {
                 }
             }
             TestsCommand::Run { project, here, on, reference, filter } => {
-                let runner = desktop.job_runner();
+                // Only a job run here needs the runner (which clears the job folders no process holds).
+                let runner = here.then(|| desktop.job_runner());
                 let (stop, mut stopped) = tokio::sync::watch::channel(false);
                 let on_runner = if here { Some(desktop.core().settings().runner_id) } else { on };
 
                 // A job can be sent here by name only once the server has heard of this runner.
-                if here {
+                if let Some(runner) = &runner {
                     runner.run_next(&mut stopped).await?;
                 }
 
                 let new = hub_desktop_core::model::NewTestJob { project_key: project, reference, filter, on_runner };
                 let job = desktop.run(move |core| core.start_test_job(&new)).await?;
                 let id = job["id"].as_i64().unwrap_or_default();
-                let working = here.then(|| tokio::spawn(async move { runner.run(stopped).await }));
+                let working = runner.map(|runner| tokio::spawn(async move { runner.run(stopped).await }));
                 let mut seen = 0;
 
                 println!("Test job {id} for {} at {}", job["repo"].as_str().unwrap_or_default(), job["ref"].as_str().unwrap_or_default());

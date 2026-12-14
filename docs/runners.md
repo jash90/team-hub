@@ -359,3 +359,24 @@ computer comes first and is called "this computer".
   tests* there asks for a branch, has its tests listed by a runner, then runs the ones ticked
   (`docs/e2e-jobs.md` → "Listing a branch's tests").
 - The work queue shows runs wherever they are carried out, each with its runner's name.
+
+## Two processes on one data folder
+
+The desktop app, `hub-dev-server`, `hub tests run` and `hub-runner` keep test jobs under one
+data folder (`TEAM_HUB_DESKTOP_DIR`, or the app's own), each job in `jobs/<id>`. A process that
+starts clears the folders an earlier run left there, but never one a job is running in: each
+job holds a lock, `job-locks/<id>.lock`, from its claim until its folder is removed (TEAM-154).
+
+- A folder whose lock another process holds is left alone, and the starting process says so
+  in its log: "A job of another TeamHub process is running in jobs/<id>; left alone".
+- A folder whose lock nobody holds was left by a crash (the system lets go of a lock when its
+  process dies): it is removed, with its lock file.
+- If two servers hand the same job id to one computer, the second process to claim it fails the
+  job with "Job <id> is already running on this computer in another TeamHub process" and does
+  not touch the folder.
+- `hub-dev-server` takes no test jobs unless it is started with `--test-jobs`: it is the same
+  runner as the app on the same folder, and a job it took would end with it at Ctrl-C.
+- `hub tests run` makes a job runner only with `--here`.
+- The data folder has to be on a local disk: a network folder may not honour the locks.
+- A copy from before 0.7.6 still clears every job folder when it starts. Update every copy on
+  a computer (the app, `hub`, `hub-runner`) before relying on this.

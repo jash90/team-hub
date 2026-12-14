@@ -37,6 +37,10 @@ struct Arguments {
     /// Keep the token in memory only (for a machine without a keychain).
     #[arg(long)]
     memory_keychain: bool,
+    /// Take test jobs too, as the app does. Off by default: the server shares the app's data
+    /// folder and runner, and a job it took would end with it at Ctrl-C.
+    #[arg(long)]
+    test_jobs: bool,
 }
 
 #[derive(Default)]
@@ -152,12 +156,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     desktop.run(|core| Ok(core.reconnect())).await?;
-    desktop.start_background();
+    desktop.start_background_with(arguments.test_jobs);
 
     let app = Router::new().route("/invoke", post(invoke).options(preflight)).route("/events", get(events).options(preflight)).with_state(served);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", arguments.port)).await?;
 
     println!("The desktop core is served on http://127.0.0.1:{} — for development only.", arguments.port);
+
+    if !arguments.test_jobs {
+        println!("It takes no test jobs; start it with --test-jobs to carry them out here.");
+    }
 
     axum::serve(listener, app)
         .with_graceful_shutdown(async {
@@ -167,4 +175,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     desktop.shutdown().await;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_jobs_are_taken_only_when_asked() {
+        assert!(!Arguments::parse_from(["hub-dev-server"]).test_jobs);
+        assert!(Arguments::parse_from(["hub-dev-server", "--test-jobs"]).test_jobs);
+    }
 }

@@ -435,6 +435,52 @@ async fn the_output_reaches_the_log_while_the_suite_runs_and_a_cancel_ends_it_wi
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_second_runner_started_during_a_job_leaves_its_folder_alone() {
+    let (bench, hub, _host) = ready("second-runner", "slow").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let job = hub.queue_job(None, None, "on", None);
+    let running = tokio::spawn(async move { runner.run_next(&mut stopped).await });
+    let (folder, lock) = (bench.data.path().join("jobs").join(job.to_string()), bench.data.path().join("job-locks").join(format!("{job}.lock")));
+
+    eventually("the suite is running", || hub.job_log(job).iter().any(|line| line.starts_with("step "))).await;
+    assert!(folder.is_dir() && lock.is_file());
+
+    // Another TeamHub process on the same data folder starts (the app, `hub-dev-server --test-jobs`, `hub tests run --here`).
+    let (_second, _stop_second, _stopped_second) = job_runner(&bench, JobUser::Same);
+
+    assert!(folder.is_dir(), "the running job's folder is left alone");
+    assert_eq!(hub.job(job)["state"], "running");
+
+    hub.cancel_job(job);
+    assert!(tokio::time::timeout(Duration::from_secs(10), running).await.unwrap().unwrap().unwrap());
+    assert_eq!(hub.job(job)["state"], "cancelled");
+    assert!(!folder.exists() && !lock.exists(), "the job's own process removes both at its end");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_another_process_holds_the_lock_of_fails_and_its_folder_is_left_alone() {
+    use hub_desktop_core::jobs::{JobLock, JobLockAttempt};
+
+    let (bench, hub, _host) = ready("held-lock", "pass").await;
+    let (runner, _stop, mut stopped) = job_runner(&bench, JobUser::Same);
+    let job = hub.queue_job(None, None, "on", None);
+    let folders = hub_desktop_core::headless::Folders::under(bench.data.path());
+    let folder = folders.jobs.join(job.to_string());
+
+    // Two servers gave the same job id: the other process is running it in this folder.
+    write(&folder, "e2e/kept.txt", "theirs");
+    let JobLockAttempt::Taken(theirs) = JobLock::take(&folders.job_locks, &job.to_string()).unwrap() else { panic!("the lock was free") };
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert_eq!(hub.job(job)["state"], "failed");
+    assert_eq!(hub.job(job)["error"], format!("Job {job} is already running on this computer in another TeamHub process."));
+    assert_eq!(std::fs::read_to_string(folder.join("e2e/kept.txt")).unwrap(), "theirs");
+    assert!(folders.job_locks.join(format!("{job}.lock")).is_file());
+
+    theirs.release();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_job_past_its_time_is_stopped_and_one_without_a_report_fails_with_the_reason() {
     let (bench, hub, _host) = ready("timeout", "slow").await;
     let folders = hub_desktop_core::headless::Folders::under(bench.data.path());

@@ -3359,7 +3359,7 @@ impl Desktop {
         let unattended = options.headless.as_ref().map(|headless| {
             let folders = &headless.folders;
 
-            private_paths.extend([folders.jobs.clone(), folders.browsers.clone(), folders.helper_home.clone()]);
+            private_paths.extend([folders.jobs.clone(), folders.job_locks.clone(), folders.browsers.clone(), folders.helper_home.clone()]);
 
             Unattended {
                 helper_home: folders.helper_home.clone(),
@@ -3529,12 +3529,19 @@ impl Desktop {
 
     /// Starts what runs for as long as the app does: the runner's rounds and the live stream.
     pub fn start_background(&self) {
+        self.start_background_with(true);
+    }
+
+    /// `start_background`, with the desktop app's test job runner only when `test_jobs` says so:
+    /// `hub-dev-server` takes no test jobs unless asked (TEAM-154), since it shares the app's data
+    /// folder and runner and a job it took would end with it at Ctrl-C.
+    pub fn start_background_with(&self, test_jobs: bool) {
         let desktop = self.clone();
         let activity = self.core.runtime().activity();
 
         // The desktop app is a runner for test jobs too; a headless runner starts its own
         // loop, with the user and the folders its environment names.
-        if !self.core.is_headless() {
+        if test_jobs && !self.core.is_headless() {
             let (runner, stopped) = (self.job_runner(), self.jobs_stop.subscribe());
 
             tokio::spawn(async move { runner.run(stopped).await });

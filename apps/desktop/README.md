@@ -104,7 +104,10 @@ target/debug/hub tests run WEB --on <runner id>                                 
 `hub-runner` (same crate) is the core without a person at it: see
 [`apps/runner`](../runner/README.md) and [`docs/cloud-runner.md`](../../docs/cloud-runner.md).
 
-Environment: `TEAM_HUB_DESKTOP_DIR` moves the app's data; `TEAM_HUB_TOKEN` gives the token for
+Environment: `TEAM_HUB_DESKTOP_DIR` moves the app's data (a development build, `hub`,
+`hub-dev-server` and the installed app share one folder without it: a job's folder is locked
+while it runs, so none of them clears another's, see [`docs/runners.md`](../../docs/runners.md)
+→ "Two processes on one data folder"); `TEAM_HUB_TOKEN` gives the token for
 one process on a machine without a keychain (it is then stored nowhere); `TEAM_HUB_SIDECAR`
 replaces the helper process (e.g. with `target/debug/hub-fake-agent`); `TEAM_HUB_SIDECAR_<ENGINE>`
 gives the helper of another agent engine ([`docs/sidecar-protocol.md`](../../docs/sidecar-protocol.md)).
@@ -428,7 +431,9 @@ What is and is not kept apart:
   folder, the browsers' folder, `CI=1`, and the variables and secrets the project's test
   settings list. Not your shell's environment, not the app's token.
 - They run in their own process group, ended as a whole when the job ends, is cancelled or
-  runs past its time. The job's folder is removed afterwards; browsers are kept.
+  runs past its time. The job's folder is removed afterwards; browsers are kept. Another
+  TeamHub process started meanwhile on the same data folder leaves a running job's folder
+  alone (`job-locks/<id>.lock`).
 - On Linux with bubblewrap (the same condition as for an agent's shell) they run inside it:
   the disk is read-only, they write only in the job's folder and the browsers' folder, and
   the app's state and the usual folders of keys (`~/.ssh`, `~/.aws`, `~/.config/gh`, …) are
@@ -502,6 +507,10 @@ What is and is not kept apart:
   cargo run -p hub-desktop-core --features dev-server --bin hub-dev-server   # the core on 127.0.0.1:4455
   (cd apps/desktop/ui && npm run dev)                                        # http://localhost:1430
   ```
+
+  It uses the app's data folder (`TEAM_HUB_DESKTOP_DIR` moves it) and is the same runner as the
+  app, so it takes no test jobs unless started with `--test-jobs` (after `--bin hub-dev-server --`):
+  a job it took would end with it at Ctrl-C.
 
   `ui/src/bridge.ts` is the only file that knows whether it talks to Tauri or to that server;
   both end in `hub_desktop_core::commands::invoke`. A browser cannot show the tracker inside
