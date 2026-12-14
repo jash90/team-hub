@@ -386,6 +386,16 @@ computer comes first and is called "this computer".
   is created already claimed by the app's runner id (as before), and a test run is a job
   pinned to it. Nothing of that uses the server's or the cloud runner's CPU; the server
   only stores what comes back (events, the report, videos, screenshots).
+- **Recordings** of the app's test jobs stay in its data folder, `recordings/<job>/<n>.<ext>`
+  (TEAM-137), and a lighter copy of each goes to the run on the server too, so it can be watched
+  there (TEAM-161; *Also send recordings to the server* in Settings, on by default). Recordings kept
+  while that was off, or from before 0.7.7, are sent afterwards from the *Recordings* card in
+  Settings (*Send recordings to the server* beside each job) or with `hub recordings list` and
+  `hub recordings upload <job>` / `--all`; only the person whose app ran the job can, and only
+  once it has ended. Each file sent is noted in `recordings/<job>/.sent`, and one that can never go in `.left-out`,
+  so nothing is sent or offered twice.
+  ffmpeg is looked for as `TEAM_HUB_FFMPEG`, then on the `PATH` the app took from a terminal, then
+  in `/opt/homebrew/bin` and `/usr/local/bin`; without one the original goes when it fits.
 - The app can also hand either to another runner: the same `onRunner`, picked from the
   list. It then follows the run or job like the web does.
 - The app's bar has Tracker, Threads and Repositories. **Runners** and **Tests** are the

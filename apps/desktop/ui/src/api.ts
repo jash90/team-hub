@@ -100,4 +100,10 @@ export const core = {
   startTestJob: (job: NewTestJob) => call<E2eJob>('start_test_job', job),
   testJob: (id: number, after: number) => call<E2eJobDetail>('test_job', { id, after }),
   cancelTestJob: (id: number) => call<E2eJob>('cancel_test_job', { id }),
+  // Recordings of test jobs only on this computer, and sending their copies to the server (TEAM-161).
+  localRecordings: () => call<LocalRecordings[]>('local_recordings'),
+  uploadRecordings: (which: { job: number } | { all: true }) => call<string[]>('upload_recordings', which),
 };
+
+/** A job whose recordings are only on this computer (`recording_upload::LocalRecordings`). */
+export type LocalRecordings = { jobId: number; files: string[]; bytes: number };

@@ -30,4 +30,9 @@ testJobsFromQueue: boolean,
  * it are mapped to the projects whose repository they are, and *Clone…* clones into it.
  * None: every clone is chosen by hand.
  */
-repositoriesFolder: string | null, };
+repositoriesFolder: string | null, 
+/**
+ * Also send a lighter copy of each recording a test job kept on this computer to the
+ * server (TEAM-161). The original stays here either way.
+ */
+sendRecordings: boolean, };

@@ -139,6 +139,12 @@ async fn the_desktop_app_runs_the_test_jobs_sent_to_it_by_name_on_the_computer()
 
     hub.state().e2e.settings["env"]["SUITE_PROBE"] = json!(format!("{},{}", state_file.display(), home_keys.display()));
 
+    // Sending recordings to the server is turned off for this job; it is sent afterwards below.
+    let mut settings = computer.desktop.core().settings();
+    assert!(settings.send_recordings, "on by default");
+    settings.send_recordings = false;
+    computer.desktop.run(move |core| core.save_settings(settings)).await.unwrap();
+
     let new = NewTestJob { project_key: "web".into(), reference: None, filter: None, on_runner: Some(here.clone()) };
     let job = computer.desktop.run(move |core| core.start_test_job(&new)).await.unwrap();
     let id = job["id"].as_i64().unwrap();
@@ -171,6 +177,20 @@ async fn the_desktop_app_runs_the_test_jobs_sent_to_it_by_name_on_the_computer()
 
     assert!(names.contains(&"CHROMIUM_EXECUTABLE") && !names.contains(&"TEAM_HUB_TOKEN"), "{names:?}");
     assert_eq!(seen["home"], computer.data.path().join(format!("jobs/{id}/home")).to_str().unwrap());
+    assert!(detail["log"].as_array().unwrap().iter().any(|line| line["text"].as_str().unwrap().contains("1 recordings stay only on this computer")));
+
+    // Sent afterwards (TEAM-161): a copy goes to the run under the path the report names (this one
+    // is no real video, so ffmpeg makes nothing of it and the original goes), and the original stays.
+    let waiting = computer.desktop.run(|core| Ok(core.local_recordings())).await.unwrap();
+    assert_eq!((waiting.len(), waiting[0].job_id, waiting[0].files.clone()), (1, id, vec![local.clone()]));
+    let said = computer.desktop.run(move |core| core.upload_recordings(Some(id))).await.unwrap();
+    assert_eq!(said.last().unwrap(), &format!("Job {id}: 1 recordings sent to run {run_id}."), "{said:?}");
+    let files = hub.artifacts_of(run_id);
+    assert_eq!(files[&local], ("video/webm".to_string(), b"private recording".to_vec()));
+    assert_eq!(std::fs::read(computer.data.path().join(&local)).unwrap(), b"private recording");
+    assert!(computer.desktop.run(|core| Ok(core.local_recordings())).await.unwrap().is_empty());
+    let again = computer.desktop.run(move |core| core.upload_recordings(Some(id))).await.unwrap();
+    assert_eq!(again, vec![format!("Job {id}: no recording on this computer waits to be sent.")]);
 
     // Where the system has a sandbox, the job cannot read the app's state or the person's
     // keys and cannot write outside its own folder; without one it is the person's own user.
@@ -242,8 +262,15 @@ async fn a_video_the_results_folder_loses_while_the_job_runs_is_kept_from_its_st
     assert_eq!(std::fs::read(computer.data.path().join(&first)).unwrap(), b"first segment");
     assert_eq!(std::fs::read(computer.data.path().join(&last)).unwrap(), b"last segment");
     assert!(first.starts_with(&format!("recordings/{id}/")) && last.starts_with(&format!("recordings/{id}/")));
-    assert!(hub.artifacts_of(run_id).is_empty(), "no video is sent");
-    assert_eq!(std::fs::read_dir(computer.data.path().join(format!("recordings/{id}"))).unwrap().count(), 2, "no staging folder is left");
+    // A copy of each went to the server too, under the same path (TEAM-161; these are no real
+    // videos, so ffmpeg makes nothing of them and the originals go), and the originals stay.
+    let sent = hub.artifacts_of(run_id);
+    assert_eq!(sent[&first], ("video/webm".to_string(), b"first segment".to_vec()));
+    assert_eq!(sent[&last], ("video/webm".to_string(), b"last segment".to_vec()));
+    assert!(computer.desktop.run(|core| Ok(core.local_recordings())).await.unwrap().is_empty());
+    let left: Vec<String> =
+        std::fs::read_dir(computer.data.path().join(format!("recordings/{id}"))).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+    assert!(left.len() == 3 && left.iter().all(|name| !name.starts_with(".staging")), "no staging folder is left: {left:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

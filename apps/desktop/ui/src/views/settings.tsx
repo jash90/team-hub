@@ -10,6 +10,7 @@ import type { ConnectionStatus } from '../bindings/ConnectionStatus.ts';
 import type { Settings } from '../bindings/Settings.ts';
 import { useRemote } from '../live.ts';
 import { useSession } from '../session.tsx';
+import { RecordingsCard } from './recordings.tsx';
 import { RepositoriesFolderSetting } from './repositories-folder.tsx';
 import { UpdatesCard } from './updates.tsx';
 
@@ -380,6 +381,10 @@ export function SettingsView({ onStatus }: { onStatus: (status: ConnectionStatus
           <input type="checkbox" checked={draft.testJobsFromQueue} disabled={!draft.testJobs} onChange={(event) => change('testJobsFromQueue', event.target.checked)} />
           <span>{t('Also take the team’s queued test jobs')}</span>
         </label>
+        <label className="check">
+          <input type="checkbox" checked={draft.sendRecordings} disabled={!draft.testJobs} onChange={(event) => change('sendRecordings', event.target.checked)} />
+          <span>{t('Also send recordings to the server')}</span>
+        </label>
         <p className="muted">
           {t('Running a suite is running a repository’s code on this computer, so by default it happens only for the jobs you send here by name. A job gets a folder of its own and only the variables its project’s test settings list; where the system has a sandbox it can write nowhere else and cannot read your keys.')}
         </p>
@@ -391,6 +396,7 @@ export function SettingsView({ onStatus }: { onStatus: (status: ConnectionStatus
           {t('Where the operating system has a sandbox, a thread’s shell has no network and can write only inside its working tree. Where it has none, threads work without a shell unless you allow it here; then only the deny list stands between the agent and this computer. Takes effect after a restart.')}
         </p>
       </section>
+      <RecordingsCard />
       <RepositoriesFolderSetting folder={draft.repositoriesFolder} onChange={(folder) => change('repositoriesFolder', folder)} />
       <CodexSignIn />
       <ClaudeSubscription />

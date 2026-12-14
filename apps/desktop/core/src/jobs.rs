@@ -30,6 +30,7 @@ use crate::git;
 use crate::headless::Folders;
 use crate::model::SandboxState;
 use crate::recording_compression;
+use crate::recording_upload;
 use crate::runner::say;
 use crate::repos::WorkGit;
 use crate::runs::WorkKeys;
@@ -4191,11 +4192,14 @@ fn send_results(
     let mut named = named_artifacts(&parsed);
     let mut lines = Vec::new();
     let mut listing = MissingListing { results, job_folder, given: false };
-    if let Some(root) = core.desktop_recording_root() {
-        lines = local_recordings(&mut parsed, &mut named, results, &root, job.id, stash, &mut listing);
+    let mut kept = Vec::new();
+    let desktop_root = core.desktop_recording_root();
+    if let Some(root) = &desktop_root {
+        lines = local_recordings(&mut parsed, &mut named, results, root, job.id, stash, &mut listing);
         if !lines.is_empty() {
             bytes = serde_json::to_vec(&parsed).map_err(|error| error.to_string())?;
         }
+        kept = kept_recordings(&parsed, job.id);
     }
     drop(parsed);
     let client = core.client().map_err(|error| error.to_string())?;
@@ -4207,7 +4211,7 @@ fn send_results(
     }
     let (mut sent, mut total) = (0, 0u64);
     // A headless runner sends a lighter copy of each WebM recording, under the same path; the
-    // desktop app keeps its recordings on the desktop and has none here to send.
+    // desktop app keeps its recordings on the desktop, and sends their copies below.
     let ffmpeg = core.is_headless().then(recording_compression::ffmpeg_from_env);
 
     for (path, media_type) in named.into_iter().chain(traces) {
@@ -4252,9 +4256,67 @@ fn send_results(
         }
     }
 
+    // The desktop app's recordings, after everything else: a lighter copy of each to the server
+    // too, under the path the report names (TEAM-161), unless the person turned that off.
+    if let Some(root) = desktop_root.filter(|_| !kept.is_empty()) {
+        if core.settings().send_recordings {
+            let ffmpeg = recording_upload::ffmpeg();
+
+            for relative in &kept {
+                let sending = recording_upload::Sending { ffmpeg: &ffmpeg, limits, total };
+                let mut send = |path: &str, media_type: &str, file: std::fs::File| client.send_artifact(run_id, path, media_type, file);
+                // A line said at once comes before minutes of ffmpeg, so the server keeps hearing from the job.
+                let mut say = |line: String, urgent: bool| match urgent {
+                    true => {
+                        if client.job_log(job.id, std::slice::from_ref(&line)).is_err() {
+                            lines.push(line);
+                        }
+                    }
+                    false => lines.push(line),
+                };
+
+                let outcome = recording_upload::send_copy(&root, relative, &sending, &mut send, &mut say);
+
+                if let recording_upload::Outcome::Sent(bytes) = outcome {
+                    sent += 1;
+                    total += bytes;
+                }
+
+                recording_upload::note_outcome(&root, job.id, relative, outcome);
+            }
+        } else {
+            lines.push(format!("[runner] {} recordings stay only on this computer: sending them to the server is off in the app's settings.", kept.len()));
+        }
+    }
+
     lines.push(format!("[runner] {sent} files sent ({} KB).", total / 1024));
 
     Ok(lines)
+}
+
+/// The recordings of job `job` the report names after `local_recordings`: `recordings/<job>/<n>.<ext>`.
+/// The report is the job's, so a path is taken only in exactly that form (no other folder, no
+/// `..`): nothing else on this computer can be named to be sent.
+fn kept_recordings(report: &Value, job: i64) -> Vec<String> {
+    fn visit(value: &Value, prefix: &str, found: &mut std::collections::BTreeSet<String>) {
+        match value {
+            Value::Object(fields) => {
+                let kept = |path: &&str| path.strip_prefix(prefix).is_some_and(recording_upload::is_kept_name);
+
+                if let Some(path) = fields.get("path").and_then(Value::as_str).filter(kept) {
+                    found.insert(path.to_string());
+                }
+                fields.values().for_each(|item| visit(item, prefix, found));
+            }
+            Value::Array(items) => items.iter().for_each(|item| visit(item, prefix, found)),
+            _ => {}
+        }
+    }
+
+    let mut found = std::collections::BTreeSet::new();
+    visit(report, &format!("recordings/{job}/"), &mut found);
+
+    found.into_iter().collect()
 }
 
 /// A compressed copy of the recording at `path`, read from `file`, `size` bytes long, with a line
@@ -5538,6 +5600,21 @@ mod tests {
         assert!(lines[0].starts_with("[runner] The job's folder is there, and its results folder holds 60 files: smoke-works-0123456789abcdef/attempt-1/screenshot-00.png (1 KB), "));
         assert!(lines.last().unwrap().ends_with("attempt-1/screenshot-49.png (1 KB) … and 10 more."), "{lines:?}");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_the_apps_own_recordings_of_the_job_are_sent_from_a_report() {
+        let report = json!({ "run": { "results": [{ "attempts": [{ "artifacts": [
+            { "kind": "video", "path": "recordings/7/1.webm" },
+            { "kind": "video", "path": "recordings/7/2.mp4" },
+            { "kind": "download", "path": "recordings/7/../../state/desktop.db" },
+            { "kind": "video", "path": "recordings/7/sub/3.webm" },
+            { "kind": "video", "path": "recordings/8/1.webm" },
+            { "kind": "video", "path": "recordings/7/notes.txt" },
+            { "kind": "video", "path": "a/video.webm" },
+        ] }] }] } });
+
+        assert_eq!(kept_recordings(&report, 7), vec!["recordings/7/1.webm", "recordings/7/2.mp4"]);
     }
 
     #[test]

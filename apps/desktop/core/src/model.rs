@@ -130,6 +130,10 @@ shared!(
         /// None: every clone is chosen by hand.
         #[serde(default)]
         pub repositories_folder: Option<String>,
+        /// Also send a lighter copy of each recording a test job kept on this computer to the
+        /// server (TEAM-161). The original stays here either way.
+        #[serde(default = "yes")]
+        pub send_recordings: bool,
     }
 );
 
