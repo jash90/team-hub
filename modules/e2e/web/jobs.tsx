@@ -559,7 +559,9 @@ export function JobView({ id }: { id: number }) {
           <Fact label={t('Asked for by')}>
             <span className="e2e-job-who">
               <Avatar user={who} size={18} />
-              {who?.name ?? t('Somebody')}
+              <span className="e2e-job-name" title={who?.name}>
+                {who?.name ?? t('Somebody')}
+              </span>
               <span className="muted" title={formatDateTime(job.createdAt)}>
                 {timeAgo(job.createdAt)}
               </span>

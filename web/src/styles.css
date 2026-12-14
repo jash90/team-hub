@@ -2135,8 +2135,13 @@ td > .picker-field {
   padding-left: 30px;
 }
 
+/* Many people wrap onto more rows instead of running past the edge of a narrow window. */
 .filter-people {
   display: flex;
+  flex-wrap: wrap;
+  row-gap: 4px;
+  min-width: 0;
+  max-width: 100%;
   padding-left: 6px;
 }
 
@@ -2329,13 +2334,33 @@ td > .picker-field {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  min-width: 0;
+  max-width: 100%;
   color: var(--muted);
   font-size: 12px;
 }
 
+.card-version > svg {
+  flex: none;
+}
+
+.card-version-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .card-version-pick .picker-inline {
+  min-width: 0;
   min-height: 0;
   padding: 1px 4px;
+}
+
+.card-version-pick .picker-value {
+  display: flex;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .card-version-empty {
@@ -2356,22 +2381,58 @@ td > .picker-field {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+  min-width: 0;
 }
 
+/* A label longer than the card ends in an ellipsis; its full text is in the tooltip. */
+.card-tags .label {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-tags .epic-chip {
+  max-width: min(180px, 100%);
+}
+
+/*
+ * The foot holds two groups: the issue's marks (type, key, module badges, version) and its facts
+ * (due date, subtasks, comments, points, priority, assignee). The facts move to a line of their
+ * own when both do not fit, and each group wraps its own marks when even a line of its own is too
+ * narrow, so nothing ever sticks out of the card, however many badges modules add.
+ */
 .card-foot {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
 }
 
 .card-foot-group {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+/* Every mark is one piece: an icon never parts from its number. */
+.card-foot-group > * {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* The version is the one mark that gives way: a long name ends in an ellipsis. */
+.card-foot-group > .card-version,
+.card-foot-group > .card-version-pick {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .card-foot-end {
+  justify-content: flex-end;
   margin-left: auto;
 }
 
@@ -3005,6 +3066,23 @@ td > .picker-field {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+}
+
+/* A label longer than its box ends in an ellipsis; the remove button stays in view. */
+.chips > .label {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chips > .label > button {
+  flex: none;
 }
 
 .chips-input {
@@ -3148,11 +3226,28 @@ td > .picker-field {
   margin-right: 8px;
 }
 
+/* Labels and badges under a result wrap within the column instead of widening the table. */
 .summary-extra {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 4px 5px;
+  max-width: 100%;
   vertical-align: middle;
+}
+
+.summary-extra > * {
+  flex: none;
+  white-space: nowrap;
+}
+
+.summary-extra > .label {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  display: inline-block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cell-actions {
@@ -3440,6 +3535,17 @@ td > .picker-field {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* Tags, the count and the lead's avatar wrap onto a second row when they do not fit the card. */
+.project-card-foot {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.project-card-foot > :not(.filter-spacer) {
+  flex: none;
+  white-space: nowrap;
 }
 
 .project-card-head strong {

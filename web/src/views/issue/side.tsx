@@ -148,8 +148,8 @@ function LabelsField({ labels, known, editable, onSave }: { labels: string[]; kn
   return (
     <div className="chips">
       {labels.map((label) => (
-        <span key={label} className="label">
-          {label}
+        <span key={label} className="label" title={label}>
+          <span className="label-text">{label}</span>
           {editable && (
             <button type="button" aria-label={t('Remove')} onClick={() => onSave(labels.filter((existing) => existing !== label))}>
               ×
