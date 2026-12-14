@@ -780,7 +780,6 @@ export const exact: Record<string, string> = {
   // A runner gives back an exploration its sign-in cannot carry out now (TEAM-156).
   "Only an exploration on its requester's own sign-in is given back: any other job is finished, with the reason when it failed":
     'Oddać można tylko eksplorację na własnym logowaniu osoby, która ją zleciła: każde inne zadanie się kończy, z powodem, gdy się nie udało',
-  'Only a job a runner has claimed is given back': 'Oddać można tylko zadanie podjęte przez runner',
   'The report of this exploration has arrived: finish the job instead of giving it back':
     'Raport tej eksploracji już dotarł: zakończ zadanie zamiast je oddawać',
   '"reason" is required: why the runner gives the job back': 'Pole „reason” jest wymagane: dlaczego runner oddaje zadanie',

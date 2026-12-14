@@ -81,7 +81,6 @@ const CLAUDE_LOGIN: &str = "claude-login";
 const MAX_RELEASES: i64 = 3;
 const NOT_RELEASABLE: &str =
     "Only an exploration on its requester's own sign-in is given back: any other job is finished, with the reason when it failed";
-const NOT_HELD: &str = "Only a job a runner has claimed is given back";
 const RELEASED_WITH_REPORT: &str = "The report of this exploration has arrived: finish the job instead of giving it back";
 const NO_RELEASE_REASON: &str = "\"reason\" is required: why the runner gives the job back";
 const BAD_RELEASE_UNTIL: &str = "\"until\" is a time like 2026-12-19T09:20:00Z: when the job can be taken again";
@@ -1509,12 +1508,10 @@ async fn release_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>,
 
     app.run(move |app| {
         app.write(user.actor(), |tx| {
+            // A job no runner holds has no `runner_user_id` (403 here), one that ended is refused next
+            // (409): what is left is claimed or running.
             let held = for_its_runner(tx, &user, id)?;
             still_open(&held)?;
-
-            if !matches!(held.job.state, E2eJobState::Claimed | E2eJobState::Running) {
-                return Err(ApiError::conflict(NOT_HELD));
-            }
 
             if !on_a_sign_in(&held.job) {
                 return Err(ApiError::bad_request(NOT_RELEASABLE));
