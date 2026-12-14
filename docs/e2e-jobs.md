@@ -283,10 +283,12 @@ its settings (on by default; then the log says the recordings stay only on the c
 compressed as the headless runner compresses it (the original goes when ffmpeg is missing or makes
 nothing smaller); a copy still larger than `artifactLimits.maxFileBytes`, or one the server refuses
 as too large (413), is made again harder, at half the width and height and at most 10 frames a
-second, and is left out with a line in the log only when even that is too large. Before that harder
-pass the app sends its log line at once, so the server keeps hearing from the job. An MP4 goes as it
+second, and is left out with a line in the log only when even that is too large.  An MP4 goes as it
 is; a `.mov` or another kind stays only on the computer (the server would keep it as a download).
-Each file sent is noted in `recordings/<job id>/.sent`. Recordings that did not go (kept before
+Each file sent is noted in `recordings/<job id>/.sent`, and each that can never go (too large even
+compressed harder, or its job has no run) in `.left-out`; neither is offered again. Before each
+compression the app sends a log line at once ("Compressing … to send a copy"), so the server keeps
+hearing from the job however many recordings it has. Recordings that did not go (kept before
 0.7.7, or while sending was off) go afterwards with `hub recordings upload <job>` or `--all`, or
 *Send recordings to the server* in the app's *Recordings* card: once the job has ended, and only from
 the person whose app ran it (see the rule above); the job's log then says who sent each and when. Videos are kept safe while they are recorded (TEAM-155): while

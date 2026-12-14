@@ -392,7 +392,8 @@ computer comes first and is called "this computer".
   while that was off, or from before 0.7.7, are sent afterwards from the *Recordings* card in
   Settings (*Send recordings to the server* beside each job) or with `hub recordings list` and
   `hub recordings upload <job>` / `--all`; only the person whose app ran the job can, and only
-  once it has ended. Each file sent is noted in `recordings/<job>/.sent`, so nothing goes twice.
+  once it has ended. Each file sent is noted in `recordings/<job>/.sent`, and one that can never go in `.left-out`,
+  so nothing is sent or offered twice.
   ffmpeg is looked for as `TEAM_HUB_FFMPEG`, then on the `PATH` the app took from a terminal, then
   in `/opt/homebrew/bin` and `/usr/local/bin`; without one the original goes when it fits.
 - The app can also hand either to another runner: the same `onRunner`, picked from the

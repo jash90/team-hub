@@ -4275,11 +4275,14 @@ fn send_results(
                     false => lines.push(line),
                 };
 
-                if let Some(bytes) = recording_upload::send_copy(&root, relative, &sending, &mut send, &mut say) {
+                let outcome = recording_upload::send_copy(&root, relative, &sending, &mut send, &mut say);
+
+                if let recording_upload::Outcome::Sent(bytes) = outcome {
                     sent += 1;
                     total += bytes;
-                    recording_upload::note_sent(&root, job.id, relative);
                 }
+
+                recording_upload::note_outcome(&root, job.id, relative, outcome);
             }
         } else {
             lines.push(format!("[runner] {} recordings stay only on this computer: sending them to the server is off in the app's settings.", kept.len()));
