@@ -64,6 +64,11 @@ enum Command {
         #[command(subcommand)]
         command: TestsCommand,
     },
+    /// Recordings of test jobs kept on this computer: list the ones not on the server yet, or send them.
+    Recordings {
+        #[command(subcommand)]
+        command: RecordingsCommand,
+    },
     /// Proposals waiting for a decision.
     Proposals,
     /// Decide a proposal of a thread.
@@ -100,6 +105,20 @@ enum RepoCommand {
     },
     Remove {
         id: i64,
+    },
+}
+
+#[derive(Subcommand)]
+enum RecordingsCommand {
+    /// The jobs whose recordings are only on this computer.
+    List,
+    /// Send a lighter copy of a job's recordings (or of every job's, with --all) to its run on the
+    /// server; the originals stay here.
+    Upload {
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        job: Option<i64>,
+        #[arg(long)]
+        all: bool,
     },
 }
 
@@ -597,6 +616,30 @@ async fn run(cli: Cli, desktop: &Desktop) -> CoreResult<ExitCode> {
                 }
             }
         }
+        Command::Recordings { command } => match command {
+            RecordingsCommand::List => {
+                let jobs = desktop.run(|core| Ok(core.local_recordings())).await?;
+
+                if json {
+                    print_json(&jobs);
+                } else if jobs.is_empty() {
+                    println!("Every recording on this computer is on the server too.");
+                } else {
+                    for job in jobs {
+                        println!("job {:<6} {} recordings, {:.1} MB, not on the server", job.job_id, job.files.len(), job.bytes as f64 / (1024.0 * 1024.0));
+                    }
+                }
+            }
+            RecordingsCommand::Upload { job, all: _ } => {
+                let lines = desktop.run(move |core| core.upload_recordings(job)).await?;
+
+                if json {
+                    print_json(&lines);
+                } else {
+                    lines.iter().for_each(|line| println!("{line}"));
+                }
+            }
+        },
         Command::Tests { command } => match command {
             TestsCommand::List { project } => {
                 let jobs = desktop.run(move |core| core.test_jobs(&project)).await?;

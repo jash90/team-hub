@@ -3049,6 +3049,23 @@ impl Core {
         self.seen(self.client()?.get(&format!("/api/m/e2e/jobs/{id}?after={after}")))
     }
 
+    /// The jobs whose recordings are only on this computer (TEAM-161): none on a headless runner,
+    /// which keeps none.
+    pub fn local_recordings(&self) -> Vec<crate::recording_upload::LocalRecordings> {
+        self.desktop_recording_root().map(|root| crate::recording_upload::local_only(&root)).unwrap_or_default()
+    }
+
+    /// Sends the recordings of job `job`, or of every job with `None`, that are only on this
+    /// computer to their runs, as lighter copies (TEAM-161). Lines saying what happened.
+    pub fn upload_recordings(&self, job: Option<i64>) -> CoreResult<Vec<String>> {
+        let root = self.desktop_recording_root().ok_or_else(|| CoreError::not_possible("A headless runner keeps no recordings of its own"))?;
+
+        match job {
+            Some(job) => crate::recording_upload::upload_job(self, &root, job),
+            None => crate::recording_upload::upload_all(self, &root),
+        }
+    }
+
     pub fn cancel_test_job(&self, id: i64) -> CoreResult<Value> {
         self.seen(self.client()?.post(&format!("/api/m/e2e/jobs/{id}/cancel"), &json!({})))
     }

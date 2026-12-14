@@ -548,6 +548,12 @@ h3.desk-pad {
   margin-bottom: 6px;
 }
 
+.settings-card .recordings-said {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  font-size: 12px;
+}
+
 .settings-card > .check,
 .settings-card > p {
   margin-top: 8px;

@@ -19,6 +19,7 @@ pub mod policy;
 pub mod process_tree;
 pub mod protocol;
 pub mod recording_compression;
+pub mod recording_upload;
 pub mod providers;
 pub mod push_guard;
 pub mod repos;

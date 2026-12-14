@@ -272,11 +272,24 @@ path (docs/cloud-runner.md → "Recordings"); the server cannot tell it from the
 server may keep a recording on a storage node instead of under its data directory ("Where the bytes
 are", below).
 
-The desktop app (an interactive runner, not a headless one) sends no videos (TEAM-137). It copies
-each video the report names into `recordings/<job id>/<n>.<ext>` in its data folder (folders
-`0700`, files `0600`; a file already there is never overwritten, the next free `n` is taken) and
-puts that relative path in the report in place of the suite's own. The video never joins the
-uploads, even when saving it fails. Videos are kept safe while they are recorded (TEAM-155): while
+The desktop app (an interactive runner, not a headless one) keeps the original videos (TEAM-137).
+It copies each video the report names into `recordings/<job id>/<n>.<ext>` in its data folder
+(folders `0700`, files `0600`; a file already there is never overwritten, the next free `n` is
+taken) and puts that relative path in the report in place of the suite's own. The original never
+joins the uploads, even when saving it fails. After the report and the other files, it sends a
+lighter copy of each kept video to the run under that same relative path (TEAM-161,
+`apps/desktop/core/src/recording_upload.rs`), unless *Also send recordings to the server* is off in
+its settings (on by default; then the log says the recordings stay only on the computer). A WebM is
+compressed as the headless runner compresses it (the original goes when ffmpeg is missing or makes
+nothing smaller); a copy still larger than `artifactLimits.maxFileBytes`, or one the server refuses
+as too large (413), is made again harder, at half the width and height and at most 10 frames a
+second, and is left out with a line in the log only when even that is too large. Before that harder
+pass the app sends its log line at once, so the server keeps hearing from the job. An MP4 goes as it
+is; a `.mov` or another kind stays only on the computer (the server would keep it as a download).
+Each file sent is noted in `recordings/<job id>/.sent`. Recordings that did not go (kept before
+0.7.7, or while sending was off) go afterwards with `hub recordings upload <job>` or `--all`, or
+*Send recordings to the server* in the app's *Recordings* card: once the job has ended, and only from
+the person whose app ran it (see the rule above); the job's log then says who sent each and when. Videos are kept safe while they are recorded (TEAM-155): while
 the job's main command runs, every 10 seconds and once more when it ends, each `.webm`, `.mp4` or
 `.mov` below `<output>/results` (four folders deep, 5000 entries at most) is hard-linked into
 `recordings/<job id>/.staging-<pid>/`. Only a regular file of the runner's own user that is really

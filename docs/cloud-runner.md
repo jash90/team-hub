@@ -8,7 +8,8 @@ team-hub instance, the two kinds of work that need code on disk.
   machine is decided on the web (below).
 - **Test jobs** (`docs/e2e-jobs.md`): it checks a repository out, runs its e2e suite with
   recording on, and sends the report, the videos and the screenshots back. (The desktop app keeps
-  the videos on its computer instead: `docs/e2e-jobs.md`, TEAM-137.)
+  the original videos on its computer and sends lighter copies: `docs/e2e-jobs.md`, TEAM-137 and
+  TEAM-161.)
 
 It is the desktop app's core (`apps/desktop/core`) run headless, packaged by
 `apps/runner/Dockerfile`. It connects outwards only: to the team-hub server, to GitHub, to
@@ -127,8 +128,9 @@ per megabyte, at most five minutes, below the ten the server waits before failin
 the job's log says `[runner] <path> sent uncompressed: <reason>`; otherwise it says
 `[runner] <path> compressed from X MB to Y MB`. The size limits (200 MB a file, 2 GB a run) hold for
 what is sent, so a recording past them may still go once compressed. `TEAM_HUB_FFMPEG` names another
-ffmpeg than the one on the `PATH`. The desktop app keeps its recordings on its computer and never
-compresses or sends them.
+ffmpeg than the one on the `PATH`. The desktop app keeps its original recordings on its computer
+and sends the same lighter copy of each, compressed harder when one is still too large
+(`docs/e2e-jobs.md` → "Artifacts", TEAM-161).
 
 ## Repositories
 

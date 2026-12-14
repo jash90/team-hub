@@ -142,6 +142,7 @@ pub fn default_settings() -> Settings {
         test_jobs: true,
         test_jobs_from_queue: false,
         repositories_folder: None,
+        send_recordings: true,
     }
 }
 

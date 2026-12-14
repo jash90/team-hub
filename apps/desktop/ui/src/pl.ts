@@ -345,4 +345,12 @@ export const polish: Record<string, string> = {
   Views: 'Widoki',
   'Waiting for you': 'Czekają na Ciebie',
   'At work': 'Pracują',
+  Recordings: 'Nagrania',
+  'Also send recordings to the server': 'Wysyłaj też nagrania na serwer',
+  'Recordings of test jobs stay in the app’s data folder. A lighter copy of each goes to the server too, so the run can be watched there; these jobs have recordings only on this computer.':
+    'Nagrania jobów testowych zostają w katalogu danych aplikacji. Lżejsza kopia każdego trafia też na serwer, żeby run dało się tam obejrzeć; te joby mają nagrania tylko na tym komputerze.',
+  'Every recording on this computer is on the server too.': 'Każde nagranie z tego komputera jest też na serwerze.',
+  'Job {id}: {count} recordings, {size} MB': 'Job {id}: nagrania: {count}, {size} MB',
+  'Send recordings to the server': 'Wyślij nagrania na serwer',
+  'Send all of them': 'Wyślij wszystkie',
 };

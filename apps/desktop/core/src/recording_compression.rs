@@ -7,7 +7,9 @@
 //!
 //! Nothing here can fail a test: when ffmpeg is missing, fails, runs too long, writes nothing or
 //! nothing smaller, the original goes as it is and the job's log says why. The desktop app keeps
-//! its recordings on the desktop and never sends them, so it never comes here.
+//! its originals on the desktop and sends the same lighter copy of each (TEAM-161,
+//! `recording_upload.rs`); a copy still past what one file may take is made again, harder
+//! (`compress_harder`).
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -84,20 +86,44 @@ fn scratch_file() -> std::io::Result<(PathBuf, File)> {
 /// and a file that is something else (a playlist that names other files, say) is refused, not
 /// followed. Its output goes to a file of the runner's own (`scratch_file`).
 pub fn compress(ffmpeg: &Path, input: File, size: u64) -> Result<Compressed, String> {
-    compress_within(ffmpeg, input, size, budget(size))
+    compress_within(ffmpeg, input, size, budget(size), Strength::Light)
 }
 
-fn compress_within(ffmpeg: &Path, input: File, size: u64, budget: Duration) -> Result<Compressed, String> {
+/// A copy lighter still, for a recording whose `compress` copy is past what one file may take
+/// (TEAM-161): at most 10 frames a second, at half the width and height, at a lower quality. It
+/// has a budget of its own, like `compress`.
+pub fn compress_harder(ffmpeg: &Path, input: File, size: u64) -> Result<Compressed, String> {
+    compress_within(ffmpeg, input, size, budget(size), Strength::Hard)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Strength {
+    Light,
+    Hard,
+}
+
+impl Strength {
+    /// The video filter and the constant quality of the copy.
+    fn settings(self) -> (&'static str, &'static str) {
+        match self {
+            Strength::Light => ("mpdecimate=max=25", "30"),
+            Strength::Hard => ("fps=10,scale=trunc(iw/4)*2:trunc(ih/4)*2,mpdecimate=max=25", "40"),
+        }
+    }
+}
+
+fn compress_within(ffmpeg: &Path, input: File, size: u64, budget: Duration, strength: Strength) -> Result<Compressed, String> {
     let (path, output) = scratch_file().map_err(|error| format!("no temporary file for ffmpeg ({error})"))?;
     drop(output);
     // From here the scratch file goes with `copy` whatever happens.
     let mut copy = Compressed { path, size: 0 };
+    let (filter, quality) = strength.settings();
     let threads = std::thread::available_parallelism().map(|count| count.get() / 2).unwrap_or(1).max(1);
 
     let mut child = Command::new(ffmpeg)
         .args(["-nostdin", "-v", "error", "-y", "-f", "matroska", "-i", "pipe:0"])
-        .args(["-vf", "mpdecimate=max=25", "-fps_mode", "vfr"])
-        .args(["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1"])
+        .args(["-vf", filter, "-fps_mode", "vfr"])
+        .args(["-c:v", "libvpx-vp9", "-crf", quality, "-b:v", "0", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1"])
         // A key frame at least every two seconds, so a seek in the player lands close.
         .args(["-force_key_frames", "expr:gte(t,n_forced*2)", "-c:a", "copy"])
         .args(["-threads", &threads.to_string(), "-f", "webm"])
@@ -226,7 +252,7 @@ mod tests {
         assert_eq!(compress(&fake_ffmpeg(&folder, 10, 3, 0), file, size).unwrap_err(), "ffmpeg ended with exit code 3");
 
         let (file, size) = input(&folder, &[1u8; 100]);
-        let refused = compress_within(&fake_ffmpeg(&folder, 10, 0, 5), file, size, Duration::from_millis(300)).unwrap_err();
+        let refused = compress_within(&fake_ffmpeg(&folder, 10, 0, 5), file, size, Duration::from_millis(300), Strength::Light).unwrap_err();
         assert_eq!(refused, "ffmpeg took longer than 0 s");
 
         // A smaller copy is taken, and its file goes with it.
@@ -285,4 +311,39 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&folder);
     }
+
+    /// With a real ffmpeg (skipped without one): the harder copy is half the width and height and
+    /// smaller than the light one.
+    #[test]
+    fn a_harder_copy_is_smaller_still_at_half_the_size() {
+        if !on_path("ffmpeg") || !on_path("ffprobe") {
+            eprintln!("ffmpeg or ffprobe is not on the PATH; skipped");
+            return;
+        }
+
+        let folder = folder("harder");
+        let original = folder.join("video.webm");
+        let made = Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=25:duration=4"])
+            .args(["-c:v", "libvpx-vp9", "-b:v", "800k", "-deadline", "realtime", "-cpu-used", "8"])
+            .arg(&original)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let size = std::fs::metadata(&original).unwrap().len();
+
+        let light = compress(Path::new("ffmpeg"), File::open(&original).unwrap(), size).unwrap();
+        let hard = compress_harder(Path::new("ffmpeg"), File::open(&original).unwrap(), size).unwrap();
+        assert!(hard.size < light.size, "{} is not smaller than {}", hard.size, light.size);
+
+        let probe = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v", "-show_entries", "stream=width,height", "-of", "csv=p=0"])
+            .arg(hard.path())
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "640,360");
+
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
 }

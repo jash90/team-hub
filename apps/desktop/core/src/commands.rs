@@ -44,6 +44,15 @@ struct ById {
     id: i64,
 }
 
+/// The recordings to send to the server: one job's, or `all` of them.
+#[derive(Deserialize)]
+struct RecordingsToSend {
+    #[serde(default)]
+    job: Option<i64>,
+    #[serde(default)]
+    all: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Query {
@@ -176,7 +185,7 @@ fn answer<T: Serialize>(value: CoreResult<T>) -> CoreResult<Value> {
 }
 
 /// Every command the interface may call.
-pub const COMMANDS: [&str; 52] = [
+pub const COMMANDS: [&str; 54] = [
     "status",
     "connect",
     "sign_in",
@@ -229,6 +238,8 @@ pub const COMMANDS: [&str; 52] = [
     "open_pull_request",
     "record_pull_request",
     "runs",
+    "local_recordings",
+    "upload_recordings",
 ];
 
 /// Runs one command and returns its answer as JSON. Errors are text for the person.
@@ -475,6 +486,16 @@ async fn dispatch(desktop: &Desktop, command: &str, args: Value) -> CoreResult<V
             let ById { id } = arguments(command, args)?;
 
             desktop.run(move |core| answer(core.cancel_test_job(id))).await
+        }
+        "local_recordings" => desktop.run(|core| answer(Ok(core.local_recordings()))).await,
+        "upload_recordings" => {
+            let RecordingsToSend { job, all } = arguments(command, args)?;
+
+            if job.is_none() && !all {
+                return Err(CoreError::not_possible("Name the job whose recordings to send, or all of them"));
+            }
+
+            desktop.run(move |core| answer(core.upload_recordings(job))).await
         }
         other => Err(CoreError::not_possible(format!("There is no command called {other}"))),
     }
