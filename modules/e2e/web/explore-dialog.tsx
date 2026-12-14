@@ -7,7 +7,8 @@
 // to explore (TEAM-24): without one, or without an e2e suite in it, the runner explores in
 // team-hub's own suite, which signs in as the project's test accounts. Sent to the person's own
 // desktop app while it holds their Codex (ChatGPT) sign-in, it can explore on that sign-in instead
-// (TEAM-134): a Codex model on their ChatGPT plan, nothing of the organization's.
+// (TEAM-134): a Codex model on their ChatGPT plan, nothing of the organization's. Likewise on their
+// Claude subscription, while that app's Claude Code login is one (TEAM-157).
 
 import { useState, type FormEvent } from 'react';
 
@@ -76,6 +77,36 @@ export function codexModelProblem(text: string): string | null {
 }
 
 /**
+ * The Claude models an exploration on a person's own Claude subscription suggests (TEAM-157), the
+ * first its default; any other id the subscription serves may be typed.
+ */
+export const CLAUDE_MODELS = ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'] as const;
+
+/**
+ * Whether a runner is the person's own desktop app and explores on their Claude subscription
+ * (TEAM-157): somebody's computer of theirs, not shared, whose test work announces `claude-login`,
+ * which the app does only while its Claude Code login is a subscription.
+ */
+export function claudeSubscribed(runner: Runner | null, userId: number): boolean {
+  return (
+    runner !== null &&
+    runner.interactive &&
+    !runner.shared &&
+    runner.userId === userId &&
+    runner.work.some((work) => work.module === 'e2e' && work.engines.includes('claude-login'))
+  );
+}
+
+/** Whether a Claude model as typed can be sent, as the server takes it; empty: the default. */
+export function claudeModelProblem(text: string): string | null {
+  const typed = text.trim();
+
+  return typed === '' || /^[a-z][a-z0-9.-]{0,63}$/.test(typed)
+    ? null
+    : t('A Claude model is named like claude-sonnet-5-5: lowercase letters, digits, “.” and “-”, at most 64 characters, starting with a letter.');
+}
+
+/**
  * What “Start exploring” adds for an exploration on the person's Codex sign-in (TEAM-134): where its
  * model comes from, and the Codex model typed (its default when empty). Nothing otherwise: the
  * organization's model, as before.
@@ -85,51 +116,123 @@ export function codexLoginPayload(onCodexLogin: boolean, model: string): { model
 }
 
 /**
- * “Model: the organization’s key / my Codex (ChatGPT) sign-in” (TEAM-134), offered when the job goes
- * to the person's own desktop app signed in to Codex; with the sign-in, the Codex model, typed or
- * picked from the suggestions, and what it means: the person's plan, and a token the suite's code
- * can read.
+ * What “Start exploring” adds for an exploration on the person's Claude subscription (TEAM-157), as
+ * `codexLoginPayload` does for Codex: where its model comes from, and the Claude model typed (its
+ * default when empty).
  */
-export function CodexLoginFields({ on, model, onChange }: { on: boolean; model: string; onChange: (on: boolean, model: string) => void }) {
-  const issue = codexModelProblem(model);
+export function claudeLoginPayload(onClaudeLogin: boolean, model: string): { modelSource?: 'claude-login'; model?: string } {
+  return onClaudeLogin ? { modelSource: 'claude-login', model: model.trim() === '' ? CLAUDE_MODELS[0] : model.trim() } : {};
+}
 
+/** Whose model an exploration runs on: the organization's, or one of the person's own sign-ins. */
+export type ModelSource = 'org' | 'codex-login' | 'claude-login';
+
+/**
+ * “Model: the organization’s key / my Codex (ChatGPT) sign-in / my Claude subscription” (TEAM-134,
+ * TEAM-157), each sign-in offered when the job goes to the person's own desktop app that holds it; with
+ * a sign-in, its model, typed or picked from the suggestions, and what it means: the person's plan, and
+ * what of it the suite's code can reach. `model` is the one typed for the source picked.
+ */
+export function ModelSourceFields({
+  codex,
+  claude,
+  source,
+  model,
+  onSource,
+  onModel,
+}: {
+  codex: boolean;
+  claude: boolean;
+  source: ModelSource;
+  model: string;
+  onSource: (source: ModelSource) => void;
+  onModel: (model: string) => void;
+}) {
   return (
     <>
       <div className="field" role="radiogroup" aria-label={t('Model')}>
         <strong>{t('Model')}</strong>
         <label className="check">
-          <input type="radio" name="e2e-explore-model-source" checked={!on} onChange={() => onChange(false, model)} />
+          <input type="radio" name="e2e-explore-model-source" checked={source === 'org'} onChange={() => onSource('org')} />
           <span>{t('the organization’s key')}</span>
         </label>
-        <label className="check">
-          <input type="radio" name="e2e-explore-model-source" checked={on} onChange={() => onChange(true, model)} />
-          <span>{t('my Codex (ChatGPT) sign-in')}</span>
-        </label>
+        {codex && (
+          <label className="check">
+            <input type="radio" name="e2e-explore-model-source" checked={source === 'codex-login'} onChange={() => onSource('codex-login')} />
+            <span>{t('my Codex (ChatGPT) sign-in')}</span>
+          </label>
+        )}
+        {claude && (
+          <label className="check">
+            <input type="radio" name="e2e-explore-model-source" checked={source === 'claude-login'} onChange={() => onSource('claude-login')} />
+            <span>{t('my Claude subscription')}</span>
+          </label>
+        )}
       </div>
-      {on && (
-        <Field
-          label={t('Codex model')}
-          hint={
-            issue ??
-            t('It runs on your ChatGPT plan, through your desktop app’s Codex sign-in, and costs the organization nothing. The sign-in’s access token reaches the suite’s code while it explores: explore a branch whose code you trust.')
-          }
-        >
-          <input
-            className="input"
-            list="e2e-codex-models"
-            value={model}
-            placeholder={CODEX_MODELS[0]}
-            aria-label={t('Codex model')}
-            onChange={(event) => onChange(true, event.target.value)}
-          />
-          <datalist id="e2e-codex-models">
-            {CODEX_MODELS.map((id) => (
-              <option key={id} value={id} />
-            ))}
-          </datalist>
-        </Field>
-      )}
+      {codex && source === 'codex-login' && <CodexModelField model={model} onChange={onModel} />}
+      {claude && source === 'claude-login' && <ClaudeModelField model={model} onChange={onModel} />}
     </>
+  );
+}
+
+/** The Codex model of an exploration on the person's Codex sign-in (TEAM-134). */
+function CodexModelField({ model, onChange }: { model: string; onChange: (model: string) => void }) {
+  const issue = codexModelProblem(model);
+
+  return (
+    <Field
+      label={t('Codex model')}
+      hint={
+        issue ??
+        t('It runs on your ChatGPT plan, through your desktop app’s Codex sign-in, and costs the organization nothing. The sign-in’s access token reaches the suite’s code while it explores: explore a branch whose code you trust.')
+      }
+    >
+      <input
+        className="input"
+        list="e2e-codex-models"
+        value={model}
+        placeholder={CODEX_MODELS[0]}
+        aria-label={t('Codex model')}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      <datalist id="e2e-codex-models">
+        {CODEX_MODELS.map((id) => (
+          <option key={id} value={id} />
+        ))}
+      </datalist>
+    </Field>
+  );
+}
+
+/**
+ * The Claude model of an exploration on the person's Claude subscription (TEAM-157). The login itself
+ * stays with the desktop app, which runs the model; the suite's code can still ask it while it explores.
+ */
+function ClaudeModelField({ model, onChange }: { model: string; onChange: (model: string) => void }) {
+  const issue = claudeModelProblem(model);
+
+  return (
+    <Field
+      label={t('Claude model')}
+      hint={
+        issue ??
+        t('It runs on your Claude subscription, through your desktop app’s Claude Code login, and costs the organization nothing. The login stays in the desktop app, but the suite’s code can ask the model through it while it explores: explore a branch whose code you trust.')
+      }
+    >
+      <input
+        className="input"
+        list="e2e-claude-models"
+        value={model}
+        placeholder={CLAUDE_MODELS[0]}
+        aria-label={t('Claude model')}
+        onChange={(event) => onChange(event.target.value)}
+      />
+      <datalist id="e2e-claude-models">
+        {CLAUDE_MODELS.map((id) => (
+          <option key={id} value={id} />
+        ))}
+      </datalist>
+    </Field>
   );
 }
 
@@ -410,9 +513,11 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
   const [budgets, setBudgets] = useState<Budgets>(NO_BUDGETS);
   // The model a member picked; null: the provider's default.
   const [model, setModel] = useState<string | null>(null);
-  // On the person's own Codex sign-in instead (TEAM-134), with the Codex model as typed.
-  const [onCodexLogin, setOnCodexLogin] = useState(false);
+  // On one of the person's own sign-ins instead: Codex (TEAM-134) or their Claude subscription
+  // (TEAM-157), each with its model as typed.
+  const [source, setSource] = useState<ModelSource>('org');
   const [codexModel, setCodexModel] = useState('');
+  const [claudeModel, setClaudeModel] = useState('');
   const [touched, setTouched] = useState(false);
   // Everyone in the organization may read it; a 404 is an instance with AI agents switched off.
   const agents = useRemote(() => api.get<AgentSettings>('/api/m/agents/settings').catch(() => null), []);
@@ -424,19 +529,23 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
   const [busy, run] = useBusy();
   const { nameable, queueExplores } = explorers(runners.data ?? [], user.id, settings);
   const pinned = nameable.find((runner) => runner.id === onRunner) ?? null;
-  // Only on the person's own desktop app signed in to Codex: picking another runner, or the queue, ends it.
+  // Only on the person's own desktop app that holds the sign-in: picking another runner, or the queue,
+  // ends it.
   const codexOffered = codexSignedIn(pinned, user.id);
-  const codexLogin = codexOffered && onCodexLogin;
+  const codexLogin = codexOffered && source === 'codex-login';
+  const claudeOffered = claudeSubscribed(pinned, user.id);
+  const claudeLogin = claudeOffered && source === 'claude-login';
+  const onSignIn = codexLogin || claudeLogin;
   // Its sign-in at its usage limit (TEAM-156): the job is taken, and waits until then.
   const codexLimit = codexLogin ? runnerCodexLimit(pinned, Date.now()) : null;
-  // The organization's key, its owner's switch and its monthly cap have nothing to do with the sign-in.
-  const warning = agents.data === undefined || codexLogin ? null : modelWarning(agents.data);
+  // The organization's key, its owner's switch and its monthly cap have nothing to do with a sign-in.
+  const warning = agents.data === undefined || onSignIn ? null : modelWarning(agents.data);
   // With the organization's model ready to hand on, the one warning left is a spent budget.
-  const capReached = !codexLogin && orgModel !== null && modelWarning(agents.data ?? null) !== null;
+  const capReached = !onSignIn && orgModel !== null && modelWarning(agents.data ?? null) !== null;
   const goalIssue = goalProblem(goal);
   const problem = goalIssue ?? budgetProblem(budgets.steps, STEPS_RANGE) ?? budgetProblem(budgets.minutes, MINUTES_RANGE);
-  // A Codex model the server would refuse holds the job back too.
-  const blocked = problem ?? (codexLogin ? codexModelProblem(codexModel) : null);
+  // A model the server would refuse for the sign-in holds the job back too.
+  const blocked = problem ?? (codexLogin ? codexModelProblem(codexModel) : claudeLogin ? claudeModelProblem(claudeModel) : null);
   // Sent once the runners are known, so the job goes where the dialog says it goes.
   const runnersKnown = runners.data !== undefined || runners.error !== null;
 
@@ -451,10 +560,11 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
     void run(async () => {
       // The model only one a member picked, and only with a key to ask it with: left out, the
       // provider's default when a runner takes the job, or the suite's own model without a key. On the
-      // person's Codex sign-in, the Codex model instead.
+      // person's Codex sign-in or Claude subscription, that one's model instead.
       const job = await api.post<E2eJob>(`${BASE}/projects/${project.key}/jobs`, {
-        ...explorePayload(goal, pinned?.id ?? null, orgModel && !codexLogin ? model : null, session, withoutBrief, budgets),
+        ...explorePayload(goal, pinned?.id ?? null, orgModel && !onSignIn ? model : null, session, withoutBrief, budgets),
         ...codexLoginPayload(codexLogin, codexModel),
+        ...claudeLoginPayload(claudeLogin, claudeModel),
       });
 
       onClose();
@@ -495,14 +605,14 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
         <SessionField settings={settings} value={session} onChange={setSession} />
         <WithoutBriefField value={withoutBrief} onChange={setWithoutBrief} />
         <BudgetFields value={budgets} onChange={setBudgets} />
-        {codexOffered && (
-          <CodexLoginFields
-            on={codexLogin}
-            model={codexModel}
-            onChange={(on, typed) => {
-              setOnCodexLogin(on);
-              setCodexModel(typed);
-            }}
+        {(codexOffered || claudeOffered) && (
+          <ModelSourceFields
+            codex={codexOffered}
+            claude={claudeOffered}
+            source={codexLogin ? 'codex-login' : claudeLogin ? 'claude-login' : 'org'}
+            model={claudeLogin ? claudeModel : codexModel}
+            onSource={setSource}
+            onModel={claudeLogin ? setClaudeModel : setCodexModel}
           />
         )}
         {codexLimit !== null && (
@@ -513,7 +623,7 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
             })}
           </p>
         )}
-        {!codexLogin && orgModel && orgModel.models.length > 0 && (
+        {!onSignIn && orgModel && orgModel.models.length > 0 && (
           <Field label={t('Model')} hint={t('{provider}, with the organization’s key. A model your suite sets itself is used instead.', { provider: orgModel.provider })}>
             <select className="input" value={model ?? orgModel.defaultModel} aria-label={t('Model')} onChange={(event) => setModel(event.target.value)}>
               {orgModel.models.map((option) => (

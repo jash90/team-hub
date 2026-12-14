@@ -567,6 +567,14 @@ export const polish: Record<string, string> = {
     'Model Codex ma nazwę taką jak gpt-6.3-astra: małe litery, cyfry, „.” i „-”, najwyżej 64 znaki, pierwszy znak to litera.',
   'It runs on your ChatGPT plan, through your desktop app’s Codex sign-in, and costs the organization nothing. The sign-in’s access token reaches the suite’s code while it explores: explore a branch whose code you trust.':
     'Działa w ramach Twojego planu ChatGPT, przez logowanie do Codex w Twojej aplikacji desktopowej, i nic nie kosztuje organizacji. Token dostępu z tego logowania trafia do kodu zestawu na czas eksploracji: eksploruj gałąź, której kodowi ufasz.',
+  // An exploration on the person's own Claude subscription (TEAM-157).
+  '{model} (Claude subscription)': '{model} (subskrypcja Claude)',
+  'my Claude subscription': 'moja subskrypcja Claude',
+  'Claude model': 'Model Claude',
+  'A Claude model is named like claude-sonnet-5-5: lowercase letters, digits, “.” and “-”, at most 64 characters, starting with a letter.':
+    'Model Claude ma nazwę taką jak claude-sonnet-5-5: małe litery, cyfry, „.” i „-”, najwyżej 64 znaki, pierwszy znak to litera.',
+  'It runs on your Claude subscription, through your desktop app’s Claude Code login, and costs the organization nothing. The login stays in the desktop app, but the suite’s code can ask the model through it while it explores: explore a branch whose code you trust.':
+    'Działa w ramach Twojej subskrypcji Claude, przez logowanie do Claude Code w Twojej aplikacji desktopowej, i nic nie kosztuje organizacji. Logowanie zostaje w aplikacji desktopowej, ale kod zestawu może przez nie pytać model na czas eksploracji: eksploruj gałąź, której kodowi ufasz.',
   // ... while that sign-in is at its usage limit (TEAM-156).
   'Codex usage limit until {time}': 'limit użycia Codex do {time}',
   'Its runner gave it back: {reason}': 'Runner oddał to zadanie: {reason}',

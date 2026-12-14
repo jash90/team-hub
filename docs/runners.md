@@ -74,6 +74,18 @@ time: an hour, then two, then four), it announces no `codex-login` engine and na
 when (`codexLimitedUntil`). Settings → Codex says so, with "Resume now"; signing out or in again ends
 the pause too. It is kept in `<state>/codex-login/limited-until`.
 
+**Claude on a person's own subscription** (TEAM-157). The desktop app also explores on its person's
+Claude subscription: the Claude Code login of that computer, while it is a subscription and not an API
+key. It then names `"explore-claude-login"` among the kinds of its test-job claims, and `GET
+/api/runners` lists `"claude-login"` among the `engines` of its e2e work. An exploration its own
+person asks for on it (`modelSource: "claude-login"`, docs/e2e-jobs.md → "Exploring the app") must be
+sent to that desktop app by name, and the server hands it to nobody else, by the same rule as Codex:
+not to somebody else's computer, a service of the requester's, or the team's runner, and not to an app
+that holds only a Codex sign-in. A scheduled exploration never runs on it. The login stays in the
+desktop app, which runs the model for the job; nothing of the organization's (its key, its cap) is
+used. One that reaches the subscription's usage limit before its report came is given back to the
+queue, as one on Codex is.
+
 ## The list
 
 `GET /api/runners` (any signed-in person): your own runners, and other people's while they
@@ -122,7 +134,7 @@ type RunnerWork = {
   pinnedOnly: boolean;
   online: boolean; lastSeenAt: string;
   active: { title: string; href: string }[];   // what it is carrying out now, with a page to open
-  engines: string[];            // agents: what it runs, as `engine/provider` pairs (TEAM-39); empty for work without engines
+  engines: string[];            // agents: what it runs, as `engine/provider` pairs (TEAM-39); e2e: "claude-login" while it explores on its person's Claude subscription (TEAM-157); empty for work without engines
 };
 ```
 

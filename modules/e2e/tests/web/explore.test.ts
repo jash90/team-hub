@@ -17,8 +17,11 @@ const { createElement: h } = await import('react');
 const {
   BudgetFields,
   budgetProblem,
+  CLAUDE_MODELS,
+  claudeLoginPayload,
+  claudeModelProblem,
+  claudeSubscribed,
   CODEX_MODELS,
-  CodexLoginFields,
   codexLoginPayload,
   codexModelProblem,
   codexSignedIn,
@@ -29,6 +32,7 @@ const {
   goalProblem,
   GOAL_MAX,
   MINUTES_RANGE,
+  ModelSourceFields,
   modelWarning,
   organizationModel,
   STEPS_RANGE,
@@ -1128,24 +1132,29 @@ test('an exploration on the Codex sign-in posts where its model comes from and t
   const body = dialog.slice(dialog.indexOf('function ExploreDialog('), dialog.indexOf('export function ExploreButton('));
   assert.match(body, /\.\.\.codexLoginPayload\(codexLogin, codexModel\)/);
   assert.match(body, /const codexOffered = codexSignedIn\(pinned, user\.id\);/);
-  assert.match(body, /\{codexOffered && \(\s*<CodexLoginFields/);
+  assert.match(body, /const codexLogin = codexOffered && source === 'codex-login';/);
+  assert.match(body, /\{\(codexOffered \|\| claudeOffered\) && \(\s*<ModelSourceFields\s+codex=\{codexOffered\}/);
   // With the sign-in, neither the organization's warnings nor its spent budget hold the job back.
-  assert.match(body, /const warning = agents\.data === undefined \|\| codexLogin \? null : modelWarning\(agents\.data\);/);
-  assert.match(body, /const capReached = !codexLogin && /);
+  assert.match(body, /const onSignIn = codexLogin \|\| claudeLogin;/);
+  assert.match(body, /const warning = agents\.data === undefined \|\| onSignIn \? null : modelWarning\(agents\.data\);/);
+  assert.match(body, /const capReached = !onSignIn && /);
 });
 
 test('the choice of model says what the Codex sign-in costs and what reaches the suite, with the suggested models', () => {
-  const off = render(h(CodexLoginFields, { on: false, model: '', onChange: () => undefined }));
+  const fields = (source: string, model: string) =>
+    render(h(ModelSourceFields, { codex: true, claude: false, source: source as 'org', model, onSource: () => undefined, onModel: () => undefined }));
+  const off = fields('org', '');
   assert.match(off, /the organization’s key/);
   assert.match(off, /my Codex \(ChatGPT\) sign-in/);
+  assert.doesNotMatch(off, /my Claude subscription/);
   assert.doesNotMatch(off, /datalist/);
 
-  const on = render(h(CodexLoginFields, { on: true, model: '', onChange: () => undefined }));
+  const on = fields('codex-login', '');
   assert.match(on, /<input class="input" list="e2e-codex-models" placeholder="gpt-6.3-astra" aria-label="Codex model" value=""\/>/);
   assert.match(on, /<datalist id="e2e-codex-models"><option value="gpt-6.3-astra"><\/option><option value="gpt-6.2-astra"><\/option><option value="gpt-6.2-sol"><\/option><option value="gpt-6-luna"><\/option><\/datalist>/);
   assert.match(on, /runs on your ChatGPT plan/);
   assert.match(on, /access token reaches the suite’s code/);
-  assert.match(render(h(CodexLoginFields, { on: true, model: 'GPT 6', onChange: () => undefined })), /A Codex model is named like gpt-6\.3-astra/);
+  assert.match(fields('codex-login', 'GPT 6'), /A Codex model is named like gpt-6\.3-astra/);
 
   for (const phrase of [
     'the organization’s key',
@@ -1173,12 +1182,143 @@ test('what the server and the runner say of an exploration on the Codex sign-in 
   for (const said of [
     "An exploration on your Codex sign-in goes to your own desktop app: pick it under Where it is carried out, or use the organization's key",
     "Your desktop app is not signed in to Codex: sign in under Settings → Codex (an older app: update it first), or use the organization's key",
-    'An exploration runs on the organization\'s key ("org") or on your own Codex sign-in ("codex-login")',
+    'An exploration runs on the organization\'s key ("org"), on your own Codex sign-in ("codex-login") or on your own Claude subscription ("claude-login")',
     "A Codex model is named like gpt-6.3-astra: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter",
     "A scheduled exploration runs on the organization's key: an exploration on your Codex sign-in is started by you, on your desktop app",
     "This computer is not signed in to Codex: sign in under Settings → Codex in the desktop app, then start the exploration again, or start it on the organization's key.",
     'Your Codex sign-in expires before this exploration would end: open a Codex thread in the desktop app to renew it, or sign in again under Settings → Codex.',
     'Exploring on a Codex sign-in needs an e2e in the suite that has e2e/oauth/chatgpt (0.25 or newer).',
+  ]) {
+    assert.notEqual(translate.translate(said), said, said);
+  }
+});
+
+// ---------- an exploration on the person's own Claude subscription (TEAM-157) ----------
+
+test('the Claude subscription is offered only for the person’s own desktop app whose test work announces it', () => {
+  const runner = (fields: { userId?: number; interactive?: boolean; shared?: boolean; engines?: string[]; module?: string }): Runner =>
+    ({
+      id: 'darias-laptop',
+      name: 'Daria’s laptop',
+      userId: fields.userId ?? 1,
+      interactive: fields.interactive ?? true,
+      shared: fields.shared ?? false,
+      online: true,
+      lastSeenAt: '2026-12-14T10:00:00Z',
+      version: '0.7.6',
+      work: [
+        {
+          module: fields.module ?? 'e2e',
+          what: ['tests', 'explorations'],
+          projects: null,
+          pinnedOnly: true,
+          online: true,
+          lastSeenAt: '2026-12-14T10:00:00Z',
+          active: [],
+          engines: fields.engines ?? ['claude-login'],
+          codexLimitedUntil: null,
+        },
+      ],
+    }) as Runner;
+
+  assert.equal(claudeSubscribed(runner({}), 1), true);
+  // Not on a subscription (signed out, or an API key): the app announces no claude-login.
+  assert.equal(claudeSubscribed(runner({ engines: [] }), 1), false);
+  // Somebody else's computer, a service, the team's runner: never.
+  assert.equal(claudeSubscribed(runner({ userId: 2 }), 1), false);
+  assert.equal(claudeSubscribed(runner({ interactive: false }), 1), false);
+  assert.equal(claudeSubscribed(runner({ shared: true }), 1), false);
+  // Only the test work's engines count: an agent engine on Claude Code is not the subscription's word.
+  assert.equal(claudeSubscribed(runner({ module: 'agents', engines: ['claude-login', 'claude-code/anthropic'] }), 1), false);
+  assert.equal(claudeSubscribed(null, 1), false);
+  // A Codex sign-in is not a Claude subscription, nor the other way round.
+  assert.equal(codexSignedIn(runner({}), 1), false);
+});
+
+test('an exploration on the Claude subscription posts where its model comes from and the Claude model, and nothing of it otherwise', () => {
+  const plain = { ...explorePayload('Explore the cart', 'darias-laptop', null, ''), ...claudeLoginPayload(false, 'claude-opus-5-5') };
+  assert.deepEqual(plain, { kind: 'explore', goal: 'Explore the cart', onRunner: 'darias-laptop', model: null, session: null, withoutBrief: false });
+
+  const on = { ...explorePayload('Explore the cart', 'darias-laptop', null, ''), ...claudeLoginPayload(true, ' claude-opus-5-5 ') };
+  assert.deepEqual([on.modelSource, on.model], ['claude-login', 'claude-opus-5-5']);
+  assert.deepEqual(claudeLoginPayload(true, '  '), { modelSource: 'claude-login', model: 'claude-sonnet-5-5' });
+  assert.deepEqual([...CLAUDE_MODELS], ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5']);
+
+  // As the server takes a Claude model id.
+  for (const fits of ['', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-3.7-sonnet']) {
+    assert.equal(claudeModelProblem(fits), null, fits);
+  }
+  for (const wrong of ['Claude-Sonnet', 'anthropic/claude-sonnet-5-5', '-claude', 'claude sonnet', '5-5-sonnet', `c${'1'.repeat(64)}`]) {
+    assert.equal(
+      claudeModelProblem(wrong),
+      'A Claude model is named like claude-sonnet-5-5: lowercase letters, digits, “.” and “-”, at most 64 characters, starting with a letter.',
+      wrong,
+    );
+  }
+
+  // The dialog adds it beside the rest, offers it only for the own app on the subscription, and drops the
+  // organization's model, warnings and spent budget with it.
+  const dialog = readFileSync(new URL('../../web/explore-dialog.tsx', import.meta.url), 'utf8');
+  const body = dialog.slice(dialog.indexOf('function ExploreDialog('), dialog.indexOf('export function ExploreButton('));
+  assert.match(body, /\.\.\.claudeLoginPayload\(claudeLogin, claudeModel\)/);
+  assert.match(body, /const claudeOffered = claudeSubscribed\(pinned, user\.id\);/);
+  assert.match(body, /const claudeLogin = claudeOffered && source === 'claude-login';/);
+  assert.match(body, /claude=\{claudeOffered\}/);
+  assert.match(body, /orgModel && !onSignIn \? model : null/);
+  assert.match(body, /\{!onSignIn && orgModel && orgModel\.models\.length > 0 && \(/);
+  assert.match(body, /claudeLogin \? claudeModelProblem\(claudeModel\)/);
+});
+
+test('the choice of model offers the Claude subscription beside the others, with its suggested models and what it means', () => {
+  const fields = (codex: boolean, source: string, model: string) =>
+    render(h(ModelSourceFields, { codex, claude: true, source: source as 'org', model, onSource: () => undefined, onModel: () => undefined }));
+
+  // One group of three choices when the app holds both sign-ins; two when it holds only the subscription.
+  const both = fields(true, 'org', '');
+  assert.equal(both.match(/name="e2e-explore-model-source"/g)?.length, 3);
+  assert.match(both, /the organization’s key[\s\S]*my Codex \(ChatGPT\) sign-in[\s\S]*my Claude subscription/);
+  assert.doesNotMatch(both, /datalist/);
+  const alone = fields(false, 'org', '');
+  assert.equal(alone.match(/name="e2e-explore-model-source"/g)?.length, 2);
+  assert.doesNotMatch(alone, /Codex/);
+
+  const on = fields(false, 'claude-login', '');
+  assert.match(on, /<input class="input" list="e2e-claude-models" placeholder="claude-sonnet-5-5" aria-label="Claude model" value=""\/>/);
+  assert.match(on, /<datalist id="e2e-claude-models"><option value="claude-sonnet-5-5"><\/option><option value="claude-opus-5-5"><\/option><option value="claude-haiku-5-5"><\/option><\/datalist>/);
+  assert.match(on, /runs on your Claude subscription/);
+  assert.match(on, /The login stays in the desktop app/);
+  assert.doesNotMatch(on, /e2e-codex-models/);
+  assert.match(fields(false, 'claude-login', 'Claude Sonnet'), /A Claude model is named like claude-sonnet-5-5/);
+  // The Codex model field for the Codex sign-in, never the Claude one.
+  assert.doesNotMatch(fields(true, 'codex-login', ''), /e2e-claude-models/);
+
+  for (const phrase of [
+    'my Claude subscription',
+    'Claude model',
+    'A Claude model is named like claude-sonnet-5-5: lowercase letters, digits, “.” and “-”, at most 64 characters, starting with a letter.',
+    'It runs on your Claude subscription, through your desktop app’s Claude Code login, and costs the organization nothing. The login stays in the desktop app, but the suite’s code can ask the model through it while it explores: explore a branch whose code you trust.',
+    '{model} (Claude subscription)',
+  ]) {
+    assert.ok(polish[phrase], phrase);
+  }
+});
+
+test('a job on the Claude subscription says so as its model, until a suite of its own ran instead', () => {
+  const job = (state: string, modelSource: string | null, model: string | null = 'claude-sonnet-5-5') => ({ state, model, modelProvider: null, modelSource });
+
+  for (const state of ['queued', 'running', 'succeeded']) {
+    assert.deepEqual(modelFact(job(state, 'claude-login')), ['{model} (Claude subscription)', { model: 'claude-sonnet-5-5' }], state);
+  }
+  assert.deepEqual(modelFact(job('succeeded', null)), ['the suite’s own', {}]);
+});
+
+test('what the server says of an exploration on the Claude subscription has its Polish', () => {
+  const translate = serverTranslator(exact, patterns);
+  for (const said of [
+    "An exploration on your Claude subscription goes to your own desktop app: pick it under Where it is carried out, or use the organization's key",
+    "Your desktop app does not see a Claude subscription: sign in to Claude Code with your Claude account on that computer (an older app: update it first), or use the organization's key",
+    "A Claude model is named like claude-sonnet-5-5: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter",
+    "A scheduled exploration runs on the organization's key: an exploration on your Claude subscription is started by you, on your desktop app",
   ]) {
     assert.notEqual(translate.translate(said), said, said);
   }

@@ -37,9 +37,10 @@ model: string | null,
 modelProvider: string | null, 
 /**
  * "codex-login": the exploration runs on its requester's own Codex (ChatGPT) sign-in, on their
- * desktop app, with `model` (TEAM-134); nothing of the organization's goes with it and nothing is
- * charged. None: the organization's model, or the suite's own; also once its runner said the
- * suite's own model ran instead.
+ * desktop app, with `model` (TEAM-134); "claude-login": on their own Claude subscription, the
+ * same way (TEAM-157). Nothing of the organization's goes with it and nothing is charged. None:
+ * the organization's model, or the suite's own; also once its runner said the suite's own model
+ * ran instead.
  */
 modelSource: string | null, 
 /**

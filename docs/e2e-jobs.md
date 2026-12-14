@@ -134,8 +134,8 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 
 | Request | Answer |
 |---|---|
-| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds?, codexLimitedUntil? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[], brief?: string, artifactLimits: { maxFileBytes, maxRunBytes } }` (`model` only for an `explore` job, and `null` for one on its requester's own Codex sign-in: "Exploring the app"; `brief` only for an `explore` job, to a runner that names `"explore-brief"`: "What the next exploration starts with"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; `artifactLimits`, what one file of the run and its files together may take in the job's project: "Artifacts" below; no `credentials` for a job without a `repo`); `null` when there is none |
-| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite?, briefDropped? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, or was to run on its requester's Codex sign-in, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job"). `briefDropped: true`: an exploration's suite explored without the brief it was handed, and the job keeps none (see "What the next exploration starts with") |
+| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds?, codexLimitedUntil? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[], brief?: string, artifactLimits: { maxFileBytes, maxRunBytes } }` (`model` only for an `explore` job, and `null` for one on its requester's own Codex sign-in or Claude subscription: "Exploring the app"; `brief` only for an `explore` job, to a runner that names `"explore-brief"`: "What the next exploration starts with"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; `artifactLimits`, what one file of the run and its files together may take in the job's project: "Artifacts" below; no `credentials` for a job without a `repo`); `null` when there is none |
+| `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite?, briefDropped? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, or was to run on its requester's Codex sign-in or Claude subscription, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job"). `briefDropped: true`: an exploration's suite explored without the brief it was handed, and the job keeps none (see "What the next exploration starts with") |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
 | `PUT /runs/{runId}/artifacts?path=<path>` (raw body, `content-type` set) | `{ id }` — `path` is the artifact's path exactly as the report names it |
@@ -207,6 +207,15 @@ and says until when in `codexLimitedUntil` (RFC 3339); each claim says it anew, 
 as none. Meanwhile the app still holds the sign-in: a new exploration sent to it on that sign-in is
 taken, and waits; `GET /api/runners` shows the time on the runner's e2e work (`codexLimitedUntil`),
 to the runner's own person only, while it is ahead.
+`"explore-claude-login"` says a person's own desktop app explores on their Claude subscription, the
+Claude Code login of that computer ("Exploring the app" → "The model and its key", TEAM-157). The
+desktop app names it only while that login is a subscription, not an API key; a runner nobody sits at
+and the team's runner never do. The same rule as for Codex holds: an exploration on it
+(`modelSource: "claude-login"`) is handed only to the runner it was sent to, when that is the
+requester's own and names `"explore-claude-login"` beside `"explore"`; otherwise the job waits for
+it. A Codex sign-in does not carry a Claude exploration, nor the other way round: each waits for the
+kind of its own source. `GET /api/runners` lists `"claude-login"` among the `engines` of the runner's
+e2e work while its claims name it, which is what "Explore the app" goes by.
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners, people's own keys and git access"). It is accepted only from an instance
@@ -512,8 +521,11 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   runner first (it takes only what is sent to it), else one's own runners and connected services,
   or the queue, with a warning when no connected runner that takes the queue explores.
   `modelSource` (TEAM-134) is `"org"` (left out: the same), the organization's model as below, or
-  `"codex-login"`, the requester's own Codex (ChatGPT) sign-in ("The model and its key"); any other
-  value is refused (400). Only an exploration keeps it; another kind of job drops it.
+  `"codex-login"`, the requester's own Codex (ChatGPT) sign-in, or `"claude-login"` (TEAM-157), the
+  requester's own Claude subscription ("The model and its key"); any other value is refused (400 "An
+  exploration runs on the organization's key ("org"), on your own Codex sign-in ("codex-login") or on
+  your own Claude subscription ("claude-login")"). Only an exploration keeps it; another kind of job
+  drops it.
 - **The hint about the file chooser** (TEAM-88, `modules/e2e/src/file_chooser.rs`). In the
   runner's headless browser a tap on a control that opens the system file chooser shows nothing:
   the chooser is a native window, so the agent gets no signal and reports that the button does
@@ -631,6 +643,33 @@ for a run. Any project with a repository and an app to explore has it; nothing n
     now, else the one it gave with the job), the job's page why its runner gave it back
     (`waitingReason`), and the dialog keeps offering the sign-in and says the exploration waits until
     then.
+  - **On the requester's own Claude subscription** (TEAM-157): with `modelSource: "claude-login"` the
+    exploration runs on the Claude Code login of the requester's desktop app, on their Claude
+    subscription, the same way as on a Codex sign-in: nothing of the organization's is used, handed,
+    audited or charged, and the monthly cap does not refuse it (`modelProvider` stays `null`, the
+    claim's `model` is `null`). `model` is a Claude model id, `claude-sonnet-5-5` when left out: 1 to
+    64 characters of lowercase letters, digits, `.` and `-`, starting with a letter (400 "A Claude
+    model is named like claude-sonnet-5-5…" otherwise), checked against no list, since the
+    subscription decides what it serves. `onRunner` is required and must be the requester's own
+    desktop app whose last claim named `"explore-claude-login"` (400 "An exploration on your Claude
+    subscription goes to your own desktop app: pick it…" without one, or for somebody else's
+    computer, a service or the team's runner; 400 "Your desktop app does not see a Claude
+    subscription: sign in to Claude Code with your Claude account on that computer (an older app:
+    update it first)…" for one whose login is no subscription, or that is from before TEAM-157). A
+    scheduled exploration never runs on it (400 "A scheduled exploration runs on the organization's
+    key: an exploration on your Claude subscription is started by you, on your desktop app"). The
+    login stays in the desktop app, which runs the model for the job; the suite's code can still ask
+    the model through it while it explores. The dialog offers "my Claude subscription" beside the
+    organization's key (and the Codex sign-in, when the app holds that too) only when the job goes to
+    one's own desktop app whose e2e work lists `"claude-login"` in its `engines` in `GET
+    /api/runners`, with a model field suggesting `claude-sonnet-5-5`, `claude-opus-5-5` and
+    `claude-haiku-5-5`; the job's page shows "<model> (Claude subscription)". When the suite brings
+    its own model the runner says so (`suiteModel`), and the job forgets the source. A job that hits
+    the subscription's usage limit before its report came is given back as one on Codex is
+    (`POST /jobs/{id}/release`): it is queued again for the same app, on the same subscription and
+    model, and is taken once the app names `"explore-claude-login"` again; the third give-back fails
+    it. The server keeps no time for a Claude limit: while the app withholds the kind, a new
+    exploration sent to it on the subscription is refused as not signed in.
 - **Starting signed in**: `session` names a session a setup test of the suite saves (e2e's
   `--session`, [authentication](https://e2e.com/docs/authentication)): letters, digits, `.`, `_`
   and `-`, at most 64, starting with a letter or a digit (400 otherwise), so no option can pass for

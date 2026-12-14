@@ -733,6 +733,8 @@ fn codex_claim(runner_id: &str) -> Value {
 
 const NOT_YOUR_DESKTOP: &str =
     "An exploration on your Codex sign-in goes to your own desktop app: pick it under Where it is carried out, or use the organization's key";
+const BAD_MODEL_SOURCE: &str =
+    "An exploration runs on the organization's key (\"org\"), on your own Codex sign-in (\"codex-login\") or on your own Claude subscription (\"claude-login\")";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_exploration_on_the_requesters_codex_sign_in_hands_nothing_of_the_organizations_and_costs_it_nothing() {
@@ -816,7 +818,7 @@ async fn an_exploration_on_the_requesters_codex_sign_in_goes_only_to_their_own_d
         (json!({ "onRunner": "darias-other-laptop" }), "Your desktop app is not signed in to Codex: sign in under Settings → Codex (an older app: update it first), or use the organization's key"),
         (json!({ "onRunner": "darias-laptop", "model": "GPT 6" }), "A Codex model is named like gpt-6.3-astra: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter"),
         (json!({ "onRunner": "darias-laptop", "model": "openai/gpt-6.3-astra" }), "A Codex model is named like gpt-6.3-astra: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter"),
-        (json!({ "onRunner": "darias-laptop", "modelSource": "chatgpt" }), "An exploration runs on the organization's key (\"org\") or on your own Codex sign-in (\"codex-login\")"),
+        (json!({ "onRunner": "darias-laptop", "modelSource": "chatgpt" }), BAD_MODEL_SOURCE),
         (
             json!({ "onRunner": "darias-laptop", "taskId": 1 }),
             "A scheduled exploration runs on the organization's key: an exploration on your Codex sign-in is started by you, on your desktop app",
@@ -1026,4 +1028,218 @@ async fn a_limited_desktop_still_takes_new_codex_explorations_which_wait() {
     // The limit reset: the app names the sign-in again, says nothing of a limit, and takes the job.
     assert_eq!(runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await["job"]["id"], id);
     assert_eq!(limit_of(&dev.get("/api/runners").await), Value::Null);
+}
+
+/// A claim from the member's own desktop app while its Claude Code login is their Claude subscription
+/// (TEAM-157).
+fn claude_claim(runner_id: &str) -> Value {
+    json!({ "runnerId": runner_id, "runnerName": "Daria's laptop", "kinds": ["run", "list", "suites", "explore", "org-model", "explore-claude-login"] })
+}
+
+const NOT_YOUR_DESKTOP_FOR_CLAUDE: &str =
+    "An exploration on your Claude subscription goes to your own desktop app: pick it under Where it is carried out, or use the organization's key";
+const NOT_SIGNED_IN_TO_CLAUDE: &str =
+    "Your desktop app does not see a Claude subscription: sign in to Claude Code with your Claude account on that computer (an older app: update it first), or use the organization's key";
+const BAD_CLAUDE_MODEL: &str =
+    "A Claude model is named like claude-sonnet-5-5: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_on_the_requesters_claude_subscription_hands_nothing_of_the_organizations_and_costs_it_nothing() {
+    let Scene { app, mut admin, mut dev, mut runner } = scene().await;
+    // The organization's key is there, and its month's budget is spent: neither matters to the subscription.
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "monthlyCapUsd": 0.0, "exploreKeyToRunners": true })).await;
+    assert_eq!(refused(&mut dev, json!({ "kind": "explore", "goal": GOAL })).await.0, StatusCode::CONFLICT);
+    // The desktop app says it is there, on a Claude subscription.
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claude_claim("darias-laptop")).await, Value::Null);
+
+    let job = explore(&mut dev, json!({ "modelSource": "claude-login", "onRunner": "darias-laptop" })).await;
+    let id = job["id"].as_i64().unwrap();
+    // No model named: Claude's default for explorations.
+    assert_eq!((&job["model"], &job["modelSource"], &job["modelProvider"]), (&json!("claude-sonnet-5-5"), &json!("claude-login"), &Value::Null), "{job}");
+
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claude_claim("darias-laptop")).await;
+    assert_eq!(claimed["job"]["id"], id);
+    // Present and null: no key of the organization's; the job says what to explore on.
+    assert_eq!(claimed.get("model"), Some(&Value::Null), "{claimed}");
+    assert_eq!(
+        (&claimed["job"]["model"], &claimed["job"]["modelSource"], &claimed["job"]["modelProvider"]),
+        (&json!("claude-sonnet-5-5"), &json!("claude-login"), &Value::Null)
+    );
+    assert!(audited(&app, "secret.handed").is_empty());
+    assert!(!claimed.to_string().contains(KEY));
+
+    // Cancelled while exploring, with no report: nothing is charged.
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+    dev.post(&format!("/api/m/e2e/jobs/{id}/cancel"), json!({})).await;
+    assert_eq!(runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "step": "exploring" })).await["state"], "cancelled");
+    assert_eq!(admin.get("/api/m/agents/settings").await["spentThisMonthUsd"].as_f64(), Some(0.0));
+
+    // One with a model of its own, and a report whose steps used it: still nothing charged, though the
+    // organization's provider is Anthropic and knows that model's prices.
+    let id = explore(&mut dev, json!({ "modelSource": "claude-login", "model": "claude-opus-5-5", "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    let claimed = runner.post("/api/m/e2e/jobs/claim", claude_claim("darias-laptop")).await;
+    assert_eq!((claimed["job"]["id"].as_i64(), &claimed["job"]["model"]), (Some(id), &json!("claude-opus-5-5")));
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+    deliver(&mut runner, id, &report(&[("claude-opus-5-5", 300_000, 10_000, 0)])).await;
+    let settings = admin.get("/api/m/agents/settings").await;
+    assert_eq!(settings["spentThisMonthUsd"].as_f64(), Some(0.0), "{settings}");
+    let done = dev.get(&format!("/api/m/e2e/jobs/{id}")).await;
+    assert_eq!((&done["job"]["modelSource"], &done["job"]["modelProvider"]), (&json!("claude-login"), &Value::Null), "{done}");
+    assert!(audited(&app, "secret.handed").is_empty());
+
+    // A suite that brings its own model: the job shows the suite's own, as for the organization's.
+    let id = explore(&mut dev, json!({ "modelSource": "claude-login", "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    runner.post("/api/m/e2e/jobs/claim", claude_claim("darias-laptop")).await;
+    let told = runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring", "suiteModel": true })).await;
+    assert_eq!((&told["modelSource"], &told["modelProvider"]), (&Value::Null, &Value::Null), "{told}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_on_the_requesters_claude_subscription_goes_only_to_their_own_desktop_app_on_it() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "exploreKeyToRunners": true })).await;
+    let asked = |extra: Value| {
+        let mut body = json!({ "kind": "explore", "goal": GOAL, "modelSource": "claude-login" });
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        body
+    };
+
+    // The member's desktop app on the subscription; the same app without it; one signed in to Codex
+    // only; a service of theirs; the admin's computer; the team's runner.
+    runner.post("/api/m/e2e/jobs/claim", claude_claim("darias-laptop")).await;
+    runner.post("/api/m/e2e/jobs/claim", claim("darias-other-laptop")).await;
+    runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-codex-laptop")).await;
+    runner
+        .post("/api/m/e2e/jobs/claim", json!({ "runnerId": "darias-service", "interactive": false, "kinds": ["run", "explore", "org-model", "explore-claude-login"] }))
+        .await;
+    let admins = admin.post("/api/me/tokens", json!({ "name": "runner" })).await["token"].as_str().unwrap().to_string();
+    let mut admins_runner = Client::new(admin.router.clone());
+    admins_runner.bearer = Some(admins);
+    admins_runner.post("/api/m/e2e/jobs/claim", claude_claim("admins-laptop")).await;
+    admins_runner
+        .post("/api/m/e2e/jobs/claim", json!({ "runnerId": "team-runner", "interactive": false, "shared": true, "kinds": ["run", "explore", "org-model", "explore-claude-login"] }))
+        .await;
+
+    // Left to the queue, or sent to anything but the member's own desktop app on the subscription: each says so.
+    for (extra, why) in [
+        (json!({}), NOT_YOUR_DESKTOP_FOR_CLAUDE),
+        (json!({ "onRunner": "admins-laptop" }), NOT_YOUR_DESKTOP_FOR_CLAUDE),
+        (json!({ "onRunner": "darias-service" }), NOT_YOUR_DESKTOP_FOR_CLAUDE),
+        (json!({ "onRunner": "team-runner" }), NOT_YOUR_DESKTOP_FOR_CLAUDE),
+        (json!({ "onRunner": "nobodys-laptop" }), NOT_YOUR_DESKTOP_FOR_CLAUDE),
+        (json!({ "onRunner": "darias-other-laptop" }), NOT_SIGNED_IN_TO_CLAUDE),
+        // A Codex sign-in is no Claude subscription.
+        (json!({ "onRunner": "darias-codex-laptop" }), NOT_SIGNED_IN_TO_CLAUDE),
+        (json!({ "onRunner": "darias-laptop", "model": "Claude Sonnet" }), BAD_CLAUDE_MODEL),
+        (json!({ "onRunner": "darias-laptop", "model": "anthropic/claude-sonnet-5-5" }), BAD_CLAUDE_MODEL),
+        (json!({ "onRunner": "darias-laptop", "modelSource": "claude" }), BAD_MODEL_SOURCE),
+        (
+            json!({ "onRunner": "darias-laptop", "taskId": 1 }),
+            "A scheduled exploration runs on the organization's key: an exploration on your Claude subscription is started by you, on your desktop app",
+        ),
+    ] {
+        let (status, message) = refused(&mut dev, asked(extra.clone())).await;
+        assert_eq!((status, message.as_str()), (StatusCode::BAD_REQUEST, why), "{extra}");
+    }
+
+    // ... and the other way round: a desktop app on the Claude subscription holds no Codex sign-in.
+    let (status, message) = refused(&mut dev, json!({ "kind": "explore", "goal": GOAL, "modelSource": "codex-login", "onRunner": "darias-laptop" })).await;
+    assert_eq!(
+        (status, message.as_str()),
+        (StatusCode::BAD_REQUEST, "Your desktop app is not signed in to Codex: sign in under Settings → Codex (an older app: update it first), or use the organization's key")
+    );
+
+    // Any other kind of job keeps nothing of it.
+    let run = dev.post("/api/m/e2e/projects/WEB/jobs", json!({ "kind": "run", "modelSource": "claude-login", "onRunner": "darias-laptop" })).await;
+    assert_eq!(run["modelSource"], Value::Null, "{run}");
+    dev.post(&format!("/api/m/e2e/jobs/{}/cancel", run["id"]), json!({})).await;
+
+    // Sent to the member's own app, it waits while that app is not on the subscription, and goes to nobody else.
+    let id = explore(&mut dev, json!({ "modelSource": "claude-login", "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await, Value::Null);
+    // Signed in to Codex but not to Claude: still not this one's.
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await, Value::Null);
+    assert_eq!(admins_runner.post("/api/m/e2e/jobs/claim", claude_claim("admins-laptop")).await, Value::Null);
+    // A service of the member's own that says the same is not their desktop app.
+    let service = json!({ "runnerId": "darias-laptop", "interactive": false, "kinds": ["run", "explore", "org-model", "explore-claude-login"] });
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", service).await, Value::Null);
+    // On the subscription again: it takes it.
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claude_claim("darias-laptop")).await["job"]["id"], id);
+
+    // A Codex exploration sent to an app that names both sign-ins goes to it, and one on the subscription
+    // never to an app on Codex alone.
+    let both = json!({ "runnerId": "darias-laptop", "runnerName": "Daria's laptop", "kinds": ["run", "explore", "org-model", "explore-codex-login", "explore-claude-login"] });
+    runner.post(&format!("/api/m/e2e/jobs/{id}/finish"), json!({ "error": "stopped" })).await;
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", both.clone()).await, Value::Null);
+    let codex = explore(&mut dev, json!({ "modelSource": "codex-login", "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claude_claim("darias-laptop")).await, Value::Null);
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", both).await["job"]["id"], codex);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_on_the_requesters_claude_subscription_needs_no_runner_that_takes_the_organizations_model() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "exploreKeyToRunners": true })).await;
+    // The member's desktop app on the subscription, but saying nothing of the organization's model: the
+    // Claude model it is handed is not the organization's, so neither sending it there nor its claim asks that.
+    let without_org_model = json!({ "runnerId": "darias-laptop", "runnerName": "Daria's laptop", "kinds": ["run", "list", "suites", "explore", "explore-claude-login"] });
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", without_org_model.clone()).await, Value::Null);
+
+    let id = explore(&mut dev, json!({ "modelSource": "claude-login", "model": "claude-haiku-5-5", "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    let claimed = runner.post("/api/m/e2e/jobs/claim", without_org_model).await;
+    assert_eq!(
+        (claimed["job"]["id"].as_i64(), &claimed["job"]["model"], &claimed["job"]["modelSource"]),
+        (Some(id), &json!("claude-haiku-5-5"), &json!("claude-login")),
+        "{claimed}"
+    );
+    assert_eq!(claimed.get("model"), Some(&Value::Null), "{claimed}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_exploration_given_back_waits_for_its_desktop_on_the_same_model() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "exploreKeyToRunners": true })).await;
+    runner.post("/api/m/e2e/jobs/claim", claude_claim("darias-laptop")).await;
+
+    let id = explore(&mut dev, json!({ "modelSource": "claude-login", "model": "claude-opus-5-5", "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    let release = format!("/api/m/e2e/jobs/{id}/release");
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claude_claim("darias-laptop")).await["job"]["id"], id);
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+
+    // The subscription's limit is reached before a report came: back to the queue, for the same app, on
+    // the same subscription and model.
+    let reason = "Claude usage limit reached";
+    let given = runner.post(&release, json!({ "reason": reason, "until": "2026-12-19T09:20:00Z" })).await;
+    assert_eq!(
+        (&given["state"], &given["onRunner"], &given["model"], &given["modelSource"], &given["modelProvider"], &given["releasedCount"]),
+        (&json!("queued"), &json!("darias-laptop"), &json!("claude-opus-5-5"), &json!("claude-login"), &Value::Null, &json!(1)),
+        "{given}"
+    );
+    assert_eq!((&given["waitingReason"], &given["waitingUntil"]), (&json!(reason), &json!("2026-12-19T09:20:00.000Z")), "{given}");
+
+    // While the app names no subscription it waits; once it does, the same app takes it again.
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await, Value::Null);
+    let again = runner.post("/api/m/e2e/jobs/claim", claude_claim("darias-laptop")).await;
+    assert_eq!((again["job"]["id"].as_i64(), &again["job"]["model"], again.get("model")), (Some(id), &json!("claude-opus-5-5"), Some(&Value::Null)), "{again}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_runners_list_says_which_desktop_app_explores_on_a_claude_subscription() {
+    let Scene { mut dev, mut runner, .. } = scene().await;
+    let engines_of = |runners: &Value, id: &str| -> Value {
+        let found = runners.as_array().unwrap().iter().find(|runner| runner["id"] == id).expect("the runner is listed");
+
+        found["work"].as_array().unwrap().iter().find(|work| work["module"] == "e2e").unwrap()["engines"].clone()
+    };
+
+    runner.post("/api/m/e2e/jobs/claim", claude_claim("darias-laptop")).await;
+    runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-codex-laptop")).await;
+    let listed = dev.get("/api/runners").await;
+    assert_eq!(engines_of(&listed, "darias-laptop"), json!(["claude-login"]));
+    // A Codex sign-in is announced by the agent work, not here.
+    assert_eq!(engines_of(&listed, "darias-codex-laptop"), json!([]));
+
+    // Off the subscription, it says nothing of it.
+    runner.post("/api/m/e2e/jobs/claim", claim("darias-laptop")).await;
+    assert_eq!(engines_of(&dev.get("/api/runners").await, "darias-laptop"), json!([]));
 }
