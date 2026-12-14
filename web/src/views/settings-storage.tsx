@@ -322,22 +322,20 @@ function OrgProjectsStorage({ orgId }: { orgId: number }) {
   }
 
   return (
-    <TableScroll label={t('Projects')}>
-      <table className="table table-plain storage-table">
-        <thead>
-          <tr>
-            <th>{t('Project')}</th>
-            <th>{t('Used')}</th>
-            <th>{t('Limits')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data.projects.map((project) => (
-            <ProjectLimitsRow key={project.key} orgId={orgId} project={project} defaults={data.defaults} onSaved={() => void storage.reload()} />
-          ))}
-        </tbody>
-      </table>
-    </TableScroll>
+    <table className="table table-plain storage-table">
+      <thead>
+        <tr>
+          <th>{t('Project')}</th>
+          <th>{t('Used')}</th>
+          <th>{t('Limits')}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {data.projects.map((project) => (
+          <ProjectLimitsRow key={project.key} orgId={orgId} project={project} defaults={data.defaults} onSaved={() => void storage.reload()} />
+        ))}
+      </tbody>
+    </table>
   );
 }
 
