@@ -97,6 +97,34 @@ if (args[0] === 'explore') {
     console.log('               MODEL_PROVIDER_FAILED: model provider failed: The usage limit has been reached');
     if (!process.env.SUITE_USAGE_LIMIT_REPORT) process.exit(1);
   }
+  // The desktop app's Claude helper (TEAM-157): its address and token, as a suite could print them, and
+  // the model it was started for. On request (SUITE_CLAUDE_LIMIT) the subscription's usage limit as Claude
+  // Code meets it, which the helper itself says to the app, then the executor's line; no report unless
+  // SUITE_CLAUDE_LIMIT_REPORT.
+  if (process.env.TEAM_HUB_CLAUDE_BRIDGE) {
+    const bridge = process.env.TEAM_HUB_CLAUDE_BRIDGE;
+    const [url, token] = [bridge.slice(0, bridge.lastIndexOf('|')), bridge.slice(bridge.lastIndexOf('|') + 1)];
+    const ask = (route, body, as = token) => require('node:child_process').execFileSync(process.execPath, ['-e',
+      `fetch(${JSON.stringify(url + route)}, { method: 'POST', headers: { authorization: 'Bearer ' + ${JSON.stringify(as)} }, body: ${JSON.stringify(JSON.stringify(body))} })` +
+      `.then((r) => r.text().then((t) => process.stdout.write(r.status + ' ' + t)))`]).toString();
+    console.log(`bridge ${bridge}`);
+    console.log(`token ${token}`);
+    console.log(`helper ${ask('/whoami', {})}`);
+    console.log(`helper without the token ${ask('/whoami', {}, 'not-the-token')}`);
+    if (process.env.SUITE_CLAUDE_LIMIT) {
+      const resetsAt = process.env.SUITE_CLAUDE_LIMIT === 'silent' ? null : Number(process.env.SUITE_CLAUDE_LIMIT);
+      ask('/limit', { resetsAt });
+      console.log(`[runner] Claude usage limit; resets at ${resetsAt ?? 'unknown'}`);
+      // As e2e 0.26 does when the limit comes before the first step: a report of nothing explored.
+      if (process.env.SUITE_CLAUDE_LIMIT_EMPTY_REPORT) {
+        fs.mkdirSync(output, { recursive: true });
+        fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ schemaVersion: 'report-1', run: { id: 'run-1', status: 'error', exitCode: 3,
+          explore: { goal: args[1], ended: 'aborted', steps: [], findings: [] }, results: [{ id: '0123456789abcdef0123456789abcdef', file: 'explore', status: 'failed', attempts: [] }] } }));
+        process.exit(3);
+      }
+      if (!process.env.SUITE_CLAUDE_LIMIT_REPORT) process.exit(1);
+    }
+  }
   // What it prints when the suite's agent has an executor of its own and takes no brief (TEAM-29).
   if (process.env.SUITE_OWN_EXECUTOR) console.log("[runner] The suite's agent has an executor of its own, which takes no instructions: it explores without what team-hub knows from earlier explorations");
 }
@@ -2317,4 +2345,190 @@ async fn an_exploration_whose_report_came_before_the_codex_usage_limit_sends_it_
     assert!(done["runId"].is_i64());
     assert!(given_back(&hub, job).is_empty());
     assert!(sign_in.limited_until().is_some() && !sign_in.usable());
+}
+
+/// The desktop app's Claude helper (`claude-explore-main.ts`), without Claude: the probe finds a
+/// subscription; the bridge takes the start line, says where it listens, answers `/whoami` with the model
+/// it was started for, and, asked at `/limit`, says the usage limit as the real one does on a rejected
+/// rate-limit event. A request without the token is refused.
+const FAKE_CLAUDE_HELPER: &str = r#"
+const { createServer } = require('node:http');
+const { createInterface } = require('node:readline');
+const say = (line) => process.stdout.write(JSON.stringify(line) + '\n');
+
+if (process.argv.includes('--probe')) {
+  say({ kind: 'probe', subscription: true, subscriptionType: 'Claude Max' });
+  process.exit(0);
+}
+
+const lines = createInterface({ input: process.stdin });
+lines.once('line', (line) => {
+  const { token, model } = JSON.parse(line);
+  const server = createServer((request, response) => {
+    if (request.headers.authorization !== `Bearer ${token}`) {
+      response.writeHead(401);
+      return response.end('{"error":"Not this job."}');
+    }
+    let body = '';
+    request.on('data', (chunk) => (body += chunk));
+    request.on('end', () => {
+      if (request.url === '/limit') say({ kind: 'limited', resetsAt: JSON.parse(body || '{}').resetsAt ?? null });
+      response.end(JSON.stringify(request.url === '/whoami' ? { model } : {}));
+    });
+  });
+  server.listen(0, '127.0.0.1', () => say({ kind: 'listening', url: `http://127.0.0.1:${server.address().port}` }));
+});
+lines.on('close', () => process.exit(0));
+"#;
+
+/// A job runner whose desktop app's Claude Code login is a Claude subscription (TEAM-157), run by
+/// `FAKE_CLAUDE_HELPER`; and the login.
+fn claude_runner(bench: &Bench) -> (hub_desktop_core::jobs::JobRunner, tokio::sync::watch::Receiver<bool>, std::sync::Arc<hub_desktop_core::claude_login::ClaudeLogin>) {
+    let helper = bench.data.path().join("fake-claude-helper.cjs");
+    std::fs::write(&helper, FAKE_CLAUDE_HELPER).unwrap();
+    let helper = hub_desktop_core::helpers::Helper::new("node", vec![helper.to_string_lossy().into_owned()]);
+    let login = std::sync::Arc::new(hub_desktop_core::claude_login::ClaudeLogin::new(&bench.data.path().join("claude-state"), Some(helper)));
+    let (found, changed) = login.probe(None);
+    assert_eq!(found, hub_desktop_core::claude_login::Probed::Subscription("Claude Max".into()));
+    assert!(changed && login.usable());
+    let folders = hub_desktop_core::headless::Folders::under(bench.data.path());
+    let mut options = hub_desktop_core::jobs::JobOptions::new(folders, JobUser::Same);
+    options.log_every = Duration::from_millis(200);
+    options.look_every = Duration::from_millis(200);
+    options.idle_every = Duration::from_millis(100);
+    options.claude_login = Some(std::sync::Arc::clone(&login));
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    std::mem::forget(stop);
+
+    (hub_desktop_core::jobs::JobRunner::new(std::sync::Arc::clone(bench.desktop.core()), options), stopped, login)
+}
+
+/// Queues an exploration on its requester's Claude subscription, as the server hands it.
+fn queue_claude_exploration(hub: &FakeHub, model: Option<&str>) -> i64 {
+    let job = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+    let mut state = hub.state();
+    let index = state.e2e.jobs.iter().position(|queued| queued["id"] == job).unwrap();
+
+    state.e2e.jobs[index]["modelSource"] = json!("claude-login");
+    state.e2e.jobs[index]["model"] = json!(model);
+    state.e2e.model = Value::Null;
+
+    job
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_on_the_requesters_claude_subscription_gets_the_helper_and_its_executor_and_the_token_is_masked() {
+    let (bench, hub, _host) = ready("explore-claude", "pass").await;
+    let (runner, mut stopped, login) = claude_runner(&bench);
+    let job = queue_claude_exploration(&hub, Some("claude-opus-5-5"));
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let done = hub.job(job);
+    let log = hub.job_log(job);
+    assert_eq!(done["state"], "succeeded", "{done:#} {log:#?}");
+    let artifacts = hub.artifacts_of(done["runId"].as_i64().unwrap());
+    let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
+    let bridge = seen["env"]["TEAM_HUB_CLAUDE_BRIDGE"].as_str().expect("the helper's address and token, for e2e explore").to_string();
+    let token = bridge.rsplit('|').next().unwrap().to_string();
+    assert!(bridge.starts_with("http://127.0.0.1:") && token.len() == 64, "{bridge}");
+    // Nothing of the organization's; the config makes the runner's executor the agent, written beside it.
+    assert!(seen["env"].get("TEAM_HUB_MODEL_KEY").is_none(), "{seen:#}");
+    let config = seen["config"].as_str().unwrap();
+    assert!(config.contains("await import(\"./team-hub-claude-executor.mjs\")") && config.contains("model: \"claude-opus-5-5\", system, tools"), "{config}");
+    assert!(!config.contains(&token), "{config}");
+    // The helper was started for the job's model, and refuses a request without the token.
+    assert!(log.iter().any(|line| line == "helper 200 {\"model\":\"claude-opus-5-5\"}"), "{log:#?}");
+    assert!(log.iter().any(|line| line.starts_with("helper without the token 401")), "{log:#?}");
+    // The token never shows in the log.
+    assert!(log.iter().all(|line| !line.contains(&token)), "{log:#?}");
+    assert!(log.iter().any(|line| line == "token ***"), "{log:#?}");
+    // Done without the limit: nothing paused.
+    assert!(login.usable() && login.limited_until().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_that_hits_the_claude_usage_limit_is_given_back_and_the_subscription_paused_until_it_resets() {
+    let (bench, hub, _host) = ready("explore-claude-limit", "pass").await;
+    let (runner, mut stopped, login) = claude_runner(&bench);
+    let resets_at = chrono::Utc::now().timestamp() + 5400;
+    hub.state().e2e.settings["env"]["SUITE_CLAUDE_LIMIT"] = json!(resets_at.to_string());
+    let job = queue_claude_exploration(&hub, None);
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    // Back in the queue, for this computer, until the limit resets; not finished.
+    let back = hub.job(job);
+    let log = hub.job_log(job);
+    let until = hub_desktop_core::sign_in_pause::rfc3339(resets_at);
+    assert_eq!(back["state"], "queued", "{back:#} {log:#?}");
+    assert_eq!(given_back(&hub, job), vec![json!({ "reason": hub_desktop_core::jobs::CLAUDE_USAGE_LIMIT_GIVEN_BACK, "until": until })]);
+    assert_eq!(finished(&hub, job), 0);
+    assert!(log.iter().any(|line| line.contains(&format!("takes no explorations on it until {until}"))), "{log:#?}");
+    // The default model, as the server's.
+    assert!(log.iter().any(|line| line == "helper 200 {\"model\":\"claude-sonnet-5-5\"}"), "{log:#?}");
+    // The subscription is paused until then, kept for the app started again; the claims name it no more.
+    assert_eq!(login.limited_until(), Some(resets_at));
+    assert!(!login.usable() && login.subscription());
+    let again = hub_desktop_core::claude_login::ClaudeLogin::new(&bench.data.path().join("claude-state"), None);
+    assert_eq!(again.limited_until(), Some(resets_at));
+
+    // Resumed by hand, it is taken again; no time said this time: an hour's back-off.
+    login.resume();
+    hub.state().e2e.settings["env"]["SUITE_CLAUDE_LIMIT"] = json!("silent");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert_eq!(hub.job(job)["state"], "queued");
+    let paused = login.limited_until().unwrap();
+    assert!((3540..=3600).contains(&ahead(paused)), "{}", ahead(paused));
+
+    // A report that came before the limit is sent, and the subscription paused all the same.
+    login.resume();
+    hub.state().e2e.settings["env"]["SUITE_CLAUDE_LIMIT_REPORT"] = json!("1");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    let done = hub.job(job);
+    assert_eq!(done["state"], "succeeded", "{done:#}");
+    assert_eq!(given_back(&hub, job).len(), 2);
+    assert!(login.limited_until().is_some() && !login.usable());
+
+    // e2e's report of nothing explored, which it writes when the limit comes before the first step, is not
+    // sent: the job is given back all the same.
+    login.resume();
+    {
+        let mut state = hub.state();
+        let env = state.e2e.settings["env"].as_object_mut().unwrap();
+        env.remove("SUITE_CLAUDE_LIMIT_REPORT");
+        env.insert("SUITE_CLAUDE_LIMIT_EMPTY_REPORT".into(), json!("1"));
+    }
+    let cut_short = queue_claude_exploration(&hub, None);
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    let back = hub.job(cut_short);
+    assert_eq!(back["state"], "queued", "{back:#} {:#?}", hub.job_log(cut_short));
+    assert!(back["runId"].is_null(), "{back:#}");
+    assert!(hub.job_log(cut_short).iter().any(|line| line.contains("its empty report is not sent")));
+    assert_eq!(given_back(&hub, cut_short).len(), 1);
+    assert!(!login.usable());
+
+    // While paused, an exploration on it is not started (the server would not hand it: a race), and it is
+    // given back until the pause ends, as the message says.
+    let until = hub_desktop_core::sign_in_pause::rfc3339(login.limited_until().unwrap());
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    let waiting = hub.job(cut_short);
+    assert_eq!(waiting["state"], "queued", "{waiting:#}");
+    assert_eq!(given_back(&hub, cut_short)[1], json!({ "reason": hub_desktop_core::jobs::CLAUDE_USAGE_LIMIT_GIVEN_BACK, "until": until }));
+    assert!(hub.job_log(cut_short).iter().any(|line| line.contains(hub_desktop_core::claude_login::LIMITED_TO_EXPLORE)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_on_a_claude_subscription_fails_with_why_on_a_computer_without_one() {
+    let (bench, hub, _host) = ready("explore-claude-none", "pass").await;
+    let (runner, mut stopped, login) = claude_runner(&bench);
+    login.record(hub_desktop_core::claude_login::Probed::Not("Claude Code on this computer signs in with ANTHROPIC_API_KEY, not with a Claude subscription".into()));
+    let job = queue_claude_exploration(&hub, None);
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let ended = hub.job(job);
+    assert_eq!(ended["state"], "failed", "{ended:#}");
+    assert_eq!(ended["error"], hub_desktop_core::claude_login::NOT_AVAILABLE_TO_EXPLORE);
+    assert!(given_back(&hub, job).is_empty());
 }

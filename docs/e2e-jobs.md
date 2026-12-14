@@ -831,6 +831,64 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   ends it. A Codex thread whose turn fails for the limit ("try again at Dec 19th, 2026 9:20 AM", read
   in the computer's time) pauses the same sign-in. A suite's own model at a limit of its own pauses
   nothing.
+
+  **On the requester's own Claude subscription, in the desktop app** (TEAM-157,
+  `apps/desktop/core/src/claude_login.rs`). The login stays out of the job. A job's environment is
+  emptied and its home is the job's folder, so Claude Code started inside it would not find the
+  person's login (on macOS it is in the keychain), and the suite would have to install the Agent SDK
+  and its program (about 350 MB); a token of the login handed to the job would reach the repository's
+  code. So the desktop app runs a helper of its own for the job, `claude-explore-main.ts`, shipped
+  beside the agent's helper in the agent runtime (`apps/desktop/sidecar/src/claude-explore.ts`), with
+  the person's own environment minus every variable that would put something in the login's place
+  (`ANTHROPIC_*`, `CLAUDE_CODE_*`, `CLAUDECODE`, `AWS_BEARER_TOKEN_BEDROCK`, and the job's `E2E_*` and
+  the app's `TEAM_HUB_*`; `CLAUDE_CONFIG_DIR` stays, as it says where the login is). The helper listens
+  on `127.0.0.1` on a free port and takes only requests with a random bearer token of its own; only
+  `e2e explore` is given both, as `TEAM_HUB_CLAUDE_BRIDGE=<url>|<token>`, the token is masked in the
+  log and registered as one of the run's secrets (`TEAM_HUB_CLAUDE_BRIDGE_TOKEN`) so that e2e redacts
+  it, and the helper ends with the job. The helper decides everything but the text: no built-in tool,
+  none of the person's settings, hooks, plugins or MCP servers (`settingSources: []`,
+  `strictMcpConfig`), `permissionMode: "dontAsk"`, an empty working folder, and the model the job
+  names. The job's code can still ask the model through it while it explores, as it can use the
+  organization's key; it cannot read the login. (Passing the job a few variables that point to the
+  person's Claude config was the other route; it would hand the login, refresh token included, to the
+  repository's code, and does not work where the login is in the keychain.) e2e's own Claude executor,
+  `claudeCode()` of `@e2e-dev/acp`, is not used: it starts Claude Code inside the job, which then has
+  no login, needs the adapter and the SDK in the suite, takes no images in an answer, and says nothing
+  of the usage limit.
+
+  The runner writes `team-hub-claude-executor.mjs` beside the config (its source is
+  `apps/desktop/core/src/claude_executor.mjs`): an e2e `StepExecutor` with `extend` and `answer`, so
+  that `e2e explore` runs it with its own rules and `report_finding`. For a suite that brings no model
+  and no executor the config makes it the default agent, `agents.default = { ...own, executor }`, and
+  hands the agent's instructions (the suite's, with team-hub's brief) and its tools to the executor,
+  since e2e refuses `system` and `tools` beside one; it prints `[runner] Model: claude / <model> (your
+  Claude subscription)`. Each step is one query of the helper: the executor sends the rules, the
+  step's opening screen and the JSON Schemas of its tools (`createGrammarTools`, `complete_step`,
+  `createProjectTools` with explore's tools), the helper offers them to Claude as an in-process MCP
+  server and hands each call back (`/steps/next`), and the executor runs it on the job's browser and
+  counts each model call (`recordModelCall`, provider `claude-code`). `complete_step` ends the turn.
+  An `answer` is one query with no tools and its screenshots. The helper tells an extraction (explore's
+  planner asks one per step) by the response schema e2e appends, or, when the suite has no AI SDK to
+  project that schema, by e2e's request text; it says plainly that the reply is `{ found, value,
+  missing }`, and puts a reply of the value alone into that envelope, so a plan costs one call, not two
+  (e2e still checks the value against the planner's own schema). The executor refuses `navigate` to another origin than the app's, and its rules tell the model
+  to go back at once from a page of another site; e2e gates no navigation by origin and an executor
+  sees a page's path only, so a click that lands on another site is held by those rules alone. It needs
+  e2e 0.26 or newer in the suite: an older one cannot load that config, which says so, and the job
+  fails with "Exploring on a Claude subscription needs e2e 0.26 or newer in the suite (…)".
+
+  The app names `"explore-claude-login"` only while a probe of the helper finds a subscription: Claude
+  Code's account says no API key (`apiKeySource` absent or `"none"`), the provider `firstParty`, and a
+  `subscriptionType`. The probe asks for the account without sending a message, so it costs nothing;
+  it runs at the start and every 30 minutes, never on a runner nobody sits at nor the team's. When
+  Claude answers a `rate_limit_event` with `status: "rejected"`, the helper tells the app with
+  `resetsAt`, the executor prints `[runner] Claude usage limit; resets at <seconds since the epoch, or
+  unknown>`, and the run ends. The app pauses the subscription as it pauses a Codex sign-in (until then,
+  or an hour, two, four), kept in `<state>/claude-login/limited-until`, and gives the job back when no
+  report came (`POST /jobs/{id}/release` with that time as `until`); a report that came is sent first.
+  Until then the claims name no `"explore-claude-login"` and say no time (the server keeps none for a
+  Claude limit). Settings shows one line, "Claude subscription for explorations: available (<plan>)",
+  "not signed in" (with why) or "limited until <time>" with "Resume now".
 - **The report** is `.e2e/report.json`, sent with `POST /projects/{key}/runs?job={id}` as for a run.
   Its one result is under the virtual file `explore`, titled by the goal, and its files (the
   recording, a finding's screenshot) are uploaded as for a run, so the session view shows it; it is

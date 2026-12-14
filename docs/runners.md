@@ -86,6 +86,17 @@ desktop app, which runs the model for the job; nothing of the organization's (it
 used. One that reaches the subscription's usage limit before its report came is given back to the
 queue, as one on Codex is.
 
+On the desktop app the login never reaches the job: the app runs a helper of its own for it
+(`claude-explore-main.ts`, beside the agent's helper in the agent runtime) with the person's own
+environment minus keys, tokens, base URLs and other providers' variables, on a loopback port with a
+bearer token for that job alone, which only `e2e explore` gets (`TEAM_HUB_CLAUDE_BRIDGE`, masked in the
+log). Whether the login is a subscription is asked of Claude Code at the start and every 30 minutes,
+without a message, so it costs nothing; an API key, no login, or the subscription paused at its usage
+limit (kept in `<state>/claude-login/limited-until`) withholds the kind. Settings shows "Claude
+subscription for explorations: available / not signed in / limited until <time>". The details:
+docs/e2e-jobs.md → "Exploring the app" → "On the requester's own Claude subscription, in the desktop
+app".
+
 ## The list
 
 `GET /api/runners` (any signed-in person): your own runners, and other people's while they

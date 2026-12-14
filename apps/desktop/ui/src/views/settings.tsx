@@ -4,6 +4,7 @@ import { Button, ConfirmDialog, ErrorNote, Field, SkeletonForm, Tag, useBusy } f
 import { currentLanguage, formatDateTime, setLanguage, t, timeAgo } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
 import { openExternal, web } from '../bridge.ts';
+import type { ClaudeLoginView } from '../bindings/ClaudeLoginView.ts';
 import type { CodexSignInView } from '../bindings/CodexSignInView.ts';
 import type { ConnectionStatus } from '../bindings/ConnectionStatus.ts';
 import type { Settings } from '../bindings/Settings.ts';
@@ -228,6 +229,57 @@ function CodexSignIn() {
   );
 }
 
+/**
+ * The person's Claude subscription for explorations (TEAM-157): one line saying whether the Claude Code
+ * login of this computer is a subscription explorations can run on, checked at the start and every 30
+ * minutes, or until when it is at its usage limit.
+ */
+function ClaudeSubscription() {
+  const loaded = useRemote(
+    () => core.claudeLogin(),
+    [],
+    (event) => event.type === 'data_changed' && event.scope === 'claude-login',
+  );
+  const [view, setView] = useState<ClaudeLoginView | undefined>();
+  const [busy, run] = useBusy();
+
+  useEffect(() => setView(loaded.data), [loaded.data]);
+
+  if (!view) {
+    return null;
+  }
+
+  async function resume(): Promise<void> {
+    const resumed = await run(() => core.claudeLoginResume());
+
+    if (resumed) {
+      setView(resumed);
+    }
+  }
+
+  const state = !view.checked
+    ? t('checking…')
+    : view.subscription && view.limitedUntil
+      ? t('limited until {time}', { time: formatDateTime(view.limitedUntil) })
+      : view.subscription
+        ? t('available ({plan})', { plan: view.subscription })
+        : t('not signed in');
+
+  return (
+    <section className="panel settings-card">
+      <div className="list-row" role="status">
+        <span>{t('Claude subscription for explorations: {state}', { state })}</span>
+        {view.subscription && view.limitedUntil && (
+          <Button size="sm" disabled={busy} onClick={resume}>
+            {t('Resume now')}
+          </Button>
+        )}
+      </div>
+      {view.checked && !view.subscription && view.why && <p className="muted">{view.why}</p>}
+    </section>
+  );
+}
+
 export function SettingsView({ onStatus }: { onStatus: (status: ConnectionStatus) => void }) {
   const { status } = useSession();
   const loaded = useRemote(() => core.settings(), []);
@@ -341,6 +393,7 @@ export function SettingsView({ onStatus }: { onStatus: (status: ConnectionStatus
       </section>
       <RepositoriesFolderSetting folder={draft.repositoriesFolder} onChange={(folder) => change('repositoriesFolder', folder)} />
       <CodexSignIn />
+      <ClaudeSubscription />
       <UpdatesCard fallback={status.appVersion} />
       <div className="row-end">
         <span className="muted">TeamHub desktop {status.appVersion}</span>

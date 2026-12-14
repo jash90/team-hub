@@ -22,6 +22,7 @@ use tokio::time::Instant;
 
 use crate::api::HubClient;
 use crate::app::Core;
+use crate::claude_login::{ClaudeBridge, ClaudeLogin};
 use crate::codex_login::{CodexSignIn, E2eCredentials};
 use crate::config::Paths;
 use crate::error::{CoreError, CoreResult};
@@ -110,6 +111,21 @@ const PROVIDER_FAILED: &str = "MODEL_PROVIDER_FAILED";
 /// Why an exploration on its requester's Codex sign-in was given back to the queue (TEAM-156).
 pub const USAGE_LIMIT_GIVEN_BACK: &str =
     "The Codex (ChatGPT) sign-in it explores on reached its usage limit before the exploration could report: it is taken again once the limit resets";
+/// The executor of an exploration on its requester's own Claude subscription (TEAM-157), written beside
+/// its config: an e2e `StepExecutor` whose model the desktop app's Claude helper runs (`claude_login`).
+pub const CLAUDE_EXECUTOR_FILE: &str = "team-hub-claude-executor.mjs";
+const CLAUDE_EXECUTOR: &str = include_str!("claude_executor.mjs");
+/// The secret the config registers the Claude helper's token as, so that e2e redacts it.
+pub const CLAUDE_TOKEN_SECRET: &str = "TEAM_HUB_CLAUDE_BRIDGE_TOKEN";
+/// What an exploration's config prints when the suite's e2e cannot run a custom executor in explore.
+const NO_CLAUDE_AGENT_SAID: &str = "[runner] The suite's e2e cannot explore with a custom executor, which exploring on a Claude subscription needs";
+/// Why such an exploration then failed.
+pub const NO_CLAUDE_AGENT: &str = "Exploring on a Claude subscription needs e2e 0.26 or newer in the suite (an executor with extend and answer, and e2e/agent's createGrammarTools, createVerdictTool and createProjectTools).";
+/// Why an exploration on its requester's Claude subscription was given back to the queue (TEAM-157).
+pub const CLAUDE_USAGE_LIMIT_GIVEN_BACK: &str =
+    "The Claude subscription it explores on reached its usage limit before the exploration could report: it is taken again once the limit resets";
+/// Why an exploration ended without its report: the usage limit of the requester's sign-in came first.
+pub const USAGE_LIMIT_BEFORE_ANY_STEP: &str = "The usage limit of the sign-in it explores on was reached before the exploration explored anything.";
 /// The AI SDK packages an exploration with the organization's model needs: `ai`, which e2e itself
 /// loads for its built-in agent, and the provider package each model is built with
 /// (`JobModel::package`): `@ai-sdk/anthropic` for "messages", `@ai-sdk/openai` for OpenAI (its
@@ -233,6 +249,11 @@ impl TestJob {
     /// An exploration on its requester's own Codex (ChatGPT) sign-in (TEAM-134).
     pub fn on_codex_login(&self) -> bool {
         self.explores() && self.model_source.as_deref() == Some(crate::codex_login::ENGINE)
+    }
+
+    /// An exploration on its requester's own Claude subscription (TEAM-157).
+    pub fn on_claude_login(&self) -> bool {
+        self.explores() && self.model_source.as_deref() == Some(crate::claude_login::MODEL_SOURCE)
     }
 
     /// Its tests or exploration take agent steps: the organization's model goes with it.
@@ -611,12 +632,23 @@ pub struct CodexLoginModel {
     pub credentials: E2eCredentials,
 }
 
+/// An exploration on its requester's own Claude subscription (TEAM-157): the Claude model it asked for,
+/// and the desktop app's helper that runs it on the Claude Code login of this computer, for this job
+/// alone. Only its address and token go into the environment of `e2e explore` (`BRIDGE_VARIABLE`).
+#[derive(Debug)]
+pub struct ClaudeLoginModel {
+    pub model: String,
+    pub bridge: ClaudeBridge,
+}
+
 /// The model a config of the runner's builds for a suite that brings none: the organization's, with
-/// its key, or a Codex model on the requester's own sign-in (TEAM-134), `chatgpt(model)` of e2e.
+/// its key, a Codex model on the requester's own sign-in (TEAM-134), `chatgpt(model)` of e2e, or a
+/// Claude model on the requester's own subscription (TEAM-157), an executor of the runner's.
 #[derive(Debug, Clone, Copy)]
 enum Built<'a> {
     Org(&'a JobModel),
     CodexLogin(&'a str),
+    ClaudeLogin(&'a str),
 }
 
 impl<'a> Built<'a> {
@@ -624,7 +656,7 @@ impl<'a> Built<'a> {
     fn org(self) -> Option<&'a JobModel> {
         match self {
             Self::Org(model) => Some(model),
-            Self::CodexLogin(_) => None,
+            Self::CodexLogin(_) | Self::ClaudeLogin(_) => None,
         }
     }
 
@@ -632,7 +664,7 @@ impl<'a> Built<'a> {
     fn is_known(self) -> bool {
         match self {
             Self::Org(model) => model.is_known(),
-            Self::CodexLogin(_) => true,
+            Self::CodexLogin(_) | Self::ClaudeLogin(_) => true,
         }
     }
 }
@@ -731,6 +763,9 @@ pub struct JobOptions {
     /// The person's Codex (ChatGPT) sign-in, on the desktop app: an exploration they asked for on it
     /// explores on it (TEAM-134). None on a runner nobody sits at, which never has one.
     pub codex_sign_in: Option<Arc<CodexSignIn>>,
+    /// The person's Claude Code login, on the desktop app: an exploration they asked for on their Claude
+    /// subscription explores on it (TEAM-157). None on a runner nobody sits at, which never has one.
+    pub claude_login: Option<Arc<ClaudeLogin>>,
     /// How often, at most, the desktop app looks for videos to keep safe while a job records them
     /// (`VideoStash`). Ten seconds; a test makes it shorter.
     pub stash_every: Duration,
@@ -747,6 +782,7 @@ impl JobOptions {
             minute: Duration::from_secs(60),
             hidden: None,
             codex_sign_in: None,
+            claude_login: None,
             stash_every: Duration::from_secs(10),
         }
     }
@@ -826,6 +862,8 @@ struct Session {
     /// `e2e explore` said its model reached the Codex usage limit (TEAM-156): with when it resets
     /// (seconds since the epoch), when the config could tell.
     codex_limited: Option<Option<i64>>,
+    /// The config said the suite's e2e cannot explore with the Claude executor (TEAM-157).
+    no_claude_agent: bool,
 }
 
 /// A line of e2e's that names an error by its code: `MODEL_UNAVAILABLE: explore runs …`.
@@ -874,6 +912,10 @@ impl Session {
 
             if said == NO_CHATGPT_SAID {
                 self.no_chatgpt = true;
+            }
+
+            if said == NO_CLAUDE_AGENT_SAID {
+                self.no_claude_agent = true;
             }
 
             if said == BRIEF_NOT_HANDED_SAID {
@@ -1086,6 +1128,7 @@ fn reap_leftovers(_groups: &[u32], _user: &JobUser) {}
 struct Handed<'a> {
     model: Option<&'a JobModel>,
     codex_login: Option<&'a CodexLoginModel>,
+    claude_login: Option<&'a ClaudeLoginModel>,
     scenarios: Option<&'a JobScenarios>,
     scaffold: Option<&'a JobScaffold>,
     test_files: &'a [JobTestFile],
@@ -1334,6 +1377,11 @@ impl JobRunner {
         let (timeout_minutes, explore_minutes) = job_minutes(&job, settings.timeout_minutes);
         // An exploration on its requester's Codex sign-in takes it now, or fails before anything runs.
         let codex_login = (lock.is_ok() && job.on_codex_login()).then(|| self.codex_login_model(&job, timeout_minutes));
+        // One on their Claude subscription starts the desktop app's Claude helper for it (TEAM-157).
+        let claude_login = match lock.is_ok() && job.on_claude_login() {
+            true => Some(self.claude_login_model(&job).await),
+            false => None,
+        };
         let mut session = Session {
             id: job.id,
             step: "cloning",
@@ -1354,6 +1402,7 @@ impl JobRunner {
             brief_dropped: false,
             stash: None,
             codex_limited: None,
+            no_claude_agent: false,
         };
 
         // The sign-in, whole and its access token alone, is kept from the log: the whole first, which
@@ -1362,19 +1411,25 @@ impl JobRunner {
             session.masked.splice(0..0, [login.credentials.value.clone(), login.credentials.access.clone()]);
         }
 
+        // So is the Claude helper's address with its token, and the token alone.
+        if let Some(Ok(login)) = &claude_login {
+            session.masked.splice(0..0, [login.bridge.variable(), login.bridge.token.clone()]);
+        }
+
         say(&match job.has_repository() {
             true => format!("Test job {} for {}: {} at {}", job.id, job.project_key, job.repo, job.reference),
             false => format!("Test job {} for {}: the app alone, no repository", job.id, job.project_key),
         });
 
-        let outcome = match (&lock, &codex_login) {
+        let outcome = match (&lock, &codex_login, &claude_login) {
             // Its folder is another process's: nothing is done in it.
-            (Err(reason), _) | (_, Some(Err(reason))) => Err(Failure::because(reason.clone())),
+            (Err(reason), _, _) | (_, Some(Err(reason)), _) | (_, _, Some(Err(reason))) => Err(Failure::because(reason.clone())),
             _ => {
                 let codex_login = codex_login.as_ref().and_then(|login| login.as_ref().ok());
                 let handed = Handed {
                     model: model.as_ref(),
                     codex_login,
+                    claude_login: claude_login.as_ref().and_then(|login| login.as_ref().ok()),
                     scenarios: scenarios.as_ref(),
                     scaffold: scaffold.as_ref(),
                     test_files: &test_files,
@@ -1409,6 +1464,33 @@ impl JobRunner {
             _ => {}
         }
 
+        // A job claimed just as the subscription was paused (a race: the claim named the kind) waits
+        // for the pause's end like one that met the limit itself.
+        let already_paused = match &claude_login {
+            Some(Err(reason)) if reason == crate::claude_login::LIMITED_TO_EXPLORE => self.options.claude_login.as_ref().and_then(|login| login.limited_until()),
+            _ => None,
+        };
+        // Likewise the Claude subscription, as its helper said (TEAM-157): the helper ends with the job.
+        let claude_limited = match claude_login {
+            Some(Ok(login)) => tokio::task::spawn_blocking(move || login.bridge.finish()).await.ok().flatten(),
+            _ => None,
+        };
+        let claude = self.options.claude_login.as_ref().filter(|_| job.on_claude_login() && !session.suite_model);
+        let claude_paused = claude.and_then(|login| claude_limited.map(|resets_at| login.pause_until(resets_at)));
+
+        match (claude_paused, claude) {
+            (Some(until), _) => {
+                session.push(&format!("[runner] Your Claude subscription reached its usage limit: this computer takes no explorations on it until {}.", rfc3339(until)));
+                self.core.claude_paused();
+            }
+            (None, Some(login)) if outcome.is_ok() => login.worked(),
+            _ => {}
+        }
+
+        let limit = paused
+            .map(|until| (until, USAGE_LIMIT_GIVEN_BACK))
+            .or(claude_paused.or(already_paused).map(|until| (until, CLAUDE_USAGE_LIMIT_GIVEN_BACK)));
+
         self.sweep().await;
         self.send_log(&mut session).await;
 
@@ -1416,12 +1498,12 @@ impl JobRunner {
         // Given back to the queue when no report came and nobody stopped it: it waits for this computer
         // until the limit resets. A server from before (404), or one that will not take it back,
         // has it finished as before; the pause stops the next one either way.
-        let given_back = match (paused, &outcome) {
-            (Some(until), Err(Failure::Because(_))) => {
+        let given_back = match (limit, &outcome) {
+            (Some((until, reason)), Err(Failure::Because(_))) => {
                 let until = rfc3339(until);
 
-                match self.api(move |client| client.release_job(id, USAGE_LIMIT_GIVEN_BACK, Some(&until))).await {
-                    Ok(released) => Some(released),
+                match self.api(move |client| client.release_job(id, reason, Some(&until))).await {
+                    Ok(released) => Some((released, reason)),
                     Err(error) => {
                         if !error.is_not_found() {
                             say(&format!("Test job {id} could not be given back to the queue ({error}): it is finished instead."));
@@ -1434,9 +1516,9 @@ impl JobRunner {
             _ => None,
         };
 
-        if let Some(released) = given_back {
+        if let Some((released, reason)) = given_back {
             say(&match released.state.as_str() {
-                "queued" => format!("Test job {id} is back in the queue: {USAGE_LIMIT_GIVEN_BACK}."),
+                "queued" => format!("Test job {id} is back in the queue: {reason}."),
                 state => format!("Test job {id} was given back and is {state} now."),
             });
         } else {
@@ -1464,6 +1546,29 @@ impl JobRunner {
         .await;
 
         Ok(true)
+    }
+
+    /// The model an exploration on its requester's own Claude subscription explores with (TEAM-157): the
+    /// Claude model it asked for, and the desktop app's Claude helper started for it. Err, with why for
+    /// the person, when this computer has no subscription (a runner nobody sits at never has one), it is
+    /// at its usage limit, or the helper does not start.
+    async fn claude_login_model(&self, job: &TestJob) -> Result<ClaudeLoginModel, String> {
+        let login = self.options.claude_login.as_ref().ok_or(crate::claude_login::NOT_AVAILABLE_TO_EXPLORE)?;
+
+        if login.limited_until().is_some() {
+            return Err(crate::claude_login::LIMITED_TO_EXPLORE.to_string());
+        }
+
+        if !login.subscription() {
+            return Err(crate::claude_login::NOT_AVAILABLE_TO_EXPLORE.to_string());
+        }
+
+        let helper = login.helper().cloned().or_else(|| self.core.claude_explore_helper()).ok_or(crate::claude_login::NOT_AVAILABLE_TO_EXPLORE)?;
+        let model = job.model.as_deref().map(str::trim).filter(|model| !model.is_empty()).unwrap_or(crate::claude_login::DEFAULT_MODEL).to_string();
+        let started = model.clone();
+        let bridge = tokio::task::spawn_blocking(move || ClaudeBridge::start(&helper, &started)).await.map_err(|error| format!("The Claude helper could not be started: {error}"))??;
+
+        Ok(ClaudeLoginModel { model, bridge })
     }
 
     /// The model an exploration on its requester's own Codex sign-in explores with (TEAM-134): the
@@ -1685,7 +1790,7 @@ impl JobRunner {
 
         let model = match model {
             Some(model) if model.is_known() => Some(model),
-            Some(Built::CodexLogin(_)) => None,
+            Some(Built::CodexLogin(_) | Built::ClaudeLogin(_)) => None,
             Some(Built::Org(model)) => {
                 session.push(&format!("[runner] The organization's model speaks \"{}\", which this runner does not know; update it. team-hub's own suite has no model of its own.", model.wire));
                 // The key went with the job, but no model of it runs: it costs the key nothing.
@@ -1751,10 +1856,14 @@ impl JobRunner {
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<(), Failure> {
-        let Handed { model, codex_login, scenarios, scaffold, test_files, brief, artifact_limits } = handed;
+        let Handed { model, codex_login, claude_login, scenarios, scaffold, test_files, brief, artifact_limits } = handed;
         // What the suite is to explore with when it brings no model: the requester's Codex model on
-        // their sign-in (TEAM-134), else the organization's.
-        let wanted = codex_login.map(|login| Built::CodexLogin(&login.model)).or(model.map(Built::Org));
+        // their sign-in (TEAM-134), or their Claude model on their subscription (TEAM-157), else the
+        // organization's.
+        let wanted = codex_login
+            .map(|login| Built::CodexLogin(&login.model))
+            .or(claude_login.map(|login| Built::ClaudeLogin(&login.model)))
+            .or(model.map(Built::Org));
 
         if let JobUser::Missing { name } = &self.options.user {
             return Err(Failure::because(format!(
@@ -1886,6 +1995,14 @@ impl JobRunner {
                 _ => {}
             }
 
+            // The address and token of the desktop app's Claude helper (TEAM-157), likewise; and the
+            // executor that talks to it, beside the config.
+            if let (Some(Built::ClaudeLogin(_)), Some(login)) = (model, claude_login) {
+                only_for_it.insert(crate::claude_login::BRIDGE_VARIABLE.to_string(), login.bridge.variable());
+                write_below(folder, &place.below, CLAUDE_EXECUTOR_FILE, CLAUDE_EXECUTOR.as_bytes(), owner)
+                    .map_err(|error| Failure::because(format!("The executor of the exploration could not be written: {error}")))?;
+            }
+
             // Into `suite`, by way of the job's folder.
             let brief = brief.filter(|brief| !brief.trim().is_empty());
 
@@ -1935,6 +2052,18 @@ impl JobRunner {
             let _ = self.cancelled(session).await;
         }
 
+        // An exploration that its requester's sign-in's usage limit cut short before it explored anything
+        // (TEAM-157): e2e still writes a report, of no step and no finding. It is not sent, so that the job
+        // is given back for when the limit resets, not ended with nothing found.
+        let limited = session.codex_limited.is_some() || claude_login.is_some_and(|login| login.bridge.limited().is_some());
+
+        if ended.is_ok() && job.explores() && limited && explored_nothing(&report) {
+            session.push("[runner] The usage limit came before the exploration explored anything: its empty report is not sent.");
+            self.finish_staged_videos(session, true).await;
+
+            return Err(Failure::because(USAGE_LIMIT_BEFORE_ANY_STEP));
+        }
+
         // 4. The report, then the files it names.
         let uploading = match ended {
             Ok(ended) => self.step(session, "uploading", false).await.map(|()| ended),
@@ -1956,6 +2085,7 @@ impl JobRunner {
             unknown_command: session.unknown_command,
             unknown_budget: session.unknown_budget,
             no_chatgpt: session.no_chatgpt,
+            no_claude_agent: session.no_claude_agent,
         };
         let mut stash = session.stash.take();
         let sent = tokio::task::spawn_blocking(move || {
@@ -2274,6 +2404,8 @@ impl JobRunner {
                 Ok(()) => return Ok(Some(built)),
                 Err(reason) => format!("The organization's model could not be added: {reason}"),
             },
+            // The executor needs nothing but e2e: it is written beside the config.
+            Built::ClaudeLogin(_) => return Ok(Some(built)),
             Built::CodexLogin(_) => {
                 match self.add_model_packages(session, stop, folder, suite_dir, &CODEX_LOGIN_PACKAGES, &["@ai-sdk/openai"], "the model of your Codex sign-in", owner).await? {
                     Ok(()) => return Ok(Some(built)),
@@ -2765,6 +2897,14 @@ pub fn codex_login_explore_config(suite_config: &str, app_url: &str, job_id: i64
     team_hub_config(suite_config, Purpose::Explore(app_url, brief), job_id, Some(Built::CodexLogin(model)))
 }
 
+/// The config of an exploration on its requester's own Claude subscription (TEAM-157): the suite's,
+/// pointed at the app, its default agent an executor (`CLAUDE_EXECUTOR_FILE`) whose model the desktop
+/// app's Claude helper runs, unless the suite brings its own model or executor. Nothing of the login is
+/// in it; the helper's address and token are read from `BRIDGE_VARIABLE`.
+pub fn claude_login_explore_config(suite_config: &str, app_url: &str, job_id: i64, model: &str, brief: Option<&str>) -> String {
+    team_hub_config(suite_config, Purpose::Explore(app_url, brief), job_id, Some(Built::ClaudeLogin(model)))
+}
+
 /// The config the tests made from an exploration are verified with (docs/e2e-jobs.md → "Scenarios
 /// from an exploration"): the suite's own, as it is, so they run as they will once merged, with the
 /// organization's `model` as for an exploration (`explore_config`) when one went with the job.
@@ -2879,6 +3019,11 @@ fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model:
         Built::Org(model) => model,
         Built::CodexLogin(id) => {
             config.push_str(&codex_login_model(id, &targets));
+
+            return config;
+        }
+        Built::ClaudeLogin(id) => {
+            config.push_str(&claude_login_model(id, &targets));
 
             return config;
         }
@@ -3136,6 +3281,98 @@ fn codex_login_model(model: &str, targets: &str) -> String {
          {targets}\
          }};\n",
         text(NO_CHATGPT_SAID),
+        text(model),
+        text(SUITE_MODEL_SAID),
+    )
+}
+
+/// The end of `claude_login_explore_config`: for a suite that brings no model and no executor, its
+/// default agent becomes the runner's Claude executor, imported from beside the config, with the agent's
+/// instructions (the suite's, with team-hub's brief) and tools given to the executor, since e2e refuses
+/// both beside one. `e2e/agent` is imported here and handed over: a suite whose e2e cannot explore with
+/// a custom executor (before 0.26) says so before the config fails to load. The helper's token is one of
+/// the run's secrets, so that e2e redacts it.
+fn claude_login_model(model: &str, targets: &str) -> String {
+    let text = |value: &str| serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
+    let said = text(&format!("[runner] Model: claude / {model} (your Claude subscription)"));
+    let bridge = crate::claude_login::BRIDGE_VARIABLE;
+
+    format!(
+        "\n\
+         // The model of the requester's own Claude subscription, for a suite that brings none: its own model or\n\
+         // executor wins. The desktop app runs it; this job reaches it at the address in {bridge}.\n\
+         const own = config.agents?.default;\n\
+         const suiteHasModel = own?.model !== undefined || own?.executor !== undefined;\n\
+         const bridge = process.env.{bridge} ?? \"\";\n\
+         \n\
+         // The suite's e2e version, when it can be read: explore runs a custom executor from 0.26 on.\n\
+         async function e2eVersion() {{\n\
+         \x20 try {{\n\
+         \x20   const {{ createRequire }} = await import(\"node:module\");\n\
+         \x20   const {{ readFileSync }} = await import(\"node:fs\");\n\
+         \x20   const {{ dirname, join }} = await import(\"node:path\");\n\
+         \x20   let folder = dirname(createRequire(import.meta.url).resolve(\"e2e\"));\n\
+         \n\
+         \x20   for (let up = 0; up < 4; up += 1, folder = dirname(folder)) {{\n\
+         \x20     try {{\n\
+         \x20       const found = JSON.parse(readFileSync(join(folder, \"package.json\"), \"utf8\"));\n\
+         \n\
+         \x20       if (found.name === \"e2e\") return String(found.version);\n\
+         \x20     }} catch {{\n\
+         \x20       // Not this folder.\n\
+         \x20     }}\n\
+         \x20   }}\n\
+         \x20 }} catch {{\n\
+         \x20   // Not to be read: the functions decide.\n\
+         \x20 }}\n\
+         \n\
+         \x20 return undefined;\n\
+         }}\n\
+         \n\
+         async function claudeAgent() {{\n\
+         \x20 let agent;\n\
+         \n\
+         \x20 try {{\n\
+         \x20   agent = await import(\"e2e/agent\");\n\
+         \x20 }} catch {{\n\
+         \x20   agent = undefined;\n\
+         \x20 }}\n\
+         \n\
+         \x20 const [major, minor] = ((await e2eVersion()) ?? \"0.26\").split(\".\").map(Number);\n\
+         \x20 const tooOld = major === 0 && minor < 26;\n\
+         \x20 const missing = [\"createGrammarTools\", \"createVerdictTool\", \"createProjectTools\"].some((name) => typeof agent?.[name] !== \"function\");\n\
+         \n\
+         \x20 if (tooOld || missing) {{\n\
+         \x20   console.log({});\n\
+         \x20   throw new Error({});\n\
+         \x20 }}\n\
+         \n\
+         \x20 const {{ createClaudeExecutor }} = await import(\"./{CLAUDE_EXECUTOR_FILE}\");\n\
+         \x20 const {{ system, tools, ...rest }} = own ?? {{}};\n\
+         \n\
+         \x20 return {{ ...rest, executor: createClaudeExecutor({{ agent, bridge, appUrl: url, model: {}, system, tools }}) }};\n\
+         }}\n\
+         \n\
+         const agents = suiteHasModel ? config.agents : {{ ...config.agents, default: await claudeAgent() }};\n\
+         \n\
+         // The helper's token is one of the run's secrets, beside the suite's own, so that e2e redacts it.\n\
+         const token = bridge.slice(bridge.lastIndexOf(\"|\") + 1);\n\
+         const secrets = [...token].length >= 6 ? {{ ...config.secrets, {CLAUDE_TOKEN_SECRET}: token }} : config.secrets;\n\
+         \n\
+         // Once, though every process of the run loads the config.\n\
+         if (process.env.TEAM_HUB_MODEL_SAID === undefined) {{\n\
+         \x20 process.env.TEAM_HUB_MODEL_SAID = \"1\";\n\
+         \x20 console.log(suiteHasModel ? {} : {said});\n\
+         }}\n\
+         \n\
+         export default {{\n\
+         \x20 ...config,\n\
+         \x20 agents,\n\
+         \x20 ...(secrets === undefined ? {{}} : {{ secrets }}),\n\
+         {targets}\
+         }};\n",
+        text(NO_CLAUDE_AGENT_SAID),
+        text(NO_CLAUDE_AGENT),
         text(model),
         text(SUITE_MODEL_SAID),
     )
@@ -3706,6 +3943,16 @@ fn pick_suites(root: &Path, named: Option<&str>, within: &str, lists: bool, comm
     }
 }
 
+/// Whether the report at `path` is of an exploration that explored nothing: no step and no finding.
+fn explored_nothing(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    let Ok(report) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
+    let explore = &report["run"]["explore"];
+    let empty = |field: &str| explore[field].as_array().is_some_and(Vec::is_empty);
+
+    explore.is_object() && empty("steps") && empty("findings")
+}
+
 /// What the command of an exploration said that tells why it left no report.
 #[derive(Debug, Clone, Default)]
 pub struct Said {
@@ -3717,6 +3964,8 @@ pub struct Said {
     pub unknown_budget: bool,
     /// The config said the suite's e2e has no `e2e/oauth/chatgpt` (TEAM-134).
     pub no_chatgpt: bool,
+    /// The config said the suite's e2e cannot explore with the Claude executor (TEAM-157).
+    pub no_claude_agent: bool,
 }
 
 /// Why an exploration left no report, from what its command said: that the suite's e2e has no
@@ -3727,6 +3976,10 @@ pub struct Said {
 pub fn no_exploration_report(shown: &str, command: &str, ended: Option<i32>, said: &Said) -> String {
     if said.no_chatgpt {
         return NO_CHATGPT.to_string();
+    }
+
+    if said.no_claude_agent {
+        return NO_CLAUDE_AGENT.to_string();
     }
 
     match (&said.error_line, said.unknown_command, said.unknown_budget) {
@@ -4388,6 +4641,7 @@ mod tests {
             brief_dropped: false,
             stash: None,
             codex_limited: None,
+            no_claude_agent: false,
         };
 
         // Only while the exploration's command runs.
@@ -4429,6 +4683,7 @@ mod tests {
             brief_dropped: false,
             stash: None,
             codex_limited: None,
+            no_claude_agent: false,
         };
 
         // Only the command of the exploration is listened to.
@@ -4439,7 +4694,7 @@ mod tests {
         session.push(" RUN  e2e v0.26.1");
         session.push(&format!("\u{1b}[31m{unavailable}\u{1b}[39m"));
         session.push("CI: true");
-        let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command, unknown_budget: session.unknown_budget, no_chatgpt: false };
+        let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command, unknown_budget: session.unknown_budget, no_chatgpt: false, no_claude_agent: false };
 
         assert_eq!(said.error_line.as_deref(), Some(unavailable));
         assert_eq!(
@@ -4450,7 +4705,7 @@ mod tests {
         // An e2e without the command: the sentence about the explore command stays.
         let mut older = Session { said: None, ..session };
         older.push("error: unknown command 'explore'");
-        let said = Said { error_line: older.said.clone(), unknown_command: older.unknown_command, unknown_budget: older.unknown_budget, no_chatgpt: false };
+        let said = Said { error_line: older.said.clone(), unknown_command: older.unknown_command, unknown_budget: older.unknown_budget, no_chatgpt: false, no_claude_agent: false };
         assert!(no_exploration_report("e2e/.e2e/report.json", "e2e explore", Some(1), &said).contains("has the explore command"));
         assert!(!no_exploration_report("x", "e2e explore", Some(1), &Said::default()).contains("explore command"));
 
@@ -4462,6 +4717,7 @@ mod tests {
             unknown_command: before_budgets.unknown_command,
             unknown_budget: before_budgets.unknown_budget,
             no_chatgpt: before_budgets.no_chatgpt,
+            no_claude_agent: false,
         };
         assert_eq!(
             no_exploration_report("e2e/.e2e/report.json", "e2e explore", Some(1), &said),
@@ -4480,7 +4736,7 @@ mod tests {
         no_chatgpt.push(NO_CHATGPT_SAID);
         no_chatgpt.push("CONFIG_INVALID: Package subpath './oauth/chatgpt' is not defined by \"exports\" in node_modules/e2e/package.json");
         assert!(no_chatgpt.no_chatgpt && no_chatgpt.said.is_some());
-        let said = Said { error_line: no_chatgpt.said.clone(), unknown_command: false, unknown_budget: false, no_chatgpt: no_chatgpt.no_chatgpt };
+        let said = Said { error_line: no_chatgpt.said.clone(), unknown_command: false, unknown_budget: false, no_chatgpt: no_chatgpt.no_chatgpt, no_claude_agent: false };
         assert_eq!(
             no_exploration_report("e2e/.e2e/report.json", "e2e explore", Some(1), &said),
             "Exploring on a Codex sign-in needs an e2e in the suite that has e2e/oauth/chatgpt (0.25 or newer)."
@@ -4531,6 +4787,64 @@ mod tests {
         // With the brief of earlier runs, as any exploration's.
         let briefed = codex_login_explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, "gpt-6.2-sol", Some("Known steps: sign in"));
         assert!(briefed.contains("const brief = \"Known steps: sign in\";") && briefed.contains("return watchedForUsageLimit(await chatgpt(\"gpt-6.2-sol\"));"), "{briefed}");
+    }
+
+    #[test]
+    fn an_exploration_on_a_claude_subscription_makes_the_runners_executor_its_agent_and_names_nothing_of_the_login() {
+        let config = claude_login_explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, "claude-opus-5-5", None);
+
+        // The suite's own model or executor wins, decided when the config loads.
+        assert!(config.contains("const suiteHasModel = own?.model !== undefined || own?.executor !== undefined;"), "{config}");
+        assert!(config.contains("const agents = suiteHasModel ? config.agents : { ...config.agents, default: await claudeAgent() };"), "{config}");
+        // The executor, beside the config, with e2e/agent handed over; the agent's instructions and tools go
+        // into it, since e2e refuses both beside an executor.
+        assert!(config.contains(&format!("  const {{ createClaudeExecutor }} = await import(\"./{CLAUDE_EXECUTOR_FILE}\");\n")), "{config}");
+        assert!(config.contains("  const { system, tools, ...rest } = own ?? {};\n"), "{config}");
+        assert!(
+            config.contains("  return { ...rest, executor: createClaudeExecutor({ agent, bridge, appUrl: url, model: \"claude-opus-5-5\", system, tools }) };\n"),
+            "{config}"
+        );
+        assert!(config.contains("\"[runner] Model: the suite's own model\" : \"[runner] Model: claude / claude-opus-5-5 (your Claude subscription)\""), "{config}");
+        // An e2e that cannot explore with an executor says so before the config fails to load.
+        assert!(config.contains("  const tooOld = major === 0 && minor < 26;\n"), "{config}");
+        assert!(config.contains(&format!("console.log({});", serde_json::to_string(NO_CLAUDE_AGENT_SAID).unwrap())), "{config}");
+        // The helper's address and token come from the environment; its token is one of the run's secrets.
+        assert!(config.contains("const bridge = process.env.TEAM_HUB_CLAUDE_BRIDGE ?? \"\";\n"), "{config}");
+        assert!(config.contains(&format!("const secrets = [...token].length >= 6 ? {{ ...config.secrets, {CLAUDE_TOKEN_SECRET}: token }} : config.secrets;")), "{config}");
+        assert!(
+            config.contains("\n  ...config,\n  agents,\n  ...(secrets === undefined ? {} : { secrets }),\n  targets: [{ ...first, app: { ...first.app, url, command: undefined, readyUrl: undefined } }, ...others],\n};\n"),
+            "{config}"
+        );
+        // Nothing of the organization's, nor of a Codex sign-in.
+        for absent in [MODEL_KEY_VARIABLE, OAUTH_CREDENTIALS_VARIABLE, "chatgpt", "apiKey"] {
+            assert!(!config.contains(absent), "{absent}: {config}");
+        }
+
+        // With the brief of earlier runs: in the agent's instructions, which the executor takes.
+        let briefed = claude_login_explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, "claude-sonnet-5-5", Some("Known steps: sign in"));
+        assert!(briefed.contains("const brief = \"Known steps: sign in\";") && briefed.contains("model: \"claude-sonnet-5-5\", system, tools"), "{briefed}");
+
+        // The executor, as written beside it: the bridge, the scope rule, the verdict, the limit line.
+        for part in [
+            "export function createClaudeExecutor({ agent, bridge, appUrl, model, system, tools })",
+            "const USAGE_LIMIT_SAID = '[runner] Claude usage limit; resets at ';",
+            "await post('/steps/next', { id, results, stop })",
+            "extend: (extension) =>",
+            "const refused = leavesTheApp(name, input, appUrl);",
+        ] {
+            assert!(CLAUDE_EXECUTOR.contains(part), "{part}");
+        }
+    }
+
+    #[test]
+    fn a_job_says_when_it_explores_on_its_requesters_claude_subscription() {
+        let job: TestJob = serde_json::from_value(json!({
+            "id": 7, "projectKey": "WEB", "kind": "explore", "goal": "g", "model": "claude-opus-5-5", "modelSource": "claude-login",
+        }))
+        .unwrap();
+        assert!(job.on_claude_login() && !job.on_codex_login());
+        assert!(!TestJob { kind: "scenarios".to_string(), ..job.clone() }.on_claude_login());
+        assert!(!TestJob { model_source: Some("codex-login".to_string()), ..job }.on_claude_login());
     }
 
     #[test]
@@ -5371,6 +5685,7 @@ mod tests {
             brief_dropped: false,
             stash: None,
             codex_limited: None,
+            no_claude_agent: false,
         };
 
         session.push("\u{1b}[32m✓\u{1b}[0m signed in with hunter2hunter2");

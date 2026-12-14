@@ -225,6 +225,21 @@ shared!(
 );
 
 shared!(
+    /// The person's Claude subscription for explorations on this computer (TEAM-157): the Claude
+    /// Code login a probe found, as Settings → Codex shows it in one line.
+    pub struct ClaudeLoginView {
+        /// The login has been looked at (at the start, then every 30 minutes).
+        pub checked: bool,
+        /// The subscription found ("Claude Max"); none: explorations do not run on it here.
+        pub subscription: Option<String>,
+        /// Why there is none, when the probe said.
+        pub why: Option<String>,
+        /// Until when the subscription is at its usage limit (RFC 3339), while it is.
+        pub limited_until: Option<String>,
+    }
+);
+
+shared!(
     /// A request to connect this app that waits for its person to say yes in the tracker
     /// (docs/desktop-pairing.md). The secret that collects the token is not in it.
     pub struct PairingView {

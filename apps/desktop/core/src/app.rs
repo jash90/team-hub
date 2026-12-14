@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, watch, Notify};
 
 use crate::api::{AnnouncedEngine, HubClient, LiveEvent, PairingStarted, ProjectRepository, RunnerIdentity, WebSession};
+use crate::claude_login::ClaudeLogin;
 use crate::codex_login::CodexSignIn;
 use crate::config::{self, Paths};
 use crate::error::{CoreError, CoreResult};
@@ -24,7 +25,7 @@ use crate::headless::Headless;
 use crate::helpers::{self, CodexNote, Helper, Helpers};
 use crate::jobs::{JobOptions, JobRunner};
 use crate::model::{
-    AppEvent, CacheMode, CodexSignInView, ConnectionStatus, DashboardView, Delegation, EventKind, IssueView, NewTestJob, NewThread, PairingView, Proposal,
+    AppEvent, CacheMode, ClaudeLoginView, CodexSignInView, ConnectionStatus, DashboardView, Delegation, EventKind, IssueView, NewTestJob, NewThread, PairingView, Proposal,
     ProposalKind, ProposalState, PullRequestPreview, PullRequestResult, PushPreview, PushResult, RepoCandidates, RepoCheck, RepoMapping, RepoStatus,
     RepositoriesFolder, RunnerStatus, SandboxState, SearchView, Settings, Thread, ThreadDetail, ThreadDiff, ThreadKind, ThreadOrigin, ThreadState,
     WorkspaceView, WorktreeInfo,
@@ -125,6 +126,9 @@ struct RunnerState {
     /// Whether the last heartbeat offered Codex on the person's sign-in: one that reached its usage
     /// limit, or whose limit reset, is announced at once (TEAM-156).
     announced_codex: Option<bool>,
+    /// Whether the last heartbeat came while explorations could run on the Claude subscription: one
+    /// paused at its usage limit, or whose pause ran out, is announced and shown at once (TEAM-157).
+    announced_claude: Option<bool>,
 }
 
 /// What a runner nobody sits at keeps beside the rest.
@@ -184,6 +188,9 @@ pub struct Core {
     pairing: Mutex<Option<Pairing>>,
     /// The person's Codex sign-in, on the desktop app where Codex can run (TEAM-100).
     codex_sign_in: Option<Arc<CodexSignIn>>,
+    /// The person's Claude Code login, which explorations run on while it is a Claude
+    /// subscription (TEAM-157); on the desktop app only.
+    claude_login: Option<Arc<ClaudeLogin>>,
     /// What the bundled Codex helper is looked for with, again once the agent runtime is placed.
     codex: CodexProbe,
     /// Why Codex has no helper here, when it has none (`helpers::bundled_codex`): in a headless
@@ -774,6 +781,55 @@ impl Core {
     pub fn codex_paused(&self) {
         self.announce_soon();
         self.data_changed("codex", None);
+    }
+
+    /// The person's Claude subscription for explorations (TEAM-157), as Settings shows it.
+    pub fn claude_login(&self) -> ClaudeLoginView {
+        self.claude_login.as_ref().map(|login| login.view()).unwrap_or(ClaudeLoginView { checked: true, subscription: None, why: Some("A runner nobody sits at never explores on a person's Claude subscription".to_string()), limited_until: None })
+    }
+
+    /// Ends the pause of the Claude subscription at its usage limit at once ("Resume now").
+    pub fn claude_login_resume(&self) -> CoreResult<ClaudeLoginView> {
+        let login = self.claude_login.as_ref().ok_or_else(|| CoreError::not_possible("A runner nobody sits at has no Claude subscription"))?;
+
+        login.resume();
+        self.claude_paused();
+
+        Ok(login.view())
+    }
+
+    /// The Claude subscription was paused at its usage limit, or resumed (TEAM-157): the next claim
+    /// says what the runner offers now, and Settings shows it.
+    pub fn claude_paused(&self) {
+        self.announce_soon();
+        self.data_changed("claude-login", None);
+    }
+
+    /// The helper of explorations on the Claude subscription: the one the login was given, else
+    /// `claude-explore-main.ts` beside the agent's helper, once the agent runtime is here.
+    pub fn claude_explore_helper(&self) -> Option<Helper> {
+        let given = self.claude_login.as_ref().and_then(|login| login.helper().cloned());
+
+        given.or_else(|| crate::claude_login::helper_beside(self.runtime().helpers().for_engine(None).ok()?))
+    }
+
+    /// Looks at the Claude Code login at the start and every 30 minutes, in the background: a
+    /// subscription found or lost changes what the claims name, and Settings shows it.
+    fn look_at_claude_login(&self) {
+        let Some(login) = self.claude_login.as_ref().filter(|login| login.probe_due()) else { return };
+        let (login, this, helper) = (Arc::clone(login), self.this.clone(), self.claude_explore_helper());
+
+        std::thread::spawn(move || {
+            let (_, changed) = login.probe(helper.as_ref());
+
+            if let Some(core) = this.upgrade() {
+                if changed {
+                    core.announce_soon();
+                }
+
+                core.data_changed("claude-login", None);
+            }
+        });
     }
 
     /// Signs out of Codex on this computer; the runner stops offering Codex on the sign-in.
@@ -2264,6 +2320,7 @@ impl Core {
                 engines,
                 codex_sign_in: false,
                 codex_limited_until: None,
+                claude_sign_in: false,
             });
         }
 
@@ -2292,6 +2349,7 @@ impl Core {
             engines: engines.into_iter().map(AnnouncedEngine::Id).collect(),
             codex_sign_in,
             codex_limited_until,
+            claude_sign_in: self.claude_login.as_ref().is_some_and(|login| login.usable()),
         })
     }
 
@@ -2300,15 +2358,19 @@ impl Core {
     }
 
     fn heartbeat(&self, client: &HubClient) {
+        self.look_at_claude_login();
+
         // A thread or an exploration that reached the Codex usage limit, or the pause's end, changes
         // what the runner offers: the server hears it at once, not at the next heartbeat (TEAM-156).
         let codex = self.codex_sign_in.as_ref().map(|sign_in| sign_in.usable());
-        let (due, usable_again) = {
+        let claude = self.claude_login.as_ref().map(|login| login.usable());
+        let (due, usable_again, claude_changed) = {
             let runner = lock(&self.runner);
 
             (
-                runner.last_beat.is_none_or(|at| at.elapsed() >= HEARTBEAT_EVERY) || runner.announced_codex != codex,
+                runner.last_beat.is_none_or(|at| at.elapsed() >= HEARTBEAT_EVERY) || runner.announced_codex != codex || runner.announced_claude != claude,
                 runner.announced_codex == Some(false) && codex == Some(true),
+                runner.announced_claude.is_some() && runner.announced_claude != claude,
             )
         };
 
@@ -2321,11 +2383,17 @@ impl Core {
             self.data_changed("codex", None);
         }
 
+        // Likewise Settings' line of the Claude subscription.
+        if claude_changed {
+            self.data_changed("claude-login", None);
+        }
+
         let outcome = self.identity().and_then(|identity| self.seen(client.heartbeat(&identity)));
         let mut runner = lock(&self.runner);
 
         runner.last_beat = Some(Instant::now());
         runner.announced_codex = codex;
+        runner.announced_claude = claude;
 
         match outcome {
             Ok(()) => {
@@ -3394,6 +3462,8 @@ impl Desktop {
         // Where Codex cannot run, a sign-in kept from before can still be signed out of, and what
         // the threads were lent of it is still wiped.
         let codex_sign_in = options.headless.is_none().then(|| Arc::new(CodexSignIn::new(&options.paths.state, None)));
+        // So is the person's Claude Code login, for explorations on their Claude subscription (TEAM-157).
+        let claude_login = options.headless.is_none().then(|| Arc::new(ClaudeLogin::new(&options.paths.state, None)));
         let helpers = with_sign_in(helpers, codex_sign_in.as_deref(), codex.cli.as_deref());
         let mut private_paths = policy::private_paths(&options.paths.state);
         let unattended = options.headless.as_ref().map(|headless| {
@@ -3422,7 +3492,7 @@ impl Desktop {
         };
         let is_headless = options.headless.is_some();
         // An exploration the person asks for on their Codex sign-in explores on it (TEAM-134).
-        let job_options = JobOptions { codex_sign_in: codex_sign_in.clone(), ..JobOptions::for_desktop(&options.paths, sandbox) };
+        let job_options = JobOptions { codex_sign_in: codex_sign_in.clone(), claude_login: claude_login.clone(), ..JobOptions::for_desktop(&options.paths, sandbox) };
         let headless = options.headless.map(|headless| HeadlessState {
             shared: headless.shared,
             keys: Mutex::new(HashMap::new()),
@@ -3461,6 +3531,7 @@ impl Desktop {
             closing: Arc::new(AtomicBool::new(false)),
             pairing: Mutex::new(None),
             codex_sign_in,
+            claude_login,
             codex,
             codex_note: RwLock::new(codex_note),
             agent_runtime_fetching: AtomicBool::new(false),
