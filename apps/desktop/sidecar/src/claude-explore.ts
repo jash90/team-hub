@@ -588,13 +588,19 @@ export const bridge = (options: BridgeOptions): Promise<Server> => {
   const steps = new Map<string, Step>();
   const run = options.run ?? sdkStep;
   const ask = options.ask ?? answer;
-  let limitSaid = false;
-  // Said once per job: the desktop app pauses the subscription on the first.
+  let limited: { resetsAt: number | null } | undefined;
+  // Said once per job: the desktop app pauses the subscription on the first. From then on nothing more
+  // is asked of Claude for this job: each step and answer ends at once with the limit.
   const onLimited = (resetsAt: number | null) => {
-    if (!limitSaid) {
-      limitSaid = true;
+    if (limited === undefined) {
+      limited = { resetsAt };
       options.say({ kind: 'limited', resetsAt });
     }
+  };
+  const atTheLimit: StepRun = async (_request, _model, _signal, hooks) => {
+    hooks.emit({ kind: 'limited', resetsAt: limited?.resetsAt ?? null });
+
+    return 'limited';
   };
   const step = (body: JsonObject) => {
     const found = typeof body.id === 'string' ? steps.get(body.id) : undefined;
@@ -625,6 +631,10 @@ export const bridge = (options: BridgeOptions): Promise<Server> => {
 
         switch (request.url) {
           case '/answer':
+            if (limited !== undefined) {
+              return reply(response, 200, { limited });
+            }
+
             return reply(response, 200, await ask(body as AnswerRequest, options.model, closed.signal, onLimited));
           case '/steps': {
             const started = new Step();
@@ -634,7 +644,7 @@ export const bridge = (options: BridgeOptions): Promise<Server> => {
             }
 
             steps.set(started.id, started);
-            started.start(body as StepRequest, options.model, run, onLimited);
+            started.start(body as StepRequest, options.model, limited === undefined ? run : atTheLimit, onLimited);
 
             return reply(response, 200, { id: started.id });
           }

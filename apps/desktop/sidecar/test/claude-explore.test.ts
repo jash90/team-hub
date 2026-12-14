@@ -80,7 +80,10 @@ test('a step’s tool calls go to the job’s executor and back, and the usage l
   const said: Said[] = [];
   const token = 'job-token-0123456789';
   // The model: calls observe, then complete_step, then meets the usage limit.
+  let runs = 0;
   const run: StepRun = async (request, model, _signal, hooks) => {
+    runs += 1;
+    assert.equal(runs, 1, 'Claude is asked nothing after the limit');
     assert.equal(model, 'claude-opus-5-5');
     assert.deepEqual(
       request.tools.map((listed) => listed.name),
@@ -137,6 +140,15 @@ test('a step’s tool calls go to the job’s executor and back, and the usage l
     assert.deepEqual(said.filter((line) => line.kind === 'limited'), [{ kind: 'limited', resetsAt: 1797253200 }]);
     // The step is gone once it ended.
     assert.equal((await post('/steps/next', { id, results: [] })).status, 404);
+    // At the limit, nothing more is asked of Claude for this job.
+    const { body: after } = await post('/steps', { system: 'rules', prompt: 'Step: pay', tools, maxTurns: 5 });
+    let rest: { kind: string }[] = [];
+    while (!rest.some((event) => event.kind === 'end')) {
+      rest = [...rest, ...((await post('/steps/next', { id: after.id, results: [] })).body.events as { kind: string }[])];
+    }
+    assert.deepEqual(rest.map((event) => event.kind), ['limited', 'end']);
+    assert.deepEqual((await post('/answer', { system: 's', prompt: 'p', images: [] })).body, { limited: { resetsAt: 1797253200 } });
+    assert.equal(said.filter((line) => line.kind === 'limited').length, 1);
   } finally {
     server.close();
   }
