@@ -3766,22 +3766,10 @@ td > .picker-field {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* Beside each other, wrapping, so the panel does not push the backlog a screen down. */
+  /* Above the backlog, the epics stay one under another, like the rows of a list. */
   .epics-panel {
     position: static;
-    flex-direction: row;
-    flex-wrap: wrap;
     max-height: none;
-  }
-
-  .epics-panel > * {
-    flex: 1 1 200px;
-    min-width: 0;
-  }
-
-  .epics-panel > .epics-panel-head,
-  .epics-panel > .epics-panel-hint {
-    flex-basis: 100%;
   }
 }
 
@@ -4571,9 +4559,10 @@ td > .picker-field {
   border-radius: var(--radius);
 }
 
+/* A schedule's tasks come one under another, like the rows of a list. */
 .schedule-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }

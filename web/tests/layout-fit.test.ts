@@ -75,7 +75,8 @@ test('pull request rows, the epics beside the backlog and agent activities fit a
   assert.match(rule(app, '.pr-row'), /flex-wrap: wrap;/);
   assert.match(rule(app, '.pr-tags'), /flex: 0 1 auto;/);
   assert.match(rule(app, '.pr-title'), /flex: 1 1 12em;/);
-  assert.match(block(app, '@media (max-width: 960px)'), /\.epics-panel > \* \{\s*flex: 1 1 200px;\s*min-width: 0;/);
+  // Above the backlog on a narrow screen, the epics stay one under another, never side by side.
+  assert.doesNotMatch(block(app, '@media (max-width: 960px)'), /flex-direction: row|flex-wrap: wrap/);
   assert.match(rule(agents, '.agents-activity'), /grid-template-columns: minmax\(140px, 220px\) minmax\(0, 1fr\);/);
   assert.match(rule(agents, '.agents-activity-choice > .picker'), /min-width: min\(180px, 100%\);/);
   assert.match(block(agents, '@media (max-width: 640px)'), /grid-template-columns: minmax\(0, 1fr\);/);
@@ -149,4 +150,8 @@ test('an invitation keeps its two buttons in the row, wrapping inside the cell, 
   assert.match(rule(app, '.people-table td:first-child .muted'), /overflow-wrap: anywhere;/);
   // A person's own row keeps its action and menu on one line.
   assert.doesNotMatch(rule(app, '.person-actions'), /wrap/);
+});
+
+test('a schedule’s tasks come one under another, like the rows of a list', () => {
+  assert.match(rule(app, '.schedule-cards'), /grid-template-columns: minmax\(0, 1fr\);/);
 });
