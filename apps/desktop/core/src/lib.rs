@@ -28,6 +28,7 @@ pub mod secrets;
 pub mod store;
 pub mod suites;
 pub mod threads;
+pub mod video_stash;
 
 pub use app::{Core, Desktop, OpenOptions};
 

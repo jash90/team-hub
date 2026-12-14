@@ -249,7 +249,21 @@ The desktop app (an interactive runner, not a headless one) sends no videos (TEA
 each video the report names into `recordings/<job id>/<n>.<ext>` in its data folder (folders
 `0700`, files `0600`; a file already there is never overwritten, the next free `n` is taken) and
 puts that relative path in the report in place of the suite's own. The video never joins the
-uploads, even when saving it fails. Such an artifact has a `path` under `recordings/` and neither
+uploads, even when saving it fails. Videos are kept safe while they are recorded (TEAM-155): while
+the job's main command runs, every 10 seconds and once more when it ends, each `.webm`, `.mp4` or
+`.mov` below `<output>/results` (four folders deep, 5000 entries at most) is hard-linked into
+`recordings/<job id>/.staging-<pid>/`. Only a regular file of the runner's own user that is really
+below the results folder and has no other name is linked (the rules for a named artifact, and
+stricter); where no link can be made it is copied, once its size and time held still between two
+looks. At the end the link of a video the report names is renamed into `recordings/<job id>/<n>.<ext>`
+instead of copying the file, so it takes no more disk. A video the results folder lost meanwhile is
+kept from its link, and the log says so ("was no longer in the results folder; kept from the copy
+made while it recorded"). Staged videos the report does not name are deleted; when no report came
+(a crash, a timeout, a cancel) every staged video is kept as a recording, with a log line. A staging
+folder that a desktop app which died left is kept the same way when the app next starts, once no
+process holds the job's lock. When a file the report names is missing, the log gets, once per job,
+what was there: whether the job's folder and its results folder are, and up to 50 of its files with
+their sizes. Such an artifact has a `path` under `recordings/` and neither
 `url` nor `artifactId`, and the web says it is saved on the runner computer and where
 (`localRecording` in `modules/e2e/web/recordings.ts`). It stays there until the person removes it.
 Before sending, the desktop app also replaces unpaired UTF-16 surrogate escapes in the report

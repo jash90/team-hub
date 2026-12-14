@@ -29,6 +29,21 @@ fs.writeFileSync(path.join(attempt, 'seen.json'), JSON.stringify({
   probes: Object.fromEntries((process.env.SUITE_PROBE || '').split(',').filter(Boolean).map((file) => [file, probe(file)])),
   outside: (() => { try { fs.writeFileSync(path.join(process.env.SUITE_OUTSIDE, 'planted.txt'), 'x'); return 'written'; } catch (error) { return error.code; } })(),
 }));
+if (process.env.SUITE_MODE === 'lose-video') {
+  // The first segment is saved while the run goes on; then the results folder is lost, and the
+  // last segment and the report are written into a new one, as e2e does at the end.
+  fs.writeFileSync(path.join(attempt, 'video.webm'), 'first segment');
+  console.log('first segment saved');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+  fs.rmSync(path.join('.e2e', 'results'), { recursive: true, force: true });
+  fs.mkdirSync(attempt, { recursive: true });
+  fs.writeFileSync(path.join(attempt, 'video-part2.webm'), 'last segment');
+  fs.writeFileSync(path.join('.e2e', 'report.json'), JSON.stringify({ schemaVersion: 'report-1', run: { id: 'r', results: [{ id: '0123456789abcdef', attempts: [{ artifacts: [
+    { kind: 'video', mediaType: 'video/webm', path: 'smoke-works-0123456789abcdef/attempt-1/video.webm' },
+    { kind: 'video', mediaType: 'video/webm', path: 'smoke-works-0123456789abcdef/attempt-1/video-part2.webm' },
+  ] }] }] } }));
+  process.exit(0);
+}
 fs.writeFileSync(path.join(attempt, 'video.webm'), 'private recording');
 fs.writeFileSync(path.join('.e2e', 'report.json'), JSON.stringify({ schemaVersion: 'report-1', run: { id: 'r', results: [{ id: '0123456789abcdef', attempts: [{ artifacts: [
   { kind: 'video', mediaType: 'video/webm', path: 'smoke-works-0123456789abcdef/attempt-1/video.webm' },
@@ -181,6 +196,51 @@ async fn the_desktop_app_runs_the_test_jobs_sent_to_it_by_name_on_the_computer()
     settings.test_jobs = false;
     computer.desktop.run(move |core| core.save_settings(settings)).await.unwrap();
     assert!(!computer.desktop.core().takes_test_jobs());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_video_the_results_folder_loses_while_the_job_runs_is_kept_from_its_staged_link() {
+    let hub = FakeHub::start().await;
+    let computer = computer("lose-video", &hub, SandboxState::Unavailable).await;
+    let mut options = hub_desktop_core::jobs::JobOptions::for_desktop(&Paths::under(computer.data.path()), SandboxState::Unavailable);
+
+    options.log_every = Duration::from_millis(200);
+    options.look_every = Duration::from_millis(200);
+    options.stash_every = Duration::from_millis(200);
+
+    let runner = hub_desktop_core::jobs::JobRunner::new(Arc::clone(computer.desktop.core()), options);
+    let (_stop, mut stopped) = tokio::sync::watch::channel(false);
+    let here = computer.desktop.core().settings().runner_id;
+
+    hub.state().e2e.settings["env"]["SUITE_MODE"] = json!("lose-video");
+    computer.desktop.tick(true).await.unwrap();
+    // A job can be sent here by name only once the server has heard of this runner.
+    assert!(!runner.run_next(&mut stopped).await.unwrap());
+
+    let new = NewTestJob { project_key: "web".into(), reference: None, filter: None, on_runner: Some(here) };
+    let job = computer.desktop.run(move |core| core.start_test_job(&new)).await.unwrap();
+    let id = job["id"].as_i64().unwrap();
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let detail = computer.desktop.run(move |core| core.test_job(id, 0)).await.unwrap();
+    let log: Vec<&str> = detail["log"].as_array().unwrap().iter().filter_map(|line| line["text"].as_str()).collect();
+
+    assert_eq!(detail["job"]["state"], "succeeded", "{log:#?}");
+    assert!(log.contains(&"[runner] Keeping smoke-works-0123456789abcdef/attempt-1/video.webm safe while the job runs"), "{log:#?}");
+
+    // Both segments are kept: the lost one from its link, the last one moved into place.
+    let run_id = detail["job"]["runId"].as_i64().unwrap();
+    let artifacts = hub.state().e2e.reports[&run_id]["run"]["results"][0]["attempts"][0]["artifacts"].clone();
+    let first = artifacts[0]["path"].as_str().unwrap().to_string();
+    let last = artifacts[1]["path"].as_str().unwrap().to_string();
+
+    assert!(log.contains(&format!("[runner] Recording smoke-works-0123456789abcdef/attempt-1/video.webm was no longer in the results folder; kept from the copy made while it recorded: {first}").as_str()), "{log:#?}");
+    assert_eq!(std::fs::read(computer.data.path().join(&first)).unwrap(), b"first segment");
+    assert_eq!(std::fs::read(computer.data.path().join(&last)).unwrap(), b"last segment");
+    assert!(first.starts_with(&format!("recordings/{id}/")) && last.starts_with(&format!("recordings/{id}/")));
+    assert!(hub.artifacts_of(run_id).is_empty(), "no video is sent");
+    assert_eq!(std::fs::read_dir(computer.data.path().join(format!("recordings/{id}"))).unwrap().count(), 2, "no staging folder is left");
 }
 
 #[tokio::test(flavor = "multi_thread")]
