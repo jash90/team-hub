@@ -1464,6 +1464,12 @@ impl JobRunner {
             _ => {}
         }
 
+        // A job claimed just as the subscription was paused (a race: the claim named the kind) waits
+        // for the pause's end like one that met the limit itself.
+        let already_paused = match &claude_login {
+            Some(Err(reason)) if reason == crate::claude_login::LIMITED_TO_EXPLORE => self.options.claude_login.as_ref().and_then(|login| login.limited_until()),
+            _ => None,
+        };
         // Likewise the Claude subscription, as its helper said (TEAM-157): the helper ends with the job.
         let claude_limited = match claude_login {
             Some(Ok(login)) => tokio::task::spawn_blocking(move || login.bridge.finish()).await.ok().flatten(),
@@ -1481,7 +1487,9 @@ impl JobRunner {
             _ => {}
         }
 
-        let limit = paused.map(|until| (until, USAGE_LIMIT_GIVEN_BACK)).or(claude_paused.map(|until| (until, CLAUDE_USAGE_LIMIT_GIVEN_BACK)));
+        let limit = paused
+            .map(|until| (until, USAGE_LIMIT_GIVEN_BACK))
+            .or(claude_paused.or(already_paused).map(|until| (until, CLAUDE_USAGE_LIMIT_GIVEN_BACK)));
 
         self.sweep().await;
         self.send_log(&mut session).await;

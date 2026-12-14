@@ -2508,11 +2508,14 @@ async fn an_exploration_that_hits_the_claude_usage_limit_is_given_back_and_the_s
     assert_eq!(given_back(&hub, cut_short).len(), 1);
     assert!(!login.usable());
 
-    // While paused, an exploration on it is not started (the server would not hand it: a race).
+    // While paused, an exploration on it is not started (the server would not hand it: a race), and it is
+    // given back until the pause ends, as the message says.
+    let until = hub_desktop_core::sign_in_pause::rfc3339(login.limited_until().unwrap());
     assert!(runner.run_next(&mut stopped).await.unwrap());
-    let refused = hub.job(cut_short);
-    assert_eq!(refused["state"], "failed");
-    assert_eq!(refused["error"], hub_desktop_core::claude_login::LIMITED_TO_EXPLORE);
+    let waiting = hub.job(cut_short);
+    assert_eq!(waiting["state"], "queued", "{waiting:#}");
+    assert_eq!(given_back(&hub, cut_short)[1], json!({ "reason": hub_desktop_core::jobs::CLAUDE_USAGE_LIMIT_GIVEN_BACK, "until": until }));
+    assert!(hub.job_log(cut_short).iter().any(|line| line.contains(hub_desktop_core::claude_login::LIMITED_TO_EXPLORE)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
