@@ -168,6 +168,42 @@ async fn the_desktop_offers_codex_on_the_persons_sign_in_only_while_they_are_sig
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_codex_turn_at_the_usage_limit_pauses_the_sign_in_so_nothing_is_offered_on_it_until_it_resets_or_is_resumed() {
+    let (bench, hub, _repo, _tools) = desktop("codex-limit").await;
+
+    sign_in(&bench).await;
+    assert!(announced(&bench, &hub).await.contains(&"codex-login".to_string()));
+
+    // Codex fails the turn: "You've hit your usage limit … try again at <two hours from now>".
+    let (run_id, id) = delegated(&bench, &hub, "[fake:usage-limit]").await;
+
+    bench.until_state(id, ThreadState::Failed).await;
+
+    let view = bench.desktop.run(|core| Ok(core.codex_sign_in())).await.unwrap();
+    let until = view.limited_until.clone().unwrap_or_else(|| panic!("paused: {view:?} {}", hub.run(run_id)));
+    let ahead = chrono::DateTime::parse_from_rfc3339(&until).unwrap().timestamp() - chrono::Utc::now().timestamp();
+
+    // Still signed in; paused until the time Codex said, read to the minute in the computer's time.
+    assert!(view.signed_in);
+    assert!((7080..=7200).contains(&ahead), "{until} is {ahead} s ahead");
+
+    // The engine is not announced meanwhile, at the next heartbeat already, and the test-job claims name
+    // no exploration on the sign-in and say until when.
+    assert!(!announced(&bench, &hub).await.contains(&"codex-login".to_string()));
+    let identity = bench.desktop.core().job_identity().unwrap();
+    assert!(!identity.codex_sign_in);
+    assert_eq!(identity.codex_limited_until.as_deref(), Some(until.as_str()));
+
+    // "Resume now": offered again at once.
+    let resumed = bench.desktop.run(|core| core.codex_sign_in_resume()).await.unwrap();
+
+    assert!(resumed.signed_in && resumed.limited_until.is_none(), "{resumed:?}");
+    assert!(announced(&bench, &hub).await.contains(&"codex-login".to_string()));
+    let identity = bench.desktop.core().job_identity().unwrap();
+    assert!(identity.codex_sign_in && identity.codex_limited_until.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_thread_on_the_sign_in_gets_the_sign_in_file_alone_owner_only_and_it_is_gone_when_the_turn_ends() {
     let (bench, hub, _repo, _tools) = desktop("codex-thread").await;
 

@@ -20,6 +20,11 @@ codexVersion: string, signedIn: boolean,
  */
 signingIn: boolean, 
 /**
+ * Until when the sign-in is at its ChatGPT usage limit (RFC 3339), while it is (TEAM-156):
+ * meanwhile the runner offers no Codex on it, neither explorations nor threads.
+ */
+limitedUntil: string | null, 
+/**
  * The sign-in page, for when no browser opened by itself.
  */
 url: string | null, 

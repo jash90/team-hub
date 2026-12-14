@@ -25,6 +25,7 @@ pub mod repos_folder;
 pub mod runner;
 pub mod runs;
 pub mod secrets;
+pub mod sign_in_pause;
 pub mod store;
 pub mod suites;
 pub mod threads;

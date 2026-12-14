@@ -160,6 +160,9 @@ pub struct E2eState {
     pub test_file_bytes: BTreeMap<i64, Vec<u8>>,
     /// The test files the runner asked for, as (job id, file id).
     pub test_file_downloads: Vec<(i64, i64)>,
+    /// True: a server from before jobs could be given back (TEAM-156), which answers 404 to
+    /// `POST /jobs/{id}/release`.
+    pub no_release: bool,
 }
 
 fn job_index(state: &HubState, id: i64) -> Option<usize> {
@@ -372,6 +375,59 @@ async fn get_test_file(State(state): Shared, headers: HeaderMap, UrlPath((id, fi
     }
 }
 
+/// `POST /jobs/{id}/release { reason, until? }` (TEAM-156): an exploration on its requester's own sign-in
+/// goes back to the queue, for the same runner, before a report came; the third time it fails.
+async fn release_job(State(state): Shared, headers: HeaderMap, UrlPath(id): UrlPath<i64>, Json(body): Json<Value>) -> Response {
+    let mut state = guard!(state, headers);
+
+    if state.e2e.no_release {
+        return error(StatusCode::NOT_FOUND, "Not found");
+    }
+
+    let Some(index) = job_index(&state, id) else { return error(StatusCode::NOT_FOUND, "No such job") };
+    let job = state.e2e.jobs[index].clone();
+
+    if !matches!(job["state"].as_str(), Some("claimed" | "running")) {
+        return error(StatusCode::CONFLICT, "The job is not held by a runner");
+    }
+
+    if job["kind"] != "explore" || job["modelSource"] != "codex-login" {
+        return error(StatusCode::BAD_REQUEST, "Only an exploration on its requester's own sign-in is given back");
+    }
+
+    if !job["runId"].is_null() {
+        return error(StatusCode::CONFLICT, "The report of this exploration has arrived");
+    }
+
+    if !body["reason"].is_string() || body["until"].as_str().is_some_and(|until| chrono::DateTime::parse_from_rfc3339(until).is_err()) {
+        return error(StatusCode::BAD_REQUEST, "A reason, and until as RFC 3339");
+    }
+
+    state.writes.push(("POST".into(), format!("/jobs/{id}/release"), body.clone()));
+
+    let released = job["releasedCount"].as_i64().unwrap_or(0) + 1;
+    let runner = job["runnerName"].as_str().unwrap_or("its runner").to_string();
+
+    state.e2e.logs.entry(id).or_default().push(format!("[server] Given back by {runner}: {}", body["reason"].as_str().unwrap_or_default()));
+    state.e2e.jobs[index]["releasedCount"] = json!(released);
+
+    if released >= 3 {
+        state.e2e.jobs[index]["state"] = json!("failed");
+        state.e2e.jobs[index]["error"] = body["reason"].clone();
+        state.e2e.jobs[index]["finishedAt"] = json!(NOW);
+    } else {
+        for field in ["runnerName", "runnerId", "startedAt", "step"] {
+            state.e2e.jobs[index][field] = Value::Null;
+        }
+
+        state.e2e.jobs[index]["state"] = json!("queued");
+        state.e2e.jobs[index]["waitingReason"] = body["reason"].clone();
+        state.e2e.jobs[index]["waitingUntil"] = body["until"].clone();
+    }
+
+    Json(state.e2e.jobs[index].clone()).into_response()
+}
+
 async fn finish_job(State(state): Shared, headers: HeaderMap, UrlPath(id): UrlPath<i64>, Json(body): Json<Value>) -> Response {
     let mut state = guard!(state, headers);
     let Some(index) = job_index(&state, id) else { return error(StatusCode::NOT_FOUND, "No such job") };
@@ -571,6 +627,7 @@ pub fn e2e_routes() -> Router<Arc<Mutex<HubState>>> {
         .route("/jobs/{id}", patch(patch_job).get(get_job))
         .route("/jobs/{id}/log", post(job_log))
         .route("/jobs/{id}/finish", post(finish_job))
+        .route("/jobs/{id}/release", post(release_job))
         .route("/jobs/{id}/test-files/{file_id}", axum::routing::get(get_test_file))
         .route("/jobs/{id}/catalog", post(take_list))
         .route("/jobs/{id}/scenarios-report", post(take_scenarios_report))

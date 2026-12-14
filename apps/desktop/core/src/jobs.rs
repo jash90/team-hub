@@ -32,6 +32,7 @@ use crate::recording_compression;
 use crate::runner::say;
 use crate::repos::WorkGit;
 use crate::runs::WorkKeys;
+use crate::sign_in_pause::rfc3339;
 use crate::suites::{self, is_inside_path, shown, Suite};
 use crate::threads::kill_group;
 use crate::video_stash::{self, VideoStash};
@@ -100,6 +101,15 @@ const CODEX_LOGIN_PACKAGES: [&str; 2] = ["ai", "@ai-sdk/openai"];
 const NO_CHATGPT_SAID: &str = "[runner] The suite's e2e has no e2e/oauth/chatgpt, which exploring on a Codex sign-in needs";
 /// Why such an exploration then failed.
 pub const NO_CHATGPT: &str = "Exploring on a Codex sign-in needs an e2e in the suite that has e2e/oauth/chatgpt (0.25 or newer).";
+/// What an exploration's config prints, once, when the Codex sign-in answers that its usage limit is
+/// reached (TEAM-156), followed by when it resets (seconds since the epoch) or "unknown".
+const USAGE_LIMIT_SAID: &str = "[runner] Codex usage limit; resets at ";
+/// e2e's code for an error of the model's provider, which for the ChatGPT usage limit carries the
+/// provider's message alone ("The usage limit has been reached"), with no reset time.
+const PROVIDER_FAILED: &str = "MODEL_PROVIDER_FAILED";
+/// Why an exploration on its requester's Codex sign-in was given back to the queue (TEAM-156).
+pub const USAGE_LIMIT_GIVEN_BACK: &str =
+    "The Codex (ChatGPT) sign-in it explores on reached its usage limit before the exploration could report: it is taken again once the limit resets";
 /// The AI SDK packages an exploration with the organization's model needs: `ai`, which e2e itself
 /// loads for its built-in agent, and the provider package each model is built with
 /// (`JobModel::package`): `@ai-sdk/anthropic` for "messages", `@ai-sdk/openai` for OpenAI (its
@@ -813,10 +823,26 @@ struct Session {
     /// On the desktop app, while the job's main command runs: its videos, kept safe as they are
     /// recorded (TEAM-155).
     stash: Option<VideoStash>,
+    /// `e2e explore` said its model reached the Codex usage limit (TEAM-156): with when it resets
+    /// (seconds since the epoch), when the config could tell.
+    codex_limited: Option<Option<i64>>,
 }
 
 /// A line of e2e's that names an error by its code: `MODEL_UNAVAILABLE: explore runs …`.
 static ERROR_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+: \S").expect("valid regex"));
+
+/// Whether a line `e2e explore` printed says the model reached the Codex usage limit (TEAM-156): the
+/// line the config prints (`USAGE_LIMIT_SAID`), with when it resets when it could tell, or e2e's
+/// `MODEL_PROVIDER_FAILED` line that mentions a usage limit, which never tells.
+fn usage_limit_said(line: &str) -> Option<Option<i64>> {
+    if let Some(at) = line.find(USAGE_LIMIT_SAID) {
+        let told = line[at + USAGE_LIMIT_SAID.len()..].trim();
+
+        return Some(told.split_whitespace().next().and_then(|seconds| seconds.parse::<i64>().ok()).filter(|seconds| *seconds > 0));
+    }
+
+    (line.starts_with(PROVIDER_FAILED) && line.to_lowercase().contains("usage limit")).then_some(None)
+}
 
 impl Session {
     fn push(&mut self, line: &str) {
@@ -852,6 +878,11 @@ impl Session {
 
             if said == BRIEF_NOT_HANDED_SAID {
                 self.brief_dropped = true;
+            }
+
+            if let Some(resets_at) = usage_limit_said(said) {
+                // A time it was told is not forgotten for a line that has none.
+                self.codex_limited = Some(self.codex_limited.flatten().or(resets_at));
             }
         }
 
@@ -1322,6 +1353,7 @@ impl JobRunner {
             repo_suite: false,
             brief_dropped: false,
             stash: None,
+            codex_limited: None,
         };
 
         // The sign-in, whole and its access token alone, is kept from the log: the whole first, which
@@ -1359,17 +1391,64 @@ impl JobRunner {
             session.push(&format!("[runner] {error}"));
         }
 
+        // An exploration on its requester's Codex sign-in that reached the usage limit pauses the
+        // sign-in, whether a report came or not (TEAM-156); the suite's own model reaching a limit of
+        // its own does not. One that did its work without it starts the back-off over.
+        let codex_sign_in = self.options.codex_sign_in.as_ref().filter(|_| job.on_codex_login() && !session.suite_model);
+        let paused = codex_sign_in.and_then(|sign_in| session.codex_limited.map(|resets_at| sign_in.pause_until(resets_at)));
+
+        match (paused, codex_sign_in) {
+            (Some(until), _) => {
+                session.push(&format!(
+                    "[runner] The Codex sign-in reached its usage limit: this computer takes no explorations and no Codex runs on it until {}.",
+                    rfc3339(until)
+                ));
+                self.core.codex_paused();
+            }
+            (None, Some(sign_in)) if outcome.is_ok() => sign_in.worked(),
+            _ => {}
+        }
+
         self.sweep().await;
         self.send_log(&mut session).await;
 
-        let (id, reason) = (job.id, error.clone());
-        let finished = self.api(move |client| client.finish_job(id, reason.as_deref())).await;
+        let id = job.id;
+        // Given back to the queue when no report came and nobody stopped it: it waits for this computer
+        // until the limit resets. A server from before (404), or one that will not take it back,
+        // has it finished as before; the pause stops the next one either way.
+        let given_back = match (paused, &outcome) {
+            (Some(until), Err(Failure::Because(_))) => {
+                let until = rfc3339(until);
 
-        say(&match (&error, finished) {
-            (None, Ok(_)) => format!("Test job {id} is done; its report is on the server."),
-            (Some(error), Ok(_)) => format!("Test job {id} failed: {error}"),
-            (_, Err(unsent)) => format!("Test job {id} ended, but the server could not be told: {unsent}"),
-        });
+                match self.api(move |client| client.release_job(id, USAGE_LIMIT_GIVEN_BACK, Some(&until))).await {
+                    Ok(released) => Some(released),
+                    Err(error) => {
+                        if !error.is_not_found() {
+                            say(&format!("Test job {id} could not be given back to the queue ({error}): it is finished instead."));
+                        }
+
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+
+        if let Some(released) = given_back {
+            say(&match released.state.as_str() {
+                "queued" => format!("Test job {id} is back in the queue: {USAGE_LIMIT_GIVEN_BACK}."),
+                state => format!("Test job {id} was given back and is {state} now."),
+            });
+        } else {
+            let reason = error.clone();
+            let finished = self.api(move |client| client.finish_job(id, reason.as_deref())).await;
+
+            say(&match (&error, finished) {
+                (None, Ok(_)) => format!("Test job {id} is done; its report is on the server."),
+                (Some(error), Ok(_)) => format!("Test job {id} failed: {error}"),
+                (_, Err(unsent)) => format!("Test job {id} ended, but the server could not be told: {unsent}"),
+            });
+        }
 
         let (groups, user) = (session.groups, self.options.user.clone());
         let _ = tokio::task::spawn_blocking(move || {
@@ -2900,6 +2979,95 @@ fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model:
     config
 }
 
+/// What the config of an exploration on a Codex sign-in wraps `chatgpt()`'s model in (TEAM-156): when a
+/// request is answered 429 for the sign-in's usage limit, it prints `USAGE_LIMIT_SAID` once, with when
+/// the limit resets (from the answer's body, else its `x-codex-…-reset-after-seconds` headers) or
+/// "unknown", and the error goes on as it was. The body's fields are read loosely: `resets_at` (seconds
+/// since the epoch, or milliseconds), `resets_in_seconds`, at its top or under `error`. The two methods
+/// are replaced on the model itself, neither a copy nor a `Proxy` of it: the methods on its prototype,
+/// its private fields and the symbols `chatgpt()` sets all still work (a `Proxy` would be `this` to
+/// every other method, which then could not read a private field).
+const USAGE_LIMIT_WATCH: &str = r#"
+// When the sign-in answers that its usage limit is reached, the log is told once when it resets, and the error
+// goes on as it was: the runner then gives the job back and takes nothing on the sign-in until then.
+let usageLimitSaid = false;
+
+function usageLimitReset(error) {
+  const now = Date.now() / 1000;
+  const seen = new Set();
+  const errors = [error];
+
+  while (errors.length > 0) {
+    const current = errors.shift();
+
+    if (current === null || typeof current !== "object" || seen.has(current)) {
+      continue;
+    }
+
+    seen.add(current);
+    errors.push(current.lastError, current.cause, ...(Array.isArray(current.errors) ? current.errors : []));
+
+    const body = typeof current.responseBody === "string" ? current.responseBody : "";
+
+    if (current.statusCode !== 429 || !/usage.?limit/i.test(body + " " + String(current.message))) {
+      continue;
+    }
+
+    let parsed;
+
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      parsed = undefined;
+    }
+
+    const said = (parsed !== null && typeof parsed === "object" ? parsed.error ?? parsed : undefined) ?? {};
+    const ahead = (times) => times.filter((time) => Number.isFinite(time) && time > now);
+    const resetsAt = Number(said.resets_at);
+    const told = ahead([resetsAt > 1e12 ? resetsAt / 1000 : resetsAt, now + Number(said.resets_in_seconds)]);
+    const headers = Object.entries(current.responseHeaders ?? {}).filter(([name]) => /^x-codex-.*reset-after-seconds$/i.test(name));
+    const times = told.length > 0 ? told : ahead(headers.map(([, seconds]) => now + Number(seconds)));
+
+    return times.length > 0 ? String(Math.round(Math.min(...times))) : "unknown";
+  }
+
+  return undefined;
+}
+
+function watchedForUsageLimit(model) {
+  for (const name of ["doGenerate", "doStream"]) {
+    const call = model?.[name];
+
+    if (typeof call !== "function") {
+      continue;
+    }
+
+    async function watched(...args) {
+      try {
+        return await call.apply(this, args);
+      } catch (error) {
+        const reset = usageLimitReset(error);
+
+        if (reset !== undefined && !usageLimitSaid) {
+          usageLimitSaid = true;
+          console.log(USAGE_LIMIT_SAID + reset);
+        }
+
+        throw error;
+      }
+    }
+
+    try {
+      Object.defineProperty(model, name, { configurable: true, writable: true, value: watched });
+    } catch {
+      // A model that cannot be changed is used as it is.
+    }
+  }
+
+  return model;
+}
+"#;
+
 /// The end of `codex_login_explore_config`: `chatgpt(model)` of e2e for a suite that brings no model
 /// (its own model or executor wins, as over the organization's), and what the log is told of it.
 /// Nothing of the sign-in is written: `chatgpt()` reads it from `OAUTH_CREDENTIALS_VARIABLE` and keeps
@@ -2910,6 +3078,7 @@ fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model:
 fn codex_login_model(model: &str, targets: &str) -> String {
     let text = |value: &str| serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string());
     let said = text(&format!("[runner] Model: chatgpt / {model} (your Codex sign-in)"));
+    let watch = USAGE_LIMIT_WATCH.replace("USAGE_LIMIT_SAID", &text(USAGE_LIMIT_SAID));
 
     format!(
         "\n\
@@ -2937,9 +3106,9 @@ fn codex_login_model(model: &str, targets: &str) -> String {
          \x20   throw error;\n\
          \x20 }}\n\
          \n\
-         \x20 return chatgpt({});\n\
+         \x20 return watchedForUsageLimit(await chatgpt({}));\n\
          }}\n\
-         \n\
+         {watch}\n\
          const agents = suiteHasModel ? config.agents : {{ ...config.agents, default: {{ ...own, model: await codexModel() }} }};\n\
          \n\
          // The sign-in's access token is one of the run's secrets, beside the suite's own, so that e2e redacts it\n\
@@ -4190,6 +4359,54 @@ mod tests {
     }
 
     #[test]
+    fn an_exploration_hears_the_codex_usage_limit_from_the_config_or_from_e2es_error_line() {
+        assert_eq!(usage_limit_said("[runner] Codex usage limit; resets at 1797672000"), Some(Some(1_797_672_000)));
+        assert_eq!(usage_limit_said("   [runner] Codex usage limit; resets at unknown"), Some(None));
+        // What e2e says for job 110: the provider's message alone, no time.
+        assert_eq!(usage_limit_said("MODEL_PROVIDER_FAILED: model provider failed: The usage limit has been reached"), Some(None));
+        assert_eq!(usage_limit_said("MODEL_PROVIDER_FAILED: model provider failed: You've hit your Usage Limit"), Some(None));
+        assert_eq!(usage_limit_said("MODEL_PROVIDER_FAILED: model provider failed: HTTP 500"), None);
+        assert_eq!(usage_limit_said("The usage limit has been reached"), None, "not e2e's line, nor the config's");
+
+        let mut session = Session {
+            id: 1,
+            step: "exploring",
+            env: BTreeMap::new(),
+            masked: Vec::new(),
+            deadline: Instant::now(),
+            timeout_minutes: 1,
+            explore_minutes: None,
+            waiting: Vec::new(),
+            groups: Vec::new(),
+            watching: false,
+            said: None,
+            unknown_command: false,
+            unknown_budget: false,
+            no_chatgpt: false,
+            suite_model: false,
+            repo_suite: false,
+            brief_dropped: false,
+            stash: None,
+            codex_limited: None,
+        };
+
+        // Only while the exploration's command runs.
+        session.push("[runner] Codex usage limit; resets at 1797672000");
+        assert_eq!(session.codex_limited, None);
+
+        session.watching = true;
+        session.push("[runner] Codex usage limit; resets at 1797672000");
+        // e2e's line after it tells no time, and does not take the one the config told.
+        session.push("               MODEL_PROVIDER_FAILED: model provider failed: The usage limit has been reached");
+        assert_eq!(session.codex_limited, Some(Some(1_797_672_000)));
+        assert!(session.said.as_deref().is_some_and(|said| said.starts_with("MODEL_PROVIDER_FAILED")));
+
+        session.codex_limited = None;
+        session.push("MODEL_PROVIDER_FAILED: model provider failed: The usage limit has been reached");
+        assert_eq!(session.codex_limited, Some(None));
+    }
+
+    #[test]
     fn an_exploration_without_a_report_says_what_e2e_said() {
         let unavailable = "MODEL_UNAVAILABLE: explore runs the built-in agent, which requires a model, and agents.default has none";
         let mut session = Session {
@@ -4211,6 +4428,7 @@ mod tests {
             repo_suite: false,
             brief_dropped: false,
             stash: None,
+            codex_limited: None,
         };
 
         // Only the command of the exploration is listened to.
@@ -4276,7 +4494,11 @@ mod tests {
         // The suite's own model or executor wins, decided when the config loads, as over the organization's.
         assert!(config.contains("const suiteHasModel = own?.model !== undefined || own?.executor !== undefined;"), "{config}");
         assert!(config.contains("  ({ chatgpt } = await import(\"e2e/oauth/chatgpt\"));\n"), "{config}");
-        assert!(config.contains("  return chatgpt(\"gpt-6.3-astra\");\n"), "{config}");
+        // Its model is watched for the usage limit (TEAM-156), and goes on as it is.
+        assert!(config.contains("  return watchedForUsageLimit(await chatgpt(\"gpt-6.3-astra\"));\n"), "{config}");
+        assert!(config.contains("function watchedForUsageLimit(model) {\n  for (const name of [\"doGenerate\", \"doStream\"]) {\n"), "{config}");
+        assert!(config.contains("          console.log(\"[runner] Codex usage limit; resets at \" + reset);\n"), "{config}");
+        assert!(config.contains("        return await call.apply(this, args);\n") && config.contains("        throw error;\n"), "{config}");
         assert!(config.contains("const agents = suiteHasModel ? config.agents : { ...config.agents, default: { ...own, model: await codexModel() } };"), "{config}");
         assert!(config.contains("\"[runner] Model: the suite's own model\" : \"[runner] Model: chatgpt / gpt-6.3-astra (your Codex sign-in)\""), "{config}");
         // An e2e without `e2e/oauth/chatgpt` says so before the config fails to load.
@@ -4308,7 +4530,7 @@ mod tests {
 
         // With the brief of earlier runs, as any exploration's.
         let briefed = codex_login_explore_config("e2e.config.ts", "http://127.0.0.1:4173", 7, "gpt-6.2-sol", Some("Known steps: sign in"));
-        assert!(briefed.contains("const brief = \"Known steps: sign in\";") && briefed.contains("return chatgpt(\"gpt-6.2-sol\");"), "{briefed}");
+        assert!(briefed.contains("const brief = \"Known steps: sign in\";") && briefed.contains("return watchedForUsageLimit(await chatgpt(\"gpt-6.2-sol\"));"), "{briefed}");
     }
 
     #[test]
@@ -5148,6 +5370,7 @@ mod tests {
             repo_suite: false,
             brief_dropped: false,
             stash: None,
+            codex_limited: None,
         };
 
         session.push("\u{1b}[32m✓\u{1b}[0m signed in with hunter2hunter2");

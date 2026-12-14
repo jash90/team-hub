@@ -89,6 +89,14 @@ if (args[0] === 'explore') {
   }
   // What the runner's config prints when the suite's own model wins.
   if (process.env.SUITE_OWN_MODEL) console.log("[runner] Model: the suite's own model");
+  // The Codex sign-in at its usage limit (TEAM-156): what the runner's config prints with when it resets
+  // (none for "silent", which the config could not tell), then e2e's error line. Without a report, unless
+  // SUITE_USAGE_LIMIT_REPORT, as when the limit came after the exploration's first steps.
+  if (process.env.SUITE_USAGE_LIMIT) {
+    if (process.env.SUITE_USAGE_LIMIT !== 'silent') console.log(`[runner] Codex usage limit; resets at ${process.env.SUITE_USAGE_LIMIT}`);
+    console.log('               MODEL_PROVIDER_FAILED: model provider failed: The usage limit has been reached');
+    if (!process.env.SUITE_USAGE_LIMIT_REPORT) process.exit(1);
+  }
   // What it prints when the suite's agent has an executor of its own and takes no brief (TEAM-29).
   if (process.env.SUITE_OWN_EXECUTOR) console.log("[runner] The suite's agent has an executor of its own, which takes no instructions: it explores without what team-hub knows from earlier explorations");
 }
@@ -2042,6 +2050,22 @@ fn access_token(exp: i64) -> String {
 /// The desktop app's Codex sign-in, as `codex login` leaves it, its access token lasting `minutes`
 /// from now; and a job runner that holds it, as the desktop app's does.
 fn signed_in_runner(bench: &Bench, minutes: i64) -> (hub_desktop_core::jobs::JobRunner, tokio::sync::watch::Sender<bool>, tokio::sync::watch::Receiver<bool>, String) {
+    let (runner, stop, stopped, access, _sign_in) = signed_in_runner_with_sign_in(bench, minutes);
+
+    (runner, stop, stopped, access)
+}
+
+/// `signed_in_runner`, and the sign-in itself.
+fn signed_in_runner_with_sign_in(
+    bench: &Bench,
+    minutes: i64,
+) -> (
+    hub_desktop_core::jobs::JobRunner,
+    tokio::sync::watch::Sender<bool>,
+    tokio::sync::watch::Receiver<bool>,
+    String,
+    std::sync::Arc<hub_desktop_core::codex_login::CodexSignIn>,
+) {
     let sign_in = std::sync::Arc::new(hub_desktop_core::codex_login::CodexSignIn::new(&bench.data.path().join("codex-state"), None));
     let access = access_token(chrono::Utc::now().timestamp() + minutes * 60);
     write(
@@ -2056,10 +2080,10 @@ fn signed_in_runner(bench: &Bench, minutes: i64) -> (hub_desktop_core::jobs::Job
     options.log_every = Duration::from_millis(200);
     options.look_every = Duration::from_millis(200);
     options.idle_every = Duration::from_millis(100);
-    options.codex_sign_in = Some(sign_in);
+    options.codex_sign_in = Some(std::sync::Arc::clone(&sign_in));
     let (stop, stopped) = tokio::sync::watch::channel(false);
 
-    (hub_desktop_core::jobs::JobRunner::new(std::sync::Arc::clone(bench.desktop.core()), options), stop, stopped, access)
+    (hub_desktop_core::jobs::JobRunner::new(std::sync::Arc::clone(bench.desktop.core()), options), stop, stopped, access, sign_in)
 }
 
 /// Queues an exploration on its requester's Codex sign-in, as the server hands it: the model it names,
@@ -2098,7 +2122,7 @@ async fn an_exploration_on_the_requesters_codex_sign_in_hands_its_access_token_t
     assert!(seen["env"].get("TEAM_HUB_MODEL_KEY").is_none(), "no key of the organization's: {seen:#}");
     // chatgpt() of e2e builds the model in the config; nothing of the sign-in is in it.
     let config = seen["config"].as_str().unwrap();
-    assert!(config.contains("await import(\"e2e/oauth/chatgpt\")") && config.contains("return chatgpt(\"gpt-6.2-sol\");"), "{config}");
+    assert!(config.contains("await import(\"e2e/oauth/chatgpt\")") && config.contains("return watchedForUsageLimit(await chatgpt(\"gpt-6.2-sol\"));"), "{config}");
     assert!(!config.contains(&access) && !config.contains("TEAM_HUB_MODEL_KEY") && !config.contains("rt-never-handed"), "{config}");
     assert!(log.iter().any(|line| line.contains("Added ai, @ai-sdk/openai for the model of your Codex sign-in")), "{log:#?}");
 
@@ -2120,7 +2144,7 @@ async fn an_exploration_on_the_requesters_codex_sign_in_hands_its_access_token_t
     assert_eq!(done["state"], "succeeded", "{done:#}");
     let artifacts = hub.artifacts_of(done["runId"].as_i64().unwrap());
     let seen: Value = serde_json::from_slice(&artifacts[&format!("{RESULT}/attempt-1/downloads/env.json")].1).unwrap();
-    assert!(seen["config"].as_str().unwrap().contains("return chatgpt(\"gpt-6.3-astra\");"), "{seen:#}");
+    assert!(seen["config"].as_str().unwrap().contains("return watchedForUsageLimit(await chatgpt(\"gpt-6.3-astra\"));"), "{seen:#}");
 
     // A suite that brings its own model still has the sign-in in its environment (the config decides
     // when it loads which model runs), and the config registers its access token as a secret all the same.
@@ -2181,4 +2205,116 @@ async fn an_exploration_on_a_codex_sign_in_in_a_suite_whose_e2e_has_no_chatgpt_f
     assert_eq!(ended["state"], "failed");
     // Not e2e's error line of the config it could not load.
     assert_eq!(ended["error"], "Exploring on a Codex sign-in needs an e2e in the suite that has e2e/oauth/chatgpt (0.25 or newer).", "{:#?}", hub.job_log(job));
+}
+
+/// The bodies of the job's give-backs (TEAM-156).
+fn given_back(hub: &FakeHub, job: i64) -> Vec<Value> {
+    let path = format!("/jobs/{job}/release");
+
+    hub.state().writes.iter().filter(|(method, to, _)| method == "POST" && *to == path).map(|(_, _, body)| body.clone()).collect()
+}
+
+fn finished(hub: &FakeHub, job: i64) -> usize {
+    let path = format!("/jobs/{job}/finish");
+
+    hub.state().writes.iter().filter(|(method, to, _)| method == "POST" && *to == path).count()
+}
+
+/// How far ahead of now `until` is, in seconds.
+fn ahead(until: i64) -> i64 {
+    until - chrono::Utc::now().timestamp()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_that_hits_the_codex_usage_limit_is_given_back_and_the_sign_in_paused_until_it_resets() {
+    let (bench, hub, _host) = ready("explore-codex-limit", "pass").await;
+    let (runner, _stop, mut stopped, _access, sign_in) = signed_in_runner_with_sign_in(&bench, 600);
+    organization_model(&hub, &bench, "openai");
+    // The config read when the limit resets from ChatGPT's answer.
+    let resets_at = chrono::Utc::now().timestamp() + 5400;
+    hub.state().e2e.settings["env"]["SUITE_USAGE_LIMIT"] = json!(resets_at.to_string());
+    let job = queue_codex_exploration(&hub, None);
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    // Back in the queue, for this computer, until the limit resets; not finished.
+    let back = hub.job(job);
+    let log = hub.job_log(job);
+    let until = hub_desktop_core::sign_in_pause::rfc3339(resets_at);
+    assert_eq!(back["state"], "queued", "{back:#} {log:#?}");
+    assert_eq!(given_back(&hub, job), vec![json!({ "reason": hub_desktop_core::jobs::USAGE_LIMIT_GIVEN_BACK, "until": until })]);
+    assert_eq!(finished(&hub, job), 0);
+    assert!(log.iter().any(|line| line == &format!("[runner] Codex usage limit; resets at {resets_at}")), "{log:#?}");
+    assert!(log.iter().any(|line| line.contains(&format!("takes no explorations and no Codex runs on it until {until}"))), "{log:#?}");
+    // The sign-in is paused until then, kept for the app started again; still signed in.
+    assert_eq!(sign_in.limited_until(), Some(resets_at));
+    assert!(!sign_in.usable() && sign_in.signed_in());
+    let again = hub_desktop_core::codex_login::CodexSignIn::new(&bench.data.path().join("codex-state"), None);
+    assert_eq!(again.limited_until(), Some(resets_at));
+
+    // Resumed by hand, it is taken again, and its sign-in says no time: an hour's back-off.
+    sign_in.resume();
+    hub.state().e2e.settings["env"]["SUITE_USAGE_LIMIT"] = json!("silent");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert_eq!(hub.job(job)["state"], "queued");
+    assert_eq!(hub.job(job)["releasedCount"], 2);
+    let paused = sign_in.limited_until().unwrap();
+    assert!((3540..=3600).contains(&ahead(paused)), "{}", ahead(paused));
+    assert_eq!(given_back(&hub, job)[1]["until"], hub_desktop_core::sign_in_pause::rfc3339(paused));
+
+    // Again without a time: two hours; and the third give-back fails the job, with why.
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    let ended = hub.job(job);
+    assert_eq!(ended["state"], "failed", "{ended:#}");
+    assert_eq!(ended["error"], hub_desktop_core::jobs::USAGE_LIMIT_GIVEN_BACK);
+    assert_eq!(finished(&hub, job), 0);
+    let paused = sign_in.limited_until().unwrap();
+    assert!((7140..=7200).contains(&ahead(paused)), "{}", ahead(paused));
+
+    // An exploration on the organization's key never pauses the sign-in, whatever its model says.
+    sign_in.resume();
+    hub.state().e2e.model = Value::Null;
+    let org = hub.queue_explore_job("Explore the cart", "http://127.0.0.1:4173", "on");
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    assert_eq!(hub.job(org)["state"], "failed");
+    assert!(given_back(&hub, org).is_empty() && sign_in.usable());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_that_hits_the_codex_usage_limit_on_an_older_server_fails_as_before_and_still_pauses() {
+    let (bench, hub, _host) = ready("explore-codex-limit-old", "pass").await;
+    let (runner, _stop, mut stopped, _access, sign_in) = signed_in_runner_with_sign_in(&bench, 600);
+    organization_model(&hub, &bench, "openai");
+    hub.state().e2e.no_release = true;
+    // e2e's line alone, as in job 110: no reset time.
+    hub.state().e2e.settings["env"]["SUITE_USAGE_LIMIT"] = json!("silent");
+    let job = queue_codex_exploration(&hub, None);
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    let ended = hub.job(job);
+    assert_eq!(ended["state"], "failed", "{ended:#}");
+    assert!(ended["error"].as_str().unwrap().ends_with("MODEL_PROVIDER_FAILED: model provider failed: The usage limit has been reached"), "{ended:#}");
+    assert_eq!(finished(&hub, job), 1);
+    let paused = sign_in.limited_until().expect("paused all the same");
+    assert!((3540..=3600).contains(&ahead(paused)), "{}", ahead(paused));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exploration_whose_report_came_before_the_codex_usage_limit_sends_it_and_still_pauses() {
+    let (bench, hub, _host) = ready("explore-codex-limit-report", "pass").await;
+    let (runner, _stop, mut stopped, _access, sign_in) = signed_in_runner_with_sign_in(&bench, 600);
+    organization_model(&hub, &bench, "openai");
+    hub.state().e2e.settings["env"]["SUITE_USAGE_LIMIT"] = json!("silent");
+    hub.state().e2e.settings["env"]["SUITE_USAGE_LIMIT_REPORT"] = json!("1");
+    let job = queue_codex_exploration(&hub, None);
+
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+
+    // Its report is what it found: the job ends with it, and is not given back.
+    let done = hub.job(job);
+    assert_eq!(done["state"], "succeeded", "{done:#}");
+    assert!(done["runId"].is_i64());
+    assert!(given_back(&hub, job).is_empty());
+    assert!(sign_in.limited_until().is_some() && !sign_in.usable());
 }

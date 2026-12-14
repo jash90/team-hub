@@ -769,6 +769,29 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   the app's state readable, so a job's code can also read the sign-in file itself,
   `<state>/codex-login/auth.json`, refresh token included; this was so of every desktop test job
   before TEAM-134.
+
+  When the sign-in reaches its ChatGPT usage limit (TEAM-156), the desktop app pauses it, and gives
+  the job back when no report came. The config wraps `doGenerate` and `doStream` of the model of
+  `chatgpt(model)`, on the model itself (no copy and no `Proxy`, so that its other methods, private
+  fields and the symbols `chatgpt()` sets still work): an error answered 429 whose body mentions a
+  usage limit makes it print, once per process, `[runner] Codex usage limit; resets at <seconds since
+  the epoch, or unknown>`, and the error goes on as it was. The time comes from the body's `resets_at` or `resets_in_seconds` (at its top or under
+  `error`), else from `x-codex-…-reset-after-seconds` headers: these names are read loosely and are not
+  verified against a real answer yet. The runner also takes e2e's `MODEL_PROVIDER_FAILED` line that
+  mentions a usage limit, which carries no time (e2e passes on the provider's message alone). The
+  sign-in is paused until the reset; when the time is unknown, in the past or more than a week away,
+  for an hour, then two, then four for each limit in a row without one (work done without the limit
+  starts that over). Without a report the job goes back to the queue (`POST /jobs/{id}/release`,
+  "Jobs, for runners", with that time as `until`); a server from before (404), or one that will not
+  take it back, has it finished with the reason, as before. A report that came is sent as usual, and
+  the job ends with what it found. Either way, until then the app names no `"explore-codex-login"`,
+  says until when in its claims (`codexLimitedUntil`), announces no `codex-login` engine (at once,
+  not at the next heartbeat), and Settings → Codex says "Usage limit reached: explorations and Codex
+  threads resume at <time>" with "Resume now". The pause is kept in
+  `<state>/codex-login/limited-until`, so the app started again keeps it; signing out or in again
+  ends it. A Codex thread whose turn fails for the limit ("try again at Dec 19th, 2026 9:20 AM", read
+  in the computer's time) pauses the same sign-in. A suite's own model at a limit of its own pauses
+  nothing.
 - **The report** is `.e2e/report.json`, sent with `POST /projects/{key}/runs?job={id}` as for a run.
   Its one result is under the virtual file `explore`, titled by the goal, and its files (the
   recording, a finding's screenshot) are uploaded as for a run, so the session view shows it; it is

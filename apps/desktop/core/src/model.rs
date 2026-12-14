@@ -208,6 +208,9 @@ shared!(
         pub signed_in: bool,
         /// `codex login` is under way: the browser shows its sign-in page.
         pub signing_in: bool,
+        /// Until when the sign-in is at its ChatGPT usage limit (RFC 3339), while it is (TEAM-156):
+        /// meanwhile the runner offers no Codex on it, neither explorations nor threads.
+        pub limited_until: Option<String>,
         /// The sign-in page, for when no browser opened by itself.
         pub url: Option<String>,
         /// Why the last sign-in did not go through.
