@@ -1443,6 +1443,7 @@ pub fn known(connection: &Connection, user: &AuthUser, now: DateTime<Utc>) -> Ap
                         .iter()
                         .flat_map(|entry| entry.providers.iter().map(move |provider| pair_text((entry.engine, *provider))))
                         .collect(),
+                    codex_limited_until: None,
                 }],
                 id: runner.id,
                 name: runner.name,

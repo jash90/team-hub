@@ -73,6 +73,18 @@ const BAD_CODEX_MODEL: &str =
     "A Codex model is named like gpt-6.3-astra: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter";
 const SCHEDULED_ON_CODEX_LOGIN: &str =
     "A scheduled exploration runs on the organization's key: an exploration on your Codex sign-in is started by you, on your desktop app";
+/// `model_source` of an exploration on its requester's own Claude subscription (design-076 §4): not
+/// taken yet when a job is asked for, but a job on it is given back like one on Codex.
+const CLAUDE_LOGIN: &str = "claude-login";
+/// The give-back (TEAM-156) that fails a job instead of queueing it again, the third: a sign-in whose
+/// limit keeps coming back does not hold the job forever.
+const MAX_RELEASES: i64 = 3;
+const NOT_RELEASABLE: &str =
+    "Only an exploration on its requester's own sign-in is given back: any other job is finished, with the reason when it failed";
+const NOT_HELD: &str = "Only a job a runner has claimed is given back";
+const RELEASED_WITH_REPORT: &str = "The report of this exploration has arrived: finish the job instead of giving it back";
+const NO_RELEASE_REASON: &str = "\"reason\" is required: why the runner gives the job back";
+const BAD_RELEASE_UNTIL: &str = "\"until\" is a time like 2026-12-19T09:20:00Z: when the job can be taken again";
 const JOBS_SHOWN: i64 = 20;
 const MAX_JOBS_SHOWN: i64 = 100;
 
@@ -86,6 +98,7 @@ pub fn routes() -> Router<App> {
         .route("/jobs/{id}/cancel", post(cancel_job))
         .route("/jobs/{id}/log", post(append_log))
         .route("/jobs/{id}/finish", post(finish_job))
+        .route("/jobs/{id}/release", post(release_job))
 }
 
 /// What somebody asks for when they queue a job; what is left out comes from the project's settings.
@@ -136,7 +149,8 @@ pub struct NewJob {
 const JOB_COLUMNS: &str =
     "j.id, p.key, j.state, j.repo, j.git_ref, j.commit_sha, j.filter, j.video, j.trace, j.requested_by, j.runner_name, j.run_id,
     j.error, j.cancel_requested, j.step, j.created_at, j.started_at, j.finished_at, j.on_runner, j.on_runner_name, j.kind, j.branch, j.suite, j.goal, j.app_url,
-    j.model, j.model_provider, j.session, j.source_run_id, j.pull_request_url, j.max_steps, j.timeout_ms, j.model_source";
+    j.model, j.model_provider, j.session, j.source_run_id, j.pull_request_url, j.max_steps, j.timeout_ms, j.model_source,
+    j.released_count, j.waiting_reason, j.waiting_until";
 
 fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
     let state: String = row.get(2)?;
@@ -175,6 +189,9 @@ fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
         finished_at: row.get(17)?,
         source_run_id: row.get(28)?,
         pull_request_url: row.get(29)?,
+        released_count: row.get(33)?,
+        waiting_reason: row.get(34)?,
+        waiting_until: row.get(35)?,
     })
 }
 
@@ -190,7 +207,7 @@ pub(crate) fn held(connection: &Connection, id: Id) -> ApiResult<Held> {
         connection,
         &format!("SELECT {JOB_COLUMNS}, j.project_id, j.runner_user_id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE j.id = ?1"),
         [id],
-        |row| Ok(Held { job: map_job(row)?, project_id: row.get(33)?, runner_user_id: row.get(34)? }),
+        |row| Ok(Held { job: map_job(row)?, project_id: row.get(36)?, runner_user_id: row.get(37)? }),
     )?
     .ok_or_else(|| ApiError::not_found("Job"))
 }
@@ -761,6 +778,10 @@ struct Claim {
     /// the suite, and is never handed a list job, which it would take for a run of everything.
     #[serde(default)]
     kinds: Option<Vec<String>>,
+    /// Until when the desktop app's Codex (ChatGPT) sign-in is at its usage limit (TEAM-156, RFC 3339):
+    /// meanwhile it names no "explore-codex-login", and explorations sent to it on that sign-in wait.
+    #[serde(default)]
+    codex_limited_until: Option<String>,
 }
 
 /// What a runner is handed with a job: how to run the suite, secret values included, and the
@@ -1025,6 +1046,7 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             shared: claim.shared,
             version: tidy(claim.version.as_deref(), 100).unwrap_or_default(),
             kinds: runners::kinds_or_run(claim.kinds.clone()),
+            codex_limited_until: runners::limited_until(claim.codex_limited_until.as_deref()),
         };
 
         let claimed = app.write(user.actor(), |tx| {
@@ -1033,7 +1055,8 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             let Some((id, project_id)) = next_for(tx, &user, &runner)? else { return Ok(None) };
 
             tx.execute(
-                "UPDATE e2e_job SET state = 'claimed', runner_id = ?1, runner_name = ?2, runner_user_id = ?3, started_at = ?4, heard_at = ?4 WHERE id = ?5",
+                "UPDATE e2e_job SET state = 'claimed', runner_id = ?1, runner_name = ?2, runner_user_id = ?3, started_at = ?4, heard_at = ?4,
+                 waiting_reason = NULL, waiting_until = NULL WHERE id = ?5",
                 (&runner.id, &runner.name, user.id, &tx.now, id),
             )?;
             announce(tx, project_id, id, E2eJobState::Claimed)?;
@@ -1459,6 +1482,94 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
         .await?;
 
     Ok(Json(job))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Release {
+    /// Why the runner gives the job back, as the job's page shows it while it waits.
+    reason: Option<String>,
+    /// When it may be taken again (RFC 3339), when the runner knows.
+    until: Option<String>,
+}
+
+/// Whether an exploration runs on its requester's own sign-in, which only their desktop app holds: on
+/// Codex (TEAM-134) or on a Claude subscription. Nothing of the organization's went with it, so giving
+/// it back charges nothing and hands no key again (`charge_unreported`, `hand_model`).
+fn on_a_sign_in(job: &E2eJob) -> bool {
+    job.kind == E2eJobKind::Explore && matches!(job.model_source.as_deref(), Some(CODEX_LOGIN | CLAUDE_LOGIN))
+}
+
+/// The runner gives back an exploration on its requester's own sign-in that the sign-in cannot carry
+/// out now (TEAM-156): its usage limit was reached before a report came. The job is queued again for the
+/// same runner, with the same model, and waits there; the third time it fails instead. Only the runner
+/// that claimed it may, and never once its report has arrived: that exploration is finished.
+async fn release_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, body: Option<Json<Release>>) -> Reply<E2eJob> {
+    let Json(release) = body.unwrap_or_default();
+
+    app.run(move |app| {
+        app.write(user.actor(), |tx| {
+            let held = for_its_runner(tx, &user, id)?;
+            still_open(&held)?;
+
+            if !matches!(held.job.state, E2eJobState::Claimed | E2eJobState::Running) {
+                return Err(ApiError::conflict(NOT_HELD));
+            }
+
+            if !on_a_sign_in(&held.job) {
+                return Err(ApiError::bad_request(NOT_RELEASABLE));
+            }
+
+            if held.job.run_id.is_some() {
+                return Err(ApiError::conflict(RELEASED_WITH_REPORT));
+            }
+
+            let reason = tidy(release.reason.as_deref(), 4000).ok_or_else(|| ApiError::bad_request(NO_RELEASE_REASON))?;
+            let until = match tidy(release.until.as_deref(), 100) {
+                None => None,
+                Some(text) => Some(
+                    DateTime::parse_from_rfc3339(&text)
+                        .map_err(|_| ApiError::bad_request(BAD_RELEASE_UNTIL))?
+                        .with_timezone(&Utc)
+                        .to_rfc3339_opts(SecondsFormat::Millis, true),
+                ),
+            };
+
+            // Somebody asked to stop it: it ends, as it would at the runner's next write.
+            if held.job.cancel_requested {
+                end(tx, &held, E2eJobState::Cancelled, None)?;
+
+                return job_by_id(tx, id);
+            }
+
+            let runner = held.job.runner_name.clone().unwrap_or_else(|| "its runner".to_string());
+            add_lines(tx, id, &[format!("[server] Given back by {runner}: {reason}")])?;
+            announce_log(tx, id)?;
+
+            let released = held.job.released_count + 1;
+
+            if released >= MAX_RELEASES {
+                tx.execute("UPDATE e2e_job SET released_count = ?1 WHERE id = ?2", (released, id))?;
+                end(tx, &held, E2eJobState::Failed, Some(&reason))?;
+
+                return job_by_id(tx, id);
+            }
+
+            // Back in the queue as it was asked for: sent to the same runner (`on_runner`), on the same
+            // sign-in and model. What the claim set goes; the next claim makes the brief anew and adds the
+            // hint about the file chooser to the goal it hands on, which the job keeps as typed.
+            tx.execute(
+                "UPDATE e2e_job SET state = 'queued', runner_id = NULL, runner_name = NULL, runner_user_id = NULL, started_at = NULL, heard_at = NULL,
+                 step = NULL, brief = NULL, released_count = ?1, waiting_reason = ?2, waiting_until = ?3 WHERE id = ?4",
+                (released, &reason, &until, id),
+            )?;
+            announce(tx, held.project_id, id, E2eJobState::Queued)?;
+
+            job_by_id(tx, id)
+        })
+    })
+    .await
+    .map(Json)
 }
 
 /// What kind of job `id` is, when there is one.

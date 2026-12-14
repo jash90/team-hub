@@ -777,6 +777,15 @@ export const exact: Record<string, string> = {
     "Model Codex ma nazwę taką jak gpt-6.3-astra: małe litery, cyfry, '.' i '-', najwyżej 64 znaki, zaczynającą się od litery",
   "A scheduled exploration runs on the organization's key: an exploration on your Codex sign-in is started by you, on your desktop app":
     'Zaplanowana eksploracja działa na kluczu organizacji: eksplorację na swoim logowaniu do Codex uruchamiasz osobiście, w swojej aplikacji desktopowej',
+  // A runner gives back an exploration its sign-in cannot carry out now (TEAM-156).
+  "Only an exploration on its requester's own sign-in is given back: any other job is finished, with the reason when it failed":
+    'Oddać można tylko eksplorację na własnym logowaniu osoby, która ją zleciła: każde inne zadanie się kończy, z powodem, gdy się nie udało',
+  'Only a job a runner has claimed is given back': 'Oddać można tylko zadanie podjęte przez runner',
+  'The report of this exploration has arrived: finish the job instead of giving it back':
+    'Raport tej eksploracji już dotarł: zakończ zadanie zamiast je oddawać',
+  '"reason" is required: why the runner gives the job back': 'Pole „reason” jest wymagane: dlaczego runner oddaje zadanie',
+  '"until" is a time like 2026-12-19T09:20:00Z: when the job can be taken again':
+    'Pole „until” to czas w rodzaju 2026-12-19T09:20:00Z: kiedy zadanie można podjąć ponownie',
   // ... and what the runner says when it cannot explore on it (apps/desktop/core).
   "This computer is not signed in to Codex: sign in under Settings → Codex in the desktop app, then start the exploration again, or start it on the organization's key.":
     'Ten komputer nie jest zalogowany do Codex: zaloguj się w Ustawienia → Codex w aplikacji desktopowej i uruchom eksplorację ponownie albo uruchom ją na kluczu organizacji.',

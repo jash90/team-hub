@@ -35,6 +35,9 @@ pub struct RunnerWork {
     /// What it carries the work out with, as `engine/provider` pairs (agent runs, TEAM-39); empty
     /// for work that has no engines.
     pub engines: Vec<String>,
+    /// Until when its Codex (ChatGPT) sign-in is at its usage limit (test jobs, TEAM-156), shown only
+    /// to the runner's own person while it is ahead; none otherwise, and for other work.
+    pub codex_limited_until: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -133,6 +136,7 @@ mod tests {
                 last_seen_at: seen.into(),
                 active: vec![],
                 engines: vec![],
+                codex_limited_until: None,
             }],
         }
     }

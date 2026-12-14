@@ -20,10 +20,11 @@ import type { Runner } from '@/bindings/Runner.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Button, Dialog, Field, SkeletonRows, useBusy } from '@/components/ui.tsx';
 import { hereRunner } from '@/desktop.ts';
-import { t } from '@/i18n/index.ts';
+import { currentLanguage, t } from '@/i18n/index.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
 
+import { runnerCodexLimit, untilText } from './job-list.ts';
 import { RunnerLine, canEdit, useTestRunners } from './jobs.tsx';
 import { BASE, jobPath } from './shared.tsx';
 
@@ -53,14 +54,17 @@ export const CODEX_MODELS = ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'g
  * Whether a runner is the person's own desktop app and holds their Codex sign-in: somebody's computer
  * of theirs, not shared, whose agent work announces Codex on the sign-in (`codex-login`), which the app
  * does only while it is signed in. The agents run picker's rule for `codex-login` (`onOwnSignIn`).
+ * While the sign-in is at its usage limit the app announces no `codex-login`, but its test work says
+ * until when (TEAM-156): it still holds the sign-in, and an exploration sent to it waits.
  */
-export function codexSignedIn(runner: Runner | null, userId: number): boolean {
+export function codexSignedIn(runner: Runner | null, userId: number, now: number = Date.now()): boolean {
   return (
     runner !== null &&
     runner.interactive &&
     !runner.shared &&
     runner.userId === userId &&
-    runner.work.some((work) => work.module === 'agents' && work.engines.some((engine) => engine === 'codex-login' || engine.startsWith('codex-login/')))
+    (runner.work.some((work) => work.module === 'agents' && work.engines.some((engine) => engine === 'codex-login' || engine.startsWith('codex-login/'))) ||
+      runnerCodexLimit(runner, now) !== null)
   );
 }
 
@@ -423,6 +427,8 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
   // Only on the person's own desktop app signed in to Codex: picking another runner, or the queue, ends it.
   const codexOffered = codexSignedIn(pinned, user.id);
   const codexLogin = codexOffered && onCodexLogin;
+  // Its sign-in at its usage limit (TEAM-156): the job is taken, and waits until then.
+  const codexLimit = codexLogin ? runnerCodexLimit(pinned, Date.now()) : null;
   // The organization's key, its owner's switch and its monthly cap have nothing to do with the sign-in.
   const warning = agents.data === undefined || codexLogin ? null : modelWarning(agents.data);
   // With the organization's model ready to hand on, the one warning left is a spent budget.
@@ -498,6 +504,14 @@ function ExploreDialog({ project, settings, onClose }: { project: Project; setti
               setCodexModel(typed);
             }}
           />
+        )}
+        {codexLimit !== null && (
+          <p className="e2e-hold">
+            <Icon name="clock" size={14} />
+            {t('Your Codex sign-in has reached its usage limit: the exploration waits until {time}, then your desktop app takes it.', {
+              time: untilText(codexLimit, Date.now(), currentLanguage() === 'pl' ? 'pl-PL' : 'en-GB'),
+            })}
+          </p>
         )}
         {!codexLogin && orgModel && orgModel.models.length > 0 && (
           <Field label={t('Model')} hint={t('{provider}, with the organization’s key. A model your suite sets itself is used instead.', { provider: orgModel.provider })}>

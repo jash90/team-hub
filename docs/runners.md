@@ -57,7 +57,10 @@ Test jobs follow the same rule (TEAM-134): while it is signed in to Codex, the d
 exploration its own person asked for on it (`modelSource: "codex-login"`, docs/e2e-jobs.md →
 "Exploring the app"). Such an exploration must be sent to the requester's own desktop app by name, and
 the server hands it to nobody else: not to somebody else's computer, a service of the requester's, or
-the team's runner. The app hands `e2e explore` the sign-in's access token alone, never its refresh
+the team's runner. While the sign-in is at its ChatGPT usage limit (TEAM-156) the app withholds
+`"explore-codex-login"`, and the `codex-login` engine of agent runs, and says until when (`codexLimitedUntil` of its claims): the explorations sent to
+it wait, a new one is still taken and waits too, and one that hit the limit before its report came is
+given back to the queue (`POST /jobs/{id}/release`, docs/e2e-jobs.md → "Jobs, for runners"). The app hands `e2e explore` the sign-in's access token alone, never its refresh
 token, in that process's environment only; nothing of the organization's (its key, its cap) is used.
 That holds for what the app hands: outside the Linux sandbox (macOS, Windows, Linux without bwrap) a
 test job runs as the person's own user with the app's state readable, so the job's code can read the

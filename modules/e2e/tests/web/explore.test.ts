@@ -1041,7 +1041,7 @@ test('the report shows what the agent was handed of earlier runs, folded, and no
 // ---------- an exploration on the person's own Codex (ChatGPT) sign-in (TEAM-134) ----------
 
 test('the Codex sign-in is offered only for the person’s own desktop app whose agent work announces it', () => {
-  const runner = (fields: { userId?: number; interactive?: boolean; shared?: boolean; engines?: string[]; module?: string }): Runner =>
+  const runner = (fields: { userId?: number; interactive?: boolean; shared?: boolean; engines?: string[]; module?: string; limitedUntil?: string }): Runner =>
     ({
       id: 'darias-laptop',
       name: 'Daria’s laptop',
@@ -1052,7 +1052,17 @@ test('the Codex sign-in is offered only for the person’s own desktop app whose
       lastSeenAt: '2026-12-12T10:00:00Z',
       version: '0.7.4',
       work: [
-        { module: 'e2e', what: ['tests', 'explorations'], projects: null, pinnedOnly: true, online: true, lastSeenAt: '2026-12-12T10:00:00Z', active: [], engines: [] },
+        {
+          module: 'e2e',
+          what: ['tests', 'explorations'],
+          projects: null,
+          pinnedOnly: true,
+          online: true,
+          lastSeenAt: '2026-12-12T10:00:00Z',
+          active: [],
+          engines: [],
+          codexLimitedUntil: fields.limitedUntil ?? null,
+        },
         {
           module: fields.module ?? 'agents',
           what: ['implement'],
@@ -1062,6 +1072,7 @@ test('the Codex sign-in is offered only for the person’s own desktop app whose
           lastSeenAt: '2026-12-12T10:00:00Z',
           active: [],
           engines: fields.engines ?? ['claude-code/anthropic', 'codex-login/openai'],
+          codexLimitedUntil: null,
         },
       ],
     }) as Runner;
@@ -1076,6 +1087,21 @@ test('the Codex sign-in is offered only for the person’s own desktop app whose
   // Only the agent work's engines count; the queue (no runner) offers nothing.
   assert.equal(codexSignedIn(runner({ module: 'e2e' }), 1), false);
   assert.equal(codexSignedIn(null, 1), false);
+
+  // At its usage limit the app announces no codex-login, but its test work says until when (TEAM-156):
+  // the sign-in is still offered, and the exploration waits; once that time has passed, it is not.
+  const now = Date.parse('2026-12-14T10:00:00Z');
+  const signedOut = ['claude-code/anthropic', 'codex/openai'];
+  assert.equal(codexSignedIn(runner({ engines: signedOut, limitedUntil: '2026-12-14T11:20:00.000Z' }), 1, now), true);
+  assert.equal(codexSignedIn(runner({ engines: signedOut, limitedUntil: '2026-12-14T09:20:00.000Z' }), 1, now), false);
+  assert.equal(codexSignedIn(runner({ engines: signedOut, limitedUntil: '2026-12-14T11:20:00.000Z', userId: 2 }), 1, now), false);
+  assert.equal(codexSignedIn(runner({ engines: signedOut, limitedUntil: '2026-12-14T11:20:00.000Z', shared: true }), 1, now), false);
+
+  // The dialog says so while the sign-in is picked.
+  const dialog = readFileSync(new URL('../../web/explore-dialog.tsx', import.meta.url), 'utf8');
+  assert.match(dialog, /const codexLimit = codexLogin \? runnerCodexLimit\(pinned, Date\.now\(\)\) : null;/);
+  assert.match(dialog, /\{codexLimit !== null && \(/);
+  assert.equal(polish['Your Codex sign-in has reached its usage limit: the exploration waits until {time}, then your desktop app takes it.'] !== undefined, true);
 });
 
 test('an exploration on the Codex sign-in posts where its model comes from and the Codex model, and nothing of it otherwise', () => {

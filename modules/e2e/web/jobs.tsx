@@ -17,7 +17,7 @@ import { useProject, useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { modelFact, timeLimitFact } from './exploration.ts';
 import { BackIcon } from './icons.tsx';
-import { jobList, jobPage } from './job-list.ts';
+import { codexLimitOf, jobList, jobPage, untilText } from './job-list.ts';
 import { ScenarioFacts } from './scenarios.tsx';
 import { BASE, Origin, duration, jobPath, runPath } from './shared.tsx';
 
@@ -170,18 +170,29 @@ export async function cancel(job: E2eJob): Promise<void> {
 
 // ---------- the project's jobs ----------
 
-/** For whom a job that was sent to one runner waits, and whether that runner is there. */
+/** The locale a time is written in: the interface's language. */
+function locale(): string {
+  return currentLanguage() === 'pl' ? 'pl-PL' : 'en-GB';
+}
+
+/**
+ * For whom a job that was sent to one runner waits, whether that runner is there, and, for an
+ * exploration on the Codex sign-in, until when the sign-in is at its usage limit (TEAM-156).
+ */
 function WaitsFor({ job, runners }: { job: E2eJob; runners: Runner[] | undefined }) {
   if (job.state !== 'queued' || job.onRunner === null) {
     return null;
   }
 
   const connected = runners?.find((runner) => runner.id === job.onRunner)?.online ?? false;
+  const now = Date.now();
+  const limited = codexLimitOf(job, runners, now);
 
   return (
     <span className={connected || !runners ? 'e2e-job-waits' : 'e2e-job-waits e2e-job-waits-off'}>
       {t('waits for {name}', { name: job.onRunnerName ?? job.onRunner })}
       {runners && !connected && ` · ${t('not connected')}`}
+      {limited !== null && ` · ${t('Codex usage limit until {time}', { time: untilText(limited, now, locale()) })}`}
     </span>
   );
 }
@@ -494,6 +505,12 @@ export function JobView({ id }: { id: number }) {
         <p className="e2e-hold">
           <Icon name="clock" size={14} />
           {job.onRunner === null ? t('The job waits for a runner to take it.') : <WaitsFor job={job} runners={runners.data} />}
+        </p>
+      )}
+      {job.state === 'queued' && job.waitingReason !== null && (
+        <p className="e2e-hold">
+          <Icon name="alert" size={14} />
+          {t('Its runner gave it back: {reason}', { reason: translateServer(job.waitingReason) })}
         </p>
       )}
       <Steps job={job} />

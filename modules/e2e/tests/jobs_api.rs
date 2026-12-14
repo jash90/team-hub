@@ -545,6 +545,40 @@ async fn cancelling_ends_a_queued_job_at_once_and_a_running_one_when_its_runner_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_runner_gives_back_only_an_exploration_on_a_sign_in_which_goes_back_to_the_queue() {
+    let hub = hub().await;
+    let Hub { app, admin, dev, runner, .. } = &hub;
+    let reason = json!({ "reason": "The usage limit has been reached", "until": "2026-12-19T08:20:00Z" });
+
+    // A run of the suite has nothing to wait for: it is finished, as every job was before.
+    let run = claimed_job(&hub).await;
+    let (status, message) = runner.refused(Method::POST, &format!("/jobs/{run}/release"), Some(reason.clone())).await;
+    assert_eq!(
+        (status, message.as_str()),
+        (StatusCode::BAD_REQUEST, "Only an exploration on its requester's own sign-in is given back: any other job is finished, with the reason when it failed")
+    );
+    assert_eq!(runner.refused(Method::POST, "/jobs/9999/release", Some(reason.clone())).await.0, StatusCode::NOT_FOUND);
+
+    // An exploration on its requester's Codex sign-in, as the desktop app it was sent to holds it.
+    app.db.write(|tx| Ok(tx.execute("UPDATE e2e_job SET kind = 'explore', model_source = 'codex-login', on_runner = 'runner-1' WHERE id = ?1", [run])?)).unwrap();
+    for other in [dev, admin] {
+        assert_eq!(other.refused(Method::POST, &format!("/jobs/{run}/release"), Some(reason.clone())).await.0, StatusCode::FORBIDDEN);
+    }
+
+    let before = job_events(app).len();
+    let given = runner.post(&format!("/jobs/{run}/release"), reason.clone()).await;
+    assert_eq!(
+        (given["state"].as_str(), given["onRunner"].as_str(), given["runnerName"].clone(), given["releasedCount"].clone(), given["waitingUntil"].as_str()),
+        (Some("queued"), Some("runner-1"), Value::Null, json!(1), Some("2026-12-19T08:20:00.000Z"))
+    );
+    assert_eq!(job_events(app)[before..], ["e2e.job.log", "e2e.job"]);
+    assert_eq!(dev.get(&format!("/jobs/{run}")).await["log"][0]["text"], "[server] Given back by Cloud runner: The usage limit has been reached");
+
+    // Back in the queue, it is no longer the runner's to give back until it claims it again.
+    assert_eq!(runner.refused(Method::POST, &format!("/jobs/{run}/release"), Some(reason)).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_job_whose_runner_went_quiet_fails() {
     let hub = hub().await;
     let Hub { app, dev, runner, viewer, .. } = &hub;

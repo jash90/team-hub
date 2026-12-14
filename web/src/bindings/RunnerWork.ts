@@ -25,4 +25,9 @@ pinnedOnly: boolean, online: boolean, lastSeenAt: string, active: Array<RunnerAc
  * What it carries the work out with, as `engine/provider` pairs (agent runs, TEAM-39); empty
  * for work that has no engines.
  */
-engines: Array<string>, };
+engines: Array<string>, 
+/**
+ * Until when its Codex (ChatGPT) sign-in is at its usage limit (test jobs, TEAM-156), shown only
+ * to the runner's own person while it is ahead; none otherwise, and for other work.
+ */
+codexLimitedUntil: string | null, };
