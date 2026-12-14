@@ -190,6 +190,8 @@ pub const COMMANDS: [&str; 50] = [
     "codex_sign_in_cancel",
     "codex_sign_out",
     "codex_sign_in_resume",
+    "claude_login",
+    "claude_login_resume",
     "settings",
     "save_settings",
     "models",
@@ -279,6 +281,8 @@ async fn dispatch(desktop: &Desktop, command: &str, args: Value) -> CoreResult<V
         "codex_sign_in_cancel" => desktop.run(|core| answer(core.codex_sign_in_cancel())).await,
         "codex_sign_out" => desktop.run(|core| answer(core.codex_sign_out())).await,
         "codex_sign_in_resume" => desktop.run(|core| answer(core.codex_sign_in_resume())).await,
+        "claude_login" => desktop.run(|core| answer(Ok(core.claude_login()))).await,
+        "claude_login_resume" => desktop.run(|core| answer(core.claude_login_resume())).await,
         "settings" => desktop.run(|core| answer(Ok(core.settings()))).await,
         "save_settings" => {
             let settings: Settings = arguments(command, args)?;

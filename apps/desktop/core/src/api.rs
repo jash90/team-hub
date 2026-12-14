@@ -89,6 +89,10 @@ pub struct RunnerIdentity {
     pub codex_sign_in: bool,
     /// Until when the desktop app's Codex sign-in is at its usage limit (RFC 3339, TEAM-156).
     pub codex_limited_until: Option<String>,
+    /// The desktop app's Claude Code login is its person's Claude subscription, not an API key, and
+    /// not at its usage limit: it explores on it when an exploration asks for that (TEAM-157). Never
+    /// a runner nobody sits at, nor the team's.
+    pub claude_sign_in: bool,
 }
 
 /// An engine as a runner announces it: its id alone, which a server reads as the engine with its
@@ -186,6 +190,13 @@ impl RunnerIdentity {
         // A claim without it says there is no limit (any more).
         if let Some(until) = self.codex_limited_until.as_ref().filter(|_| self.interactive && !self.shared) {
             body["codexLimitedUntil"] = json!(until);
+        }
+
+        // And, on a person's own desktop app and only while its Claude Code login is their Claude
+        // subscription, it explores on that ("explore-claude-login", TEAM-157). At the subscription's
+        // usage limit it names none: the server keeps no time for a Claude limit.
+        if self.claude_sign_in && self.interactive && !self.shared {
+            body["kinds"].as_array_mut().expect("kinds is a list").push(json!(crate::claude_login::KIND));
         }
 
         if let Some(projects) = &self.projects {
@@ -869,6 +880,7 @@ mod tests {
             engines: vec![AnnouncedEngine::with_providers("claude-code", &["anthropic", "zai", "openrouter"]), AnnouncedEngine::Id("codex".into())],
             codex_sign_in: false,
             codex_limited_until: None,
+            claude_sign_in: false,
         };
 
         // The shapes the server reads (`AnnouncedEngine` in modules/agents/src/runs.rs).
@@ -893,6 +905,7 @@ mod tests {
             engines: vec![],
             codex_sign_in: false,
             codex_limited_until: None,
+            claude_sign_in: false,
         };
         let kinds = |identity: &RunnerIdentity| identity.job_claim()["kinds"].as_array().unwrap().iter().map(|kind| kind.as_str().unwrap().to_string()).collect::<Vec<_>>();
 
@@ -916,6 +929,41 @@ mod tests {
         assert!(limited.announcement().get("codexLimitedUntil").is_none());
         assert!(RunnerIdentity { interactive: false, ..limited.clone() }.job_claim().get("codexLimitedUntil").is_none());
         assert!(RunnerIdentity { shared: true, ..limited }.job_claim().get("codexLimitedUntil").is_none());
+    }
+
+    #[test]
+    fn a_desktop_app_explores_on_its_persons_claude_subscription_only_while_its_probe_finds_one() {
+        let desktop = RunnerIdentity {
+            id: "darias-laptop".into(),
+            name: "Daria's laptop".into(),
+            kinds: vec![],
+            projects: None,
+            version: "0.7.6".into(),
+            interactive: true,
+            pinned_only: false,
+            shared: false,
+            engines: vec![],
+            codex_sign_in: false,
+            codex_limited_until: None,
+            claude_sign_in: false,
+        };
+        let kinds = |identity: &RunnerIdentity| identity.job_claim()["kinds"].as_array().unwrap().iter().map(|kind| kind.as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let names = |identity: &RunnerIdentity| kinds(identity).contains(&"explore-claude-login".to_string());
+
+        // No subscription found (not signed in, an API key, at its usage limit): not named.
+        assert!(!names(&desktop));
+
+        let subscribed = RunnerIdentity { claude_sign_in: true, ..desktop.clone() };
+        assert!(names(&subscribed));
+        assert!(kinds(&subscribed).contains(&"explore".to_string()));
+        // Beside a Codex sign-in too: each kind for its own source.
+        let both = kinds(&RunnerIdentity { codex_sign_in: true, ..subscribed.clone() });
+        assert!(both.contains(&"explore-codex-login".to_string()) && both.contains(&"explore-claude-login".to_string()));
+        // Never a runner nobody sits at, nor the team's; and nothing on the heartbeat, nor a time.
+        assert!(!names(&RunnerIdentity { interactive: false, ..subscribed.clone() }));
+        assert!(!names(&RunnerIdentity { shared: true, ..subscribed.clone() }));
+        assert!(!subscribed.announcement().to_string().contains("claude"));
+        assert!(!subscribed.job_claim().to_string().contains("claudeLimitedUntil"));
     }
 
     #[test]
