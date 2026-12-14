@@ -165,15 +165,16 @@ impl VideoStash {
         let _ = std::fs::remove_dir_all(&self.staging);
     }
 
-    /// No report came (the job crashed, ran past its time or was cancelled): every staged video is
-    /// kept as a recording, since a run that ended that way after hours should keep its video.
+    /// No report says which videos the job made (it crashed, ran past its time or was cancelled, or
+    /// its report could not be read or sent): every staged video is kept as a recording, since a run
+    /// that ended that way after hours should keep its video.
     pub fn keep_all(mut self) -> Vec<String> {
         let mut number = 0;
         let lines = std::mem::take(&mut self.staged)
             .into_iter()
             .map(|(relative, staged)| match place(&self.root, self.job, &staged, &mut number) {
-                Ok(saved) => format!("[runner] No report came; the video recorded at {relative} is kept: {saved}"),
-                Err(error) => format!("[runner] No report came, and the video recorded at {relative} could not be kept ({error})."),
+                Ok(saved) => format!("[runner] The job ended without a report that names its videos; the video recorded at {relative} is kept: {saved}"),
+                Err(error) => format!("[runner] The job ended without a report that names its videos, and the video recorded at {relative} could not be kept ({error})."),
             })
             .collect();
 

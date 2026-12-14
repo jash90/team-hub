@@ -1864,7 +1864,7 @@ impl JobRunner {
         let ended = match uploading {
             Ok(ended) => ended,
             Err(failure) => {
-                self.keep_staged_videos(session).await;
+                self.finish_staged_videos(session, true).await;
 
                 return Err(failure);
             }
@@ -1974,24 +1974,39 @@ impl JobRunner {
 
         let report = suite.join(DEFAULT_OUTPUT).join(REPORT_FILE);
         let _ = std::fs::remove_file(&report);
+        // On the desktop app, videos are kept safe while they are recorded (TEAM-155).
+        session.stash = self.core.desktop_recording_root().map(|root| VideoStash::new(suite.join(DEFAULT_OUTPUT).join("results"), &root, job.id));
         session.watching = true;
         let ended = self.exec_with(session, stop, "npx", &scenarios_arguments(job, &files), &suite, None, &only_for_it).await;
         session.watching = false;
+        self.keep_videos_safe(session, true).await;
 
         if ended.is_err() && session.suite_model {
             let _ = self.cancelled(session).await;
         }
 
-        let ended = ended?;
-
         // The report, then the files go: they are in no commit, and the folder goes with the job.
-        self.step(session, "uploading", false).await?;
+        let uploading = match ended {
+            Ok(ended) => self.step(session, "uploading", false).await.map(|()| ended),
+            Err(failure) => Err(failure),
+        };
+        let ended = match uploading {
+            Ok(ended) => ended,
+            Err(failure) => {
+                self.finish_staged_videos(session, true).await;
+
+                return Err(failure);
+            }
+        };
 
         let shown_report = Path::new(&place.shown()).join(DEFAULT_OUTPUT).join(REPORT_FILE).display().to_string();
         let bytes = match std::fs::symlink_metadata(&report) {
             Ok(meta) if meta.is_file() && meta.len() <= MAX_REPORT_BYTES => std::fs::read(&report).ok(),
             _ => None,
         };
+
+        // A report came: the server learns from it what the run did, and the staged videos go.
+        self.finish_staged_videos(session, bytes.is_none()).await;
         // Two texts, not one with a tail: e2e's own line is shown as it is, never translated.
         let Some(bytes) = bytes else {
             return Err(Failure::because(match session.said.clone() {
@@ -2362,11 +2377,19 @@ impl JobRunner {
         }
     }
 
-    /// The job ends with no report to say which videos it made: every staged one is kept.
-    async fn keep_staged_videos(&self, session: &mut Session) {
+    /// Ends the job's stash: `keep`, when no report says which videos the job made, keeps every
+    /// staged one as a recording; otherwise the staged videos go.
+    async fn finish_staged_videos(&self, session: &mut Session, keep: bool) {
         let Some(stash) = session.stash.take() else { return };
+        let finished = tokio::task::spawn_blocking(move || match keep {
+            true => stash.keep_all(),
+            false => {
+                stash.discard();
+                Vec::new()
+            }
+        });
 
-        if let Ok(lines) = tokio::task::spawn_blocking(move || stash.keep_all()).await {
+        if let Ok(lines) = finished.await {
             lines.iter().for_each(|line| session.push(line));
         }
     }
@@ -4982,7 +5005,7 @@ mod tests {
         stash.sweep();
         std::fs::remove_dir_all(root.join("jobs")).unwrap();
 
-        assert_eq!(stash.keep_all(), vec!["[runner] No report came; the video recorded at video/video.webm is kept: recordings/7/1.webm".to_string()]);
+        assert_eq!(stash.keep_all(), vec!["[runner] The job ended without a report that names its videos; the video recorded at video/video.webm is kept: recordings/7/1.webm".to_string()]);
         assert_eq!(std::fs::read(root.join("recordings/7/1.webm")).unwrap(), b"TWO HOURS");
         assert_eq!(std::fs::read_dir(root.join("recordings/7")).unwrap().count(), 1);
         std::fs::remove_dir_all(root).unwrap();

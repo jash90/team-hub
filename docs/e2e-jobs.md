@@ -259,7 +259,9 @@ looks. At the end the link of a video the report names is renamed into `recordin
 instead of copying the file, so it takes no more disk. A video the results folder lost meanwhile is
 kept from its link, and the log says so ("was no longer in the results folder; kept from the copy
 made while it recorded"). Staged videos the report does not name are deleted; when no report came
-(a crash, a timeout, a cancel) every staged video is kept as a recording, with a log line. A staging
+(a crash, a timeout, a cancel) or it could not be read or sent, every staged video is kept as a
+recording, with a log line. A `scenarios` job stages its videos too, and keeps them only when its
+verification left no report. A staging
 folder that a desktop app which died left is kept the same way when the app next starts, once no
 process holds the job's lock. When a file the report names is missing, the log gets, once per job,
 what was there: whether the job's folder and its results folder are, and up to 50 of its files with

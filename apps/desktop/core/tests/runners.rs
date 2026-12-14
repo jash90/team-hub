@@ -34,7 +34,10 @@ if (process.env.SUITE_MODE === 'lose-video') {
   // last segment and the report are written into a new one, as e2e does at the end.
   fs.writeFileSync(path.join(attempt, 'video.webm'), 'first segment');
   console.log('first segment saved');
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+  // Until the runner has linked it (ten seconds at most).
+  for (let waited = 0; waited < 10000 && fs.statSync(path.join(attempt, 'video.webm')).nlink < 2; waited += 100) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
   fs.rmSync(path.join('.e2e', 'results'), { recursive: true, force: true });
   fs.mkdirSync(attempt, { recursive: true });
   fs.writeFileSync(path.join(attempt, 'video-part2.webm'), 'last segment');
