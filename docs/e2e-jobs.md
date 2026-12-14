@@ -251,10 +251,21 @@ toward its project's total and its organization's quota. Kinds by extension (`.w
 `GET /artifacts/{id}` serves one to whoever can see the project, with `Range` support so a
 video can be seeked, `content-disposition: inline` for media and `attachment` plus
 `x-content-type-options: nosniff` for the rest. Deleting a run deletes its files. A recording
-(`video`) goes 30 days after it was uploaded, from disk too (TEAM-63, `services::retention`);
-screenshots, text and downloads stay, and so do the run and its results. Each removed path is
+(`video`) of a test run goes 30 days after it was uploaded, from disk too (TEAM-63,
+`services::retention`); screenshots, text and downloads stay, and so do the run and its results.
+The recordings of an exploration of the app (a run listed among the explorations: `IS_EXPLORATION`
+in `modules/e2e/src/model.rs`; a run of the suite whose report also explored what a change affects
+stays a run of the suite) do not expire (TEAM-161): they go only with their run. Each removed path is
 noted (`e2e_artifact_removed`), and the sessions mark those files `removed: true`; a file the
 runner never sent stays `removed: false`.
+
+Once the run's job has ended (`succeeded`, `failed`, `cancelled`), `PUT /runs/{runId}/artifacts`
+still takes a recording (`.webm`/`.mp4`) from the person whose runner carried the job out
+(`e2e_job.runner_user_id`), within the same limits, so that the desktop app can send one it kept
+on its computer afterwards (TEAM-161); the job's log gets a line saying who sent which file, how
+large, and when ("[server] Robert Runner sent the recording recordings/812/1.webm (3.2 MB) after the
+job ended, at 2026-12-14T19:02:11.000Z"). Anyone else is refused with 403, and any other kind of
+file with 409. While the job is at work, and for a run no job produced, nothing changes.
 
 A headless runner sends each WebM recording as a lighter copy made with ffmpeg, under the same
 path (docs/cloud-runner.md → "Recordings"); the server cannot tell it from the original. The
@@ -284,6 +295,8 @@ what was there: whether the job's folder and its results folder are, and up to 5
 their sizes. Such an artifact has a `path` under `recordings/` and neither
 `url` nor `artifactId`, and the web says it is saved on the runner computer and where
 (`localRecording` in `modules/e2e/web/recordings.ts`). It stays there until the person removes it.
+Once a copy of it has been sent under that same path, it has an `artifactId`: the web plays the copy
+and says the original is on the runner computer, and where (`originalOnComputer`).
 Before sending, the desktop app also replaces unpaired UTF-16 surrogate escapes in the report
 (`\uD800`–`\uDFFF` without their other half, left by JS cutting a string inside an emoji) with
 U+FFFD, which no Rust JSON parser accepts otherwise.

@@ -31,3 +31,12 @@ export function localRecording(artifact?: { path: string | null; url: string | n
   if (!artifact?.path || artifact.url || artifact.artifactId !== null) return null;
   return /^recordings\/\d+\/\d+\.(webm|mp4|mov|video)$/.test(artifact.path) ? artifact.path : null;
 }
+
+/**
+ * The desktop app's original of a recording whose lighter copy was sent (TEAM-161): the same
+ * relative locator, now with an uploaded file. Null for any other recording.
+ */
+export function originalOnComputer(artifact?: { path: string | null; url: string | null; artifactId: number | null } | null): string | null {
+  if (!artifact?.path || artifact.artifactId === null) return null;
+  return /^recordings\/\d+\/\d+\.(webm|mp4|mov|video)$/.test(artifact.path) ? artifact.path : null;
+}

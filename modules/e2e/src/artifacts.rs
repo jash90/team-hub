@@ -37,8 +37,9 @@ use tokio::io::AsyncWriteExt;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-use crate::jobs::heard_for_run;
+use crate::jobs::{ended_job_taking, heard_for_run, note_late_recording};
 use crate::limits;
+use crate::model::IS_EXPLORATION;
 
 /// What one artifact, and the artifacts of one run together, may take until the instance's operator
 /// sets other defaults or limits for a project (`limits`).
@@ -185,16 +186,22 @@ fn record(app: &App, user: &AuthUser, run_id: Id, path: &str, stored: &str, size
             tx.execute("DELETE FROM e2e_artifact WHERE id = ?1", [id])?;
         }
 
+        let kind = Kind::of(path).0;
+        let ended_job = ended_job_taking(tx, user, run_id, kind == Kind::Video)?;
         let limits = limits::for_project(tx, project_id)?;
         limits::check(&limits::artifact_caps(tx, app, &limits, run_id, 0)?, size)?;
 
         tx.execute(
             "INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            (run_id, path, Kind::of(path).0.as_str(), size as i64, stored, &tx.now),
+            (run_id, path, kind.as_str(), size as i64, stored, &tx.now),
         )?;
         let id = tx.last_insert_rowid();
 
         heard_for_run(tx, run_id)?;
+
+        if let Some(job_id) = ended_job {
+            note_late_recording(tx, job_id, user, path, size)?;
+        }
         tx.emit("e2e.artifact", Some(project_id), None, json!({ "runId": run_id, "artifactId": id, "path": path }))?;
 
         Ok((id, before.map(|(_, stored)| run_dir(app, run_id).join(stored))))
@@ -226,6 +233,8 @@ async fn upload(
             move |app| {
                 app.write(user.actor(), |tx| {
                     let project_id = writable_run(tx, &user, run_id)?;
+                    // Once the run's job has ended only its runner may still send a recording to it.
+                    ended_job_taking(tx, &user, run_id, Kind::of(&path).0 == Kind::Video)?;
                     heard_for_run(tx, run_id)?;
 
                     let replaced: i64 =
@@ -387,7 +396,8 @@ pub fn remove_run_files(app: &App, run_id: Id) {
 }
 
 /// Removes the recordings the runs of organization `org_id` uploaded more than `RECORDING_DAYS`
-/// before `now` (TEAM-63); screenshots, text and downloads stay. Their rows go in small batches,
+/// before `now` (TEAM-63); screenshots, text and downloads stay, and so do the recordings of
+/// explorations (`model::IS_EXPLORATION`, TEAM-161), which go only with their run. Their rows go in small batches,
 /// each path noted as removed (`e2e_artifact_removed`) in the same transaction, and after each
 /// batch has committed the bytes, only ever right inside a run's folder under the data directory.
 /// Answers the rows and the files removed. A file left behind (the process stopped between the
@@ -401,8 +411,10 @@ pub fn expire(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<(u64, u64)
         let gone: Vec<(Id, Id, String, String)> = app.db.write(|tx| {
             let gone: Vec<(Id, Id, String, String)> = query_all(
                 tx,
-                "SELECT a.id, a.run_id, a.path, a.stored FROM e2e_artifact a JOIN e2e_run r ON r.id = a.run_id JOIN project p ON p.id = r.project_id
-                 WHERE p.org_id = ?1 AND a.kind = ?2 AND a.created_at < ?3 ORDER BY a.id LIMIT ?4",
+                &format!(
+                    "SELECT a.id, a.run_id, a.path, a.stored FROM e2e_artifact a JOIN e2e_run r ON r.id = a.run_id JOIN project p ON p.id = r.project_id
+                     WHERE p.org_id = ?1 AND a.kind = ?2 AND a.created_at < ?3 AND NOT {IS_EXPLORATION} ORDER BY a.id LIMIT ?4"
+                ),
                 (org_id, Kind::Video.as_str(), &before, retention::BATCH as i64),
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )?;

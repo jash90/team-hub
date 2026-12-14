@@ -737,6 +737,9 @@ export const exact: Record<string, string> = {
   'This is not a JUnit file: its root is neither <testsuites> nor <testsuite>': 'To nie jest plik JUnit: jego elementem głównym nie jest ani <testsuites>, ani <testsuite>',
   'The request has no body; post the run report': 'Żądanie nie ma treści; wyślij raport z przebiegu',
   // ---- tests (e2e): jobs, their settings, the files of a run ----
+  'The job has ended: only the runner that carried it out may still send files to its run':
+    'Uruchomienie się zakończyło: pliki do jego przebiegu może jeszcze wysłać tylko runner, który je wykonał',
+  'The job has ended: only a recording may still be sent to its run': 'Uruchomienie się zakończyło: do jego przebiegu można jeszcze wysłać tylko nagranie',
   Job: 'uruchomienie testów',
   Result: 'wynik testu',
   Artifact: 'plik przebiegu',
