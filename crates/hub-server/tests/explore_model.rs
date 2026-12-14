@@ -856,3 +856,174 @@ async fn an_exploration_on_the_requesters_codex_sign_in_needs_no_runner_that_tak
     assert_eq!((claimed["job"]["id"].as_i64(), &claimed["job"]["model"], &claimed["job"]["modelSource"]), (Some(id), &json!("gpt-6.2-sol"), &json!("codex-login")), "{claimed}");
     assert_eq!(claimed.get("model"), Some(&Value::Null), "{claimed}");
 }
+
+/// The same desktop app while its Codex sign-in is at its usage limit (TEAM-156): it names no
+/// "explore-codex-login" and says until when.
+fn limited_claim(runner_id: &str, until: &str) -> Value {
+    json!({ "runnerId": runner_id, "runnerName": "Daria's laptop", "kinds": ["run", "list", "suites", "explore", "org-model"], "codexLimitedUntil": until })
+}
+
+/// The log lines of job `id`, as its page reads them.
+async fn log_of(who: &mut Client, id: i64) -> Vec<String> {
+    let detail = who.get(&format!("/api/m/e2e/jobs/{id}")).await;
+
+    detail["log"].as_array().unwrap().iter().map(|line| line["text"].as_str().unwrap().to_string()).collect()
+}
+
+const LIMIT_REACHED: &str = "MODEL_PROVIDER_FAILED: The usage limit has been reached";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_codex_exploration_given_back_waits_for_its_desktop_and_fails_after_three() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "exploreKeyToRunners": true })).await;
+    runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await;
+    let admins = admin.post("/api/me/tokens", json!({ "name": "runner" })).await["token"].as_str().unwrap().to_string();
+    let mut admins_runner = Client::new(admin.router.clone());
+    admins_runner.bearer = Some(admins);
+
+    let id = explore(&mut dev, json!({ "modelSource": "codex-login", "model": "gpt-6.2-sol", "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    let release = format!("/api/m/e2e/jobs/{id}/release");
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await["job"]["id"], id);
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+
+    // The limit is reached before a report came: the job goes back to the queue, for the same desktop
+    // app, on the same sign-in and model, and says why it waits and until when.
+    let given = runner.post(&release, json!({ "reason": LIMIT_REACHED, "until": "2026-12-19T09:20:00+01:00" })).await;
+    assert_eq!(
+        (&given["state"], &given["onRunner"], &given["model"], &given["modelSource"], &given["modelProvider"]),
+        (&json!("queued"), &json!("darias-laptop"), &json!("gpt-6.2-sol"), &json!("codex-login"), &Value::Null),
+        "{given}"
+    );
+    assert_eq!((&given["runnerName"], &given["startedAt"], &given["step"], &given["error"]), (&Value::Null, &Value::Null, &Value::Null, &Value::Null), "{given}");
+    assert_eq!(
+        (&given["releasedCount"], &given["waitingReason"], &given["waitingUntil"]),
+        (&json!(1), &json!(LIMIT_REACHED), &json!("2026-12-19T08:20:00.000Z")),
+        "{given}"
+    );
+    assert!(log_of(&mut dev, id).await.contains(&format!("[server] Given back by Daria's laptop: {LIMIT_REACHED}")));
+    // Given back again, it is no longer this runner's: it has to claim it first.
+    assert_eq!(runner.send(Method::POST, &release, Some(json!({ "reason": LIMIT_REACHED }))).await.0, StatusCode::FORBIDDEN);
+
+    // While the limit is on, the desktop app does not name the sign-in, and nobody else's runner takes it.
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", limited_claim("darias-laptop", "2026-12-19T08:20:00Z")).await, Value::Null);
+    assert_eq!(admins_runner.post("/api/m/e2e/jobs/claim", codex_claim("admins-laptop")).await, Value::Null);
+    assert_eq!(dev.get(&format!("/api/m/e2e/jobs/{id}")).await["job"]["state"], "queued");
+
+    // Once it resets the same app takes it again, with the goal as it was typed: the claim adds the hint
+    // about the file chooser to what it hands on, not to the job.
+    let again = runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await;
+    assert_eq!((again["job"]["id"].as_i64(), &again["job"]["model"]), (Some(id), &json!("gpt-6.2-sol")), "{again}");
+    let job = dev.get(&format!("/api/m/e2e/jobs/{id}")).await["job"].clone();
+    assert_eq!((&job["state"], &job["goal"], &job["releasedCount"]), (&json!("claimed"), &json!(GOAL), &json!(1)), "{job}");
+    assert_eq!((&job["waitingReason"], &job["waitingUntil"]), (&Value::Null, &Value::Null), "a claim clears the wait: {job}");
+
+    // A second time it waits again, without a time this once.
+    let given = runner.post(&release, json!({ "reason": LIMIT_REACHED })).await;
+    assert_eq!((&given["state"], &given["releasedCount"], &given["waitingUntil"]), (&json!("queued"), &json!(2), &Value::Null), "{given}");
+
+    // The third time it fails with the reason instead of waiting once more.
+    runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await;
+    let failed = runner.post(&release, json!({ "reason": LIMIT_REACHED, "until": "2026-12-20T09:20:00Z" })).await;
+    assert_eq!((&failed["state"], &failed["error"], &failed["releasedCount"]), (&json!("failed"), &json!(LIMIT_REACHED), &json!(3)), "{failed}");
+    assert!(failed["finishedAt"].is_string());
+    assert_eq!(log_of(&mut dev, id).await.iter().filter(|line| line.starts_with("[server] Given back by")).count(), 3);
+    // Ended, it is given back no more.
+    assert_eq!(runner.send(Method::POST, &release, Some(json!({ "reason": LIMIT_REACHED }))).await.0, StatusCode::CONFLICT);
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await, Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_its_runner_gives_a_job_back_and_never_one_with_a_report() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "exploreKeyToRunners": true })).await;
+    runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await;
+    let back = |id: i64| format!("/api/m/e2e/jobs/{id}/release");
+    let reason = json!({ "reason": LIMIT_REACHED });
+
+    // Queued and not claimed: nobody's to give back.
+    let id = explore(&mut dev, json!({ "modelSource": "codex-login", "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    assert_eq!(runner.send(Method::POST, &back(id), Some(reason.clone())).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(runner.send(Method::POST, &back(9999), Some(reason.clone())).await.0, StatusCode::NOT_FOUND);
+
+    // Claimed: not by anybody else, an administrator included; and with a reason, and a time that reads as one.
+    runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await;
+    assert_eq!(admin.send(Method::POST, &back(id), Some(reason.clone())).await.0, StatusCode::FORBIDDEN);
+    for (body, why) in [
+        (json!({}), "\"reason\" is required: why the runner gives the job back"),
+        (json!({ "reason": "  " }), "\"reason\" is required: why the runner gives the job back"),
+        (json!({ "reason": LIMIT_REACHED, "until": "Dec 19th, 2026 9:20 AM" }), "\"until\" is a time like 2026-12-19T09:20:00Z: when the job can be taken again"),
+    ] {
+        let (status, answer) = runner.send(Method::POST, &back(id), Some(body.clone())).await;
+        assert_eq!((status, answer["error"]["message"].as_str()), (StatusCode::BAD_REQUEST, Some(why)), "{body}");
+    }
+
+    // Its report has arrived: the exploration is done, and is finished as it is.
+    runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "exploring" })).await;
+    let (status, stored) =
+        runner.send_raw(&format!("/api/m/e2e/projects/WEB/runs?job={id}"), &[("content-type", "application/json".to_string())], report(&[("gpt-6.3-astra", 1000, 100, 0)]).into_bytes()).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    let (status, answer) = runner.send(Method::POST, &back(id), Some(reason.clone())).await;
+    assert_eq!(
+        (status, answer["error"]["message"].as_str()),
+        (StatusCode::CONFLICT, Some("The report of this exploration has arrived: finish the job instead of giving it back"))
+    );
+    assert_eq!(runner.post(&format!("/api/m/e2e/jobs/{id}/finish"), json!({})).await["state"], "succeeded");
+
+    // An exploration on the organization's key would be charged twice, and any other job has nothing to wait for.
+    let not_releasable = "Only an exploration on its requester's own sign-in is given back: any other job is finished, with the reason when it failed";
+    let org = explore(&mut dev, json!({ "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    let run = dev.post("/api/m/e2e/projects/WEB/jobs", json!({ "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    for id in [org, run] {
+        assert_eq!(runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await["job"]["id"], id);
+        let (status, answer) = runner.send(Method::POST, &back(id), Some(reason.clone())).await;
+        assert_eq!((status, answer["error"]["message"].as_str()), (StatusCode::BAD_REQUEST, Some(not_releasable)), "job {id}");
+        runner.post(&format!("/api/m/e2e/jobs/{id}/finish"), json!({ "error": "stopped" })).await;
+    }
+
+    // One somebody asked to stop ends cancelled, instead of waiting for the sign-in.
+    let id = explore(&mut dev, json!({ "modelSource": "codex-login", "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
+    runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await;
+    dev.post(&format!("/api/m/e2e/jobs/{id}/cancel"), json!({})).await;
+    let stopped = runner.post(&back(id), reason.clone()).await;
+    assert_eq!((&stopped["state"], &stopped["releasedCount"]), (&json!("cancelled"), &json!(0)), "{stopped}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limited_desktop_still_takes_new_codex_explorations_which_wait() {
+    let Scene { mut admin, mut dev, mut runner, .. } = scene().await;
+    admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "exploreKeyToRunners": true })).await;
+    let ahead = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+    let past = (chrono::Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+    let limit_of = |runners: &Value| -> Value {
+        let laptop = runners.as_array().unwrap().iter().find(|runner| runner["id"] == "darias-laptop").expect("the laptop is listed");
+
+        laptop["work"].as_array().unwrap().iter().find(|work| work["module"] == "e2e").unwrap()["codexLimitedUntil"].clone()
+    };
+
+    // The desktop app says its sign-in is at its limit for two more hours.
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", limited_claim("darias-laptop", &ahead)).await, Value::Null);
+    let shown = limit_of(&dev.get("/api/runners").await);
+    assert!(shown.as_str().is_some_and(|until| until.ends_with('Z') && until.len() == 24), "{shown}");
+    // Only its person, who may send it work on that sign-in, sees it.
+    assert_eq!(limit_of(&admin.get("/api/runners").await), Value::Null);
+
+    // A new exploration on the sign-in is taken, and waits for it.
+    let job = explore(&mut dev, json!({ "modelSource": "codex-login", "onRunner": "darias-laptop" })).await;
+    let id = job["id"].as_i64().unwrap();
+    assert_eq!((&job["state"], &job["waitingReason"]), (&json!("queued"), &Value::Null), "{job}");
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", limited_claim("darias-laptop", &ahead)).await, Value::Null);
+
+    // A time that cannot be read is no limit, and one gone by is none either: signed out, as before.
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", limited_claim("darias-laptop", "tomorrow")).await, Value::Null);
+    assert_eq!(limit_of(&dev.get("/api/runners").await), Value::Null);
+    runner.post("/api/m/e2e/jobs/claim", limited_claim("darias-laptop", &past)).await;
+    let (status, message) = refused(&mut dev, json!({ "kind": "explore", "goal": GOAL, "modelSource": "codex-login", "onRunner": "darias-laptop" })).await;
+    assert_eq!(
+        (status, message.as_str()),
+        (StatusCode::BAD_REQUEST, "Your desktop app is not signed in to Codex: sign in under Settings → Codex (an older app: update it first), or use the organization's key")
+    );
+
+    // The limit reset: the app names the sign-in again, says nothing of a limit, and takes the job.
+    assert_eq!(runner.post("/api/m/e2e/jobs/claim", codex_claim("darias-laptop")).await["job"]["id"], id);
+    assert_eq!(limit_of(&dev.get("/api/runners").await), Value::Null);
+}

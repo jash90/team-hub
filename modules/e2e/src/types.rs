@@ -740,6 +740,14 @@ pub struct E2eJob {
     pub source_run_id: Option<Id>,
     /// The pull request a `scenarios` job delivered its verified tests in, once it is open.
     pub pull_request_url: Option<String>,
+    /// How many times its runner gave the job back (TEAM-156, `POST /jobs/{id}/release`): an
+    /// exploration on its requester's own sign-in that reached the sign-in's usage limit. The third
+    /// time it fails instead.
+    pub released_count: i64,
+    /// Why the job waits, as the runner that last gave it back said; none once a runner claims it again.
+    pub waiting_reason: Option<String>,
+    /// Until when it waits (RFC 3339), when that runner said; none once a runner claims it again.
+    pub waiting_until: Option<String>,
 }
 
 /// What a job does: run the suite, only list its tests, explore the app toward a goal with

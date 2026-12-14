@@ -567,6 +567,11 @@ export const polish: Record<string, string> = {
     'Model Codex ma nazwę taką jak gpt-6.3-astra: małe litery, cyfry, „.” i „-”, najwyżej 64 znaki, pierwszy znak to litera.',
   'It runs on your ChatGPT plan, through your desktop app’s Codex sign-in, and costs the organization nothing. The sign-in’s access token reaches the suite’s code while it explores: explore a branch whose code you trust.':
     'Działa w ramach Twojego planu ChatGPT, przez logowanie do Codex w Twojej aplikacji desktopowej, i nic nie kosztuje organizacji. Token dostępu z tego logowania trafia do kodu zestawu na czas eksploracji: eksploruj gałąź, której kodowi ufasz.',
+  // ... while that sign-in is at its usage limit (TEAM-156).
+  'Codex usage limit until {time}': 'limit użycia Codex do {time}',
+  'Its runner gave it back: {reason}': 'Runner oddał to zadanie: {reason}',
+  'Your Codex sign-in has reached its usage limit: the exploration waits until {time}, then your desktop app takes it.':
+    'Twoje logowanie do Codex osiągnęło limit użycia: eksploracja poczeka do {time}, a potem podejmie ją Twoja aplikacja desktopowa.',
   // Steps and the time limit of an exploration (TEAM-133).
   'Time limit, minutes': 'Limit czasu, minuty',
   'A whole number from {min} to {max}.': 'Liczba całkowita od {min} do {max}.',

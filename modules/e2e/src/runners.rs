@@ -33,6 +33,9 @@ pub struct Presence {
     /// team-hub (TEAM-84); and what it does with them ("suites", "org-model", "own-suite",
     /// "scenario-files", "explore-brief", "explore-budgets", "explore-codex-login").
     pub kinds: Vec<String>,
+    /// Until when its Codex (ChatGPT) sign-in is at its usage limit (TEAM-156), as `limited_until`
+    /// reads what the claim said; none when it said nothing of a limit.
+    pub codex_limited_until: Option<String>,
 }
 
 /// A runner that names no kinds is one from before jobs had kinds: it can only run the suite.
@@ -81,9 +84,10 @@ struct Known {
     version: String,
     last_seen_at: String,
     kinds: Vec<String>,
+    codex_limited_until: Option<String>,
 }
 
-const COLUMNS: &str = "id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds";
+const COLUMNS: &str = "id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds, codex_limited_until";
 
 fn map_known(row: &Row) -> rusqlite::Result<Known> {
     let projects: Option<String> = row.get(3)?;
@@ -99,7 +103,22 @@ fn map_known(row: &Row) -> rusqlite::Result<Known> {
         last_seen_at: row.get(7)?,
         shared: row.get(8)?,
         kinds: serde_json::from_str(&row.get::<_, String>(9)?).unwrap_or_default(),
+        codex_limited_until: row.get(10)?,
     })
+}
+
+/// A time a runner says its sign-in is limited until (`codexLimitedUntil` of the claim), as it is kept:
+/// RFC 3339 in UTC with milliseconds, so that times compare as text. One that cannot be read is none:
+/// a runner is not refused work for a hint it gives.
+pub fn limited_until(said: Option<&str>) -> Option<String> {
+    let said = said.map(str::trim).filter(|said| !said.is_empty())?;
+
+    DateTime::parse_from_rfc3339(said).ok().map(|at| iso(at.with_timezone(&Utc)))
+}
+
+/// Until when a runner's Codex sign-in is at its usage limit, while that is still ahead of `now`.
+fn codex_limited(runner: &Known, now: DateTime<Utc>) -> Option<String> {
+    runner.codex_limited_until.clone().filter(|until| *until > iso(now))
 }
 
 /// A runner working for this organization; another's answers like one never seen.
@@ -127,8 +146,10 @@ pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
     }
 
     tx.execute(
-        "INSERT INTO e2e_runner (id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-         ON CONFLICT (org_id, id) DO UPDATE SET name = ?3, projects = ?4, interactive = ?5, pinned_only = ?6, version = ?7, last_seen_at = ?8, shared = ?9, kinds = ?10",
+        "INSERT INTO e2e_runner (id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds, org_id, codex_limited_until)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+         ON CONFLICT (org_id, id) DO UPDATE SET name = ?3, projects = ?4, interactive = ?5, pinned_only = ?6, version = ?7, last_seen_at = ?8, shared = ?9, kinds = ?10,
+         codex_limited_until = ?12",
         rusqlite::params![
             presence.id,
             user.id,
@@ -141,6 +162,8 @@ pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
             presence.shared,
             serde_json::to_string(&presence.kinds)?,
             user.org,
+            // Each claim says it anew: one that says nothing (the limit was lifted, or an older app) clears it.
+            presence.codex_limited_until,
         ],
     )?;
 
@@ -206,11 +229,14 @@ pub fn explores_on_codex_login(kinds: &[String]) -> bool {
 /// Codex (ChatGPT) sign-in, or none when it can (TEAM-134): only `user`'s own desktop app (somebody's
 /// computer with the person at it, not shared), whose last claim said it holds a sign-in. The same
 /// rule as an agent run on `codex-login` (`docs/runners.md`): nobody else's computer, service or
-/// shared runner is ever handed one.
+/// shared runner is ever handed one. One whose sign-in is at its usage limit (TEAM-156) names no
+/// "explore-codex-login" until the limit resets, but still holds the sign-in: the job is taken, and
+/// waits for it.
 pub fn codex_login_runner(connection: &Connection, user: &AuthUser, runner_id: &str) -> ApiResult<Option<&'static str>> {
     let Some(runner) = in_org(connection, user.org, runner_id)? else { return Ok(Some(NOT_YOUR_DESKTOP)) };
+    let signed_in = explores_on_codex_login(&runner.kinds) || (explores(&runner.kinds) && codex_limited(&runner, Utc::now()).is_some());
 
-    Ok(match (runner.user_id == user.id && runner.interactive && !runner.shared, explores_on_codex_login(&runner.kinds)) {
+    Ok(match (runner.user_id == user.id && runner.interactive && !runner.shared, signed_in) {
         (false, _) => Some(NOT_YOUR_DESKTOP),
         (true, false) => Some(NOT_SIGNED_IN_TO_CODEX),
         (true, true) => None,
@@ -352,6 +378,8 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
         .into_iter()
         .map(|runner| {
             let online = runner.last_seen_at >= online_since;
+            // Only to those who may send it work on that sign-in: the runner's own person.
+            let codex_limited_until = codex_limited(&runner, now).filter(|_| runner.user_id == viewer.id);
 
             Runner {
                 work: vec![RunnerWork {
@@ -371,6 +399,7 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
                     last_seen_at: runner.last_seen_at.clone(),
                     active: held.iter().filter(|(runner_id, _)| *runner_id == runner.id).map(|(_, active)| active.clone()).collect(),
                     engines: Vec::new(),
+                    codex_limited_until,
                 }],
                 id: runner.id,
                 name: runner.name,

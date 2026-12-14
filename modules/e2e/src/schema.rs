@@ -782,6 +782,17 @@ CREATE TRIGGER e2e_test_file_project_recounted AFTER UPDATE OF size, project_id 
     UPDATE e2e_project_storage SET used_bytes = used_bytes + NEW.size WHERE project_id = NEW.project_id;
 END;
 "#,
+    r#"
+-- An exploration on its requester's own sign-in that its runner gave back (TEAM-156, `POST
+-- /jobs/{id}/release`): how many times it was given back (the third time it fails instead), and why
+-- it waits and until when, as the runner said, while it is queued again. A claim clears the last two.
+ALTER TABLE e2e_job ADD COLUMN released_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE e2e_job ADD COLUMN waiting_reason TEXT;
+ALTER TABLE e2e_job ADD COLUMN waiting_until TEXT;
+-- Until when the desktop app's Codex (ChatGPT) sign-in is at its usage limit, as its last claim said
+-- (`codexLimitedUntil`); NULL: it said nothing of a limit.
+ALTER TABLE e2e_runner ADD COLUMN codex_limited_until TEXT;
+"#,
 ];
 
 #[cfg(test)]

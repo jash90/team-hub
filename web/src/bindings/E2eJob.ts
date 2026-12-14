@@ -84,4 +84,18 @@ sourceRunId: number | null,
 /**
  * The pull request a `scenarios` job delivered its verified tests in, once it is open.
  */
-pullRequestUrl: string | null, };
+pullRequestUrl: string | null, 
+/**
+ * How many times its runner gave the job back (TEAM-156, `POST /jobs/{id}/release`): an
+ * exploration on its requester's own sign-in that reached the sign-in's usage limit. The third
+ * time it fails instead.
+ */
+releasedCount: number, 
+/**
+ * Why the job waits, as the runner that last gave it back said; none once a runner claims it again.
+ */
+waitingReason: string | null, 
+/**
+ * Until when it waits (RFC 3339), when that runner said; none once a runner claims it again.
+ */
+waitingUntil: string | null, };

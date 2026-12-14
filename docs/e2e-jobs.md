@@ -134,7 +134,7 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 
 | Request | Answer |
 |---|---|
-| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[], brief?: string, artifactLimits: { maxFileBytes, maxRunBytes } }` (`model` only for an `explore` job, and `null` for one on its requester's own Codex sign-in: "Exploring the app"; `brief` only for an `explore` job, to a runner that names `"explore-brief"`: "What the next exploration starts with"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; `artifactLimits`, what one file of the run and its files together may take in the job's project: "Artifacts" below; no `credentials` for a job without a `repo`); `null` when there is none |
+| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds?, codexLimitedUntil? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[], brief?: string, artifactLimits: { maxFileBytes, maxRunBytes } }` (`model` only for an `explore` job, and `null` for one on its requester's own Codex sign-in: "Exploring the app"; `brief` only for an `explore` job, to a runner that names `"explore-brief"`: "What the next exploration starts with"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; `artifactLimits`, what one file of the run and its files together may take in the job's project: "Artifacts" below; no `credentials` for a job without a `repo`); `null` when there is none |
 | `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite?, briefDropped? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, or was to run on its requester's Codex sign-in, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job"). `briefDropped: true`: an exploration's suite explored without the brief it was handed, and the job keeps none (see "What the next exploration starts with") |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
@@ -143,6 +143,7 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 | `POST /jobs/{id}/scenarios-report?suite=<dir>` (the report of `e2e run`, raw JSON) | `{ verified, rejected }` — only for a `scenarios` job (see "Scenarios from an exploration"); at most 64 MB |
 | `GET /jobs/{id}/test-files/{fileId}` | The bytes of a test file the job hands over (`testFiles` of its claim), for the runner that holds it while it has not ended: 403 for another token, 404 for a file the job does not hand over, 409 once it has ended (see "Test files") |
 | `POST /jobs/{id}/finish` `{ error? }` | `E2eJob`: `succeeded` when a run is tied to it (a `list` job: when its tests arrived) and no error is given, else `failed` (`cancelled` when a cancel was asked for). A job that has already ended is answered as it ended, so a runner may always finish |
+| `POST /jobs/{id}/release` `{ reason, until? }` | `E2eJob`, `queued` again: the runner gives back an exploration on its requester's own sign-in (`modelSource` `"codex-login"` or `"claude-login"`) that the sign-in cannot carry out now, its usage limit reached before a report came (TEAM-156, "The model and its key"). The job keeps `onRunner`, `model` and `modelSource`, and waits for the same runner; what the claim set (`runnerName`, `startedAt`, `step`, the brief) goes. `waitingReason` and `waitingUntil` (RFC 3339 in UTC, when `until` was given) show why and until when, until a runner claims it again; `releasedCount` counts the give-backs, and the third one fails the job with `reason` instead. A log line says "[server] Given back by <runner>: <reason>". 400 for any other job, without a `reason`, or with an `until` that is no RFC 3339 time; 403 for any token but the one of the runner that holds the job (so also once it is queued again); 409 once the job has ended, and once its report has arrived (finish it then). A job somebody asked to cancel ends `cancelled` instead. An older server answers 404: finish the job as before |
 
 Every claim also says "this runner is here" (`docs/runners.md`): `interactive` (default
 true), `version` (default `""`) and `pinnedOnly` (default false) are kept with the runner's
@@ -199,7 +200,13 @@ runs, `docs/runners.md`); a runner nobody sits at and the team's runner never do
 the requester's sign-in (`modelSource: "codex-login"`) is handed only to the runner it was sent to,
 when that is the requester's own (`interactive`, not `shared`, its person the job's requester) and
 names `"explore-codex-login"` beside `"explore"`; signed out, the job waits for it. Sending one
-anywhere else is refused when it is asked for (400, below).
+anywhere else is refused when it is asked for (400, below). While the sign-in is at its usage limit
+(TEAM-156) the desktop app stops naming `"explore-codex-login"`, so the explorations sent to it wait,
+and says until when in `codexLimitedUntil` (RFC 3339); each claim says it anew, and one without it
+(the limit reset or was lifted by hand, or an older app) clears it. A time that cannot be read counts
+as none. Meanwhile the app still holds the sign-in: a new exploration sent to it on that sign-in is
+taken, and waits; `GET /api/runners` shows the time on the runner's e2e work (`codexLimitedUntil`),
+to the runner's own person only, while it is ahead.
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners, people's own keys and git access"). It is accepted only from an instance
@@ -614,6 +621,16 @@ for a run. Any project with a repository and an app to explore has it; nothing n
     `gpt-6-luna`; the job's page shows "<model> (Codex sign-in)". When the suite brings its own model
     the runner says so (`suiteModel`), and the job forgets the source (`modelSource` `null`) and
     shows the suite's own.
+    When the sign-in reaches its ChatGPT usage limit before the report came (TEAM-156), the desktop
+    app gives the job back (`POST /jobs/{id}/release`, "Jobs, for runners") instead of failing it: it
+    is queued again for the same app, on the same sign-in and model, and is taken once the limit
+    resets; the third give-back fails it. An exploration on the organization's key is never given
+    back, since its key would be charged twice. An app at its limit names no `"explore-codex-login"`
+    until then, but is still taken as signed in when an exploration is asked for, which then waits.
+    The job list shows "waits for <desktop> · Codex usage limit until 09:20" (the time the app says
+    now, else the one it gave with the job), the job's page why its runner gave it back
+    (`waitingReason`), and the dialog keeps offering the sign-in and says the exploration waits until
+    then.
 - **Starting signed in**: `session` names a session a setup test of the suite saves (e2e's
   `--session`, [authentication](https://e2e.com/docs/authentication)): letters, digits, `.`, `_`
   and `-`, at most 64, starting with a letter or a digit (400 otherwise), so no option can pass for
