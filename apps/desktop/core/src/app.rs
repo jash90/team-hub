@@ -122,6 +122,9 @@ struct RunnerState {
     error: Option<String>,
     /// Runs this app created for its own threads, waiting to be claimed: run id → thread id.
     attach: HashMap<i64, i64>,
+    /// Whether the last heartbeat offered Codex on the person's sign-in: one that reached its usage
+    /// limit, or whose limit reset, is announced at once (TEAM-156).
+    announced_codex: Option<bool>,
 }
 
 /// What a runner nobody sits at keeps beside the rest.
@@ -648,6 +651,7 @@ impl Core {
                 codex_version: helpers::CODEX_CLI_VERSION.to_string(),
                 signed_in: false,
                 signing_in: false,
+                limited_until: None,
                 url: None,
                 error: None,
                 unavailable: None,
@@ -754,6 +758,22 @@ impl Core {
 
     pub fn codex_sign_in_cancel(&self) -> CoreResult<CodexSignInView> {
         Ok(self.explained(self.codex()?.cancel()))
+    }
+
+    /// Ends the pause of the sign-in at its usage limit at once ("Resume now", TEAM-156): the runner
+    /// offers Codex on it again from its next heartbeat and claim.
+    pub fn codex_sign_in_resume(&self) -> CoreResult<CodexSignInView> {
+        self.codex()?.resume();
+        self.codex_paused();
+
+        Ok(self.codex_sign_in())
+    }
+
+    /// The Codex sign-in was paused at its usage limit, or resumed (TEAM-156): the server hears at
+    /// once what the runner offers now, and Settings → Codex shows it.
+    pub fn codex_paused(&self) {
+        self.announce_soon();
+        self.data_changed("codex", None);
     }
 
     /// Signs out of Codex on this computer; the runner stops offering Codex on the sign-in.
@@ -2243,6 +2263,7 @@ impl Core {
                 shared: headless.shared,
                 engines,
                 codex_sign_in: false,
+                codex_limited_until: None,
             });
         }
 
@@ -2252,8 +2273,10 @@ impl Core {
         projects.dedup();
 
         // Codex on the person's own sign-in only while they are signed in (TEAM-100); so are
-        // explorations on it (TEAM-134).
-        let codex_sign_in = self.codex_sign_in.as_ref().is_some_and(|sign_in| sign_in.signed_in());
+        // explorations on it (TEAM-134). Neither while the sign-in is at its usage limit, and the
+        // claims say until when (TEAM-156).
+        let codex_sign_in = self.codex_sign_in.as_ref().is_some_and(|sign_in| sign_in.usable());
+        let codex_limited_until = self.codex_sign_in.as_ref().and_then(|sign_in| sign_in.limited_until()).map(crate::sign_in_pause::rfc3339);
 
         engines.retain(|engine| engine != policy::CODEX_LOGIN_ENGINE || codex_sign_in);
 
@@ -2268,6 +2291,7 @@ impl Core {
             shared: false,
             engines: engines.into_iter().map(AnnouncedEngine::Id).collect(),
             codex_sign_in,
+            codex_limited_until,
         })
     }
 
@@ -2276,7 +2300,14 @@ impl Core {
     }
 
     fn heartbeat(&self, client: &HubClient) {
-        let due = lock(&self.runner).last_beat.is_none_or(|at| at.elapsed() >= HEARTBEAT_EVERY);
+        // A thread or an exploration that reached the Codex usage limit, or the pause's end, changes
+        // what the runner offers: the server hears it at once, not at the next heartbeat (TEAM-156).
+        let codex = self.codex_sign_in.as_ref().map(|sign_in| sign_in.usable());
+        let due = {
+            let runner = lock(&self.runner);
+
+            runner.last_beat.is_none_or(|at| at.elapsed() >= HEARTBEAT_EVERY) || runner.announced_codex != codex
+        };
 
         if !due {
             return;
@@ -2286,6 +2317,7 @@ impl Core {
         let mut runner = lock(&self.runner);
 
         runner.last_beat = Some(Instant::now());
+        runner.announced_codex = codex;
 
         match outcome {
             Ok(()) => {

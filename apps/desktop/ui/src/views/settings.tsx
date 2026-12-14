@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import { Button, ConfirmDialog, ErrorNote, Field, SkeletonForm, Tag, useBusy } from '@web/components/ui.tsx';
-import { currentLanguage, setLanguage, t, timeAgo } from '@web/i18n/index.ts';
+import { currentLanguage, formatDateTime, setLanguage, t, timeAgo } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
 import { openExternal, web } from '../bridge.ts';
 import type { CodexSignInView } from '../bindings/CodexSignInView.ts';
@@ -157,6 +157,14 @@ function CodexSignIn() {
     setView(await core.codexSignInCancel());
   }
 
+  async function resume(): Promise<void> {
+    const resumed = await run(() => core.codexSignInResume());
+
+    if (resumed) {
+      setView(resumed);
+    }
+  }
+
   return (
     <section className="panel settings-card">
       <header className="panel-head">
@@ -192,6 +200,17 @@ function CodexSignIn() {
               {t('Sign out of Codex')}
             </Button>
           )}
+        </div>
+      )}
+      {view.signedIn && view.limitedUntil && (
+        // At its ChatGPT usage limit (TEAM-156): nothing is offered on the sign-in until it resets.
+        <div className="list-row" role="status">
+          <span>
+            {t('Usage limit reached: explorations and Codex threads resume at {time}.', { time: formatDateTime(view.limitedUntil) })}
+          </span>
+          <Button size="sm" disabled={busy} onClick={resume}>
+            {t('Resume now')}
+          </Button>
         </div>
       )}
       {view.error && <ErrorNote message={view.error} />}

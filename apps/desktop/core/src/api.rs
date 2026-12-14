@@ -84,8 +84,11 @@ pub struct RunnerIdentity {
     /// (Claude Code with Anthropic, Codex with OpenAI) when it names none.
     pub engines: Vec<AnnouncedEngine>,
     /// The desktop app holds its person's Codex (ChatGPT) sign-in: it explores on it when an
-    /// exploration asks for that (TEAM-134). Never a runner nobody sits at, nor the team's.
+    /// exploration asks for that (TEAM-134). Never a runner nobody sits at, nor the team's. False
+    /// while the sign-in is at its usage limit (TEAM-156).
     pub codex_sign_in: bool,
+    /// Until when the desktop app's Codex sign-in is at its usage limit (RFC 3339, TEAM-156).
+    pub codex_limited_until: Option<String>,
 }
 
 /// An engine as a runner announces it: its id alone, which a server reads as the engine with its
@@ -176,6 +179,13 @@ impl RunnerIdentity {
         // its key"): the server sends such an exploration only to a runner that says so.
         if self.codex_sign_in && self.interactive && !self.shared {
             body["kinds"].as_array_mut().expect("kinds is a list").push(json!("explore-codex-login"));
+        }
+
+        // While that sign-in is at its usage limit it names no "explore-codex-login", and says until
+        // when (`codexLimitedUntil`, TEAM-156): the server shows it beside the explorations that wait.
+        // A claim without it says there is no limit (any more).
+        if let Some(until) = self.codex_limited_until.as_ref().filter(|_| self.interactive && !self.shared) {
+            body["codexLimitedUntil"] = json!(until);
         }
 
         if let Some(projects) = &self.projects {
@@ -671,6 +681,20 @@ impl HubClient {
         Ok(bytes)
     }
 
+    /// Gives a claimed exploration on its requester's own sign-in back to the queue (TEAM-156): the
+    /// sign-in reached its usage limit before a report came. `until` (RFC 3339): when this runner
+    /// takes such work again. A server from before answers 404; one that will not take it back (a
+    /// report came, it is not such an exploration) 409 or 400: the job is then finished instead.
+    pub fn release_job(&self, id: i64, reason: &str, until: Option<&str>) -> CoreResult<TestJob> {
+        let mut body = json!({ "reason": reason });
+
+        if let Some(until) = until {
+            body["until"] = json!(until);
+        }
+
+        self.post(&format!("{E2E}/jobs/{id}/release"), &body)
+    }
+
     pub fn finish_job(&self, id: i64, error: Option<&str>) -> CoreResult<TestJob> {
         let body = match error {
             Some(error) => json!({ "error": error }),
@@ -844,6 +868,7 @@ mod tests {
             shared: true,
             engines: vec![AnnouncedEngine::with_providers("claude-code", &["anthropic", "zai", "openrouter"]), AnnouncedEngine::Id("codex".into())],
             codex_sign_in: false,
+            codex_limited_until: None,
         };
 
         // The shapes the server reads (`AnnouncedEngine` in modules/agents/src/runs.rs).
@@ -867,6 +892,7 @@ mod tests {
             shared: false,
             engines: vec![],
             codex_sign_in: false,
+            codex_limited_until: None,
         };
         let kinds = |identity: &RunnerIdentity| identity.job_claim()["kinds"].as_array().unwrap().iter().map(|kind| kind.as_str().unwrap().to_string()).collect::<Vec<_>>();
 
@@ -879,7 +905,17 @@ mod tests {
 
         // Never a runner nobody sits at, nor the team's, whatever it holds.
         assert!(!kinds(&RunnerIdentity { interactive: false, ..signed_in.clone() }).contains(&"explore-codex-login".to_string()));
-        assert!(!kinds(&RunnerIdentity { shared: true, ..signed_in }).contains(&"explore-codex-login".to_string()));
+        assert!(!kinds(&RunnerIdentity { shared: true, ..signed_in.clone() }).contains(&"explore-codex-login".to_string()));
+        assert!(signed_in.job_claim().get("codexLimitedUntil").is_none(), "no limit, nothing said of one");
+
+        // At its usage limit (TEAM-156): the kind is gone, and the claim says until when.
+        let limited = RunnerIdentity { codex_sign_in: false, codex_limited_until: Some("2026-12-19T09:20:00Z".into()), ..signed_in };
+        assert!(!kinds(&limited).contains(&"explore-codex-login".to_string()));
+        assert_eq!(limited.job_claim()["codexLimitedUntil"], "2026-12-19T09:20:00Z");
+        // Only on the claim, never on the heartbeat; and never from a runner nobody sits at, nor the team's.
+        assert!(limited.announcement().get("codexLimitedUntil").is_none());
+        assert!(RunnerIdentity { interactive: false, ..limited.clone() }.job_claim().get("codexLimitedUntil").is_none());
+        assert!(RunnerIdentity { shared: true, ..limited }.job_claim().get("codexLimitedUntil").is_none());
     }
 
     #[test]

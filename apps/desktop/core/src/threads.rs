@@ -232,6 +232,25 @@ impl Inner {
         self.store.thread(thread_id).is_ok_and(|thread| thread.state == ThreadState::Running)
     }
 
+    /// A turn on the person's Codex sign-in that failed for its usage limit ("You've hit your usage
+    /// limit … try again at Dec 19th, 2026 9:20 AM", TEAM-156) pauses the sign-in until then: the
+    /// runner offers no Codex runs and no explorations on it meanwhile. The turn fails as it did.
+    fn note_usage_limit(&self, thread_id: i64, message: &str) {
+        let Some(sign_in) = &self.config.codex_sign_in else { return };
+        let on_the_sign_in =
+            self.store.thread_private(thread_id).is_ok_and(|private| crate::helpers::engine_or_default(private.engine.as_deref()) == crate::codex_login::ENGINE);
+
+        if !on_the_sign_in {
+            return;
+        }
+
+        // The server hears it with the next heartbeat; Settings → Codex shows it now.
+        if let Some(resets_at) = crate::codex_login::usage_limit_reset(message, &chrono::Local::now()) {
+            sign_in.pause_until(resets_at);
+            self.emit(AppEvent::DataChanged { scope: "codex".to_string(), issue_key: None });
+        }
+    }
+
     fn fail(&self, thread_id: i64, reason: &str) {
         self.say(thread_id, EventKind::Error, reason, Value::Null);
 
@@ -825,6 +844,7 @@ impl Inner {
                 false
             }
             AgentEvent::Error { message } => {
+                self.note_usage_limit(thread_id, &message);
                 self.fail(thread_id, &message);
 
                 true
@@ -849,6 +869,7 @@ impl Inner {
                 };
 
                 if !ok {
+                    self.note_usage_limit(thread_id, &summary);
                     self.say(thread_id, EventKind::Error, &summary, Value::Null);
                 }
 

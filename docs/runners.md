@@ -66,6 +66,14 @@ That holds for what the app hands: outside the Linux sandbox (macOS, Windows, Li
 test job runs as the person's own user with the app's state readable, so the job's code can read the
 sign-in file, `<state>/codex-login/auth.json`, refresh token included.
 
+The desktop app pauses the sign-in while it is at its ChatGPT usage limit (TEAM-156): when an
+exploration on it reached the limit (docs/e2e-jobs.md → "Exploring the app"), or a Codex thread's turn
+failed with it ("try again at Dec 19th, 2026 9:20 AM"). Until the limit resets (when Codex said no
+time: an hour, then two, then four), it announces no `codex-login` engine and names no
+`"explore-codex-login"`, at once rather than at the next heartbeat, and its test-job claims say until
+when (`codexLimitedUntil`). Settings → Codex says so, with "Resume now"; signing out or in again ends
+the pause too. It is kept in `<state>/codex-login/limited-until`.
+
 ## The list
 
 `GET /api/runners` (any signed-in person): your own runners, and other people's while they

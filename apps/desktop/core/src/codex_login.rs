@@ -23,6 +23,10 @@
 //! app's: otherwise the next thread would start with a refresh token that no longer works. For the
 //! same reason no two turns hold a copy at once (`lent`): a renewal in one would spend the refresh
 //! token the other holds, which Codex then refuses for good ("refresh_token_reused").
+//!
+//! When the sign-in reaches its ChatGPT usage limit (TEAM-156), in an exploration or a thread, it is
+//! paused (`SignInPause`, kept in `<state>/codex-login/limited-until`) until the limit resets: the
+//! runner then offers nothing on it. Signing out or in again, or "Resume now", ends the pause.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -32,6 +36,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::model::CodexSignInView;
+use crate::sign_in_pause::SignInPause;
 
 /// The engine of a thread that runs Codex on the person's own sign-in: a run asks for it apart
 /// from `codex`, which works with an OpenAI key (`AgentEngine::CodexLogin` on the server).
@@ -79,6 +84,8 @@ const ADDRESS_WAIT: Duration = Duration::from_secs(10);
 /// The folder, in the app's Codex home, `codex login` signs in to: it clears the sign-in of the
 /// home it is given before it starts, so a sign-in given up half-way must not cost the one there is.
 const SIGNING_IN: &str = "signing-in";
+/// The file, in the app's Codex home, the pause of the sign-in at its usage limit is kept in (TEAM-156).
+pub const PAUSE_FILE: &str = "limited-until";
 
 /// The person's sign-in, and the threads' copies of it.
 #[derive(Debug)]
@@ -97,6 +104,8 @@ pub struct CodexSignIn {
     /// The Codex homes of the turns that hold a copy now, one entry per lease: the start-up
     /// sweep leaves these alone (TEAM-106).
     lent: Mutex<Vec<PathBuf>>,
+    /// Paused while the sign-in is at its usage limit (TEAM-156).
+    pause: SignInPause,
 }
 
 #[derive(Debug, Default)]
@@ -115,6 +124,7 @@ impl CodexSignIn {
     /// and the threads' copies are still wiped).
     pub fn new(state: &Path, cli: Option<PathBuf>) -> Self {
         Self {
+            pause: SignInPause::new(&state.join("codex-login").join(PAUSE_FILE)),
             home: state.join("codex-login"),
             threads: state.join("codex-threads"),
             cli: std::sync::RwLock::new(cli),
@@ -164,15 +174,48 @@ impl CodexSignIn {
         std::fs::read(self.home.join(AUTH_FILE)).is_ok_and(|bytes| is_chatgpt_sign_in(&bytes))
     }
 
+    /// Signed in and not at its usage limit: the runner offers Codex on the sign-in, and explorations
+    /// on it, only then (TEAM-156).
+    pub fn usable(&self) -> bool {
+        self.signed_in() && self.pause.until().is_none()
+    }
+
+    /// Until when the sign-in is at its usage limit (seconds since the epoch), while it is signed in.
+    pub fn limited_until(&self) -> Option<i64> {
+        self.pause.until().filter(|_| self.signed_in())
+    }
+
+    /// The sign-in reached its usage limit, which resets at `resets_at` when the provider said:
+    /// nothing is offered on it until then (`SignInPause::pause`). Returns until when.
+    pub fn pause_until(&self, resets_at: Option<i64>) -> i64 {
+        let until = self.pause.pause(resets_at);
+
+        tracing::info!("The Codex sign-in reached its usage limit: paused until {}", crate::sign_in_pause::rfc3339(until));
+
+        until
+    }
+
+    /// Ends the pause at once: the person bought more usage, or wants to try ("Resume now").
+    pub fn resume(&self) {
+        self.pause.resume();
+    }
+
+    /// An exploration on the sign-in did its work without reaching the limit.
+    pub fn worked(&self) {
+        self.pause.worked();
+    }
+
     pub fn view(&self) -> CodexSignInView {
         let login = lock(&self.login);
         let signing_in = login.child.as_ref().is_some_and(|child| lock(child).try_wait().is_ok_and(|status| status.is_none()));
+        let signed_in = self.signed_in();
 
         CodexSignInView {
             available: self.available(),
             codex_version: crate::helpers::CODEX_CLI_VERSION.to_string(),
-            signed_in: self.signed_in(),
+            signed_in,
             signing_in,
+            limited_until: self.pause.until().filter(|_| signed_in).map(crate::sign_in_pause::rfc3339),
             url: login.url.clone(),
             error: login.error.clone(),
             unavailable: None,
@@ -301,7 +344,11 @@ impl CodexSignIn {
         login.url = None;
 
         match self.adopt() {
-            Ok(true) => login.error = None,
+            // Signed in again: whatever limit the sign-in there was had is the old one's.
+            Ok(true) => {
+                login.error = None;
+                self.pause.resume();
+            }
             Ok(false) if status.is_some_and(|status| !status.success()) && !login.said.is_empty() => {
                 login.error = Some(format!("Codex did not sign in: {}", login.said.join("\n").trim()));
             }
@@ -360,6 +407,8 @@ impl CodexSignIn {
 
             remove_sign_in_files(&self.home).map_err(|error| format!("The sign-in could not be deleted: {error}"))?;
         }
+
+        self.pause.resume();
 
         // Not under `copies`: `wait` takes `login`, then `copies`.
         lock(&self.login).error = None;
@@ -635,6 +684,32 @@ pub fn renewed_later(used: &[u8], kept: &[u8]) -> bool {
 /// local server that waits for the browser to come back.
 fn address_in(line: &str) -> Option<String> {
     line.split_whitespace().find(|word| word.starts_with("https://")).map(|word| word.trim_end_matches(['.', ',', ')']).to_string())
+}
+
+/// "try again at Dec 19th, 2026 9:20 AM", or "try again at 9:20 AM" on the same day: how `codex exec`
+/// says when a usage limit resets (`format_retry_timestamp` in codex-rs/core/src/error.rs), in the
+/// computer's own time.
+static TRY_AGAIN_AT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?i)try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th)?, (\d{4}) )?(\d{1,2}):(\d{2}) ?([ap]m)").expect("valid regex")
+});
+
+/// Whether a Codex turn failed for the sign-in's usage limit (TEAM-156), and, when the message says,
+/// when it resets (seconds since the epoch), read in the time zone of `now`. None: no usage limit;
+/// `Some(None)`: a usage limit, with no time that could be read.
+pub fn usage_limit_reset<Tz: chrono::TimeZone>(message: &str, now: &chrono::DateTime<Tz>) -> Option<Option<i64>> {
+    if !message.to_lowercase().contains("usage limit") {
+        return None;
+    }
+
+    let Some(found) = TRY_AGAIN_AT.captures(message) else { return Some(None) };
+    let date = match (found.get(1), found.get(2), found.get(3)) {
+        (Some(month), Some(day), Some(year)) => chrono::NaiveDate::parse_from_str(&format!("{} {} {}", month.as_str(), day.as_str(), year.as_str()), "%b %d %Y").ok(),
+        _ => Some(now.date_naive()),
+    };
+    let time = chrono::NaiveTime::parse_from_str(&format!("{}:{} {}", &found[4], &found[5], found[6].to_uppercase()), "%I:%M %p").ok();
+    let at = date.zip(time).and_then(|(date, time)| now.timezone().from_local_datetime(&date.and_time(time)).earliest());
+
+    Some(at.map(|at| at.timestamp()))
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1194,6 +1269,54 @@ mod tests {
 
         codex.sign_out().unwrap();
         assert_eq!(codex.e2e_credentials(0).unwrap_err(), NOT_SIGNED_IN_TO_EXPLORE);
+    }
+
+    #[test]
+    fn a_sign_in_at_its_usage_limit_is_paused_kept_so_and_signing_out_or_resuming_ends_it() {
+        let folder = Folder::new("pause");
+        let codex = signed_in(&folder);
+
+        assert!(codex.usable());
+        assert_eq!(codex.view().limited_until, None);
+
+        let until = codex.pause_until(Some(chrono::Utc::now().timestamp() + 3600));
+
+        assert!(!codex.usable() && codex.signed_in(), "still signed in, but nothing is offered on it");
+        assert_eq!(codex.limited_until(), Some(until));
+        assert_eq!(codex.view().limited_until, Some(crate::sign_in_pause::rfc3339(until)));
+        // Kept beside the sign-in, for the app started again.
+        assert!(codex.home().join(PAUSE_FILE).is_file());
+        assert_eq!(CodexSignIn::new(&folder.0, None).limited_until(), Some(until));
+
+        codex.resume();
+        assert!(codex.usable());
+        assert!(!codex.home().join(PAUSE_FILE).exists());
+
+        codex.pause_until(None);
+        assert!(!codex.usable());
+        codex.sign_out().unwrap();
+        assert!(!codex.home().join(PAUSE_FILE).exists(), "{:?}", files(codex.home()));
+        assert_eq!(codex.view().limited_until, None);
+        assert_eq!(CodexSignIn::new(&folder.0, None).pause.until(), None);
+    }
+
+    #[test]
+    fn a_codex_turn_that_failed_for_the_usage_limit_says_when_it_resets_in_the_computers_time() {
+        let zone = chrono::FixedOffset::east_opt(3600).unwrap();
+        let now = chrono::TimeZone::with_ymd_and_hms(&zone, 2026, 12, 14, 10, 0, 0).unwrap();
+        let at = |text: &str| chrono::DateTime::parse_from_rfc3339(text).unwrap().timestamp();
+
+        assert_eq!(
+            usage_limit_reset("You've hit your usage limit. Upgrade to Pro (https://openai.com/chatgpt/pricing) or try again at Dec 19th, 2026 9:20 AM.", &now),
+            Some(Some(at("2026-12-19T09:20:00+01:00")))
+        );
+        assert_eq!(usage_limit_reset("You've hit your usage limit. Try again at Jan 2nd, 2027 11:05 PM.", &now), Some(Some(at("2027-01-02T23:05:00+01:00"))));
+        // The same day: the time alone.
+        assert_eq!(usage_limit_reset("You've hit your usage limit. Upgrade to Plus or try again at 3:45 PM.", &now), Some(Some(at("2026-12-14T15:45:00+01:00"))));
+        // A limit with no time that can be read, and no limit at all.
+        assert_eq!(usage_limit_reset("You've hit your usage limit. Upgrade to Pro or try again later.", &now), Some(None));
+        assert_eq!(usage_limit_reset("The usage limit has been reached", &now), Some(None));
+        assert_eq!(usage_limit_reset("stream disconnected before completion", &now), None);
     }
 
     #[test]

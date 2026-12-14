@@ -46,6 +46,8 @@ export const core = {
   codexSignInWait: () => call<CodexSignInView>('codex_sign_in_wait'),
   codexSignInCancel: () => call<CodexSignInView>('codex_sign_in_cancel'),
   codexSignOut: () => call<CodexSignInView>('codex_sign_out'),
+  // The sign-in at its ChatGPT usage limit is paused until it resets; "Resume now" ends that (TEAM-156).
+  codexSignInResume: () => call<CodexSignInView>('codex_sign_in_resume'),
   settings: () => call<Settings>('settings'),
   saveSettings: (settings: Settings) => call<Settings>('save_settings', settings),
   models: () => call<string[]>('models'),

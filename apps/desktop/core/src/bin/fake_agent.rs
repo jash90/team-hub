@@ -259,6 +259,20 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
         }
         "fail" => result(false, "The tests of the project do not pass and I could not find out why."),
         "error" => emit(AgentEvent::Error { message: "The model could not be reached.".to_string() }),
+        // As `codex exec` fails a turn at the ChatGPT usage limit, two hours from now in the computer's time.
+        "usage-limit" => {
+            let at = chrono::Local::now() + chrono::Duration::hours(2);
+            let day = chrono::Datelike::day(&at);
+            let suffix = match (day % 10, day) {
+                (_, 11..=13) => "th",
+                (1, _) => "st",
+                (2, _) => "nd",
+                (3, _) => "rd",
+                _ => "th",
+            };
+
+            result(false, &format!("You've hit your usage limit. Upgrade to Pro (https://openai.com/chatgpt/pricing) or try again at {}.", at.format(&format!("%b %-d{suffix}, %Y %-I:%M %p"))));
+        }
         "question" | "full" => {
             agent.ask(protocol::ASK_QUESTION, json!({ "question": "Should the limit be 10 or 20 attempts?" }))?.ok();
             result(true, "I need one decision before I can continue: the limit.");
