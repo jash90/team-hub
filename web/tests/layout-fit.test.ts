@@ -7,7 +7,7 @@ import { Fragment, createElement as h } from 'react';
 
 import { render } from './render.ts';
 
-const { SettingsCard } = await import('../src/components/ui/settings-card.tsx');
+const { SettingsCard, TableScroll } = await import('../src/components/ui/settings-card.tsx');
 const { bindShortWords, formatDate, formatShortDate, formatSize } = await import('../src/i18n/index.ts');
 
 const app = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
@@ -113,6 +113,11 @@ test('a settings card puts its tables, also those in a fragment, in a box that s
   assert.match(html, /<p>Note<\/p>/);
   assert.match(html, /<div class="inline-form"><\/div>/);
   assert.doesNotMatch(html, /table-scroll"><div/);
+});
+
+test('a table deeper in a card scrolls in a named box of its own', () => {
+  const html = render(h(TableScroll, { label: 'Projects' }, h('table', { className: 'table storage-table' }, h('tbody'))));
+  assert.equal(html, '<div class="table-scroll" role="region" tabindex="0" aria-label="Projects"><table class="table storage-table"><tbody></tbody></table></div>');
 });
 
 test('headings wrap into balanced lines and paragraphs avoid a lone last word', () => {

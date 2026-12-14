@@ -7,7 +7,7 @@ import type { E2eStorageDefaults } from '../bindings/E2eStorageDefaults.ts';
 import type { InstanceStorage } from '../bindings/InstanceStorage.ts';
 import type { OrgStorage } from '../bindings/OrgStorage.ts';
 import { bytesToGb, bytesToMb, changesQuota, gbToBytes, mbToBytes, optionalBytes, share } from '../bytes.ts';
-import { Button, ErrorNote, ProgressBar, SettingsCard, SkeletonRows, Tag, useBusy } from '../components/ui.tsx';
+import { Button, ErrorNote, ProgressBar, SettingsCard, SkeletonRows, TableScroll, Tag, useBusy } from '../components/ui.tsx';
 import { formatDateTime, formatSize, t } from '../i18n/index.ts';
 import { useInstanceModules, type StorageColumn } from '../modules.ts';
 import { useRemote, useSession } from '../session.tsx';
@@ -71,32 +71,34 @@ function OwnProjectsStorage() {
       {storage.error && !data && <ErrorNote message={storage.error} />}
       {!data && !storage.error && <SkeletonRows rows={2} />}
       {data && (
-        <table className="table table-plain storage-table">
-          <thead>
-            <tr>
-              <th>{t('Project')}</th>
-              <th>{t('Used')}</th>
-              <th>{t('Quota')}</th>
-              <th>{t('Limit per file')}</th>
-              <th>{t('Limit per run')}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.projects.map((project) => (
-              <tr key={project.key}>
-                <td>
-                  {project.key} <span className="muted">{project.name}</span>
-                </td>
-                <td>
-                  <ProjectUsage project={project} />
-                </td>
-                <td>{project.quotaBytes === null ? t('The organization’s') : formatSize(project.quotaBytes)}</td>
-                <td>{formatSize(project.maxFileBytes ?? data.defaults.maxFileBytes)}</td>
-                <td>{formatSize(project.maxRunBytes ?? data.defaults.maxRunBytes)}</td>
+        <TableScroll label={t('Projects')}>
+          <table className="table table-plain storage-table">
+            <thead>
+              <tr>
+                <th>{t('Project')}</th>
+                <th>{t('Used')}</th>
+                <th>{t('Quota')}</th>
+                <th>{t('Limit per file')}</th>
+                <th>{t('Limit per run')}</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {data.projects.map((project) => (
+                <tr key={project.key}>
+                  <td>
+                    {project.key} <span className="muted">{project.name}</span>
+                  </td>
+                  <td>
+                    <ProjectUsage project={project} />
+                  </td>
+                  <td>{project.quotaBytes === null ? t('The organization’s') : formatSize(project.quotaBytes)}</td>
+                  <td>{formatSize(project.maxFileBytes ?? data.defaults.maxFileBytes)}</td>
+                  <td>{formatSize(project.maxRunBytes ?? data.defaults.maxRunBytes)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableScroll>
       )}
     </div>
   );
@@ -320,20 +322,22 @@ function OrgProjectsStorage({ orgId }: { orgId: number }) {
   }
 
   return (
-    <table className="table table-plain storage-table">
-      <thead>
-        <tr>
-          <th>{t('Project')}</th>
-          <th>{t('Used')}</th>
-          <th>{t('Limits')}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {data.projects.map((project) => (
-          <ProjectLimitsRow key={project.key} orgId={orgId} project={project} defaults={data.defaults} onSaved={() => void storage.reload()} />
-        ))}
-      </tbody>
-    </table>
+    <TableScroll label={t('Projects')}>
+      <table className="table table-plain storage-table">
+        <thead>
+          <tr>
+            <th>{t('Project')}</th>
+            <th>{t('Used')}</th>
+            <th>{t('Limits')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.projects.map((project) => (
+            <ProjectLimitsRow key={project.key} orgId={orgId} project={project} defaults={data.defaults} onSaved={() => void storage.reload()} />
+          ))}
+        </tbody>
+      </table>
+    </TableScroll>
   );
 }
 

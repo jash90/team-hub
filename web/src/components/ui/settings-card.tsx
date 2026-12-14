@@ -16,6 +16,18 @@ export function SettingsCard({ title, lead, children, action }: { title: string;
 }
 
 /**
+ * A box a wide table scrolls in, for a table deeper in a card than its direct children. It can be
+ * reached and scrolled with the keyboard and is named by `label`.
+ */
+export function TableScroll({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="table-scroll" role="region" tabIndex={0} aria-label={label}>
+      {children}
+    </div>
+  );
+}
+
+/**
  * A table wider than the card scrolls inside it instead of reaching past its edge. The box can be
  * reached and scrolled with the keyboard and is named after the card. A fragment puts its children
  * straight into the card, so its tables are wrapped too.
@@ -25,11 +37,7 @@ function scrollTables(child: ReactNode, title: string): ReactNode {
     return child;
   }
   if (child.type === 'table') {
-    return (
-      <div className="table-scroll" role="region" tabIndex={0} aria-label={title}>
-        {child}
-      </div>
-    );
+    return <TableScroll label={title}>{child}</TableScroll>;
   }
   if (child.type === Fragment) {
     return <Fragment key={child.key}>{Children.map(child.props.children, (inner) => scrollTables(inner, title))}</Fragment>;
