@@ -275,9 +275,15 @@ fn harder(root: &Path, relative: &str, sending: &Sending, size: u64, say: &mut S
             let file = copy.open().map_err(|_| Outcome::NotNow)?;
             Ok((file, copy.size, Some(copy)))
         }
-        Err(reason) => {
+        // Only the recording itself rules it out for good: a copy no smaller. Anything of this
+        // computer (no ffmpeg, too slow, no temporary file) may be put right, so it is offered again.
+        Err(reason) if reason.starts_with("the compressed copy is not smaller") => {
             say(format!("[runner] {relative} is left out: it could not be compressed harder ({reason})"), false);
             Err(Outcome::LeftOut)
+        }
+        Err(reason) => {
+            say(format!("[runner] {relative} is not sent now: it could not be compressed harder ({reason})"), false);
+            Err(Outcome::NotNow)
         }
     }
 }
@@ -532,8 +538,14 @@ mod tests {
         };
 
         assert_eq!(send_copy(&root, "recordings/41/1.webm", &sending(&ffmpeg, 500), &mut send, &mut |line, _| lines.push(line)), Outcome::Sent(40));
-        assert_eq!(sizes, vec![40]);
         assert!(lines[1].contains("goes uncompressed: ffmpeg is not installed"), "{lines:?}");
+
+        // Past the limit without ffmpeg: not now, so it is offered again once ffmpeg is there.
+        lines.clear();
+        assert_eq!(send_copy(&root, "recordings/41/1.webm", &sending(&ffmpeg, 20), &mut send, &mut |line, _| lines.push(line)), Outcome::NotNow);
+        assert!(lines.last().unwrap().contains("is not sent now: it could not be compressed harder (ffmpeg is not installed)"), "{lines:?}");
+        // The original went the first time only.
+        assert_eq!(sizes, vec![40]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
