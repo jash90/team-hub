@@ -1,11 +1,51 @@
-# TeamHub desktop 0.7.5
+# TeamHub desktop 0.7.6
 
 The desktop app for [team-hub](https://github.com/jash90/team-hub). A TeamHub 0.7.1 or newer
 finds this release when it starts (or from Settings → Updates and the tray), shows its notes
 and installs it when you click *Update*. Coming from 0.6.0 or older, install it by hand once,
 as described below.
 
-New in 0.7.5:
+New in 0.7.6:
+
+- **One TeamHub no longer wipes another's job.** The app, `hub-dev-server`, `hub tests run` and
+  `hub-runner` share one data folder, and each removed every job folder in it when it started,
+  so starting one during an exploration in another deleted that job's results. Now a job
+  folder is removed only when no other process is running that job; `hub-dev-server` takes
+  test jobs only with `--test-jobs`, and `hub tests run` runs a job on this computer only with
+  `--here`. An older copy still wipes the folders, so update every copy you run: the app, `hub`
+  and `hub-runner`.
+- **Videos are kept safe while they record.** While a job runs, the app keeps a second link to
+  every video in its results folder, so a video deleted during a long exploration is still
+  saved under `recordings/<job id>/`. When a video the report names is missing even so, the log
+  says what the results folder held (up to 50 files, with their sizes). When no report came
+  (a crash, a timeout, a cancel), the videos made so far are kept.
+- **At the usage limit, an exploration waits instead of failing.** When an exploration on your
+  Codex (ChatGPT) sign-in hits the plan's usage limit before its report is written, the app
+  gives it back to the queue, and takes nothing more on that sign-in until the limit resets
+  (when the limit gives no time: 1 hour, then 2, then 4). A report that came is sent first. A
+  Codex thread that hits the limit pauses the sign-in the same way. Settings → Codex says
+  "Usage limit reached: explorations and Codex threads resume at …", with *Resume now*. A
+  server older than 14 December 2026 cannot take a job back, so there the exploration ends as
+  before.
+- **Explorations on your own Claude subscription.** While Claude Code on this computer is
+  signed in with a Claude subscription, *Explore the app* sent to this app can run on that
+  subscription instead of the organization's key (the explore dialog's *Model*: *my Claude
+  subscription*, with a model such as `claude-sonnet-5-5`); it costs the organization nothing.
+  The login never reaches the job: the app asks Claude through a helper of its own, which has
+  no tools and serves only that job, on 127.0.0.1 with a token that is masked in the log and
+  dies with the job. Settings says whether the subscription is available (and on which plan),
+  not signed in, or limited until a time, with *Resume now*; at the limit the exploration goes
+  back to the queue as a Codex one does. It is never offered on a runner nobody sits at, and
+  the suite needs e2e 0.26 or newer and the server a team-hub of 14 December 2026 or later.
+- **Upload limits come from the server.** A run's files are held to the per-file and per-run
+  limits the instance's operator sets for the job's project (200 MB and 2 GB unless changed),
+  and a large file gets more time to arrive. A server from before keeps the fixed 200 MB and
+  2 GB.
+- **The team's runners send lighter recordings.** A headless runner (`hub-runner`) compresses
+  each `.webm` recording with ffmpeg before it uploads it; if that fails or saves nothing, it
+  sends the original. The app keeps its recordings on your computer, uncompressed, as before.
+
+## What 0.7.5 brought
 
 - **Test recordings stay on your computer.** The app no longer uploads the videos of the
   tests and explorations it runs. It copies each one to `recordings/<job id>/<n>.<ext>` in its
@@ -123,7 +163,7 @@ team-hub of 11 December 2026 or later:
   engine of runs a runner took.
 - The explore dialog has *Without knowledge from earlier runs*.
 
-From 0.7.1 on, the app updates itself to 0.7.5. Otherwise install 0.7.5 over 0.6.0, 0.5.0 or 0.4.0 (0.7.0 was built but never published). Coming from 0.3.0 or older, the program installs
+From 0.7.1 on, the app updates itself to 0.7.6. Otherwise install 0.7.6 over 0.6.0, 0.5.0 or 0.4.0 (0.7.0 was built but never published). Coming from 0.3.0 or older, the program installs
 under its new name TeamHub, so on Windows the old one stays beside it: uninstall "team-hub"
 from Settings → Apps. On macOS drag the old `team-hub.app` to the Trash. The `.deb` and `.rpm`
 replace the old package.
@@ -147,7 +187,7 @@ ChatGPT account, took a run sent to it from the web with Codex (ChatGPT), worked
 working tree and reported back. The Intel Mac, Windows and Linux installers were not installed
 by a person, and the Windows build has never been run at all. The Windows installer is not
 signed. Updating in place was tried on the Mac, from 0.7.1 to 0.7.2, on 11 December 2026.
-Treat 0.7.5 as a preview and [report](https://github.com/jash90/team-hub/issues) what does not work.
+Treat 0.7.6 as a preview and [report](https://github.com/jash90/team-hub/issues) what does not work.
 
 ## What it is
 
@@ -231,13 +271,13 @@ needs other versions:
 
 | System | File |
 |---|---|
-| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.7.5-macos-arm64.dmg` |
-| macOS 13 or newer, Intel | `team-hub-desktop-0.7.5-macos-x64.dmg` |
-| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.7.5-windows-x64-setup.exe` |
-| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.7.5-linux-x64.deb` |
-| Fedora (other RPM systems are untried) | `team-hub-desktop-0.7.5-linux-x64.rpm` |
-| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.7.5-linux-x64.AppImage` |
-| The `hub` command line alone | `hub-0.7.5-macos-arm64.tar.gz`, `hub-0.7.5-macos-x64.tar.gz`, `hub-0.7.5-linux-x64.tar.gz`, `hub-0.7.5-windows-x64.zip` |
+| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.7.6-macos-arm64.dmg` |
+| macOS 13 or newer, Intel | `team-hub-desktop-0.7.6-macos-x64.dmg` |
+| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.7.6-windows-x64-setup.exe` |
+| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.7.6-linux-x64.deb` |
+| Fedora (other RPM systems are untried) | `team-hub-desktop-0.7.6-linux-x64.rpm` |
+| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.7.6-linux-x64.AppImage` |
+| The `hub` command line alone | `hub-0.7.6-macos-arm64.tar.gz`, `hub-0.7.6-macos-x64.tar.gz`, `hub-0.7.6-linux-x64.tar.gz`, `hub-0.7.6-windows-x64.zip` |
 | Checksums of all of the above | `SHA256SUMS` |
 
 Check a download: `sha256sum --ignore-missing -c SHA256SUMS` (macOS:
@@ -262,9 +302,9 @@ needs the internet).
 ### Linux
 
 ```bash
-sudo apt install ./team-hub-desktop-0.7.5-linux-x64.deb      # Debian, Ubuntu
-sudo dnf install ./team-hub-desktop-0.7.5-linux-x64.rpm      # Fedora
-chmod +x team-hub-desktop-0.7.5-linux-x64.AppImage && ./team-hub-desktop-0.7.5-linux-x64.AppImage
+sudo apt install ./team-hub-desktop-0.7.6-linux-x64.deb      # Debian, Ubuntu
+sudo dnf install ./team-hub-desktop-0.7.6-linux-x64.rpm      # Fedora
+chmod +x team-hub-desktop-0.7.6-linux-x64.AppImage && ./team-hub-desktop-0.7.6-linux-x64.AppImage
 ```
 
 The packages need WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`), which the `.deb` and `.rpm` ask
