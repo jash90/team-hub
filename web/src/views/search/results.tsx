@@ -79,7 +79,7 @@ function ResultRow({ issue, project, selected, onToggle }: { issue: IssueRow; pr
         <span className="summary-text">{issue.summary}</span>
         <span className="summary-extra">
           {issue.labels.map((label) => (
-            <span key={label} className="label">
+            <span key={label} className="label" title={label}>
               {label}
             </span>
           ))}

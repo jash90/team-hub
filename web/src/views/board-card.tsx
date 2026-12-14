@@ -16,9 +16,9 @@ function CardVersion({ issue, project, onChange }: { issue: IssueRow; project: P
 
   if (!onChange) {
     return name ? (
-      <span className="card-version" title={t('Fix version')}>
+      <span className="card-version" title={`${t('Fix version')}: ${name}`}>
         <Icon name="rocket" size={12} />
-        {name}
+        <span className="card-version-name">{name}</span>
       </span>
     ) : null;
   }
@@ -37,9 +37,9 @@ function CardVersion({ issue, project, onChange }: { issue: IssueRow; project: P
         onChange={onChange}
         variant="inline"
         display={
-          <span className="card-version" title={name ? t('Fix version') : t('Set the version')}>
+          <span className="card-version" title={name ? `${t('Fix version')}: ${name}` : t('Set the version')}>
             <Icon name="rocket" size={12} />
-            {name}
+            {name && <span className="card-version-name">{name}</span>}
           </span>
         }
       />
@@ -66,7 +66,7 @@ export function Card({ issue, project, showEpic, onVersion }: { issue: IssueRow;
         <span className="card-tags">
           {showEpic && issue.parentKey && issue.parentSummary && <EpicChip epicKey={issue.parentKey} summary={issue.parentSummary} nested />}
           {issue.labels.slice(0, 2).map((label) => (
-            <span key={label} className="label">
+            <span key={label} className="label" title={label}>
               {label}
             </span>
           ))}
