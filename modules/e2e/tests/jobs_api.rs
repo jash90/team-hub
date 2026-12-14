@@ -1313,6 +1313,84 @@ async fn a_runs_old_recordings_go_and_its_sessions_say_which_were_removed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_recording_may_still_reach_the_run_of_an_ended_job_from_its_runner_only() {
+    let hub = hub().await;
+    let Hub { app, dev, runner, viewer, .. } = &hub;
+    let id = claimed_job(&hub).await;
+    let run = post_report(runner, &format!("/projects/WEB/runs?job={id}"), SERIAL_REPORT).await["run"]["id"].clone();
+    runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
+    let late = format!("recordings/{id}/1.webm");
+
+    // Once the job has ended, another member who may edit the project sends nothing to its run,
+    // and its runner sends nothing but a recording.
+    let (status, refused) = upload(dev, &run, &late, b"webm bytes").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    let (status, refused) = upload(runner, &run, "a/late.png", b"png bytes").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(run_files(app, &run), Vec::<String>::new());
+
+    // The recording its runner kept is taken, within the project's limits, and the job's log says
+    // who sent it and when; the job stays as it ended.
+    let (status, sent) = upload(runner, &run, &late, b"webm bytes").await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let detail = dev.get(&format!("/jobs/{id}")).await;
+    assert_eq!(detail["job"]["state"], "succeeded");
+    let said = detail["log"].as_array().unwrap().last().unwrap()["text"].as_str().unwrap().to_string();
+    assert!(said.starts_with(&format!("[server] Robert Runner sent the recording {late} (0.0 MB) after the job ended, at 20")), "{said}");
+    assert_eq!(viewer.request(Method::GET, &format!("/artifacts/{}", sent["id"]), &[], Vec::new()).await.2, b"webm bytes");
+
+    let declared = (artifacts::MAX_ARTIFACT_BYTES + 1).to_string();
+    let (status, _, _) = runner
+        .request(Method::PUT, &format!("/runs/{run}/artifacts?path=recordings/{id}/2.webm"), &[("content-length", declared.as_str())], b"tiny".to_vec())
+        .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // A run no job produced takes files from whoever may edit the project, as before.
+    let posted = post_report(dev, "/projects/WEB/runs", REAL_REPORT).await["run"]["id"].clone();
+    assert_eq!(upload(dev, &posted, "a/shot.png", b"png bytes").await.0, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_recordings_of_an_exploration_stay_until_its_run_goes() {
+    let hub = hub().await;
+    let Hub { app, admin, runner, viewer, .. } = &hub;
+    let (mut runs, mut videos) = (Vec::new(), Vec::new());
+
+    // Two runs of finished jobs with a recording each: a run of the suite (whose report also
+    // explored what the change affects, which keeps it a run of the suite), and an exploration.
+    for which in ["suite", "exploration"] {
+        let id = claimed_job(&hub).await;
+        // Another run each: the same report twice is stored once.
+        let mut report: Value = serde_json::from_str(SERIAL_REPORT).unwrap();
+        report["run"]["id"] = json!(format!("run-{which}"));
+        let run = post_report(runner, &format!("/projects/WEB/runs?job={id}"), &report.to_string()).await["run"]["id"].clone();
+        let (_, video) = upload(runner, &run, "web/tests_example.e2e.ts__opens_app/attempt-0/video/video.webm", b"webm bytes").await;
+        runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
+        if which == "exploration" {
+            app.db.write(|tx| Ok(tx.execute("UPDATE e2e_job SET kind = 'explore' WHERE id = ?1", [id])?)).unwrap();
+        }
+        runs.push(run);
+        videos.push(video["id"].clone());
+    }
+
+    let later = chrono::Utc::now() + chrono::Duration::days(hub_app::services::retention::RECORDING_DAYS + 1);
+    hub_app::services::retention::clean(app, later).unwrap();
+
+    let served = |id: Value| async move { viewer.request(Method::GET, &format!("/artifacts/{id}"), &[], Vec::new()).await.0 };
+    assert_eq!(served(videos[0].clone()).await, StatusCode::NOT_FOUND);
+    assert_eq!(run_files(app, &runs[0]), Vec::<String>::new());
+    assert_eq!(served(videos[1].clone()).await, StatusCode::OK);
+    assert_eq!(run_files(app, &runs[1]).len(), 1);
+    assert_eq!(viewer.get(&format!("/runs/{}", runs[1])).await["run"]["explored"], json!(true));
+    assert_eq!(viewer.get(&format!("/runs/{}", runs[0])).await["run"]["explored"], json!(false));
+
+    // It goes with its run.
+    admin.delete(&format!("/runs/{}", runs[1])).await;
+    assert_eq!(served(videos[1].clone()).await, StatusCode::NOT_FOUND);
+    assert!(!app.config.data_dir.join("e2e-artifacts").join(runs[1].to_string()).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_runs_screenshots_stay_when_its_old_recordings_go() {
     let hub = hub().await;
     let Hub { app, runner, viewer, .. } = &hub;

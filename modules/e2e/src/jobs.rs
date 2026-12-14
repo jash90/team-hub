@@ -1789,6 +1789,42 @@ pub fn heard_for_run(tx: &Tx, run_id: Id) -> ApiResult<()> {
     Ok(())
 }
 
+/// The job that produced run `run_id`, when it has ended and the file `path` may still be sent to
+/// the run (TEAM-161): only by the person whose runner carried the job out, and only a recording,
+/// such as one the desktop app kept on its computer and sends afterwards. None while the job is at
+/// work, or for a run no job produced: then the file goes as any other.
+pub fn ended_job_taking(connection: &Connection, user: &AuthUser, run_id: Id, video: bool) -> ApiResult<Option<Id>> {
+    let found: Option<(Id, String, Option<Id>)> =
+        query_one(connection, "SELECT id, state, runner_user_id FROM e2e_job WHERE run_id = ?1 ORDER BY id DESC LIMIT 1", [run_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    let Some((job_id, state, runner)) = found else { return Ok(None) };
+
+    if !E2eJobState::parse(&state).is_some_and(E2eJobState::ended) {
+        return Ok(None);
+    }
+
+    if runner != Some(user.id) {
+        return Err(ApiError::forbidden("The job has ended: only the runner that carried it out may still send files to its run"));
+    }
+
+    if !video {
+        return Err(ApiError::conflict("The job has ended: only a recording may still be sent to its run"));
+    }
+
+    Ok(Some(job_id))
+}
+
+/// Notes in the log of job `job_id`, which has ended, who sent the recording `path` to its run, and
+/// when.
+pub fn note_late_recording(tx: &Tx, job_id: Id, user: &AuthUser, path: &str, size: u64) -> ApiResult<()> {
+    let megabytes = format!("{:.1}", size as f64 / (1024.0 * 1024.0));
+    add_lines(tx, job_id, &[format!("[server] {} sent the recording {path} ({megabytes} MB) after the job ended, at {}", user.name, tx.now)])?;
+    announce_log(tx, job_id)?;
+
+    Ok(())
+}
+
 /// The job that produced a run, when one did.
 pub fn job_of_run(connection: &Connection, run_id: Id) -> ApiResult<Option<Id>> {
     query_one(connection, "SELECT id FROM e2e_job WHERE run_id = ?1 ORDER BY id DESC LIMIT 1", [run_id], |row| row.get(0))

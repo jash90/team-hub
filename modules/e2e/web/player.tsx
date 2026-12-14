@@ -8,7 +8,7 @@ import { t } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 
 import { ExpandIcon, PauseIcon } from './icons.tsx';
-import { localRecording } from './recordings.ts';
+import { localRecording, originalOnComputer } from './recordings.ts';
 import { artifactUrl } from './shared.tsx';
 import { unreachableNode } from './storage-nodes.ts';
 
@@ -146,6 +146,7 @@ export function Player({
   const [unreachable, setUnreachable] = useState<string | null>(null);
   const recording = recordings[index];
   const url = recording?.url ?? null;
+  const original = originalOnComputer(recording?.artifact);
   const shown = useRef(url);
   shown.current = url;
 
@@ -371,6 +372,7 @@ export function Player({
           </button>
         </div>
       </div>
+      {original && <p className="e2e-player-note muted">{t('A lighter copy. The original is on the runner computer: {path} in the TeamHub data folder.', { path: original })}</p>}
     </div>
   );
 }

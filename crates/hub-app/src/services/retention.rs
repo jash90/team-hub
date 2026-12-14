@@ -39,7 +39,8 @@ pub const UNREAD_NOTIFICATION_DAYS: i64 = 365;
 pub const GITHUB_DELIVERY_DAYS: i64 = 30;
 /// What a finished agent run said and did, step by step (`agent_run_event`).
 pub const AGENT_RUN_EVENT_DAYS: i64 = 90;
-/// The recordings a test run uploaded (`e2e_artifact` of kind `video`, and the bytes on disk).
+/// The recordings a test run uploaded (`e2e_artifact` of kind `video`, and the bytes on disk); an
+/// exploration's stay as long as its run (TEAM-161).
 pub const RECORDING_DAYS: i64 = 30;
 /// The entries of an organization's audit log (`org_audit`).
 pub const AUDIT_DAYS: i64 = 365;

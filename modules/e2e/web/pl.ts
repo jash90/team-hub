@@ -211,6 +211,7 @@ export const polish: Record<string, string> = {
   'The job is still at work; it may yet arrive.': 'Uruchomienie jeszcze trwa; plik może dotrzeć.',
   'Open the picture in a new tab': 'Otwórz obraz w nowej karcie',
   'Recording saved locally': 'Nagranie zapisane lokalnie',
+  'A lighter copy. The original is on the runner computer: {path} in the TeamHub data folder.': 'Lżejsza kopia. Oryginał jest na komputerze, który wykonał test: {path} w katalogu danych TeamHub.',
   'On the runner computer, open {path} in the TeamHub data folder.': 'Na komputerze, który wykonał test, otwórz {path} w katalogu danych TeamHub.',
   'The recording has not arrived': 'Nagranie nie dotarło',
   'The recording was removed': 'Nagranie usunięto',
