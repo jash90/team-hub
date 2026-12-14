@@ -2354,10 +2354,6 @@ impl JobRunner {
         }
     }
 
-    /// `exec`, with what the command prints on stdout kept in `captured` (up to
-    /// `MAX_LISTING_BYTES`) instead of sent to the log. Its stderr still goes to the log.
-    /// `only_for_it` is added to the job's environment for this command alone.
-    #[allow(clippy::too_many_arguments)]
     /// Stages the videos recorded so far (`VideoStash::sweep`), when the job has a stash and the
     /// last look is `stash_every` ago, or `now`.
     async fn keep_videos_safe(&self, session: &mut Session, now: bool) {
@@ -2394,6 +2390,10 @@ impl JobRunner {
         }
     }
 
+    /// `exec`, with what the command prints on stdout kept in `captured` (up to
+    /// `MAX_LISTING_BYTES`) instead of sent to the log. Its stderr still goes to the log.
+    /// `only_for_it` is added to the job's environment for this command alone.
+    #[allow(clippy::too_many_arguments)]
     async fn exec_with(
         &self,
         session: &mut Session,
@@ -3622,8 +3622,11 @@ struct MissingListing<'a> {
 }
 
 impl MissingListing<'_> {
-    fn once(&mut self) -> Option<String> {
-        (!std::mem::replace(&mut self.given, true)).then(|| video_stash::results_listing(self.results, self.job_folder))
+    fn once(&mut self) -> Vec<String> {
+        match std::mem::replace(&mut self.given, true) {
+            false => video_stash::results_listing(self.results, self.job_folder),
+            true => Vec::new(),
+        }
     }
 }
 
@@ -4981,18 +4984,23 @@ mod tests {
                 "[runner] Recording video/video.webm is missing or outside the results folder. No video was uploaded.".to_string(),
             ]
         );
-        assert_eq!(given.once(), None);
+        assert!(given.once().is_empty());
 
         std::fs::remove_dir_all(&results).unwrap();
-        assert_eq!(video_stash::results_listing(&results, &job_folder), "[runner] The job's folder is there, but its results folder is gone.");
+        assert_eq!(video_stash::results_listing(&results, &job_folder), ["[runner] The job's folder is there, but its results folder is gone."]);
         std::fs::remove_dir_all(&job_folder).unwrap();
-        assert_eq!(video_stash::results_listing(&results, &job_folder), "[runner] The job's folder is gone, and its results folder with it.");
+        assert_eq!(video_stash::results_listing(&results, &job_folder), ["[runner] The job's folder is gone, and its results folder with it."]);
 
-        std::fs::create_dir_all(&results).unwrap();
+        // Names as long as e2e's: the listing goes over several lines, none of which the log cuts.
+        let attempt = results.join("smoke-works-0123456789abcdef/attempt-1");
+        std::fs::create_dir_all(&attempt).unwrap();
         for number in 0..60 {
-            std::fs::write(results.join(format!("{number:02}.png")), b"x").unwrap();
+            std::fs::write(attempt.join(format!("screenshot-{number:02}.png")), b"x").unwrap();
         }
-        assert!(video_stash::results_listing(&results, &job_folder).ends_with("49.png (1 KB) … and 10 more."));
+        let lines = video_stash::results_listing(&results, &job_folder);
+        assert!(lines.len() > 1 && lines.iter().all(|line| line.chars().count() < MAX_LINE), "{lines:?}");
+        assert!(lines[0].starts_with("[runner] The job's folder is there, and its results folder holds 60 files: smoke-works-0123456789abcdef/attempt-1/screenshot-00.png (1 KB), "));
+        assert!(lines.last().unwrap().ends_with("attempt-1/screenshot-49.png (1 KB) … and 10 more."), "{lines:?}");
         std::fs::remove_dir_all(root).unwrap();
     }
 

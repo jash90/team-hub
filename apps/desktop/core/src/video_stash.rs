@@ -17,8 +17,10 @@ use crate::jobs::{JobLock, JobLockAttempt};
 /// How deep below the results folder videos are looked for, and how many entries are looked at.
 const MAX_DEPTH: usize = 4;
 const MAX_ENTRIES: usize = 5000;
-/// How many files a listing of the results folder names.
+/// How many files a listing of the results folder names, and how long one of its lines gets at
+/// most, well short of the 2000 characters past which the job's log cuts a line.
 const LISTED_FILES: usize = 50;
+const LISTING_LINE: usize = 1500;
 /// How many recordings one job may keep on the desktop: past it, more are not saved.
 const MAX_LOCAL_RECORDINGS: u32 = 10_000;
 /// The staging folder's name starts with a dot, so the numbers of `recordings/<job>` never count it.
@@ -78,6 +80,7 @@ impl VideoStash {
         let Ok(root) = std::fs::canonicalize(&self.results) else { return Vec::new() };
 
         files_below(&root, MAX_DEPTH)
+            .0
             .into_iter()
             .filter(|(relative, _, _)| video_extension(relative).is_some())
             .filter_map(|(relative, path, meta)| self.stage(&root, relative, &path, &meta))
@@ -323,42 +326,64 @@ pub fn keep_left_staging(root: &Path, locks: &Path) -> Vec<String> {
     lines
 }
 
-/// One line for the job's log saying what is there, when a file a report names is not: whether the
-/// job's folder and its results folder are there, and up to 50 files of it with their sizes.
-pub(crate) fn results_listing(results: &Path, job_folder: &Path) -> String {
+/// Lines for the job's log saying what is there, when a file a report names is not: whether the
+/// job's folder and its results folder are there, and up to 50 files of it with their sizes, over
+/// as many lines as keep each one short of what the log cuts.
+pub(crate) fn results_listing(results: &Path, job_folder: &Path) -> Vec<String> {
     if !job_folder.is_dir() {
-        return "[runner] The job's folder is gone, and its results folder with it.".to_string();
+        return vec!["[runner] The job's folder is gone, and its results folder with it.".to_string()];
     }
 
     if !results.is_dir() {
-        return "[runner] The job's folder is there, but its results folder is gone.".to_string();
+        return vec!["[runner] The job's folder is there, but its results folder is gone.".to_string()];
     }
 
-    let mut files: Vec<(String, u64)> = files_below(results, 16).into_iter().filter(|(_, _, meta)| !meta.is_dir()).map(|(relative, _, meta)| (relative, meta.len())).collect();
+    let (found, cut) = files_below(results, 16);
+    let mut files: Vec<(String, u64)> = found.into_iter().filter(|(_, _, meta)| !meta.is_dir()).map(|(relative, _, meta)| (relative, meta.len())).collect();
 
     files.sort();
 
     if files.is_empty() {
-        return "[runner] The job's folder is there, and its results folder holds no files.".to_string();
+        return vec!["[runner] The job's folder is there, and its results folder holds no files.".to_string()];
     }
 
-    let shown: Vec<String> = files.iter().take(LISTED_FILES).map(|(path, size)| format!("{path} ({} KB)", size.div_ceil(1024))).collect();
-    let more = match files.len().saturating_sub(LISTED_FILES) {
-        0 => String::new(),
-        more => format!(" … and {more} more"),
-    };
-
+    // Past `MAX_ENTRIES` the folder was not looked at to its end.
+    let at_least = if cut { "at least " } else { "" };
     let count = match files.len() {
         1 => "1 file".to_string(),
-        count => format!("{count} files"),
+        count => format!("{at_least}{count} files"),
     };
+    let more = match files.len().saturating_sub(LISTED_FILES) {
+        0 => ".".to_string(),
+        more => format!(" … and {at_least}{more} more."),
+    };
+    let mut lines = vec![format!("[runner] The job's folder is there, and its results folder holds {count}: ")];
 
-    format!("[runner] The job's folder is there, and its results folder holds {count}: {}{more}.", shown.join(", "))
+    for (index, (path, size)) in files.iter().take(LISTED_FILES).enumerate() {
+        let shown = format!("{path} ({} KB)", size.div_ceil(1024));
+        let line = lines.last_mut().expect("one line at least");
+
+        if index > 0 && line.chars().count() + shown.chars().count() > LISTING_LINE {
+            line.push_str(", …");
+            lines.push(format!("[runner] … {shown}"));
+        } else {
+            if index > 0 {
+                line.push_str(", ");
+            }
+
+            line.push_str(&shown);
+        }
+    }
+
+    lines.last_mut().expect("one line at least").push_str(&more);
+
+    lines
 }
 
 /// Every entry below `root` down to `depth` folders, not following links, with its path below
-/// `root` (`/` between names) and what `symlink_metadata` says of it; at most `MAX_ENTRIES`.
-fn files_below(root: &Path, depth: usize) -> Vec<(String, PathBuf, std::fs::Metadata)> {
+/// `root` (`/` between names) and what `symlink_metadata` says of it; at most `MAX_ENTRIES`, and
+/// whether there were more.
+fn files_below(root: &Path, depth: usize) -> (Vec<(String, PathBuf, std::fs::Metadata)>, bool) {
     let (mut found, mut waiting, mut seen) = (Vec::new(), vec![(root.to_path_buf(), String::new(), 0)], 0);
 
     while let Some((folder, prefix, level)) = waiting.pop() {
@@ -366,7 +391,7 @@ fn files_below(root: &Path, depth: usize) -> Vec<(String, PathBuf, std::fs::Meta
             seen += 1;
 
             if seen > MAX_ENTRIES {
-                return found;
+                return (found, true);
             }
 
             let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
@@ -380,7 +405,7 @@ fn files_below(root: &Path, depth: usize) -> Vec<(String, PathBuf, std::fs::Meta
         }
     }
 
-    found
+    (found, false)
 }
 
 /// The extension a video below the results folder is staged with, by its name.
