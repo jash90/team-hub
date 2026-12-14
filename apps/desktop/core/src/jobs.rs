@@ -1139,8 +1139,12 @@ impl JobLock {
     }
 
     /// Removes the lock's file while still holding it, then lets go: a process that opens it after
-    /// this finds a new file (`take` checks for that).
+    /// this finds a new file (`take` checks for that). On Windows the file stays: std opens files
+    /// there with delete sharing, so a removed lock file could still be held by a process that
+    /// opened it before, and `take` has no inode to tell the two files apart. One empty file per
+    /// job is left there instead.
     pub fn release(self) {
+        #[cfg(unix)]
         let _ = std::fs::remove_file(&self.path);
 
         drop(self.file);
@@ -1158,7 +1162,7 @@ fn same_file(file: &std::fs::File, path: &Path) -> bool {
     }
 }
 
-/// On Windows a file that is open cannot be removed, so the one at `path` is the one locked.
+/// Lock files are never removed on Windows (`JobLock::release`), so the one at `path` is the one locked.
 #[cfg(not(unix))]
 fn same_file(_file: &std::fs::File, path: &Path) -> bool {
     path.is_file()
