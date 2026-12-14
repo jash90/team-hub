@@ -407,6 +407,8 @@ Desktop keeps videos named in test reports under `recordings/<job id>/` in the
 app data folder. On macOS, use Finder → Go → Go to Folder and enter
 `~/Library/Application Support/team-hub-desktop/recordings/`. A custom
 `TEAM_HUB_DESKTOP_DIR` moves this folder with the rest of the app data.
+A video is kept there while it is recorded too (a hidden `.staging-<pid>` folder), so one the job's
+folder loses during a long run is still kept, and one a crashed or cancelled run recorded as well.
 The report lists relative filenames. Screenshots, trace pages and other
 attachments still go to the server. Desktop recordings remain until you
 remove them. Keep them private as they can show account and client data.

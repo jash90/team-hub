@@ -34,6 +34,7 @@ use crate::repos::WorkGit;
 use crate::runs::WorkKeys;
 use crate::suites::{self, is_inside_path, shown, Suite};
 use crate::threads::kill_group;
+use crate::video_stash::{self, VideoStash};
 
 /// The server cuts a log line here; the runner does not send more.
 const MAX_LINE: usize = 2000;
@@ -720,6 +721,9 @@ pub struct JobOptions {
     /// The person's Codex (ChatGPT) sign-in, on the desktop app: an exploration they asked for on it
     /// explores on it (TEAM-134). None on a runner nobody sits at, which never has one.
     pub codex_sign_in: Option<Arc<CodexSignIn>>,
+    /// How often, at most, the desktop app looks for videos to keep safe while a job records them
+    /// (`VideoStash`). Ten seconds; a test makes it shorter.
+    pub stash_every: Duration,
 }
 
 impl JobOptions {
@@ -733,6 +737,7 @@ impl JobOptions {
             minute: Duration::from_secs(60),
             hidden: None,
             codex_sign_in: None,
+            stash_every: Duration::from_secs(10),
         }
     }
 
@@ -805,6 +810,9 @@ struct Session {
     /// The config said the suite's agent explores without the brief it was handed (TEAM-29,
     /// `BRIEF_NOT_HANDED_SAID`). Every word to the server says so, so that the report does not show it.
     brief_dropped: bool,
+    /// On the desktop app, while the job's main command runs: its videos, kept safe as they are
+    /// recorded (TEAM-155).
+    stash: Option<VideoStash>,
 }
 
 /// A line of e2e's that names an error by its code: `MODEL_UNAVAILABLE: explore runs …`.
@@ -1213,6 +1221,11 @@ impl JobRunner {
 
         clear_left_jobs(&options.folders);
 
+        // Videos a job was recording when the app ended (TEAM-155).
+        if let Some(root) = core.desktop_recording_root() {
+            video_stash::keep_left_staging(&root, &options.folders.job_locks).iter().for_each(|line| say(line));
+        }
+
         Self { core, options }
     }
 
@@ -1308,6 +1321,7 @@ impl JobRunner {
             suite_model: false,
             repo_suite: false,
             brief_dropped: false,
+            stash: None,
         };
 
         // The sign-in, whole and its access token alone, is kept from the log: the whole first, which
@@ -1826,9 +1840,15 @@ impl JobRunner {
         // A report that came with the repository must not pass for this run's.
         let report = suite.join(&output).join(REPORT_FILE);
         let _ = std::fs::remove_file(&report);
+        let results = suite.join(&output).join("results");
+
+        // On the desktop app, videos are kept safe while they are recorded (TEAM-155).
+        session.stash = self.core.desktop_recording_root().map(|root| VideoStash::new(results.clone(), &root, job.id));
         session.watching = job.explores() || job.runs_scenario();
         let ended = self.exec_with(session, stop, "npx", &arguments, &suite, None, &only_for_it).await;
         session.watching = false;
+        // The last segment of a recording is saved when the command ends.
+        self.keep_videos_safe(session, true).await;
 
         // Stopped after the config said the suite's own model runs: the server hears that before
         // the job ends, as it would have with the next step.
@@ -1836,12 +1856,21 @@ impl JobRunner {
             let _ = self.cancelled(session).await;
         }
 
-        let ended = ended?;
-
         // 4. The report, then the files it names.
-        self.step(session, "uploading", false).await?;
+        let uploading = match ended {
+            Ok(ended) => self.step(session, "uploading", false).await.map(|()| ended),
+            Err(failure) => Err(failure),
+        };
+        let ended = match uploading {
+            Ok(ended) => ended,
+            Err(failure) => {
+                self.finish_staged_videos(session, true).await;
 
-        let (core, wanted, results) = (Arc::clone(&self.core), job.clone(), suite.join(&output).join("results"));
+                return Err(failure);
+            }
+        };
+
+        let (core, wanted, job_folder) = (Arc::clone(&self.core), job.clone(), folder.to_path_buf());
         let shown = Path::new(&place.shown()).join(&output).join(REPORT_FILE).display().to_string();
         let said = Said {
             error_line: session.said.clone(),
@@ -1849,7 +1878,26 @@ impl JobRunner {
             unknown_budget: session.unknown_budget,
             no_chatgpt: session.no_chatgpt,
         };
-        let sent = tokio::task::spawn_blocking(move || send_results(&core, &wanted, &report, &results, &shown, command, ended, &said, artifact_limits)).await;
+        let mut stash = session.stash.take();
+        let sent = tokio::task::spawn_blocking(move || {
+            let sent = send_results(&core, &wanted, &report, &results, &shown, command, ended, &said, artifact_limits, &job_folder, stash.as_mut());
+            // A report named what is kept, and the rest goes; without one, all of it is kept.
+            let kept = match (&sent, stash) {
+                (Ok(_), Some(stash)) => {
+                    stash.discard();
+                    Vec::new()
+                }
+                (Err(_), Some(stash)) => stash.keep_all(),
+                (_, None) => Vec::new(),
+            };
+
+            (sent, kept)
+        })
+        .await;
+        let sent = sent.map(|(sent, kept)| {
+            kept.iter().for_each(|line| session.push(line));
+            sent
+        });
 
         match sent {
             Ok(Ok(lines)) => lines.iter().for_each(|line| session.push(line)),
@@ -1926,24 +1974,39 @@ impl JobRunner {
 
         let report = suite.join(DEFAULT_OUTPUT).join(REPORT_FILE);
         let _ = std::fs::remove_file(&report);
+        // On the desktop app, videos are kept safe while they are recorded (TEAM-155).
+        session.stash = self.core.desktop_recording_root().map(|root| VideoStash::new(suite.join(DEFAULT_OUTPUT).join("results"), &root, job.id));
         session.watching = true;
         let ended = self.exec_with(session, stop, "npx", &scenarios_arguments(job, &files), &suite, None, &only_for_it).await;
         session.watching = false;
+        self.keep_videos_safe(session, true).await;
 
         if ended.is_err() && session.suite_model {
             let _ = self.cancelled(session).await;
         }
 
-        let ended = ended?;
-
         // The report, then the files go: they are in no commit, and the folder goes with the job.
-        self.step(session, "uploading", false).await?;
+        let uploading = match ended {
+            Ok(ended) => self.step(session, "uploading", false).await.map(|()| ended),
+            Err(failure) => Err(failure),
+        };
+        let ended = match uploading {
+            Ok(ended) => ended,
+            Err(failure) => {
+                self.finish_staged_videos(session, true).await;
+
+                return Err(failure);
+            }
+        };
 
         let shown_report = Path::new(&place.shown()).join(DEFAULT_OUTPUT).join(REPORT_FILE).display().to_string();
         let bytes = match std::fs::symlink_metadata(&report) {
             Ok(meta) if meta.is_file() && meta.len() <= MAX_REPORT_BYTES => std::fs::read(&report).ok(),
             _ => None,
         };
+
+        // A report came: the server learns from it what the run did, and the staged videos go.
+        self.finish_staged_videos(session, bytes.is_none()).await;
         // Two texts, not one with a tail: e2e's own line is shown as it is, never translated.
         let Some(bytes) = bytes else {
             return Err(Failure::because(match session.said.clone() {
@@ -2291,6 +2354,42 @@ impl JobRunner {
         }
     }
 
+    /// Stages the videos recorded so far (`VideoStash::sweep`), when the job has a stash and the
+    /// last look is `stash_every` ago, or `now`.
+    async fn keep_videos_safe(&self, session: &mut Session, now: bool) {
+        let Some(mut stash) = session.stash.take() else { return };
+
+        if !now && !stash.is_due(self.options.stash_every) {
+            session.stash = Some(stash);
+            return;
+        }
+
+        match tokio::task::spawn_blocking(move || (stash.sweep(), stash)).await {
+            Ok((lines, stash)) => {
+                lines.iter().for_each(|line| session.push(line));
+                session.stash = Some(stash);
+            }
+            Err(error) => session.push(&format!("[runner] Videos are no longer kept safe while the job runs: {error}")),
+        }
+    }
+
+    /// Ends the job's stash: `keep`, when no report says which videos the job made, keeps every
+    /// staged one as a recording; otherwise the staged videos go.
+    async fn finish_staged_videos(&self, session: &mut Session, keep: bool) {
+        let Some(stash) = session.stash.take() else { return };
+        let finished = tokio::task::spawn_blocking(move || match keep {
+            true => stash.keep_all(),
+            false => {
+                stash.discard();
+                Vec::new()
+            }
+        });
+
+        if let Ok(lines) = finished.await {
+            lines.iter().for_each(|line| session.push(line));
+        }
+    }
+
     /// `exec`, with what the command prints on stdout kept in `captured` (up to
     /// `MAX_LISTING_BYTES`) instead of sent to the log. Its stderr still goes to the log.
     /// `only_for_it` is added to the job's environment for this command alone.
@@ -2387,6 +2486,8 @@ impl JobRunner {
                     if self.cancelled(session).await {
                         break Err(Failure::Cancelled);
                     }
+
+                    self.keep_videos_safe(session, false).await;
                 }
                 () = tokio::time::sleep_until(session.deadline) => break Err(over_time(session)),
                 _ = stop.changed() => break Err(Failure::RunnerStopped),
@@ -3512,17 +3613,35 @@ fn parse_report(mut bytes: Vec<u8>) -> Result<(Value, Vec<u8>, usize), serde_jso
     Ok((serde_json::from_slice(&bytes)?, bytes, replaced))
 }
 
-/// How many recordings one job may keep on the desktop: past it, more are not saved.
-const MAX_LOCAL_RECORDINGS: u32 = 10_000;
+/// The one listing of what the results folder holds that a job's log gets, with the first file a
+/// report names that is not there.
+struct MissingListing<'a> {
+    results: &'a Path,
+    job_folder: &'a Path,
+    given: bool,
+}
+
+impl MissingListing<'_> {
+    fn once(&mut self) -> Vec<String> {
+        match std::mem::replace(&mut self.given, true) {
+            false => video_stash::results_listing(self.results, self.job_folder),
+            true => Vec::new(),
+        }
+    }
+}
 
 /// Desktop recordings must never enter the upload batch, even when saving fails.
-/// Keep a relative locator in the report, never a path containing the user's home.
+/// Keep a relative locator in the report, never a path containing the user's home. A video staged
+/// while it recorded (`VideoStash`) is moved into place rather than copied, and kept when the
+/// results folder lost it.
 fn local_recordings(
     report: &mut Value,
     named: &mut Vec<(String, String)>,
     results: &Path,
     root: &Path,
     job: i64,
+    mut stash: Option<&mut VideoStash>,
+    listing: &mut MissingListing<'_>,
 ) -> Vec<String> {
     fn visit(value: &mut Value, action: &mut impl FnMut(&mut serde_json::Map<String, Value>)) {
         match value {
@@ -3548,71 +3667,37 @@ fn local_recordings(
     });
     named.retain(|(path, _)| !paths.contains_key(path));
     let mut messages = Vec::new();
-    // Numbers go up across the job's recordings, after any already on disk (the same job id from
-    // another server, or an id the server gave again), which are never overwritten.
+    // Numbers go up across the job's recordings (`video_stash::reserve_recording`).
     let mut number = 0u32;
     for (path, saved) in paths.iter_mut() {
-        let Some((mut file, size)) = open_artifact(results, path) else {
-            messages.push(format!("[runner] Recording {path} is missing or outside the results folder. No video was uploaded."));
-            continue;
-        };
-        let extension = match media_type_of(path) {
-            "video/webm" => "webm",
-            "video/mp4" => "mp4",
-            "video/quicktime" => "mov",
-            _ => "video",
-        };
-        let mut save = || -> std::io::Result<String> {
-            let mut builder = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            for dir in [root.join("recordings"), root.join("recordings").join(job.to_string())] {
-                if let Err(error) = builder.create(&dir) {
-                    if error.kind() != std::io::ErrorKind::AlreadyExists || !std::fs::symlink_metadata(&dir)?.is_dir() {
-                        return Err(error);
-                    }
-                }
+        let staged = stash.as_deref_mut().and_then(|stash| stash.take(path));
+        let original = open_artifact(results, path);
+        let outcome = match (original, staged) {
+            // The link made while it recorded is the file: it is renamed into place, not copied.
+            (Some((file, _)), Some(staged)) if video_stash::is_link_of(&staged, &file) => {
+                video_stash::place(root, job, &staged, &mut number).map(|relative| (relative, None))
             }
-            // Past the highest number already there, whatever its extension, so `3.webm` never
-            // sits beside an older `3.video`.
-            if number == 0 {
-                number = std::fs::read_dir(root.join("recordings").join(job.to_string()))?
-                    .filter_map(|entry| entry.ok()?.file_name().to_str()?.split('.').next()?.parse::<u32>().ok())
-                    .max()
-                    .unwrap_or(0);
+            (Some((file, size)), staged) => {
+                if let Some(staged) = staged {
+                    let _ = std::fs::remove_file(staged);
+                }
+
+                copy_recording(root, job, path, file, size, &mut number).map(|relative| (relative, None))
             }
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let (relative, mut output) = loop {
-                number += 1;
-                if number > MAX_LOCAL_RECORDINGS {
-                    return Err(std::io::Error::other(format!("recordings/{job} already holds {MAX_LOCAL_RECORDINGS} files")));
-                }
-                let relative = format!("recordings/{job}/{number}.{extension}");
-                match options.open(root.join(&relative)) {
-                    Ok(output) => break (relative, output),
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(error) => return Err(error),
-                }
-            };
-            let result = std::io::copy(&mut file, &mut output).and_then(|written| {
-                if written != size {
-                    return Err(std::io::Error::other("recording size changed during the copy"));
-                }
-                output.sync_all()
-            });
-            if let Err(error) = result {
-                drop(output);
-                let _ = std::fs::remove_file(root.join(&relative));
-                return Err(error);
+            (None, Some(staged)) => video_stash::place(root, job, &staged, &mut number).map(|relative| {
+                let line = format!("[runner] Recording {path} was no longer in the results folder; kept from the copy made while it recorded: {relative}");
+
+                (relative, Some(line))
+            }),
+            (None, None) => {
+                messages.push(format!("[runner] Recording {path} is missing or outside the results folder. No video was uploaded."));
+                messages.extend(listing.once());
+                continue;
             }
-            Ok(relative)
         };
-        match save() {
-            Ok(relative) => {
-                messages.push(format!("[runner] Video saved only on the desktop runner: {relative}"));
+        match outcome {
+            Ok((relative, line)) => {
+                messages.push(line.unwrap_or_else(|| format!("[runner] Video saved only on the desktop runner: {relative}")));
                 *saved = Some(relative);
             }
             Err(error) => messages.push(format!("[runner] Could not save {path} locally ({error}). No video was uploaded.")),
@@ -3624,6 +3709,30 @@ fn local_recordings(
         }
     });
     messages
+}
+
+/// Copies the recording at `path`, open as `file`, `size` bytes long, to the next free
+/// `recordings/<job>/<n>.<ext>`, which it returns.
+fn copy_recording(root: &Path, job: i64, path: &str, mut file: std::fs::File, size: u64, number: &mut u32) -> std::io::Result<String> {
+    let extension = match media_type_of(path) {
+        "video/webm" => "webm",
+        "video/mp4" => "mp4",
+        "video/quicktime" => "mov",
+        _ => "video",
+    };
+    let (relative, mut output) = video_stash::reserve_recording(root, job, extension, number)?;
+    let result = std::io::copy(&mut file, &mut output).and_then(|written| {
+        if written != size {
+            return Err(std::io::Error::other("recording size changed during the copy"));
+        }
+        output.sync_all()
+    });
+    if let Err(error) = result {
+        drop(output);
+        let _ = std::fs::remove_file(root.join(&relative));
+        return Err(error);
+    }
+    Ok(relative)
 }
 
 /// Sends the report and every file it names that is on disk, then the trace pages. Returns
@@ -3639,6 +3748,8 @@ fn send_results(
     ended: Option<i32>,
     said: &Said,
     limits: ArtifactLimits,
+    job_folder: &Path,
+    stash: Option<&mut VideoStash>,
 ) -> Result<Vec<String>, String> {
     let no_report = || match (job.explores(), job.runs_scenario(), &said.error_line) {
         (true, _, _) => no_exploration_report(shown, command, ended, said),
@@ -3657,8 +3768,9 @@ fn send_results(
     let (mut parsed, mut bytes, replaced) = parse_report(bytes).map_err(|error| format!("The report at {shown} is not JSON: {error}"))?;
     let mut named = named_artifacts(&parsed);
     let mut lines = Vec::new();
+    let mut listing = MissingListing { results, job_folder, given: false };
     if let Some(root) = core.desktop_recording_root() {
-        lines = local_recordings(&mut parsed, &mut named, results, &root, job.id);
+        lines = local_recordings(&mut parsed, &mut named, results, &root, job.id, stash, &mut listing);
         if !lines.is_empty() {
             bytes = serde_json::to_vec(&parsed).map_err(|error| error.to_string())?;
         }
@@ -3679,6 +3791,7 @@ fn send_results(
     for (path, media_type) in named.into_iter().chain(traces) {
         let Some((file, size)) = open_artifact(results, &path) else {
             lines.push(format!("[runner] {path} is named by the report but is not a file in its results folder; left out"));
+            lines.extend(listing.once());
             continue;
         };
         // The limits below hold for what is sent: a recording past them may fit once compressed.
@@ -4097,6 +4210,7 @@ mod tests {
             suite_model: false,
             repo_suite: false,
             brief_dropped: false,
+            stash: None,
         };
 
         // Only the command of the exploration is listened to.
@@ -4735,6 +4849,201 @@ mod tests {
         assert!(is_inside_path("out/e2e") && !is_inside_path("../out") && !is_inside_path("/tmp/out") && !is_inside_path(""));
     }
 
+    fn listing(results: &Path) -> MissingListing<'_> {
+        MissingListing { results, job_folder: results.parent().unwrap_or(results), given: false }
+    }
+
+    /// A desktop app's data folder with job 7's results folder in it, as `e2e` makes it.
+    fn recording_job(label: &str) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("hub-stash-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let results = root.join("jobs/7/e2e/.e2e/results");
+
+        std::fs::create_dir_all(results.join("video")).unwrap();
+
+        (root, results)
+    }
+
+    fn videos(paths: &[&str]) -> Value {
+        json!({ "artifacts": paths.iter().map(|path| json!({ "kind": "video", "mediaType": "video/webm", "path": path })).collect::<Vec<_>>() })
+    }
+
+    #[test]
+    fn a_video_staged_while_recording_is_kept_when_the_results_folder_loses_it() {
+        let (root, results) = recording_job("lost");
+        let mut stash = VideoStash::new(results.clone(), &root, 7);
+
+        // The first segment, saved while the run goes on.
+        std::fs::write(results.join("video/video.webm"), b"FIRST").unwrap();
+        assert_eq!(stash.sweep(), vec!["[runner] Keeping video/video.webm safe while the job runs".to_string()]);
+        assert!(stash.sweep().is_empty(), "staged once");
+
+        // Another process clears the job's folder; e2e makes the folders again for the last segment.
+        std::fs::remove_dir_all(root.join("jobs/7")).unwrap();
+        std::fs::create_dir_all(results.join("video")).unwrap();
+        std::fs::write(results.join("video/video-part2.webm"), b"SECOND").unwrap();
+        assert_eq!(stash.sweep().len(), 1);
+
+        let mut report = videos(&["video/video.webm", "video/video-part2.webm"]);
+        let mut named = named_artifacts(&report);
+        let said = local_recordings(&mut report, &mut named, &results, &root, 7, Some(&mut stash), &mut listing(&results));
+
+        stash.discard();
+        assert!(named.is_empty());
+        assert_eq!(
+            said,
+            vec![
+                "[runner] Video saved only on the desktop runner: recordings/7/1.webm".to_string(),
+                "[runner] Recording video/video.webm was no longer in the results folder; kept from the copy made while it recorded: recordings/7/2.webm".to_string(),
+            ]
+        );
+        assert_eq!(report["artifacts"][0]["path"], "recordings/7/2.webm");
+        assert_eq!(report["artifacts"][1]["path"], "recordings/7/1.webm");
+        assert_eq!(std::fs::read(root.join("recordings/7/2.webm")).unwrap(), b"FIRST");
+        assert_eq!(std::fs::read(root.join("recordings/7/1.webm")).unwrap(), b"SECOND");
+        assert_eq!(std::fs::read_dir(root.join("recordings/7")).unwrap().count(), 2, "no staging folder is left");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_staged_link_is_moved_into_place_not_copied() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let (root, results) = recording_job("moved");
+        let mut stash = VideoStash::new(results.clone(), &root, 7);
+
+        std::fs::write(results.join("video/video.webm"), b"VIDEO").unwrap();
+        stash.sweep();
+
+        let recorded = std::fs::metadata(results.join("video/video.webm")).unwrap();
+
+        assert_eq!(recorded.nlink(), 2, "linked, not copied");
+
+        let mut report = videos(&["video/video.webm"]);
+        let mut named = named_artifacts(&report);
+
+        local_recordings(&mut report, &mut named, &results, &root, 7, Some(&mut stash), &mut listing(&results));
+        stash.discard();
+
+        let kept = std::fs::metadata(root.join("recordings/7/1.webm")).unwrap();
+
+        assert_eq!((kept.dev(), kept.ino()), (recorded.dev(), recorded.ino()));
+        assert_eq!(kept.permissions().mode() & 0o777, 0o600);
+        assert_eq!(report["artifacts"][0]["path"], "recordings/7/1.webm");
+
+        // The job's folder goes as it always did; the recording stays.
+        std::fs::remove_dir_all(root.join("jobs")).unwrap();
+        assert_eq!(std::fs::read(root.join("recordings/7/1.webm")).unwrap(), b"VIDEO");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_or_a_file_outside_results_is_never_staged() {
+        let (root, results) = recording_job("outside");
+        let outside = root.join("outside");
+
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.webm"), b"SECRET").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret.webm"), results.join("video/link.webm")).unwrap();
+        std::os::unix::fs::symlink(&outside, results.join("video/folder")).unwrap();
+        std::fs::hard_link(outside.join("secret.webm"), results.join("video/other-name.webm")).unwrap();
+        std::fs::write(results.join("video/notes.txt"), b"not a video").unwrap();
+
+        let mut stash = VideoStash::new(results.clone(), &root, 7);
+
+        assert!(stash.sweep().is_empty());
+        assert!(!root.join("recordings").exists(), "nothing was staged");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_missing_recording_lists_what_the_results_folder_holds() {
+        let (root, results) = recording_job("listing");
+
+        std::fs::write(results.join("video/shot.png"), vec![0u8; 3000]).unwrap();
+
+        let mut report = json!({ "artifacts": [
+            { "kind": "video", "mediaType": "video/webm", "path": "video/video.webm" },
+            { "kind": "video", "mediaType": "video/webm", "path": "video/video-part2.webm" },
+            { "kind": "screenshot", "mediaType": "image/png", "path": "gone.png" },
+        ] });
+        let mut named = named_artifacts(&report);
+        let job_folder = root.join("jobs/7");
+        let mut given = MissingListing { results: &results, job_folder: &job_folder, given: false };
+        let said = local_recordings(&mut report, &mut named, &results, &root, 7, None, &mut given);
+
+        // One listing for the job, with the first missing file.
+        assert_eq!(
+            said,
+            vec![
+                "[runner] Recording video/video-part2.webm is missing or outside the results folder. No video was uploaded.".to_string(),
+                "[runner] The job's folder is there, and its results folder holds 1 file: video/shot.png (3 KB).".to_string(),
+                "[runner] Recording video/video.webm is missing or outside the results folder. No video was uploaded.".to_string(),
+            ]
+        );
+        assert!(given.once().is_empty());
+
+        std::fs::remove_dir_all(&results).unwrap();
+        assert_eq!(video_stash::results_listing(&results, &job_folder), ["[runner] The job's folder is there, but its results folder is gone."]);
+        std::fs::remove_dir_all(&job_folder).unwrap();
+        assert_eq!(video_stash::results_listing(&results, &job_folder), ["[runner] The job's folder is gone, and its results folder with it."]);
+
+        // Names as long as e2e's: the listing goes over several lines, none of which the log cuts.
+        let attempt = results.join("smoke-works-0123456789abcdef/attempt-1");
+        std::fs::create_dir_all(&attempt).unwrap();
+        for number in 0..60 {
+            std::fs::write(attempt.join(format!("screenshot-{number:02}.png")), b"x").unwrap();
+        }
+        let lines = video_stash::results_listing(&results, &job_folder);
+        assert!(lines.len() > 1 && lines.iter().all(|line| line.chars().count() < MAX_LINE), "{lines:?}");
+        assert!(lines[0].starts_with("[runner] The job's folder is there, and its results folder holds 60 files: smoke-works-0123456789abcdef/attempt-1/screenshot-00.png (1 KB), "));
+        assert!(lines.last().unwrap().ends_with("attempt-1/screenshot-49.png (1 KB) … and 10 more."), "{lines:?}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn staged_videos_are_kept_when_no_report_came() {
+        let (root, results) = recording_job("no-report");
+        let mut stash = VideoStash::new(results.clone(), &root, 7);
+
+        std::fs::write(results.join("video/video.webm"), b"TWO HOURS").unwrap();
+        stash.sweep();
+        std::fs::remove_dir_all(root.join("jobs")).unwrap();
+
+        assert_eq!(stash.keep_all(), vec!["[runner] The job ended without a report that names its videos; the video recorded at video/video.webm is kept: recordings/7/1.webm".to_string()]);
+        assert_eq!(std::fs::read(root.join("recordings/7/1.webm")).unwrap(), b"TWO HOURS");
+        assert_eq!(std::fs::read_dir(root.join("recordings/7")).unwrap().count(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_staging_folder_left_by_a_crash_is_kept_once_its_job_is_free() {
+        let (root, _) = recording_job("left-staging");
+        let folders = Folders::under(&root);
+        let staging = root.join("recordings/7/.staging-999");
+
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::create_dir_all(&folders.job_locks).unwrap();
+        std::fs::write(root.join("recordings/7/1.webm"), b"OLDER").unwrap();
+        std::fs::write(staging.join("1.webm"), b"RECORDED").unwrap();
+        std::fs::write(staging.join("2.webm.part"), b"HALF").unwrap();
+
+        // Still the job of another process: left alone.
+        let JobLockAttempt::Taken(lock) = JobLock::take(&folders.job_locks, "7").unwrap() else { panic!("the lock was free") };
+
+        assert!(video_stash::keep_left_staging(&root, &folders.job_locks).is_empty());
+        assert!(staging.join("1.webm").is_file());
+        lock.release();
+
+        assert_eq!(video_stash::keep_left_staging(&root, &folders.job_locks), vec!["Job 7 ended with its runner; a video it recorded is kept: recordings/7/2.webm".to_string()]);
+        assert_eq!(std::fs::read(root.join("recordings/7/2.webm")).unwrap(), b"RECORDED");
+        assert!(!staging.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn desktop_video_survives_cleanup_and_never_joins_the_uploads() {
         let root = std::env::temp_dir().join(format!("hub-recordings-{}", std::process::id()));
@@ -4753,7 +5062,7 @@ mod tests {
             {"kind":"screenshot","mediaType":"image/png","path":"shot.png"}
         ]});
         let mut named = named_artifacts(&report);
-        let said = local_recordings(&mut report, &mut named, &results, &root, 79);
+        let said = local_recordings(&mut report, &mut named, &results, &root, 79, None, &mut listing(&results));
         assert_eq!(named, vec![("shot.png".into(), "image/png".into())]);
         assert!(said[0].contains("../private is missing"), "{said:?}");
         assert_eq!(report["artifacts"][0]["path"], "recordings/79/2.webm");
@@ -4763,7 +5072,7 @@ mod tests {
         // The same job again: nothing is overwritten.
         let mut retry = json!({"kind":"video","mediaType":"video/webm","path":"a.WEBM"});
         let mut retry_named = named_artifacts(&retry);
-        local_recordings(&mut retry, &mut retry_named, &results, &root, 79);
+        local_recordings(&mut retry, &mut retry_named, &results, &root, 79, None, &mut listing(&results));
         assert!(retry_named.is_empty());
         assert_eq!(retry["path"], "recordings/79/4.webm");
 
@@ -4771,7 +5080,7 @@ mod tests {
         std::fs::write(root.join("recordings/80"), b"not a folder").unwrap();
         let mut failed = json!({"kind":"video","mediaType":"video/webm","path":"a.WEBM"});
         let mut failed_named = named_artifacts(&failed);
-        assert!(local_recordings(&mut failed, &mut failed_named, &results, &root, 80)[0].contains("Could not save a.WEBM"));
+        assert!(local_recordings(&mut failed, &mut failed_named, &results, &root, 80, None, &mut listing(&results))[0].contains("Could not save a.WEBM"));
         assert!(failed_named.is_empty());
         assert_eq!(failed["path"], "a.WEBM");
 
@@ -4838,6 +5147,7 @@ mod tests {
             suite_model: false,
             repo_suite: false,
             brief_dropped: false,
+            stash: None,
         };
 
         session.push("\u{1b}[32m✓\u{1b}[0m signed in with hunter2hunter2");
