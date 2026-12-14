@@ -379,7 +379,9 @@ export const sdkStep: StepRun = (request, model, signal, hooks) =>
         ...fixedOptions(folder, abortController, model),
         systemPrompt: request.system,
         mcpServers: { [SERVER]: server },
+        // Its own tools, and nothing else: `dontAsk` refuses the rest without asking anyone.
         allowedTools: [`mcp__${SERVER}__*`],
+        canUseTool: undefined,
         maxTurns: request.maxTurns ?? DEFAULT_MAX_TURNS,
       },
     });

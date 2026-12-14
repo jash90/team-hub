@@ -176,7 +176,7 @@ fn answer<T: Serialize>(value: CoreResult<T>) -> CoreResult<Value> {
 }
 
 /// Every command the interface may call.
-pub const COMMANDS: [&str; 50] = [
+pub const COMMANDS: [&str; 52] = [
     "status",
     "connect",
     "sign_in",

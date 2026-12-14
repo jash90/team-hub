@@ -27,8 +27,9 @@ const firstLine = () =>
     const lines = createInterface({ input: process.stdin });
 
     lines.once('line', (line) => {
-      lines.close();
+      // Before `close`, which says "no line" at once.
       resolve(line);
+      lines.close();
     });
     lines.once('close', () => resolve(undefined));
   });

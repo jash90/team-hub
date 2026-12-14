@@ -4662,7 +4662,7 @@ mod tests {
         session.push(" RUN  e2e v0.26.1");
         session.push(&format!("\u{1b}[31m{unavailable}\u{1b}[39m"));
         session.push("CI: true");
-        let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command, unknown_budget: session.unknown_budget, no_chatgpt: false };
+        let said = Said { error_line: session.said.clone(), unknown_command: session.unknown_command, unknown_budget: session.unknown_budget, no_chatgpt: false, no_claude_agent: false };
 
         assert_eq!(said.error_line.as_deref(), Some(unavailable));
         assert_eq!(
@@ -4673,7 +4673,7 @@ mod tests {
         // An e2e without the command: the sentence about the explore command stays.
         let mut older = Session { said: None, ..session };
         older.push("error: unknown command 'explore'");
-        let said = Said { error_line: older.said.clone(), unknown_command: older.unknown_command, unknown_budget: older.unknown_budget, no_chatgpt: false };
+        let said = Said { error_line: older.said.clone(), unknown_command: older.unknown_command, unknown_budget: older.unknown_budget, no_chatgpt: false, no_claude_agent: false };
         assert!(no_exploration_report("e2e/.e2e/report.json", "e2e explore", Some(1), &said).contains("has the explore command"));
         assert!(!no_exploration_report("x", "e2e explore", Some(1), &Said::default()).contains("explore command"));
 
@@ -4685,6 +4685,7 @@ mod tests {
             unknown_command: before_budgets.unknown_command,
             unknown_budget: before_budgets.unknown_budget,
             no_chatgpt: before_budgets.no_chatgpt,
+            no_claude_agent: false,
         };
         assert_eq!(
             no_exploration_report("e2e/.e2e/report.json", "e2e explore", Some(1), &said),
@@ -4703,7 +4704,7 @@ mod tests {
         no_chatgpt.push(NO_CHATGPT_SAID);
         no_chatgpt.push("CONFIG_INVALID: Package subpath './oauth/chatgpt' is not defined by \"exports\" in node_modules/e2e/package.json");
         assert!(no_chatgpt.no_chatgpt && no_chatgpt.said.is_some());
-        let said = Said { error_line: no_chatgpt.said.clone(), unknown_command: false, unknown_budget: false, no_chatgpt: no_chatgpt.no_chatgpt };
+        let said = Said { error_line: no_chatgpt.said.clone(), unknown_command: false, unknown_budget: false, no_chatgpt: no_chatgpt.no_chatgpt, no_claude_agent: false };
         assert_eq!(
             no_exploration_report("e2e/.e2e/report.json", "e2e explore", Some(1), &said),
             "Exploring on a Codex sign-in needs an e2e in the suite that has e2e/oauth/chatgpt (0.25 or newer)."
