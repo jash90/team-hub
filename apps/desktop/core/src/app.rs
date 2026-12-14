@@ -2303,14 +2303,22 @@ impl Core {
         // A thread or an exploration that reached the Codex usage limit, or the pause's end, changes
         // what the runner offers: the server hears it at once, not at the next heartbeat (TEAM-156).
         let codex = self.codex_sign_in.as_ref().map(|sign_in| sign_in.usable());
-        let due = {
+        let (due, usable_again) = {
             let runner = lock(&self.runner);
 
-            runner.last_beat.is_none_or(|at| at.elapsed() >= HEARTBEAT_EVERY) || runner.announced_codex != codex
+            (
+                runner.last_beat.is_none_or(|at| at.elapsed() >= HEARTBEAT_EVERY) || runner.announced_codex != codex,
+                runner.announced_codex == Some(false) && codex == Some(true),
+            )
         };
 
         if !due {
             return;
+        }
+
+        // A pause that ran out by itself: Settings → Codex drops its "resume at" row.
+        if usable_again {
+            self.data_changed("codex", None);
         }
 
         let outcome = self.identity().and_then(|identity| self.seen(client.heartbeat(&identity)));
