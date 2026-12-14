@@ -126,6 +126,9 @@ struct RunnerState {
     /// Whether the last heartbeat offered Codex on the person's sign-in: one that reached its usage
     /// limit, or whose limit reset, is announced at once (TEAM-156).
     announced_codex: Option<bool>,
+    /// Whether the last heartbeat came while explorations could run on the Claude subscription: one
+    /// paused at its usage limit, or whose pause ran out, is announced and shown at once (TEAM-157).
+    announced_claude: Option<bool>,
 }
 
 /// What a runner nobody sits at keeps beside the rest.
@@ -2360,12 +2363,14 @@ impl Core {
         // A thread or an exploration that reached the Codex usage limit, or the pause's end, changes
         // what the runner offers: the server hears it at once, not at the next heartbeat (TEAM-156).
         let codex = self.codex_sign_in.as_ref().map(|sign_in| sign_in.usable());
-        let (due, usable_again) = {
+        let claude = self.claude_login.as_ref().map(|login| login.usable());
+        let (due, usable_again, claude_changed) = {
             let runner = lock(&self.runner);
 
             (
-                runner.last_beat.is_none_or(|at| at.elapsed() >= HEARTBEAT_EVERY) || runner.announced_codex != codex,
+                runner.last_beat.is_none_or(|at| at.elapsed() >= HEARTBEAT_EVERY) || runner.announced_codex != codex || runner.announced_claude != claude,
                 runner.announced_codex == Some(false) && codex == Some(true),
+                runner.announced_claude.is_some() && runner.announced_claude != claude,
             )
         };
 
@@ -2378,11 +2383,17 @@ impl Core {
             self.data_changed("codex", None);
         }
 
+        // Likewise Settings' line of the Claude subscription.
+        if claude_changed {
+            self.data_changed("claude-login", None);
+        }
+
         let outcome = self.identity().and_then(|identity| self.seen(client.heartbeat(&identity)));
         let mut runner = lock(&self.runner);
 
         runner.last_beat = Some(Instant::now());
         runner.announced_codex = codex;
+        runner.announced_claude = claude;
 
         match outcome {
             Ok(()) => {

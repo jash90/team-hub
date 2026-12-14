@@ -119,17 +119,23 @@ impl ClaudeLogin {
             return (self.probed(), false);
         }
 
-        let found = match helper.or(self.helper.as_ref()) {
-            Some(helper) => run_probe(helper),
-            None => Probed::Not("the agent runtime, which brings Claude Code, is not on this computer yet".to_string()),
+        // Without a helper yet (the agent runtime is still on its way) nothing is stamped: the login is
+        // looked at again as soon as the runtime is here, not 30 minutes later.
+        let (found, stamped) = match helper.or(self.helper.as_ref()) {
+            Some(helper) => (run_probe(helper), true),
+            None => (Probed::Not("the agent runtime, which brings Claude Code, is not on this computer yet".to_string()), false),
         };
 
         self.probing.store(false, Ordering::SeqCst);
-        (found.clone(), self.record(found))
+        (found.clone(), self.keep(found, stamped))
     }
 
     /// Keeps what a probe found; returns whether that changed whether there is a subscription.
     pub fn record(&self, found: Probed) -> bool {
+        self.keep(found, true)
+    }
+
+    fn keep(&self, found: Probed, stamped: bool) -> bool {
         let mut probed = lock(&self.probed);
         let before = matches!(probed.0, Probed::Subscription(_));
         let after = matches!(found, Probed::Subscription(_));
@@ -142,7 +148,7 @@ impl ClaudeLogin {
             }
         }
 
-        *probed = (found, Some(Instant::now()));
+        *probed = (found, if stamped { Some(Instant::now()) } else { probed.1 });
 
         before != after
     }
@@ -386,6 +392,11 @@ impl ClaudeBridge {
         Ok(Self { child: Some(child), stdin: Some(stdin), url, token, limited, readers: vec![listener, error_reader] })
     }
 
+    /// Whether the helper said so far that the usage limit was reached, with when it resets when Claude said.
+    pub fn limited(&self) -> Option<Option<i64>> {
+        *lock(&self.limited)
+    }
+
     /// The value of `BRIDGE_VARIABLE`.
     pub fn variable(&self) -> String {
         format!("{}|{}", self.url, self.token)
@@ -395,10 +406,7 @@ impl ClaudeBridge {
     /// was reached, with when it resets when Claude said.
     pub fn finish(mut self) -> Option<Option<i64>> {
         self.stop();
-
-        let limited = *lock(&self.limited);
-
-        limited
+        self.limited()
     }
 
     fn stop(&mut self) {
@@ -492,6 +500,8 @@ mod tests {
 
         assert!(matches!(found, Probed::Not(why) if why.contains("agent runtime")));
         assert!(!changed && !login.usable());
+        // Looked at again at once when the runtime comes, not 30 minutes later.
+        assert!(login.probe_due());
         let _ = std::fs::remove_dir_all(state);
     }
 

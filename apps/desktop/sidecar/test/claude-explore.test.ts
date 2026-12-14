@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { answerRules, authorized, bridge, isSubscription, loginEnvironment, type Said, shapedAnswer, shapeOf, responseSchema, type StepRun } from '../src/claude-explore.ts';
+import { answerRules, asksForEnvelope, authorized, bridge, isSubscription, loginEnvironment, rejected, responseSchema, type Said, shapedAnswer, shapeOf, type StepRun } from '../src/claude-explore.ts';
 
 const ENVELOPE_SCHEMA = {
   type: 'object',
@@ -43,23 +43,49 @@ test('a subscription is told from an API key by the account Claude Code reports'
   assert.equal(isSubscription({ apiProvider: 'firstParty' }), false);
 });
 
+// e2e 0.26.1's EXTRACT_REQUEST, which opens every extraction (explore's planner asks one per step).
+const EXTRACT_REQUEST = [
+  'Extract the requested data from the observation.',
+  'Respond with one JSON object and nothing else: no prose, no code fence.',
+  'When the observation shows the requested data, respond with { "found": true, "value": <the data>, "missing": null }.',
+].join('\n');
+
 test('an extraction is answered in e2e’s envelope on the first try', () => {
   const schema = responseSchema(question(ENVELOPE_SCHEMA));
 
   assert.deepEqual(schema, ENVELOPE_SCHEMA);
+  assert.equal(asksForEnvelope(question(ENVELOPE_SCHEMA), schema), true);
   assert.match(answerRules(schema), /exactly the keys "found", "value" and "missing"/);
   // The value alone, as Claude answered in the spike, goes into the envelope.
-  assert.deepEqual(JSON.parse(shapedAnswer('{"decision":"step","instruction":"Open the cart"}', schema)), { found: true, value: { decision: 'step', instruction: 'Open the cart' }, missing: null });
-  assert.deepEqual(JSON.parse(shapedAnswer('```json\n{"decision":"stop"}\n```', schema)), { found: true, value: { decision: 'stop' }, missing: null });
+  assert.deepEqual(JSON.parse(shapedAnswer('{"decision":"step","instruction":"Open the cart"}', true)), { found: true, value: { decision: 'step', instruction: 'Open the cart' }, missing: null });
+  assert.deepEqual(JSON.parse(shapedAnswer('```json\n{"decision":"stop"}\n```', true)), { found: true, value: { decision: 'stop' }, missing: null });
   // An envelope stays as it is, and so does what is no JSON (the runner says why it refuses it).
-  assert.equal(shapedAnswer('{"found":false,"value":null,"missing":"no cart"}', schema), '{"found":false,"value":null,"missing":"no cart"}');
-  assert.equal(shapedAnswer('I cannot tell.', schema), 'I cannot tell.');
+  assert.equal(shapedAnswer('{"found":false,"value":null,"missing":"no cart"}', true), '{"found":false,"value":null,"missing":"no cart"}');
+  assert.equal(shapedAnswer('I cannot tell.', true), 'I cannot tell.');
+
+  // Without the AI SDK in the suite e2e sends no schema, only its request text: still an extraction.
+  const planner = `${EXTRACT_REQUEST}\n\n<instruction>Decide the next step: {"decision": "step" | "finish", "title": "", "instruction": ""}.</instruction>`;
+  assert.equal(responseSchema(planner), undefined);
+  assert.equal(asksForEnvelope(planner, undefined), true);
+  assert.match(answerRules(undefined, true), /Never reply with the extracted value alone/);
 
   // Another schema names its own keys, and its answer is never wrapped.
   const verdict = responseSchema(question({ type: 'object', required: ['protocolVersion', 'verdict'], properties: { protocolVersion: {}, verdict: {} } }));
+  assert.equal(asksForEnvelope(question({ type: 'object', required: ['protocolVersion', 'verdict'] }), verdict), false);
   assert.match(answerRules(verdict), /"protocolVersion", "verdict"/);
-  assert.equal(shapedAnswer('{"verdict":"pass"}', verdict), '{"verdict":"pass"}');
+  assert.equal(shapedAnswer('{"verdict":"pass"}', false), '{"verdict":"pass"}');
   assert.equal(responseSchema('No schema here.'), undefined);
+});
+
+test('only a rejected rate limit is the usage limit, with when it resets', () => {
+  const event = (info: Record<string, unknown>) => ({ type: 'rate_limit_event', rate_limit_info: info, uuid: 'u', session_id: 's' }) as unknown as Parameters<typeof rejected>[0];
+
+  // As seen on every turn of the spike: allowed, its overage refused.
+  assert.equal(rejected(event({ status: 'allowed', resetsAt: 1797253200, rateLimitType: 'five_hour', overageStatus: 'rejected' })), undefined);
+  assert.equal(rejected(event({ status: 'allowed_warning', resetsAt: 1797253200 })), undefined);
+  assert.deepEqual(rejected(event({ status: 'rejected', resetsAt: 1797253200, rateLimitType: 'five_hour' })), { resetsAt: 1797253200 });
+  assert.deepEqual(rejected(event({ status: 'rejected' })), { resetsAt: null });
+  assert.equal(rejected({ type: 'assistant' } as unknown as Parameters<typeof rejected>[0]), undefined);
 });
 
 test('a tool’s JSON Schema becomes the shape the SDK offers', () => {

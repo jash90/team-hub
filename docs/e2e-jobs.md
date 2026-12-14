@@ -867,10 +867,11 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   `createProjectTools` with explore's tools), the helper offers them to Claude as an in-process MCP
   server and hands each call back (`/steps/next`), and the executor runs it on the job's browser and
   counts each model call (`recordModelCall`, provider `claude-code`). `complete_step` ends the turn.
-  An `answer` is one query with no tools and its screenshots; the helper reads the response schema e2e
-  appends to the question and says plainly which keys the reply has, and an extraction answered with
-  the value alone is put into e2e's `{ found, value, missing }` envelope, so a plan costs one call, not
-  two. The executor refuses `navigate` to another origin than the app's, and its rules tell the model
+  An `answer` is one query with no tools and its screenshots. The helper tells an extraction (explore's
+  planner asks one per step) by the response schema e2e appends, or, when the suite has no AI SDK to
+  project that schema, by e2e's request text; it says plainly that the reply is `{ found, value,
+  missing }`, and puts a reply of the value alone into that envelope, so a plan costs one call, not two
+  (e2e still checks the value against the planner's own schema). The executor refuses `navigate` to another origin than the app's, and its rules tell the model
   to go back at once from a page of another site; e2e gates no navigation by origin and an executor
   sees a page's path only, so a click that lands on another site is held by those rules alone. It needs
   e2e 0.26 or newer in the suite: an older one cannot load that config, which says so, and the job

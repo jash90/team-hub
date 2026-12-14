@@ -124,6 +124,8 @@ pub const NO_CLAUDE_AGENT: &str = "Exploring on a Claude subscription needs e2e 
 /// Why an exploration on its requester's Claude subscription was given back to the queue (TEAM-157).
 pub const CLAUDE_USAGE_LIMIT_GIVEN_BACK: &str =
     "The Claude subscription it explores on reached its usage limit before the exploration could report: it is taken again once the limit resets";
+/// Why an exploration ended without its report: the usage limit of the requester's sign-in came first.
+pub const USAGE_LIMIT_BEFORE_ANY_STEP: &str = "The usage limit of the sign-in it explores on was reached before the exploration explored anything.";
 /// The AI SDK packages an exploration with the organization's model needs: `ai`, which e2e itself
 /// loads for its built-in agent, and the provider package each model is built with
 /// (`JobModel::package`): `@ai-sdk/anthropic` for "messages", `@ai-sdk/openai` for OpenAI (its
@@ -2042,6 +2044,18 @@ impl JobRunner {
             let _ = self.cancelled(session).await;
         }
 
+        // An exploration that its requester's sign-in's usage limit cut short before it explored anything
+        // (TEAM-157): e2e still writes a report, of no step and no finding. It is not sent, so that the job
+        // is given back for when the limit resets, not ended with nothing found.
+        let limited = session.codex_limited.is_some() || claude_login.is_some_and(|login| login.bridge.limited().is_some());
+
+        if ended.is_ok() && job.explores() && limited && explored_nothing(&report) {
+            session.push("[runner] The usage limit came before the exploration explored anything: its empty report is not sent.");
+            self.finish_staged_videos(session, true).await;
+
+            return Err(Failure::because(USAGE_LIMIT_BEFORE_ANY_STEP));
+        }
+
         // 4. The report, then the files it names.
         let uploading = match ended {
             Ok(ended) => self.step(session, "uploading", false).await.map(|()| ended),
@@ -3919,6 +3933,16 @@ fn pick_suites(root: &Path, named: Option<&str>, within: &str, lists: bool, comm
             found.suites.iter().map(|suite| shown(&suite.dir).to_string()).collect::<Vec<_>>().join(", ")
         )),
     }
+}
+
+/// Whether the report at `path` is of an exploration that explored nothing: no step and no finding.
+fn explored_nothing(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else { return false };
+    let Ok(report) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
+    let explore = &report["run"]["explore"];
+    let empty = |field: &str| explore[field].as_array().is_some_and(Vec::is_empty);
+
+    explore.is_object() && empty("steps") && empty("findings")
 }
 
 /// What the command of an exploration said that tells why it left no report.

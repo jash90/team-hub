@@ -115,6 +115,13 @@ if (args[0] === 'explore') {
       const resetsAt = process.env.SUITE_CLAUDE_LIMIT === 'silent' ? null : Number(process.env.SUITE_CLAUDE_LIMIT);
       ask('/limit', { resetsAt });
       console.log(`[runner] Claude usage limit; resets at ${resetsAt ?? 'unknown'}`);
+      // As e2e 0.26 does when the limit comes before the first step: a report of nothing explored.
+      if (process.env.SUITE_CLAUDE_LIMIT_EMPTY_REPORT) {
+        fs.mkdirSync(output, { recursive: true });
+        fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify({ schemaVersion: 'report-1', run: { id: 'run-1', status: 'error', exitCode: 3,
+          explore: { goal: args[1], ended: 'aborted', steps: [], findings: [] }, results: [{ id: '0123456789abcdef0123456789abcdef', file: 'explore', status: 'failed', attempts: [] }] } }));
+        process.exit(3);
+      }
       if (!process.env.SUITE_CLAUDE_LIMIT_REPORT) process.exit(1);
     }
   }
@@ -2483,10 +2490,27 @@ async fn an_exploration_that_hits_the_claude_usage_limit_is_given_back_and_the_s
     assert_eq!(given_back(&hub, job).len(), 2);
     assert!(login.limited_until().is_some() && !login.usable());
 
-    // While paused, an exploration on it is not started.
-    let waiting = queue_claude_exploration(&hub, None);
+    // e2e's report of nothing explored, which it writes when the limit comes before the first step, is not
+    // sent: the job is given back all the same.
+    login.resume();
+    {
+        let mut state = hub.state();
+        let env = state.e2e.settings["env"].as_object_mut().unwrap();
+        env.remove("SUITE_CLAUDE_LIMIT_REPORT");
+        env.insert("SUITE_CLAUDE_LIMIT_EMPTY_REPORT".into(), json!("1"));
+    }
+    let cut_short = queue_claude_exploration(&hub, None);
     assert!(runner.run_next(&mut stopped).await.unwrap());
-    let refused = hub.job(waiting);
+    let back = hub.job(cut_short);
+    assert_eq!(back["state"], "queued", "{back:#} {:#?}", hub.job_log(cut_short));
+    assert!(back["runId"].is_null(), "{back:#}");
+    assert!(hub.job_log(cut_short).iter().any(|line| line.contains("its empty report is not sent")));
+    assert_eq!(given_back(&hub, cut_short).len(), 1);
+    assert!(!login.usable());
+
+    // While paused, an exploration on it is not started (the server would not hand it: a race).
+    assert!(runner.run_next(&mut stopped).await.unwrap());
+    let refused = hub.job(cut_short);
     assert_eq!(refused["state"], "failed");
     assert_eq!(refused["error"], hub_desktop_core::claude_login::LIMITED_TO_EXPLORE);
 }

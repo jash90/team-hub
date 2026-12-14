@@ -206,13 +206,22 @@ export const isEnvelope = (schema: JsonObject | undefined) =>
   schema !== undefined && Array.isArray(schema.required) && ENVELOPE.every((key) => (schema.required as unknown[]).includes(key)) && isObject(schema.properties) && ENVELOPE.every((key) => key in (schema.properties as JsonObject));
 
 /**
+ * Whether a question is one of e2e's extractions (`agent.extract`, which explore's planner asks), which
+ * the runner takes only in the envelope. e2e appends the envelope's schema only when it can project the
+ * caller's schema to JSON Schema, which needs the AI SDK in the suite; its request text says it always
+ * (`EXTRACT_REQUEST`).
+ */
+export const asksForEnvelope = (prompt: string, schema: JsonObject | undefined) =>
+  isEnvelope(schema) || (prompt.includes('Extract the requested data from the observation.') && prompt.includes('"found": true, "value":'));
+
+/**
  * How the reply must look, said plainly. Without it Claude answered an extraction with the value
  * alone, the runner refused it, and every plan cost two calls (the spike).
  */
-export const answerRules = (schema: JsonObject | undefined) => {
-  if (isEnvelope(schema)) {
+export const answerRules = (schema: JsonObject | undefined, envelope = isEnvelope(schema)) => {
+  if (envelope) {
     return [
-      'Reply with one JSON object and nothing else, with exactly the keys "found", "value" and "missing", as the response schema at the end of the message says.',
+      'Reply with one JSON object and nothing else, with exactly the keys "found", "value" and "missing", as the request says.',
       'What you extracted goes inside "value": {"found": true, "value": <the extracted value>, "missing": null}.',
       'When the evidence cannot answer: {"found": false, "value": null, "missing": "<what the evidence lacks>"}.',
       'Never reply with the extracted value alone.',
@@ -245,8 +254,8 @@ const parsedReply = (text: string): { value: unknown } | undefined => {
  * envelope (found, the value, nothing missing); e2e still checks the value against its own schema.
  * Anything else is left as it is.
  */
-export const shapedAnswer = (text: string, schema: JsonObject | undefined) => {
-  if (!isEnvelope(schema)) {
+export const shapedAnswer = (text: string, envelope: boolean) => {
+  if (!envelope) {
     return text;
   }
 
@@ -274,6 +283,7 @@ export const answer = (request: AnswerRequest, model: string, signal: AbortSigna
   withFolder('answer', async (folder) => {
     const started = Date.now();
     const schema = responseSchema(request.prompt);
+    const envelope = asksForEnvelope(request.prompt, schema);
     const abortController = new AbortController();
     const onAbort = () => abortController.abort();
     const content = [
@@ -292,7 +302,7 @@ export const answer = (request: AnswerRequest, model: string, signal: AbortSigna
         prompt: once(userMessage(content)),
         options: {
           ...fixedOptions(folder, abortController, model),
-          systemPrompt: `${request.system}\n\nYou have no tools and need none. ${answerRules(schema)}`,
+          systemPrompt: `${request.system}\n\nYou have no tools and need none. ${answerRules(schema, envelope)}`,
           maxTurns: 1,
         },
       });
@@ -333,7 +343,7 @@ export const answer = (request: AnswerRequest, model: string, signal: AbortSigna
       return { limited };
     }
 
-    return { text: shapedAnswer(text, schema), modelId, inputTokens: inputTokens(usage), outputTokens: usage.output_tokens, durationMs: Date.now() - started };
+    return { text: shapedAnswer(text, envelope), modelId, inputTokens: inputTokens(usage), outputTokens: usage.output_tokens, durationMs: Date.now() - started };
   });
 
 // ---------------------------------------------------------------------------------------------
