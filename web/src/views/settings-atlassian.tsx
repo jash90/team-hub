@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import { api } from '../api.ts';
 import type { AtlassianApp } from '../bindings/AtlassianApp.ts';
@@ -241,7 +241,7 @@ function AppForm({ settings, reload }: { settings: AtlassianApp; reload: () => P
       >
         <Field label={t('Callback URL')} hint={t('Enter it as the app’s callback URL under Authorization → OAuth 2.0 (3LO).')}>
           <div className="inline-form">
-            <code>{settings.callbackUrl}</code>
+            <code>{breakableUrl(settings.callbackUrl)}</code>
             <Button size="sm" onClick={() => void copyText(settings.callbackUrl)}>
               {t('Copy')}
             </Button>
@@ -281,4 +281,9 @@ function AppForm({ settings, reload }: { settings: AtlassianApp; reload: () => P
       </form>
     </SettingsCard>
   );
+}
+
+/** An address that may break after its slashes and separators, never inside a word; copying it gives the address unchanged. */
+function breakableUrl(url: string): ReactNode[] {
+  return url.split(/(?<=[/?&=])(?!\/)/).flatMap((part, index) => (index === 0 ? [part] : [<wbr key={index} />, part]));
 }

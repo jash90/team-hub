@@ -5,7 +5,7 @@ import type { Invitation } from '../bindings/Invitation.ts';
 import type { PendingInvitation } from '../bindings/PendingInvitation.ts';
 import type { PersonAccess } from '../bindings/PersonAccess.ts';
 import type { User } from '../bindings/User.ts';
-import { Avatar, Button, Dialog, Field, Picker, SettingsCard, Tag, attempt, toast, useBusy } from '../components/ui.tsx';
+import { Avatar, Button, Dialog, Field, Menu, Picker, SettingsCard, Tag, attempt, toast, useBusy, type MenuItem } from '../components/ui.tsx';
 import { currentLanguage, formatDate, t, timeAgo } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
@@ -114,36 +114,32 @@ export function People() {
                   {invitation && <InvitationTag invitation={invitation} />}
                 </td>
                 <td className="cell-actions">
-                  {invitable && (
-                    <Button size="sm" variant={pending ? 'default' : 'primary'} disabled={!ready} onClick={() => setInviting(user)}>
-                      {pending ? t('Invite again') : t('Invite')}
-                    </Button>
-                  )}
-                  {resettable && (
-                    <Button size="sm" disabled={!ready} onClick={() => setResetting(user)}>
-                      {invitation ? t('Send password link again') : t('Send password link')}
-                    </Button>
-                  )}
-                  {invitation && (
-                    <Button size="sm" onClick={() => void withdraw(user)}>
-                      {t('Withdraw')}
-                    </Button>
-                  )}
-                  {user.id !== me.id && !pending && (
-                    <Button size="sm" onClick={() => void change(user, { active: !user.active })}>
-                      {user.active ? t('Deactivate') : t('Reactivate')}
-                    </Button>
-                  )}
-                  {user.id !== me.id && (
-                    <Button size="sm" variant="danger" onClick={() => void remove(user)}>
-                      {t('Remove from organization')}
-                    </Button>
-                  )}
-                  {operator && user.id !== me.id && (
-                    <Button size="sm" onClick={() => void change(user, { role: user.role === 'admin' ? 'member' : 'admin' })}>
-                      {user.role === 'admin' ? t('Remove instance administrator') : t('Make instance administrator')}
-                    </Button>
-                  )}
+                  <PersonActions
+                    main={
+                      invitable
+                        ? { label: pending ? t('Invite again') : t('Invite'), primary: !pending, disabled: !ready, onSelect: () => setInviting(user) }
+                        : resettable
+                          ? { label: invitation ? t('Send password link again') : t('Send password link'), disabled: !ready, onSelect: () => setResetting(user) }
+                          : null
+                    }
+                    more={[
+                      ...(invitable && resettable
+                        ? [{ label: invitation ? t('Send password link again') : t('Send password link'), disabled: !ready, onSelect: () => setResetting(user) }]
+                        : []),
+                      ...(invitation ? [{ label: t('Withdraw'), onSelect: () => void withdraw(user) }] : []),
+                      ...(user.id !== me.id && !pending ? [{ label: user.active ? t('Deactivate') : t('Reactivate'), onSelect: () => void change(user, { active: !user.active }) }] : []),
+                      ...(operator && user.id !== me.id
+                        ? [
+                            {
+                              label: user.role === 'admin' ? t('Remove instance administrator') : t('Make instance administrator'),
+                              onSelect: () => void change(user, { role: user.role === 'admin' ? 'member' : 'admin' }),
+                            },
+                          ]
+                        : []),
+                      // The destructive action comes last.
+                      ...(user.id !== me.id ? [{ label: t('Remove from organization'), danger: true, onSelect: () => void remove(user) }] : []),
+                    ]}
+                  />
                 </td>
               </tr>
             );
@@ -434,5 +430,22 @@ function AddPersonDialog({ mailReady, invitesOnly, onClose, onAdded }: { mailRea
         </Field>
       </form>
     </Dialog>
+  );
+}
+
+/**
+ * A person's buttons: the one used most stays in the row, the others (the destructive one last)
+ * are in a menu, so a row keeps to one line beside the name, role and state.
+ */
+function PersonActions({ main, more }: { main: { label: string; primary?: boolean; disabled?: boolean; onSelect: () => void } | null; more: MenuItem[] }) {
+  return (
+    <span className="person-actions">
+      {main && (
+        <Button size="sm" variant={main.primary ? 'primary' : 'default'} disabled={main.disabled} onClick={main.onSelect}>
+          {main.label}
+        </Button>
+      )}
+      {more.length > 0 && <Menu label={t('More')} items={more} />}
+    </span>
   );
 }

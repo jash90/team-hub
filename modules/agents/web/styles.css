@@ -615,7 +615,7 @@
 
 .agents-activity {
   display: grid;
-  grid-template-columns: minmax(140px, 220px) 1fr;
+  grid-template-columns: minmax(140px, 220px) minmax(0, 1fr);
   gap: 6px 12px;
   align-items: center;
 }
@@ -628,7 +628,7 @@
 }
 
 .agents-activity-choice > .picker {
-  min-width: 180px;
+  min-width: min(180px, 100%);
 }
 
 .agents-activity > .agents-hold,
@@ -636,6 +636,19 @@
 .agents-activity > .field {
   grid-column: 2;
   margin: 0;
+}
+
+/* On a phone the name of the activity goes above its choice instead of beside it. */
+@media (max-width: 640px) {
+  .agents-activity {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .agents-activity > .agents-hold,
+  .agents-activity > .error-note,
+  .agents-activity > .field {
+    grid-column: 1;
+  }
 }
 
 .agents-badge {

@@ -76,7 +76,7 @@ test('a file is listed with its download link and what it is; one a step uses ca
   const used = render(h(FileRow, { file, canEdit: true, onDelete: () => undefined }));
 
   assert.match(used, /<a class="e2e-test-file-name" href="\/api\/m\/e2e\/test-files\/7" download="faktura &quot;1&quot;.pdf">faktura &quot;1&quot;.pdf<\/a>/);
-  assert.match(used, /2 KB · Daria Dev · .* · used in 2 steps/);
+  assert.match(used, /2\u00a0KB · Daria Dev · .* · used in 2 steps/);
   assert.match(used, /title="Used by 2 scenario steps: take it out of them before deleting it"/);
   assert.match(used, /<button[^>]*disabled=""[^>]*aria-label="Delete “faktura &quot;1&quot;.pdf”"|<button[^>]*aria-label="Delete “faktura &quot;1&quot;.pdf”"[^>]*disabled=""/);
 

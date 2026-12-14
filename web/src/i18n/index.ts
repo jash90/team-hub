@@ -46,9 +46,17 @@ export function addTranslations(dictionary: Record<string, string>): void {
   Object.assign(extra, dictionary);
 }
 
+/**
+ * Polish typography: a one-letter word (a, i, o, u, w, z) never ends a line; it is joined to the
+ * next word with a no-break space. Applied to the interface's own Polish strings only.
+ */
+export function bindShortWords(text: string): string {
+  return text.replace(/(?<=^|[\s(„"])([aiouwzAIOUWZ]) /g, '$1\u00a0');
+}
+
 /** English is written in place; Polish comes from the dictionary. `{name}` is replaced from `vars`. */
 export function t(text: string, vars?: Vars): string {
-  const template = language === 'pl' ? (pl[text] ?? extra[text] ?? text) : text;
+  const template = language === 'pl' ? bindShortWords(pl[text] ?? extra[text] ?? text) : text;
 
   if (!vars) {
     return template;
@@ -87,9 +95,14 @@ function locale(): string {
   return language === 'pl' ? 'pl-PL' : 'en-GB';
 }
 
-/** A size of files in the interface's language: "1.5 GB", "1,5 GB". */
+/** A size of files in the interface's language: "1.5 GB", "1,5 GB"; the number and its unit stay on one line. */
 export function formatSize(bytes: number): string {
-  return formatBytes(bytes, locale());
+  return formatBytes(bytes, locale()).replace(' ', '\u00a0');
+}
+
+/** Joins the words of a short value (a date) with no-break spaces. */
+function keepTogether(text: string): string {
+  return text.replace(/ /g, '\u00a0');
 }
 
 export function formatDate(iso: string | null | undefined): string {
@@ -99,7 +112,8 @@ export function formatDate(iso: string | null | undefined): string {
 
   const date = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
 
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' });
+  // A date is read as one thing: it never breaks across lines.
+  return Number.isNaN(date.getTime()) ? iso : keepTogether(date.toLocaleDateString(locale(), { day: 'numeric', month: 'short', year: 'numeric' }));
 }
 
 /** "16 Nov": for places with little room, where the year is obvious. */
@@ -110,7 +124,7 @@ export function formatShortDate(iso: string | null | undefined): string {
 
   const date = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
 
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleDateString(locale(), { day: 'numeric', month: 'short' });
+  return Number.isNaN(date.getTime()) ? iso : keepTogether(date.toLocaleDateString(locale(), { day: 'numeric', month: 'short' }));
 }
 
 export function formatDateTime(iso: string | null | undefined): string {

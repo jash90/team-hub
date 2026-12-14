@@ -261,7 +261,7 @@ test('every notice names a secret or an account, never a value, and reads in Pol
     assert.equal(t('Use the existing step'), 'Użyj istniejącego');
     assert.equal(t('Merge'), 'Scal');
     assert.equal(t('Save as new'), 'Zapisz jako nowy');
-    assert.equal(t('A secret typed into a plain text field shows in screenshots and the recording.'), 'Sekret wpisany w zwykłe pole tekstowe widać na zrzutach ekranu i nagraniu.');
+    assert.equal(t('A secret typed into a plain text field shows in screenshots and the recording.'), 'Sekret wpisany w\u00a0zwykłe pole tekstowe widać na zrzutach ekranu i\u00a0nagraniu.');
   } finally {
     setLanguage('en');
   }
