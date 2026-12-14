@@ -42,6 +42,8 @@ pub struct Folders {
     pub repos: PathBuf,
     /// One folder per test job, removed when the job ends.
     pub jobs: PathBuf,
+    /// The lock of each job's folder (`jobs::JobLock`), the runner's alone.
+    pub job_locks: PathBuf,
     /// The browsers test suites install, kept between jobs.
     pub browsers: PathBuf,
     /// The AI SDK packages an exploration with the organization's model needs and the suite may
@@ -57,6 +59,7 @@ impl Folders {
         Self {
             repos: root.join("repos"),
             jobs: root.join("jobs"),
+            job_locks: root.join("job-locks"),
             browsers: root.join("browsers"),
             model_packages: root.join("model-packages"),
             helper_home: root.join("agent-home"),
@@ -66,11 +69,12 @@ impl Folders {
     /// Makes the folders. The clones and the helper's home are the runner's alone; the jobs
     /// folder can be passed through, so a job's own user reaches the folder it owns.
     pub fn create(&self) -> std::io::Result<()> {
-        for folder in [&self.repos, &self.jobs, &self.browsers, &self.helper_home] {
+        for folder in [&self.repos, &self.jobs, &self.job_locks, &self.browsers, &self.helper_home] {
             std::fs::create_dir_all(folder)?;
         }
 
         config::private_to_owner(&self.repos);
+        config::private_to_owner(&self.job_locks);
         config::private_to_owner(&self.helper_home);
         config::passable(&self.jobs);
 
