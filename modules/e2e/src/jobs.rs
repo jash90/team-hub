@@ -66,16 +66,23 @@ const MODEL_CAP_REACHED: &str =
 pub const CODEX_LOGIN: &str = "codex-login";
 /// The model an exploration on the requester's Codex sign-in takes when it names none.
 pub const DEFAULT_CODEX_MODEL: &str = "gpt-6.3-astra";
-/// The longest Codex model id a job takes.
-const MAX_CODEX_MODEL_CHARS: usize = 64;
-const BAD_MODEL_SOURCE: &str = "An exploration runs on the organization's key (\"org\") or on your own Codex sign-in (\"codex-login\")";
+/// The longest model id an exploration on a sign-in takes, Codex or Claude.
+const MAX_SIGN_IN_MODEL_CHARS: usize = 64;
+const BAD_MODEL_SOURCE: &str =
+    "An exploration runs on the organization's key (\"org\"), on your own Codex sign-in (\"codex-login\") or on your own Claude subscription (\"claude-login\")";
 const BAD_CODEX_MODEL: &str =
     "A Codex model is named like gpt-6.3-astra: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter";
 const SCHEDULED_ON_CODEX_LOGIN: &str =
     "A scheduled exploration runs on the organization's key: an exploration on your Codex sign-in is started by you, on your desktop app";
-/// `model_source` of an exploration on its requester's own Claude subscription (design-076 §4): not
-/// taken yet when a job is asked for, but a job on it is given back like one on Codex.
-const CLAUDE_LOGIN: &str = "claude-login";
+/// `model_source` of an exploration on its requester's own Claude subscription (TEAM-157): the Claude
+/// Code login of their desktop app, which runs the agent on it.
+pub const CLAUDE_LOGIN: &str = "claude-login";
+/// The model an exploration on the requester's Claude subscription takes when it names none.
+pub const DEFAULT_CLAUDE_MODEL: &str = "claude-sonnet-5-5";
+const BAD_CLAUDE_MODEL: &str =
+    "A Claude model is named like claude-sonnet-5-5: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter";
+const SCHEDULED_ON_CLAUDE_LOGIN: &str =
+    "A scheduled exploration runs on the organization's key: an exploration on your Claude subscription is started by you, on your desktop app";
 /// The give-back (TEAM-156) that fails a job instead of queueing it again, the third: a sign-in whose
 /// limit keeps coming back does not hold the job forever.
 const MAX_RELEASES: i64 = 3;
@@ -139,9 +146,12 @@ pub struct NewJob {
     /// out: e2e's default, 600000. Only taken for `explore`.
     pub timeout_ms: Option<i64>,
     /// Whose model an exploration runs on (TEAM-134): "org" (left out: the same), the organization's;
-    /// or "codex-login", the requester's own Codex (ChatGPT) sign-in, held by their desktop app, which
-    /// `on_runner` must name. `model` is then a Codex model id (`DEFAULT_CODEX_MODEL` when left out),
-    /// and nothing of the organization's goes with the job. Only taken for `explore`.
+    /// "codex-login", the requester's own Codex (ChatGPT) sign-in, held by their desktop app, which
+    /// `on_runner` must name; or "claude-login", the requester's own Claude subscription, the Claude
+    /// Code login of their desktop app, which `on_runner` must name the same way (TEAM-157). `model` is
+    /// then a Codex model id (`DEFAULT_CODEX_MODEL` when left out) or a Claude one
+    /// (`DEFAULT_CLAUDE_MODEL`), and nothing of the organization's goes with the job. Only taken for
+    /// `explore`.
     pub model_source: Option<String>,
 }
 
@@ -273,8 +283,12 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
         E2eJobKind::Run => tidy(new.filter.as_deref(), 500),
         E2eJobKind::List | E2eJobKind::Explore | E2eJobKind::Scenarios | E2eJobKind::ScenarioRun => None,
     };
-    // On the requester's own Codex sign-in (TEAM-134): only an exploration, sent to their desktop app.
-    let codex_login = new.kind == E2eJobKind::Explore && checked_model_source(new.model_source.as_deref())?;
+    // On the requester's own Codex sign-in (TEAM-134) or Claude subscription (TEAM-157): only an
+    // exploration, sent to their desktop app.
+    let source = match new.kind {
+        E2eJobKind::Explore => checked_model_source(new.model_source.as_deref())?,
+        E2eJobKind::Run | E2eJobKind::List | E2eJobKind::Scenarios | E2eJobKind::ScenarioRun => ModelSource::Org,
+    };
     let (goal, app_url, model, session, max_steps, timeout_ms) = match new.kind {
         E2eJobKind::Explore => {
             let app_url = settings.app_url.clone().ok_or_else(|| ApiError::conflict(NO_APP_URL))?;
@@ -283,14 +297,16 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             let max_steps = new.max_steps.map(checked_max_steps).transpose()?;
             let timeout_ms = new.timeout_ms.map(checked_timeout_ms).transpose()?;
 
-            // No exploration at all, on a Codex sign-in neither, while the instance's administrator
-            // has turned the organization's AI off; `checked_model` refuses the rest of what they limit.
+            // No exploration at all, on a sign-in neither, while the instance's administrator has
+            // turned the organization's AI off; `checked_model` refuses the rest of what they limit.
             hub_app::services::limits::refuse_if_ai_off(tx, user.org)?;
 
-            // A Codex model asks nothing of the organization: no key, no list of its provider's, no cap.
-            let model = match codex_login {
-                true => Some(checked_codex_model(new.model.as_deref())?),
-                false => checked_model(tx, user.org, new.model.as_deref())?,
+            // A model on a sign-in asks nothing of the organization: no key, no list of its provider's,
+            // no cap.
+            let model = match source {
+                ModelSource::CodexLogin => Some(checked_codex_model(new.model.as_deref())?),
+                ModelSource::ClaudeLogin => Some(checked_claude_model(new.model.as_deref())?),
+                ModelSource::Org => checked_model(tx, user.org, new.model.as_deref())?,
             };
 
             (Some(goal), Some(app_url), model, session, max_steps, timeout_ms)
@@ -320,16 +336,25 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
 
     let on_runner = tidy(new.on_runner.as_deref(), 200);
 
-    // Only to the requester's own desktop app that holds a Codex sign-in, by name: before `pinnable`,
-    // so that each way it does not fit says so. Never from a schedule, which runs with nobody there.
-    if codex_login {
+    // Only to the requester's own desktop app that holds the sign-in, by name: before `pinnable`, so
+    // that each way it does not fit says so. Never from a schedule, which runs with nobody there.
+    if source != ModelSource::Org {
+        let (scheduled, not_yours) = match source {
+            ModelSource::ClaudeLogin => (SCHEDULED_ON_CLAUDE_LOGIN, runners::NOT_YOUR_DESKTOP_FOR_CLAUDE),
+            ModelSource::CodexLogin | ModelSource::Org => (SCHEDULED_ON_CODEX_LOGIN, runners::NOT_YOUR_DESKTOP),
+        };
+
         if new.task_id.is_some() {
-            return Err(ApiError::bad_request(SCHEDULED_ON_CODEX_LOGIN));
+            return Err(ApiError::bad_request(scheduled));
         }
 
-        let runner_id = on_runner.as_deref().ok_or_else(|| ApiError::bad_request(runners::NOT_YOUR_DESKTOP))?;
+        let runner_id = on_runner.as_deref().ok_or_else(|| ApiError::bad_request(not_yours))?;
+        let why = match source {
+            ModelSource::ClaudeLogin => runners::claude_login_runner(tx, user, runner_id)?,
+            ModelSource::CodexLogin | ModelSource::Org => runners::codex_login_runner(tx, user, runner_id)?,
+        };
 
-        if let Some(why) = runners::codex_login_runner(tx, user, runner_id)? {
+        if let Some(why) = why {
             return Err(ApiError::bad_request(why));
         }
     }
@@ -351,8 +376,8 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             ));
         }
 
-        // A Codex model is not the organization's: the runner explores on its own sign-in.
-        if (session.is_some() || (model.is_some() && !codex_login)) && !runners::runner_takes_org_model(tx, user.org, runner_id)? {
+        // A model on a sign-in is not the organization's: the runner explores on its own sign-in.
+        if (session.is_some() || (model.is_some() && source == ModelSource::Org)) && !runners::runner_takes_org_model(tx, user.org, runner_id)? {
             return Err(ApiError::bad_request(
                 "That runner is from an older desktop app or runner: it cannot start signed in or use the organization's model. Update it, or leave the job to any runner that fits",
             ));
@@ -396,7 +421,7 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             new.kind == E2eJobKind::Explore && new.without_brief,
             max_steps,
             timeout_ms,
-            codex_login.then_some(CODEX_LOGIN)
+            source.stored()
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -491,12 +516,36 @@ fn checked_timeout_ms(ms: i64) -> ApiResult<i64> {
     }
 }
 
-/// Whether an exploration runs on its requester's own Codex sign-in (TEAM-134): "codex-login"; "org",
-/// or nothing, is the organization's model, as before.
-fn checked_model_source(source: Option<&str>) -> ApiResult<bool> {
+/// Whose model an exploration runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelSource {
+    /// The organization's, as before (or the suite's own).
+    Org,
+    /// Its requester's own Codex (ChatGPT) sign-in (TEAM-134).
+    CodexLogin,
+    /// Its requester's own Claude subscription (TEAM-157).
+    ClaudeLogin,
+}
+
+impl ModelSource {
+    /// As `model_source` keeps it: nothing for the organization's.
+    fn stored(self) -> Option<&'static str> {
+        match self {
+            ModelSource::Org => None,
+            ModelSource::CodexLogin => Some(CODEX_LOGIN),
+            ModelSource::ClaudeLogin => Some(CLAUDE_LOGIN),
+        }
+    }
+}
+
+/// Whose model an exploration runs on: "codex-login", its requester's own Codex sign-in (TEAM-134);
+/// "claude-login", their own Claude subscription (TEAM-157); "org", or nothing, the organization's
+/// model, as before.
+fn checked_model_source(source: Option<&str>) -> ApiResult<ModelSource> {
     match source.map(str::trim) {
-        None | Some("" | "org") => Ok(false),
-        Some(CODEX_LOGIN) => Ok(true),
+        None | Some("" | "org") => Ok(ModelSource::Org),
+        Some(CODEX_LOGIN) => Ok(ModelSource::CodexLogin),
+        Some(CLAUDE_LOGIN) => Ok(ModelSource::ClaudeLogin),
         Some(_) => Err(ApiError::bad_request(BAD_MODEL_SOURCE)),
     }
 }
@@ -506,14 +555,27 @@ fn checked_model_source(source: Option<&str>) -> ApiResult<bool> {
 /// against any list: the plan of the person's ChatGPT account decides what it serves, and the
 /// organization's provider has nothing to do with it.
 fn checked_codex_model(named: Option<&str>) -> ApiResult<String> {
-    let Some(model) = named.map(str::trim).filter(|model| !model.is_empty()) else { return Ok(DEFAULT_CODEX_MODEL.to_string()) };
-    let fits = model.chars().count() <= MAX_CODEX_MODEL_CHARS
+    checked_sign_in_model(named, DEFAULT_CODEX_MODEL, BAD_CODEX_MODEL)
+}
+
+/// The Claude model an exploration on the requester's Claude subscription names, as Claude Code takes
+/// it (TEAM-157): an id such as claude-sonnet-5-5, `DEFAULT_CLAUDE_MODEL` when none is named. Not
+/// checked against any list either: the person's subscription decides what it serves.
+fn checked_claude_model(named: Option<&str>) -> ApiResult<String> {
+    checked_sign_in_model(named, DEFAULT_CLAUDE_MODEL, BAD_CLAUDE_MODEL)
+}
+
+/// A model id on a sign-in, `^[a-z][a-z0-9.-]{0,63}$`: nothing an option, a path or another
+/// provider's id could pass for. `default` when none is named; `refused` says what fits.
+fn checked_sign_in_model(named: Option<&str>, default: &str, refused: &'static str) -> ApiResult<String> {
+    let Some(model) = named.map(str::trim).filter(|model| !model.is_empty()) else { return Ok(default.to_string()) };
+    let fits = model.chars().count() <= MAX_SIGN_IN_MODEL_CHARS
         && model.chars().next().is_some_and(|first| first.is_ascii_lowercase())
         && model.chars().all(|character| character.is_ascii_lowercase() || character.is_ascii_digit() || matches!(character, '.' | '-'));
 
     match fits {
         true => Ok(model.to_string()),
-        false => Err(ApiError::bad_request(BAD_CODEX_MODEL)),
+        false => Err(ApiError::bad_request(refused)),
     }
 }
 
@@ -961,8 +1023,8 @@ struct Queued {
     own_suite: bool,
     files: bool,
     budgets: bool,
-    /// On its requester's own Codex sign-in (TEAM-134).
-    codex_login: bool,
+    /// On its requester's own sign-in: "codex-login" (TEAM-134) or "claude-login" (TEAM-157).
+    model_source: Option<String>,
     /// Sent to this runner by name.
     pinned_here: bool,
     requested_by: Id,
@@ -975,9 +1037,9 @@ fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id
     let queued: Vec<Queued> = query_all(
         tx,
         "SELECT j.id, j.project_id, p.key, j.kind, j.suite IS NOT NULL,
-                j.session IS NOT NULL OR (j.model IS NOT NULL AND j.model_source IS NOT 'codex-login'), j.own_suite,
+                j.session IS NOT NULL OR (j.model IS NOT NULL AND (j.model_source IS NULL OR j.model_source NOT IN ('codex-login', 'claude-login'))), j.own_suite,
                 EXISTS (SELECT 1 FROM e2e_job_test_file f WHERE f.job_id = j.id), j.max_steps IS NOT NULL OR j.timeout_ms IS NOT NULL,
-                j.model_source IS 'codex-login', j.on_runner IS ?1, j.requested_by
+                j.model_source, j.on_runner IS ?1, j.requested_by
          FROM e2e_job j JOIN project p ON p.id = j.project_id
          WHERE j.state = 'queued' AND (j.on_runner = ?1 OR (j.on_runner IS NULL AND NOT ?2))
          ORDER BY j.on_runner IS NULL, j.id",
@@ -993,7 +1055,7 @@ fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id
                 own_suite: row.get(6)?,
                 files: row.get(7)?,
                 budgets: row.get(8)?,
-                codex_login: row.get(9)?,
+                model_source: row.get(9)?,
                 pinned_here: row.get(10)?,
                 requested_by: row.get(11)?,
             })
@@ -1021,12 +1083,19 @@ fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id
         // An exploration on its requester's own Codex sign-in only for the desktop app it was sent to,
         // when that is the requester's own computer and holds a sign-in now (TEAM-134): nobody else's
         // runner, no service and no shared runner. One signed out leaves it queued until it signs in.
+        // The same for one on their Claude subscription (TEAM-157), whose app names that instead: a
+        // Codex sign-in does not carry a Claude job, nor the other way round.
         // The requester and shared checks are defence in depth: the query takes only jobs pinned to this
         // runner id, `runners::seen` refuses an id of somebody else's runner and a shared runner with
         // somebody at it.
         .filter(|job| {
-            !job.codex_login
-                || (job.pinned_here && job.requested_by == user.id && runner.interactive && !runner.shared && runners::explores_on_codex_login(&runner.kinds))
+            let holds_it = match job.model_source.as_deref() {
+                Some(CODEX_LOGIN) => runners::explores_on_codex_login(&runner.kinds),
+                Some(CLAUDE_LOGIN) => runners::explores_on_claude_login(&runner.kinds),
+                _ => return true,
+            };
+
+            holds_it && job.pinned_here && job.requested_by == user.id && runner.interactive && !runner.shared
         })
         .filter(|job| runner.projects.as_ref().is_none_or(|wanted| wanted.iter().any(|name| name.eq_ignore_ascii_case(&job.key))))
         .find(|job| project_access_by_id(tx, user, job.project_id).is_ok_and(|access| access.can_edit()))
@@ -1184,10 +1253,10 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
         // Once the runner has what it clones with: a key that went with a job that then failed
         // would be in the audit log for nothing. Only to a runner that builds the model: an older
         // one would drop the key, and its job would be charged for a model that never ran.
-        // Never for an exploration on its requester's own Codex sign-in (TEAM-134): nothing of the
-        // organization's goes with it, so no key is handed or audited, the model it named stays, and it is
-        // charged nothing (`model_provider` stays empty).
-        if claimed.job.kind.takes_model() && runners::takes_org_model(&runner.kinds) && claimed.job.model_source.as_deref() != Some(CODEX_LOGIN) {
+        // Never for an exploration on its requester's own sign-in, Codex (TEAM-134) or Claude
+        // (TEAM-157): nothing of the organization's goes with it, so no key is handed or audited, the
+        // model it named stays, and it is charged nothing (`model_provider` stays empty).
+        if claimed.job.kind.takes_model() && runners::takes_org_model(&runner.kinds) && !on_a_sign_in(&claimed.job) {
             match hand_model(app, &user, &runner, project_id, &claimed.job) {
                 Ok(model) => {
                     claimed.model = Handed::Model(model);
@@ -1223,7 +1292,7 @@ struct Patch {
     commit: Option<String>,
     error: Option<String>,
     /// An exploration's runner was handed the organization's model, or was to explore on its
-    /// requester's Codex sign-in (TEAM-134), but the suite's own ran instead (it brings one, or the
+    /// requester's own sign-in (TEAM-134, TEAM-157), but the suite's own ran instead (it brings one, or the
     /// runner could not add the other).
     #[serde(rename = "suiteModel")]
     suite_model: bool,
@@ -1252,7 +1321,7 @@ async fn patch_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, J
 
             // The organization's key went with the job but its model did not run: the job costs
             // the key nothing (`charge_model`, `charge_unreported`), and shows the suite's own. So
-            // does one on its requester's Codex sign-in whose suite brought a model of its own.
+            // does one on its requester's own sign-in whose suite brought a model of its own.
             if patch.suite_model {
                 tx.execute("UPDATE e2e_job SET model_provider = NULL, model_source = NULL WHERE id = ?1", [id])?;
             }
@@ -1493,7 +1562,7 @@ struct Release {
 }
 
 /// Whether an exploration runs on its requester's own sign-in, which only their desktop app holds: on
-/// Codex (TEAM-134) or on a Claude subscription. Nothing of the organization's went with it, so giving
+/// Codex (TEAM-134) or on a Claude subscription (TEAM-157). Nothing of the organization's went with it, so giving
 /// it back charges nothing and hands no key again (`charge_unreported`, `hand_model`).
 fn on_a_sign_in(job: &E2eJob) -> bool {
     job.kind == E2eJobKind::Explore && matches!(job.model_source.as_deref(), Some(CODEX_LOGIN | CLAUDE_LOGIN))
@@ -1771,10 +1840,33 @@ mod tests {
             assert_eq!((refused.status.as_u16(), refused.message.as_str()), (400, BAD_CODEX_MODEL), "{wrong}");
         }
 
-        assert!(!checked_model_source(None).unwrap());
-        assert!(!checked_model_source(Some("org")).unwrap());
-        assert!(checked_model_source(Some("codex-login")).unwrap());
+        assert_eq!(checked_model_source(None).unwrap(), ModelSource::Org);
+        assert_eq!(checked_model_source(Some("org")).unwrap(), ModelSource::Org);
+        assert_eq!(checked_model_source(Some(" ")).unwrap(), ModelSource::Org);
+        assert_eq!(checked_model_source(Some("codex-login")).unwrap(), ModelSource::CodexLogin);
         assert_eq!(checked_model_source(Some("chatgpt")).unwrap_err().message, BAD_MODEL_SOURCE);
+    }
+
+    #[test]
+    fn an_exploration_on_a_claude_subscription_names_a_claude_model_id_or_takes_the_default() {
+        assert_eq!(checked_claude_model(None).unwrap(), DEFAULT_CLAUDE_MODEL);
+        assert_eq!(checked_claude_model(Some("  ")).unwrap(), "claude-sonnet-5-5");
+
+        for fits in ["claude-sonnet-5-5", " claude-opus-5-5 ", "claude-haiku-5-5", "claude-3.7-sonnet", &format!("c{}", "1".repeat(63))] {
+            assert_eq!(checked_claude_model(Some(fits)).unwrap(), fits.trim(), "{fits}");
+        }
+
+        // Nothing an option, a path or another provider's id could pass for.
+        for wrong in ["-claude", "5-5-sonnet", "Claude-Sonnet", "anthropic/claude-sonnet-5-5", "claude sonnet", "claude_sonnet", "claude\nrm", "żółw", &format!("c{}", "1".repeat(64))] {
+            let refused = checked_claude_model(Some(wrong)).unwrap_err();
+            assert_eq!((refused.status.as_u16(), refused.message.as_str()), (400, BAD_CLAUDE_MODEL), "{wrong}");
+        }
+
+        assert_eq!(checked_model_source(Some("claude-login")).unwrap(), ModelSource::ClaudeLogin);
+        assert_eq!(checked_model_source(Some(" claude-login ")).unwrap(), ModelSource::ClaudeLogin);
+        assert_eq!(checked_model_source(Some("claude")).unwrap_err().message, BAD_MODEL_SOURCE);
+        assert_eq!(checked_model_source(Some("anthropic")).unwrap_err().message, BAD_MODEL_SOURCE);
+        assert_eq!((ModelSource::Org.stored(), ModelSource::CodexLogin.stored(), ModelSource::ClaudeLogin.stored()), (None, Some("codex-login"), Some("claude-login")));
     }
 
     #[test]

@@ -771,12 +771,21 @@ export const exact: Record<string, string> = {
     'Eksploracja na Twoim logowaniu do Codex trafia do Twojej aplikacji desktopowej: wybierz ją w polu Gdzie ma być wykonane albo użyj klucza organizacji',
   "Your desktop app is not signed in to Codex: sign in under Settings → Codex (an older app: update it first), or use the organization's key":
     'Twoja aplikacja desktopowa nie jest zalogowana do Codex: zaloguj się w Ustawienia → Codex (starszą aplikację najpierw zaktualizuj) albo użyj klucza organizacji',
-  'An exploration runs on the organization\'s key ("org") or on your own Codex sign-in ("codex-login")':
-    'Eksploracja działa na kluczu organizacji („org”) albo na Twoim własnym logowaniu do Codex („codex-login”)',
+  'An exploration runs on the organization\'s key ("org"), on your own Codex sign-in ("codex-login") or on your own Claude subscription ("claude-login")':
+    'Eksploracja działa na kluczu organizacji („org”), na Twoim własnym logowaniu do Codex („codex-login”) albo na Twojej własnej subskrypcji Claude („claude-login”)',
   "A Codex model is named like gpt-6.3-astra: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter":
     "Model Codex ma nazwę taką jak gpt-6.3-astra: małe litery, cyfry, '.' i '-', najwyżej 64 znaki, zaczynającą się od litery",
   "A scheduled exploration runs on the organization's key: an exploration on your Codex sign-in is started by you, on your desktop app":
     'Zaplanowana eksploracja działa na kluczu organizacji: eksplorację na swoim logowaniu do Codex uruchamiasz osobiście, w swojej aplikacji desktopowej',
+  // An exploration on the requester's own Claude subscription (TEAM-157).
+  "An exploration on your Claude subscription goes to your own desktop app: pick it under Where it is carried out, or use the organization's key":
+    'Eksploracja na Twojej subskrypcji Claude trafia do Twojej aplikacji desktopowej: wybierz ją w polu Gdzie ma być wykonane albo użyj klucza organizacji',
+  "Your desktop app does not see a Claude subscription: sign in to Claude Code with your Claude account on that computer (an older app: update it first), or use the organization's key":
+    'Twoja aplikacja desktopowa nie widzi subskrypcji Claude: zaloguj się do Claude Code swoim kontem Claude na tym komputerze (starszą aplikację najpierw zaktualizuj) albo użyj klucza organizacji',
+  "A Claude model is named like claude-sonnet-5-5: lowercase letters, digits, '.' and '-', at most 64 characters, starting with a letter":
+    "Model Claude ma nazwę taką jak claude-sonnet-5-5: małe litery, cyfry, '.' i '-', najwyżej 64 znaki, zaczynającą się od litery",
+  "A scheduled exploration runs on the organization's key: an exploration on your Claude subscription is started by you, on your desktop app":
+    'Zaplanowana eksploracja działa na kluczu organizacji: eksplorację na swojej subskrypcji Claude uruchamiasz osobiście, w swojej aplikacji desktopowej',
   // A runner gives back an exploration its sign-in cannot carry out now (TEAM-156).
   "Only an exploration on its requester's own sign-in is given back: any other job is finished, with the reason when it failed":
     'Oddać można tylko eksplorację na własnym logowaniu osoby, która ją zleciła: każde inne zadanie się kończy, z powodem, gdy się nie udało',

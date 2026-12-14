@@ -701,9 +701,10 @@ pub struct E2eJob {
     /// said the suite's own model ran instead.
     pub model_provider: Option<String>,
     /// "codex-login": the exploration runs on its requester's own Codex (ChatGPT) sign-in, on their
-    /// desktop app, with `model` (TEAM-134); nothing of the organization's goes with it and nothing is
-    /// charged. None: the organization's model, or the suite's own; also once its runner said the
-    /// suite's own model ran instead.
+    /// desktop app, with `model` (TEAM-134); "claude-login": on their own Claude subscription, the
+    /// same way (TEAM-157). Nothing of the organization's goes with it and nothing is charged. None:
+    /// the organization's model, or the suite's own; also once its runner said the suite's own model
+    /// ran instead.
     pub model_source: Option<String>,
     /// The session an exploration starts signed in as (`e2e explore --session`): one the suite's
     /// setup tests save.

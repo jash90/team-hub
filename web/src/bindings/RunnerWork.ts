@@ -22,8 +22,9 @@ projects: Array<string> | null,
  */
 pinnedOnly: boolean, online: boolean, lastSeenAt: string, active: Array<RunnerActive>, 
 /**
- * What it carries the work out with, as `engine/provider` pairs (agent runs, TEAM-39); empty
- * for work that has no engines.
+ * What it carries the work out with, as `engine/provider` pairs (agent runs, TEAM-39); for test
+ * jobs, "claude-login" while it explores on its person's own Claude subscription (TEAM-157);
+ * empty for work that has no engines.
  */
 engines: Array<string>, 
 /**
