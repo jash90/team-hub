@@ -391,7 +391,7 @@ async fn release_job(State(state): Shared, headers: HeaderMap, UrlPath(id): UrlP
         return error(StatusCode::CONFLICT, "The job is not held by a runner");
     }
 
-    if job["kind"] != "explore" || job["modelSource"] != "codex-login" {
+    if job["kind"] != "explore" || !matches!(job["modelSource"].as_str(), Some("codex-login" | "claude-login")) {
         return error(StatusCode::BAD_REQUEST, "Only an exploration on its requester's own sign-in is given back");
     }
 

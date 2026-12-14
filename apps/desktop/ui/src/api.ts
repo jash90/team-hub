@@ -1,5 +1,6 @@
 // The commands of the core, typed. The names and arguments are those of
 // `hub-desktop-core/src/commands.rs`; the types are generated from the Rust ones.
+import type { ClaudeLoginView } from './bindings/ClaudeLoginView.ts';
 import type { CodexSignInView } from './bindings/CodexSignInView.ts';
 import type { ConnectionStatus } from './bindings/ConnectionStatus.ts';
 import type { DashboardView } from './bindings/DashboardView.ts';
@@ -48,6 +49,9 @@ export const core = {
   codexSignOut: () => call<CodexSignInView>('codex_sign_out'),
   // The sign-in at its ChatGPT usage limit is paused until it resets; "Resume now" ends that (TEAM-156).
   codexSignInResume: () => call<CodexSignInView>('codex_sign_in_resume'),
+  // The person's Claude subscription for explorations (TEAM-157): what the last look found, and "Resume now".
+  claudeLogin: () => call<ClaudeLoginView>('claude_login'),
+  claudeLoginResume: () => call<ClaudeLoginView>('claude_login_resume'),
   settings: () => call<Settings>('settings'),
   saveSettings: (settings: Settings) => call<Settings>('save_settings', settings),
   models: () => call<string[]>('models'),

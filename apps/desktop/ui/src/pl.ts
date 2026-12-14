@@ -277,6 +277,10 @@ export const polish: Record<string, string> = {
   'Sign out of Codex': 'Wyloguj z Codex',
   'Usage limit reached: explorations and Codex threads resume at {time}.': 'Osiągnięto limit użycia: eksploracje i wątki Codex wznowią się o {time}.',
   'Resume now': 'Wznów teraz',
+  'Claude subscription for explorations: {state}': 'Subskrypcja Claude do eksploracji: {state}',
+  'checking…': 'sprawdzanie…',
+  'limited until {time}': 'limit do {time}',
+  'available ({plan})': 'dostępna ({plan})',
   'Sign out of Codex?': 'Wylogować z Codex?',
   'The app’s copy of your Codex sign-in is deleted, and this computer stops offering Codex (ChatGPT) to runs. Threads working now finish their turn.':
     'Kopia Twoich danych logowania do Codex w aplikacji zostanie usunięta, a ten komputer przestanie oferować uruchomieniom Codex (ChatGPT). Wątki, które teraz pracują, dokończą swoją turę.',
