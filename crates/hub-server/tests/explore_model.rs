@@ -967,7 +967,7 @@ async fn only_its_runner_gives_a_job_back_and_never_one_with_a_report() {
     let (status, answer) = runner.send(Method::POST, &back(id), Some(reason.clone())).await;
     assert_eq!(
         (status, answer["error"]["message"].as_str()),
-        (StatusCode::CONFLICT, Some("The report of this exploration has arrived: finish the job instead of giving it back"))
+        (StatusCode::CONFLICT, Some("The report of this exploration, or of this batch of tests, has arrived: finish the job instead of giving it back"))
     );
     assert_eq!(runner.post(&format!("/api/m/e2e/jobs/{id}/finish"), json!({})).await["state"], "succeeded");
 

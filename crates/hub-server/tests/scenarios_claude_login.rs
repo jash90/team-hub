@@ -56,17 +56,17 @@ async fn scene() -> Scene {
 /// explores and verifies the tests made from an exploration on it.
 fn desktop() -> Value {
     json!({ "runnerId": "darias-laptop", "runnerName": "Daria's laptop",
-            "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios", "explore-claude-login", "scenarios-claude-login"] })
+            "kinds": ["run", "list", "suites", "explore", "org-model", "own-suite", "scenarios", "explore-claude-login", "scenarios-claude-login"] })
 }
 
 /// The same app of 0.7.7: it explores on the subscription, but would verify the tests with no model.
 fn older_desktop() -> Value {
-    json!({ "runnerId": "darias-laptop", "runnerName": "Daria's laptop", "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios", "explore-claude-login"] })
+    json!({ "runnerId": "darias-laptop", "runnerName": "Daria's laptop", "kinds": ["run", "list", "suites", "explore", "org-model", "own-suite", "scenarios", "explore-claude-login"] })
 }
 
 /// The same app signed out of the subscription: it verifies with the organization's key only.
 fn signed_out_desktop() -> Value {
-    json!({ "runnerId": "darias-laptop", "runnerName": "Daria's laptop", "kinds": ["run", "list", "suites", "explore", "org-model", "scenarios"] })
+    json!({ "runnerId": "darias-laptop", "runnerName": "Daria's laptop", "kinds": ["run", "list", "suites", "explore", "org-model", "own-suite", "scenarios"] })
 }
 
 /// What `e2e explore` writes: two steps that worked and a finding, each of which becomes a test.
@@ -197,10 +197,10 @@ async fn tests_on_the_claude_subscription_go_only_to_the_requesters_own_desktop_
     let run = explored(&mut dev, &mut runner).await;
     admin.put("/api/m/agents/settings", json!({ "apiKey": KEY, "exploreKeyToRunners": true })).await;
     // The same member's app of 0.7.7, and one of theirs signed out; a service of theirs; the admin's computer.
-    runner.post("/api/m/e2e/jobs/claim", json!({ "runnerId": "darias-old-laptop", "kinds": ["run", "explore", "org-model", "scenarios", "explore-claude-login"] })).await;
-    runner.post("/api/m/e2e/jobs/claim", json!({ "runnerId": "darias-other-laptop", "kinds": ["run", "explore", "org-model", "scenarios"] })).await;
+    runner.post("/api/m/e2e/jobs/claim", json!({ "runnerId": "darias-old-laptop", "kinds": ["run", "explore", "org-model", "own-suite", "scenarios", "explore-claude-login"] })).await;
+    runner.post("/api/m/e2e/jobs/claim", json!({ "runnerId": "darias-other-laptop", "kinds": ["run", "explore", "org-model", "own-suite", "scenarios"] })).await;
     runner
-        .post("/api/m/e2e/jobs/claim", json!({ "runnerId": "darias-service", "interactive": false, "kinds": ["run", "explore", "scenarios", "explore-claude-login", "scenarios-claude-login"] }))
+        .post("/api/m/e2e/jobs/claim", json!({ "runnerId": "darias-service", "interactive": false, "kinds": ["run", "explore", "own-suite", "scenarios", "explore-claude-login", "scenarios-claude-login"] }))
         .await;
     let admins = admin.post("/api/me/tokens", json!({ "name": "runner" })).await["token"].as_str().unwrap().to_string();
     let mut admins_runner = Client::new(admin.router.clone());
