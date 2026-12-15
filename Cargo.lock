@@ -1729,7 +1729,7 @@ dependencies = [
 
 [[package]]
 name = "hub-desktop-core"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "axum",
  "chacha20poly1305",
