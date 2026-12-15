@@ -1,11 +1,20 @@
-# TeamHub desktop 0.7.8
+# TeamHub desktop 0.7.9
 
 The desktop app for [team-hub](https://github.com/jash90/team-hub). A TeamHub 0.7.1 or newer
 finds this release when it starts (or from Settings → Updates and the tray), shows its notes
 and installs it when you click *Update*. Coming from 0.6.0 or older, install it by hand once,
 as described below.
 
-New in 0.7.8:
+New in 0.7.9:
+
+- **A step that runs out of model calls on your Claude subscription says so.** When Claude, in an
+  exploration or a test run on your Claude subscription, used every model call the step allows
+  without finishing it, the step failed with `STEP_NO_CONCLUSION`, as if Claude had ended its turn by
+  itself. It now fails with `STEP_BUDGET_EXHAUSTED`, and its summary says that Claude used all of the
+  step's model calls. The Claude helper also keeps how such a step ended when Claude Code exits with
+  an error right after it, instead of reporting the exit. Any team-hub server takes the new code.
+
+## What 0.7.8 brought
 
 - **Tests made from an exploration are verified on your Claude subscription too.** "Create
   scenarios" on an exploration's report offers *my Claude subscription* beside the organization's
@@ -194,7 +203,7 @@ team-hub of 11 December 2026 or later:
   engine of runs a runner took.
 - The explore dialog has *Without knowledge from earlier runs*.
 
-From 0.7.1 on, the app updates itself to 0.7.8. Otherwise install 0.7.8 over 0.6.0, 0.5.0 or 0.4.0 (0.7.0 was built but never published). Coming from 0.3.0 or older, the program installs
+From 0.7.1 on, the app updates itself to 0.7.9. Otherwise install 0.7.9 over 0.6.0, 0.5.0 or 0.4.0 (0.7.0 was built but never published). Coming from 0.3.0 or older, the program installs
 under its new name TeamHub, so on Windows the old one stays beside it: uninstall "team-hub"
 from Settings → Apps. On macOS drag the old `team-hub.app` to the Trash. The `.deb` and `.rpm`
 replace the old package.
@@ -218,7 +227,7 @@ ChatGPT account, took a run sent to it from the web with Codex (ChatGPT), worked
 working tree and reported back. The Intel Mac, Windows and Linux installers were not installed
 by a person, and the Windows build has never been run at all. The Windows installer is not
 signed. Updating in place was tried on the Mac, from 0.7.1 to 0.7.2, on 11 December 2026.
-Treat 0.7.8 as a preview and [report](https://github.com/jash90/team-hub/issues) what does not work.
+Treat 0.7.9 as a preview and [report](https://github.com/jash90/team-hub/issues) what does not work.
 
 ## What it is
 
@@ -302,13 +311,13 @@ needs other versions:
 
 | System | File |
 |---|---|
-| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.7.8-macos-arm64.dmg` |
-| macOS 13 or newer, Intel | `team-hub-desktop-0.7.8-macos-x64.dmg` |
-| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.7.8-windows-x64-setup.exe` |
-| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.7.8-linux-x64.deb` |
-| Fedora (other RPM systems are untried) | `team-hub-desktop-0.7.8-linux-x64.rpm` |
-| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.7.8-linux-x64.AppImage` |
-| The `hub` command line alone | `hub-0.7.8-macos-arm64.tar.gz`, `hub-0.7.8-macos-x64.tar.gz`, `hub-0.7.8-linux-x64.tar.gz`, `hub-0.7.8-windows-x64.zip` |
+| macOS 13 or newer, Apple silicon | `team-hub-desktop-0.7.9-macos-arm64.dmg` |
+| macOS 13 or newer, Intel | `team-hub-desktop-0.7.9-macos-x64.dmg` |
+| Windows 10 and 11, 64-bit Intel/AMD | `team-hub-desktop-0.7.9-windows-x64-setup.exe` |
+| Debian 12 or newer, Ubuntu 22.04 or newer | `team-hub-desktop-0.7.9-linux-x64.deb` |
+| Fedora (other RPM systems are untried) | `team-hub-desktop-0.7.9-linux-x64.rpm` |
+| Other Linux (glibc 2.35 or newer) | `team-hub-desktop-0.7.9-linux-x64.AppImage` |
+| The `hub` command line alone | `hub-0.7.9-macos-arm64.tar.gz`, `hub-0.7.9-macos-x64.tar.gz`, `hub-0.7.9-linux-x64.tar.gz`, `hub-0.7.9-windows-x64.zip` |
 | Checksums of all of the above | `SHA256SUMS` |
 
 Check a download: `sha256sum --ignore-missing -c SHA256SUMS` (macOS:
@@ -333,9 +342,9 @@ needs the internet).
 ### Linux
 
 ```bash
-sudo apt install ./team-hub-desktop-0.7.8-linux-x64.deb      # Debian, Ubuntu
-sudo dnf install ./team-hub-desktop-0.7.8-linux-x64.rpm      # Fedora
-chmod +x team-hub-desktop-0.7.8-linux-x64.AppImage && ./team-hub-desktop-0.7.8-linux-x64.AppImage
+sudo apt install ./team-hub-desktop-0.7.9-linux-x64.deb      # Debian, Ubuntu
+sudo dnf install ./team-hub-desktop-0.7.9-linux-x64.rpm      # Fedora
+chmod +x team-hub-desktop-0.7.9-linux-x64.AppImage && ./team-hub-desktop-0.7.9-linux-x64.AppImage
 ```
 
 The packages need WebKitGTK 4.1 (`libwebkit2gtk-4.1-0`), which the `.deb` and `.rpm` ask
