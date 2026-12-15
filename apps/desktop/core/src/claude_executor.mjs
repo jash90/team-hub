@@ -12,6 +12,8 @@ const PROVIDER = 'claude-code';
 const STEP_ENDED = 'The step has ended. Wait for the next instruction.';
 const USAGE_LIMIT_SAID = '[runner] Claude usage limit; resets at ';
 const DEFAULT_MAX_TURNS = 40;
+// How the helper's session ends when Claude used every turn `maxTurns` allowed (the Agent SDK's result subtype).
+const MAX_TURNS_REACHED = 'error_max_turns';
 
 let usageLimitSaid = false;
 
@@ -176,10 +178,12 @@ export function createClaudeExecutor({ agent, bridge, appUrl, model, system, too
 
     parts.push(typeof opening === 'string' ? opening : opening.text);
 
-    const { id } = await post('/steps', { system: rules.join('\n\n'), prompt: parts.join('\n\n'), tools: listed, maxTurns: ctx.budgets?.maxModelCalls ?? DEFAULT_MAX_TURNS }, ctx.signal);
+    const maxTurns = ctx.budgets?.maxModelCalls ?? DEFAULT_MAX_TURNS;
+    const { id } = await post('/steps', { system: rules.join('\n\n'), prompt: parts.join('\n\n'), tools: listed, maxTurns }, ctx.signal);
     const onAbort = () => void post('/steps/stop', { id }).catch(() => undefined);
     const called = [];
     let lastText = '';
+    let endedAs;
     let results = [];
     let stop = false;
     let limited;
@@ -254,6 +258,7 @@ export function createClaudeExecutor({ agent, bridge, appUrl, model, system, too
             limited = event;
           } else if (event.kind === 'end') {
             ended = true;
+            endedAs = event.subtype;
           }
         }
 
@@ -278,6 +283,11 @@ export function createClaudeExecutor({ agent, bridge, appUrl, model, system, too
 
     if (concluded) return concluded;
     if (ctx.signal.aborted) throw ctx.signal.reason ?? new Error('aborted');
+
+    // Cut off by the step's budget of model calls, not ended by Claude: what the step ran out of (TEAM-164).
+    if (endedAs === MAX_TURNS_REACHED) {
+      return { status: 'failed', errorCode: 'STEP_BUDGET_EXHAUSTED', summary: `Claude used all ${maxTurns} model calls of the step without complete_step: ${agent.redactSecrets(lastText).slice(-300)}` };
+    }
 
     return { status: 'failed', errorCode: 'STEP_NO_CONCLUSION', summary: `Claude ended its turn without complete_step: ${agent.redactSecrets(lastText).slice(-300)}` };
   }
