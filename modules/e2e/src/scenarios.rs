@@ -56,6 +56,10 @@ const MAX_REPORT_BYTES: usize = 64 * 1024 * 1024;
 /// e2e's code for an assertion that judged false (`docs/reference/errors.mdx`): the one way a repro
 /// test fails on the defect rather than on something else.
 const ASSERTION_FAILED: &str = "ASSERTION_FAILED";
+/// e2e's codes for a test that found itself signed out (`docs/reference/errors.mdx`): its agent was
+/// asked to sign in and had no credentials for it, or the session it starts with had expired. The
+/// run lost the session (TEAM-162), which says nothing of the test.
+const SESSION_LOST: [&str; 2] = ["AUTH_CREDENTIAL_UNAVAILABLE", "SESSION_EXPIRED"];
 
 const NOT_AN_EXPLORATION: &str = "This run is no exploration: tests are made from the steps and findings of an exploration";
 const NOTHING_CHOSEN: &str = "Pick at least one step or finding to make a test of";
@@ -64,6 +68,9 @@ const PASSED_REPRO: &str = "It passed, so it does not reproduce the finding";
 const SKIPPED: &str = "It was skipped";
 const FLAKY: &str = "It passed only on a retry";
 const FAILED_UNSAID: &str = "It did not pass, and no reason was given";
+const SESSION_LOST_UNSAID: &str = "The run lost its signed-in session, a problem of the run and not of the test: verify it again";
+const NOTHING_LEFT: &str = "Every test of this job has its verdict: there is nothing left to verify";
+const BATCH_REPORTED: &str = "The report of this batch of tests has arrived already";
 const REPRO_FAILED_UNSAID: &str = "It failed, but not by an assertion, so not on the finding, and no reason was given";
 const NONE_VERIFIED: &str = "No test was verified, so no pull request was opened";
 const NO_COMMIT: &str = "The runner did not say which commit it verified the tests on, so no pull request was opened";
@@ -413,8 +420,10 @@ pub fn assemble(header: &Header, tests: &[&GeneratedTest]) -> Vec<E2eScenarioFil
 
 /// How the verification went for one test, from its results in the report (one per target and
 /// agent it ran on): a regression test is verified when every one passed, a repro test when every
-/// one failed with `ASSERTION_FAILED`, the defect it reproduces. Anything else (an infrastructure
-/// error, a step blocked, an assertion that could not judge, a skip) leaves it out.
+/// one failed with `ASSERTION_FAILED`, the defect it reproduces. One that failed signed out
+/// (`SESSION_LOST`) is inconclusive: the run lost its session, and the test is to be verified again.
+/// Anything else (an infrastructure error, a step blocked, an assertion that could not judge, a skip)
+/// leaves it out.
 pub fn verdict(kind: E2eScenarioKind, results: &[&ParsedResult], run_error: Option<&str>) -> (E2eScenarioVerdict, Option<String>) {
     if results.is_empty() {
         return match run_error.map(str::trim).filter(|error| !error.is_empty()) {
@@ -436,6 +445,12 @@ pub fn verdict(kind: E2eScenarioKind, results: &[&ParsedResult], run_error: Opti
             (true, true) => None,
         }
     };
+
+    if let Some(lost) = results.iter().find(|result| result.status == E2eStatus::Failed && result.error_code.as_deref().is_some_and(|code| SESSION_LOST.contains(&code))) {
+        let reason = why(lost).map_or_else(|| SESSION_LOST_UNSAID.to_string(), |why| format!("The run lost its signed-in session, a problem of the run and not of the test: verify it again. {why}"));
+
+        return (E2eScenarioVerdict::Inconclusive, Some(reason));
+    }
 
     for result in results {
         let rejected = match (kind, result.status) {
@@ -678,10 +693,13 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
         ],
     )?;
     let job_id = tx.last_insert_rowid();
-    let mut insert = tx.prepare("INSERT INTO e2e_scenario (job_id, position, kind, step, finding_key, file, title, code) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)")?;
+    let mut insert = tx.prepare("INSERT INTO e2e_scenario (job_id, position, kind, step, finding_key, file, title, code, batch) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
+    // Each batch a claim and a run of its own, which signs in anew (TEAM-162): in the order of the tests.
+    let batch_size = settings.scenario_batch_size.max(1);
 
     for (position, test) in tests.iter().enumerate() {
-        insert.execute(rusqlite::params![job_id, position as i64, test.kind.as_str(), test.step, test.finding, test.file, test.title, test.code])?;
+        let batch = position as i64 / batch_size + 1;
+        insert.execute(rusqlite::params![job_id, position as i64, test.kind.as_str(), test.step, test.finding, test.file, test.title, test.code, batch])?;
     }
 
     drop(insert);
@@ -693,6 +711,8 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
 // ---------- a job's tests ----------
 
 struct StoredTest {
+    position: i64,
+    batch: i64,
     test: GeneratedTest,
     verdict: E2eScenarioVerdict,
     reason: Option<String>,
@@ -701,12 +721,14 @@ struct StoredTest {
 fn stored_tests(connection: &Connection, job_id: Id) -> ApiResult<Vec<StoredTest>> {
     query_all(
         connection,
-        "SELECT kind, step, finding_key, file, title, code, verdict, reason FROM e2e_scenario WHERE job_id = ?1 ORDER BY position",
+        "SELECT kind, step, finding_key, file, title, code, verdict, reason, position, batch FROM e2e_scenario WHERE job_id = ?1 ORDER BY position",
         [job_id],
         |row| {
             let (kind, verdict): (String, String) = (row.get(0)?, row.get(6)?);
 
             Ok(StoredTest {
+                position: row.get(8)?,
+                batch: row.get(9)?,
                 test: GeneratedTest {
                     kind: E2eScenarioKind::parse(&kind).unwrap_or(E2eScenarioKind::Regression),
                     step: row.get(1)?,
@@ -771,12 +793,43 @@ pub struct ClaimedScenarios {
     pub files: Vec<E2eScenarioFile>,
 }
 
-/// The files of job `job` as its runner writes them: every test, verified or not yet.
-pub fn claimed(connection: &Connection, job: &E2eJob) -> ApiResult<ClaimedScenarios> {
-    let stored = stored_tests(connection, job.id)?;
-    let tests: Vec<&GeneratedTest> = stored.iter().map(|stored| &stored.test).collect();
+/// The files of job `job` as its runner writes them: the tests of its first batch with a test not
+/// verified yet (TEAM-162), which the job keeps as the one handed (`scenario_batch`): its report
+/// is that batch's. With more than one batch, the log says which this is.
+pub fn claimed(tx: &Tx, job: &E2eJob) -> ApiResult<ClaimedScenarios> {
+    let stored = stored_tests(tx, job.id)?;
+    let batch = stored.iter().filter(|stored| stored.verdict == E2eScenarioVerdict::Pending).map(|stored| stored.batch).min().ok_or_else(|| ApiError::conflict(NOTHING_LEFT))?;
+    let tests: Vec<&GeneratedTest> = stored.iter().filter(|stored| stored.batch == batch).map(|stored| &stored.test).collect();
+    let batches = stored.iter().map(|stored| stored.batch).max().unwrap_or(1);
 
-    Ok(ClaimedScenarios { folder: tests_folder(connection, job.id)?, files: files_of(connection, job, &tests)? })
+    tx.execute("UPDATE e2e_job SET scenario_batch = ?1 WHERE id = ?2", (batch, job.id))?;
+
+    if batches > 1 {
+        jobs::add_lines(
+            tx,
+            job.id,
+            &[format!("[server] Batch {batch} of {batches}: {} of the {} tests, verified in a run of their own that signs in anew", tests.len(), stored.len())],
+        )?;
+        jobs::announce_log(tx, job.id)?;
+    }
+
+    Ok(ClaimedScenarios { folder: tests_folder(tx, job.id)?, files: files_of(tx, job, &tests)? })
+}
+
+/// The batch the last claim of job `job_id` handed: 1 for a claim from before batches, which handed
+/// every test (all of them in batch 1).
+fn handed_batch(connection: &Connection, job_id: Id) -> ApiResult<i64> {
+    Ok(connection.query_row("SELECT coalesce(scenario_batch, 1) FROM e2e_job WHERE id = ?1", [job_id], |row| row.get(0))?)
+}
+
+/// The next batch of job `job_id` with a test not verified yet, and how many batches it has, once
+/// the batch its last claim handed has its verdicts: the job goes on with it (`jobs::finish_job`).
+pub fn next_batch(connection: &Connection, job_id: Id) -> ApiResult<Option<(i64, i64)>> {
+    Ok(connection.query_row(
+        "SELECT (SELECT min(batch) FROM e2e_scenario WHERE job_id = ?1 AND verdict = 'pending'), (SELECT max(batch) FROM e2e_scenario WHERE job_id = ?1)",
+        [job_id],
+        |row| Ok(row.get::<_, Option<i64>>(0)?.zip(row.get::<_, Option<i64>>(1)?)),
+    )?)
 }
 
 /// The folder the tests of `scenarios` job `job_id` go into, relative to the suite's.
@@ -786,9 +839,14 @@ pub fn tests_folder(connection: &Connection, job_id: Id) -> ApiResult<String> {
     Ok(folder.unwrap_or_default())
 }
 
-/// Whether the runner of job `job_id` sent the report of the tests it verified.
+/// Whether the runner of job `job_id` sent the report of the tests its last claim handed.
 pub fn reported(connection: &Connection, job_id: Id) -> ApiResult<bool> {
-    Ok(connection.query_row("SELECT scenario_suite IS NOT NULL FROM e2e_job WHERE id = ?1", [job_id], |row| row.get(0))?)
+    Ok(connection.query_row(
+        "SELECT j.scenario_suite IS NOT NULL AND NOT EXISTS (SELECT 1 FROM e2e_scenario s WHERE s.job_id = j.id AND s.batch = coalesce(j.scenario_batch, 1) AND s.verdict = 'pending')
+         FROM e2e_job j WHERE j.id = ?1",
+        [job_id],
+        |row| row.get(0),
+    )?)
 }
 
 // ---------- the report of the verification ----------
@@ -861,10 +919,17 @@ pub fn record_report(tx: &Tx, user: &AuthUser, job_id: Id, suite: &str, scaffold
         return Err(ApiError::bad_request("team-hub's own suite goes into the folder its job was handed, and the runner named another"));
     }
 
-    let stored = stored_tests(tx, job_id)?;
+    // Only the batch the claim handed (TEAM-162): the others are not in this run. Its report comes once.
+    let batch = handed_batch(tx, job_id)?;
+    let stored: Vec<StoredTest> = stored_tests(tx, job_id)?.into_iter().filter(|stored| stored.batch == batch).collect();
+
+    if stored.iter().all(|stored| stored.verdict != E2eScenarioVerdict::Pending) {
+        return Err(ApiError::conflict(BATCH_REPORTED));
+    }
+
     let (mut verified, mut rejected) = (0, 0);
 
-    for (position, stored) in stored.iter().enumerate() {
+    for stored in &stored {
         let results: Vec<&ParsedResult> = run.results.iter().filter(|result| result.file == stored.test.file && result.title == stored.test.title).collect();
         let (verdict, reason) = verdict(stored.test.kind, &results, run.error.as_deref());
 
@@ -873,7 +938,7 @@ pub fn record_report(tx: &Tx, user: &AuthUser, job_id: Id, suite: &str, scaffold
             _ => rejected += 1,
         }
 
-        tx.execute("UPDATE e2e_scenario SET verdict = ?1, reason = ?2 WHERE job_id = ?3 AND position = ?4", (verdict.as_str(), reason, job_id, position as i64))?;
+        tx.execute("UPDATE e2e_scenario SET verdict = ?1, reason = ?2 WHERE job_id = ?3 AND position = ?4", (verdict.as_str(), reason, job_id, stored.position))?;
     }
 
     jobs::charge_model(tx, &held, run)?;
@@ -1032,12 +1097,21 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
         body.push('\n');
     }
 
-    let left_out: Vec<&StoredTest> = stored.iter().filter(|stored| stored.verdict != E2eScenarioVerdict::Verified).collect();
+    let left_out = |verdict: E2eScenarioVerdict| -> Vec<&StoredTest> { stored.iter().filter(|stored| stored.verdict == verdict).collect() };
 
-    if !left_out.is_empty() {
-        body.push_str("### Left out\n\nThese did not verify, so they are not in this pull request:\n\n");
+    for (verdict, heading) in [
+        (E2eScenarioVerdict::Rejected, "### Left out\n\nThese did not verify, so they are not in this pull request:\n\n"),
+        (E2eScenarioVerdict::Inconclusive, "### To verify again\n\nThe run lost its signed-in session in these, so they are not in this pull request either:\n\n"),
+    ] {
+        let tests = left_out(verdict);
 
-        for stored in &left_out {
+        if tests.is_empty() {
+            continue;
+        }
+
+        body.push_str(heading);
+
+        for stored in &tests {
             body.push_str(&format!("- {}: {}\n", quiet(&stored.test.title), quiet(stored.reason.as_deref().unwrap_or(""))));
         }
 
@@ -1544,6 +1618,34 @@ mod tests {
         assert_eq!(rejected(E2eScenarioKind::Repro, &[&asserted, &passed]), PASSED_REPRO);
         assert_eq!(rejected(E2eScenarioKind::Regression, &[]), NOT_INCLUDED);
         assert_eq!(verdict(E2eScenarioKind::Regression, &[], Some("NO_TESTS: nothing matched")).1.unwrap(), "The run did not include it: NO_TESTS: nothing matched");
+    }
+
+    /// TEAM-162, from AT's run 42 (job 183): 37 tests found the app on its sign-in page once the run's
+    /// session was gone, and failed with AUTH_CREDENTIAL_UNAVAILABLE. That is the run's problem, not the
+    /// test's: neither verified nor left out, but to be verified again, on any target it ran on.
+    #[test]
+    fn a_test_that_found_itself_signed_out_is_to_be_verified_again() {
+        let passed = result("a", E2eStatus::Passed, None);
+        let asserted = result("a", E2eStatus::Failed, Some("ASSERTION_FAILED"));
+
+        for code in SESSION_LOST {
+            let lost = result("a", E2eStatus::Failed, Some(code));
+
+            for kind in [E2eScenarioKind::Regression, E2eScenarioKind::Repro] {
+                let (verdict_of, reason) = verdict(kind, &[&lost], None);
+                assert_eq!(verdict_of, E2eScenarioVerdict::Inconclusive);
+                assert_eq!(reason.unwrap(), format!("The run lost its signed-in session, a problem of the run and not of the test: verify it again. {code}: {code} happened"));
+            }
+
+            assert_eq!(verdict(E2eScenarioKind::Regression, &[&passed, &lost], None).0, E2eScenarioVerdict::Inconclusive);
+            assert_eq!(verdict(E2eScenarioKind::Repro, &[&asserted, &lost], None).0, E2eScenarioVerdict::Inconclusive);
+        }
+
+        let mut unsaid = result("a", E2eStatus::Failed, None);
+        unsaid.error_code = Some("SESSION_EXPIRED".to_string());
+        unsaid.message = None;
+        assert_eq!(verdict(E2eScenarioKind::Regression, &[&unsaid], None).1.unwrap(), "The run lost its signed-in session, a problem of the run and not of the test: verify it again. SESSION_EXPIRED");
+        assert_eq!(E2eScenarioVerdict::parse("inconclusive"), Some(E2eScenarioVerdict::Inconclusive));
     }
 
     #[test]

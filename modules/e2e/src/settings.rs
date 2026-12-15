@@ -26,6 +26,12 @@ const DEFAULT_REF: &str = "main";
 pub const DEFAULT_INSTALL: &str = "npm ci";
 const DEFAULT_TIMEOUT_MINUTES: i64 = 30;
 const MAX_TIMEOUT_MINUTES: i64 = 240;
+/// Tests made from an exploration that one run verifies, unless the project says otherwise (TEAM-162).
+/// On AT's run 42 (job 183) a test took 7 to 75 seconds, about 22 on average: ten fit well within the
+/// 15 minutes an access token often lives, and 75 tests sign in 8 times, not 75 (signing in before each
+/// test was refused with 429).
+pub const DEFAULT_SCENARIO_BATCH_SIZE: i64 = 10;
+const MAX_SCENARIO_BATCH_SIZE: i64 = 100;
 const MAX_VARIABLES: usize = 50;
 const MAX_NAME_CHARS: usize = 100;
 const MAX_VALUE_CHARS: usize = 8000;
@@ -71,6 +77,7 @@ pub struct SettingsInput {
     pub env: Option<BTreeMap<String, String>>,
     pub secrets: Option<BTreeMap<String, Option<String>>>,
     pub timeout_minutes: Option<i64>,
+    pub scenario_batch_size: Option<i64>,
     /// The address of the app explorations open; `null` or blank takes it away.
     #[serde(deserialize_with = "present")]
     pub app_url: Option<Option<String>>,
@@ -95,6 +102,7 @@ fn defaults() -> E2eSettings {
         env: BTreeMap::new(),
         secret_names: Vec::new(),
         timeout_minutes: DEFAULT_TIMEOUT_MINUTES,
+        scenario_batch_size: DEFAULT_SCENARIO_BATCH_SIZE,
         app_url: None,
         accounts: Vec::new(),
         former_account_secrets: Vec::new(),
@@ -237,7 +245,7 @@ fn former_account_secrets(connection: &Connection, project_id: Id, names: &[Stri
 pub fn load(connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
     let stored = query_one(
         connection,
-        "SELECT repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, app_url, accounts FROM e2e_settings WHERE project_id = ?1",
+        "SELECT repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, app_url, accounts, scenario_batch_size FROM e2e_settings WHERE project_id = ?1",
         [project_id],
         |row| {
             let (video, trace, env): (String, String, String) = (row.get(5)?, row.get(6)?, row.get(7)?);
@@ -255,6 +263,7 @@ pub fn load(connection: &Connection, project_id: Id) -> ApiResult<E2eSettings> {
                 env: serde_json::from_str(&env).unwrap_or_default(),
                 secret_names: Vec::new(),
                 timeout_minutes: row.get(8)?,
+                scenario_batch_size: row.get(11)?,
                 app_url: row.get(9)?,
                 accounts: Vec::new(),
                 former_account_secrets: Vec::new(),
@@ -644,6 +653,14 @@ fn merged(current: E2eSettings, input: &SettingsInput, known: &[ProjectRepositor
         settings.timeout_minutes = minutes;
     }
 
+    if let Some(size) = input.scenario_batch_size {
+        if !(1..=MAX_SCENARIO_BATCH_SIZE).contains(&size) {
+            return Err(ApiError::bad_request(format!("A batch of tests to verify holds between 1 and {MAX_SCENARIO_BATCH_SIZE} tests")));
+        }
+
+        settings.scenario_batch_size = size;
+    }
+
     Ok(settings)
 }
 
@@ -861,10 +878,11 @@ pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &Sett
     }
 
     tx.execute(
-        "INSERT INTO e2e_settings (project_id, repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, updated_at, app_url, accounts)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+        "INSERT INTO e2e_settings (project_id, repo, git_ref, directory, install_command, run_args, video, trace, env, timeout_minutes, updated_at, app_url, accounts,
+                                   scenario_batch_size)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT (project_id) DO UPDATE SET repo = ?2, git_ref = ?3, directory = ?4, install_command = ?5, run_args = ?6, video = ?7, trace = ?8,
-                                                env = ?9, timeout_minutes = ?10, updated_at = ?11, app_url = ?12, accounts = ?13",
+                                                env = ?9, timeout_minutes = ?10, updated_at = ?11, app_url = ?12, accounts = ?13, scenario_batch_size = ?14",
         rusqlite::params![
             access.id,
             settings.repo,
@@ -879,6 +897,7 @@ pub fn save(app: &App, tx: &Tx, user: &AuthUser, project_key: &str, input: &Sett
             &tx.now,
             settings.app_url,
             serde_json::to_string(&to_store(&settings.accounts))?,
+            settings.scenario_batch_size,
         ],
     )?;
     save_secrets(app, tx, access.id, &settings, input.secrets.as_ref().unwrap_or(&BTreeMap::new()))?;
