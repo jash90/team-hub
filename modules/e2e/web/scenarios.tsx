@@ -11,14 +11,29 @@ import type { E2eScenarioJob } from '@/bindings/E2eScenarioJob.ts';
 import type { E2eScenarioPreview } from '@/bindings/E2eScenarioPreview.ts';
 import type { E2eScenarioTest } from '@/bindings/E2eScenarioTest.ts';
 import type { Project } from '@/bindings/Project.ts';
+import type { Runner } from '@/bindings/Runner.ts';
 import { Button, Dialog, ErrorNote, Field, Tag, toast, useBusy } from '@/components/ui.tsx';
+import { hereRunner } from '@/desktop.ts';
 import { t } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
-import { useRemote } from '@/session.tsx';
+import { useRemote, useSession } from '@/session.tsx';
 
 import { KIND_TEXT, toggled, type ExplorationReport } from './exploration.ts';
-import { VERDICT_TEXT, VERDICT_TONE, choiceCount, defaultChoice, scenarioRequest, scenarioSources, scenarioState, toggledStep, type ScenarioChoice } from './scenarios.ts';
+import { CLAUDE_MODELS, ModelSourceFields, claudeModelProblem, claudeVerifies, type ModelSource } from './explore-dialog.tsx';
+import { useTestRunners } from './jobs.tsx';
+import {
+  VERDICT_TEXT,
+  VERDICT_TONE,
+  choiceCount,
+  claudeVerifyPayload,
+  defaultChoice,
+  scenarioRequest,
+  scenarioSources,
+  scenarioState,
+  toggledStep,
+  type ScenarioChoice,
+} from './scenarios.ts';
 import { BASE, jobPath, runPath } from './shared.tsx';
 
 /** One test made from the exploration: what it checks, its title, and how its verification went. */
@@ -105,7 +120,20 @@ function PreviewFiles({ preview }: { preview: E2eScenarioPreview }) {
  * go into, shows the code, and starts the job that verifies it. Its ticks are its own: the findings'
  * ticks on the report are for "Create issues".
  */
-export function ScenariosDialog({ run, report, defaultFolder, onClose }: { run: E2eRun; report: ExplorationReport; defaultFolder: string; onClose: () => void }) {
+export function ScenariosDialog({
+  run,
+  report,
+  defaultFolder,
+  project,
+  onClose,
+}: {
+  run: E2eRun;
+  report: ExplorationReport;
+  defaultFolder: string;
+  project: Project;
+  onClose: () => void;
+}) {
+  const { user } = useSession();
   const { steps, findings } = scenarioSources(report);
   const [choice, setChoice] = useState<ScenarioChoice>(() => defaultChoice(report));
   const [folder, setFolder] = useState(defaultFolder);
@@ -113,6 +141,16 @@ export function ScenariosDialog({ run, report, defaultFolder, onClose }: { run: 
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [busy, start] = useBusy();
   const count = choiceCount(choice);
+  // On the person's own Claude subscription instead of the organization's key (TEAM-163): offered, as
+  // for an exploration, when one of their desktop apps verifies on it; this computer's first.
+  const runners = useTestRunners(project);
+  const verifiers = claudeVerifiers(runners.data ?? [], user.id);
+  const [source, setSource] = useState<ModelSource>('org');
+  const [claudeModel, setClaudeModel] = useState('');
+  const [picked, setPicked] = useState<string | null>(null);
+  const verifier = verifiers.find((runner) => runner.id === picked) ?? verifiers[0] ?? null;
+  const onClaude = verifier !== null && source === 'claude-login';
+  const modelIssue = onClaude ? claudeModelProblem(claudeModel) : null;
 
   // The code follows the choice, a moment after the last change.
   useEffect(() => {
@@ -141,7 +179,10 @@ export function ScenariosDialog({ run, report, defaultFolder, onClose }: { run: 
     event.preventDefault();
 
     void start(async () => {
-      await api.post<E2eScenarioJob>(`${BASE}/runs/${run.id}/scenarios`, scenarioRequest(choice, folder));
+      await api.post<E2eScenarioJob>(`${BASE}/runs/${run.id}/scenarios`, {
+        ...scenarioRequest(choice, folder),
+        ...claudeVerifyPayload(onClaude ? verifier.id : null, claudeModel, CLAUDE_MODELS[0]),
+      });
       toast(t('A runner verifies the {count} tests; the pull request opens with those that verify.', { count }));
       onClose();
     });
@@ -155,7 +196,7 @@ export function ScenariosDialog({ run, report, defaultFolder, onClose }: { run: 
       footer={
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button variant="primary" icon="play" type="submit" form="e2e-scenarios-form" disabled={busy || count === 0 || previewError !== null}>
+          <Button variant="primary" icon="play" type="submit" form="e2e-scenarios-form" disabled={busy || count === 0 || previewError !== null || modelIssue !== null}>
             {t('Verify {count} tests', { count })}
           </Button>
         </>
@@ -197,11 +238,35 @@ export function ScenariosDialog({ run, report, defaultFolder, onClose }: { run: 
         <Field label={t('Folder of the suite')} hint={t('Where the files go, inside the suite’s folder; the suite’s config has to find tests there.')}>
           <input className="input mono" value={folder} placeholder={t('the suite’s own folder')} aria-label={t('Folder of the suite')} onChange={(event) => setFolder(event.target.value)} />
         </Field>
+        {verifiers.length > 0 && (
+          <ModelSourceFields codex={false} claude source={onClaude ? 'claude-login' : 'org'} model={claudeModel} onSource={setSource} onModel={setClaudeModel} verifying />
+        )}
+        {onClaude && verifiers.length > 1 && (
+          <Field label={t('Where they are verified')}>
+            <select className="input" value={verifier.id} aria-label={t('Where they are verified')} onChange={(event) => setPicked(event.target.value)}>
+              {verifiers.map((runner) => (
+                <option key={runner.id} value={runner.id}>
+                  {runner.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
         {previewError && <ErrorNote message={translateServer(previewError)} />}
         {preview && <PreviewFiles preview={preview} />}
       </form>
     </Dialog>
   );
+}
+
+/**
+ * The person's own desktop apps that verify on their Claude subscription (TEAM-163), the computer this
+ * page runs on first.
+ */
+export function claudeVerifiers(runners: Runner[], userId: number, here: string | null = hereRunner()): Runner[] {
+  const own = runners.filter((runner) => claudeVerifies(runner, userId));
+
+  return [...own.filter((runner) => runner.id === here), ...own.filter((runner) => runner.id !== here)];
 }
 
 /** Why no scenarios can be made: they go to the project's repository as a pull request, and it has none. */
@@ -247,7 +312,7 @@ export function ScenariosPanel({ run, report, project, canEdit }: { run: E2eRun;
           ))}
         </ol>
       )}
-      {open && scenarios.data && <ScenariosDialog run={run} report={report} defaultFolder={scenarios.data.defaultFolder} onClose={() => setOpen(false)} />}
+      {open && scenarios.data && <ScenariosDialog run={run} report={report} defaultFolder={scenarios.data.defaultFolder} project={project} onClose={() => setOpen(false)} />}
     </section>
   );
 }

@@ -622,6 +622,19 @@ pub fn preview_of(app: &App, user: &AuthUser, run_id: Id, request: &E2eScenarioR
     })
 }
 
+/// Whether the tests are verified on the requester's own Claude subscription ("claude-login", TEAM-163)
+/// rather than on the organization's key ("org", or nothing). Not on a Codex sign-in: e2e verifies them
+/// with an executor that only the Claude helper of the desktop app runs.
+fn checked_model_source(source: Option<&str>) -> ApiResult<bool> {
+    match source.map(str::trim).filter(|source| !source.is_empty()) {
+        None | Some("org") => Ok(false),
+        Some(jobs::CLAUDE_LOGIN) => Ok(true),
+        Some(_) => Err(ApiError::bad_request(BAD_MODEL_SOURCE)),
+    }
+}
+
+const BAD_MODEL_SOURCE: &str = "Tests made from an exploration are verified on the organization's key (\"org\") or on your own Claude subscription (\"claude-login\")";
+
 /// Queues the `scenarios` job that verifies the tests a choice becomes, on behalf of `user`, who
 /// must be able to edit the project. It checks out the commit the exploration ran on, in the
 /// repository the project tests, and its pull request goes to the branch the exploration was asked
@@ -648,10 +661,28 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
         .or_else(|| Some(settings.git_ref.clone()).filter(|git_ref| !git_ref.trim().is_empty() && !looks_like_commit(git_ref)))
         .map(|branch| settings::checked_ref(&branch))
         .transpose()?;
-    // The tests take agent steps: the organization's model, unless its budget for the month is spent.
-    jobs::checked_model(tx, user.org, None)?;
-
     let on_runner = jobs::tidy(request.on_runner.as_deref(), 200);
+    // The tests take agent steps: the organization's model, unless its budget for the month is spent; or
+    // the requester's own Claude subscription (TEAM-163), on their desktop app, which asks nothing of the
+    // organization's key or its cap.
+    let (model, model_source) = match checked_model_source(request.model_source.as_deref())? {
+        false => {
+            jobs::checked_model(tx, user.org, None)?;
+            (None, None)
+        }
+        true => {
+            hub_app::services::limits::refuse_if_ai_off(tx, user.org)?;
+            let model = jobs::checked_claude_model(request.model.as_deref())?;
+            let runner_id = on_runner.as_deref().ok_or_else(|| ApiError::bad_request(runners::NOT_YOUR_DESKTOP_TO_VERIFY))?;
+
+            if let Some(why) = runners::claude_login_verifier(tx, user, runner_id)? {
+                return Err(ApiError::bad_request(why));
+            }
+
+            (Some(model), Some(jobs::CLAUDE_LOGIN))
+        }
+    };
+
     let on_runner_name = on_runner.as_deref().map(|runner_id| runners::pinnable(tx, user, &access, runner_id)).transpose()?;
 
     // Without a suite in the repository the runner verifies the tests in team-hub's own, which opens
@@ -674,8 +705,8 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
     // Nothing of the verification is uploaded, so nothing is recorded.
     tx.execute(
         "INSERT INTO e2e_job (project_id, state, repo, git_ref, branch, video, trace, requested_by, on_runner, on_runner_name, created_at, kind, goal, source_run_id, scenario_folder,
-                             app_url, own_suite)
-         VALUES (?1, 'queued', ?2, ?3, ?4, 'off', 'off', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                             app_url, own_suite, model, model_source)
+         VALUES (?1, 'queued', ?2, ?3, ?4, 'off', 'off', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         rusqlite::params![
             access.id,
             repo,
@@ -690,7 +721,9 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
             run_id,
             folder,
             app_url,
-            own_suite
+            own_suite,
+            model,
+            model_source
         ],
     )?;
     let job_id = tx.last_insert_rowid();

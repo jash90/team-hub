@@ -32,7 +32,7 @@ pub struct Presence {
     /// made from an exploration (TEAM-30), and "scenario-run" since they run a scenario composed in
     /// team-hub (TEAM-84); and what it does with them ("suites", "org-model", "own-suite",
     /// "scenario-files", "explore-brief", "explore-budgets", "explore-codex-login",
-    /// "explore-claude-login").
+    /// "explore-claude-login", "scenarios-claude-login").
     pub kinds: Vec<String>,
     /// Until when its Codex (ChatGPT) sign-in is at its usage limit (TEAM-156), as `limited_until`
     /// reads what the claim said; none when it said nothing of a limit.
@@ -55,7 +55,9 @@ pub struct Presence {
 /// app"). Nor is "explore-codex-login": a desktop app that holds its person's Codex (ChatGPT) sign-in
 /// explores on it (TEAM-134, `docs/e2e-jobs.md` → "The model and its key"), and names it only while it
 /// does. Nor is "explore-claude-login": a desktop app whose Claude Code login is its person's Claude
-/// subscription explores on that (TEAM-157), and names it only while it is.
+/// subscription explores on that (TEAM-157), and names it only while it is. Nor is
+/// "scenarios-claude-login": such an app also verifies the tests made from an exploration on that
+/// subscription (TEAM-163), and names it only while it is.
 pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
     let kinds: Vec<String> = kinds
         .unwrap_or_default()
@@ -63,7 +65,7 @@ pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
         .filter(|kind| {
             [
                 "run", "list", "suites", "explore", "org-model", "scenarios", "own-suite", "scenario-run", "scenario-files", "explore-brief",
-                "explore-budgets", "explore-codex-login", "explore-claude-login",
+                "explore-budgets", "explore-codex-login", "explore-claude-login", "scenarios-claude-login",
             ]
             .contains(&kind.as_str())
         })
@@ -265,6 +267,27 @@ pub fn claude_login_runner(connection: &Connection, user: &AuthUser, runner_id: 
     })
 }
 
+/// Whether a runner verifies the tests made from an exploration on its person's own Claude
+/// subscription (TEAM-163): a desktop app names "scenarios-claude-login" beside "scenarios" only while
+/// its Claude Code login is a subscription. An app from before names "explore-claude-login" alone, and
+/// would verify such tests with no model at all, so that is not enough.
+pub fn verifies_on_claude_login(kinds: &[String]) -> bool {
+    verifies_scenarios(kinds) && kinds.iter().any(|kind| kind == "scenarios-claude-login")
+}
+
+/// Why the runner of `org_id` with this id cannot verify the tests made from an exploration that `user`
+/// asks for on their own Claude subscription, or none when it can (TEAM-163): the rule of
+/// `claude_login_runner`, only `user`'s own desktop app whose last claim named "scenarios-claude-login".
+pub fn claude_login_verifier(connection: &Connection, user: &AuthUser, runner_id: &str) -> ApiResult<Option<&'static str>> {
+    let Some(runner) = in_org(connection, user.org, runner_id)? else { return Ok(Some(NOT_YOUR_DESKTOP_TO_VERIFY)) };
+
+    Ok(match (runner.user_id == user.id && runner.interactive && !runner.shared, verifies_on_claude_login(&runner.kinds)) {
+        (false, _) => Some(NOT_YOUR_DESKTOP_TO_VERIFY),
+        (true, false) => Some(NOT_SIGNED_IN_TO_CLAUDE_TO_VERIFY),
+        (true, true) => None,
+    })
+}
+
 /// Why an exploration on the requester's Codex sign-in cannot go to a runner: it is not their own
 /// desktop app.
 pub const NOT_YOUR_DESKTOP: &str =
@@ -280,6 +303,15 @@ pub const NOT_YOUR_DESKTOP_FOR_CLAUDE: &str =
 /// key, or an app from before TEAM-157).
 pub const NOT_SIGNED_IN_TO_CLAUDE: &str =
     "Your desktop app does not see a Claude subscription: sign in to Claude Code with your Claude account on that computer (an older app: update it first), or use the organization's key";
+
+/// Why the tests made from an exploration cannot be verified on the requester's Claude subscription by
+/// a runner: it is not their own desktop app (TEAM-163).
+pub const NOT_YOUR_DESKTOP_TO_VERIFY: &str =
+    "Tests verified on your Claude subscription go to your own desktop app: pick it under Where they are verified, or use the organization's key";
+/// ... or it is, but its last claim said its Claude Code login is no subscription, or it is from before
+/// TEAM-163 and cannot verify on one.
+pub const NOT_SIGNED_IN_TO_CLAUDE_TO_VERIFY: &str =
+    "Your desktop app cannot verify tests on a Claude subscription: sign in to Claude Code with your Claude account on that computer and update the app to 0.7.8 or newer, or use the organization's key";
 
 /// Whether a runner verifies the tests made from an exploration (TEAM-30, `docs/e2e-jobs.md` →
 /// "Scenarios from an exploration"). A runner from before would take such a job for a run of the suite.
@@ -429,8 +461,13 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
                     last_seen_at: runner.last_seen_at.clone(),
                     active: held.iter().filter(|(runner_id, _)| *runner_id == runner.id).map(|(_, active)| active.clone()).collect(),
                     // What it explores on besides the organization's model: the person's own Claude
-                    // subscription, while its claims name it (TEAM-157).
-                    engines: explores_on_claude_login(&runner.kinds).then(|| "claude-login".to_string()).into_iter().collect(),
+                    // subscription, while its claims name it (TEAM-157); and what it verifies the tests
+                    // made from an exploration on (TEAM-163).
+                    engines: explores_on_claude_login(&runner.kinds)
+                        .then(|| "claude-login".to_string())
+                        .into_iter()
+                        .chain(verifies_on_claude_login(&runner.kinds).then(|| "scenarios-claude-login".to_string()))
+                        .collect(),
                     codex_limited_until,
                 }],
                 id: runner.id,

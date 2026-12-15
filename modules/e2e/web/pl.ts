@@ -579,6 +579,10 @@ export const polish: Record<string, string> = {
     'Model Claude ma nazwę taką jak claude-sonnet-5-5: małe litery, cyfry, „.” i „-”, najwyżej 64 znaki, pierwszy znak to litera.',
   'It runs on your Claude subscription, through your desktop app’s Claude Code login, and costs the organization nothing. The login stays in the desktop app, but the suite’s code can ask the model through it while it explores: explore a branch whose code you trust.':
     'Działa w ramach Twojej subskrypcji Claude, przez logowanie do Claude Code w Twojej aplikacji desktopowej, i nic nie kosztuje organizacji. Logowanie zostaje w aplikacji desktopowej, ale kod zestawu może przez nie pytać model na czas eksploracji: eksploruj gałąź, której kodowi ufasz.',
+  // The tests made from an exploration verified on that subscription (TEAM-163).
+  'The tests run on your Claude subscription, through your desktop app’s Claude Code login, and cost the organization nothing. The login stays in the desktop app, but the suite’s code can ask the model through it while they run: verify on a commit whose code you trust.':
+    'Testy działają w ramach Twojej subskrypcji Claude, przez logowanie do Claude Code w Twojej aplikacji desktopowej, i nic nie kosztują organizacji. Logowanie zostaje w aplikacji desktopowej, ale kod zestawu może przez nie pytać model na czas testów: weryfikuj na commicie, którego kodowi ufasz.',
+  'Where they are verified': 'Gdzie są weryfikowane',
   // ... while that sign-in is at its usage limit (TEAM-156).
   'Codex usage limit until {time}': 'limit użycia Codex do {time}',
   'Its runner gave it back: {reason}': 'Runner oddał to zadanie: {reason}',

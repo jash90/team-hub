@@ -886,6 +886,15 @@ pub struct E2eScenarioRequest {
     #[serde(rename = "onRunner")]
     #[ts(optional)]
     pub on_runner: Option<String>,
+    /// Whose model the tests' agent steps run on (TEAM-163): "claude-login", the requester's own Claude
+    /// subscription, on their desktop app named by `onRunner`; "org", or nothing, the organization's key.
+    /// Not taken by the preview.
+    #[serde(rename = "modelSource")]
+    #[ts(optional)]
+    pub model_source: Option<String>,
+    /// The Claude model of tests verified on the requester's subscription; its default when left out.
+    #[ts(optional)]
+    pub model: Option<String>,
 }
 
 /// A file of tests as team-hub wrote it, its path relative to the suite's folder.

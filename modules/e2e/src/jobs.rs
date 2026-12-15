@@ -87,8 +87,8 @@ const SCHEDULED_ON_CLAUDE_LOGIN: &str =
 /// limit keeps coming back does not hold the job forever.
 const MAX_RELEASES: i64 = 3;
 const NOT_RELEASABLE: &str =
-    "Only an exploration on its requester's own sign-in is given back: any other job is finished, with the reason when it failed";
-const RELEASED_WITH_REPORT: &str = "The report of this exploration has arrived: finish the job instead of giving it back";
+    "Only an exploration on its requester's own sign-in, or tests verified on their Claude subscription, are given back: any other job is finished, with the reason when it failed";
+const RELEASED_WITH_REPORT: &str = "The report of this exploration, or of this batch of tests, has arrived: finish the job instead of giving it back";
 const NO_RELEASE_REASON: &str = "\"reason\" is required: why the runner gives the job back";
 const BAD_RELEASE_UNTIL: &str = "\"until\" is a time like 2026-12-19T09:20:00Z: when the job can be taken again";
 const JOBS_SHOWN: i64 = 20;
@@ -561,7 +561,7 @@ fn checked_codex_model(named: Option<&str>) -> ApiResult<String> {
 /// The Claude model an exploration on the requester's Claude subscription names, as Claude Code takes
 /// it (TEAM-157): an id such as claude-sonnet-5-5, `DEFAULT_CLAUDE_MODEL` when none is named. Not
 /// checked against any list either: the person's subscription decides what it serves.
-fn checked_claude_model(named: Option<&str>) -> ApiResult<String> {
+pub(crate) fn checked_claude_model(named: Option<&str>) -> ApiResult<String> {
     checked_sign_in_model(named, DEFAULT_CLAUDE_MODEL, BAD_CLAUDE_MODEL)
 }
 
@@ -1084,14 +1084,18 @@ fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id
         // when that is the requester's own computer and holds a sign-in now (TEAM-134): nobody else's
         // runner, no service and no shared runner. One signed out leaves it queued until it signs in.
         // The same for one on their Claude subscription (TEAM-157), whose app names that instead: a
-        // Codex sign-in does not carry a Claude job, nor the other way round.
+        // Codex sign-in does not carry a Claude job, nor the other way round. And for the tests made from
+        // an exploration verified on that subscription (TEAM-163).
         // The requester and shared checks are defence in depth: the query takes only jobs pinned to this
         // runner id, `runners::seen` refuses an id of somebody else's runner and a shared runner with
         // somebody at it.
         .filter(|job| {
-            let holds_it = match job.model_source.as_deref() {
-                Some(CODEX_LOGIN) => runners::explores_on_codex_login(&runner.kinds),
-                Some(CLAUDE_LOGIN) => runners::explores_on_claude_login(&runner.kinds),
+            let holds_it = match (job.model_source.as_deref(), job.kind.as_str()) {
+                // The tests made from an exploration on it (TEAM-163) only for an app that verifies on it:
+                // one from before would verify them with no model and leave every one out.
+                (Some(CLAUDE_LOGIN), "scenarios") => runners::verifies_on_claude_login(&runner.kinds),
+                (Some(CODEX_LOGIN), _) => runners::explores_on_codex_login(&runner.kinds),
+                (Some(CLAUDE_LOGIN), _) => runners::explores_on_claude_login(&runner.kinds),
                 _ => return true,
             };
 
@@ -1321,9 +1325,16 @@ async fn patch_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, J
 
             // The organization's key went with the job but its model did not run: the job costs
             // the key nothing (`charge_model`, `charge_unreported`), and shows the suite's own. So
-            // does one on its requester's own sign-in whose suite brought a model of its own.
+            // does one on its requester's own sign-in whose suite brought a model of its own. The tests
+            // made from an exploration keep their source (TEAM-163): each of their batches is claimed anew,
+            // and one on the requester's subscription would otherwise be handed the organization's key. Their
+            // model goes instead, so that the job shows the suite's own, as an exploration's does.
             if patch.suite_model {
-                tx.execute("UPDATE e2e_job SET model_provider = NULL, model_source = NULL WHERE id = ?1", [id])?;
+                tx.execute(
+                    "UPDATE e2e_job SET model_provider = NULL, model_source = CASE WHEN kind = 'scenarios' THEN model_source END,
+                     model = CASE WHEN kind = 'scenarios' AND model_source IS NOT NULL THEN NULL ELSE model END WHERE id = ?1",
+                    [id],
+                )?;
             }
 
             if patch.repo_suite && matches!(held.job.kind, E2eJobKind::Explore | E2eJobKind::Scenarios) {
@@ -1567,7 +1578,9 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
 /// Puts `scenarios` job `held` back in the queue for its batch `next` of `batches` (TEAM-162), as a
 /// release does (`release_job`): what the claim set goes, what the job was sent to stays. Its ref
 /// becomes the commit the batches before it verified on, so every batch, and the pull request built on
-/// that commit, verify the same code even when the branch moves meanwhile.
+/// that commit, verify the same code even when the branch moves meanwhile. The give-backs of the batch
+/// before do not count against this one (TEAM-163): a long job on a subscription may meet its limit at
+/// more than three batches.
 fn queue_next_batch(tx: &Tx, held: &Held, next: i64, batches: i64) -> ApiResult<()> {
     let id = held.job.id;
     let runner = held.job.runner_name.clone().unwrap_or_else(|| "its runner".to_string());
@@ -1576,7 +1589,7 @@ fn queue_next_batch(tx: &Tx, held: &Held, next: i64, batches: i64) -> ApiResult<
     announce_log(tx, id)?;
     tx.execute(
         "UPDATE e2e_job SET state = 'queued', runner_id = NULL, runner_name = NULL, runner_user_id = NULL, started_at = NULL, heard_at = NULL, step = NULL,
-         git_ref = coalesce(commit_sha, git_ref) WHERE id = ?1",
+         git_ref = coalesce(commit_sha, git_ref), released_count = 0, waiting_reason = NULL, waiting_until = NULL WHERE id = ?1",
         [id],
     )?;
     announce(tx, held.project_id, id, E2eJobState::Queued)
@@ -1592,10 +1605,15 @@ struct Release {
 }
 
 /// Whether an exploration runs on its requester's own sign-in, which only their desktop app holds: on
-/// Codex (TEAM-134) or on a Claude subscription (TEAM-157). Nothing of the organization's went with it, so giving
-/// it back charges nothing and hands no key again (`charge_unreported`, `hand_model`).
+/// Codex (TEAM-134) or on a Claude subscription (TEAM-157); or the tests made from one are verified on
+/// that subscription (TEAM-163). Nothing of the organization's went with it, so giving it back charges
+/// nothing and hands no key again (`charge_unreported`, `hand_model`).
 fn on_a_sign_in(job: &E2eJob) -> bool {
-    job.kind == E2eJobKind::Explore && matches!(job.model_source.as_deref(), Some(CODEX_LOGIN | CLAUDE_LOGIN))
+    match job.kind {
+        E2eJobKind::Explore => matches!(job.model_source.as_deref(), Some(CODEX_LOGIN | CLAUDE_LOGIN)),
+        E2eJobKind::Scenarios => job.model_source.as_deref() == Some(CLAUDE_LOGIN),
+        E2eJobKind::Run | E2eJobKind::List | E2eJobKind::ScenarioRun => false,
+    }
 }
 
 /// The runner gives back an exploration on its requester's own sign-in that the sign-in cannot carry
@@ -1616,7 +1634,14 @@ async fn release_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>,
                 return Err(ApiError::bad_request(NOT_RELEASABLE));
             }
 
-            if held.job.run_id.is_some() {
+            // An exploration's report is its run; the tests made from one report once for each batch
+            // (TEAM-162), and only the batch handed, while its report has not come, is given back.
+            let reported = match held.job.kind {
+                E2eJobKind::Scenarios => crate::scenarios::reported(tx, id)?,
+                _ => held.job.run_id.is_some(),
+            };
+
+            if reported {
                 return Err(ApiError::conflict(RELEASED_WITH_REPORT));
             }
 
@@ -1653,10 +1678,13 @@ async fn release_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>,
 
             // Back in the queue as it was asked for: sent to the same runner (`on_runner`), on the same
             // sign-in and model. What the claim set goes; the next claim makes the brief anew and adds the
-            // hint about the file chooser to the goal it hands on, which the job keeps as typed.
+            // hint about the file chooser to the goal it hands on, which the job keeps as typed. The tests
+            // made from an exploration stay on the commit they were checked out at, as from one batch to
+            // the next (`queue_next_batch`); their next claim hands the same batch again.
             tx.execute(
                 "UPDATE e2e_job SET state = 'queued', runner_id = NULL, runner_name = NULL, runner_user_id = NULL, started_at = NULL, heard_at = NULL,
-                 step = NULL, brief = NULL, released_count = ?1, waiting_reason = ?2, waiting_until = ?3 WHERE id = ?4",
+                 step = NULL, brief = NULL, released_count = ?1, waiting_reason = ?2, waiting_until = ?3,
+                 git_ref = CASE WHEN kind = 'scenarios' THEN coalesce(commit_sha, git_ref) ELSE git_ref END WHERE id = ?4",
                 (released, &reason, &until, id),
             )?;
             announce(tx, held.project_id, id, E2eJobState::Queued)?;

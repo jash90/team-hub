@@ -144,7 +144,7 @@ A runner is whoever's API token it sends; it must be able to edit the project.
 | `POST /jobs/{id}/scenarios-report?suite=<dir>` (the report of `e2e run`, raw JSON) | `{ verified, rejected }` — only for a `scenarios` job (see "Scenarios from an exploration"); at most 64 MB |
 | `GET /jobs/{id}/test-files/{fileId}` | The bytes of a test file the job hands over (`testFiles` of its claim), for the runner that holds it while it has not ended: 403 for another token, 404 for a file the job does not hand over, 409 once it has ended (see "Test files") |
 | `POST /jobs/{id}/finish` `{ error? }` | `E2eJob`: `succeeded` when a run is tied to it (a `list` job: when its tests arrived) and no error is given, else `failed` (`cancelled` when a cancel was asked for). A job that has already ended is answered as it ended, so a runner may always finish |
-| `POST /jobs/{id}/release` `{ reason, until? }` | `E2eJob`, `queued` again: the runner gives back an exploration on its requester's own sign-in (`modelSource` `"codex-login"` or `"claude-login"`) that the sign-in cannot carry out now, its usage limit reached before a report came (TEAM-156, "The model and its key"). The job keeps `onRunner`, `model` and `modelSource`, and waits for the same runner; what the claim set (`runnerName`, `startedAt`, `step`, the brief) goes. `waitingReason` and `waitingUntil` (RFC 3339 in UTC, when `until` was given) show why and until when, until a runner claims it again; `releasedCount` counts the give-backs, and the third one fails the job with `reason` instead. A log line says "[server] Given back by <runner>: <reason>". 400 for any other job, without a `reason`, or with an `until` that is no RFC 3339 time; 403 for any token but the one of the runner that holds the job (so also once it is queued again); 409 once the job has ended, and once its report has arrived (finish it then). A job somebody asked to cancel ends `cancelled` instead. An older server answers 404: finish the job as before |
+| `POST /jobs/{id}/release` `{ reason, until? }` | `E2eJob`, `queued` again: the runner gives back an exploration on its requester's own sign-in (`modelSource` `"codex-login"` or `"claude-login"`), or a batch of the tests made from one verified on the requester's Claude subscription (TEAM-163), that the sign-in cannot carry out now, its usage limit reached before a report came (TEAM-156, "The model and its key"). A `scenarios` job keeps the commit it was checked out at, and its next claim hands the same batch again; the give-backs count for each batch alone (`releasedCount` is 0 again once a batch is verified), since a long job on a subscription may meet its limit at more than three batches. The job keeps `onRunner`, `model` and `modelSource`, and waits for the same runner; what the claim set (`runnerName`, `startedAt`, `step`, the brief) goes. `waitingReason` and `waitingUntil` (RFC 3339 in UTC, when `until` was given) show why and until when, until a runner claims it again; `releasedCount` counts the give-backs, and the third one fails the job with `reason` instead. A log line says "[server] Given back by <runner>: <reason>". 400 for any other job, without a `reason`, or with an `until` that is no RFC 3339 time; 403 for any token but the one of the runner that holds the job (so also once it is queued again); 409 once the job has ended, and once its report has arrived (finish it then). A job somebody asked to cancel ends `cancelled` instead. An older server answers 404: finish the job as before |
 
 Every claim also says "this runner is here" (`docs/runners.md`): `interactive` (default
 true), `version` (default `""`) and `pinnedOnly` (default false) are kept with the runner's
@@ -217,6 +217,13 @@ requester's own and names `"explore-claude-login"` beside `"explore"`; otherwise
 it. A Codex sign-in does not carry a Claude exploration, nor the other way round: each waits for the
 kind of its own source. `GET /api/runners` lists `"claude-login"` among the `engines` of the runner's
 e2e work while its claims name it, which is what "Explore the app" goes by.
+`"scenarios-claude-login"` says the same app also verifies the tests made from an exploration on that
+subscription (TEAM-163, "Scenarios from an exploration" → "The model"): desktop 0.7.8 and newer name it
+beside `"scenarios"` and `"explore-claude-login"`, under the same rule. A `scenarios` job with
+`modelSource: "claude-login"` is handed only to the requester's own app that names it; 0.7.7 names
+`"explore-claude-login"` alone and would verify such tests with no model at all, leaving every one out,
+so it does not get them. `GET /api/runners` then lists `"scenarios-claude-login"` among the `engines`
+too, which is what "Create scenarios" goes by.
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
 runners, people's own keys and git access"). It is accepted only from an instance
@@ -553,8 +560,8 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   `"codex-login"`, the requester's own Codex (ChatGPT) sign-in, or `"claude-login"` (TEAM-157), the
   requester's own Claude subscription ("The model and its key"); any other value is refused (400 "An
   exploration runs on the organization's key ("org"), on your own Codex sign-in ("codex-login") or on
-  your own Claude subscription ("claude-login")"). Only an exploration keeps it; another kind of job
-  drops it.
+  your own Claude subscription ("claude-login")"). Only an exploration keeps it, and the tests made
+  from one (`POST /runs/{id}/scenarios`, TEAM-163); another kind of job drops it.
 - **The hint about the file chooser** (TEAM-88, `modules/e2e/src/file_chooser.rs`). In the
   runner's headless browser a tap on a control that opens the system file chooser shows nothing:
   the chooser is a native window, so the agent gets no signal and reports that the button does
@@ -915,6 +922,16 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   unknown>`, and the run ends. The app pauses the subscription as it pauses a Codex sign-in (until then,
   or an hour, two, four), kept in `<state>/claude-login/limited-until`, and gives the job back when no
   report came (`POST /jobs/{id}/release` with that time as `until`); a report that came is sent first.
+  The tests made from an exploration are verified the same way (TEAM-163, desktop 0.7.8): a `scenarios`
+  job on the subscription starts the helper, the runner writes the executor beside
+  `e2e.team-hub-scenarios.config.ts`, which makes it the default agent of a suite that brings no model
+  or executor (it keeps the model on the origin of the suite's first target, the app the tests run
+  against, else the job's `appUrl`), and
+  `e2e run` gets `TEAM_HUB_CLAUDE_BRIDGE` as `e2e explore` does. `e2e run` takes the executor through
+  `runStep` (`act`, `assert`) and `answer` (`waitFor`, `extract`); the helper takes steps of several
+  tests at once. When the limit came during the batch, its report is not sent: tests that failed for
+  it would be left out for good, so the job is given back and the same batch is handed again once the
+  limit resets. The app names `"scenarios-claude-login"` exactly while it names `"explore-claude-login"`.
   Until then the claims name no `"explore-claude-login"` and say no time (the server keeps none for a
   Claude limit). Settings shows one line, "Claude subscription for explorations: available (<plan>)",
   "not signed in" (with why) or "limited until <time>" with "Resume now".
@@ -1181,7 +1198,7 @@ pull request in the requester's name.
   folder outside the suite, hidden (`.e2e`), starting with `-`, or longer than 200 characters. A viewer
   gets 403. The folder is relative to the suite's folder; without one it is the folder that holds most
   of the project's known test files (setups and explorations do not count), else `tests`.
-- **Starting it.** `POST /runs/{id}/scenarios` `{ steps, findings, folder?, onRunner? }` queues a job of
+- **Starting it.** `POST /runs/{id}/scenarios` `{ steps, findings, folder?, onRunner?, modelSource?, model? }` queues a job of
   kind `scenarios` and answers `E2eScenarioJob` (`job`, `folder`, `tests` with their `verdict` and
   `reason`, and the pull request's `pullRequestState`, `pullRequestUrl`, `pullRequestNumber`,
   `pullRequestBranch`, `pullRequestError`, `pullRequestRetry`). The job checks out the commit the exploration ran on (its
@@ -1198,6 +1215,31 @@ pull request in the requester's name.
   from the report the runner sends; one that ends without a report after it got to `verifying` (which
   the runner reports right before `e2e run`, once the files are written and listed) is charged the
   same estimate as an exploration of 8 steps. Starting one once the cap is reached is refused (409).
+  - **On the requester's own Claude subscription** (TEAM-163): with `modelSource: "claude-login"` the
+    tests are verified on the Claude Code login of the requester's desktop app, as an exploration on it
+    is ("Exploring the app" → "The model and its key"): nothing of the organization's is used, handed,
+    audited or charged, and neither the monthly cap nor a missing key refuses it (an instance whose
+    administrator turned the organization's AI off does). `model` is a Claude model id,
+    `claude-sonnet-5-5` when left out, checked as for an exploration (400 "A Claude model is named
+    like…"). `onRunner` is required and must be the requester's own desktop app whose last claim named
+    `"scenarios-claude-login"` (400 "Tests verified on your Claude subscription go to your own desktop
+    app: pick it under Where they are verified…" without one, or for somebody else's computer, a
+    service or the team's runner; 400 "Your desktop app cannot verify tests on a Claude subscription:
+    sign in to Claude Code with your Claude account on that computer and update the app to 0.7.8 or
+    newer…" for one whose login is no subscription, or that is older). `"org"`, or nothing, is the
+    organization's key; any other value is refused (400 "Tests made from an exploration are verified
+    on the organization's key ("org") or on your own Claude subscription ("claude-login")"): a Codex
+    sign-in cannot verify them, only the Claude helper runs their executor. Every batch keeps the
+    source, the model and the runner: each claim of the job goes to that app alone (and waits while it
+    is not on the subscription), and hands no key; `suiteModel` does not clear the source of a
+    `scenarios` job, whose next batch would otherwise be handed the organization's key; it clears its
+    `model` instead, so that the job shows the suite's own model. A batch that
+    meets the subscription's usage limit is given back (`POST /jobs/{id}/release`), never reported:
+    tests that failed for the limit would be left out for good. "Create scenarios" offers "my Claude
+    subscription" beside the organization's key when one's own desktop app lists
+    `"scenarios-claude-login"` in its `engines`, with the same model field as "Explore the app" and the
+    app to verify on ("Where they are verified") when there is more than one; the job's page shows
+    "<model> (Claude subscription)".
 - **The runner** (steps `cloning`, `installing`, `verifying`, `uploading`) checks out and installs as
   for a run and finds the suite on the commit. The claim carries
   `scenarios: { folder, files: [{ path, content }] }`, each `path` relative to the suite's folder; the

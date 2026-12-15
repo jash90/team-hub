@@ -97,6 +97,21 @@ export function claudeSubscribed(runner: Runner | null, userId: number): boolean
   );
 }
 
+/**
+ * Whether a runner is the person's own desktop app and verifies the tests made from an exploration on
+ * their Claude subscription (TEAM-163): as `claudeSubscribed`, its test work announcing
+ * `scenarios-claude-login`, which desktop 0.7.8 and newer do beside `claude-login`.
+ */
+export function claudeVerifies(runner: Runner | null, userId: number): boolean {
+  return (
+    runner !== null &&
+    runner.interactive &&
+    !runner.shared &&
+    runner.userId === userId &&
+    runner.work.some((work) => work.module === 'e2e' && work.engines.includes('scenarios-claude-login'))
+  );
+}
+
 /** Whether a Claude model as typed can be sent, as the server takes it; empty: the default. */
 export function claudeModelProblem(text: string): string | null {
   const typed = text.trim();
@@ -140,6 +155,7 @@ export function ModelSourceFields({
   model,
   onSource,
   onModel,
+  verifying = false,
 }: {
   codex: boolean;
   claude: boolean;
@@ -147,6 +163,8 @@ export function ModelSourceFields({
   model: string;
   onSource: (source: ModelSource) => void;
   onModel: (model: string) => void;
+  /** For the tests made from an exploration (TEAM-163), which the model verifies rather than explores. */
+  verifying?: boolean;
 }) {
   return (
     <>
@@ -170,7 +188,7 @@ export function ModelSourceFields({
         )}
       </div>
       {codex && source === 'codex-login' && <CodexModelField model={model} onChange={onModel} />}
-      {claude && source === 'claude-login' && <ClaudeModelField model={model} onChange={onModel} />}
+      {claude && source === 'claude-login' && <ClaudeModelField model={model} onChange={onModel} verifying={verifying} />}
     </>
   );
 }
@@ -208,7 +226,7 @@ function CodexModelField({ model, onChange }: { model: string; onChange: (model:
  * The Claude model of an exploration on the person's Claude subscription (TEAM-157). The login itself
  * stays with the desktop app, which runs the model; the suite's code can still ask it while it explores.
  */
-function ClaudeModelField({ model, onChange }: { model: string; onChange: (model: string) => void }) {
+function ClaudeModelField({ model, onChange, verifying }: { model: string; onChange: (model: string) => void; verifying: boolean }) {
   const issue = claudeModelProblem(model);
 
   return (
@@ -216,7 +234,9 @@ function ClaudeModelField({ model, onChange }: { model: string; onChange: (model
       label={t('Claude model')}
       hint={
         issue ??
-        t('It runs on your Claude subscription, through your desktop app’s Claude Code login, and costs the organization nothing. The login stays in the desktop app, but the suite’s code can ask the model through it while it explores: explore a branch whose code you trust.')
+        (verifying
+          ? t('The tests run on your Claude subscription, through your desktop app’s Claude Code login, and cost the organization nothing. The login stays in the desktop app, but the suite’s code can ask the model through it while they run: verify on a commit whose code you trust.')
+          : t('It runs on your Claude subscription, through your desktop app’s Claude Code login, and costs the organization nothing. The login stays in the desktop app, but the suite’s code can ask the model through it while it explores: explore a branch whose code you trust.'))
       }
     >
       <input

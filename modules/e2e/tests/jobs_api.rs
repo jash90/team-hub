@@ -555,7 +555,7 @@ async fn a_runner_gives_back_only_an_exploration_on_a_sign_in_which_goes_back_to
     let (status, message) = runner.refused(Method::POST, &format!("/jobs/{run}/release"), Some(reason.clone())).await;
     assert_eq!(
         (status, message.as_str()),
-        (StatusCode::BAD_REQUEST, "Only an exploration on its requester's own sign-in is given back: any other job is finished, with the reason when it failed")
+        (StatusCode::BAD_REQUEST, "Only an exploration on its requester's own sign-in, or tests verified on their Claude subscription, are given back: any other job is finished, with the reason when it failed")
     );
     assert_eq!(runner.refused(Method::POST, "/jobs/9999/release", Some(reason.clone())).await.0, StatusCode::NOT_FOUND);
 

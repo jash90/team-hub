@@ -299,7 +299,8 @@ export function noRunTab(stored: string): string {
  * (`E2eJob.model`, `modelProvider`, `modelSource`): the requester's own Codex sign-in when it asked
  * for that (TEAM-134), or their own Claude subscription (TEAM-157); the organization's key once a runner was handed it. Until a runner takes the
  * job nothing is decided, since the key goes with the claim; after that, a job with no key went with
- * the suite's own model (or its runner said the suite's own ran instead, which also ends the sign-in's).
+ * the suite's own model (or its runner said the suite's own ran instead, which also ends the sign-in's: a
+ * `scenarios` job keeps its source for its next batch, and drops its model instead, TEAM-163).
  */
 export function modelFact(job: { state: string; model: string | null; modelProvider: string | null; modelSource?: string | null }): [string, Record<string, string>] {
   if (job.modelSource === 'codex-login' && job.model) {

@@ -12,8 +12,9 @@ import { render } from '../../../../web/tests/render.ts';
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
 const { createElement: h } = await import('react');
-const { VERDICT_TEXT, choiceCount, defaultChoice, scenarioRequest, scenarioSources, scenarioState, toggledStep } = await import('../../web/scenarios.ts');
-const { ScenarioJobCard } = await import('../../web/scenarios.tsx');
+const { VERDICT_TEXT, choiceCount, claudeVerifyPayload, defaultChoice, scenarioRequest, scenarioSources, scenarioState, toggledStep } = await import('../../web/scenarios.ts');
+const { ScenarioJobCard, claudeVerifiers } = await import('../../web/scenarios.tsx');
+const { claudeVerifies } = await import('../../web/explore-dialog.tsx');
 const { reportOf } = await import('../../web/exploration.ts');
 const { ExplorationReportView } = await import('../../web/exploration-report.tsx');
 const { polish } = await import('../../web/pl.ts');
@@ -51,6 +52,76 @@ test('the request sends the steps in order, the findings by key and the folder a
 
   assert.deepEqual(scenarioRequest(choice, '  modules/clients '), { steps: [1, 4], findings: ['finding-3'], folder: 'modules/clients' });
   assert.deepEqual([...toggledStep(new Set([1, 4]), 4)], [1]);
+});
+
+type Runner = Parameters<typeof claudeVerifies>[0] & object;
+
+/** A runner of user 1's, its test work's engines as given. */
+const runner = (id: string, fields: { engines?: string[]; userId?: number; interactive?: boolean; shared?: boolean } = {}): Runner =>
+  ({
+    id,
+    name: `Runner ${id}`,
+    userId: fields.userId ?? 1,
+    interactive: fields.interactive ?? true,
+    shared: fields.shared ?? false,
+    online: true,
+    lastSeenAt: '2026-12-15T10:00:00Z',
+    version: '0.7.8',
+    work: [
+      {
+        module: 'e2e',
+        what: ['tests', 'explorations'],
+        projects: null,
+        pinnedOnly: true,
+        online: true,
+        lastSeenAt: '2026-12-15T10:00:00Z',
+        active: [],
+        engines: fields.engines ?? ['claude-login', 'scenarios-claude-login'],
+        codexLimitedUntil: null,
+      },
+    ],
+  }) as Runner;
+
+test('tests are offered on the Claude subscription only by the person\'s own desktop app of 0.7.8, this computer first (TEAM-163)', () => {
+  assert.equal(claudeVerifies(runner('laptop'), 1), true);
+  // An app of 0.7.7 explores on the subscription, but cannot verify on it.
+  assert.equal(claudeVerifies(runner('laptop', { engines: ['claude-login'] }), 1), false);
+  assert.equal(claudeVerifies(runner('laptop', { userId: 2 }), 1), false);
+  assert.equal(claudeVerifies(runner('laptop', { interactive: false }), 1), false);
+  assert.equal(claudeVerifies(runner('laptop', { shared: true }), 1), false);
+  assert.equal(claudeVerifies(null, 1), false);
+
+  const all = [runner('desk'), runner('old', { engines: ['claude-login'] }), runner('here'), runner('theirs', { userId: 2 })];
+  assert.deepEqual(
+    claudeVerifiers(all, 1, 'here').map((found) => found.id),
+    ['here', 'desk'],
+  );
+  assert.deepEqual(
+    claudeVerifiers(all, 1, null).map((found) => found.id),
+    ['desk', 'here'],
+  );
+});
+
+test('tests on the Claude subscription post the app, where the model comes from and the model; nothing of it otherwise', () => {
+  assert.deepEqual(claudeVerifyPayload(null, 'claude-opus-5-5', 'claude-sonnet-5-5'), {});
+  assert.deepEqual(claudeVerifyPayload('laptop', '  ', 'claude-sonnet-5-5'), { onRunner: 'laptop', modelSource: 'claude-login', model: 'claude-sonnet-5-5' });
+  assert.deepEqual(claudeVerifyPayload('laptop', ' claude-opus-5-5 ', 'claude-sonnet-5-5'), { onRunner: 'laptop', modelSource: 'claude-login', model: 'claude-opus-5-5' });
+
+  const dialog = readFileSync(new URL('../../web/scenarios.tsx', import.meta.url), 'utf8');
+  assert.match(dialog, /<ModelSourceFields codex=\{false\} claude source=/);
+  assert.match(dialog, /\.\.\.claudeVerifyPayload\(onClaude \? verifier\.id : null, claudeModel, CLAUDE_MODELS\[0\]\)/);
+});
+
+test('why tests cannot be verified on the Claude subscription comes out in Polish', () => {
+  const pl = serverTranslator(exact, patterns);
+
+  for (const message of [
+    "Tests verified on your Claude subscription go to your own desktop app: pick it under Where they are verified, or use the organization's key",
+    "Your desktop app cannot verify tests on a Claude subscription: sign in to Claude Code with your Claude account on that computer and update the app to 0.7.8 or newer, or use the organization's key",
+    'Tests made from an exploration are verified on the organization\'s key ("org") or on your own Claude subscription ("claude-login")',
+  ]) {
+    assert.notEqual(pl.translate(message), message, message);
+  }
 });
 
 const job = (state: string, extra: Partial<Card> = {}): Card =>

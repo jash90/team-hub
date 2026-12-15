@@ -21,4 +21,14 @@ folder?: string,
 /**
  * The runner that verifies them; any runner that fits when left out. Not taken by the preview.
  */
-onRunner?: string, };
+onRunner?: string, 
+/**
+ * Whose model the tests' agent steps run on (TEAM-163): "claude-login", the requester's own Claude
+ * subscription, on their desktop app named by `onRunner`; "org", or nothing, the organization's key.
+ * Not taken by the preview.
+ */
+modelSource?: string, 
+/**
+ * The Claude model of tests verified on the requester's subscription; its default when left out.
+ */
+model?: string, };
