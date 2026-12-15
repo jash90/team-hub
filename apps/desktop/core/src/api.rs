@@ -194,9 +194,13 @@ impl RunnerIdentity {
 
         // And, on a person's own desktop app and only while its Claude Code login is their Claude
         // subscription, it explores on that ("explore-claude-login", TEAM-157). At the subscription's
-        // usage limit it names none: the server keeps no time for a Claude limit.
+        // usage limit it names none: the server keeps no time for a Claude limit. And it verifies the
+        // tests made from an exploration on it too ("scenarios-claude-login", TEAM-163), named exactly
+        // when the other is.
         if self.claude_sign_in && self.interactive && !self.shared {
-            body["kinds"].as_array_mut().expect("kinds is a list").push(json!(crate::claude_login::KIND));
+            let kinds = body["kinds"].as_array_mut().expect("kinds is a list");
+            kinds.push(json!(crate::claude_login::KIND));
+            kinds.push(json!(crate::claude_login::SCENARIOS_KIND));
         }
 
         if let Some(projects) = &self.projects {
@@ -955,6 +959,12 @@ mod tests {
 
         let subscribed = RunnerIdentity { claude_sign_in: true, ..desktop.clone() };
         assert!(names(&subscribed));
+        // ... and it verifies the tests made from an exploration on it, exactly then (TEAM-163).
+        let verifies = |identity: &RunnerIdentity| kinds(identity).contains(&"scenarios-claude-login".to_string());
+        assert!(verifies(&subscribed) && kinds(&subscribed).contains(&"scenarios".to_string()));
+        assert!(!verifies(&desktop));
+        assert!(!verifies(&RunnerIdentity { interactive: false, ..subscribed.clone() }));
+        assert!(!verifies(&RunnerIdentity { shared: true, ..subscribed.clone() }));
         assert!(kinds(&subscribed).contains(&"explore".to_string()));
         // Beside a Codex sign-in too: each kind for its own source.
         let both = kinds(&RunnerIdentity { codex_sign_in: true, ..subscribed.clone() });

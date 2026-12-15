@@ -33,6 +33,10 @@ use crate::sign_in_pause::{rfc3339, SignInPause};
 pub const MODEL_SOURCE: &str = "claude-login";
 /// The kind a claim names while this computer explores on its person's Claude subscription.
 pub const KIND: &str = "explore-claude-login";
+/// The kind a claim names beside it while this computer verifies the tests made from an exploration on
+/// that subscription too (TEAM-163). An app from before names `KIND` alone, and would verify them with
+/// no model, so the server hands such tests only to an app that names this.
+pub const SCENARIOS_KIND: &str = "scenarios-claude-login";
 /// The model of such an exploration when the job names none (the server's default too).
 pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
 /// The variable of `e2e explore` that holds the helper's address and token, `<url>|<token>`.

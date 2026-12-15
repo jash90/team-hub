@@ -125,6 +125,14 @@ pub const NO_CLAUDE_AGENT: &str = "Exploring on a Claude subscription needs e2e 
 /// Why an exploration on its requester's Claude subscription was given back to the queue (TEAM-157).
 pub const CLAUDE_USAGE_LIMIT_GIVEN_BACK: &str =
     "The Claude subscription it explores on reached its usage limit before the exploration could report: it is taken again once the limit resets";
+/// Why a batch of the tests made from an exploration on that subscription was given back (TEAM-163).
+pub const CLAUDE_USAGE_LIMIT_GIVEN_BACK_BATCH: &str =
+    "The Claude subscription it verifies on reached its usage limit before the batch could report: the batch is verified again once the limit resets";
+/// Why the report of a batch of the tests made from an exploration was not sent (TEAM-163): the Claude
+/// subscription they run on reached its usage limit during the batch. The tests it cut short would be
+/// left out for good, so the job is given back and the batch is verified again once the limit resets.
+pub const CLAUDE_LIMIT_DURING_BATCH: &str =
+    "The Claude subscription reached its usage limit while the tests were verified: their report is not sent, so that the tests it cut short are not left out; the batch is verified again once the limit resets.";
 /// Why an exploration ended without its report: the usage limit of the requester's sign-in came first.
 pub const USAGE_LIMIT_BEFORE_ANY_STEP: &str = "The usage limit of the sign-in it explores on was reached before the exploration explored anything.";
 /// The AI SDK packages an exploration with the organization's model needs: `ai`, which e2e itself
@@ -252,9 +260,10 @@ impl TestJob {
         self.explores() && self.model_source.as_deref() == Some(crate::codex_login::ENGINE)
     }
 
-    /// An exploration on its requester's own Claude subscription (TEAM-157).
+    /// An exploration on its requester's own Claude subscription (TEAM-157), or the tests made from one
+    /// verified on it (TEAM-163).
     pub fn on_claude_login(&self) -> bool {
-        self.explores() && self.model_source.as_deref() == Some(crate::claude_login::MODEL_SOURCE)
+        (self.explores() || self.verifies_scenarios()) && self.model_source.as_deref() == Some(crate::claude_login::MODEL_SOURCE)
     }
 
     /// Its tests or exploration take agent steps: the organization's model goes with it.
@@ -1481,7 +1490,8 @@ impl JobRunner {
 
         match (claude_paused, claude) {
             (Some(until), _) => {
-                session.push(&format!("[runner] Your Claude subscription reached its usage limit: this computer takes no explorations on it until {}.", rfc3339(until)));
+                let what = if job.verifies_scenarios() { "explorations or verifications" } else { "explorations" };
+                session.push(&format!("[runner] Your Claude subscription reached its usage limit: this computer takes no {what} on it until {}.", rfc3339(until)));
                 self.core.claude_paused();
             }
             (None, Some(login)) if outcome.is_ok() => login.worked(),
@@ -1490,7 +1500,9 @@ impl JobRunner {
 
         let limit = paused
             .map(|until| (until, USAGE_LIMIT_GIVEN_BACK))
-            .or(claude_paused.or(already_paused).map(|until| (until, CLAUDE_USAGE_LIMIT_GIVEN_BACK)));
+            .or(claude_paused.or(already_paused).map(|until| {
+                (until, if job.verifies_scenarios() { CLAUDE_USAGE_LIMIT_GIVEN_BACK_BATCH } else { CLAUDE_USAGE_LIMIT_GIVEN_BACK })
+            }));
 
         self.sweep().await;
         self.send_log(&mut session).await;
@@ -1951,7 +1963,7 @@ impl JobRunner {
         let mut only_for_it: BTreeMap<String, String> = BTreeMap::new();
 
         if job.verifies_scenarios() {
-            return self.verify_scenarios(job, scenarios, folder, &place, model.and_then(Built::org), owner, session, stop).await;
+            return self.verify_scenarios(job, scenarios, folder, &place, model, claude_login, owner, session, stop).await;
         }
 
         let (command, output, arguments) = if job.runs_scenario() {
@@ -2130,7 +2142,8 @@ impl JobRunner {
         scenarios: Option<&JobScenarios>,
         folder: &Path,
         place: &Place,
-        model: Option<&JobModel>,
+        model: Option<Built<'_>>,
+        claude_login: Option<&ClaudeLoginModel>,
         owner: Option<(u32, u32)>,
         session: &mut Session,
         stop: &mut watch::Receiver<bool>,
@@ -2141,11 +2154,30 @@ impl JobRunner {
         let mut written: Vec<PathBuf> = vec![PathBuf::from(SCENARIOS_CONFIG)];
         let mut only_for_it: BTreeMap<String, String> = BTreeMap::new();
 
-        if let Some(model) = model {
-            only_for_it.insert(MODEL_KEY_VARIABLE.to_string(), model.api_key.clone());
+        if let Some(org) = model.and_then(Built::org) {
+            only_for_it.insert(MODEL_KEY_VARIABLE.to_string(), org.api_key.clone());
         }
 
-        write_below(folder, &suite_below, SCENARIOS_CONFIG, scenarios_config(&place.config, job.id, model).as_bytes(), owner)
+        // On the requester's Claude subscription (TEAM-163): the address and token of the desktop app's
+        // Claude helper, and the executor that talks to it beside the config, as for an exploration.
+        let claude = match (model, claude_login) {
+            (Some(Built::ClaudeLogin(_)), Some(login)) => Some(login),
+            _ => None,
+        };
+
+        if let Some(login) = claude {
+            only_for_it.insert(crate::claude_login::BRIDGE_VARIABLE.to_string(), login.bridge.variable());
+            write_below(folder, &suite_below, CLAUDE_EXECUTOR_FILE, CLAUDE_EXECUTOR.as_bytes(), owner)
+                .map_err(|error| Failure::because(format!("The executor of the verification could not be written: {error}")))?;
+            written.push(PathBuf::from(CLAUDE_EXECUTOR_FILE));
+        }
+
+        let config = match model {
+            Some(Built::ClaudeLogin(id)) if claude.is_some() => claude_login_scenarios_config(&place.config, job.id, id, job.app_url.as_deref()),
+            _ => scenarios_config(&place.config, job.id, model.and_then(Built::org)),
+        };
+
+        write_below(folder, &suite_below, SCENARIOS_CONFIG, config.as_bytes(), owner)
             .map_err(|error| Failure::because(format!("The config of the verification could not be written: {error}")))?;
 
         for file in &files {
@@ -2193,6 +2225,16 @@ impl JobRunner {
 
         if ended.is_err() && session.suite_model {
             let _ = self.cancelled(session).await;
+        }
+
+        // The subscription's usage limit came during the batch (TEAM-163): the tests it cut short failed
+        // for it, not for the app, and a report would leave them out for good. None is sent; the job is
+        // given back and the same batch is handed again once the limit resets.
+        if ended.is_ok() && claude.is_some_and(|login| login.bridge.limited().is_some()) {
+            session.push("[runner] The Claude usage limit came during the batch: its report is not sent, and the batch is verified again once the limit resets.");
+            self.finish_staged_videos(session, true).await;
+
+            return Err(Failure::because(CLAUDE_LIMIT_DURING_BATCH));
         }
 
         // The report, then the files go: they are in no commit, and the folder goes with the job.
@@ -2913,6 +2955,15 @@ pub fn scenarios_config(suite_config: &str, job_id: i64, model: Option<&JobModel
     team_hub_config(suite_config, Purpose::Scenarios, job_id, model.map(Built::Org))
 }
 
+/// The config the tests made from an exploration are verified with on the requester's own Claude
+/// subscription (TEAM-163): `scenarios_config`, its default agent the executor of
+/// `claude_login_explore_config` for a suite that brings no model or executor. The executor keeps the
+/// model on the origin of the app the tests run against: the suite's first target's, which the config
+/// leaves as it is, else the job's `app_url` (the address the exploration explored).
+pub fn claude_login_scenarios_config(suite_config: &str, job_id: i64, model: &str, app_url: Option<&str>) -> String {
+    team_hub_config(suite_config, Purpose::ClaudeScenarios(app_url.map(str::trim).filter(|url| !url.is_empty())), job_id, Some(Built::ClaudeLogin(model)))
+}
+
 /// The config a scenario composed in team-hub runs with (docs/e2e-jobs.md → "Running a scenario"):
 /// team-hub's own suite's, as it is (it opens the app from `APP_URL` and registers the secrets the
 /// scenario's steps name), with the organization's `model` as for an exploration (`explore_config`).
@@ -2927,6 +2978,9 @@ enum Purpose<'a> {
     Explore(&'a str, Option<&'a str>),
     /// The verification of the tests made from an exploration.
     Scenarios,
+    /// The same on the requester's Claude subscription, with the address of the app the executor keeps
+    /// the model on, when the job names one (TEAM-163).
+    ClaudeScenarios(Option<&'a str>),
     /// A scenario composed in team-hub.
     ScenarioRun,
 }
@@ -2941,7 +2995,7 @@ fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model:
     let base = text(&format!("./{suite_config}"));
     let app_url = match purpose {
         Purpose::Explore(app_url, _) => Some(app_url),
-        Purpose::Scenarios | Purpose::ScenarioRun => None,
+        Purpose::Scenarios | Purpose::ClaudeScenarios(_) | Purpose::ScenarioRun => None,
     };
     let mut config = match purpose {
         Purpose::Explore(app_url, None) => format!(
@@ -2991,6 +3045,15 @@ fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model:
             "// Written by the team-hub runner for test job {job_id}, which verifies tests made from an exploration:\n\
              // the suite's own config, with the organization's model where the suite brings none.\n\
              import config from {base};\n"
+        ),
+        // `url` is the app's address the Claude executor keeps the model on: nothing is opened from it.
+        Purpose::ClaudeScenarios(url) => format!(
+            "// Written by the team-hub runner for test job {job_id}, which verifies tests made from an exploration:\n\
+             // the suite's own config, with the model of the requester's Claude subscription where the suite brings none.\n\
+             import config from {base};\n\
+             \n\
+             const url = {};\n",
+            url.map(|url| format!("config.targets?.[0]?.app?.url ?? {}", text(url))).unwrap_or_else(|| "config.targets?.[0]?.app?.url".to_string())
         ),
         Purpose::ScenarioRun => format!(
             "// Written by the team-hub runner for test job {job_id}, which runs a scenario composed in team-hub:\n\
@@ -4905,8 +4968,45 @@ mod tests {
         }))
         .unwrap();
         assert!(job.on_claude_login() && !job.on_codex_login());
-        assert!(!TestJob { kind: "scenarios".to_string(), ..job.clone() }.on_claude_login());
+        // The tests made from an exploration verified on it too (TEAM-163); no other kind of job.
+        assert!(TestJob { kind: "scenarios".to_string(), ..job.clone() }.on_claude_login());
+        assert!(!TestJob { kind: "run".to_string(), ..job.clone() }.on_claude_login());
+        assert!(!TestJob { kind: "scenario-run".to_string(), ..job.clone() }.on_claude_login());
         assert!(!TestJob { model_source: Some("codex-login".to_string()), ..job }.on_claude_login());
+    }
+
+    #[test]
+    fn tests_verified_on_a_claude_subscription_get_the_runners_executor_and_the_apps_address_and_nothing_of_the_login() {
+        let config = claude_login_scenarios_config("e2e.config.ts", 9, "claude-opus-5-5", Some("https://dev.example.com/app"));
+
+        // The suite's config as it is, no target pointed anywhere: the tests run as they will once merged.
+        assert!(config.starts_with("// Written by the team-hub runner for test job 9, which verifies tests made from an exploration:\n"), "{config}");
+        assert!(config.contains("import config from \"./e2e.config.ts\";\n"), "{config}");
+        assert!(!config.contains("targets:"), "{config}");
+        // The executor keeps the model on the app the tests run against, the suite's first target, else
+        // the one the exploration explored: `url` is declared before the executor reads it, so the config
+        // loads (an exploration's declares it for its first target).
+        let declared = config.find("const url = config.targets?.[0]?.app?.url ?? \"https://dev.example.com/app\";\n").expect("the app's address is declared");
+        let used = config.find("appUrl: url, model: \"claude-opus-5-5\"").expect("the executor gets it");
+        assert!(declared < used, "{config}");
+        // The same executor, agents, secrets and limit check as an exploration's.
+        assert!(config.contains("const agents = suiteHasModel ? config.agents : { ...config.agents, default: await claudeAgent() };"), "{config}");
+        assert!(config.contains(&format!("  const {{ createClaudeExecutor }} = await import(\"./{CLAUDE_EXECUTOR_FILE}\");\n")), "{config}");
+        assert!(config.contains("const bridge = process.env.TEAM_HUB_CLAUDE_BRIDGE ?? \"\";\n"), "{config}");
+        assert!(config.contains("\n  ...config,\n  agents,\n  ...(secrets === undefined ? {} : { secrets }),\n};\n"), "{config}");
+        for absent in [MODEL_KEY_VARIABLE, OAUTH_CREDENTIALS_VARIABLE, "chatgpt", "apiKey"] {
+            assert!(!config.contains(absent), "{absent}: {config}");
+        }
+
+        // A job that names no address: the suite's first target's, read when the config loads.
+        for none in [None, Some("  ")] {
+            let config = claude_login_scenarios_config("e2e.config.ts", 9, "claude-sonnet-5-5", none);
+            assert!(config.contains("const url = config.targets?.[0]?.app?.url;\n"), "{config}");
+        }
+
+        // On the organization's key the verification's config is as before: no executor, no bridge.
+        let org = scenarios_config("e2e.config.ts", 9, None);
+        assert!(!org.contains("TEAM_HUB_CLAUDE_BRIDGE") && !org.contains("const url"), "{org}");
     }
 
     #[test]
