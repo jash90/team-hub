@@ -369,6 +369,17 @@ export type StepHooks = {
   interrupt: { now: () => void };
 };
 
+/** How a step's run ended before anything said otherwise. */
+const NOT_YET_ENDED = 'ended';
+
+/**
+ * How a step's run ended when its query threw. A result (or the usage limit) seen before the throw
+ * stays its end: the CLI exits non-zero after an error result such as `error_max_turns`, and the SDK
+ * throws on that exit, which would hide from the executor that the step ran out of turns (TEAM-164).
+ */
+export const endAfterThrow = (ended: string, error: unknown, aborted: boolean) =>
+  ended !== NOT_YET_ENDED ? ended : aborted ? 'stopped' : `error: ${said(error)}`;
+
 /** Runs one step's model to its end; returns how it ended. */
 export type StepRun = (request: StepRequest, model: string, signal: AbortSignal, hooks: StepHooks) => Promise<string>;
 
@@ -397,7 +408,7 @@ export const sdkStep: StepRun = (request, model, signal, hooks) =>
     });
     const seen = new Set<string>();
     let turnStarted = Date.now();
-    let ended = 'ended';
+    let ended = NOT_YET_ENDED;
 
     hooks.interrupt.now = () => void running.interrupt().catch(() => undefined);
     signal.addEventListener('abort', onAbort, { once: true });
@@ -448,9 +459,7 @@ export const sdkStep: StepRun = (request, model, signal, hooks) =>
         }
       }
     } catch (error) {
-      if (ended !== 'limited') {
-        ended = signal.aborted ? 'stopped' : `error: ${said(error)}`;
-      }
+      ended = endAfterThrow(ended, error, signal.aborted);
     } finally {
       signal.removeEventListener('abort', onAbort);
     }

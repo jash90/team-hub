@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { answerRules, asksForEnvelope, authorized, bridge, isSubscription, loginEnvironment, rejected, responseSchema, type Said, shapedAnswer, shapeOf, type StepRun } from '../src/claude-explore.ts';
+import { answerRules, asksForEnvelope, authorized, bridge, endAfterThrow, isSubscription, loginEnvironment, rejected, responseSchema, type Said, shapedAnswer, shapeOf, type StepRun } from '../src/claude-explore.ts';
 
 const ENVELOPE_SCHEMA = {
   type: 'object',
@@ -178,4 +178,15 @@ test('a step’s tool calls go to the job’s executor and back, and the usage l
   } finally {
     server.close();
   }
+});
+
+test('a step that ran out of turns says so even when the SDK throws on the CLI exiting after it', () => {
+  const thrown = new Error('Claude Code returned an error result: Reached maximum number of turns (25)');
+
+  // The result came first: the throw on the CLI's exit does not replace it (TEAM-164).
+  assert.equal(endAfterThrow('error_max_turns', thrown, false), 'error_max_turns');
+  assert.equal(endAfterThrow('limited', thrown, false), 'limited');
+  // No result yet: the throw is how it ended, or the stop when the step was stopped.
+  assert.equal(endAfterThrow('ended', thrown, false), 'error: Claude Code returned an error result: Reached maximum number of turns (25)');
+  assert.equal(endAfterThrow('ended', thrown, true), 'stopped');
 });
