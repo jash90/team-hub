@@ -945,6 +945,8 @@ export const exact: Record<string, string> = {
     'Przebieg stracił sesję zalogowanego użytkownika, to problem przebiegu, a nie testu: zweryfikuj go ponownie',
   'Every test of this job has its verdict: there is nothing left to verify': 'Każdy test tego zadania ma już werdykt: nie ma czego weryfikować',
   'The report of this batch of tests has arrived already': 'Raport tej partii testów już dotarł',
+  'A batch of tests is verified in the suite the batches before it were verified in, and the runner named another':
+    'Partia testów jest weryfikowana w tym samym zestawie testów co poprzednie partie, a runner podał inny',
   'It failed, but not by an assertion, so not on the finding, and no reason was given': 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku, a powodu nie podano',
   'a signal': 'przerwane sygnałem',
   // What the runner says when it cannot verify the tests (apps/desktop/core).

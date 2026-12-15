@@ -1565,7 +1565,9 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
 }
 
 /// Puts `scenarios` job `held` back in the queue for its batch `next` of `batches` (TEAM-162), as a
-/// release does (`release_job`): what the claim set goes, what the job was sent to stays.
+/// release does (`release_job`): what the claim set goes, what the job was sent to stays. Its ref
+/// becomes the commit the batches before it verified on, so every batch, and the pull request built on
+/// that commit, verify the same code even when the branch moves meanwhile.
 fn queue_next_batch(tx: &Tx, held: &Held, next: i64, batches: i64) -> ApiResult<()> {
     let id = held.job.id;
     let runner = held.job.runner_name.clone().unwrap_or_else(|| "its runner".to_string());
@@ -1573,7 +1575,8 @@ fn queue_next_batch(tx: &Tx, held: &Held, next: i64, batches: i64) -> ApiResult<
     add_lines(tx, id, &[format!("[server] {runner} verified its batch; batch {next} of {batches} is queued, to be verified in a run of its own")])?;
     announce_log(tx, id)?;
     tx.execute(
-        "UPDATE e2e_job SET state = 'queued', runner_id = NULL, runner_name = NULL, runner_user_id = NULL, started_at = NULL, heard_at = NULL, step = NULL WHERE id = ?1",
+        "UPDATE e2e_job SET state = 'queued', runner_id = NULL, runner_name = NULL, runner_user_id = NULL, started_at = NULL, heard_at = NULL, step = NULL,
+         git_ref = coalesce(commit_sha, git_ref) WHERE id = ?1",
         [id],
     )?;
     announce(tx, held.project_id, id, E2eJobState::Queued)
@@ -1776,12 +1779,15 @@ const UNREPORTED_OUTPUT_TOKENS_PER_STEP: i64 = 2_500;
 /// it may take at the model's prices, so that
 /// cancelling one does not get around the monthly cap. So is a scenario's run (TEAM-84) once its
 /// test is running: its steps are agent steps. A model whose prices are not known costs
-/// nothing; a job that was charged for its report (`charge_model`) is not charged again.
+/// nothing; a job that was charged for its report (`charge_model`) is not charged again. The tests
+/// made from an exploration report for each batch (TEAM-162): a batch whose report did not come adds
+/// the estimate to what the batches before it cost.
 fn charge_unreported(tx: &Tx, job_id: Id) -> ApiResult<()> {
     let unreported: Option<(Id, String, String, Option<i64>)> = query_one(
         tx,
-        "SELECT project_id, model_provider, model, max_steps FROM e2e_job WHERE id = ?1 AND model_provider IS NOT NULL AND model IS NOT NULL
-         AND model_cost_usd IS NULL AND run_id IS NULL AND (step IN ('exploring', 'verifying', 'uploading') OR (step = 'running' AND kind = 'scenario-run'))",
+        "SELECT project_id, model_provider, model, max_steps FROM e2e_job j WHERE id = ?1 AND model_provider IS NOT NULL AND model IS NOT NULL
+         AND (model_cost_usd IS NULL OR (kind = 'scenarios' AND EXISTS (SELECT 1 FROM e2e_scenario s WHERE s.job_id = j.id AND s.batch = coalesce(j.scenario_batch, 1) AND s.verdict = 'pending')))
+         AND run_id IS NULL AND (step IN ('exploring', 'verifying', 'uploading') OR (step = 'running' AND kind = 'scenario-run'))",
         [job_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
@@ -1798,7 +1804,7 @@ fn charge_unreported(tx: &Tx, job_id: Id) -> ApiResult<()> {
         .cost(&prices)
     });
 
-    tx.execute("UPDATE e2e_job SET model_cost_usd = ?1 WHERE id = ?2", (cost, job_id))?;
+    tx.execute("UPDATE e2e_job SET model_cost_usd = coalesce(model_cost_usd, 0) + ?1 WHERE id = ?2", (cost, job_id))?;
 
     Ok(())
 }

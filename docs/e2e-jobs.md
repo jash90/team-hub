@@ -1234,7 +1234,11 @@ pull request in the requester's name.
   that batch alone, once (a second one is refused, 409 "The report of this batch of tests has arrived
   already"), and its model cost adds to the job's. The runner's `finish` then puts the job back in
   the queue while a batch is left ("[server] <runner> verified its batch; batch k of n is queued…"),
-  sent where it was sent before, with what the claim set cleared, as a give-back does; the last
+  sent where it was sent before, with what the claim set cleared, as a give-back does, and its ref
+  set to the commit the batch before verified on (so every batch, and the pull request built on that
+  commit, see the same code while the branch moves); a report in another suite than the first
+  batch's is refused (409). A batch that ends without its report adds the estimate of
+  `charge_unreported` to what the batches before it cost. The last
   batch's `finish` ends the job, and the pull request holds what every batch verified. A runner
   needs nothing new for this: each claim is a job it has not run, in a folder of its own, so it
   checks out and installs anew. A `finish` with an error, or one asked to cancel, ends the job as

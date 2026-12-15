@@ -706,13 +706,14 @@ async fn the_tests_are_verified_in_batches_each_a_run_of_its_own_and_one_signed_
     let repro = format!("tests/exploration-{run}.bugbash.e2e.ts");
     let id = dev.post(&format!("/runs/{run}/scenarios"), json!({ "steps": [1], "findings": ["finding-1", "finding-2"] })).await["job"]["id"].as_i64().unwrap();
 
-    // Batch 1: the first two tests alone.
+    // Batch 1: the first two tests alone, on the commit the branch is at by then.
+    let moved = "fedcba9876543210fedcba9876543210fedcba98";
     let claimed = runner.post("/jobs/claim", claim("cloud")).await;
     assert_eq!(claimed["job"]["id"], json!(id));
     let files = claimed["scenarios"]["files"].as_array().unwrap();
     assert_eq!(files.iter().map(|file| file["path"].as_str().unwrap()).collect::<Vec<_>>(), [regression.as_str(), repro.as_str()]);
     assert!(files[1]["content"].as_str().unwrap().contains("Cart total does not update") && !files[1]["content"].as_str().unwrap().contains("Cart badge"));
-    runner.patch(&format!("/jobs/{id}"), json!({ "state": "running", "step": "verifying", "commit": COMMIT })).await;
+    runner.patch(&format!("/jobs/{id}"), json!({ "state": "running", "step": "verifying", "commit": moved })).await;
     let report = || run_report(vec![result(&regression, "Cart quantities", "passed", None), result(&repro, "Cart total does not update", "failed", Some("ASSERTION_FAILED"))]);
     let (status, verified) = runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite=e2e"), Some("application/json"), report()).await;
     assert_eq!((status, verified), (StatusCode::OK, json!({ "verified": 2, "rejected": 0 })));
@@ -720,22 +721,26 @@ async fn the_tests_are_verified_in_batches_each_a_run_of_its_own_and_one_signed_
     let (status, _) = runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite=e2e"), Some("application/json"), report()).await;
     assert_eq!(status, StatusCode::CONFLICT);
 
-    // Its finish puts the job back in the queue for batch 2, and nothing is opened yet.
+    // Its finish puts the job back in the queue for batch 2, on the commit batch 1 verified on, and
+    // nothing is opened yet.
     let queued = runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
-    assert_eq!((queued["state"].as_str(), queued["runnerName"].clone()), (Some("queued"), Value::Null));
+    assert_eq!((queued["state"].as_str(), queued["runnerName"].clone(), queued["ref"].as_str()), (Some("queued"), Value::Null, Some(moved)));
     let tests = viewer.get(&format!("/jobs/{id}/scenarios")).await["tests"].clone();
     assert_eq!(tests.as_array().unwrap().iter().map(|test| test["verdict"].as_str().unwrap()).collect::<Vec<_>>(), ["verified", "verified", "pending"]);
     assert!(opened(&host).is_empty());
 
     // Batch 2: the third test alone, whose run lost its session.
     let claimed = runner.post("/jobs/claim", claim("cloud")).await;
-    assert_eq!(claimed["job"]["id"], json!(id));
+    assert_eq!((claimed["job"]["id"].clone(), claimed["job"]["ref"].as_str()), (json!(id), Some(moved)));
     let files = claimed["scenarios"]["files"].as_array().unwrap();
     assert_eq!(files.len(), 1);
     assert!(files[0]["content"].as_str().unwrap().contains("Cart badge") && !files[0]["content"].as_str().unwrap().contains("Cart total"));
-    runner.patch(&format!("/jobs/{id}"), json!({ "state": "running", "step": "verifying", "commit": COMMIT })).await;
-    let report = run_report(vec![result(&repro, "Cart badge overlaps the logo @everyone", "failed", Some("AUTH_CREDENTIAL_UNAVAILABLE"))]);
-    let (status, verified) = runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite=e2e"), Some("application/json"), report).await;
+    runner.patch(&format!("/jobs/{id}"), json!({ "state": "running", "step": "verifying", "commit": moved })).await;
+    let report = || run_report(vec![result(&repro, "Cart badge overlaps the logo @everyone", "failed", Some("AUTH_CREDENTIAL_UNAVAILABLE"))]);
+    // Every batch in the suite the first one named: the pull request puts them all there.
+    let (status, _) = runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite=other"), Some("application/json"), report()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, verified) = runner.send_raw(Method::POST, &format!("/jobs/{id}/scenarios-report?suite=e2e"), Some("application/json"), report()).await;
     assert_eq!((status, verified), (StatusCode::OK, json!({ "verified": 0, "rejected": 1 })));
     assert_eq!(runner.post(&format!("/jobs/{id}/finish"), json!({})).await["state"], "succeeded");
 
@@ -750,7 +755,7 @@ async fn the_tests_are_verified_in_batches_each_a_run_of_its_own_and_one_signed_
     assert_eq!(last["verdict"], "inconclusive");
     assert!(last["reason"].as_str().unwrap().starts_with("The run lost its signed-in session") && last["reason"].as_str().unwrap().contains("AUTH_CREDENTIAL_UNAVAILABLE"), "{last}");
     let requests = opened(&host);
-    assert_eq!(requests.len(), 1);
+    assert_eq!((requests.len(), requests[0].parent.as_str()), (1, moved));
     assert_eq!(requests[0].files.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), [format!("e2e/{regression}"), format!("e2e/{repro}")]);
     assert!(requests[0].body.contains("### To verify again") && !requests[0].body.contains("### Left out"), "{}", requests[0].body);
 }

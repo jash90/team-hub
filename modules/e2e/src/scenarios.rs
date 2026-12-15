@@ -71,6 +71,7 @@ const FAILED_UNSAID: &str = "It did not pass, and no reason was given";
 const SESSION_LOST_UNSAID: &str = "The run lost its signed-in session, a problem of the run and not of the test: verify it again";
 const NOTHING_LEFT: &str = "Every test of this job has its verdict: there is nothing left to verify";
 const BATCH_REPORTED: &str = "The report of this batch of tests has arrived already";
+const OTHER_SUITE: &str = "A batch of tests is verified in the suite the batches before it were verified in, and the runner named another";
 const REPRO_FAILED_UNSAID: &str = "It failed, but not by an assertion, so not on the finding, and no reason was given";
 const NONE_VERIFIED: &str = "No test was verified, so no pull request was opened";
 const NO_COMMIT: &str = "The runner did not say which commit it verified the tests on, so no pull request was opened";
@@ -925,6 +926,14 @@ pub fn record_report(tx: &Tx, user: &AuthUser, job_id: Id, suite: &str, scaffold
 
     if stored.iter().all(|stored| stored.verdict != E2eScenarioVerdict::Pending) {
         return Err(ApiError::conflict(BATCH_REPORTED));
+    }
+
+    // Every batch in the suite the first one named: the pull request puts them all there.
+    let (earlier_suite, earlier_scaffold): (Option<String>, bool) =
+        tx.query_row("SELECT scenario_suite, scenario_scaffold FROM e2e_job WHERE id = ?1", [job_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+
+    if earlier_suite.is_some_and(|earlier| earlier != suite || earlier_scaffold != scaffold) {
+        return Err(ApiError::conflict(OTHER_SUITE));
     }
 
     let (mut verified, mut rejected) = (0, 0);
