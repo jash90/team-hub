@@ -125,6 +125,9 @@ pub const NO_CLAUDE_AGENT: &str = "Exploring on a Claude subscription needs e2e 
 /// Why an exploration on its requester's Claude subscription was given back to the queue (TEAM-157).
 pub const CLAUDE_USAGE_LIMIT_GIVEN_BACK: &str =
     "The Claude subscription it explores on reached its usage limit before the exploration could report: it is taken again once the limit resets";
+/// Why a batch of the tests made from an exploration on that subscription was given back (TEAM-163).
+pub const CLAUDE_USAGE_LIMIT_GIVEN_BACK_BATCH: &str =
+    "The Claude subscription it verifies on reached its usage limit before the batch could report: the batch is verified again once the limit resets";
 /// Why the report of a batch of the tests made from an exploration was not sent (TEAM-163): the Claude
 /// subscription they run on reached its usage limit during the batch. The tests it cut short would be
 /// left out for good, so the job is given back and the batch is verified again once the limit resets.
@@ -1487,7 +1490,8 @@ impl JobRunner {
 
         match (claude_paused, claude) {
             (Some(until), _) => {
-                session.push(&format!("[runner] Your Claude subscription reached its usage limit: this computer takes no explorations on it until {}.", rfc3339(until)));
+                let what = if job.verifies_scenarios() { "explorations or verifications" } else { "explorations" };
+                session.push(&format!("[runner] Your Claude subscription reached its usage limit: this computer takes no {what} on it until {}.", rfc3339(until)));
                 self.core.claude_paused();
             }
             (None, Some(login)) if outcome.is_ok() => login.worked(),
@@ -1496,7 +1500,9 @@ impl JobRunner {
 
         let limit = paused
             .map(|until| (until, USAGE_LIMIT_GIVEN_BACK))
-            .or(claude_paused.or(already_paused).map(|until| (until, CLAUDE_USAGE_LIMIT_GIVEN_BACK)));
+            .or(claude_paused.or(already_paused).map(|until| {
+                (until, if job.verifies_scenarios() { CLAUDE_USAGE_LIMIT_GIVEN_BACK_BATCH } else { CLAUDE_USAGE_LIMIT_GIVEN_BACK })
+            }));
 
         self.sweep().await;
         self.send_log(&mut session).await;
@@ -2952,8 +2958,8 @@ pub fn scenarios_config(suite_config: &str, job_id: i64, model: Option<&JobModel
 /// The config the tests made from an exploration are verified with on the requester's own Claude
 /// subscription (TEAM-163): `scenarios_config`, its default agent the executor of
 /// `claude_login_explore_config` for a suite that brings no model or executor. The executor keeps the
-/// model on the app's origin: the job's `app_url` (the address the exploration explored), else the
-/// suite's first target's.
+/// model on the origin of the app the tests run against: the suite's first target's, which the config
+/// leaves as it is, else the job's `app_url` (the address the exploration explored).
 pub fn claude_login_scenarios_config(suite_config: &str, job_id: i64, model: &str, app_url: Option<&str>) -> String {
     team_hub_config(suite_config, Purpose::ClaudeScenarios(app_url.map(str::trim).filter(|url| !url.is_empty())), job_id, Some(Built::ClaudeLogin(model)))
 }
@@ -3047,7 +3053,7 @@ fn team_hub_config(suite_config: &str, purpose: Purpose<'_>, job_id: i64, model:
              import config from {base};\n\
              \n\
              const url = {};\n",
-            url.map(text).unwrap_or_else(|| "config.targets?.[0]?.app?.url".to_string())
+            url.map(|url| format!("config.targets?.[0]?.app?.url ?? {}", text(url))).unwrap_or_else(|| "config.targets?.[0]?.app?.url".to_string())
         ),
         Purpose::ScenarioRun => format!(
             "// Written by the team-hub runner for test job {job_id}, which runs a scenario composed in team-hub:\n\
@@ -4977,9 +4983,10 @@ mod tests {
         assert!(config.starts_with("// Written by the team-hub runner for test job 9, which verifies tests made from an exploration:\n"), "{config}");
         assert!(config.contains("import config from \"./e2e.config.ts\";\n"), "{config}");
         assert!(!config.contains("targets:"), "{config}");
-        // The executor keeps the model on the app the exploration explored: `url` is declared before the
-        // executor reads it, so the config loads (an exploration's declares it for its first target).
-        let declared = config.find("const url = \"https://dev.example.com/app\";\n").expect("the app's address is declared");
+        // The executor keeps the model on the app the tests run against, the suite's first target, else
+        // the one the exploration explored: `url` is declared before the executor reads it, so the config
+        // loads (an exploration's declares it for its first target).
+        let declared = config.find("const url = config.targets?.[0]?.app?.url ?? \"https://dev.example.com/app\";\n").expect("the app's address is declared");
         let used = config.find("appUrl: url, model: \"claude-opus-5-5\"").expect("the executor gets it");
         assert!(declared < used, "{config}");
         // The same executor, agents, secrets and limit check as an exploration's.
