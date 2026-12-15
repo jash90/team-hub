@@ -925,7 +925,8 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   The tests made from an exploration are verified the same way (TEAM-163, desktop 0.7.8): a `scenarios`
   job on the subscription starts the helper, the runner writes the executor beside
   `e2e.team-hub-scenarios.config.ts`, which makes it the default agent of a suite that brings no model
-  or executor (its address of the app is the job's `appUrl`, else the suite's first target's), and
+  or executor (it keeps the model on the origin of the suite's first target, the app the tests run
+  against, else the job's `appUrl`), and
   `e2e run` gets `TEAM_HUB_CLAUDE_BRIDGE` as `e2e explore` does. `e2e run` takes the executor through
   `runStep` (`act`, `assert`) and `answer` (`waitFor`, `extract`); the helper takes steps of several
   tests at once. When the limit came during the batch, its report is not sent: tests that failed for
