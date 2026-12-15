@@ -1327,10 +1327,12 @@ async fn patch_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, J
             // the key nothing (`charge_model`, `charge_unreported`), and shows the suite's own. So
             // does one on its requester's own sign-in whose suite brought a model of its own. The tests
             // made from an exploration keep their source (TEAM-163): each of their batches is claimed anew,
-            // and one on the requester's subscription would otherwise be handed the organization's key.
+            // and one on the requester's subscription would otherwise be handed the organization's key. Their
+            // model goes instead, so that the job shows the suite's own, as an exploration's does.
             if patch.suite_model {
                 tx.execute(
-                    "UPDATE e2e_job SET model_provider = NULL, model_source = CASE WHEN kind = 'scenarios' THEN model_source END WHERE id = ?1",
+                    "UPDATE e2e_job SET model_provider = NULL, model_source = CASE WHEN kind = 'scenarios' THEN model_source END,
+                     model = CASE WHEN kind = 'scenarios' AND model_source IS NOT NULL THEN NULL ELSE model END WHERE id = ?1",
                     [id],
                 )?;
             }

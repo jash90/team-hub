@@ -1231,7 +1231,8 @@ pull request in the requester's name.
     sign-in cannot verify them, only the Claude helper runs their executor. Every batch keeps the
     source, the model and the runner: each claim of the job goes to that app alone (and waits while it
     is not on the subscription), and hands no key; `suiteModel` does not clear the source of a
-    `scenarios` job, whose next batch would otherwise be handed the organization's key. A batch that
+    `scenarios` job, whose next batch would otherwise be handed the organization's key; it clears its
+    `model` instead, so that the job shows the suite's own model. A batch that
     meets the subscription's usage limit is given back (`POST /jobs/{id}/release`), never reported:
     tests that failed for the limit would be left out for good. "Create scenarios" offers "my Claude
     subscription" beside the organization's key when one's own desktop app lists

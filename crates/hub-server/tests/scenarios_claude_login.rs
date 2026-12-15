@@ -298,7 +298,8 @@ async fn a_suite_with_a_model_of_its_own_keeps_the_jobs_source_for_its_next_batc
     let claimed = runner.post("/api/m/e2e/jobs/claim", desktop()).await;
     let file = claimed["scenarios"]["files"][0]["path"].as_str().unwrap().to_string();
     let told = runner.patch(&format!("/api/m/e2e/jobs/{id}"), json!({ "state": "running", "step": "verifying", "commit": COMMIT, "suiteModel": true })).await;
-    assert_eq!((&told["modelSource"], &told["modelProvider"]), (&json!("claude-login"), &Value::Null), "{told}");
+    // It keeps the source, which routes the next batch, but not the model, so its page shows the suite's own.
+    assert_eq!((&told["modelSource"], &told["modelProvider"], &told["model"]), (&json!("claude-login"), &Value::Null, &Value::Null), "{told}");
     assert_eq!(report_batch(&mut runner, id, &file, "Cart quantities", "passed").await.0, StatusCode::OK);
     runner.post(&format!("/api/m/e2e/jobs/{id}/finish"), json!({})).await;
 
