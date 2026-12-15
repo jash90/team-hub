@@ -972,7 +972,7 @@ async fn only_its_runner_gives_a_job_back_and_never_one_with_a_report() {
     assert_eq!(runner.post(&format!("/api/m/e2e/jobs/{id}/finish"), json!({})).await["state"], "succeeded");
 
     // An exploration on the organization's key would be charged twice, and any other job has nothing to wait for.
-    let not_releasable = "Only an exploration on its requester's own sign-in is given back: any other job is finished, with the reason when it failed";
+    let not_releasable = "Only an exploration on its requester's own sign-in, or tests verified on their Claude subscription, are given back: any other job is finished, with the reason when it failed";
     let org = explore(&mut dev, json!({ "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
     let run = dev.post("/api/m/e2e/projects/WEB/jobs", json!({ "onRunner": "darias-laptop" })).await["id"].as_i64().unwrap();
     for id in [org, run] {
