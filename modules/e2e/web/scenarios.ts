@@ -39,6 +39,15 @@ export function choiceCount(choice: ScenarioChoice): number {
   return choice.steps.size + choice.findings.size;
 }
 
+/**
+ * What “Verify” adds for tests verified on the person's Claude subscription (TEAM-163): the desktop
+ * app that verifies them, where the model comes from, and the Claude model typed (its default when
+ * empty). Nothing without such an app: any runner that fits, on the organization's key, as before.
+ */
+export function claudeVerifyPayload(runnerId: string | null, model: string, defaultModel: string): { onRunner?: string; modelSource?: 'claude-login'; model?: string } {
+  return runnerId === null ? {} : { onRunner: runnerId, modelSource: 'claude-login', model: model.trim() === '' ? defaultModel : model.trim() };
+}
+
 /** The request a choice and a folder make, steps in their order. */
 export function scenarioRequest(choice: ScenarioChoice, folder: string): E2eScenarioRequest {
   return { steps: [...choice.steps].sort((a, b) => a - b), findings: [...choice.findings], folder: folder.trim() };

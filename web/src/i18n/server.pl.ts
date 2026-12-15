@@ -789,11 +789,18 @@ export const exact: Record<string, string> = {
     "Model Claude ma nazwę taką jak claude-sonnet-5-5: małe litery, cyfry, '.' i '-', najwyżej 64 znaki, zaczynającą się od litery",
   "A scheduled exploration runs on the organization's key: an exploration on your Claude subscription is started by you, on your desktop app":
     'Zaplanowana eksploracja działa na kluczu organizacji: eksplorację na swojej subskrypcji Claude uruchamiasz osobiście, w swojej aplikacji desktopowej',
+  // The tests made from an exploration verified on the requester's own Claude subscription (TEAM-163).
+  "Tests verified on your Claude subscription go to your own desktop app: pick it under Where they are verified, or use the organization's key":
+    'Testy weryfikowane na Twojej subskrypcji Claude trafiają do Twojej aplikacji desktopowej: wybierz ją w polu Gdzie są weryfikowane albo użyj klucza organizacji',
+  "Your desktop app cannot verify tests on a Claude subscription: sign in to Claude Code with your Claude account on that computer and update the app to 0.7.8 or newer, or use the organization's key":
+    'Twoja aplikacja desktopowa nie może weryfikować testów na subskrypcji Claude: zaloguj się do Claude Code swoim kontem Claude na tym komputerze i zaktualizuj aplikację do wersji 0.7.8 lub nowszej albo użyj klucza organizacji',
+  'Tests made from an exploration are verified on the organization\'s key ("org") or on your own Claude subscription ("claude-login")':
+    'Testy z eksploracji są weryfikowane na kluczu organizacji („org”) albo na Twojej własnej subskrypcji Claude („claude-login”)',
   // A runner gives back an exploration its sign-in cannot carry out now (TEAM-156).
-  "Only an exploration on its requester's own sign-in is given back: any other job is finished, with the reason when it failed":
-    'Oddać można tylko eksplorację na własnym logowaniu osoby, która ją zleciła: każde inne zadanie się kończy, z powodem, gdy się nie udało',
-  'The report of this exploration has arrived: finish the job instead of giving it back':
-    'Raport tej eksploracji już dotarł: zakończ zadanie zamiast je oddawać',
+  "Only an exploration on its requester's own sign-in, or tests verified on their Claude subscription, are given back: any other job is finished, with the reason when it failed":
+    'Oddać można tylko eksplorację na własnym logowaniu osoby, która ją zleciła, albo testy weryfikowane na jej subskrypcji Claude: każde inne zadanie się kończy, z powodem, gdy się nie udało',
+  'The report of this exploration, or of this batch of tests, has arrived: finish the job instead of giving it back':
+    'Raport tej eksploracji albo tej partii testów już dotarł: zakończ zadanie zamiast je oddawać',
   '"reason" is required: why the runner gives the job back': 'Pole „reason” jest wymagane: dlaczego runner oddaje zadanie',
   '"until" is a time like 2026-12-19T09:20:00Z: when the job can be taken again':
     'Pole „until” to czas w rodzaju 2026-12-19T09:20:00Z: kiedy zadanie można podjąć ponownie',

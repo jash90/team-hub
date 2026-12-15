@@ -33,7 +33,8 @@ pub struct RunnerWork {
     pub last_seen_at: String,
     pub active: Vec<RunnerActive>,
     /// What it carries the work out with, as `engine/provider` pairs (agent runs, TEAM-39); for test
-    /// jobs, "claude-login" while it explores on its person's own Claude subscription (TEAM-157);
+    /// jobs, "claude-login" while it explores on its person's own Claude subscription (TEAM-157), and
+    /// "scenarios-claude-login" while it verifies the tests made from an exploration on it (TEAM-163);
     /// empty for work that has no engines.
     pub engines: Vec<String>,
     /// Until when its Codex (ChatGPT) sign-in is at its usage limit (test jobs, TEAM-156), shown only
