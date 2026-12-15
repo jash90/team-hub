@@ -23,6 +23,7 @@ type E2eSettings = {
   secretNames: string[];        // names of stored secrets; values are write-only
   timeoutMinutes: number;       // a job is stopped after this long; default 30, at most 240 (an exploration whose own
                                 // time limit and 15 minutes are longer gets those: see "Exploring the app")
+  scenarioBatchSize: number;    // tests made from an exploration one run verifies; default 10, 1 to 100 (see "Scenarios from an exploration")
   appUrl: string | null;        // the app an exploration opens (see "Exploring the app"); null: no explorations
   accounts: { name: string; login: string; hasPassword: boolean }[];   // test accounts (see "Without a suite in the repository")
   formerAccountSecrets: string[]; // read-only: secrets an account named before TEAM-89, still there
@@ -1216,15 +1217,47 @@ pull request in the requester's name.
   The files alone (the setups their sessions need come along: e2e imports every test file to find
   them), one attempt each, repro tests included. It sends `.e2e/report.json` to
   `POST /jobs/{id}/scenarios-report?suite=<the suite's folder>`, takes the files away, and finishes.
+- **Batches** (TEAM-162). A setup test signs in once and saves the session, and every test of the run
+  starts from that saved copy (the e2e package's `docs/authentication.mdx`: a session lasts one run,
+  and e2e 0.26 has no way to refresh or save it again). An app with a short-lived access token and
+  rotated refresh tokens then signs the run out: on AT's run 42 (job 183) the token lived 15 minutes,
+  the first test after that refreshed it, the next one restored the saved, already used refresh token,
+  the API revoked the whole family, and the 37 tests after it found the sign-in page. So the tests
+  are verified in batches, in their order: each batch is a claim of the job and an `e2e run` of its
+  own, whose setup signs in anew. A batch holds `scenarioBatchSize` tests of the project's test
+  settings (Project settings → Tests, "Tests per verification run"; 1 to 100, 10 by default: on job
+  183 a test took 7 to 75 seconds, about 22 on average, so ten fit well within 15 minutes, and 75
+  tests sign in 8 times; signing in before each test was refused with 429 on AT's DEV). The batch of
+  each test is set when the job starts (`e2e_scenario.batch`). A claim hands the files of the first
+  batch with a test not verified yet, and only its tests (`e2e_job.scenario_batch` keeps which); with
+  more than one batch the log says "[server] Batch k of n: …". The report records the verdicts of
+  that batch alone, once (a second one is refused, 409 "The report of this batch of tests has arrived
+  already"), and its model cost adds to the job's. The runner's `finish` then puts the job back in
+  the queue while a batch is left ("[server] <runner> verified its batch; batch k of n is queued…"),
+  sent where it was sent before, with what the claim set cleared, as a give-back does, and its ref
+  set to the commit the batch before verified on (so every batch, and the pull request built on that
+  commit, see the same code while the branch moves); a report in another suite than the first
+  batch's is refused (409). A batch that ends without its report adds the estimate of
+  `charge_unreported` to what the batches before it cost. The last
+  batch's `finish` ends the job, and the pull request holds what every batch verified. A runner
+  needs nothing new for this: each claim is a job it has not run, in a folder of its own, so it
+  checks out and installs anew. A `finish` with an error, or one asked to cancel, ends the job as
+  before, with the verdicts the batches before it recorded and no pull request.
 - **Verdicts.** Each test's results are found by its file and title (one result per target and agent
   it ran on). A regression test is verified when every one *passed*; a repro test when every one
   *failed* with `ASSERTION_FAILED` (an `agent.assert` judged false, the e2e package's
   `docs/reference/errors.mdx`): the defect it reproduces. Anything else leaves it out, with why: not
   in the run ("The run did not include it: …"), skipped, passed only on a retry, did not pass (with
   e2e's code and message), a repro test that passed, or one that failed some other way (blocked,
-  `ASSERTION_INCONCLUSIVE`, an environment that is down: not the finding). The job succeeds once the
-  report arrived; without one it fails ("the runner finished without sending the report of the tests
-  it verified").
+  `ASSERTION_INCONCLUSIVE`, an environment that is down: not the finding). A test that failed signed
+  out, with `AUTH_CREDENTIAL_UNAVAILABLE` (its agent found a sign-in page and had no credentials) or
+  `SESSION_EXPIRED`, on any target, is neither: its verdict is `inconclusive` ("to verify again"), "The
+  run lost its signed-in session, a problem of the run and not of the test: verify it again" with
+  e2e's code and message. It is not in the pull request, whose description lists it apart ("To verify
+  again"). This is a backstop: the batches are what keeps a run signed in, and a test that passed on
+  the sign-in page (one whose step only describes the screen) cannot be told apart from the report.
+  The job succeeds once the report of its last batch arrived; without one it fails ("the runner
+  finished without sending the report of the tests it verified").
 - **The pull request.** Once the job has succeeded the server opens it, only once: the write that
   ends the job marks it `opening` and plans it, so the runner's `finish` is answered at once
   (`opening`, or `none`, or `failed` when what it needs is missing), and GitHub is asked in the

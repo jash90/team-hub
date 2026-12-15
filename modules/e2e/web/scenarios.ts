@@ -44,8 +44,8 @@ export function scenarioRequest(choice: ScenarioChoice, folder: string): E2eScen
   return { steps: [...choice.steps].sort((a, b) => a - b), findings: [...choice.findings], folder: folder.trim() };
 }
 
-export const VERDICT_TEXT: Record<E2eScenarioVerdict, string> = { pending: 'not verified yet', verified: 'verified', rejected: 'left out' };
-export const VERDICT_TONE: Record<E2eScenarioVerdict, 'green' | 'neutral' | 'amber'> = { pending: 'neutral', verified: 'green', rejected: 'amber' };
+export const VERDICT_TEXT: Record<E2eScenarioVerdict, string> = { pending: 'not verified yet', verified: 'verified', rejected: 'left out', inconclusive: 'to verify again' };
+export const VERDICT_TONE: Record<E2eScenarioVerdict, 'green' | 'neutral' | 'amber'> = { pending: 'neutral', verified: 'green', rejected: 'amber', inconclusive: 'neutral' };
 
 /** Where a scenarios job is, in words and the values they take: verifying, verified k of n, the pull request, or why there is none. */
 export function scenarioState(scenarios: Pick<E2eScenarioJob, 'tests' | 'pullRequestState' | 'pullRequestNumber'> & { job: Pick<E2eJob, 'state'> }): [string, Record<string, string | number>] {

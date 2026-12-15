@@ -2,6 +2,7 @@
 
 /**
  * How the verification on a runner went for one test: not yet known, verified (a regression test
- * passed, a repro test failed by an assertion), or left out of the pull request (`reason` says why).
+ * passed, a repro test failed by an assertion), left out of the pull request (`reason` says why), or
+ * inconclusive: the run lost its signed-in session, and the test is to be verified again.
  */
-export type E2eScenarioVerdict = "pending" | "verified" | "rejected";
+export type E2eScenarioVerdict = "pending" | "verified" | "rejected" | "inconclusive";

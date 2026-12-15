@@ -108,7 +108,7 @@ async fn settings_start_from_defaults_and_only_an_administrator_changes_them() {
     assert_eq!(
         fresh,
         json!({ "repo": null, "projectRepo": null, "ref": "main", "directory": "", "installCommand": "", "runArgs": "", "video": "on", "trace": "on",
-                "env": {}, "secretNames": [], "timeoutMinutes": 30, "appUrl": null, "accounts": [], "formerAccountSecrets": [], "mayNeedOwnSuite": true, "repoUnreachable": false })
+                "env": {}, "secretNames": [], "timeoutMinutes": 30, "scenarioBatchSize": 10, "appUrl": null, "accounts": [], "formerAccountSecrets": [], "mayNeedOwnSuite": true, "repoUnreachable": false })
     );
 
     assert_eq!(dev.refused(Method::PUT, "/projects/NEW/settings", Some(json!({ "repo": "acme/shop" }))).await.0, StatusCode::FORBIDDEN);
@@ -126,7 +126,7 @@ async fn settings_start_from_defaults_and_only_an_administrator_changes_them() {
         saved,
         json!({ "repo": "acme/shop-new", "projectRepo": "acme/shop-new", "ref": "release/2", "directory": "e2e", "installCommand": "pnpm install --frozen-lockfile",
                 "runArgs": "--workers 2", "video": "retain-on-failure", "trace": "off", "env": { "APP_URL": "https://staging.example.com" },
-                "secretNames": [], "timeoutMinutes": 45, "appUrl": null, "accounts": [], "formerAccountSecrets": [], "mayNeedOwnSuite": true, "repoUnreachable": false })
+                "secretNames": [], "timeoutMinutes": 45, "scenarioBatchSize": 10, "appUrl": null, "accounts": [], "formerAccountSecrets": [], "mayNeedOwnSuite": true, "repoUnreachable": false })
     );
 
     // What a request leaves out stays as it is; `repo: null` takes the repository away.

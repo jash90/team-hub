@@ -793,6 +793,16 @@ ALTER TABLE e2e_job ADD COLUMN waiting_until TEXT;
 -- (`codexLimitedUntil`); NULL: it said nothing of a limit.
 ALTER TABLE e2e_runner ADD COLUMN codex_limited_until TEXT;
 "#,
+    r#"
+-- The tests of a `scenarios` job are verified in batches (TEAM-162), each a claim and an `e2e run` of
+-- its own, so each signs in anew: a session saved once does not outlive an app's short-lived token.
+-- The batch of each test (from 1), set when the job starts; the batch the job's last claim handed
+-- (NULL: claimed before batches, which handed every test, all in batch 1); and how many tests a batch
+-- of the project holds.
+ALTER TABLE e2e_scenario ADD COLUMN batch INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE e2e_job ADD COLUMN scenario_batch INTEGER;
+ALTER TABLE e2e_settings ADD COLUMN scenario_batch_size INTEGER NOT NULL DEFAULT 10;
+"#,
 ];
 
 #[cfg(test)]

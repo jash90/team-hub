@@ -41,6 +41,12 @@ env: { [key in string]: string },
  */
 secretNames: Array<string>, timeoutMinutes: number, 
 /**
+ * How many tests made from an exploration one run verifies (TEAM-162, `docs/e2e-jobs.md` →
+ * "Scenarios from an exploration"): each batch is an `e2e run` of its own, whose setups sign in
+ * anew, so that no saved session has to outlive the app's token.
+ */
+scenarioBatchSize: number, 
+/**
  * The address of the app an exploration opens (`docs/e2e-jobs.md` → "Exploring the app");
  * none: the project has no explorations.
  */

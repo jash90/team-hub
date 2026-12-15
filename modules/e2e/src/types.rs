@@ -568,6 +568,10 @@ pub struct E2eSettings {
     /// Names of the stored secrets; their values leave the server only for a runner that claims a job.
     pub secret_names: Vec<String>,
     pub timeout_minutes: i64,
+    /// How many tests made from an exploration one run verifies (TEAM-162, `docs/e2e-jobs.md` →
+    /// "Scenarios from an exploration"): each batch is an `e2e run` of its own, whose setups sign in
+    /// anew, so that no saved session has to outlive the app's token.
+    pub scenario_batch_size: i64,
     /// The address of the app an exploration opens (`docs/e2e-jobs.md` → "Exploring the app");
     /// none: the project has no explorations.
     pub app_url: Option<String>,
@@ -829,7 +833,8 @@ impl E2eScenarioKind {
 }
 
 /// How the verification on a runner went for one test: not yet known, verified (a regression test
-/// passed, a repro test failed by an assertion), or left out of the pull request (`reason` says why).
+/// passed, a repro test failed by an assertion), left out of the pull request (`reason` says why), or
+/// inconclusive: the run lost its signed-in session, and the test is to be verified again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
@@ -837,6 +842,9 @@ pub enum E2eScenarioVerdict {
     Pending,
     Verified,
     Rejected,
+    /// The run lost its signed-in session (TEAM-162): a problem of the run and not of the test, which
+    /// is to be verified again. Not in the pull request either.
+    Inconclusive,
 }
 
 impl E2eScenarioVerdict {
@@ -845,6 +853,7 @@ impl E2eScenarioVerdict {
             Self::Pending => "pending",
             Self::Verified => "verified",
             Self::Rejected => "rejected",
+            Self::Inconclusive => "inconclusive",
         }
     }
 
@@ -853,6 +862,7 @@ impl E2eScenarioVerdict {
             "pending" => Some(Self::Pending),
             "verified" => Some(Self::Verified),
             "rejected" => Some(Self::Rejected),
+            "inconclusive" => Some(Self::Inconclusive),
             _ => None,
         }
     }

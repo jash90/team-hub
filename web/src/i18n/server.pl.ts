@@ -941,6 +941,12 @@ export const exact: Record<string, string> = {
   'The pull request may have been opened already: look for its branch in the repository, and make the scenarios again if it is not there':
     'Pull request mógł już zostać otwarty: poszukaj jego gałęzi w repozytorium, a jeśli jej nie ma, utwórz scenariusze ponownie',
   'It did not pass, and no reason was given': 'Nie przeszedł, a powodu nie podano',
+  'The run lost its signed-in session, a problem of the run and not of the test: verify it again':
+    'Przebieg stracił sesję zalogowanego użytkownika, to problem przebiegu, a nie testu: zweryfikuj go ponownie',
+  'Every test of this job has its verdict: there is nothing left to verify': 'Każdy test tego zadania ma już werdykt: nie ma czego weryfikować',
+  'The report of this batch of tests has arrived already': 'Raport tej partii testów już dotarł',
+  'A batch of tests is verified in the suite the batches before it were verified in, and the runner named another':
+    'Partia testów jest weryfikowana w tym samym zestawie testów co poprzednie partie, a runner podał inny',
   'It failed, but not by an assertion, so not on the finding, and no reason was given': 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku, a powodu nie podano',
   'a signal': 'przerwane sygnałem',
   // What the runner says when it cannot verify the tests (apps/desktop/core).
@@ -1441,6 +1447,7 @@ export const patterns: Record<string, string> = {
     '„{name}” nie może być nazwą zmiennej: użyj liter, cyfr i znaku _, nie zaczynając od cyfry',
   'The value of {name} can be at most {max} characters': 'Wartość {name} może mieć najwyżej {max} znaków',
   'The timeout is between 1 and {max} minutes': 'Limit czasu to od 1 do {max} minut',
+  'A batch of tests to verify holds between 1 and {max} tests': 'Partia testów do weryfikacji ma od 1 do {max} testów',
   'The goal of an exploration can be at most {max} characters': 'Cel eksploracji może mieć najwyżej {max} znaków',
   'At most {max} findings can be filed at once': 'Naraz można zgłosić najwyżej {max} znalezisk',
   // The step library of a project (TEAM-84).
@@ -1561,6 +1568,8 @@ export const patterns: Record<string, string> = {
   'The folder of the tests can be at most {max} characters': 'Folder testów może mieć najwyżej {max} znaków',
   'The run did not include it: {error}': 'Przebieg go nie objął: {error}',
   'It did not pass: {why}': 'Nie przeszedł: {why}',
+  'The run lost its signed-in session, a problem of the run and not of the test: verify it again. {why}':
+    'Przebieg stracił sesję zalogowanego użytkownika, to problem przebiegu, a nie testu: zweryfikuj go ponownie. {why}',
   'It failed, but not by an assertion, so not on the finding: {why}': 'Nie przeszedł, ale nie na asercji, więc nie na znalezisku: {why}',
   'No GitHub App connection reaches {repo} in this project, so the verified tests could not be proposed as a pull request':
     'Żadne połączenie aplikacji GitHub nie sięga {repo} w tym projekcie, więc sprawdzonych testów nie dało się zaproponować jako pull requesta',

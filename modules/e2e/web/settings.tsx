@@ -21,7 +21,7 @@ const TRACE_MODES: [string, string][] = [
 ];
 
 type Variable = { name: string; value: string };
-type Plain = { repo: string; ref: string; directory: string; installCommand: string; runArgs: string; video: string; trace: string; timeoutMinutes: string; appUrl: string };
+type Plain = { repo: string; ref: string; directory: string; installCommand: string; runArgs: string; video: string; trace: string; timeoutMinutes: string; scenarioBatchSize: string; appUrl: string };
 
 function plainOf(settings: E2eSettings): Plain {
   return {
@@ -33,6 +33,7 @@ function plainOf(settings: E2eSettings): Plain {
     video: settings.video,
     trace: settings.trace,
     timeoutMinutes: String(settings.timeoutMinutes),
+    scenarioBatchSize: String(settings.scenarioBatchSize),
     appUrl: settings.appUrl ?? '',
   };
 }
@@ -344,6 +345,7 @@ export function TestSettings({ project }: { project: Project }) {
           repo: plain.repo.trim() || null,
           appUrl: plain.appUrl.trim() || null,
           timeoutMinutes: Number(plain.timeoutMinutes) || 0,
+          scenarioBatchSize: Number(plain.scenarioBatchSize) || 0,
           env: Object.fromEntries(env.filter((row) => row.name.trim()).map((row) => [row.name.trim(), row.value])),
           secrets,
           accounts: accountsToSave(accounts),
@@ -410,6 +412,12 @@ export function TestSettings({ project }: { project: Project }) {
           </Field>
           <Field label={t('Stop a job after (minutes)')} hint={t('At most 240. An exploration whose own time limit and 15 minutes are longer gets those.')}>
             <input className="input input-number" type="number" min={1} max={240} value={plain.timeoutMinutes} disabled={!admin} onChange={(event) => set({ timeoutMinutes: event.target.value })} />
+          </Field>
+          <Field
+            label={t('Tests per verification run')}
+            hint={t('Tests made from an exploration are verified in runs of this many, each signed in anew, so that a short-lived sign-in does not expire midway. 1 to 100; 10 by default.')}
+          >
+            <input className="input input-number" type="number" min={1} max={100} value={plain.scenarioBatchSize} disabled={!admin} onChange={(event) => set({ scenarioBatchSize: event.target.value })} />
           </Field>
         </div>
         <div className="form-row e2e-settings-row">

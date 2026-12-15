@@ -305,6 +305,9 @@ export const polish: Record<string, string> = {
     'Puste: wybierane na podstawie pliku lock w folderze, do którego trafiają zależności: npm ci, pnpm install --frozen-lockfile, yarn install, bun install --frozen-lockfile; bez pliku lock npm install.',
   'Extra arguments for e2e run': 'Dodatkowe argumenty dla e2e run',
   'Stop a job after (minutes)': 'Zatrzymaj uruchomienie po (minuty)',
+  'Tests per verification run': 'Testów na jedno uruchomienie weryfikacji',
+  'Tests made from an exploration are verified in runs of this many, each signed in anew, so that a short-lived sign-in does not expire midway. 1 to 100; 10 by default.':
+    'Testy utworzone z eksploracji są weryfikowane w uruchomieniach po tyle testów, każde z nowym logowaniem, żeby krótko ważne logowanie nie wygasło w trakcie. Od 1 do 100, domyślnie 10.',
   'At most 240. An exploration whose own time limit and 15 minutes are longer gets those.':
     'Najwyżej 240. Eksploracja, której własny limit czasu i 15 minut to więcej, dostaje tyle.',
   'A recording lets people watch the test afterwards, step by step.': 'Dzięki nagraniu można potem obejrzeć test krok po kroku.',
@@ -616,6 +619,7 @@ export const polish: Record<string, string> = {
   'not verified yet': 'jeszcze niesprawdzony',
   verified: 'zweryfikowany',
   'left out': 'odrzucony',
+  'to verify again': 'do ponownej weryfikacji',
   'Verifying {count} tests on a runner': 'Sprawdzanie testów na runnerze (liczba: {count})',
   Cancelled: 'Anulowano',
   'The verification failed': 'Sprawdzanie się nie powiodło',

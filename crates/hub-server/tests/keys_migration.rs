@@ -127,8 +127,19 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         assert_eq!(row.pop().as_deref(), Some("NULL"), "e2e_runner: codex_limited_until is empty: {row:?}");
     }
 
+    // The batches of a `scenarios` job's tests (TEAM-162), the last columns: every test in batch 1, no
+    // batch handed, and the project's default size of a batch.
+    for row in dump.get_mut("e2e_scenario").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("1"), "e2e_scenario: every test is in batch 1: {row:?}");
+    }
+
+    for row in dump.get_mut("e2e_settings").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("10"), "e2e_settings: a batch holds 10 tests: {row:?}");
+    }
+
     for row in dump.get_mut("e2e_job").into_iter().flatten() {
-        // A job given back by its runner (TEAM-156), the last three: never given back, nothing to wait for.
+        assert_eq!(row.pop().as_deref(), Some("NULL"), "e2e_job: scenario_batch is empty: {row:?}");
+        // A job given back by its runner (TEAM-156), the three before: never given back, nothing to wait for.
         assert_eq!(row.pop().as_deref(), Some("NULL"), "e2e_job: waiting_until is empty: {row:?}");
         assert_eq!(row.pop().as_deref(), Some("NULL"), "e2e_job: waiting_reason is empty: {row:?}");
         assert_eq!(row.pop().as_deref(), Some("0"), "e2e_job: released_count is 0: {row:?}");

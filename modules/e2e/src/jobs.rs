@@ -1384,7 +1384,7 @@ fn since(earlier: &str) -> Option<chrono::Duration> {
 
 /// Tells open pages about log lines they have not heard of, unless they were told a moment ago.
 /// True when there is nothing left untold.
-fn announce_log(tx: &Tx, job_id: Id) -> ApiResult<bool> {
+pub(crate) fn announce_log(tx: &Tx, job_id: Id) -> ApiResult<bool> {
     let (project_id, seq, told_seq, told_at): (Id, i64, i64, Option<String>) =
         tx.query_row("SELECT project_id, log_seq, log_announced_seq, log_announced_at FROM e2e_job WHERE id = ?1", [job_id], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
@@ -1427,7 +1427,7 @@ fn plain(line: &str) -> String {
 }
 
 /// Adds lines to a job's log and drops the ones that fall out of what is kept.
-fn add_lines(tx: &Tx, job_id: Id, lines: &[String]) -> ApiResult<i64> {
+pub(crate) fn add_lines(tx: &Tx, job_id: Id, lines: &[String]) -> ApiResult<i64> {
     let mut seq: i64 = tx.query_row("SELECT log_seq FROM e2e_job WHERE id = ?1", [job_id], |row| row.get(0))?;
     let mut insert = tx.prepare("INSERT INTO e2e_job_log (job_id, seq, text) VALUES (?1, ?2, ?3)")?;
 
@@ -1516,6 +1516,18 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
                     (false, None, true) => (E2eJobState::Succeeded, None),
                     (false, None, false) => (E2eJobState::Failed, Some(missing.to_string())),
                 };
+
+                // The tests made from an exploration are verified in batches (TEAM-162): one whose batch
+                // reported while another has tests left goes back to the queue for it, sent where it was
+                // sent before. Its next claim hands that batch, in a run of its own that signs in anew.
+                if let (E2eJobKind::Scenarios, E2eJobState::Succeeded) = (held.job.kind, ended) {
+                    if let Some((next, batches)) = crate::scenarios::next_batch(tx, id)? {
+                        queue_next_batch(tx, &held, next, batches)?;
+
+                        return Ok((job_by_id(tx, id)?, None));
+                    }
+                }
+
                 end(tx, &held, ended, why.as_deref())?;
 
                 // The verified tests go to the repository once the job has succeeded: the pull
@@ -1550,6 +1562,24 @@ async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
         .await?;
 
     Ok(Json(job))
+}
+
+/// Puts `scenarios` job `held` back in the queue for its batch `next` of `batches` (TEAM-162), as a
+/// release does (`release_job`): what the claim set goes, what the job was sent to stays. Its ref
+/// becomes the commit the batches before it verified on, so every batch, and the pull request built on
+/// that commit, verify the same code even when the branch moves meanwhile.
+fn queue_next_batch(tx: &Tx, held: &Held, next: i64, batches: i64) -> ApiResult<()> {
+    let id = held.job.id;
+    let runner = held.job.runner_name.clone().unwrap_or_else(|| "its runner".to_string());
+
+    add_lines(tx, id, &[format!("[server] {runner} verified its batch; batch {next} of {batches} is queued, to be verified in a run of its own")])?;
+    announce_log(tx, id)?;
+    tx.execute(
+        "UPDATE e2e_job SET state = 'queued', runner_id = NULL, runner_name = NULL, runner_user_id = NULL, started_at = NULL, heard_at = NULL, step = NULL,
+         git_ref = coalesce(commit_sha, git_ref) WHERE id = ?1",
+        [id],
+    )?;
+    announce(tx, held.project_id, id, E2eJobState::Queued)
 }
 
 #[derive(Deserialize, Default)]
@@ -1723,7 +1753,11 @@ pub(crate) fn charge_model(tx: &Tx, held: &Held, run: &ParsedRun) -> ApiResult<O
         None => run.cost_usd.unwrap_or(0.0),
     };
 
-    tx.execute("UPDATE e2e_job SET model_cost_usd = ?1 WHERE id = ?2", (cost, job.id))?;
+    // The tests made from an exploration report once for each batch (TEAM-162): each batch adds its own.
+    match job.kind {
+        E2eJobKind::Scenarios => tx.execute("UPDATE e2e_job SET model_cost_usd = coalesce(model_cost_usd, 0) + ?1 WHERE id = ?2", (cost, job.id))?,
+        _ => tx.execute("UPDATE e2e_job SET model_cost_usd = ?1 WHERE id = ?2", (cost, job.id))?,
+    };
 
     Ok((!used.is_empty()).then_some(cost))
 }
@@ -1745,12 +1779,15 @@ const UNREPORTED_OUTPUT_TOKENS_PER_STEP: i64 = 2_500;
 /// it may take at the model's prices, so that
 /// cancelling one does not get around the monthly cap. So is a scenario's run (TEAM-84) once its
 /// test is running: its steps are agent steps. A model whose prices are not known costs
-/// nothing; a job that was charged for its report (`charge_model`) is not charged again.
+/// nothing; a job that was charged for its report (`charge_model`) is not charged again. The tests
+/// made from an exploration report for each batch (TEAM-162): a batch whose report did not come adds
+/// the estimate to what the batches before it cost.
 fn charge_unreported(tx: &Tx, job_id: Id) -> ApiResult<()> {
     let unreported: Option<(Id, String, String, Option<i64>)> = query_one(
         tx,
-        "SELECT project_id, model_provider, model, max_steps FROM e2e_job WHERE id = ?1 AND model_provider IS NOT NULL AND model IS NOT NULL
-         AND model_cost_usd IS NULL AND run_id IS NULL AND (step IN ('exploring', 'verifying', 'uploading') OR (step = 'running' AND kind = 'scenario-run'))",
+        "SELECT project_id, model_provider, model, max_steps FROM e2e_job j WHERE id = ?1 AND model_provider IS NOT NULL AND model IS NOT NULL
+         AND (model_cost_usd IS NULL OR (kind = 'scenarios' AND EXISTS (SELECT 1 FROM e2e_scenario s WHERE s.job_id = j.id AND s.batch = coalesce(j.scenario_batch, 1) AND s.verdict = 'pending')))
+         AND run_id IS NULL AND (step IN ('exploring', 'verifying', 'uploading') OR (step = 'running' AND kind = 'scenario-run'))",
         [job_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
@@ -1767,7 +1804,7 @@ fn charge_unreported(tx: &Tx, job_id: Id) -> ApiResult<()> {
         .cost(&prices)
     });
 
-    tx.execute("UPDATE e2e_job SET model_cost_usd = ?1 WHERE id = ?2", (cost, job_id))?;
+    tx.execute("UPDATE e2e_job SET model_cost_usd = coalesce(model_cost_usd, 0) + ?1 WHERE id = ?2", (cost, job_id))?;
 
     Ok(())
 }
