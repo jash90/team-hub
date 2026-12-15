@@ -95,6 +95,8 @@ fn explore_report() -> String {
 
 /// An exploration of WEB on the member's subscription, explored on `COMMIT` and reported: its run's id.
 async fn explored(dev: &mut Client, runner: &mut Client) -> i64 {
+    // The desktop app says it is there, on the subscription, before anything is sent to it.
+    runner.post("/api/m/e2e/jobs/claim", desktop()).await;
     let id = dev.post("/api/m/e2e/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL, "modelSource": "claude-login", "onRunner": "darias-laptop" })).await["id"]
         .as_i64()
         .unwrap();
