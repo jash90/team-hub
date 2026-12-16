@@ -10,9 +10,10 @@ use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
 use common::{connect_repo, member, person, person_in, project, test_app_with, with_suite, Client, CodeHost};
-use hub_app::App;
+use hub_app::{App, Module};
 use hub_core::{ProjectRole, Role};
 use hub_mod_e2e::file_chooser::FILE_CHOOSER_HINT;
+use hub_mod_e2e::E2eModule;
 use serde_json::{json, Value};
 
 const GOAL: &str = "Explore the cart like a first-time buyer and stop before paying";
@@ -314,6 +315,16 @@ async fn an_exploration_becomes_tests_a_runner_verifies_and_the_verified_ones_op
         shown_job["tests"].as_array().unwrap().iter().map(|test| (test["title"].as_str().unwrap(), test["verdict"].as_str().unwrap())).collect();
     assert_eq!(verdicts, [("Cart quantities", "verified"), ("Cart total does not update", "verified"), ("Cart badge overlaps the logo @everyone", "rejected")]);
     assert_eq!(viewer.get(&format!("/jobs/{id}/scenarios")).await["pullRequestBranch"], format!("team-hub/exploration-{run}-scenarios"));
+
+    let listed = E2eModule
+        .call_tool(&app, &viewer.user.through("e2e"), "list_scenarios", &json!({ "projectKey": "WEB", "runId": run }))
+        .unwrap()
+        .unwrap();
+    let job = &listed["jobs"][0];
+    assert_eq!(job["jobId"], id);
+    assert_eq!(job["tests"], shown_job["tests"]);
+    assert_eq!(job["pullRequestNumber"], 101);
+    assert!(job.get("job").is_none());
 
     // Finishing again changes nothing, and opens no second pull request.
     runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
