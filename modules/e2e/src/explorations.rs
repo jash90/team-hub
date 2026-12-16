@@ -3,6 +3,9 @@
 //! project found, read from the record each run keeps (`e2e_run.explore`), the issues filed from
 //! its findings (`e2e_finding_issue`) and the library steps saved from it (`e2e_library_step`), with
 //! how each did (`metrics.rs`): its steps, duration and model cost, and its findings new or repeated.
+//! Filter the list with `runIds` and pass `nextBeforeRunId` as `beforeRunId` until it is null.
+//! For a single run, `list_findings`, `list_scenarios` and `get_exploration_artifacts` return
+//! findings, scenario verdicts and artifact metadata respectively.
 //! Whoever may see the project in their own organization reads them, as the run's page; every text
 //! of a report goes out with each value of a secret and each test account's password written as
 //! its name (`library::redact`, which looks only for values of `MIN_SECRET_CHARS` or more).
@@ -255,7 +258,7 @@ fn anchor(connection: &Connection, project: Id, id: Id) -> ApiResult<String> {
 }
 
 fn selected_ids(arguments: &Value) -> ApiResult<Option<String>> {
-    let Some(ids) = arguments.get("runIds") else { return Ok(None) };
+    let Some(ids) = arguments.get("runIds").filter(|value| !value.is_null()) else { return Ok(None) };
     if !ids.as_array().is_some_and(|ids| (1..=50).contains(&ids.len()) && ids.iter().all(|id| id.as_i64().is_some_and(|id| id > 0))) {
         return Err(ApiError::bad_request("runIds must contain 1 to 50 positive integers"));
     }
@@ -271,6 +274,7 @@ pub fn list(app: &App, connection: &Connection, user: &AuthUser, arguments: &Val
     let selected = selected_ids(arguments)?;
     let before = arguments
         .get("beforeRunId")
+        .filter(|value| !value.is_null())
         .map(|v| v.as_i64().filter(|id| *id > 0).ok_or_else(|| ApiError::bad_request("beforeRunId must be a positive integer")))
         .transpose()?;
     let started = before.map(|id| anchor(connection, access.id, id)).transpose()?;
@@ -504,6 +508,11 @@ mod tests {
         assert_eq!(run_id_of(&json!({ "runId": " 7 " })).unwrap(), 7);
         assert!(run_id_of(&json!({ "runId": "seven" })).is_err());
         assert!(run_id_of(&json!({})).is_err());
+    }
+
+    #[test]
+    fn null_run_ids_leave_the_list_unfiltered() {
+        assert_eq!(selected_ids(&json!({"runIds": null})).unwrap(), None);
     }
 
     #[test]
