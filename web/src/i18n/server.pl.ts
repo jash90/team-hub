@@ -730,6 +730,8 @@ export const exact: Record<string, string> = {
   // Explorations for AI agents (TEAM-29): the MCP tools list_explorations and get_exploration.
   '"runId" is required': 'Pole "runId" jest wymagane',
   '"limit" is a whole number from 1 to 50': 'Pole "limit" to liczba całkowita od 1 do 50',
+  'runIds must contain 1 to 50 positive integers': 'Pole „runIds” musi zawierać od 1 do 50 dodatnich liczb całkowitych',
+  'beforeRunId must be a positive integer': 'Pole „beforeRunId” musi być dodatnią liczbą całkowitą',
   Exploration: 'eksploracja',
   'This is not an e2e report: it has no "run". Post the document the json reporter prints, or .e2e/report.json.':
     'To nie jest raport e2e: nie ma w nim pola "run". Wyślij dokument, który wypisuje reporter json, albo plik .e2e/report.json.',
