@@ -446,7 +446,18 @@ async fn agents_can_ask_about_tests() {
 
     let module = E2eModule;
     let names: Vec<&str> = module.tools().iter().map(|tool| tool.name).collect();
-    assert_eq!(names, vec!["get_issue_tests", "list_failing_tests", "list_explorations", "get_exploration"]);
+    assert_eq!(
+        names,
+        vec![
+            "get_issue_tests",
+            "list_failing_tests",
+            "list_explorations",
+            "get_exploration",
+            "list_findings",
+            "list_scenarios",
+            "get_exploration_artifacts"
+        ]
+    );
     assert!(module.tools().iter().all(|tool| tool.read_only));
 
     let tests = module.call_tool(&app, &ci.user, "get_issue_tests", &json!({ "key": "WEB-2" })).unwrap().unwrap();
