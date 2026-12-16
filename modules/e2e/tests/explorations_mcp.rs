@@ -267,6 +267,10 @@ async fn explorations_of_a_project_nobody_may_see_are_not_there_for_them() {
     assert_eq!(call(&app, &olga, "list_explorations", json!({ "projectKey": "WEB" })).unwrap()["explorations"], json!([]));
     assert_eq!(refused(&app, &olga, "get_exploration", json!({ "projectKey": "WEB", "runId": run_id })), (StatusCode::NOT_FOUND, "Exploration not found".to_string()));
 
+    for tool in ["list_findings", "list_scenarios", "get_exploration_artifacts"] {
+        assert_eq!(refused(&app, &olga, tool, json!({"projectKey":"WEB", "runId":run_id})).0, StatusCode::NOT_FOUND);
+    }
+
     // A private project is there only for its members.
     project(&app, &admin, "SEC", true);
     let hidden = post_run(&admin, "/projects/SEC/runs", &exploration_at("explore-sec", "2026-12-08T12:00:00.000Z", "Explore SEC")).await;
@@ -345,4 +349,60 @@ async fn no_secret_value_or_account_password_reaches_an_agent() {
     assert_eq!(finding["reproduction"], json!(["Type {{SHOP_PASSWORD}}", "Press Pay"]));
     // A library step saved before the secret was set names it too.
     assert_eq!(read["librarySteps"][0]["title"], json!("Pay with {{SHOP_PASSWORD}}"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agents_page_through_selected_explorations_even_when_start_times_tie() {
+    let Hub { app, dev, viewer, .. } = hub().await;
+    let post = |id| exploration_at(id, "2026-12-08T10:00:00.000Z", "Explore the cart");
+    let a = post_run(&dev, "/projects/WEB/runs", &post("page-a")).await;
+    let b = post_run(&dev, "/projects/WEB/runs", &post("page-b")).await;
+    let c = post_run(&dev, "/projects/WEB/runs", &post("page-c")).await;
+    let suite = post_run(&dev, "/projects/WEB/runs", SUITE_RUN).await;
+    let mut args = json!({"projectKey":"WEB","limit":1,"runIds":[a,c,c,suite]});
+    let first = call(&app, &viewer, "list_explorations", args.clone()).unwrap();
+    assert_eq!(ids(&first), vec![c]);
+    assert_eq!(first["nextBeforeRunId"], c);
+    args["beforeRunId"] = first["nextBeforeRunId"].clone();
+    let last = call(&app, &viewer, "list_explorations", args).unwrap();
+    assert_eq!(ids(&last), vec![a]);
+    assert_eq!(last.get("nextBeforeRunId"), Some(&Value::Null));
+    let unfiltered = call(&app, &viewer, "list_explorations", json!({"projectKey":"WEB","beforeRunId":c})).unwrap();
+    assert_eq!(ids(&unfiltered), vec![b, a]);
+    for invalid in [json!([]), json!([0]), json!(["1"]), json!([1.5]), json!(vec![a; 51])] {
+        let args = json!({"projectKey":"WEB","runIds":invalid});
+        assert_eq!(refused(&app, &viewer, "list_explorations", args).0, StatusCode::BAD_REQUEST);
+    }
+    let args = json!({"projectKey":"WEB","beforeRunId":suite});
+    assert_eq!(refused(&app, &viewer, "list_explorations", args).0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn focused_tools_only_read_the_selected_projects_exploration() {
+    let Hub { app, admin, dev, viewer, .. } = hub().await;
+    let run = post_run(&dev, "/projects/WEB/runs", EXPLORATION).await;
+    let suite = post_run(&dev, "/projects/WEB/runs", SUITE_RUN).await;
+    project(&app, &admin, "ALT", false);
+    let args = json!({"projectKey":"WEB","runId":run});
+    let read = |name| call(&app, &viewer, name, args.clone()).unwrap();
+    assert_eq!(read("list_findings")["findings"], read("get_exploration")["findings"]);
+    assert_eq!(read("list_scenarios")["jobs"], json!([]));
+    assert_eq!(read("get_exploration_artifacts")["artifacts"], json!([]));
+    let id = app
+        .db
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO e2e_artifact (run_id,path,kind,size,stored,created_at) VALUES (?1,'shot.png','image',42,'private-path','2026-12-08')",
+                [run],
+            )?;
+            Ok(tx.last_insert_rowid())
+        })
+        .unwrap();
+    let stored = read("get_exploration_artifacts");
+    assert_eq!(stored["artifacts"], json!([{"id":id,"path":"shot.png","kind":"image","size":42,"url":format!("/api/m/e2e/artifacts/{id}")}]));
+    for name in ["list_findings", "list_scenarios", "get_exploration_artifacts"] {
+        for invalid in [json!({"projectKey":"ALT","runId":run}), json!({"projectKey":"WEB","runId":suite})] {
+            assert_eq!(refused(&app, &viewer, name, invalid).0, StatusCode::NOT_FOUND);
+        }
+    }
 }

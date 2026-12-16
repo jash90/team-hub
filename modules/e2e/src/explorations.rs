@@ -3,6 +3,9 @@
 //! project found, read from the record each run keeps (`e2e_run.explore`), the issues filed from
 //! its findings (`e2e_finding_issue`) and the library steps saved from it (`e2e_library_step`), with
 //! how each did (`metrics.rs`): its steps, duration and model cost, and its findings new or repeated.
+//! Filter the list with `runIds` and pass `nextBeforeRunId` as `beforeRunId` until it is null.
+//! For a single run, `list_findings`, `list_scenarios` and `get_exploration_artifacts` return
+//! findings, scenario verdicts and artifact metadata respectively.
 //! Whoever may see the project in their own organization reads them, as the run's page; every text
 //! of a report goes out with each value of a secret and each test account's password written as
 //! its name (`library::redact`, which looks only for values of `MIN_SECRET_CHARS` or more).
@@ -36,6 +39,8 @@ pub fn list_tool_schema() -> Value {
         "type": "object",
         "properties": {
             "projectKey": { "type": "string", "description": "Project key, e.g. WEB" },
+            "beforeRunId": {"type":"integer","minimum":1,"description":"Use nextBeforeRunId from the previous page, keeping the same filters."},
+            "runIds": {"type":"array","minItems":1,"maxItems":50,"items":{"type":"integer","minimum":1},"description":"Only these exploration run IDs, newest first."},
             "limit": { "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": format!("How many of the newest explorations to return, {DEFAULT_LIMIT} unless given") },
         },
         "required": ["projectKey"],
@@ -242,24 +247,54 @@ fn finish_item(connection: &Connection, user: &AuthUser, secrets: &Secrets, find
     Ok(())
 }
 
+fn anchor(connection: &Connection, project: Id, id: Id) -> ApiResult<String> {
+    query_one(
+        connection,
+        &format!("SELECT r.started_at FROM e2e_run r WHERE r.project_id = ?1 AND r.id = ?2 AND {IS_EXPLORATION}"),
+        (project, id),
+        |row| row.get(0),
+    )?
+    .ok_or_else(|| ApiError::not_found("Exploration"))
+}
+
+fn selected_ids(arguments: &Value) -> ApiResult<Option<String>> {
+    let Some(ids) = arguments.get("runIds").filter(|value| !value.is_null()) else { return Ok(None) };
+    if !ids.as_array().is_some_and(|ids| (1..=50).contains(&ids.len()) && ids.iter().all(|id| id.as_i64().is_some_and(|id| id > 0))) {
+        return Err(ApiError::bad_request("runIds must contain 1 to 50 positive integers"));
+    }
+    Ok(Some(ids.to_string()))
+}
+
 /// `list_explorations`: the project's explorations, newest first (as the runs list orders them).
 pub fn list(app: &App, connection: &Connection, user: &AuthUser, arguments: &Value) -> ApiResult<Value> {
     let key = project_key_of(arguments)?;
     let limit = limit_of(arguments)?;
     let access = project_access(connection, user, key)?;
     let secrets = Secrets::of_project(app, connection, access.id)?;
+    let selected = selected_ids(arguments)?;
+    let before = arguments
+        .get("beforeRunId")
+        .filter(|value| !value.is_null())
+        .map(|v| v.as_i64().filter(|id| *id > 0).ok_or_else(|| ApiError::bad_request("beforeRunId must be a positive integer")))
+        .transpose()?;
+    let started = before.map(|id| anchor(connection, access.id, id)).transpose()?;
     let mut items = query_all(
         connection,
         &format!(
             "SELECT {columns} FROM e2e_run r {NEWEST_JOB}
              WHERE r.project_id = ?1 AND {IS_EXPLORATION}
+               AND (?3 IS NULL OR (r.started_at, r.id) < (?3, ?4))
+               AND (?5 IS NULL OR r.id IN (SELECT value FROM json_each(?5)))
              ORDER BY r.started_at DESC, r.id DESC LIMIT ?2",
             columns = item_columns()
         ),
-        (access.id, limit),
+        (access.id, limit + 1, started, before, selected),
         map_item,
     )?;
 
+    let more = items.len() > limit as usize;
+    items.truncate(limit as usize);
+    let next = items.last().filter(|_| more).map(|item| item.run_id);
     let findings = match items.is_empty() {
         true => Default::default(),
         false => project_findings(app, connection, access.id)?,
@@ -269,7 +304,7 @@ pub fn list(app: &App, connection: &Connection, user: &AuthUser, arguments: &Val
         finish_item(connection, user, &secrets, &findings, item)?;
     }
 
-    Ok(json!({ "projectKey": access.key, "explorations": items }))
+    Ok(json!({ "projectKey": access.key, "explorations": items, "nextBeforeRunId": next }))
 }
 
 /// A text of the record, when it is one and not blank.
@@ -339,6 +374,10 @@ fn findings_of(record: &Value, secrets: &Secrets, issues: &[(String, String)], r
 
 /// `get_exploration`: one exploration of the project, with its steps, findings and library steps.
 pub fn get(app: &App, connection: &Connection, user: &AuthUser, arguments: &Value) -> ApiResult<Value> {
+    report(app, connection, user, arguments, false)
+}
+
+fn report(app: &App, connection: &Connection, user: &AuthUser, arguments: &Value, findings_only: bool) -> ApiResult<Value> {
     let key = project_key_of(arguments)?;
     let run_id = run_id_of(arguments)?;
     let access = project_access(connection, user, key)?;
@@ -360,6 +399,13 @@ pub fn get(app: &App, connection: &Connection, user: &AuthUser, arguments: &Valu
     let counts = project_findings(app, connection, access.id)?.get(&run_id).cloned().unwrap_or_default();
 
     let issues: Vec<(String, String)> = finding_issues(connection, user, run_id)?.into_iter().map(|issue| (issue.finding, issue.key)).collect();
+    let findings = findings_of(&record, &secrets, &issues, &counts.repeated_at);
+    if findings_only {
+        return Ok(json!({
+            "projectKey": access.key, "runId": run_id, "findings": findings,
+            "findingsNotKept": item.findings_not_kept,
+        }));
+    }
     let library_steps = query_all(
         connection,
         "SELECT id, kind, title, version, source_step_index FROM e2e_library_step
@@ -386,11 +432,56 @@ pub fn get(app: &App, connection: &Connection, user: &AuthUser, arguments: &Valu
         summary: text(&record["summary"]).map(|summary| redact(summary, &secrets)),
         trimmed: record.get("trimmed").filter(|trimmed| trimmed.is_object()).cloned(),
         steps: steps_of(&record, &secrets),
-        findings: findings_of(&record, &secrets, &issues, &counts.repeated_at),
+        findings,
         library_steps,
     };
 
     Ok(serde_json::to_value(detail)?)
+}
+
+/// Keep the same issue visibility, redaction and repeat classification as the full report.
+pub fn findings(app: &App, connection: &Connection, user: &AuthUser, arguments: &Value) -> ApiResult<Value> {
+    report(app, connection, user, arguments, true)
+}
+
+pub fn artifacts(app: &App, connection: &Connection, user: &AuthUser, arguments: &Value) -> ApiResult<Value> {
+    let access = project_access(connection, user, project_key_of(arguments)?)?;
+    let run = run_id_of(arguments)?;
+    anchor(connection, access.id, run)?;
+    let secrets = Secrets::of_project(app, connection, access.id)?;
+    let rows = query_all(connection, "SELECT id, path, kind, size FROM e2e_artifact WHERE run_id = ?1 ORDER BY id", [run], |row| {
+        let id: Id = row.get(0)?;
+        Ok(json!({"id":id,"path":redact(&row.get::<_,String>(1)?,&secrets),"kind":row.get::<_,String>(2)?,
+            "size":row.get::<_,i64>(3)?, "url":format!("/api/m/e2e/artifacts/{id}")}))
+    })?;
+    Ok(json!({"projectKey":access.key,"runId":run,"artifacts":rows}))
+}
+
+pub fn scenarios(app: &App, connection: &Connection, user: &AuthUser, arguments: &Value) -> ApiResult<Value> {
+    let access = project_access(connection, user, project_key_of(arguments)?)?;
+    let run = run_id_of(arguments)?;
+    anchor(connection, access.id, run)?;
+    let secrets = Secrets::of_project(app, connection, access.id)?;
+    let ids: Vec<Id> = query_all(
+        connection,
+        "SELECT id FROM e2e_job WHERE project_id = ?1 AND source_run_id = ?2 AND kind = 'scenarios' ORDER BY id DESC",
+        (access.id, run),
+        |row| row.get(0),
+    )?;
+    let mut jobs = Vec::new();
+    for id in ids {
+        let job = crate::scenarios::scenario_job(connection, id)?;
+        let mut tests = job.tests;
+        for test in &mut tests {
+            test.title = redact(&test.title, &secrets);
+            test.file = redact(&test.file, &secrets);
+            test.reason = test.reason.as_deref().map(|reason| redact(reason, &secrets));
+            test.finding = test.finding.as_deref().map(|key| redact(key, &secrets));
+        }
+        jobs.push(json!({"jobId":id,"state":job.job.state,"pullRequestNumber":job.pull_request_number,
+            "pullRequestState":job.pull_request_state,"tests":tests}));
+    }
+    Ok(json!({"projectKey":access.key,"runId":run,"jobs":jobs}))
 }
 
 #[cfg(test)]
@@ -417,6 +508,11 @@ mod tests {
         assert_eq!(run_id_of(&json!({ "runId": " 7 " })).unwrap(), 7);
         assert!(run_id_of(&json!({ "runId": "seven" })).is_err());
         assert!(run_id_of(&json!({})).is_err());
+    }
+
+    #[test]
+    fn null_run_ids_leave_the_list_unfiltered() {
+        assert_eq!(selected_ids(&json!({"runIds": null})).unwrap(), None);
     }
 
     #[test]

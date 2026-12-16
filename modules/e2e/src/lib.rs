@@ -443,13 +443,31 @@ impl Module for E2eModule {
             },
             ToolSpec {
                 name: "list_explorations",
-                description: "Past explorations of a project's app by an AI agent, newest first: each one's run id, job id, when it started and finished, its status and goal, the test account it signed in as (name only), how many steps it ran, how long it took (durationMs) and what its model cost (costUsd, US dollars), how many findings it made, how many of those were new and how many an earlier exploration of the project had already reported (newFindings, repeatedFindings, matched by title and path), and how many were already filed as issues. Use it to learn what earlier explorations covered before starting another; read one in full with get_exploration.",
+                description: "Page with beforeRunId until nextBeforeRunId is null. Filter by runIds for a batch. Past explorations of a project's app by an AI agent, newest first: each one's run id, job id, when it started and finished, its status and goal, the test account it signed in as (name only), how many steps it ran, how long it took (durationMs) and what its model cost (costUsd, US dollars), how many findings it made, how many of those were new and how many an earlier exploration of the project had already reported (newFindings, repeatedFindings, matched by title and path), and how many were already filed as issues. Use it to learn what earlier explorations covered before starting another; read one in full with get_exploration.",
                 input_schema: explorations::list_tool_schema(),
                 read_only: true,
             },
             ToolSpec {
                 name: "get_exploration",
                 description: "One past exploration of a project's app: its goal, the test account it signed in as, how it ended and the agent's summary, every step with how it went, how long it took and what its model cost, every finding (title, kind, severity, what was expected and what happened, the steps to reproduce it, the issue it was filed as, and whether an earlier exploration of the project had already reported it: repeated) with the counts of new and repeated findings, and the library steps saved from it. Secret values and test-account passwords of 6 characters or more are shown as their names; a shorter one, and one that is a test account's login, are not hidden.",
+                input_schema: explorations::get_tool_schema(),
+                read_only: true,
+            },
+            ToolSpec {
+                name: "list_findings",
+                description: "Findings for one exploration, including severity, reproduction steps, repeat flags and visible issue keys.",
+                input_schema: explorations::get_tool_schema(),
+                read_only: true,
+            },
+            ToolSpec {
+                name: "list_scenarios",
+                description: "Scenario verification jobs for one exploration, newest first, with test verdicts, omission reasons and pull request numbers.",
+                input_schema: explorations::get_tool_schema(),
+                read_only: true,
+            },
+            ToolSpec {
+                name: "get_exploration_artifacts",
+                description: "Stored artifacts for one exploration, with sizes and authenticated relative download URLs. No file contents.",
                 input_schema: explorations::get_tool_schema(),
                 read_only: true,
             },
@@ -482,6 +500,9 @@ impl Module for E2eModule {
             })),
             "list_explorations" => Some(app.read(|connection| explorations::list(app, connection, user, arguments))),
             "get_exploration" => Some(app.read(|connection| explorations::get(app, connection, user, arguments))),
+            "list_findings" => Some(app.read(|connection| explorations::findings(app, connection, user, arguments))),
+            "list_scenarios" => Some(app.read(|connection| explorations::scenarios(app, connection, user, arguments))),
+            "get_exploration_artifacts" => Some(app.read(|connection| explorations::artifacts(app, connection, user, arguments))),
             _ => None,
         }
     }

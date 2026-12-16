@@ -1016,9 +1016,9 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   Above the list, from two explorations on, "How explorations change" ("Jak zmieniają się
   eksploracje") shows them as a table: when each started (opening its report), its steps, time,
   cost, and new against repeated findings, each number with a bar against the largest in the table.
-- **For AI agents** (TEAM-29): two read-only MCP tools (`/api/m/agents/mcp`, beside
+- **For AI agents** (TEAM-29): five read-only MCP tools (`/api/m/agents/mcp`, beside
   `get_issue_tests` and `list_failing_tests`) let the next agent start from what earlier
-  explorations found. `list_explorations { projectKey, limit? }` lists the project's explorations
+  explorations found. `list_explorations { projectKey, limit?, runIds?, beforeRunId? }` lists the project's explorations
   newest first (`limit` 1 to 50, 20 unless given; 400 otherwise), each with its `runId`, the `jobId`
   of the `explore` job that produced it (null for a report posted without one), `startedAt`,
   `finishedAt` (when the job ended, else the start plus the run's `durationMs`), the run's `status`,
@@ -1034,7 +1034,18 @@ for a run. Any project with a repository and an app to explore has it; nothing n
   `step`, `issueKey`, the issue it was filed as when the caller sees it, and `repeated`, whether an
   earlier exploration of the project reported it already), and `librarySteps`,
   the library steps first saved from its steps (`id`, `kind`, `title`, `version`, `stepIndex`).
-  Both read as the run's page does: whoever sees the project in their own organization (another
+  To select a batch, supply `runIds` with 1 to 50 positive integers. Duplicates collapse and
+  only matching explorations in this project appear. Pass `nextBeforeRunId` as `beforeRunId`
+  with the same filters to read older pages until the returned cursor is null. Ties in start
+  time use descending run ID. Null optional parameters behave like omitted parameters.
+
+  Three focused tools take the same `{ projectKey, runId }` as `get_exploration`.
+  `list_findings` returns the findings and `findingsNotKept`. `list_scenarios` lists verification
+  jobs newest first with test verdicts, omission reasons and pull request numbers.
+  `get_exploration_artifacts` lists stored artifacts with their path, kind, size and relative
+  download URL. Downloads require authentication.
+
+  All five read as the run's page does: whoever sees the project in their own organization (another
   organization's project, also one of the same key, and a private project the caller is not in,
   are not found, 404), and nothing in a project that has the e2e module switched off. A run that is
   not an exploration of that project (one of the suite, one of another project, an unknown id) is
