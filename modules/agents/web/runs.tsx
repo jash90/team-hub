@@ -24,7 +24,7 @@ import { Icon } from '@/components/icon.tsx';
 import { IssueKey, PRIORITIES } from '@/components/issue-bits.tsx';
 import { Markdown } from '@/components/markdown.tsx';
 import { ProjectRepositoryPicker } from '@/components/project-repository-picker.tsx';
-import { Avatar, Button, Dialog, ErrorNote, Field, Picker, SkeletonRows, SkeletonText, Tag, Working, useBusy } from '@/components/ui.tsx';
+import { Avatar, Button, Dialog, ErrorNote, Field, Picker, SkeletonRows, SkeletonText, Tag, Working, nameShown, useBusy } from '@/components/ui.tsx';
 import { currentLanguage, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
@@ -119,6 +119,15 @@ function fieldLabel(field: string): string {
   };
 
   return labels[field] ?? field;
+}
+
+/** What a field had or gets: for the assignee a person's name, which may be a deleted account's. */
+function changeShown(field: string, value: string | null): string {
+  if (value === null) {
+    return t('none');
+  }
+
+  return field === 'assignee' ? nameShown(value) : value;
 }
 
 const PROPOSAL_WORDS: Record<string, AgentProposalKind> = {
@@ -653,11 +662,11 @@ function ProposalPreview({ proposal, drafts, onDrafts }: { proposal: AgentPropos
               <tr key={change.field}>
                 <th scope="row">{fieldLabel(change.field)}</th>
                 <td>
-                  <span className="agents-before">{change.before ?? t('none')}</span>
+                  <span className="agents-before">{changeShown(change.field, change.before)}</span>
                   <span className="agents-arrow" aria-label={t('becomes')}>
                     →
                   </span>
-                  <strong>{change.after ?? t('none')}</strong>
+                  <strong>{changeShown(change.field, change.after)}</strong>
                 </td>
               </tr>
             ))}

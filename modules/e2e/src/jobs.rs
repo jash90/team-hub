@@ -10,6 +10,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use hub_app::access::{project_access, project_access_by_id};
 use hub_app::db::{query_all, query_one};
+use hub_app::services::account_deletion::DELETED_NAME;
 use hub_app::services::audit::Target;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::{AuditKind, Id};
@@ -797,21 +798,32 @@ async fn cancel_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) 
         app.write(user.actor(), |tx| {
             let (held, access) = visible(tx, &user, id)?;
             access.require_edit()?;
-
-            match held.job.state {
-                E2eJobState::Queued => end(tx, &held, E2eJobState::Cancelled, None)?,
-                E2eJobState::Claimed | E2eJobState::Running if !held.job.cancel_requested => {
-                    tx.execute("UPDATE e2e_job SET cancel_requested = 1 WHERE id = ?1", [id])?;
-                    announce(tx, held.project_id, id, held.job.state)?;
-                }
-                _ => {}
-            }
+            call_off(tx, &held)?;
 
             job_by_id(tx, id)
         })
     })
     .await
     .map(Json)
+}
+
+fn call_off(tx: &Tx, held: &Held) -> ApiResult<()> {
+    match held.job.state {
+        E2eJobState::Queued => end(tx, held, E2eJobState::Cancelled, None),
+        E2eJobState::Claimed | E2eJobState::Running if !held.job.cancel_requested => {
+            tx.execute("UPDATE e2e_job SET cancel_requested = 1 WHERE id = ?1", [held.job.id])?;
+            announce(tx, held.project_id, held.job.id, held.job.state)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Cancels every job `user_id` asked for that is not over: their account is being deleted.
+pub fn call_off_all(tx: &Tx, user_id: Id) -> ApiResult<()> {
+    let open: Vec<Id> =
+        query_all(tx, "SELECT id FROM e2e_job WHERE requested_by = ?1 AND state IN ('queued', 'claimed', 'running') ORDER BY id", [user_id], |row| row.get(0))?;
+
+    open.into_iter().try_for_each(|id| call_off(tx, &held(tx, id)?))
 }
 
 /// A runner asking for a job. Each time it asks it also says it is there, and what it is.
@@ -1889,6 +1901,17 @@ pub fn note_late_recording(tx: &Tx, job_id: Id, user: &AuthUser, path: &str, siz
     let megabytes = format!("{:.1}", size as f64 / (1024.0 * 1024.0));
     add_lines(tx, job_id, &[format!("[server] {} sent the recording {path} ({megabytes} MB) after the job ended, at {}", user.name, tx.now)])?;
     announce_log(tx, job_id)?;
+
+    Ok(())
+}
+
+/// Those notes without the name of `user_id`, whose account is being deleted.
+pub fn forget_sender(tx: &Tx, user_id: Id) -> ApiResult<()> {
+    tx.execute(
+        "UPDATE e2e_job_log SET text = '[server] ' || ?2 || substr(text, instr(text, ' sent the recording '))
+         WHERE text LIKE '[server] % sent the recording %' AND job_id IN (SELECT id FROM e2e_job WHERE runner_user_id = ?1)",
+        (user_id, DELETED_NAME),
+    )?;
 
     Ok(())
 }

@@ -13,7 +13,8 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use hub_app::auth::{EvenFrozen, MaybeUser};
 use hub_app::db::{now_iso, query_one};
 use hub_app::secrets::{clear_secret, get_secret, set_secret};
-use hub_app::{ApiError, ApiResult, App, AuthUser, UserToken};
+use hub_app::services::accounts;
+use hub_app::{AfterDeletion, ApiError, ApiResult, App, AuthUser, Tx, UserToken};
 use hub_core::Id;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -261,15 +262,29 @@ pub async fn remove_link(State(app): State<App>, EvenFrozen(user): EvenFrozen) -
         })?;
 
         if let Some(token) = token {
-            if let Err(error) = revoke_grant(app, &token) {
-                tracing::warn!("the GitHub grant of user {} was not revoked: {}", user.id, error.message);
-            }
+            revoke(app, user.id, &token);
         }
 
         Ok(state)
     })
     .await
     .map(Json)
+}
+
+fn revoke(app: &App, user_id: Id, token: &str) {
+    if let Err(error) = revoke_grant(app, token) {
+        tracing::warn!("the GitHub grant of user {user_id} was not revoked: {}", error.message);
+    }
+}
+
+/// Forgets the GitHub account of `user_id`, whose account here is being deleted, and answers ending the
+/// app's grant at GitHub, for when that has committed (`Module::account_deleting`).
+pub fn account_deleting(tx: &Tx, user_id: Id) -> ApiResult<Option<AfterDeletion>> {
+    let token = get_secret(tx, &tx.app().config.secret_key, &stored_as(user_id, USER_TOKEN))?;
+    unlink(tx, user_id)?;
+    tx.execute("DELETE FROM gh_oauth_state WHERE user_id = ?1", [user_id])?;
+
+    Ok(token.map(|token| Box::new(move |app: &App| revoke(app, user_id, &token)) as AfterDeletion))
 }
 
 /// Ends the link of whoever linked GitHub account `github_user_id`, when they revoked the app's
@@ -314,7 +329,12 @@ pub async fn authorized(app: App, user: MaybeUser, query: HashMap<String, String
         let grant = exchange_code(app, code)?;
         let (github_user_id, login) = fetch_user(app, &grant.access_token)?;
 
-        app.db.write(|tx| link(app, tx, user.id, github_user_id, &login, &grant))?;
+        app.db.write(|tx| {
+            // The account may have been suspended or deleted while GitHub was asked.
+            accounts::refuse_work(tx, user.id)?;
+
+            link(app, tx, user.id, github_user_id, &login, &grant)
+        })?;
 
         Ok(back("github", "linked"))
     })

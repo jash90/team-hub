@@ -6,6 +6,7 @@ import type { ModuleInfo } from '../bindings/ModuleInfo.ts';
 import type { PersonalKeyState } from '../bindings/PersonalKeyState.ts';
 import type { ReceivedInvitation } from '../bindings/ReceivedInvitation.ts';
 import type { Runner } from '../bindings/Runner.ts';
+import { DeleteAccountCard } from '../components/delete-account.tsx';
 import { LegalLinks } from '../components/legal.tsx';
 import { ServerVersion } from '../components/server-version.tsx';
 import { Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
@@ -204,6 +205,7 @@ function Profile() {
           </Button>
         </div>
       </SettingsCard>
+      <DeleteAccountCard />
     </>
   );
 }

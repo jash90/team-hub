@@ -1118,4 +1118,20 @@ ALTER TABLE organization ADD COLUMN suspension_reason TEXT;
 ALTER TABLE user ADD COLUMN suspended_at TEXT;
 ALTER TABLE user ADD COLUMN suspension_reason TEXT;
 "#,
+    r#"
+-- An account is deleted (TEAM-184): since `deleted_at` its row names nobody and lets nobody in, and is
+-- there only for what still points at it: issues, comments and files in the organizations that stay
+-- (`services::account_deletion`). The row itself is never deleted: tasks and test jobs hold on to it,
+-- agent runs would go with it, and SQLite could give its number to the next account.
+-- `barred_address` is the keyed digest of the address of an account that was suspended when it was
+-- deleted, so that deleting it does not open the address to a new account (`services::accounts`).
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and knows
+-- neither column. A deleted account has no password and is not active, so nobody signs in to it there
+-- either. It is listed there among the suspended ones as "Deleted account" and could be restored, which
+-- still lets nobody in, but leaves it switched on once this version is back, still deleted. The address
+-- it has there can be registered in that version, which removes a row nothing points at; and an address
+-- kept from new accounts is free there. Nothing needs undoing, as long as nobody is restored.
+ALTER TABLE user ADD COLUMN deleted_at TEXT;
+ALTER TABLE user ADD COLUMN barred_address TEXT;
+"#,
 ];

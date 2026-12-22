@@ -13,7 +13,7 @@ import type { E2eLibrarySimilar } from '@/bindings/E2eLibrarySimilar.ts';
 import type { E2eLibraryStep } from '@/bindings/E2eLibraryStep.ts';
 import type { E2eRun } from '@/bindings/E2eRun.ts';
 import type { Project } from '@/bindings/Project.ts';
-import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, SkeletonRows, Tag, toast, useBusy } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, SkeletonRows, Tag, nameShown, toast, useBusy } from '@/components/ui.tsx';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
@@ -179,7 +179,7 @@ function StepHistory({ step, canEdit, onClose }: { step: E2eLibraryStep; canEdit
             <header className="e2e-library-revision-head">
               <Tag tone={revision.version === step.version ? 'blue' : 'neutral'}>{t('version {version}', { version: revision.version })}</Tag>
               <span className="muted" title={formatDateTime(revision.createdAt)}>
-                {[revision.author ?? t('team-hub'), timeAgo(revision.createdAt)].join(' · ')}
+                {[revision.author ? nameShown(revision.author) : t('team-hub'), timeAgo(revision.createdAt)].join(' · ')}
               </span>
               {canEdit && revision.version !== step.version && (
                 <Button size="sm" icon="refresh" disabled={busy} onClick={() => restore(revision)}>
@@ -250,7 +250,7 @@ export function StepRow({
         <strong className="e2e-library-step-title">{step.title}</strong>
         <StaleMark step={step} projectKey={projectKey} />
         <span className="muted">
-          {[t('version {version}', { version: step.version }), step.usedIn > 0 ? t('used in {count} scenarios', { count: step.usedIn }) : '', step.updatedBy, timeAgo(step.updatedAt)]
+          {[t('version {version}', { version: step.version }), step.usedIn > 0 ? t('used in {count} scenarios', { count: step.usedIn }) : '', step.updatedBy && nameShown(step.updatedBy), timeAgo(step.updatedAt)]
             .filter(Boolean)
             .join(' · ')}
         </span>

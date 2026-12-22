@@ -5,7 +5,7 @@ import type { ConfluenceConflict } from '@/bindings/ConfluenceConflict.ts';
 import type { ConfluenceKeep } from '@/bindings/ConfluenceKeep.ts';
 import type { ConfluenceResolved } from '@/bindings/ConfluenceResolved.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, ConfirmDialog, toast } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, nameShown, toast } from '@/components/ui.tsx';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { useRemote, type LiveEvent } from '@/session.tsx';
@@ -57,7 +57,7 @@ function editsBlocked(conflict: ConfluenceConflict): string | undefined {
 
 /** Who edited the page here, as one phrase. */
 function editorsOf(conflict: ConfluenceConflict): string {
-  return conflict.editors.length > 0 ? conflict.editors.join(', ') : t('Someone');
+  return conflict.editors.length > 0 ? conflict.editors.map(nameShown).join(', ') : t('Someone');
 }
 
 /** Whether Confluence's version was read: only then is there anything to compare it with. */
@@ -116,7 +116,7 @@ export function SyncConflictView({ conflict, titles, spaceKeys, onChoose }: View
   const readable = isReadable(conflict);
   const blocked = editsBlocked(conflict);
   const found = conflict.foundBy
-    ? t('Found by the sync {name} ran {when}.', { name: conflict.foundBy, when: timeAgo(conflict.since) })
+    ? t('Found by the sync {name} ran {when}.', { name: nameShown(conflict.foundBy), when: timeAgo(conflict.since) })
     : t('Found by a sync {when}.', { when: timeAgo(conflict.since) });
 
   return (

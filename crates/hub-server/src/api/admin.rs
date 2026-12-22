@@ -2,7 +2,8 @@
 //! switching modules, the storage quota of each organization (TEAM-63), the limits on what costs
 //! (`services::limits`): the instance's own, and for each organization its AI and the modules
 //! switched off for it; and suspending an organization (`services::suspension`, TEAM-178) or an
-//! account (`services::accounts`, TEAM-181) and restoring it. The administrator limits an
+//! account (`services::accounts`, TEAM-181) and restoring it, and deleting the account of somebody who
+//! cannot sign in to do it (`services::account_deletion`, TEAM-184). The administrator limits an
 //! organization from here, never from inside it: these routes show its AI without any key, the names
 //! and addresses of its owners and how many people it has, and nothing of its projects, issues or
 //! pages.
@@ -18,7 +19,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use hub_app::auth::EvenFrozen;
 use hub_app::db::query_all;
-use hub_app::services::{accounts, limits, storage, suspension};
+use hub_app::services::{account_deletion, accounts, limits, storage, suspension};
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::{Id, InstanceAccount, InstanceLimits, InstanceOrganization, InstanceStorage, OrgAiLimits, OrgLimits, OrgStorage};
 use serde::Deserialize;
@@ -28,6 +29,7 @@ use super::shared::Reply;
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .route("/admin/accounts/delete", post(delete_account))
         .route("/admin/accounts/find", post(find_account))
         .route("/admin/accounts/suspend", post(suspend_account))
         .route("/admin/accounts/suspended", get(suspended_accounts))
@@ -149,13 +151,13 @@ struct AccountRequest {
 /// it is answered also while the administrator's own organization can only be read.
 async fn find_account(State(app): State<App>, EvenFrozen(user): EvenFrozen, Json(request): Json<AccountRequest>) -> Reply<Option<InstanceAccount>> {
     in_person(&user)?;
-    app.run(move |app| app.read(|connection| accounts::find(connection, &request.email))).await.map(Json)
+    app.run(move |app| app.read(|connection| accounts::find(app, connection, &request.email))).await.map(Json)
 }
 
 /// The accounts that are suspended, for restoring them.
 async fn suspended_accounts(State(app): State<App>, user: AuthUser) -> Reply<Vec<InstanceAccount>> {
     in_person(&user)?;
-    app.run(move |app| app.read(accounts::suspended)).await.map(Json)
+    app.run(move |app| app.read(|connection| accounts::suspended(app, connection))).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -180,6 +182,24 @@ async fn suspend_account(State(app): State<App>, EvenFrozen(user): EvenFrozen, J
 async fn restore_account(State(app): State<App>, EvenFrozen(user): EvenFrozen, Path(id): Path<Id>) -> Reply<Value> {
     in_person(&user)?;
     app.run(move |app| accounts::restore(app, &user.actor(), id)).await?;
+
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct DeleteAccountRequest {
+    #[serde(default)]
+    email: String,
+    /// The organizations the administrator read would go with the account; another one refuses it.
+    #[serde(default)]
+    organizations: Vec<Id>,
+}
+
+/// Deletes the account with this exact address for its person, who cannot sign in and has asked for it
+/// (`account_deletion::delete_for`); refused for somebody who can.
+async fn delete_account(State(app): State<App>, EvenFrozen(user): EvenFrozen, Json(request): Json<DeleteAccountRequest>) -> Reply<Value> {
+    in_person(&user)?;
+    app.run_blocking(move |app| account_deletion::delete_for(app, &request.email, &request.organizations)).await?;
 
     Ok(Json(json!({ "ok": true })))
 }

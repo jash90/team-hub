@@ -54,12 +54,23 @@ export const exact: Record<string, string> = {
     'Organizacje i konta przegląda się, zawiesza i przywraca w przeglądarce, nie tokenem API',
   'The administrator of this instance suspended this account': 'Administrator tej instancji zawiesił to konto',
   'The administrator of this instance suspended the account of whoever started this': 'Administrator tej instancji zawiesił konto osoby, która to uruchomiła',
+  'The account of whoever started this has been deleted': 'Konto osoby, która to uruchomiła, zostało usunięte',
   'You cannot suspend your own account': 'Nie możesz zawiesić własnego konta',
   'An administrator of this instance is not suspended; take that role away first': 'Administratora tej instancji nie można zawiesić; najpierw odbierz mu tę rolę',
   'The account is suspended already': 'To konto jest już zawieszone',
   'The account is not suspended': 'To konto nie jest zawieszone',
   'This account is suspended: an administrator restores it in Settings → Organizations first':
     'To konto jest zawieszone: najpierw administrator musi je przywrócić w Ustawienia → Organizacje',
+  // a deleted account (TEAM-184); the first is what it is called where the server names it
+  'Deleted account': 'Usunięte konto',
+  'An account with this address was deleted while it was suspended': 'Konto z tym adresem zostało usunięte, gdy było zawieszone',
+  'The first organization of this instance is never deleted: make somebody else its owner first':
+    'Pierwszej organizacji tej instancji nigdy się nie usuwa: najpierw uczyń kogoś innego jej właścicielem',
+  'Other people are in this organization: make one of them its owner first, or delete the organization':
+    'W tej organizacji są inne osoby: najpierw uczyń którąś z nich właścicielem albo usuń organizację',
+  'This person can sign in: only they delete their account': 'Ta osoba może się zalogować: jej konto usuwa tylko ona sama',
+  'What goes with the account has changed since you looked; read it again': 'Od Twojego ostatniego spojrzenia zmieniło się to, co zniknie razem z kontem; przeczytaj to jeszcze raz',
+  'An account is deleted in the browser, signed in, not with an API token': 'Konto usuwa się w przeglądarce, po zalogowaniu, nie tokenem API',
   'The first organization of this instance cannot be deleted': 'Pierwszej organizacji tej instancji nie można usunąć',
   "Type the organization's name to delete it": 'Wpisz nazwę organizacji, aby ją usunąć',
   'The organization is to be deleted already': 'Ta organizacja już ma zostać usunięta',
@@ -1162,7 +1173,7 @@ export const patterns: Record<string, string> = {
   'This run is for the {engine} engine with {provider}; an MCP client takes only runs for Claude Code with Anthropic':
     'Ten run jest dla silnika {engine} z dostawcą {provider}; klient MCP bierze tylko runy dla Claude Code z Anthropic',
   // ---- requests to join an organization ----
-  '{name} asks to join the organization': '{name} prosi o dołączenie do organizacji',
+  '{name} asks to join the organization': '{t:name} prosi o dołączenie do organizacji',
   'Your request to join {organization} was accepted': 'Twoja prośba o dołączenie do organizacji „{organization}” została przyjęta',
   'Your request to join {organization} was declined': 'Twoja prośba o dołączenie do organizacji „{organization}” została odrzucona',
   'No mail is sent about "{kind}"': 'Nie wysyłamy maili o „{kind}”',
@@ -1380,7 +1391,7 @@ export const patterns: Record<string, string> = {
   "Sprint “{name}” differs from Jira's; make them the same on either side": 'Sprint „{name}” różni się od tego w Jirze; zrób je takie same po jednej ze stron',
   "Jira's project has no scrum board that “{name}” could be made on": 'Projekt w Jirze nie ma tablicy scrumowej, na której mógłby powstać „{name}”',
   'Jira has no issue type that stands for “{name}”': 'Jira nie ma typu zadania odpowiadającego „{name}”',
-  '{name} has no account in Jira that is known here': 'Nie znamy konta tej osoby w Jirze: {name}',
+  '{name} has no account in Jira that is known here': 'Nie znamy konta tej osoby w Jirze: {t:name}',
   'The sprint “{name}” is not in Jira': 'Sprintu „{name}” nie ma w Jirze',
   'The version “{name}” is not in Jira': 'Wersji „{name}” nie ma w Jirze',
   'The component “{name}” is not in Jira': 'Komponentu „{name}” nie ma w Jirze',
@@ -1691,9 +1702,9 @@ export const patterns: Record<string, string> = {
 
   // ---- the schedule ----
   '{name} has been deactivated, and the task runs with their permissions; save the task again to run it as yourself':
-    'Konto „{name}” jest dezaktywowane, a czynność działa z jego uprawnieniami; zapisz czynność ponownie, żeby działała jako Ty',
+    'Konto „{t:name}” jest dezaktywowane, a czynność działa z jego uprawnieniami; zapisz czynność ponownie, żeby działała jako Ty',
   '{name} can no longer see this project, and the task runs with their permissions; save the task again to run it as yourself':
-    '„{name}” nie ma już dostępu do tego projektu, a czynność działa z uprawnieniami tej osoby; zapisz czynność ponownie, żeby działała jako Ty',
+    '„{t:name}” nie ma już dostępu do tego projektu, a czynność działa z uprawnieniami tej osoby; zapisz czynność ponownie, żeby działała jako Ty',
   'The {which} time has to be written as hours and minutes, like 10:00': 'Godzinę ({t:which}) trzeba zapisać jako godziny i minuty, na przykład 10:00',
   '"{zone}" is not a time zone; write its IANA name, like Europe/Warsaw': '„{zone}” to nie strefa czasowa; podaj jej nazwę IANA, na przykład Europe/Warsaw',
   'The name is longer than {max} characters': 'Nazwa ma więcej niż {max} znaków',

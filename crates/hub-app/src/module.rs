@@ -9,7 +9,7 @@ use hub_core::query::{Clause, QueryFieldInfo};
 use hub_core::runners::{PersonalKey, Runner};
 use hub_core::schedule::{ScheduledTask, TaskKind, TaskOption, TaskStarted};
 use hub_core::templates::ProjectTemplate;
-use hub_core::{DemoLanguage, Id, IssueRow, QuickHit};
+use hub_core::{DemoLanguage, Id, IssueRow, QuickHit, User};
 use rusqlite::types::Value;
 use rusqlite::Connection;
 
@@ -309,6 +309,10 @@ pub struct ModelPrices {
     pub output: f64,
 }
 
+/// What a module still does about a deleted account once the deletion has committed
+/// (`Module::account_deleting`): it logs what fails, since the account is gone by then.
+pub type AfterDeletion = Box<dyn FnOnce(&App)>;
+
 pub trait Module: Send + Sync + 'static {
     fn meta(&self) -> ModuleMeta;
 
@@ -359,6 +363,18 @@ pub trait Module: Send + Sync + 'static {
     /// touched. An error refuses the removal.
     fn member_removed(&self, _tx: &Tx, _org_id: Id, _user_id: Id) -> ApiResult<()> {
         Ok(())
+    }
+
+    /// Called in the transaction that deletes the account of `person` (TEAM-184,
+    /// `services::account_deletion`), given as they were until now, for switched-off modules too, and
+    /// before the person is taken out of each of their organizations (`member_removed`). What the module
+    /// keeps that is the person's own goes, whatever organization it was for, what they asked for and is
+    /// not done yet is called off, and `account_deletion::DELETED_NAME` takes the place of their name
+    /// where the module copied it into a text. What names them by their id stays: it shows a deleted
+    /// account from now on. An error refuses the deletion. What another system is to be told is answered,
+    /// and done once the transaction has committed, so that nothing waits for the network inside it.
+    fn account_deleting(&self, _tx: &Tx, _person: &User) -> ApiResult<Option<AfterDeletion>> {
+        Ok(None)
     }
 
     /// Refuses, with the reason, to delete organization `org_id` now (TEAM-63): while it imports

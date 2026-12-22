@@ -19,9 +19,9 @@ pub mod to_storage;
 pub mod types;
 
 use axum::Router;
-use hub_app::{ApiResult, App, Module, ModuleMeta};
+use hub_app::{AfterDeletion, ApiResult, App, Module, ModuleMeta, Tx};
 use hub_app::services::exports::OrgTable;
-use hub_core::Id;
+use hub_core::{Id, User};
 use rusqlite::Connection;
 
 pub struct ConfluenceModule;
@@ -121,6 +121,13 @@ impl Module for ConfluenceModule {
 
     fn migrations(&self) -> &'static [&'static str] {
         MIGRATIONS
+    }
+
+    /// Who kept Confluence's version of a page is named in the page's history.
+    fn account_deleting(&self, tx: &Tx, person: &User) -> ApiResult<Option<AfterDeletion>> {
+        conflicts::forget_name(tx, person)?;
+
+        Ok(None)
     }
 
     fn org_tables(&self) -> Vec<OrgTable> {

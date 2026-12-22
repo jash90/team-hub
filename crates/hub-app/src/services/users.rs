@@ -11,7 +11,7 @@ use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, change, Target};
 use crate::services::invitations;
-use crate::services::{accounts, joining, membership, orgs, signup};
+use crate::services::{account_deletion, accounts, joining, membership, orgs, signup};
 
 const COLUMNS: &str = "id, name, email, role, active, color, github_login";
 /// The same, of a member of an organization, with their role in it; active means active in it too.
@@ -31,6 +31,7 @@ fn map_user(row: &rusqlite::Row) -> rusqlite::Result<User> {
         github_login: row.get(6)?,
         org_role: None,
         former: None,
+        deleted: None,
     })
 }
 
@@ -51,11 +52,11 @@ pub fn list_users(connection: &Connection, org_id: Id) -> ApiResult<Vec<User>> {
 /// Everybody who has left `org_id` or was removed from it, whether its work still names them or
 /// not: what the pages show of them wherever it does, their name and colour, and nothing the
 /// organization no longer has a reason to know (their address). Somebody who has come back is a
-/// member again, not a former one.
+/// member again, not a former one. One whose account was deleted (`account_deletion`) says so.
 pub fn former_members(connection: &Connection, org_id: Id) -> ApiResult<Vec<User>> {
     query_all(
         connection,
-        "SELECT u.id, u.name, u.color FROM org_former_member f JOIN user u ON u.id = f.user_id
+        "SELECT u.id, u.name, u.color, u.deleted_at IS NOT NULL FROM org_former_member f JOIN user u ON u.id = f.user_id
          WHERE f.org_id = ?1 AND u.id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)
          ORDER BY u.name COLLATE NOCASE",
         [org_id],
@@ -70,6 +71,7 @@ pub fn former_members(connection: &Connection, org_id: Id) -> ApiResult<Vec<User
                 github_login: None,
                 org_role: None,
                 former: Some(true),
+                deleted: row.get::<_, bool>(3)?.then_some(true),
             })
         },
     )
@@ -99,11 +101,13 @@ pub fn setup_required(connection: &Connection) -> ApiResult<bool> {
     Ok(count == 0)
 }
 
-/// An address as accounts keep it, in lower case; an error for text that is no address.
+/// An address as accounts keep it, in lower case; an error for text that is no address, and for one
+/// that only a deleted account has (`account_deletion::DELETED_DOMAIN`).
 pub fn clean_email(email: &str) -> ApiResult<String> {
     let email = email.trim().to_lowercase();
-    let valid =
-        email.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.') && !email.contains(char::is_whitespace));
+    let valid = email.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty() && domain.contains('.') && domain != account_deletion::DELETED_DOMAIN && !email.contains(char::is_whitespace)
+    });
 
     if valid {
         Ok(email)
@@ -163,11 +167,31 @@ pub(crate) fn address_taken(connection: &Connection, email: &str) -> ApiResult<b
     Ok(found.is_some())
 }
 
+pub(crate) fn address_in_use() -> ApiError {
+    ApiError::conflict("Somebody already uses that e-mail address")
+}
+
+/// Refuses `email` as the address of `user_id` when another account has it, or when it is kept from
+/// new accounts (`accounts::is_barred`), which is answered the same.
+pub(crate) fn refuse_taken(tx: &Tx, email: &str, user_id: Id) -> ApiResult<()> {
+    let other: Option<Id> = query_one(tx, "SELECT id FROM user WHERE email = ?1 AND id != ?2", (email, user_id), |row| row.get(0))?;
+
+    if other.is_some() || accounts::is_barred(tx.app(), tx, email)? {
+        return Err(address_in_use());
+    }
+
+    Ok(())
+}
+
 /// An account for an address an organization invites (`invitations::invite_address`): the name
 /// the owner typed, no password and no organization, so nobody signs in with it until the
-/// invitation is accepted.
-pub(crate) fn create_account(connection: &Connection, name: &str, email: &str) -> ApiResult<Id> {
-    insert_account(connection, name, email, None, Role::Member)
+/// invitation is accepted. An address kept from new accounts gets one that is suspended from the
+/// start (`accounts::pass_bar_on`): the owner reads what they would for any address.
+pub(crate) fn create_account(tx: &Tx, name: &str, email: &str) -> ApiResult<Id> {
+    let user_id = insert_account(tx, name, email, None, Role::Member)?;
+    accounts::pass_bar_on(tx, email, user_id)?;
+
+    Ok(user_id)
 }
 
 /// An account nobody has claimed: one an invitation made for an address (`create_account`) that
@@ -175,8 +199,9 @@ pub(crate) fn create_account(connection: &Connection, name: &str, email: &str) -
 /// no invitation still waiting is for (`?2`, now). The invitation that made it is the only reason
 /// it exists; once that is withdrawn or has expired, the account would only keep the address from
 /// registering or being added afresh. A suspended one (`accounts`) keeps it: the suspension would go
-/// with the account, and the address come back without it.
-pub(crate) const UNCLAIMED: &str = "u.password_hash IS NULL AND u.role = 'member' AND u.active = 1
+/// with the account, and the address come back without it. The row of a deleted one
+/// (`account_deletion`) is never deleted.
+pub(crate) const UNCLAIMED: &str = "u.password_hash IS NULL AND u.role = 'member' AND u.active = 1 AND u.deleted_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id)
     AND NOT EXISTS (SELECT 1 FROM org_former_member f WHERE f.user_id = u.id)
     AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id)
@@ -197,7 +222,7 @@ fn insert_account(connection: &Connection, name: &str, email: &str, hash: Option
     let taken: Option<Id> = query_one(connection, "SELECT id FROM user WHERE email = ?1", [email], |row| row.get(0))?;
 
     if taken.is_some() {
-        return Err(ApiError::conflict("Somebody already uses that e-mail address"));
+        return Err(address_in_use());
     }
 
     let count: i64 = connection.query_row("SELECT count(*) FROM user", [], |row| row.get(0))?;
@@ -351,12 +376,7 @@ fn change_own(tx: &Tx, id: Id, current_email: &str, patch: &UserPatch) -> ApiRes
     }
 
     if let Some(email) = new_email {
-        let taken: Option<Id> = query_one(tx, "SELECT id FROM user WHERE email = ?1 AND id != ?2", (&email, id), |row| row.get(0))?;
-
-        if taken.is_some() {
-            return Err(ApiError::conflict("Somebody already uses that e-mail address"));
-        }
-
+        refuse_taken(tx, &email, id)?;
         // A typed address proves nothing until a link sent there is used (`invitations::ANSWERABLE`).
         tx.execute("UPDATE user SET email = ?1, email_proven = 0 WHERE id = ?2", (email, id))?;
         // What was sent to the old address goes, from every organization: changed back, the
@@ -388,6 +408,8 @@ pub fn change_newcomer(tx: &Tx, id: Id, patch: &UserPatch) -> ApiResult<User> {
         return Err(auth::no_organization());
     }
 
+    // Deleted since the request came in, the account is not given a name again.
+    accounts::refuse_work(tx, id)?;
     let current = get_user(tx, id)?;
     change_own(tx, id, &current.email, patch)?;
 

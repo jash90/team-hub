@@ -20,7 +20,7 @@ import type { E2eLibraryStep } from '@/bindings/E2eLibraryStep.ts';
 import type { E2eTestFileChoice } from '@/bindings/E2eTestFileChoice.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, SkeletonRows, Tag, toast, useBusy } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, SkeletonRows, Tag, nameShown, toast, useBusy } from '@/components/ui.tsx';
 import { hereRunner } from '@/desktop.ts';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
@@ -270,7 +270,7 @@ export function RunRow({ project, run }: { project: Project; run: E2eLibraryScen
         <Tag tone={RUN_STATE_TONE[run.state]}>{t(RUN_STATE_TEXT[run.state])}</Tag>
         {verdict !== null && <Tag tone={VERDICT_TONE[verdict]}>{t(VERDICT_TEXT[verdict])}</Tag>}
         <span className="muted" title={formatDateTime(run.createdAt)}>
-          {[run.requestedBy, run.onRunnerName ? t('on {name}', { name: run.onRunnerName }) : '', timeAgo(run.createdAt), t('{passed} of {total} steps passed', { passed, total })]
+          {[run.requestedBy && nameShown(run.requestedBy), run.onRunnerName ? t('on {name}', { name: run.onRunnerName }) : '', timeAgo(run.createdAt), t('{passed} of {total} steps passed', { passed, total })]
             .filter(Boolean)
             .join(' · ')}
         </span>

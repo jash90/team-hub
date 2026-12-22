@@ -23,7 +23,7 @@ import type { StatusCategory } from '@/bindings/StatusCategory.ts';
 import type { TypeLevel } from '@/bindings/TypeLevel.ts';
 import { Icon } from '@/components/icon.tsx';
 import { PRIORITIES } from '@/components/issue-bits.tsx';
-import { Button, ConfirmDialog, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, SkeletonGroup, SkeletonTable, SkeletonText, Tag, toast, useBusy } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, SkeletonGroup, SkeletonTable, SkeletonText, Tag, nameShown, toast, useBusy } from '@/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import type { WebModule } from '@/modules.ts';
@@ -1113,7 +1113,7 @@ function JobCard({ job, onClose }: { job: JiraJob; onClose: () => void }) {
           />
           {report.usersCreated.length > 0 && (
             <p className="muted">
-              {t('Accounts created, switched off:')} {report.usersCreated.join(', ')}. <Link href="/settings/organization">{t('Invite them')}</Link>
+              {t('Accounts created, switched off:')} {report.usersCreated.map(nameShown).join(', ')}. <Link href="/settings/organization">{t('Invite them')}</Link>
             </p>
           )}
           <Notes title={t('Skipped')} notes={report.skipped} />
@@ -1379,7 +1379,7 @@ function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy
       {project.on && (
         <Facts
           items={[
-            [t('Switched on by'), project.by ?? '–'],
+            [t('Switched on by'), project.by ? nameShown(project.by) : '–'],
             [t('Last read from Jira'), project.lastImportAt ? timeAgo(project.lastImportAt) : '–'],
             [t('Waiting to be sent'), project.waiting],
             [t('To decide'), project.conflicts.length],

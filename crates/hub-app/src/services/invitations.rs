@@ -116,18 +116,9 @@ pub(crate) fn unreachable(email: &str) -> bool {
     matches!(top, "invalid" | "example" | "test" | "localhost") || matches!(domain, "example.com" | "example.net" | "example.org")
 }
 
-fn taken(connection: &Connection, email: &str, user_id: Id) -> ApiResult<()> {
-    let other: Option<Id> = query_one(connection, "SELECT id FROM user WHERE email = ?1 AND id != ?2", (email, user_id), |row| row.get(0))?;
-
-    match other {
-        Some(_) => Err(ApiError::conflict("Somebody already uses that e-mail address")),
-        None => Ok(()),
-    }
-}
-
 /// Whether `user_id` can sign in now (`membership::CAN_SIGN_IN`), a newcomer in no organization
 /// yet (`membership::NEWCOMER`) included; `None` when there is no such account.
-fn can_sign_in(connection: &Connection, user_id: Id) -> ApiResult<Option<bool>> {
+pub(crate) fn can_sign_in(connection: &Connection, user_id: Id) -> ApiResult<Option<bool>> {
     query_one(connection, &format!("SELECT ({CAN_SIGN_IN}) OR ({NEWCOMER}) FROM user u WHERE u.id = ?1"), [user_id], |row| row.get(0))
 }
 
@@ -695,7 +686,7 @@ pub fn invite_address(
         Delivery::WhenPossible => false,
     };
 
-    let handed = app.db.write(|tx| {
+    let handed = app.write(caller.actor(), |tx| {
         let user_id = match account_of(tx, org_id, &email)? {
             Some(user_id) => user_id,
             None => users::create_account(tx, &name, &email)?,
@@ -751,15 +742,20 @@ fn account_of(connection: &Connection, org_id: Id, email: &str) -> ApiResult<Opt
 /// Whether an account with this address exists and is none of the people of `org_id`: then adding
 /// it is an invitation to it (`invite_address`). An account nobody has claimed, whose invitations
 /// have all expired (`users::UNCLAIMED`), does not count: it gives the address up to the account
-/// made now.
-pub fn belongs_to_a_stranger(connection: &Connection, org_id: Id, email: &str) -> ApiResult<bool> {
+/// made now. An address kept from new accounts (`accounts::is_barred`) does, as if the account that had
+/// it were still there.
+pub fn belongs_to_a_stranger(app: &App, connection: &Connection, org_id: Id, email: &str) -> ApiResult<bool> {
     let sql = format!(
         "SELECT NOT EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = ?1 AND m.user_id = u.id) FROM user u WHERE u.email = ?3 AND NOT ({})",
         users::UNCLAIMED
     );
-    let found: Option<bool> = query_one(connection, &sql, (org_id, now_iso(), email.trim().to_lowercase()), |row| row.get(0))?;
+    let email = email.trim().to_lowercase();
+    let found: Option<bool> = query_one(connection, &sql, (org_id, now_iso(), &email), |row| row.get(0))?;
 
-    Ok(found == Some(true))
+    match found {
+        Some(stranger) => Ok(stranger),
+        None => accounts::is_barred(app, connection, &email),
+    }
 }
 
 /// Sends somebody who signs in to the caller's organization a link to set a new password: what an
@@ -796,7 +792,9 @@ pub fn password_link(app: &App, caller: &AuthUser, user_id: Id, language: &str, 
 pub fn password_link_for_operator(app: &App, email: &str) -> ApiResult<String> {
     let (user_id, stored, active): (Id, String, bool) = app
         .read(|connection| {
-            query_one(connection, "SELECT id, email, active FROM user WHERE email = ?1", [email.trim()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            query_one(connection, "SELECT id, email, active FROM user WHERE email = ?1 AND deleted_at IS NULL", [email.trim()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
         })?
         .ok_or_else(|| ApiError::not_found("User"))?;
 
@@ -1154,9 +1152,9 @@ pub fn accept(
 /// had before does not come back, nor does what a session somebody else held could still collect:
 /// an app it said yes to, or the code of an organization to ask to join once the address was
 /// confirmed (`signup::ask_pending`). Every link the account has goes with it.
-fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, password: &str, proves: bool) -> ApiResult<()> {
+fn set_password(tx: &Tx, org_id: Option<Id>, user_id: Id, email: &str, password: &str, proves: bool) -> ApiResult<()> {
     let hash = auth::hash_password(password)?;
-    taken(tx, email, user_id)?;
+    users::refuse_taken(tx, email, user_id)?;
     // Checked again here, not only when the link was sent: the address may have changed while it
     // was on its way, and a link made before the rule existed must not get round it.
     keeps_address(tx, org_id, user_id, email).map_err(|_| no_invitation())?;

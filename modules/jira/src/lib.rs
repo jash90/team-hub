@@ -29,9 +29,9 @@ pub mod write_back;
 use axum::Router;
 use hub_app::db::query_one;
 use hub_app::services::retention::Removed;
-use hub_app::{ApiResult, App, AuthUser, Event, KeySource, Module, ModuleMeta, Tx};
+use hub_app::{AfterDeletion, ApiResult, App, AuthUser, Event, KeySource, Module, ModuleMeta, Tx};
 use hub_app::services::exports::{OrgTable, ORG_ISSUES, ORG_PROJECTS};
-use hub_core::{Id, IssueRow};
+use hub_core::{Id, IssueRow, User};
 use rusqlite::Connection;
 
 use crate::types::JiraIssuePanel;
@@ -605,6 +605,14 @@ impl Module for JiraModule {
     /// Nothing is deleted in Jira either way.
     fn org_deletion_refused(&self, app: &App, connection: &Connection, org_id: Id) -> ApiResult<()> {
         write_back::org_let_go(app, connection, org_id)
+    }
+
+    /// Which account of Jira they are stays known, so that an import goes on finding them rather than
+    /// making the person again; the name and address it had from Jira go.
+    fn account_deleting(&self, tx: &Tx, person: &User) -> ApiResult<Option<AfterDeletion>> {
+        import::forget_name(tx, person)?;
+
+        Ok(None)
     }
 
     /// Changes of the projects of an organization that is being deleted go to Jira no more

@@ -38,6 +38,7 @@ const row = (extra: object = {}, language: 'en' | 'pl' = 'en') =>
     h(AccountRow, {
       account: { id: 7, email: 'mia@other.example', createdAt: '2026-12-01T10:00:00.000Z', organizations: 1, owned: [], operator: false, ...extra } as never,
       onAsk: () => undefined,
+      onDelete: () => undefined,
     }),
     language,
   );

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, errorMessage } from '../api.ts';
 import type { Lobby } from '../bindings/Lobby.ts';
 import type { User } from '../bindings/User.ts';
+import { DeleteAccountDialog } from '../components/delete-account.tsx';
 import { Button, ErrorNote, Field, useBusy } from '../components/ui.tsx';
 import { currentLanguage, formatSize, t } from '../i18n/index.ts';
 import { lobbyScreen } from '../signup.ts';
@@ -28,6 +29,7 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
   const [joining, setJoining] = useState(false);
   // A mistyped address gets no link: the newcomer types the right one here, with their password.
   const [address, setAddress] = useState<{ email: string; currentPassword: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [busy, run] = useBusy();
   const screen = lobbyScreen(lobby);
   const waiting = screen === 'waiting';
@@ -223,6 +225,12 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
           {t('Sign out')}
         </button>
       </p>
+      <p className="auth-switch muted">
+        <button type="button" className="link-button" disabled={busy} onClick={() => setDeleting(true)}>
+          {t('Delete account')}
+        </button>
+      </p>
+      {deleting && <DeleteAccountDialog onClose={() => setDeleting(false)} />}
     </AuthFrame>
   );
 }

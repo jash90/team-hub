@@ -243,6 +243,30 @@ async fn a_suspended_persons_token_is_used_for_nothing_until_they_are_restored()
     assert!(token(&hub.app, mia_id).await.is_some(), "the link is as it was");
 }
 
+/// A person who deletes their account (TEAM-184) takes back what they granted the app on GitHub, once
+/// the account is gone: GitHub being down does not keep it. The GitHub account can then be linked by
+/// somebody else, and a trip to GitHub they had started links nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_account_gives_its_grant_back_whether_github_answers_or_not() {
+    let mut hub = registered().await;
+    let delete = json!({ "password": "long enough", "organizations": [] });
+
+    for (down, email) in [(false, "mia@example.com"), (true, "mia.two@example.com")] {
+        hub.github.state().revoking_down = down;
+        hub.github.state().revoked_grants.clear();
+        let (mut mia, mia_id) = hub.admin.member("Mia Member", email).await;
+        assert_eq!(hub.link(&mut mia).await, "/settings/profile?github=linked");
+        let state = started(&mut mia).await;
+
+        mia.post("/api/me/deletion", delete.clone()).await;
+        assert_eq!(hub.github.state().revoked_grants, ["ghu_user"]);
+        assert_eq!(count(&hub.app, "SELECT (SELECT count(*) FROM gh_user_link) + (SELECT count(*) FROM gh_oauth_state)"), 0);
+        assert_eq!(count(&hub.app, "SELECT count(*) FROM secret WHERE name LIKE 'user:%'"), 0);
+        assert_eq!(count(&hub.app, &format!("SELECT count(*) FROM user WHERE id = {mia_id} AND deleted_at IS NOT NULL AND github_login IS NULL")), 1);
+        assert!(back_with(&mut mia, &state).await.contains("error="));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refresh_token_github_refuses_ends_the_link() {
     let mut hub = registered().await;

@@ -26,12 +26,14 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::app::{get_setting, set_setting, Actor, App};
+use crate::app::{clear_org_setting, get_setting, set_setting, Actor, App};
 use crate::auth::{digest, random_token, AuthUser};
-use crate::db::{now_iso, query_one};
+use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::secrets::{clear_org_secret, clear_secret, get_org_secret, get_secret, secret_hint, set_org_secret, set_secret};
+use crate::services::account_deletion::THEIR_ORGS;
 use crate::services::audit::{self, Target};
+use crate::services::signup;
 
 /// The app's client id, among the instance's settings, and its secret, among its secrets.
 pub const CLIENT_ID_SETTING: &str = "atlassian:client_id";
@@ -454,6 +456,8 @@ pub fn finish(app: &App, user: &AuthUser, session_hash: &str, query: &HashMap<St
         // A GET from Atlassian, which the freeze of an organization that is to be deleted (TEAM-63)
         // does not stop on its own.
         crate::services::org_deletion::refuse_if_frozen(tx, user.org)?;
+        // The account may have been suspended or deleted while Atlassian was asked.
+        crate::services::accounts::refuse_work(tx, user.id)?;
         store_tokens(app, tx, user.org, &grant)?;
         tx.execute(
             "INSERT INTO atlassian_connection (org_id, state, cloud_id, site_url, site_name, sites, scopes, expires_at, connected_by, connected_at,
@@ -528,6 +532,45 @@ pub fn disconnect(connection: &Connection, actor: &Actor, org_id: Id) -> ApiResu
     // Only a connection there was is one that went.
     if let Some(site) = site {
         audit::record(connection, actor, org_id, AuditKind::AtlassianDisconnected, Target::new("site", None, site.unwrap_or_default()), json!({}))?;
+    }
+
+    Ok(())
+}
+
+/// The organizations connected to Atlassian with the consent of `user_id`, whose access the tokens are.
+pub fn connected_by(connection: &Connection, user_id: Id) -> ApiResult<Vec<Id>> {
+    query_all(connection, "SELECT org_id FROM atlassian_connection WHERE connected_by = ?1 ORDER BY org_id", [user_id], |row| row.get(0))
+}
+
+/// Where an organization `user_id` is in or has left keeps the address of their account for Jira or
+/// Confluence: the organization, the product (`jira`, `confluence`), and whether an API token is beside
+/// it. Atlassian gives such a token to a person, and it acts there as them.
+///
+/// An address the account was given and has not confirmed, while the instance sends mail, is taken for
+/// theirs only in an organization they own: elsewhere anybody could take the organization's access away
+/// by giving their account the address it uses.
+pub fn tokens_of(connection: &Connection, user_id: Id) -> ApiResult<Vec<(Id, String, bool)>> {
+    let sql = format!(
+        "SELECT s.org_id, substr(s.key, 1, instr(s.key, ':') - 1), k.name IS NOT NULL
+         FROM user u JOIN org_setting s ON s.key IN ('jira:email', 'confluence:email') AND lower(json_extract(s.value, '$')) = lower(u.email)
+         LEFT JOIN org_secret k ON k.org_id = s.org_id AND k.name = substr(s.key, 1, instr(s.key, ':') - 1) || '.token'
+         WHERE u.id = ?1 AND s.org_id IN ({THEIR_ORGS})
+           AND (NOT ?2 OR s.org_id IN (SELECT org_id FROM org_member WHERE user_id = ?1 AND role = 'owner' AND active = 1))
+         ORDER BY s.org_id, s.key"
+    );
+
+    query_all(connection, &sql, (user_id, signup::needs_confirmation(connection, user_id)?), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+}
+
+/// Forgets the API token `org_id` reaches `product` with, and the address entered beside it, with
+/// a token or without one.
+pub fn forget_token(connection: &Connection, actor: &Actor, org_id: Id, product: &str, token: bool) -> ApiResult<()> {
+    clear_org_setting(connection, org_id, &format!("{product}:email"))?;
+
+    if token {
+        let secret = format!("{product}.token");
+        clear_org_secret(connection, org_id, &secret)?;
+        audit::record(connection, actor, org_id, AuditKind::SecretRemoved, Target::new("secret", None, secret), json!({}))?;
     }
 
     Ok(())

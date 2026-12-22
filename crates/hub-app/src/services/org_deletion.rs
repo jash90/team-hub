@@ -6,7 +6,9 @@
 //! is each person's own, and leaving it), and any owner can take the request back (`cancel`). The
 //! administrator of the instance sees the pending deletions with each organization's storage. The
 //! freeze has a second cause, the administrator's suspension of an organization
-//! (`services::suspension`), whose owners may still ask for its deletion. The
+//! (`services::suspension`), whose owners may still ask for its deletion. An organization nobody but one
+//! person can sign in to goes with that person's account (`services::account_deletion`), and then nobody
+//! is left to take the deletion back. The
 //! first organization of the instance is never deleted. The request and its withdrawal are written
 //! to the organization's audit log, which goes with it.
 //!
@@ -141,9 +143,7 @@ pub fn refuse_if_to_be_deleted(connection: &Connection, org_id: Id) -> ApiResult
 
 /// An owner of the caller's organization asks to delete it, typing its name as `confirmed`; it is
 /// deleted `GRACE_DAYS` after `now` unless an owner takes the request back. Refused for the first
-/// organization of the instance, while a module is busy with it (`Module::org_deletion_refused`),
-/// while an archive of it is being made (`exports::refuse_deletion_while_running`), and while it
-/// holds the last administrator of the instance (`membership::may_go`).
+/// organization of the instance, and while it cannot go yet (`refuse_if_busy`).
 pub fn request(tx: &Tx, caller: &AuthUser, confirmed: &str, now: DateTime<Utc>) -> ApiResult<OrgDeletion> {
     caller.require_owner()?;
 
@@ -161,23 +161,41 @@ pub fn request(tx: &Tx, caller: &AuthUser, confirmed: &str, now: DateTime<Utc>) 
         return Err(ApiError::conflict("The organization is to be deleted already"));
     }
 
-    for module in &tx.app().modules {
-        module.org_deletion_refused(tx.app(), tx, caller.org)?;
+    refuse_if_busy(tx.app(), tx, caller.org)?;
+    set_off(tx, caller.org, caller.id, now)?;
+
+    pending(tx, caller.org)?.ok_or_else(|| ApiError::internal("the deletion just requested is not there"))
+}
+
+/// Refuses to let `org_id` be deleted for now: while a module is busy with it
+/// (`Module::org_deletion_refused`), while an archive of it is being made
+/// (`exports::refuse_deletion_while_running`), and while it holds the last administrator of the
+/// instance (`membership::may_go`).
+pub(crate) fn refuse_if_busy(app: &App, connection: &Connection, org_id: Id) -> ApiResult<()> {
+    for module in &app.modules {
+        module.org_deletion_refused(app, connection, org_id)?;
     }
 
-    exports::refuse_deletion_while_running(tx, caller.org)?;
-    membership::may_go(tx, caller.org)?;
+    exports::refuse_deletion_while_running(connection, org_id)?;
 
+    membership::may_go(connection, org_id)
+}
+
+/// Freezes `org_id` at the request of its owner `user_id`, to be deleted `GRACE_DAYS` after `now`. The
+/// caller has checked that it may go: an owner's own request (`request`), or the deletion of the account
+/// of the only person in it (`account_deletion`), after which nobody is left to take it back.
+pub(crate) fn set_off(tx: &Tx, org_id: Id, user_id: Id, now: DateTime<Utc>) -> ApiResult<()> {
+    let name = orgs::organization(tx, org_id)?.name;
     let delete_after = stamp(now + Duration::days(GRACE_DAYS));
     tx.execute(
         "UPDATE organization SET deletion_requested_at = ?1, deletion_requested_by = ?2, delete_after = ?3, deleting_since = NULL WHERE id = ?4",
-        (stamp(now), caller.id, &delete_after, caller.org),
+        (stamp(now), user_id, &delete_after, org_id),
     )?;
-    tx.audit(caller.org, AuditKind::OrgDeletionRequested, Target::new("organization", Some(caller.org), org.name), json!({ "deleteAfter": delete_after }))?;
-    tx.emit_in(caller.org, CHANGED, None, json!({ "deleteAfter": delete_after }))?;
-    tracing::info!("organization {} is to be deleted after {delete_after}, at the request of user {}", caller.org, caller.id);
+    tx.audit(org_id, AuditKind::OrgDeletionRequested, Target::new("organization", Some(org_id), name), json!({ "deleteAfter": delete_after }))?;
+    tx.emit_in(org_id, CHANGED, None, json!({ "deleteAfter": delete_after }))?;
+    tracing::info!("organization {org_id} is to be deleted after {delete_after}, at the request of user {user_id}");
 
-    pending(tx, caller.org)?.ok_or_else(|| ApiError::internal("the deletion just requested is not there"))
+    Ok(())
 }
 
 /// An owner takes the request to delete the caller's organization back, while the deletion has not

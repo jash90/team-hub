@@ -11,7 +11,8 @@ export function Dialog({ title, onClose, children, footer, wide }: { title: stri
 
   useEffect(() => {
     const first = panel.current?.querySelector<HTMLElement>('[autofocus], input:not([type=hidden]), textarea, select');
-    first?.focus();
+    // Without scrolling to it: what a dialog says before its first field is there to be read first.
+    first?.focus({ preventScroll: true });
   }, []);
 
   return createPortal(

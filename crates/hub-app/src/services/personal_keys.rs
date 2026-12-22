@@ -11,6 +11,7 @@ use crate::auth::AuthUser;
 use crate::db::query_one;
 use crate::error::{ApiError, ApiResult};
 use crate::secrets::{clear_secret, get_secret, set_secret};
+use crate::services::accounts;
 
 const MAX_LENGTH: usize = 2000;
 
@@ -70,6 +71,9 @@ pub fn set(app: &App, connection: &Connection, user: &AuthUser, name: &str, valu
     if value.is_empty() || value.len() > MAX_LENGTH || value.chars().any(|character| character.is_control() || character.is_whitespace()) {
         return Err(ApiError::bad_request("A key is one line without spaces"));
     }
+
+    // Deleted since the request came in, the account would leave the key behind.
+    accounts::refuse_work(connection, user.id)?;
 
     set_secret(connection, &app.config.secret_key, &stored_as(user.id, &key.name), value)
 }

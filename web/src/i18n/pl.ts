@@ -814,6 +814,40 @@ export const pl: Record<string, string> = {
   'If somebody else got into the account, have the person set a new password right away with “Forgot your password?” on the sign-in page: that revokes the tokens and disconnects the apps. Changing the password in the profile does not.':
     'Jeśli na konto dostał się ktoś obcy, poproś tę osobę, żeby od razu ustawiła nowe hasło przez „Nie pamiętasz hasła?” na stronie logowania: to unieważnia tokeny i odłącza aplikacje. Zmiana hasła w profilu tego nie robi.',
   'Account restored': 'Konto zostało przywrócone',
+  // deleting an account (TEAM-184), one's own and, for somebody who cannot sign in, by the administrator
+  'Deleted account': 'Usunięte konto',
+  'Delete your account': 'Usunięcie konta',
+  'Your account goes at once, with everything that is only yours, and nobody can bring it back. What you did in your organizations stays there, signed “Deleted account”.':
+    'Konto zniknie od razu, razem ze wszystkim, co jest tylko Twoje, i nikt go już nie przywróci. To, co zostało zrobione z tego konta w organizacjach, zostaje w nich z podpisem „Usunięte konto”.',
+  'Delete account': 'Usuń konto',
+  'Delete your account?': 'Usunąć Twoje konto?',
+  'The account goes at once, and nobody can bring it back.': 'Konto zniknie od razu i nikt go już nie przywróci.',
+  'Your account cannot be deleted yet. Settle this first:': 'Konta nie można jeszcze usunąć. Najpierw trzeba załatwić to:',
+  'This is the last administrator of this instance who can sign in. Make somebody else one first, under Organization in Settings.':
+    'To ostatni administrator tej instancji, który może się zalogować. Najpierw nadaj tę rolę komuś innemu w Ustawieniach, w zakładce Organizacja.',
+  'It is deleted together with the account, since nobody else can sign in to it. Access to it ends now and nobody can take that back. Its data goes for good after 7 days, and within 30 more days from the copies of the database the server makes by itself.':
+    'Zostanie usunięta razem z kontem, bo nikt inny nie może się do niej zalogować. Dostęp do niej kończy się teraz i nikt nie może tego cofnąć. Jej dane znikną na dobre po 7 dniach, a w ciągu kolejnych 30 dni także z kopii bazy danych, które serwer robi sam.',
+  'It stays, with the issues, comments and files written there, signed “Deleted account”.': 'Zostaje razem z zapisanymi w niej zadaniami, komentarzami i plikami, z podpisem „Usunięte konto”.',
+  'It is to be deleted after {date} already. Without this account, only another of its owners can take that back.':
+    'Ma już zostać usunięta po {date}. Bez tego konta może to cofnąć tylko inny z jej właścicieli.',
+  'It reaches Jira and Confluence with this person’s access to Atlassian: that stops until an owner connects it again.':
+    'Łączy się z Jirą i Confluence, korzystając z dostępu tej osoby do Atlassiana: połączenie przestanie działać do czasu, aż któryś z właścicieli połączy ją ponownie.',
+  'An organization that is not shown here reaches Jira or Confluence with this person’s access to Atlassian: that stops until one of its owners connects it again.':
+    'Organizacja, której tu nie widać, łączy się z Jirą lub Confluence, korzystając z dostępu tej osoby do Atlassiana: połączenie przestanie działać do czasu, aż któryś z jej właścicieli połączy ją ponownie.',
+  'Open its settings': 'Otwórz jej ustawienia',
+  'What is only yours goes at once: your password, sessions, API tokens, connected apps, runners and keys, the GitHub account you linked, your mail settings, notifications and the filters nobody else sees. What you asked an agent or a test runner for and is not done yet is called off.':
+    'To, co jest tylko Twoje, zniknie od razu: hasło, sesje, tokeny API, połączone aplikacje, runnery i klucze, połączone konto GitHub, ustawienia maili, powiadomienia i filtry, których nikt inny nie widzi. Niedokończone zlecenia dla agentów i runnerów testów zostaną anulowane.',
+  'Your name and e-mail address stay for a time in copies: in the audit logs of your organizations for up to a year, in the steps of agent runs for up to 90 days after a run ends, in archives of the organizations’ data for up to 7 days, in the copies of the database the server makes by itself for up to 30 days, and in mail already sent. What stays for good: the names of your runners, often the name of a computer, on the runs they did; what people and agents wrote; and what came from Jira, Confluence and GitHub.':
+    'Twoje imię i nazwisko oraz adres e-mail zostaną jeszcze przez jakiś czas w kopiach: w dziennikach zmian Twoich organizacji do roku, w krokach uruchomień agentów do 90 dni od ich zakończenia, w archiwach danych organizacji do 7 dni, w kopiach bazy danych, które serwer robi sam, do 30 dni, i w wysłanych już mailach. Na stałe zostają: nazwy Twoich runnerów (często to nazwa komputera) przy uruchomieniach, które wykonały, teksty napisane przez ludzi i agentów oraz to, co przyszło z Jiry, Confluence i GitHuba.',
+  'Delete with my account, for good: {names}': 'Usuń razem z moim kontem, na dobre: {names}',
+  'Account deleted': 'Konto zostało usunięte',
+  'Delete the account?': 'Usunąć konto?',
+  'Delete it only when its person has asked you to: they cannot sign in to do it themselves. It goes at once, and nobody can bring it back. What the person did in organizations that stay remains there, signed “Deleted account”.':
+    'Usuń je tylko wtedy, gdy poprosiła o to osoba, do której należy: sama nie może się zalogować, żeby to zrobić. Konto zniknie od razu i nikt go już nie przywróci. To, co ta osoba zrobiła w organizacjach, które zostają, zostaje w nich z podpisem „Usunięte konto”.',
+  'This account cannot be deleted yet. Restore it, so that its person can settle this first:':
+    'Tego konta nie można jeszcze usunąć. Przywróć je, żeby osoba, do której należy, mogła najpierw załatwić to:',
+  'The account is suspended, so its address stays closed to new accounts here. Only a digest of it is kept.':
+    'Konto jest zawieszone, więc na jego adres nie da się tu założyć nowego konta. Z samego adresu zostaje tylko skrót.',
   'Free on disk: unknown. Kept for the database: {reserve}. Default quota: {quota}.':
     'Wolne na dysku: nieznane. Zarezerwowane dla bazy danych: {reserve}. Domyślny limit: {quota}.',
   'Free on disk: {free}. Kept for the database: {reserve}. Default quota: {quota}.':

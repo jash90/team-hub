@@ -23,6 +23,8 @@ use chrono::{DateTime, FixedOffset, Offset, TimeZone, Utc};
 use chrono_tz::Tz;
 use hub_app::access::ProjectAccess;
 use hub_app::db::{now_iso, query_all, query_one};
+use hub_app::services::account_deletion::{is_deleted, DELETED_NAME, THEIR_ORGS};
+use hub_app::services::accounts;
 use hub_app::services::history::FieldChange;
 use hub_app::services::org_deletion;
 use hub_app::services::orgs::{members_of, OrgRole};
@@ -40,7 +42,7 @@ use hub_app::services::versions::{create_version, VersionInput};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::keys::{is_project_key, parse_issue_key};
 use hub_core::text::{slugify, truncate};
-use hub_core::{Id, LinkType, ProjectRole, Role, StatusCategory, TypeLevel, DEFAULT_PRIORITY};
+use hub_core::{Id, LinkType, ProjectRole, Role, StatusCategory, TypeLevel, User, DEFAULT_PRIORITY};
 use rayon::prelude::*;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -55,7 +57,7 @@ use crate::mapping::{self, clean_name, default_priority, default_type, fold, gue
 use crate::remote::{self, Fields, Missing, RemoteAttachment, RemoteHistory, RemoteIssue, RemoteSprint, RemoteType, RemoteUser, RemoteVersion};
 use crate::structure::{self, Kind, Remote};
 use crate::synced::{merge, note_conflict, note_conflicts, same_text, snapshot, split_files, Snapshot, Synced, FILES_HEADING};
-use crate::types::{JiraImportMode, JiraJobState, JiraJobStep, JiraMapping, JiraNote, JiraReport};
+use crate::types::{JiraImportMode, JiraJobState, JiraJobStep, JiraMapping, JiraNote, JiraReport, JiraUserMapping};
 use crate::write_back;
 
 pub(crate) const LABEL: &str = "Jira";
@@ -180,6 +182,71 @@ fn former_person(connection: &Connection, org_id: Id, account: &str, email: Opti
         (org_id, account, email),
         |row| row.get(0),
     )
+}
+
+/// The name of a person of Jira to write down here: Jira's own (`name`), unless they are `user_id`,
+/// whose account here was deleted.
+fn shown_name(connection: &Connection, user_id: Option<Id>, name: String) -> ApiResult<String> {
+    match user_id {
+        Some(user_id) if is_deleted(connection, user_id)? => Ok(DELETED_NAME.to_string()),
+        _ => Ok(name),
+    }
+}
+
+fn name_deleted(user: &mut JiraUserMapping) {
+    user.name = DELETED_NAME.to_string();
+    user.email = None;
+}
+
+/// `mapping` to write down for a project of `org_id`: without the name and address Jira gives for
+/// somebody whose account here was deleted.
+fn without_deleted(connection: &Connection, org_id: Id, mapping: &JiraMapping) -> ApiResult<JiraMapping> {
+    let deleted: Vec<String> = query_all(
+        connection,
+        "SELECT j.account FROM jira_user j JOIN user u ON u.id = j.user_id WHERE j.org_id = ?1 AND u.deleted_at IS NOT NULL",
+        [org_id],
+        |row| row.get(0),
+    )?;
+    let mut mapping = mapping.clone();
+    mapping.users.iter_mut().filter(|user| deleted.contains(&user.account)).for_each(name_deleted);
+
+    Ok(mapping)
+}
+
+/// Forgets what imports wrote down of `person`, whose account is being deleted: the name and address
+/// Jira gave for them, beside the account of Jira they were matched to, their name among those an
+/// import made accounts for, and what is said of an issue assigned to them that Jira did not take
+/// (`push`).
+pub fn forget_name(tx: &Tx, person: &User) -> ApiResult<()> {
+    tx.execute("UPDATE jira_user SET name = ?2 WHERE user_id = ?1", (person.id, DELETED_NAME))?;
+
+    let mappings: Vec<(Id, String)> = query_all(
+        tx,
+        "SELECT j.project_id, j.mapping FROM jira_project j
+         WHERE EXISTS (SELECT 1 FROM json_each(j.mapping, '$.users') u WHERE json_extract(u.value, '$.userId') = ?1)",
+        [person.id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+
+    for (project_id, mapping) in mappings {
+        let mut mapping: JiraMapping = serde_json::from_str(&mapping)?;
+        mapping.users.iter_mut().filter(|user| user.user_id == Some(person.id)).for_each(name_deleted);
+        tx.execute("UPDATE jira_project SET mapping = ?2 WHERE project_id = ?1", (project_id, serde_json::to_string(&mapping)?))?;
+    }
+
+    tx.execute(
+        &format!(
+            "UPDATE jira_job SET report = replace(report, json_quote(?2), json_quote(?3)) WHERE instr(report, json_quote(?2)) > 0 AND org_id IN ({THEIR_ORGS})"
+        ),
+        (person.id, &person.name, DELETED_NAME),
+    )?;
+    tx.execute(
+        "UPDATE jira_problem SET reason = ?2 || substr(reason, instr(reason, ?3))
+         WHERE subject = 'assignee' AND instr(reason, ?3) > 1 AND issue_id IN (SELECT id FROM issue WHERE assignee_id = ?1)",
+        (person.id, DELETED_NAME, " has no account in Jira that is known here"),
+    )?;
+
+    Ok(())
 }
 
 /// Runs the job on a thread of its own: it blocks on the network and may take long.
@@ -1516,7 +1583,7 @@ impl Importer {
         tx.execute(
             "INSERT INTO jira_project (project_id, remote_key, base_url, mapping) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (project_id) DO UPDATE SET remote_key = ?2, base_url = CASE WHEN ?3 = '' THEN base_url ELSE ?3 END, mapping = ?4",
-            (self.project_id, &structure.key, &self.base_url, serde_json::to_string(mapping)?),
+            (self.project_id, &structure.key, &self.base_url, serde_json::to_string(&without_deleted(tx, self.admin.org, mapping)?)?),
         )?;
 
         Ok(())
@@ -1574,7 +1641,7 @@ impl Importer {
             tx.execute(
                 "INSERT INTO jira_user (account, user_id, name, org_id) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (org_id, account) DO UPDATE SET user_id = ?2, name = ?3",
-                (&person.account, id, &person.name, org),
+                (&person.account, id, shown_name(tx, found, person.name.clone())?, org),
             )?;
         }
 
@@ -1601,6 +1668,11 @@ impl Importer {
         let mut created = Err(ApiError::internal("no address for a new account"));
 
         for email in addresses {
+            // One kept from new accounts counts as taken.
+            if accounts::is_barred(tx.app(), tx, &email)? {
+                continue;
+            }
+
             created = create_user(tx, self.admin.org, OrgRole::Member, &new(email));
 
             if created.is_ok() {
@@ -2698,7 +2770,7 @@ impl Importer {
                         let person = RemoteUser { account: account.clone(), name: name.clone().unwrap_or_else(|| account.clone()), email: None };
                         let id = self.user(tx, &person)?;
 
-                        Ok((Some(person.name), id.map(|id| id.to_string())))
+                        Ok((Some(shown_name(tx, id, person.name)?), id.map(|id| id.to_string())))
                     };
                     let (old, old_ref) = side(&item.from, &item.from_text)?;
                     let (new, new_ref) = side(&item.to, &item.to_text)?;

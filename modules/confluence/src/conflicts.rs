@@ -23,11 +23,12 @@
 //! conflicts with it.
 
 use hub_app::db::{query_all, query_one};
+use hub_app::services::account_deletion::{DELETED_NAME, THEIR_ORGS};
 use hub_app::services::audit::{self, Target};
 use hub_app::services::org_deletion;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::diff::{diff_lines, DiffLine};
-use hub_core::{AuditKind, Id};
+use hub_core::{AuditKind, Id, User};
 use hub_mod_wiki::store::{self, ImportedPage, SpaceRecord};
 use hub_mod_wiki::types::WikiPage;
 use rusqlite::Connection;
@@ -298,6 +299,21 @@ async fn keep_confluence(app: &App, user: &AuthUser, page_id: Id, shown: i64) ->
         })
     })
     .await
+}
+
+/// Puts `DELETED_NAME` where the history of a page says that `person`, whose account is being deleted,
+/// kept Confluence's version (`keep_confluence`). Only the name tells whose it is (`THEIR_ORGS`).
+pub fn forget_name(tx: &Tx, person: &User) -> ApiResult<()> {
+    let kept_by = |name: &str| format!(" from Confluence, kept by {name} in place of the edits made here");
+    tx.execute(
+        &format!(
+            "UPDATE wiki_revision SET message = replace(message, ?2, ?3) WHERE message LIKE 'Version %' AND instr(message, ?2) > 0
+             AND page_id IN (SELECT g.id FROM wiki_page g JOIN wiki_space s ON s.id = g.space_id WHERE s.org_id IN ({THEIR_ORGS}))"
+        ),
+        (person.id, kept_by(&person.name), kept_by(DELETED_NAME)),
+    )?;
+
+    Ok(())
 }
 
 /// Resolves the conflict of a page, for an owner of the organization the page is in, unless its

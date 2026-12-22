@@ -399,6 +399,42 @@ works again, but they sign in anew. Their organizations see on People and in the
 administrator suspended them, not why, and an organization left without an owner who can sign in stays
 so until then. The administrator suspends neither themselves nor another administrator.
 
+Anybody deletes their own account, on this instance as on any other: at the end of Settings →
+Profile, or on the page of an account in no organization, with their password. It goes at once and
+nobody brings it back. The dialog says first what becomes of each of their organizations:
+
+- one with another owner who can sign in stays, and so does what they did in it: issues, comments and
+  files are signed "Deleted account" from then on;
+- one nobody else can sign in to is deleted with the account. Nobody is left to take that back in its
+  seven days;
+- the last owner of an organization with other people, or of the first organization, and the last
+  administrator of the instance are refused, and are told whom to hand it to first. So is somebody whose
+  organization cannot go just now: while an import runs, say.
+
+What was theirs alone goes: the password, sessions, tokens, connected apps, runners, keys, the
+GitHub account they linked, and their own access to Atlassian, so that an organization reached
+through it, one they have left too, stops reading and writing Jira and Confluence until an owner
+connects it again. An API token for Jira or Confluence is theirs when it was entered beside the address
+their account has now; one entered beside an address they had before stays until an owner removes it, and
+so does one beside an address they never confirmed, in an organization they do not own. Runs and
+test jobs they asked for are called off. Somebody who cannot sign in, because they are suspended or
+in no organization any more, asks the administrator, who finds the account under Settings →
+Organizations and deletes it there; nobody deletes the account of somebody who can sign in.
+
+What your privacy policy should know about it: the name and the e-mail address of a deleted account stay
+in the audit logs of its organizations for up to a year, in the steps of agent runs for 90 days after a
+run ends, in archives of the organizations' data for a week, and in copies of the database
+([Backups](#backups)). The names of the person's runners, by default the names of their computers, stay on
+the runs and test jobs they did. A name the person had before they changed it stays where nothing but
+the name tells whose it was: in an agent's proposal to change an assignee, in the history of a page
+where they kept Confluence's version, and in the report of an import from Jira. An address that mail could not be delivered to stays on the list of
+those that are not written to. Of an account deleted while it is suspended the server keeps a digest
+of the address, made with the instance's key, so that nobody makes a new account with it:
+registering with it is refused as for an address in use, and where the instance sends e-mail,
+nothing is sent. An owner may still invite the address, which makes a suspended account; the
+administrator who restores that one opens the address again. What people and agents wrote, a name in
+a comment say, and what came from Jira, Confluence and GitHub is the organizations' and stays.
+
 Issue keys are unique only within an organization, so links that leave the application (mail,
 an agent's answer, a copied link) name the organization: `/issue/WEB-12?org=2`. Opened by an
 active member of that organization, the page switches to it first; opened by anybody else, the
@@ -609,6 +645,12 @@ after the start:
   since is not there.
 - **Deleted organizations** are back, without their files unless you put those back too. One whose week
   was running goes again as soon as it is over, which may be a minute after the start.
+- **Deleted accounts** are back, with the name, the address, the password and the keys they had, though
+  their people asked for them to go. The server's log names each one it deletes by its number, which stays
+  the same (`user 12 deleted their account`, `the administrator deleted account 12`), and so does
+  `SELECT id, deleted_at FROM user WHERE deleted_at IS NOT NULL` in the database you put away. Ask those
+  people to delete the account again, or suspend it and delete it for them; its address then stays closed
+  to new accounts. Addresses closed since are open again.
 - **Suspensions** are as they were then: an organization or an account suspended since works again, and
   one restored since is suspended. So write down which are suspended, and why (Settings →
   Organizations), before going back, and suspend them again afterwards. A version from before

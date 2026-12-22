@@ -1,5 +1,6 @@
 import type { AuditEntry } from '../bindings/AuditEntry.ts';
 import type { AuditKind } from '../bindings/AuditKind.ts';
+import { nameShown } from '../components/ui/avatar.tsx';
 import { formatDateTime, formatSize, t } from '../i18n/index.ts';
 
 /**
@@ -90,13 +91,13 @@ export const AUDIT_GROUPS: { value: string; label: string }[] = [
 
 /** What an entry says happened, in the reader's language. */
 export function auditSummary(entry: AuditEntry): string {
-  return t(AUDIT_KINDS[entry.kind] ?? entry.kind, { target: entry.targetLabel || '—' });
+  return t(AUDIT_KINDS[entry.kind] ?? entry.kind, { target: nameShown(entry.targetLabel) || '—' });
 }
 
 /** Who did it: a person, or a system, or the administrator of the instance. */
 export function auditActor(entry: AuditEntry): string {
   if (entry.actorName) {
-    return entry.actorName;
+    return nameShown(entry.actorName);
   }
 
   switch (entry.actorLabel) {
