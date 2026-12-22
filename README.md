@@ -145,6 +145,8 @@ The desktop app is built separately, from `apps/desktop`; see
 | `TEAM_HUB_WEB_DIR` | `web/dist` | The built interface |
 | `TEAM_HUB_LANDING` | on | The page about team-hub that a visitor who is not signed in sees at `/`, with the way to the sign-in and to the desktop app ([`landing/`](landing/README.md)). `off`: such a visitor gets the sign-in right away |
 | `TEAM_HUB_LANDING_DIR` | `landing` | Where that page is |
+| `TEAM_HUB_LEGAL_DIR` | none | A folder with your own `terms.html` and `privacy.html`, and `pl/terms.html` and `pl/privacy.html` in Polish; in a container, `-v ./legal:/legal:ro -e TEAM_HUB_LEGAL_DIR=/legal`. Each may be missing: a text in one language is shown in both, and one that is not there has no address and no link. They are served at `/terms`, `/privacy`, `/pl/terms` and `/pl/privacy`, linked from the signed-out screens and from Settings, and whoever makes an account accepts the terms (see [Signing up](#signing-up)). They are whole pages of HTML in UTF-8, served as they are under a policy that lets a browser run no inline script, use no inline style and load nothing from another address. The folder may bring one stylesheet, `style.css`: link it as `/legal-assets/style.css`, and write pages that read well without it. The server reads the folder once, when it starts: restart it to show a changed text. It does not start when the folder is missing or has none of the texts, or when one of them cannot be read, such as a symbolic link that leads out of the mounted folder. |
+| `TEAM_HUB_CONTACT` | none | Where people write to you: an e-mail address, or the `https://` address of a page; the server does not start with anything else. It is linked beside those texts, and shown to an organization's owners beside their storage quota. Everybody who opens the address of the instance can read it. |
 | `TEAM_HUB_SECRET_KEY` | generated into the data directory | 64 hex characters; encrypts stored integration tokens |
 | `TEAM_HUB_SETUP_TOKEN` | none | When set, creating the first account asks for it. Set it wherever the address is reachable by others before you have set the instance up. |
 | `TEAM_HUB_REGISTRATION` | `off` | `on` lets anybody who has the address create an account of their own from `/register` (at most 5 an hour from one address), and found an organization of their own (one per account, at most 3 a day from one address). A new account belongs to no organization: it founds one, as its owner, or asks to join one with its code, and sees nothing of any organization until it is in one. See [Signing up](#signing-up). |
@@ -208,6 +210,15 @@ carry none, so whoever has them only asks. One account founds one organization a
 `/register` asks first which of the two the person means: founding an organization, or joining one
 with a code or link, which it then asks for with the account. While registration is off, the page
 says so and leads to signing in.
+
+An instance with terms of its own (`terms.html` in `TEAM_HUB_LEGAL_DIR`) asks whoever makes an
+account to accept them. The sign-up page has a checkbox for it, with a link to the text, and
+`POST /api/register` without `"acceptTerms": true` answers `400 terms_not_accepted`, the same for
+every address and before the try is counted. An invitation that sets the password of an account
+takes the same (`POST /api/invitations/accept`), since that is how somebody invited gets theirs;
+whoever has an account already is asked nothing, and neither is somebody an owner made an account
+for with a typed password. The server does not record the acceptance, so keep the earlier versions
+of your terms yourself. The privacy policy is only linked.
 
 Somebody who opens an organization's link (`/join#<code>`) without an account creates one on that
 page, and the request to join goes out by itself once the account may ask: at once without e-mail,

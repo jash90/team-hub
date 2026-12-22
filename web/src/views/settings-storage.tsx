@@ -7,8 +7,10 @@ import type { E2eStorageDefaults } from '../bindings/E2eStorageDefaults.ts';
 import type { InstanceStorage } from '../bindings/InstanceStorage.ts';
 import type { OrgStorage } from '../bindings/OrgStorage.ts';
 import { bytesToGb, bytesToMb, changesQuota, gbToBytes, mbToBytes, optionalBytes, share } from '../bytes.ts';
+import { ContactLink } from '../components/legal.tsx';
 import { Button, ErrorNote, ProgressBar, SettingsCard, SkeletonRows, TableScroll, Tag, useBusy } from '../components/ui.tsx';
 import { formatDateTime, formatSize, t } from '../i18n/index.ts';
+import { legal } from '../legal.ts';
 import { useInstanceModules, type StorageColumn } from '../modules.ts';
 import { useRemote, useSession } from '../session.tsx';
 
@@ -32,6 +34,7 @@ export function OrgStorageCard() {
   const storage = useRemote(() => api.get<OrgStorage>('/api/org/storage'), []);
   const data = storage.data;
   const projects = useSession().moduleEnabled('e2e');
+  const { contact } = legal();
 
   return (
     <SettingsCard
@@ -44,6 +47,11 @@ export function OrgStorageCard() {
         <div className="form">
           <Usage storage={data} />
           {data.usedBytes >= data.quotaBytes && <p className="storage-full">{t('The quota is used up: new files are refused until some are deleted or the quota is raised.')}</p>}
+          {contact && (
+            <p className="storage-contact muted">
+              {t('Need more room? Write to')} <ContactLink contact={contact}>{contact}</ContactLink>
+            </p>
+          )}
         </div>
       )}
       {projects && <OwnProjectsStorage />}

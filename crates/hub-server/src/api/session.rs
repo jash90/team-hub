@@ -14,7 +14,7 @@ use hub_app::services::signup::{self, Registered, Registration};
 use hub_app::services::users::NewUser;
 use hub_app::services::{joining, limits, notifications, projects, users};
 use hub_app::{seed, ApiError, ApiResult, App, AuthUser};
-use hub_core::{ApiToken, Bootstrap, DemoLanguage, Id, Lobby, Role, User};
+use hub_core::{ApiToken, Bootstrap, DemoLanguage, Id, Legal, Lobby, Role, User};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -62,6 +62,11 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 setup_required,
                 setup_token_required: setup_required && app.config.setup_token.is_some(),
                 registration_open: limits::registration(connection, &app.config)? && !setup_required,
+                legal: Legal {
+                    terms: app.config.legal.terms.is_some(),
+                    privacy: app.config.legal.privacy.is_some(),
+                    contact: app.config.contact.clone(),
+                },
                 csrf: caller.csrf.clone(),
                 users: signed_in.map(|user| users::list_users(connection, user.org)).transpose()?.unwrap_or_default(),
                 former_users: signed_in.map(|user| users::former_members(connection, user.org)).transpose()?.unwrap_or_default(),
@@ -159,6 +164,9 @@ struct RegisterRequest {
     /// The code, or the link, of an organization to ask to join once the account is ready.
     #[serde(default, rename = "joinCode")]
     join_code: String,
+    /// The person accepts the terms of whoever runs the instance; needed while it has any.
+    #[serde(default, rename = "acceptTerms")]
+    accept_terms: bool,
 }
 
 /// Anybody creates an account of their own, in no organization until they found one or are let
@@ -171,6 +179,8 @@ struct RegisterRequest {
 /// With `joinCode`, the request to join that organization goes out by itself once the new account
 /// may ask (`signup::ask_pending`): at once without mail, otherwise when its address is confirmed.
 /// The answer is the same with a code or without, and whatever the code is.
+///
+/// While the instance has terms, nobody registers without `acceptTerms` (`signup::check_terms`).
 async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<RegisterRequest>) -> ApiResult<Response> {
     if !app.read(|connection| limits::registration(connection, &app.config))? {
         return Err(ApiError::new(
@@ -180,6 +190,9 @@ async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<
         ));
     }
 
+    // Before the attempt is counted and before the address is looked at: the refusal takes nothing
+    // from what the caller may still try, and says nothing about who has an account.
+    signup::check_terms(&app, request.accept_terms)?;
     app.signup_limits.count_registration(&client)?;
 
     // An account somebody added or imported without a password keeps its address: it is claimed

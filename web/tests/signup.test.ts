@@ -42,6 +42,12 @@ test('registering carries the code to join only for somebody who joins', () => {
   assert.deepEqual(registration(form, 'join', '  ', 'en'), { ...form, language: 'en' }, 'an empty code is no code');
 });
 
+test('registering says the terms are accepted only once they are', () => {
+  assert.deepEqual(registration(form, 'found', '', 'en', true), { ...form, language: 'en', acceptTerms: true });
+  assert.deepEqual(registration(form, 'join', 'abc123', 'en', true), { ...form, language: 'en', joinCode: 'abc123', acceptTerms: true });
+  assert.deepEqual(registration(form, 'found', '', 'en', false), { ...form, language: 'en' }, 'an instance without terms hears nothing of them');
+});
+
 test('the sign-up page says the instance takes no accounts, then asks how to start, then shows the form', () => {
   assert.equal(signUpStep(false, null), 'closed');
   assert.equal(signUpStep(false, 'join'), 'closed', 'a link to join opens no registration that is closed');
@@ -151,7 +157,7 @@ test('a confirmed address tells whether the request to join it registered with w
 });
 
 test('every phrase of the sign-up screens has its Polish', () => {
-  const files = ['../src/views/auth.tsx', '../src/views/lobby.tsx', '../src/views/settings-people.tsx'];
+  const files = ['../src/views/auth.tsx', '../src/components/legal.tsx', '../src/views/lobby.tsx', '../src/views/settings-people.tsx'];
   const phrases = files.flatMap((file) => [...readFileSync(new URL(file, import.meta.url), 'utf8').matchAll(/\bt\(\s*'((?:[^'\\]|\\.)*)'/g)].map((found) => found[1].replace(/\\'/g, "'")));
 
   assert.ok(phrases.length > 50, `${phrases.length} phrases read`);

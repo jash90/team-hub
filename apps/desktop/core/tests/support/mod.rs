@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_core::{
-    BoardMode, Bootstrap, Comment, Dashboard, Issue, IssueRow, IssueType, Notification, Project, ProjectSummary, Role, SearchResult, Status,
+    BoardMode, Bootstrap, Comment, Dashboard, Issue, IssueRow, IssueType, Legal, Notification, Project, ProjectSummary, Role, SearchResult, Status,
     StatusCategory, SubtaskTally, TypeLevel, User,
 };
 use hub_desktop_core::config::Paths;
@@ -470,6 +470,7 @@ async fn bootstrap(State(state): Shared, headers: HeaderMap) -> Response {
         setup_required: false,
         setup_token_required: false,
         registration_open: false,
+        legal: Legal::default(),
         user: signed_in.then(user),
         csrf: None,
         users: if signed_in { vec![user()] } else { Vec::new() },

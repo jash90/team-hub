@@ -193,6 +193,10 @@ struct AcceptRequest {
     /// with its session instead.
     #[serde(default)]
     password: String,
+    /// The person accepts the terms of whoever runs the instance; needed while it has any and the
+    /// invitation sets the account's password.
+    #[serde(default, rename = "acceptTerms")]
+    accept_terms: bool,
 }
 
 async fn accept(State(app): State<App>, caller: MaybeUser, headers: HeaderMap, Json(request): Json<AcceptRequest>) -> ApiResult<Response> {
@@ -201,9 +205,10 @@ async fn accept(State(app): State<App>, caller: MaybeUser, headers: HeaderMap, J
     let caller = caller.user.map(Account::Member).or(caller.newcomer.map(Account::Newcomer));
     // Whoever answers without a session is nobody yet: the link speaks for them.
     let actor = caller.as_ref().map_or_else(|| Actor::system("Invitation"), Account::actor);
+    let AcceptRequest { token, password, accept_terms } = request;
     let accepted = app
         .run(move |app| {
-            app.write(actor, |tx| match invitations::accept(tx, &request.token, &request.password, caller.as_ref(), session.as_deref())? {
+            app.write(actor, |tx| match invitations::accept(tx, &token, &password, accept_terms, caller.as_ref(), session.as_deref())? {
                 Accepted::SignedIn(id, session) => Ok((users::get_user(tx, id)?, Some(session), None)),
                 Accepted::Joined { user_id, csrf } => Ok((users::get_user(tx, user_id)?, None, csrf)),
             })

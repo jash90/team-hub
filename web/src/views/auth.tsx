@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { ApiError, api, errorMessage } from '../api.ts';
 import type { InvitationOffer } from '../bindings/InvitationOffer.ts';
 import type { User } from '../bindings/User.ts';
+import { AcceptTerms, LegalLinks } from '../components/legal.tsx';
 import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, SkeletonText, toast, useBusy } from '../components/ui.tsx';
 import { currentLanguage, setLanguage, t } from '../i18n/index.ts';
 import { navigate } from '../router.tsx';
@@ -25,6 +26,7 @@ export function AuthFrame({ title, lead, children }: { title: string; lead: stri
         <button type="button" className="link-button auth-language" onClick={() => setLanguage(currentLanguage() === 'pl' ? 'en' : 'pl')}>
           {currentLanguage() === 'pl' ? 'English' : 'Polski'}
         </button>
+        <LegalLinks />
       </div>
     </div>
   );
@@ -135,6 +137,7 @@ export function RegisterView({
   const [intent, setIntent] = useState<Intent | null>(code ? 'join' : null);
   const [form, setForm] = useState({ name: '', email: '', password: '' });
   const [typedCode, setTypedCode] = useState('');
+  const [accepted, setAccepted] = useState(false);
   const [mailedTo, setMailedTo] = useState<string | null>(null);
   const [busy, run] = useBusy();
   const step = signUpStep(open, intent);
@@ -142,7 +145,7 @@ export function RegisterView({
   function submit(event: FormEvent): void {
     event.preventDefault();
     void run(async () => {
-      const sent = registration(form, intent ?? 'found', code || typedCode, currentLanguage());
+      const sent = registration(form, intent ?? 'found', code || typedCode, currentLanguage(), accepted);
       const answer = await api.post<{ confirmationSent?: boolean }>('/api/register', sent);
 
       if (answer.confirmationSent) {
@@ -235,6 +238,7 @@ export function RegisterView({
             <input className="input" required value={typedCode} onChange={(event) => setTypedCode(event.target.value)} autoComplete="off" />
           </Field>
         )}
+        <AcceptTerms accepted={accepted} onChange={setAccepted} />
         <Button variant="primary" type="submit" disabled={busy}>
           {busy ? t('Creating the account…') : t('Create account')}
         </Button>
@@ -266,6 +270,7 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
   const [offer, setOffer] = useState<InvitationOffer | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [password, setPassword] = useState('');
+  const [accepted, setAccepted] = useState(false);
   const [busy, run] = useBusy();
 
   // Asked again once somebody signs in on this page: the invitation is then theirs to accept.
@@ -291,7 +296,7 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
   function submit(event: FormEvent): void {
     event.preventDefault();
     void run(async () => {
-      await api.post('/api/invitations/accept', { token, password });
+      await api.post('/api/invitations/accept', { token, password, ...(accepted && { acceptTerms: true }) });
       // Everything on the page belonged to whoever was signed in before.
       window.location.replace('/');
     });
@@ -387,6 +392,8 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
         <Field label={t('Password')} hint={t('At least 8 characters')}>
           <input className="input" type="password" autoFocus required minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" />
         </Field>
+        {/* Setting a new password makes no account: whoever has one is asked nothing. */}
+        {!reset && <AcceptTerms accepted={accepted} onChange={setAccepted} />}
         <Button variant="primary" type="submit" disabled={busy}>
           {reset ? t('Set a new password') : t('Set a password and come in')}
         </Button>

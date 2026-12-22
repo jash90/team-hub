@@ -106,6 +106,12 @@ export const pl: Record<string, string> = {
   'From then on you sign in with this e-mail address and password.': 'Od tej pory logujesz się tym adresem e-mail i hasłem.',
   'Creating the account…': 'Zakładam konto…',
   'Already have an account?': 'Masz już konto?',
+  Terms: 'Regulamin',
+  'Privacy policy': 'Polityka prywatności',
+  Contact: 'Kontakt',
+  'I accept the': 'Akceptuję',
+  terms: 'regulamin',
+  'How your data is handled:': 'Jak przetwarzamy Twoje dane:',
 
   // issue view
   'People watching get notified about changes': 'Obserwujący dostają powiadomienia o zmianach',
@@ -721,6 +727,7 @@ export const pl: Record<string, string> = {
   '{used} of {quota}': '{used} z {quota}',
   'Attachments and the files of test runs count. Once the quota is used up, new files are refused; nothing is deleted to make room. Old test recordings go after 30 days. The instance’s operator can change the quota.':
     'Liczą się załączniki i pliki przebiegów testów. Gdy limit się wyczerpie, nowe pliki są odrzucane; nic nie jest usuwane, by zrobić miejsce. Stare nagrania testów znikają po 30 dniach. Limit może zmienić operator instancji.',
+  'Need more room? Write to': 'Potrzebujesz więcej miejsca? Napisz na adres',
   'The quota is used up: new files are refused until some are deleted or the quota is raised.':
     'Limit jest wyczerpany: nowe pliki są odrzucane, dopóki część nie zostanie usunięta albo limit nie zostanie podniesiony.',
   'What each organization’s files take, and its quota; an organization its owners asked to delete says when it goes. A lower quota deletes nothing: the organization’s uploads are refused until enough is gone. When the disk has less free than the room kept for the database, every upload is refused.':

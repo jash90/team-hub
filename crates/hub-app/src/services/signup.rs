@@ -199,6 +199,17 @@ impl SignupLimits {
     }
 }
 
+/// Refuses an account to somebody who has not accepted the terms of whoever runs the instance
+/// (`TEAM_HUB_LEGAL_DIR`, TEAM-169): on registering, and on answering an invitation that sets the
+/// password of an account nobody can sign in to. An instance without terms asks nobody.
+pub fn check_terms(app: &App, accepted: bool) -> ApiResult<()> {
+    if app.config.legal.terms.is_some() && !accepted {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "terms_not_accepted", "Accept the terms to create an account"));
+    }
+
+    Ok(())
+}
+
 /// What somebody types to register.
 pub struct Registration {
     pub name: String,
@@ -222,7 +233,7 @@ pub enum Registered {
 }
 
 /// Registers an account in no organization (see the module). The caller has checked that the
-/// instance takes new accounts and counted the attempt.
+/// instance takes new accounts and that its terms are accepted, and counted the attempt.
 pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
     let name = users::clean_name(&input.name)?;
     let email = users::clean_email(&input.email)?;

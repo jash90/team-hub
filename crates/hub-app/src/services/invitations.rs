@@ -866,7 +866,17 @@ pub enum Accepted {
 /// with it. An invitation for an account that can sign in, a newcomer's in no organization yet
 /// included, takes the session of that account (`caller`, with the token of its browser session):
 /// it adds the membership in the organization that invited them and nothing else.
-pub fn accept(tx: &Tx, token: &str, password: &str, caller: Option<&Account>, session_token: Option<&str>) -> ApiResult<Accepted> {
+///
+/// An invitation that sets a password gives somebody an account to sign in to, so it takes
+/// accepting the terms of whoever runs the instance (`accepts_terms`), as registering does.
+pub fn accept(
+    tx: &Tx,
+    token: &str,
+    password: &str,
+    accepts_terms: bool,
+    caller: Option<&Account>,
+    session_token: Option<&str>,
+) -> ApiResult<Accepted> {
     match find(tx, token)? {
         Link::Password { user_id, email, .. } => {
             set_password(tx, None, user_id, &email, password, true)?;
@@ -931,6 +941,7 @@ pub fn accept(tx: &Tx, token: &str, password: &str, caller: Option<&Account>, se
                 return Err(no_invitation());
             }
 
+            signup::check_terms(tx.app(), accepts_terms)?;
             set_password(tx, Some(org_id), user_id, &email, password, mailed)?;
             join(tx, org_id, user_id, role)?;
 
