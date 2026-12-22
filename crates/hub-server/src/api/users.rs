@@ -1,10 +1,13 @@
 //! People.
 
 use axum::extract::{Path, State};
+use axum::http::header::SET_COOKIE;
 use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use hub_app::client::ClientIp;
+use hub_app::services::account_deletion;
 use hub_app::services::audit::Target;
 use hub_app::services::invitations::{self, AddressInput, Delivery};
 use hub_app::services::membership;
@@ -13,8 +16,8 @@ use hub_app::services::orgs;
 use hub_app::services::signup;
 use hub_app::services::users::{self, NewUser, UserPatch};
 use hub_app::auth::{Account, EvenFrozen};
-use hub_app::{auth, ApiError, App, AuthUser};
-use hub_core::{AuditKind, Id, OrgRole, Role, User};
+use hub_app::{auth, ApiError, ApiResult, App, AuthUser};
+use hub_core::{AccountDeletion, AuditKind, Id, OrgRole, Role, User};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -25,6 +28,7 @@ pub fn routes() -> Router<App> {
         .route("/users", get(list_users).post(create_user))
         .route("/users/{id}", patch(update_user))
         .route("/me", patch(update_me))
+        .route("/me/deletion", get(deletion_plan).post(delete_me))
         .route("/users/{id}/membership", delete(remove_member))
         .route("/org/leave", post(leave))
 }
@@ -86,7 +90,7 @@ async fn create_user(State(app): State<App>, user: AuthUser, client: ClientIp, J
             return Err(ApiError::forbidden("In this organization people set their own password: leave it empty, and the invitation mailed to them sets it"));
         }
 
-        if invites_only || app.read(|connection| invitations::belongs_to_a_stranger(connection, user.org, &person.new.email))? {
+        if invites_only || app.read(|connection| invitations::belongs_to_a_stranger(app, connection, user.org, &person.new.email))? {
             let input = AddressInput { name: person.new.name.clone(), email: person.new.email.clone(), org_role: Some(org_role), language: person.language.clone() };
 
             // There the message must go out: without it the owner would get the link to hand over,
@@ -198,6 +202,29 @@ async fn update_me(State(app): State<App>, caller: Account, client: ClientIp, he
     })
     .await
     .map(Json)
+}
+
+/// What deleting the caller's account does to each of their organizations, and what refuses it for now
+/// (`account_deletion::plan`).
+async fn deletion_plan(State(app): State<App>, caller: Account) -> Reply<AccountDeletion> {
+    app.run(move |app| app.read(|connection| account_deletion::own_plan(app, connection, &caller))).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct DeletionRequest {
+    #[serde(default)]
+    password: String,
+    /// The organizations the caller read would go with the account; another one refuses it.
+    #[serde(default)]
+    organizations: Vec<Id>,
+}
+
+/// The caller deletes their account (`account_deletion::delete_own`), a newcomer in no organization too,
+/// and one whose organization can only be read. The browser is signed out with it.
+async fn delete_me(State(app): State<App>, caller: Account, client: ClientIp, Json(request): Json<DeletionRequest>) -> ApiResult<Response> {
+    app.run_blocking(move |app| account_deletion::delete_own(app, &caller, &request.password, &request.organizations, &client)).await?;
+
+    Ok(([(SET_COOKIE, auth::clear_session_cookie())], OK).into_response())
 }
 
 /// An owner takes somebody out of their organization. The account stays, and so do the person's

@@ -26,11 +26,11 @@ use hub_app::db::query_all;
 use hub_app::services::issues::{issue_access, row_by_id};
 use hub_app::services::org_deletion;
 use hub_app::services::retention::{self, Removed};
-use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, ProjectRepository, QueryScope, ToolSpec};
+use hub_app::{AfterDeletion, ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, ProjectRepository, QueryScope, ToolSpec, Tx};
 use hub_app::services::exports::{OrgTable, ORG_PROJECTS};
 use hub_core::dev::DriftKind;
 use hub_core::query::{Clause, ClauseOp, QueryFieldInfo, QueryValue};
-use hub_core::{DemoLanguage, Id, IssueRow};
+use hub_core::{DemoLanguage, Id, IssueRow, User};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -226,6 +226,12 @@ impl Module for GithubModule {
         removed.push(Removed::rows("GitHub installations", installations.len() as u64));
 
         Ok(removed)
+    }
+
+    /// The GitHub account they linked, whose grant GitHub is asked to end afterwards, and a trip there
+    /// they started. An installation they claimed stays the organization's.
+    fn account_deleting(&self, tx: &Tx, person: &User) -> ApiResult<Option<AfterDeletion>> {
+        link::account_deleting(tx, person.id)
     }
 
     fn routes(&self) -> Option<Router<App>> {

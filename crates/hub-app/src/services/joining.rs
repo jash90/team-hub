@@ -20,7 +20,7 @@ use crate::client::{ClientIp, Limiter};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
-use crate::services::{notifications, orgs, outbox, signup};
+use crate::services::{accounts, notifications, orgs, outbox, signup};
 
 /// How many requests one person may have waiting at a time, in all organizations together.
 pub const MAX_WAITING: i64 = 5;
@@ -124,6 +124,8 @@ pub fn new_join_code(connection: &Connection, actor: &Actor, org_id: Id) -> ApiR
 /// somebody else's.
 pub fn ask(tx: &Tx, caller: &Account, code: &str) -> ApiResult<()> {
     in_person(caller)?;
+    // It may have been suspended or deleted since the request came in: nobody would be let in.
+    accounts::refuse_work(tx, caller.id())?;
     signup::require_confirmed(tx, caller.id())?;
 
     let waiting: i64 = tx.query_row("SELECT count(*) FROM org_join_request WHERE user_id = ?1 AND decision IS NULL", [caller.id()], |row| row.get(0))?;

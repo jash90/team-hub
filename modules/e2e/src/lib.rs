@@ -46,10 +46,10 @@ use hub_app::db::{query_all, query_one};
 use hub_app::services::issues::{issue_access, row_by_id};
 use hub_app::services::org_deletion;
 use hub_app::services::retention::{self, Removed};
-use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, QueryScope, ToolSpec, Tx};
+use hub_app::{AfterDeletion, ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, QueryScope, ToolSpec, Tx};
 use hub_app::services::exports::{OrgTable, ORG_PROJECTS};
 use hub_core::query::{Clause, ClauseOp, QueryFieldInfo, QueryValue};
-use hub_core::{DemoLanguage, Id, IssueRow};
+use hub_core::{DemoLanguage, Id, IssueRow, User};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -265,6 +265,16 @@ impl Module for E2eModule {
         tx.execute("DELETE FROM e2e_runner WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
 
         Ok(())
+    }
+
+    /// The jobs they asked for that are not over yet: no runner would take one. The log of a job
+    /// whose recording they sent later does not name them any more; the name of a runner they had
+    /// stays on what it did, as after they leave.
+    fn account_deleting(&self, tx: &Tx, person: &User) -> ApiResult<Option<AfterDeletion>> {
+        jobs::call_off_all(tx, person.id)?;
+        jobs::forget_sender(tx, person.id)?;
+
+        Ok(None)
     }
 
     /// Its secrets and the passwords of its test accounts go with it (deleting an organization

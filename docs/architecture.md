@@ -281,6 +281,40 @@ withdrawn by the person. An organization whose only owner is suspended has none 
 operator is shown which ones before suspending. The operator's own account and another operator's are
 refused.
 
+### A deleted account
+
+A person deletes their own account (Settings → Profile, or the lobby; `GET /api/me/deletion` for the
+plan and `POST /api/me/deletion` `{ password, organizations }`, in the browser alone;
+`crates/hub-app/src/services/account_deletion.rs`). The plan says of each organization that the
+person leaves it, that it is deleted with the account, or why the account cannot go yet, with the
+reasons `org_deletion::request` would give. The request names the organizations the person read
+would go; when they are others by then, it is refused and nothing changes. Somebody who can sign in
+nowhere asks the operator (`POST /api/admin/accounts/delete` `{ email, organizations }`), who is
+refused for anybody who can. An operator could suspend somebody first: each of the person's
+organizations reads that in its log.
+
+The row of `user` stays, emptied (`deleted_at`, no password, inactive, "Deleted account", an address
+in `deleted.invalid`, which `users::clean_email` refuses to everybody): issues, comments, tasks,
+runs and jobs point at it, and SQLite would give its number to somebody else. An organization that
+goes with the account waits its week like any other. What the core wrote with the name in it is
+written again without it, found by the ids beside it (the history of assignees, other people's
+notifications, a task's last failure), and each module does the same (`Module::account_deleting`),
+which also calls off runs and jobs that are not over. Where nothing but the name tells whose it is (an
+agent's proposal to change an assignee, a page's history, an import's report), it is looked for in the
+person's organizations alone, present and former (`account_deletion::THEIR_ORGS`), so that somebody of
+the same name elsewhere keeps it. The names of their runners stay on what those did. The organization's log keeps the name until
+its entries go, a year later; the entry of the deletion itself has "Deleted account" already. The
+live event is `member.suspension`, so that open pages load the people again.
+
+The connection of an organization to Atlassian that the person made, and an API token for Jira or
+Confluence entered beside their address (`atlassian::tokens_of`), act there as the person, and go, from
+organizations they left before too: the plan says when one that it does not list is among them. While
+the instance sends mail, an address the account has not confirmed counts only in the organizations it
+owns, or anybody could take the token of an organization they were in by giving their account the
+address it uses. The address of an account deleted while it is
+suspended leaves a keyed digest (`user.barred_address`): it is not registered again, nor taken by
+another account, and an invitation to it makes an account that is suspended from the start.
+
 ### An organization's archive
 
 An owner downloads an archive of everything the organization keeps (Settings → Organization →
@@ -337,7 +371,7 @@ marked failed when it starts again, and one still being made after a day by the 
   people it has, and the names and e-mail addresses of its owners and of nobody else in it
   (Settings → Organizations, `GET /api/admin/organizations`), so that there is somebody to write
   to, and suspends it or restores it there (above). An account they find by its exact address alone,
-  to suspend it, and see its name and organizations only when it owns one; there is no list of
+  to suspend it, or to delete it for somebody who cannot sign in, and see its name and organizations only when it owns one; there is no list of
   accounts, but for the suspended ones. The operator also sees the name and storage use of
   every organization and sets its quota (Settings → Storage), and the key, name, storage use and limits
   of each of its projects, and limits what costs (Settings → Limits, `services::limits`,

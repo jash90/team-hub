@@ -3,9 +3,11 @@ import { useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import type { InstanceAccount } from '../bindings/InstanceAccount.ts';
 import type { InstanceOrganization } from '../bindings/InstanceOrganization.ts';
+import { AccountDeletionPlan, goingWith, isRefused } from '../components/delete-account.tsx';
 import { FIRST_ORG } from '../components/org-deletion.tsx';
 import { Button, Dialog, ErrorNote, Field, SettingsCard, SkeletonRows, Tag, useBusy } from '../components/ui.tsx';
 import { countOf, formatDate, formatDateTime, formatSize, t } from '../i18n/index.ts';
+import { translateServer } from '../i18n/server.ts';
 import { useRemote } from '../session.tsx';
 
 /** The longest reason the server takes (`services::suspension`). */
@@ -183,6 +185,7 @@ export function InstanceAccountsCard() {
   // `null` when nobody has the address; nothing until it is looked for.
   const [found, setFound] = useState<InstanceAccount | null | undefined>(undefined);
   const [asked, setAsked] = useState<InstanceAccount | null>(null);
+  const [deleting, setDeleting] = useState<InstanceAccount | null>(null);
   const [busy, run] = useBusy();
 
   function find(event: FormEvent): void {
@@ -221,32 +224,36 @@ export function InstanceAccountsCard() {
       </form>
       <div role="status">
         {found === null && <p className="muted">{t('No account has this address.')}</p>}
-        {found && <AccountsTable accounts={[found]} onAsk={setAsked} />}
+        {found && <AccountsTable accounts={[found]} onAsk={setAsked} onDelete={setDeleting} />}
       </div>
       <h3 className="settings-subhead">{t('Suspended accounts')}</h3>
       {suspended.error && !suspended.data && <ErrorNote message={suspended.error} />}
       {!suspended.data && !suspended.error && <SkeletonRows rows={2} />}
       {suspended.data?.length === 0 && <p className="muted">{t('No account is suspended.')}</p>}
-      {suspended.data && suspended.data.length > 0 && <AccountsTable accounts={suspended.data} onAsk={setAsked} />}
+      {suspended.data && suspended.data.length > 0 && <AccountsTable accounts={suspended.data} onAsk={setAsked} onDelete={setDeleting} />}
       {asked && (asked.suspension ? <RestoreAccountDialog account={asked} onClose={() => setAsked(null)} onDone={done} /> : <SuspendAccountDialog account={asked} onClose={() => setAsked(null)} onDone={done} />)}
+      {deleting && <DeleteForPersonDialog account={deleting} onClose={() => setDeleting(null)} onDone={done} />}
     </SettingsCard>
   );
 }
 
-function AccountsTable({ accounts, onAsk }: { accounts: InstanceAccount[]; onAsk: (account: InstanceAccount) => void }) {
+function AccountsTable({ accounts, onAsk, onDelete }: { accounts: InstanceAccount[]; onAsk: (account: InstanceAccount) => void; onDelete: (account: InstanceAccount) => void }) {
   return (
     <table className="table table-plain people-table">
       <tbody>
         {accounts.map((account) => (
-          <AccountRow key={account.id} account={account} onAsk={() => onAsk(account)} />
+          <AccountRow key={account.id} account={account} onAsk={() => onAsk(account)} onDelete={() => onDelete(account)} />
         ))}
       </tbody>
     </table>
   );
 }
 
-/** One account of the card, with the button that asks to suspend it, or to restore it. */
-export function AccountRow({ account, onAsk }: { account: InstanceAccount; onAsk: () => void }) {
+/**
+ * One account of the card, with the button that asks to suspend it, or to restore it, and to delete one
+ * whose person cannot sign in to do it (TEAM-184).
+ */
+export function AccountRow({ account, onAsk, onDelete }: { account: InstanceAccount; onAsk: () => void; onDelete: () => void }) {
   const { suspension, owned } = account;
 
   return (
@@ -267,7 +274,7 @@ export function AccountRow({ account, onAsk }: { account: InstanceAccount; onAsk
         {suspension && (
           <>
             <br />
-            <span className="muted">{t('Reason: {reason}', { reason: suspension.reason })}</span>
+            <span className="muted">{t('Reason: {reason}', { reason: translateServer(suspension.reason) })}</span>
           </>
         )}
         {account.operator && (
@@ -281,6 +288,11 @@ export function AccountRow({ account, onAsk }: { account: InstanceAccount; onAsk
         {!account.operator && (
           <Button size="sm" variant={suspension ? 'default' : 'danger'} onClick={onAsk}>
             {suspension ? t('Restore') : t('Suspend')}
+          </Button>
+        )}
+        {account.deletion && (
+          <Button size="sm" variant="danger" onClick={onDelete}>
+            {t('Delete')}
           </Button>
         )}
       </td>
@@ -384,6 +396,59 @@ function RestoreAccountDialog({ account, onClose, onDone }: { account: InstanceA
         <p>{t('The person can sign in again with the password they had. Their API tokens, connected apps and runners work again, and what waited goes on by itself.')}</p>
         <p>{t('If somebody else got into the account, have the person set a new password right away with “Forgot your password?” on the sign-in page: that revokes the tokens and disconnects the apps. Changing the password in the profile does not.')}</p>
       </div>
+    </Dialog>
+  );
+}
+
+/**
+ * Deletes the account of somebody who cannot sign in, when they have asked for it (TEAM-184): the
+ * address has to be typed, as nobody takes this back.
+ */
+export function DeleteForPersonDialog({ account, onClose, onDone }: { account: InstanceAccount; onClose: () => void; onDone: () => void }) {
+  const [typed, setTyped] = useState('');
+  const [busy, run] = useBusy();
+  const plan = account.deletion!;
+  const refused = isRefused(plan);
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+
+    void run(async () => {
+      await api.post('/api/admin/accounts/delete', { email: typed, organizations: goingWith(plan).map((organization) => organization.id) });
+      onClose();
+      onDone();
+    }, t('Account deleted'));
+  }
+
+  return (
+    <Dialog
+      title={t('Delete the account?')}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{refused ? t('Close') : t('Cancel')}</Button>
+          {!refused && (
+            <Button variant="danger" type="submit" form="delete-for-person" disabled={busy || typed.trim().toLowerCase() !== account.email.toLowerCase()}>
+              {t('Delete account')}
+            </Button>
+          )}
+        </>
+      }
+    >
+      <form id="delete-for-person" className="form" onSubmit={submit}>
+        <AccountName account={account} />
+        <p>{t('Delete it only when its person has asked you to: they cannot sign in to do it themselves. It goes at once, and nobody can bring it back. What the person did in organizations that stay remains there, signed “Deleted account”.')}</p>
+        {refused && <p>{t('This account cannot be deleted yet. Restore it, so that its person can settle this first:')}</p>}
+        <AccountDeletionPlan plan={plan} />
+        {account.suspension && !refused && (
+          <p className="muted">{t('The account is suspended, so its address stays closed to new accounts here. Only a digest of it is kept.')}</p>
+        )}
+        {!refused && (
+          <Field label={t('Type {key} to confirm', { key: account.email })}>
+            <input className="input" autoComplete="off" value={typed} onChange={(event) => setTyped(event.target.value)} />
+          </Field>
+        )}
+      </form>
     </Dialog>
   );
 }

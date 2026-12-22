@@ -14,6 +14,7 @@ use axum::{Json, Router};
 use chrono::{Duration, Utc};
 use http_body_util::BodyExt;
 use hub_app::access::project_access;
+use hub_app::services::account_deletion;
 use hub_app::services::issues::{create_issue, issue_access, issue_detail, update_issue};
 use hub_app::services::overview::dashboard;
 use hub_app::services::personal_keys;
@@ -2320,6 +2321,36 @@ async fn a_proposal_that_can_no_longer_be_applied_fails_with_the_reason_and_chan
     );
     assert_eq!(decided["run"]["state"], "running", "back with its runner");
     assert!(texts(&decided["events"]).last().is_some_and(|text| text.starts_with("Could not apply changes to the issue's fields")));
+}
+
+/// Somebody whose account is deleted (TEAM-184) is named no more by what agents proposed about who an
+/// issue is assigned to, nor by why one of these could not be applied.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_proposals_of_an_agent_do_not_name_somebody_whose_account_was_deleted() {
+    let world = world();
+    let (vera, _) = person(&world.app, "Vera Leaving", "vera@example.com", Role::Member);
+    let issue_id = world.app.read(|connection| Ok(connection.query_row("SELECT id FROM issue WHERE key = 'WEB-1'", [], |row| row.get(0))?)).unwrap();
+    world
+        .app
+        .write(world.admin.actor(), |tx| update_issue(tx, issue_id, &IssuePatch { assignee_id: Some(Some(vera.id)), ..Default::default() }))
+        .expect("assigned to her");
+    let id = held_run(&world, "WEB-1").await;
+    let path = format!("/runs/{id}/proposals");
+    let propose = |payload: Value| world.post(&path, json!({ "kind": "update_fields", "payload": payload }));
+    propose(json!({ "assignee": null })).await;
+    let hers = propose(json!({ "assignee": "vera@example.com", "summary": "Login fails" })).await;
+
+    // Out of the organization, she is none of those an issue can be given to; the answer lists who is.
+    world.app.db.write(|tx| Ok(tx.execute("DELETE FROM org_member WHERE user_id = ?1", [vera.id])?)).unwrap();
+    let decided = world.decide(&hers, json!({ "approve": true })).await;
+    let note = decided["proposals"][1]["note"].as_str().unwrap_or_default();
+    assert!(note.starts_with("Unknown person \"Vera Leaving\" (valid: "), "{decided}");
+
+    world.app.db.write(|tx| Ok(tx.execute("INSERT INTO org_former_member (org_id, user_id, left_at) VALUES (1, ?1, '2026-01-01')", [vera.id])?)).unwrap();
+    account_deletion::delete_for(&world.app, "vera@example.com", &[]).expect("she is in no organization, so the administrator deletes it");
+    let stored = world.text("SELECT group_concat(payload || preview || coalesce(note, ''), ' ') FROM agent_proposal").unwrap();
+    assert!(!stored.contains("Vera"), "{stored}");
+    assert!(stored.contains(r#""before":"Deleted account""#) && stored.contains("Unknown person \"Deleted account\" (valid: "), "{stored}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

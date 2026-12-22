@@ -25,25 +25,37 @@
 //!
 //! The administrator's own account is never suspended, nor another administrator's, so one who can
 //! sign in always remains.
+//!
+//! A deleted account (`account_deletion`) is inactive too, and is none of these: it is neither found nor
+//! listed here, nor restored. One deleted while it was suspended keeps its address from new accounts,
+//! which would otherwise have been the way around the suspension: a keyed digest of it stays
+//! (`user.barred_address`), good for nothing but telling whether an address is that one. Nobody
+//! registers with it nor changes theirs to it, and is told that somebody uses it. An invitation to it
+//! goes out as to any other, and the account it makes is suspended from the start (`pass_bar_on`):
+//! restoring that one is how the administrator opens the address again.
 
-use hub_core::{AccountSuspension, AuditKind, Id, InstanceAccount, OwnedOrganization};
+use hmac::{Hmac, Mac};
+use hub_core::{AccountDeletionOutcome, AccountSuspension, AuditKind, Id, InstanceAccount, OwnedOrganization};
 use rusqlite::Connection;
 use serde_json::json;
+use sha2::Sha256;
 
 use crate::app::{Actor, App, Tx};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
 use crate::services::users::clean_email;
-use crate::services::{invitations, joining, orgs, signup, suspension};
+use crate::services::{account_deletion, invitations, joining, orgs, signup, suspension};
 
-/// The event that tells an organization that one of its people was suspended or restored: the pages
-/// load its people again, and the person's own live streams end with it.
+/// The event that tells an organization that one of its people was suspended or restored, or deleted
+/// their account: the pages load its people again, and the person's own live streams end with it.
 pub const CHANGED: &str = "member.suspension";
+/// Why an account made for an address kept from new accounts is suspended (`pass_bar_on`).
+const BARRED: &str = "An account with this address was deleted while it was suspended";
 
 /// Whether the account of `user_id` is suspended.
 pub fn is_suspended(connection: &Connection, user_id: Id) -> ApiResult<bool> {
-    Ok(query_one(connection, "SELECT active = 0 FROM user WHERE id = ?1", [user_id], |row| row.get(0))?.unwrap_or(false))
+    Ok(query_one(connection, "SELECT active = 0 AND deleted_at IS NULL FROM user WHERE id = ?1", [user_id], |row| row.get(0))?.unwrap_or(false))
 }
 
 /// Refuses an owner what would let one of their people, `user_id`, back in while the account is
@@ -57,30 +69,64 @@ pub fn refuse_if_suspended(connection: &Connection, user_id: Id) -> ApiResult<()
 }
 
 /// Refuses to go on with work that `user_id` started and that outlasts the request they started it
-/// with, once their account is suspended.
+/// with, once their account is suspended or deleted.
 pub fn refuse_work(connection: &Connection, user_id: Id) -> ApiResult<()> {
     if is_suspended(connection, user_id)? {
         return Err(ApiError::conflict("The administrator of this instance suspended the account of whoever started this"));
+    }
+
+    if account_deletion::is_deleted(connection, user_id)? {
+        return Err(ApiError::conflict("The account of whoever started this has been deleted"));
+    }
+
+    Ok(())
+}
+
+/// What is kept of `email`, the address of a suspended account that is deleted: its digest under a key
+/// derived from the instance's, so that a copy of the database alone does not tell whether an address
+/// somebody guesses is it.
+pub(crate) fn barred_digest(app: &App, email: &str) -> String {
+    let keyed = |key: &[u8]| Hmac::<Sha256>::new_from_slice(key).expect("any key length");
+    let mut derive = keyed(&app.config.secret_key);
+    derive.update(b"team-hub barred address");
+    let mut digest = keyed(&derive.finalize().into_bytes());
+    digest.update(email.trim().to_lowercase().as_bytes());
+
+    hex::encode(digest.finalize().into_bytes())
+}
+
+/// Whether `email` is kept from new accounts: its account was deleted while it was suspended.
+pub fn is_barred(app: &App, connection: &Connection, email: &str) -> ApiResult<bool> {
+    Ok(query_one(connection, "SELECT 1 FROM user WHERE barred_address = ?1", [barred_digest(app, email)], |row| row.get::<_, i64>(0))?.is_some())
+}
+
+/// Suspends the account `user_id`, just made for an invitation to `email`, when that address is kept
+/// from new accounts: from now on the account keeps it.
+pub(crate) fn pass_bar_on(tx: &Tx, email: &str, user_id: Id) -> ApiResult<()> {
+    let barred = tx.execute("UPDATE user SET barred_address = NULL WHERE barred_address = ?1", [barred_digest(tx.app(), email)])?;
+
+    if barred > 0 {
+        tx.execute("UPDATE user SET active = 0, suspended_at = ?1, suspension_reason = ?2 WHERE id = ?3", (&tx.now, BARRED, user_id))?;
     }
 
     Ok(())
 }
 
 /// The account `email` belongs to, if one has it.
-pub fn find(connection: &Connection, email: &str) -> ApiResult<Option<InstanceAccount>> {
-    Ok(accounts(connection, "u.email = ?1", [clean_email(email)?])?.pop())
+pub fn find(app: &App, connection: &Connection, email: &str) -> ApiResult<Option<InstanceAccount>> {
+    Ok(accounts(app, connection, "u.email = ?1", [clean_email(email)?])?.pop())
 }
 
 /// The suspended accounts, the last one suspended first.
-pub fn suspended(connection: &Connection) -> ApiResult<Vec<InstanceAccount>> {
-    accounts(connection, "u.active = 0 ORDER BY u.suspended_at DESC, u.id", [])
+pub fn suspended(app: &App, connection: &Connection) -> ApiResult<Vec<InstanceAccount>> {
+    accounts(app, connection, "u.active = 0 ORDER BY u.suspended_at DESC, u.id", [])
 }
 
-/// The accounts `u` that `condition` picks, as the administrator sees them.
-fn accounts(connection: &Connection, condition: &str, params: impl rusqlite::Params) -> ApiResult<Vec<InstanceAccount>> {
+/// The accounts `u` that `condition` picks, as the administrator sees them; never a deleted one.
+fn accounts(app: &App, connection: &Connection, condition: &str, params: impl rusqlite::Params) -> ApiResult<Vec<InstanceAccount>> {
     let sql = format!(
         "SELECT u.id, u.email, u.name, u.created_at, (SELECT count(*) FROM org_member m WHERE m.user_id = u.id), u.role = 'admin', u.active, u.suspended_at, u.suspension_reason
-         FROM user u WHERE {condition}"
+         FROM user u WHERE u.deleted_at IS NULL AND {condition}"
     );
     let found = query_all(connection, &sql, params, |row| {
         let active: bool = row.get(6)?;
@@ -98,6 +144,7 @@ fn accounts(connection: &Connection, condition: &str, params: impl rusqlite::Par
             owned: Vec::new(),
             operator: row.get(5)?,
             suspension: (!active).then_some(suspension),
+            deletion: None,
         })
     })?;
 
@@ -117,7 +164,23 @@ fn accounts(connection: &Connection, condition: &str, params: impl rusqlite::Par
                 .map(|(id, name)| Ok(OwnedOrganization { id, name, sole_owner: orgs::other_owners(connection, id, account.id)? == 0 }))
                 .collect::<ApiResult<Vec<_>>>()?;
 
-            Ok(InstanceAccount { name: account.name.filter(|_| !owned.is_empty()), owned, ..account })
+            // Whom the administrator may delete, and with them only what they own: which others they
+            // are in stays unknown.
+            let deletion = if invitations::can_sign_in(connection, account.id)? == Some(true) {
+                None
+            } else {
+                let mut plan = account_deletion::plan(app, connection, account.id)?;
+                let (shown, others): (Vec<_>, Vec<_>) = plan
+                    .organizations
+                    .into_iter()
+                    .partition(|found| found.outcome != AccountDeletionOutcome::Leaves || owned.iter().any(|organization| organization.id == found.id));
+                plan.organizations = shown;
+                plan.ends_atlassian_elsewhere |= others.iter().any(|found| found.ends_atlassian);
+
+                Some(plan)
+            };
+
+            Ok(InstanceAccount { name: account.name.filter(|_| !owned.is_empty()), owned, deletion, ..account })
         })
         .collect()
 }
@@ -163,7 +226,7 @@ pub fn restore(app: &App, actor: &Actor, user_id: Id) -> ApiResult<()> {
 fn change(tx: &Tx, actor: &Actor, user_id: Id, reason: Option<&str>) -> ApiResult<()> {
     let suspended_at = reason.map(|_| tx.now.as_str());
     let changed = tx.execute(
-        "UPDATE user SET active = ?1, suspended_at = ?2, suspension_reason = ?3 WHERE id = ?4 AND active != ?1",
+        "UPDATE user SET active = ?1, suspended_at = ?2, suspension_reason = ?3 WHERE id = ?4 AND active != ?1 AND deleted_at IS NULL",
         (reason.is_none(), suspended_at, reason, user_id),
     )?;
     let (kind, already) = match reason {

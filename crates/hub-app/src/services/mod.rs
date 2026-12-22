@@ -1,3 +1,4 @@
+pub mod account_deletion;
 pub mod accounts;
 pub mod atlassian;
 pub mod audit;

@@ -50,7 +50,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
 use crate::services::invitations::{self, compose, unreachable};
 use crate::services::mail::{self, Message};
-use crate::services::{joining, membership, orgs, users};
+use crate::services::{accounts, joining, membership, orgs, users};
 
 /// New accounts from one address that is the caller's own, per hour.
 const REGISTRATIONS_PER_ADDRESS: u32 = 5;
@@ -283,6 +283,11 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
     if !ready {
         let (user, session) = app.db.write(|tx| {
             set_up(tx)?;
+
+            if accounts::is_barred(app, tx, &email)? {
+                return Err(users::address_in_use());
+            }
+
             let user = users::create_newcomer(tx, &name, &email, &input.password)?;
             keep_language(tx, user.id, &input.language)?;
             keep_join_code(tx, user.id, &input.join_code)?;
@@ -309,6 +314,13 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
     let mails = app.signup_limits.may_mail_on_registration(&email);
     let made = app.db.write(|tx| {
         set_up(tx)?;
+
+        // Nothing is mailed about an address kept from new accounts: it has none to come back to.
+        if accounts::is_barred(app, tx, &email)? {
+            auth::hash_password(&input.password)?;
+
+            return Ok(Made::Barred);
+        }
 
         if users::address_taken(tx, &email)? {
             // As long as making the account would take, so the time says nothing either.
@@ -338,6 +350,7 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
         Made::New(user, link, expires) => confirmation_message(&user.name, &user.email, &link, &expires, polish),
         Made::Newcomer((link, expires), inviter) => exists_message(&email, &forgot, Some((&link, &expires)), inviter.as_deref(), polish),
         Made::Taken => exists_message(&email, &forgot, None, None, polish),
+        Made::Barred => return Ok(Registered::Mailed),
     };
 
     if mails && !unreachable(&message.to) {
@@ -352,11 +365,13 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
 
 /// What registering with mail found: a new account with the link that confirms its address, an
 /// address in use by a newcomer, with a link to set a new password and when it stops working, and
-/// the organization whose invitation waits for them, or one in use by anybody else.
+/// the organization whose invitation waits for them, one in use by anybody else, or one kept from new
+/// accounts (`accounts::is_barred`).
 enum Made {
     New(User, String, String),
     Newcomer((String, String), Option<String>),
     Taken,
+    Barred,
 }
 
 /// The language the person registered in, which the mail they get later is written in (an owner's
@@ -611,6 +626,10 @@ pub fn found(app: &App, caller: &Account, name: &str, client: &ClientIp, session
     app.signup_limits.count_founding(client)?;
 
     app.write(caller.actor(), |tx| {
+        // The account may have been suspended or deleted since the request came in: the organization
+        // would have an owner nobody signs in as.
+        accounts::refuse_work(tx, user_id)?;
+
         if has_founded(tx, user_id)? {
             return Err(founded());
         }

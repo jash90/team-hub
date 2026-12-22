@@ -208,6 +208,8 @@ pub struct GithubState {
     pub renewals_down: bool,
     /// The user tokens whose grant the app took back, in order.
     pub revoked_grants: Vec<String>,
+    /// Ending a grant fails, as while GitHub is down.
+    pub revoking_down: bool,
 }
 
 /// GitHub's API and its web pages under one address.
@@ -243,6 +245,7 @@ impl FakeGithub {
             renew_without_refresh: false,
             renewals_down: false,
             revoked_grants: Vec::new(),
+            revoking_down: false,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let github = Self { url: format!("http://{}", listener.local_addr().unwrap()), state: Arc::new(Mutex::new(state)) };
@@ -540,7 +543,12 @@ async fn revoke_grant(State(github): State<FakeGithub>, Path(client_id): Path<St
     let Some(token) = body["access_token"].as_str() else {
         return answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "message": "Validation Failed" }));
     };
-    github.state().revoked_grants.push(token.to_string());
+    let mut state = github.state();
+    state.revoked_grants.push(token.to_string());
+
+    if state.revoking_down {
+        return answer(StatusCode::INTERNAL_SERVER_ERROR, json!({ "message": "Server Error" }));
+    }
 
     StatusCode::NO_CONTENT.into_response()
 }

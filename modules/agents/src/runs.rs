@@ -6,11 +6,12 @@ use hub_app::access::{project_access, project_access_by_id, visible_projects, Pr
 use hub_app::db::{placeholders, query_all, query_one};
 use hub_app::services::issues::issue_access;
 use hub_app::services::notifications::notify_and_mail;
+use hub_app::services::account_deletion::THEIR_ORGS;
 use hub_app::services::outbox::News;
 use hub_app::services::{orgs, personal_keys};
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::text::truncate;
-use hub_core::Id;
+use hub_core::{Id, User};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -578,17 +579,68 @@ pub fn cancel(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<AgentRun> {
         return Ok(row.run);
     }
 
+    stop(tx, &row, Some(user.id))?;
+
+    Ok(load(tx, id)?.run)
+}
+
+/// Stops a run that is not over, at the word of `by`.
+fn stop(tx: &Tx, row: &RunRow, by: Option<Id>) -> ApiResult<()> {
+    let id = row.run.id;
+
     if row.run.state == AgentRunState::Queued || (row.run.state == AgentRunState::Waiting && row.on_server()) {
-        add_event(tx, id, AgentEventKind::Status, "Cancelled", None, Some(user.id))?;
+        add_event(tx, id, AgentEventKind::Status, "Cancelled", None, by)?;
         finish(tx, id, AgentRunState::Cancelled)?;
     } else {
         tx.execute("UPDATE agent_run SET cancel_requested = 1 WHERE id = ?1", [id])?;
-        add_event(tx, id, AgentEventKind::Status, "Asked to stop", None, Some(user.id))?;
+        add_event(tx, id, AgentEventKind::Status, "Asked to stop", None, by)?;
     }
 
-    announce(tx, id)?;
+    announce(tx, id)
+}
 
-    Ok(load(tx, id)?.run)
+/// Stops every run `user_id` asked for that is not over: their account is being deleted.
+pub fn call_off(tx: &Tx, user_id: Id) -> ApiResult<()> {
+    let open: Vec<Id> = query_all(
+        tx,
+        "SELECT id FROM agent_run WHERE requested_by = ?1 AND state NOT IN ('succeeded', 'failed', 'cancelled') ORDER BY id",
+        [user_id],
+        |row| row.get(0),
+    )?;
+
+    for id in open {
+        stop(tx, &load(tx, id)?, tx.actor.user_id)?;
+    }
+
+    Ok(())
+}
+
+/// What the runs taken by an MCP client of `person` say of who took them (`runner_tools`), without the
+/// name: the last that took a run it still has, whatever the person was called then, and one that went
+/// back to the queue since by the name, in the person's organizations.
+pub fn forget_mcp_name(tx: &Tx, person: &User) -> ApiResult<()> {
+    let runner = mcp_runner(person.id);
+    tx.execute("UPDATE agent_run SET runner_name = ?2 WHERE runner_id = ?1", (&runner, MCP_RUNNER))?;
+    tx.execute(
+        &format!(
+            "UPDATE agent_run_event SET text = ?4 WHERE id IN (
+                 SELECT max(e.id) FROM agent_run r JOIN agent_run_event e ON e.run_id = r.id
+                 WHERE r.runner_id = ?2 AND e.kind = 'status' AND e.text LIKE 'Taken by %' GROUP BY r.id
+                 UNION SELECT e.id FROM agent_run_event e JOIN agent_run r ON r.id = e.run_id JOIN project p ON p.id = r.project_id
+                 WHERE e.kind = 'status' AND e.text = ?3 AND p.org_id IN ({THEIR_ORGS}))"
+        ),
+        (person.id, &runner, format!("Taken by {MCP_RUNNER} · {}", person.name), format!("Taken by {MCP_RUNNER}")),
+    )?;
+
+    Ok(())
+}
+
+/// What a run taken by an MCP client names as its runner, before the name of the client's person.
+pub const MCP_RUNNER: &str = "MCP";
+
+/// The runner that an MCP client of `user_id` is.
+pub fn mcp_runner(user_id: Id) -> String {
+    format!("mcp-{user_id}")
 }
 
 /// A person's answer to the run's question.

@@ -6,7 +6,7 @@ import type { Organization } from '../bindings/Organization.ts';
 import { formatDate, formatDateTime, t } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
 import { useSession } from '../session.tsx';
-import { Button, Dialog, Field, SettingsCard, useBusy } from './ui.tsx';
+import { Button, Dialog, Field, SettingsCard, nameShown, useBusy } from './ui.tsx';
 
 /** The first organization of the instance, which is never deleted nor suspended. */
 export const FIRST_ORG = 1;
@@ -116,7 +116,7 @@ function PendingDeletion({ deletion }: { deletion: OrgDeletion }) {
     <SettingsCard title={t('Delete the organization')}>
       <p>
         {t('{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good, and within 30 more days from the copies of the database the server makes by itself.', {
-          name: deletion.requestedBy ?? '—',
+          name: deletion.requestedBy ? nameShown(deletion.requestedBy) : '—',
           date: formatDateTime(deletion.deleteAfter),
         })}
       </p>

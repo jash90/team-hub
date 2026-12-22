@@ -98,9 +98,10 @@ const RESHAPED_LATER: [&str; 2] = ["invitation", "password_link"];
 /// `wiki_page.locked_reason`, empty.
 fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeMap<String, Vec<Vec<String>>> {
     for row in dump.get_mut("user").into_iter().flatten() {
-        // Suspending an account (TEAM-181): since when and why, for nobody.
-        for _ in 0..2 {
-            assert_eq!(row.pop().as_deref(), Some("NULL"), "user: nobody is suspended: {row:?}");
+        // Suspending an account (TEAM-181), since when and why, and deleting one (TEAM-184), since when and
+        // which address stays closed: for nobody.
+        for _ in 0..4 {
+            assert_eq!(row.pop().as_deref(), Some("NULL"), "user: nobody is suspended or deleted: {row:?}");
         }
 
         assert_eq!(row.pop().as_deref(), Some("0"), "no address counts as proven: {row:?}");

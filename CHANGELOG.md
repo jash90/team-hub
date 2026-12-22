@@ -35,6 +35,10 @@ is told from a server built from source in the middle of December 2026.
   it is suspended its data can only be read.
 - **Suspending an account.** On the same tab you find an account by its exact address, suspend it and
   restore it. The person is signed out at once, and their API tokens, connected apps and runners stop.
+- **Deleting your own account**, at the end of Settings → Profile. It goes at once, with the organizations
+  nobody else can sign in to; what the person did in the others stays there, signed "Deleted account". The
+  last owner of an organization with other people and the last administrator are told whom to hand it to
+  first. For somebody who cannot sign in, you delete it on the tab where you suspend accounts.
 - **The storage an organization gets by default** is set in Settings → Limits, without a restart.
 - **Mail through your own SMTP server**, instead of a Resend account.
   [How to set it up](https://github.com/jash90/team-hub#e-mail).
@@ -54,7 +58,8 @@ is told from a server built from source in the middle of December 2026.
   nothing else needs the room. Set `TEAM_HUB_BACKUPS=0` if your hosting makes copies already. They lie on
   the same disk as the database, so keep one elsewhere too.
 - **What somebody deletes stays in the copies** the server made before that, for 30 days at most, and in
-  a copy made with `team-hub backup` until you delete it. Check what your privacy policy says.
+  a copy made with `team-hub backup` until you delete it. Check what your privacy policy says, also about
+  [what stays of a deleted account](https://github.com/jash90/team-hub#several-organizations).
 - **`/` shows the sign-in** on an instance where nobody can register by themselves. To keep the page
   about TeamHub there, set `TEAM_HUB_LANDING=on`. A word that is neither `on` nor `off` (nor `true`,
   `yes`, `1` or their opposites) used to count as `on`, and now stops the start.
@@ -66,5 +71,6 @@ is told from a server built from source in the middle of December 2026.
 - **Runners and desktop apps** keep working as they are: there is nothing to rebuild.
 - **Going back.** The version you had starts on the changed database too, but knows nothing of
   suspended organizations: they work again there. A suspended account stays out, unless somebody sets it
-  a new password by an invitation or by `team-hub reset-password`. To undo the upgrade whole, put back the copy from
+  a new password by an invitation or by `team-hub reset-password`. A deleted account is listed there with
+  the suspended ones: do not restore it. To undo the upgrade whole, put back the copy from
   before it, which ends in `-before-migrating.db`.

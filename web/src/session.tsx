@@ -4,7 +4,7 @@ import { api, errorMessage, setCsrf, setShownOrg } from './api.ts';
 import type { Bootstrap } from './bindings/Bootstrap.ts';
 import type { Project } from './bindings/Project.ts';
 import type { User } from './bindings/User.ts';
-import { currentLanguage } from './i18n/index.ts';
+import { currentLanguage, t } from './i18n/index.ts';
 import { setLegal } from './legal.ts';
 import { onSite } from './links.ts';
 
@@ -121,7 +121,7 @@ export async function loadBootstrap(): Promise<Bootstrap> {
   setShownOrg(boot.org?.id ?? null);
   setLegal(boot.legal);
 
-  return boot;
+  return { ...boot, formerUsers: boot.formerUsers?.map((user) => (user.deleted ? { ...user, name: t('Deleted account') } : user)) };
 }
 
 /**

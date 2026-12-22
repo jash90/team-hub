@@ -5,7 +5,7 @@ import type { Change } from '../../bindings/Change.ts';
 import type { Comment } from '../../bindings/Comment.ts';
 import type { Issue } from '../../bindings/Issue.ts';
 import { Markdown, MarkdownEditor } from '../../components/markdown.tsx';
-import { Avatar, Button, Tabs, attempt, personName, useBusy } from '../../components/ui.tsx';
+import { Avatar, Button, Tabs, attempt, nameShown, personName, useBusy } from '../../components/ui.tsx';
 import { formatDate, formatDateTime, formatMinutes, t, timeAgo } from '../../i18n/index.ts';
 import { useSession, useStored } from '../../session.tsx';
 
@@ -137,9 +137,9 @@ export function Activity({ issue, editable, reload }: { issue: Issue; editable: 
               {author(change, change.actorId, change.actorLabel)}
               <span className="history-what">
                 {t(FIELD_NAMES[change.field] ?? change.field)}:{' '}
-                {change.oldValue && <del>{change.oldValue}</del>}
+                {change.oldValue && <del>{nameShown(change.oldValue)}</del>}
                 {change.oldValue && change.newValue && ' → '}
-                {change.newValue && <ins>{change.newValue}</ins>}
+                {change.newValue && <ins>{nameShown(change.newValue)}</ins>}
                 {!change.newValue && change.oldValue && ` (${t('removed')})`}
               </span>
             </div>

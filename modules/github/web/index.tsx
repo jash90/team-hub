@@ -20,7 +20,7 @@ import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
 import { IssueKey, IssueLine, canEdit } from '@/components/issue-bits.tsx';
 import { RepositoryInput } from '@/components/repository-input.tsx';
-import { Button, Dialog, Empty, ErrorNote, Field, Picker, SettingsCard, Skeleton, SkeletonCard, SkeletonCards, SkeletonForm, SkeletonGroup, SkeletonRows, Tabs, Tag, attempt, copyText, toast, useBusy } from '@/components/ui.tsx';
+import { Button, Dialog, Empty, ErrorNote, Field, Picker, SettingsCard, Skeleton, SkeletonCard, SkeletonCards, SkeletonForm, SkeletonGroup, SkeletonRows, Tabs, Tag, attempt, copyText, nameShown, toast, useBusy } from '@/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import type { WebModule } from '@/modules.ts';
@@ -676,7 +676,7 @@ function InstallationRow({ installation, busy, onChange }: { installation: Githu
       </td>
       <td>
         <Tag tone={INSTALLATION_TONE[installation.state] ?? 'neutral'}>{t(INSTALLATION_STATE[installation.state] ?? installation.state)}</Tag>
-        {installation.claimedBy && <span className="muted"> · {installation.claimedBy}</span>}
+        {installation.claimedBy && <span className="muted"> · {nameShown(installation.claimedBy)}</span>}
       </td>
       <td className="cell-actions">
         {installation.state === 'connected' && (

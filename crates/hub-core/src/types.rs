@@ -91,6 +91,11 @@ pub struct User {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub former: Option<bool>,
+    /// The account was deleted (TEAM-184): the organization's work goes on naming it, under
+    /// "Deleted account"; absent for everybody else.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -924,6 +929,11 @@ pub struct InstanceAccount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub suspension: Option<AccountSuspension>,
+    /// What deleting the account would do to the organizations it owns, while the administrator may
+    /// delete it (TEAM-184): nobody signs in to it, so its person cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deletion: Option<AccountDeletion>,
 }
 
 /// An organization an account owns, for the instance's administrator (TEAM-181).
@@ -946,6 +956,54 @@ pub struct AccountSuspension {
     /// Why, for the administrators of the instance alone: neither the person nor their organizations
     /// are told.
     pub reason: String,
+}
+
+string_enum!(
+    /// What becomes of an organization when the account of one of its people is deleted (TEAM-184).
+    AccountDeletionOutcome {
+        /// The person is no longer in it, and it goes on without them.
+        Leaves => "leaves",
+        /// Nobody else can sign in to it, so it goes with the account, and nobody can take that back.
+        Deleted => "deleted",
+        /// The account cannot be deleted until this is settled (`reason`).
+        Refused => "refused",
+    }
+);
+
+/// An organization of somebody whose account is to be deleted (TEAM-184).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AccountDeletionOrganization {
+    pub id: Id,
+    pub name: String,
+    pub outcome: AccountDeletionOutcome,
+    /// Why the account cannot be deleted yet, and what to do about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+    /// When it is deleted, for one somebody asked to delete before (TEAM-63): without the person, only
+    /// another of its owners can take that back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delete_after: Option<String>,
+    /// Its Jira and Confluence are reached with the person's own access to Atlassian, which goes with
+    /// the account.
+    pub ends_atlassian: bool,
+}
+
+/// What deleting an account does (TEAM-184), shown before it is asked for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AccountDeletion {
+    pub organizations: Vec<AccountDeletionOrganization>,
+    /// The person is the last administrator of the instance who can sign in: another has to be one
+    /// first.
+    pub last_operator: bool,
+    /// An organization that is not listed, one the person has left say, reaches Jira or Confluence with
+    /// the person's own access to Atlassian, which goes with the account (`ends_atlassian`).
+    pub ends_atlassian_elsewhere: bool,
 }
 
 string_enum!(

@@ -215,6 +215,7 @@ fn user() -> User {
         github_login: None,
         org_role: None,
         former: None,
+        deleted: None,
     }
 }
 
