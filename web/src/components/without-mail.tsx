@@ -8,9 +8,9 @@ export function WithoutMail() {
   return (
     <>
       <ul className="without-mail">
-        <li>{t('Nobody can be invited by mail, not even people an import brought. Owners add new people with a password they type and hand over themselves.')}</li>
+        <li>{t('Nobody can be invited by mail, not even people an import brought. An owner who adds somebody gets a link to hand over, or types a password for them instead.')}</li>
         <li>
-          {t('Somebody who has an account already finds an invitation in their profile, if their address was confirmed before. For others the owner gets a link to hand over, or whoever runs the server prints one with the command below.')}
+          {t('Somebody who has an account already accepts through that link with the account they have. If their address was confirmed before, the invitation is in their profile as well. Whoever cannot sign in needs a link that whoever runs the server prints with the command below.')}
         </li>
         <li>
           {t('Nobody can be sent a link to set a new password. Whoever runs the server prints one with this command, which the page for a forgotten password names too:')} <code>team-hub reset-password &lt;e-mail&gt;</code>

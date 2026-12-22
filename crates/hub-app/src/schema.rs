@@ -754,7 +754,7 @@ CREATE INDEX invitation_by_user ON invitation (user_id);
 -- otherwise whoever made an account for somebody else's address would answer what is sent there.
 ALTER TABLE user ADD COLUMN email_proven INTEGER NOT NULL DEFAULT 0;
 -- Whether the link of an invitation went out by mail. Without e-mail an owner hands one over
--- themselves, to somebody whose account is blank (`invitations::handed_over`): answering it sets
+-- themselves, to somebody whose account is blank (`invitations::is_blank`): answering it sets
 -- a password but proves no address. Every invitation before this one was mailed.
 ALTER TABLE invitation ADD COLUMN mailed INTEGER NOT NULL DEFAULT 1;
 "#,

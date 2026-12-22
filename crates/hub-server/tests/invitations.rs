@@ -94,7 +94,7 @@ async fn an_imported_person_comes_in_through_an_invitation() {
     let offer = guest.post("/api/invitations/offer", json!({ "token": token })).await;
     assert_eq!(
         offer,
-        json!({ "kind": "invite", "name": "Zofia <b>Maj</b>", "email": "zofia@hub.dev", "organization": "team-hub", "needsPassword": true, "yours": false })
+        json!({ "kind": "invite", "name": "Zofia <b>Maj</b>", "email": "zofia@hub.dev", "organization": "team-hub", "needsPassword": true, "yours": false, "handedOver": false })
     );
     assert_eq!(
         guest.refused(Method::POST, "/api/invitations/accept", Some(json!({ "token": token, "password": "short" }))).await,

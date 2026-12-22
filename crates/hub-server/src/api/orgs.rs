@@ -47,7 +47,8 @@ struct FoundRequest {
 
 /// The caller founds an organization and becomes its owner; the browser session that asks acts
 /// in it from now on, under the CSRF token the answer carries (`signup::found`). A newcomer in no
-/// organization does this to get into one; so may a member, once.
+/// organization does this to get into one; so may a member, once; and the instance's administrator,
+/// for somebody else to run it, as often as they need to, also while nobody may register.
 async fn found(State(app): State<App>, caller: Account, client: ClientIp, headers: HeaderMap, Json(request): Json<FoundRequest>) -> Reply<Value> {
     let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
     let founded = app.run(move |app| signup::found(app, &caller, &request.name, &client, session.as_deref(), request.withdraw_requests)).await?;

@@ -387,7 +387,7 @@ async fn a_letter_with_a_link_names_an_invitation_to_a_newcomers_own_account_alo
     }
 }
 
-/// An invitation that went out by no letter has no link to answer through, and somebody in no
+/// Of an invitation that went out by no letter the person may have no link, and somebody in no
 /// organization has no profile to find it in: the link to set a new password lets them in, once mail
 /// goes out as well as before.
 #[tokio::test(flavor = "multi_thread")]
@@ -399,7 +399,7 @@ async fn a_newcomer_whose_invitation_went_out_by_no_letter_joins_with_the_new_pa
     // Nina is added before the instance sends mail; the letter to Omar is refused.
     newcomer(&scene, "203.0.113.11", "nina@newco.dev").await;
     let added = scene.admin.post("/api/users", json!({ "name": "Nina", "email": "nina@newco.dev", "password": "typed by the owner" })).await;
-    assert!(added["id"].is_null() && added.get("link").is_none(), "an invitation, and no link for the owner: {added}");
+    assert!(added["id"].is_null() && added["link"].is_string(), "an invitation, whose link the owner was handed: {added}");
     connect(&mut scene.admin).await;
     newcomer(&scene, "203.0.113.12", "omar@newco.dev").await;
     olga.post("/api/invitations", json!({ "name": "Omar", "email": "omar@newco.dev", "language": "en" })).await;

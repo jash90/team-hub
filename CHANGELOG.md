@@ -39,6 +39,13 @@ is told from a server built from source in the middle of December 2026.
   nobody else can sign in to; what the person did in the others stays there, signed "Deleted account". The
   last owner of an organization with other people and the last administrator are told whom to hand it to
   first. For somebody who cannot sign in, you delete it on the tab where you suspend accounts.
+- **Another organization without opening registration.** Settings → Organizations founds one for a
+  department or another company: you become its owner, invite the person who will run it, and leave. While
+  registration is open, a member founds their own from their profile.
+  [How it goes](https://github.com/jash90/team-hub#more-than-one-organization-on-your-own-instance).
+- **Invitations without mail.** On an instance that sends no mail an owner who invites somebody gets a link
+  to hand over, also for a person who has an account in another organization: they join with that account.
+  The link stops working once whoever handed it over no longer owns the organization.
 - **The storage an organization gets by default** is set in Settings → Limits, without a restart.
 - **Mail through an SMTP server**, your company's or your mail provider's, or through a Resend account
   as before. You choose in Settings → E-mail and send yourself a test; the settings of the other one stay

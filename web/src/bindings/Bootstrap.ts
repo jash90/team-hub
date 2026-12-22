@@ -47,4 +47,10 @@ orgs: Array<MyOrganization>,
  * absent, and the session reaches nothing but the way into an organization. Absent when
  * signed out or in an organization, and from an older server.
  */
-lobby: Lobby | null, };
+lobby: Lobby | null, 
+/**
+ * What the files of an organization the signed-in member founds now may take together, in
+ * bytes: the instance's default quota. Absent when they may found none, and from an older
+ * server; a newcomer's is in `lobby`.
+ */
+newOrgQuotaBytes?: number, };

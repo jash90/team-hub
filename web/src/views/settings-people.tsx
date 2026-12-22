@@ -11,6 +11,9 @@ import { Link } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
 import { addPersonMode } from '../signup.ts';
 
+/** An invitation with its link, when no letter carried it: the owner gives it to the person themselves. */
+type Invited = PendingInvitation & { link?: string };
+
 /** What an import puts where Jira does not tell the address. */
 const isPlaceholder = (email: string) => email.endsWith('.invalid');
 
@@ -19,6 +22,7 @@ export function People() {
   const [adding, setAdding] = useState(false);
   const [inviting, setInviting] = useState<User | null>(null);
   const [resetting, setResetting] = useState<User | null>(null);
+  const [handover, setHandover] = useState<Invited | null>(null);
   // Again when the instance's administrator suspends or restores somebody here (TEAM-181).
   const access = useRemote(() => api.get<PersonAccess[]>('/api/admin/access'), [], (event) => event.kind === 'member.suspension');
   // Invitations sent to addresses: what was typed, until the person accepts and joins.
@@ -29,6 +33,15 @@ export function People() {
   // Owners of an organization founded through registration invite everybody, typing no password.
   const invitesOnly = mail.data?.invitesOnly ?? false;
   const operator = me.role === 'admin';
+
+  /** Tells where the invitation went, or shows its link to hand over. Which address has an account is not told. */
+  function invited(invitation: Invited): void {
+    if (invitation.link) {
+      setHandover(invitation);
+    } else {
+      toast(t('Invitation sent to {email}', { email: invitation.email }));
+    }
+  }
 
   async function change(user: User, patch: Record<string, unknown>): Promise<void> {
     await attempt(() => api.patch(`/api/users/${user.id}`, patch));
@@ -64,7 +77,7 @@ export function People() {
     >
       {mail.data && !ready && (
         <div className="note people-note" role="status">
-          <span>{operator ? t('To invite people, first set up sending e-mail.') : t('To invite people, the administrator of this instance first sets up sending e-mail.')}</span>
+          <span>{t('This instance sends no e-mail. When you invite somebody new, you get a link and hand it over yourself. People on this list are invited, and get links to set a password, once e-mail is set up.')}</span>
           {operator && <Link href="/settings/mail">{t('Set up e-mail')}</Link>}
         </div>
       )}
@@ -149,12 +162,13 @@ export function People() {
           })}
         </tbody>
       </table>
-      {pending.data && pending.data.length > 0 && <PendingInvitations invitations={pending.data} mailReady={ready} onChanged={pending.reload} />}
+      {pending.data && pending.data.length > 0 && <PendingInvitations invitations={pending.data} onInvited={invited} onChanged={pending.reload} />}
       {adding && (
         <AddPersonDialog
           mailReady={ready}
           invitesOnly={invitesOnly}
           onClose={() => setAdding(false)}
+          onInvited={invited}
           onAdded={() => {
             access.reload();
             pending.reload();
@@ -170,7 +184,20 @@ export function People() {
         />
       )}
       {resetting && <PasswordLinkDialog user={resetting} onClose={() => setResetting(null)} onSent={access.reload} />}
+      {handover && <HandoverDialog invitation={handover} onClose={() => setHandover(null)} />}
     </SettingsCard>
+  );
+}
+
+/** The link of an invitation no letter carried, for the owner to give the person themselves. */
+function HandoverDialog({ invitation, onClose }: { invitation: Invited; onClose: () => void }) {
+  return (
+    <Dialog title={t('Invitation link')} onClose={onClose} footer={<Button onClick={onClose}>{t('Close')}</Button>}>
+      <div className="form">
+        <p>{t('No e-mail goes out, so give {email} this link yourself. Through it they join with the account they have, or set a password for a new one; it works once, for 7 days, and only while you own this organization.', { email: invitation.email })}</p>
+        <input className="input" readOnly aria-label={t('Invitation link')} value={invitation.link} onFocus={(event) => event.target.select()} />
+      </div>
+    </Dialog>
   );
 }
 
@@ -293,11 +320,10 @@ function PasswordLinkDialog({ user, onClose, onSent }: { user: User; onClose: ()
  * Invitations to addresses that have not been accepted. They show what the owner typed: whether
  * the address already has an account, here or in another organization, is not this page's to know.
  */
-function PendingInvitations({ invitations, mailReady, onChanged }: { invitations: PendingInvitation[]; mailReady: boolean; onChanged: () => void }) {
+function PendingInvitations({ invitations, onInvited, onChanged }: { invitations: PendingInvitation[]; onInvited: (invitation: Invited) => void; onChanged: () => void }) {
   async function again(invitation: PendingInvitation): Promise<void> {
-    await attempt(
-      () => api.post('/api/invitations', { name: invitation.name, email: invitation.email, orgRole: invitation.orgRole, language: currentLanguage() }),
-      t('Invitation sent to {email}', { email: invitation.email }),
+    await attempt(async () =>
+      onInvited(await api.post<Invited>('/api/invitations', { name: invitation.name, email: invitation.email, orgRole: invitation.orgRole, language: currentLanguage() })),
     );
     onChanged();
   }
@@ -334,7 +360,7 @@ function PendingInvitations({ invitations, mailReady, onChanged }: { invitations
                   </span>
                 </td>
                 <td className="cell-actions">
-                  <Button size="sm" disabled={!mailReady} onClick={() => void again(invitation)}>
+                  <Button size="sm" onClick={() => void again(invitation)}>
                     {t('Invite again')}
                   </Button>
                   <Button size="sm" onClick={() => void withdraw(invitation)}>
@@ -350,55 +376,53 @@ function PendingInvitations({ invitations, mailReady, onChanged }: { invitations
   );
 }
 
-function AddPersonDialog({ mailReady, invitesOnly, onClose, onAdded }: { mailReady: boolean; invitesOnly: boolean; onClose: () => void; onAdded: () => void }) {
+function AddPersonDialog({
+  mailReady,
+  invitesOnly,
+  onClose,
+  onInvited,
+  onAdded,
+}: {
+  mailReady: boolean;
+  invitesOnly: boolean;
+  onClose: () => void;
+  onInvited: (invitation: Invited) => void;
+  onAdded: () => void;
+}) {
   const { refresh } = useSession();
   const [form, setForm] = useState({ name: '', email: '', password: '', orgRole: 'member' });
-  // The link of an invitation no letter carried, for the owner to give the person themselves.
-  const [handover, setHandover] = useState<string | null>(null);
   const [busy, run] = useBusy();
-  const { invites, passwordField } = addPersonMode(mailReady, invitesOnly, form.password);
+  const { invites, passwordField } = addPersonMode(invitesOnly, form.password);
 
   function submit(event: FormEvent): void {
     event.preventDefault();
     void run(async () => {
-      let link: string | undefined;
+      let invitation: Invited | undefined;
       try {
         if (invites) {
           // Whether the address has an account already, here or elsewhere, the answer is the
           // same: the person joins once they accept.
-          await api.post<PendingInvitation>('/api/invitations', { name: form.name, email: form.email, orgRole: form.orgRole, language: currentLanguage() });
-          toast(t('Invitation sent to {email}', { email: form.email }));
+          invitation = await api.post<Invited>('/api/invitations', { name: form.name, email: form.email, orgRole: form.orgRole, language: currentLanguage() });
         } else {
           // An address that has an account already becomes an invitation, and the password typed
           // here is not used: the account keeps its own.
-          // Without e-mail, an account that is still blank comes with the link of its invitation.
-          const added = await api.post<User | (PendingInvitation & { link?: string })>('/api/users', {
-            ...form,
-            password: form.password || null,
-            language: currentLanguage(),
-          });
-          toast('id' in added ? t('Account created') : t('{email} is invited and joins once they accept', { email: form.email }));
-          link = 'link' in added ? added.link : undefined;
+          const added = await api.post<User | Invited>('/api/users', { ...form, language: currentLanguage() });
+
+          if ('link' in added) {
+            invitation = added;
+          } else {
+            toast('id' in added ? t('Account created') : t('{email} is invited and joins once they accept', { email: form.email }));
+          }
         }
       } finally {
         await refresh();
         onAdded();
       }
-      if (link) {
-        setHandover(link);
-      } else {
-        onClose();
+      onClose();
+      if (invitation) {
+        onInvited(invitation);
       }
     });
-  }
-
-  if (handover) {
-    return (
-      <Dialog title={t('Add person')} onClose={onClose} footer={<Button onClick={onClose}>{t('Close')}</Button>}>
-        <p>{t('No e-mail goes out, so give {email} this link yourself. Through it they set a password and join; it works once, for 7 days.', { email: form.email })}</p>
-        <input className="input" readOnly aria-label={t('Invitation link')} value={handover} onFocus={(event) => event.target.select()} />
-      </Dialog>
-    );
   }
 
   return (
@@ -409,7 +433,7 @@ function AddPersonDialog({ mailReady, invitesOnly, onClose, onAdded }: { mailRea
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
           <Button variant="primary" type="submit" form="add-person" disabled={busy}>
-            {invites ? t('Send invitation') : t('Create account')}
+            {!invites ? t('Create account') : mailReady ? t('Send invitation') : t('Get an invitation link')}
           </Button>
         </>
       }
@@ -426,9 +450,13 @@ function AddPersonDialog({ mailReady, invitesOnly, onClose, onAdded }: { mailRea
         ) : (
           <Field
             label={t('Initial password')}
-            hint={passwordField === 'optional' ? t('Leave blank to send an invitation instead; they join once they accept it.') : t('Give it to them directly; they can change it in their profile.')}
+            hint={
+              mailReady
+                ? t('Leave blank to send an invitation instead; they join once they accept it.')
+                : t('Leave blank to get an invitation link, which you hand over yourself. Or type a password and give it to them directly; they can change it in their profile.')
+            }
           >
-            <input className="input" required={passwordField === 'required'} minLength={8} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} />
+            <input className="input" minLength={8} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} />
           </Field>
         )}
         <Field label={t('Role')}>

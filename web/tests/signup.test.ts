@@ -17,7 +17,7 @@ Object.assign((globalThis as unknown as { window: object }).window, {
   location: { hash: '#a1b2c3', pathname: '/join', search: '' },
 });
 
-const { addPersonMode, joinCode, lobbyScreen, registration, signedOutJoin, signUpStep } = await import('../src/signup.ts');
+const { addPersonMode, invitationStep, joinCode, lobbyScreen, registration, signedOutJoin, signUpStep } = await import('../src/signup.ts');
 const { ForgotView, JoinView, LoginView, RegisterView } = await import('../src/views/auth.tsx');
 const { ConfirmedNote, ConfirmView, LobbyView } = await import('../src/views/lobby.tsx');
 const { pl } = await import('../src/i18n/pl.ts');
@@ -66,11 +66,22 @@ test('the lobby shows waiting requests, a request waiting on the address, or the
   assert.equal(lobbyScreen(base), 'choose');
 });
 
-test('the form that adds people invites everybody where its owners type no password', () => {
-  assert.deepEqual(addPersonMode(true, true, 'typed anyway'), { invites: true, passwordField: 'hidden' });
-  assert.deepEqual(addPersonMode(true, false, ''), { invites: true, passwordField: 'optional' });
-  assert.deepEqual(addPersonMode(true, false, 'long enough'), { invites: false, passwordField: 'optional' });
-  assert.deepEqual(addPersonMode(false, false, ''), { invites: false, passwordField: 'required' });
+test('the form that adds people invites everybody where its owners type no password, and whoever none is typed for', () => {
+  assert.deepEqual(addPersonMode(true, 'typed anyway'), { invites: true, passwordField: 'hidden' });
+  assert.deepEqual(addPersonMode(false, ''), { invites: true, passwordField: 'optional' });
+  assert.deepEqual(addPersonMode(false, 'long enough'), { invites: false, passwordField: 'optional' });
+});
+
+test('a link an owner handed over asks whether the person has an account, and any other link knows', () => {
+  const handed = { needsPassword: true, handedOver: true };
+  assert.equal(invitationStep(handed, false, null), 'choose');
+  assert.equal(invitationStep(handed, false, 'account'), 'sign-in');
+  assert.equal(invitationStep(handed, false, 'none'), 'password');
+  assert.equal(invitationStep(handed, true, null), 'password', 'signed in to another account: the note says what to do');
+
+  assert.equal(invitationStep({ needsPassword: true, handedOver: false }, false, null), 'password');
+  assert.equal(invitationStep({ needsPassword: false, handedOver: false }, false, null), 'sign-in');
+  assert.equal(invitationStep({ needsPassword: false, handedOver: false }, true, null), 'sign-in', 'the account it is for joins');
 });
 
 test('the sign-up page offers founding an organization or joining one', () => {

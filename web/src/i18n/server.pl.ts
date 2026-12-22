@@ -35,6 +35,8 @@ export const exact: Record<string, string> = {
   'This person is already in this organization': 'Ta osoba już jest w tej organizacji',
   'This invitation is for another account': 'To zaproszenie jest dla innego konta',
   'Sign in with the invited account to accept this invitation': 'Zaloguj się na zaproszone konto, aby przyjąć to zaproszenie',
+  'Sign in with the invited account to accept this invitation; if you cannot, ask whoever runs the server for a link to set a password':
+    'Zaloguj się na zaproszone konto, aby przyjąć to zaproszenie; jeśli nie możesz, poproś osobę, która zarządza serwerem, o link do ustawienia hasła',
   'Only the person changes their own name': 'Imię i nazwisko zmienia tylko ta osoba',
   'Another organization on this instance uses this installation; it has to disconnect it first':
     'Tej instalacji używa inna organizacja na tej instancji; najpierw musi ją odłączyć',

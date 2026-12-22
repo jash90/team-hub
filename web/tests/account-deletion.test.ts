@@ -60,12 +60,12 @@ test('without an organization that goes there is nothing to agree to, only the p
     assert.match(html, /type="password"/);
   }
 
-  assert.match(fields(plan([organization(2, 'leaves', { endsAtlassian: true })])), /It reaches Jira and Confluence with this person’s access to Atlassian: that stops until an owner connects it again/);
+  assert.match(fields(plan([organization(2, 'leaves', { endsAtlassian: true })])), /It reaches Jira and Confluence with this account’s access to Atlassian: that stops until an owner connects it again/);
 
   // One they have left is not listed, and stops all the same.
   assert.doesNotMatch(fields(plan([])), /not shown here/);
-  assert.match(fields(plan([], false, true)), /An organization that is not shown here reaches Jira or Confluence with this person’s access to Atlassian: that stops until one of its owners connects it again/);
-  assert.match(fields(plan([], false, true), 'pl'), /Organizacja, której tu nie widać, łączy się z Jirą lub Confluence, korzystając z dostępu tej osoby do Atlassiana/);
+  assert.match(fields(plan([], false, true)), /An organization that is not shown here reaches Jira or Confluence with this account’s access to Atlassian: that stops until one of its owners connects it again/);
+  assert.match(fields(plan([], false, true), 'pl'), /Organizacja, której tu nie widać, łączy się z Jirą lub Confluence, korzystając z dostępu tego konta do Atlassiana/);
 });
 
 test('an organization that is to be deleted already is not said to stay', () => {

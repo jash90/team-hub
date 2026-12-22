@@ -51,7 +51,7 @@ export function AccountDeletionPlan({ plan, onOpen }: { plan: AccountDeletion; o
             <br />
             {fate(organization)}
             {organization.outcome === 'leaves' && organization.endsAtlassian && (
-              <> {t('It reaches Jira and Confluence with this person’s access to Atlassian: that stops until an owner connects it again.')}</>
+              <> {t('It reaches Jira and Confluence with this account’s access to Atlassian: that stops until an owner connects it again.')}</>
             )}
             {organization.outcome === 'refused' && onOpen && (
               <>
@@ -65,7 +65,7 @@ export function AccountDeletionPlan({ plan, onOpen }: { plan: AccountDeletion; o
         </div>
       ))}
       {plan.endsAtlassianElsewhere && (
-        <p>{t('An organization that is not shown here reaches Jira or Confluence with this person’s access to Atlassian: that stops until one of its owners connects it again.')}</p>
+        <p>{t('An organization that is not shown here reaches Jira or Confluence with this account’s access to Atlassian: that stops until one of its owners connects it again.')}</p>
       )}
     </>
   );

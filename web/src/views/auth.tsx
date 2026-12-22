@@ -7,7 +7,7 @@ import { AcceptTerms, LegalLinks } from '../components/legal.tsx';
 import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, SkeletonText, toast, useBusy } from '../components/ui.tsx';
 import { currentLanguage, setLanguage, t } from '../i18n/index.ts';
 import { navigate } from '../router.tsx';
-import { registration, signedOutJoin, signUpStep, type Intent } from '../signup.ts';
+import { invitationStep, registration, signedOutJoin, signUpStep, type Intent } from '../signup.ts';
 
 export function AuthFrame({ title, lead, children }: { title: string; lead: string; children?: ReactNode }) {
   return (
@@ -353,6 +353,7 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
   const [failure, setFailure] = useState<string | null>(null);
   const [password, setPassword] = useState('');
   const [accepted, setAccepted] = useState(false);
+  const [has, setHas] = useState<'account' | 'none' | null>(null);
   const [busy, run] = useBusy();
 
   // Asked again once somebody signs in on this page: the invitation is then theirs to accept.
@@ -416,10 +417,40 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
 
   const reset = offer.kind === 'password';
   const organization = offer.organization ?? '';
+  const step = invitationStep(offer, signedIn !== null, has);
+  const another = offer.handedOver && !signedIn && (
+    <button
+      type="button"
+      className="link-button"
+      onClick={() => {
+        setHas(null);
+        setPassword('');
+      }}
+    >
+      {t('Choose another way')}
+    </button>
+  );
+
+  if (step === 'choose') {
+    return (
+      <AuthFrame title={t('Hello, {name}', { name: offer.name })} lead={t('{organization} invites you to join it on TeamHub.', { organization })}>
+        <div className="signup-choices">
+          <button type="button" className="signup-choice" onClick={() => setHas('account')}>
+            <strong>{t('I have an account')}</strong>
+            <span className="muted">{t('Sign in with {email}, then join.', { email: offer.email })}</span>
+          </button>
+          <button type="button" className="signup-choice" onClick={() => setHas('none')}>
+            <strong>{t('I have no account yet')}</strong>
+            <span className="muted">{t('Set a password for {email} and join.', { email: offer.email })}</span>
+          </button>
+        </div>
+      </AuthFrame>
+    );
+  }
 
   // An account that can sign in already accepts with its own session: the password stays as it
   // is, and nothing else about the account changes.
-  if (!reset && !offer.needsPassword) {
+  if (step === 'sign-in') {
     return (
       <AuthFrame title={t('Hello, {name}', { name: offer.name })} lead={t('{organization} invites you to join it on TeamHub.', { organization })}>
         {offer.yours ? (
@@ -457,6 +488,7 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
               </form>
             )}
             {!signedIn && <ForgotLink />}
+            {another}
           </>
         )}
       </AuthFrame>
@@ -474,7 +506,13 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
             : t('Set a password for your account; from then on you sign in with it and this address.')
       }
     >
-      {signedIn && <p className="note">{t('You are signed in as {name}. Setting the password signs you in to the invited account instead.', { name: signedIn.name })}</p>}
+      {signedIn && (
+        <p className="note">
+          {offer.handedOver
+            ? t('You are signed in as {name}. This invitation is for {email}. If that address has an account, sign out and open the link again; setting a password here makes a new one and signs you in to it.', { name: signedIn.name, email: offer.email })
+            : t('You are signed in as {name}. Setting the password signs you in to the invited account instead.', { name: signedIn.name })}
+        </p>
+      )}
       <form className="form" onSubmit={submit}>
         <Field label={t('E-mail')}>
           <input className="input" type="email" readOnly value={offer.email} autoComplete="username" />
@@ -488,20 +526,22 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
           {reset ? t('Set a new password') : t('Set a password and come in')}
         </Button>
       </form>
+      {another}
     </AuthFrame>
   );
 }
 
-/** Whether asking to join was refused until the caller's address is confirmed (TEAM-64). */
+/** Whether asking to join, or founding, was refused until the caller's address is confirmed (TEAM-64). */
 export function addressUnconfirmed(caught: unknown): boolean {
   return caught instanceof ApiError && caught.code === 'address_unconfirmed';
 }
 
 /**
- * Shown where asking to join was refused because the address is not confirmed yet, while the
- * instance sends mail: the link that confirms it, mailed when the person asks for it.
+ * Shown where asking to join, or founding an organization (`founding`), was refused because the
+ * address is not confirmed yet, while the instance sends mail: the link that confirms it, mailed
+ * when the person asks for it.
  */
-export function ConfirmAddressNote({ email }: { email: string }) {
+export function ConfirmAddressNote({ email, founding = false }: { email: string; founding?: boolean }) {
   const [busy, run] = useBusy();
 
   function send(): void {
@@ -512,7 +552,11 @@ export function ConfirmAddressNote({ email }: { email: string }) {
 
   return (
     <div className="note" role="status">
-      <p>{t('Confirm your e-mail address before you ask to join: open the link we mail to {email}, then ask again.', { email })}</p>
+      <p>
+        {founding
+          ? t('Confirm your e-mail address before you found an organization: open the link we mail to {email}, then try again.', { email })
+          : t('Confirm your e-mail address before you ask to join: open the link we mail to {email}, then ask again.', { email })}
+      </p>
       <button type="button" className="link-button" disabled={busy} onClick={send}>
         {t('Mail me the link')}
       </button>

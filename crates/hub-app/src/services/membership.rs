@@ -126,16 +126,16 @@ pub fn move_sessions(connection: &Connection, org_id: Id, user_id: Id) -> ApiRes
 
 /// Switches `user_id` off or on in `org_id`. Off, they stay one of its people, to be found and
 /// switched on again, but sign in to it no longer; what they hold elsewhere stays.
-pub fn set_active(connection: &Connection, org_id: Id, user_id: Id, active: bool) -> ApiResult<()> {
+pub fn set_active(tx: &Tx, org_id: Id, user_id: Id, active: bool) -> ApiResult<()> {
     if !active {
-        may_depart(connection, org_id, user_id)?;
+        may_depart(tx, org_id, user_id)?;
     }
 
-    connection.execute("UPDATE org_member SET active = ?1 WHERE org_id = ?2 AND user_id = ?3", (active, org_id, user_id))?;
+    tx.execute("UPDATE org_member SET active = ?1 WHERE org_id = ?2 AND user_id = ?3", (active, org_id, user_id))?;
 
     if !active {
-        move_sessions(connection, org_id, user_id)?;
-        invitations::forget_on_departure(connection, org_id, user_id)?;
+        move_sessions(tx, org_id, user_id)?;
+        invitations::forget_on_departure(tx, org_id, user_id)?;
     }
 
     Ok(())
@@ -146,8 +146,9 @@ pub fn set_active(connection: &Connection, org_id: Id, user_id: Id, active: bool
 /// member. What let them act in the organization goes with the membership, in it alone: their
 /// places in its projects, its API tokens, their sessions there (moved to another organization
 /// they are active in, as `move_sessions` does), desktop apps they paired in it, the issues of
-/// it they watched and their notifications from it, its pending invitation, and what the modules
-/// keep of theirs there (`Module::member_removed`: their runners).
+/// it they watched and their notifications from it, its pending invitation, the invitations whose
+/// link they were handed there, and what the modules keep of theirs there (`Module::member_removed`:
+/// their runners).
 pub fn remove(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
     may_depart(tx, org_id, user_id)?;
 

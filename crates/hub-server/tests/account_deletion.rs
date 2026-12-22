@@ -710,7 +710,8 @@ async fn the_address_of_a_suspended_account_stays_closed_after_it_is_deleted() {
     assert_eq!((fields(&invited), &invited["email"]), (fields(&of_an_account), &json!("mia@other.example")), "{invited}");
     let link = invited["link"].as_str().unwrap().rsplit_once('#').unwrap().1.to_string();
     let answer = Some(json!({ "token": link, "password": PASSWORD }));
-    assert_eq!(Client::new(s.admin.router.clone()).refused(Method::POST, "/api/invitations/accept", answer.clone()).await, StatusCode::NOT_FOUND);
+    // As any account the link does not set a password for refuses: its holder learns nothing of the suspension.
+    assert_eq!(Client::new(s.admin.router.clone()).refused(Method::POST, "/api/invitations/accept", answer.clone()).await, StatusCode::UNAUTHORIZED);
 
     // The account it made is suspended, and restoring it is how the administrator opens the address.
     let listed = s.admin.get("/api/admin/accounts/suspended").await;

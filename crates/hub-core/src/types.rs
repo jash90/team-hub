@@ -694,6 +694,12 @@ pub struct InvitationOffer {
     /// Whoever opened the link is signed in to the invited account, and accepts with that session.
     #[serde(default)]
     pub yours: bool,
+    /// No letter carried the link: the owner handed it over, and may be the one reading it. So
+    /// `needs_password` says nothing of whether the address has an account, and `name` is what the
+    /// owner typed: the person signs in to the account they have, or sets the password of a new one.
+    /// Never when `yours`. Absent from the answer of an older server.
+    #[serde(default)]
+    pub handed_over: bool,
 }
 
 fn yes() -> bool {
@@ -1123,6 +1129,12 @@ pub struct Bootstrap {
     /// signed out or in an organization, and from an older server.
     #[serde(default)]
     pub lobby: Option<Lobby>,
+    /// What the files of an organization the signed-in member founds now may take together, in
+    /// bytes: the instance's default quota. Absent when they may found none, and from an older
+    /// server; a newcomer's is in `lobby`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub new_org_quota_bytes: Option<i64>,
 }
 
 /// What whoever runs the instance has set for the people who use it (TEAM-169): which of its texts

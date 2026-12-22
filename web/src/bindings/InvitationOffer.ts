@@ -18,4 +18,11 @@ needsPassword: boolean,
 /**
  * Whoever opened the link is signed in to the invited account, and accepts with that session.
  */
-yours: boolean, };
+yours: boolean, 
+/**
+ * No letter carried the link: the owner handed it over, and may be the one reading it. So
+ * `needs_password` says nothing of whether the address has an account, and `name` is what the
+ * owner typed: the person signs in to the account they have, or sets the password of a new one.
+ * Never when `yours`. Absent from the answer of an older server.
+ */
+handedOver: boolean, };

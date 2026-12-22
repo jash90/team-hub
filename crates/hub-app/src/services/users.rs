@@ -340,6 +340,10 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
 
     if let Some(role) = patch.org_role {
         tx.execute("UPDATE org_member SET role = ?1 WHERE org_id = ?2 AND user_id = ?3", (role.as_str(), caller.org, id))?;
+
+        if demoted {
+            invitations::forget_handed_over(tx, caller.org, id)?;
+        }
     }
 
     // In this organization alone: the person stays active in their others, and so do their
