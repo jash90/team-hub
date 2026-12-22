@@ -79,7 +79,7 @@ async fn test_mail(State(app): State<App>, user: AuthUser, Json(request): Json<T
 async fn invitations_ready(State(app): State<App>, user: AuthUser) -> Reply<Value> {
     user.require_owner()?;
     let (ready, invites_only) = app
-        .run(move |app| app.read(|connection| Ok((mail::settings(app, connection)?.ready, signup::invites_only(connection, &user)?))))
+        .run(move |app| app.read(|connection| Ok((mail::ready(connection)?, signup::invites_only(connection, &user)?))))
         .await?;
 
     Ok(Json(json!({ "ready": ready, "invitesOnly": invites_only })))

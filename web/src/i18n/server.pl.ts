@@ -1344,6 +1344,8 @@ export const patterns: Record<string, string> = {
   'Could not reach Resend: {error}': 'Nie udało się połączyć z Resend: {error}',
   'Resend did not send the message: HTTP {status}': 'Resend nie wysłał wiadomości: HTTP {status}',
   'Resend did not send the message: {said}': 'Resend nie wysłał wiadomości: {said}',
+  // Why mail stands still (Settings → E-mail), when the key was stored under another TEAM_HUB_SECRET_KEY.
+  'the stored secret "{name}" cannot be read with this instance key': 'zapisanego sekretu „{name}” nie da się odczytać kluczem tej instancji',
   'Could not reach Jira: {error}': 'Nie udało się połączyć z Jirą: {error}',
   'The file broke off while it came from Jira: {error}': 'Pobieranie pliku z Jiry zostało przerwane: {error}',
   'Jira sent the file on to another address: {address}': 'Jira przekierowała pobieranie pliku pod inny adres: {address}',

@@ -613,6 +613,14 @@ export const pl: Record<string, string> = {
   'Links in messages lead to {url}, not to the address you are at. TEAM_HUB_BASE_URL sets it on the server.': 'Linki w wiadomościach prowadzą do {url}, a nie pod adres, pod którym teraz jesteś. Ustawia to TEAM_HUB_BASE_URL na serwerze.',
   'Sent to {email}': 'Wysłano do {email}',
   'Send a test to me': 'Wyślij próbną do mnie',
+  'No mail has gone out since {when}.': 'Od {when} nie wyszedł żaden e-mail.',
+  'Create a new key in Resend → API Keys, paste it below and save.': 'Utwórz nowy klucz w Resend → API Keys, wklej go poniżej i zapisz.',
+  'Verify the sender’s domain in Resend → Domains, or change the sender to an address in a domain verified there.':
+    'Zweryfikuj domenę nadawcy w Resend → Domains albo zmień nadawcę na adres w domenie, która jest tam zweryfikowana.',
+  'Check that the server TeamHub runs on is connected to the internet and that no firewall keeps it from reaching Resend.':
+    'Sprawdź, czy serwer, na którym działa TeamHub, ma połączenie z internetem i czy zapora nie blokuje mu dostępu do Resend.',
+  'This note goes away once a mail gets through. “Send a test to me” checks it right away.':
+    'Komunikat zniknie, gdy uda się wysłać jakikolwiek e-mail. Przycisk „Wyślij próbną do mnie” sprawdza to od razu.',
   'Remove key': 'Usuń klucz',
   // Atlassian Cloud (TEAM-56)
   'Atlassian Cloud': 'Atlassian Cloud',
