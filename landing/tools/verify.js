@@ -110,7 +110,7 @@ const CHAPTERS = [
   'run',
   'not-yet',
 ];
-const FIGURES = { code: 3, knowledge: 3, agents: 1, runners: 4, desktop: 4, everyday: 3, modules: 2 };
+const FIGURES = { code: 3, knowledge: 3, agents: 1, runners: 3, desktop: 2, everyday: 3, modules: 1 };
 const shapes = {};
 
 (async () => {
@@ -296,7 +296,6 @@ const shapes = {};
       ids: [...document.querySelectorAll('main [id]')].map((e) => e.id),
       nav: [...document.querySelectorAll('.site-nav a')].map((a) => a.getAttribute('href').slice(1)),
       inSession: document.querySelectorAll('#test-jobs figure').length,
-      inKeys: document.querySelectorAll('#keys figure').length,
       inSchedule: document.querySelectorAll('#schedule figure').length,
       fileRows: document.querySelectorAll('#download table.files tbody tr').length,
       fileNames: [...document.querySelectorAll('#download table.files td code')].map((c) => c.textContent),
@@ -328,8 +327,8 @@ const shapes = {};
     );
     ok(shape.uncaptioned === 0, `[${name}] every figure has a caption`);
     ok(
-      shape.inSession === 1 && shape.inKeys === 1 && shape.inSchedule === 1,
-      `[${name}] the test session, a person's keys and the schedule each have their figure`,
+      shape.inSession === 1 && shape.inSchedule === 1,
+      `[${name}] the test session and the schedule each have their figure`,
     );
     ok(
       shape.nav.every((id) => CHAPTERS.includes(id)),

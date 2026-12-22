@@ -230,9 +230,9 @@
             <div class="text">
               <h3>Drift</h3>
               <p>
-                Drift is where an issue’s status and its code tell different stories. In review,
-                but changes were requested. Still to do, though the code exists. Checks are
-                failing. In progress for days with no branch or commit.
+                Drift is where an issue’s status and its code tell different stories. For example:
+                in review, but changes were requested; still to do, though the code exists; checks
+                are failing; in progress for days with no branch or commit.
               </p>
               <p>
                 The same triangle shows on the board, in the backlog and in search, and
@@ -326,8 +326,8 @@
                 lists its pages.
               </p>
               <p>
-                A task list on a page can become issues. Confluence spaces can be imported as a
-                mirror that is kept up to date.
+                A task list on a page can become issues. A Confluence space can be copied in once
+                or kept in sync both ways.
               </p>
             </div>
             <figure class="shot">
@@ -391,10 +391,6 @@
                 with recording on, and send everything back. A run opens as a session a person can
                 watch: the recording with each step tied to its moment, pictures of the steps, the
                 screenshots, the error, the trace.
-              </p>
-              <p class="honest">
-                Recordings were verified with videos made by hand in the framework’s format, not
-                yet with a real recorded run.
               </p>
             </div>
             <figure class="shot">
@@ -476,10 +472,10 @@
             <div class="text">
               <h3>Who carries a run out</h3>
               <p>
-                The server carries out the runs that need no code, with your own model provider
-                key. Runs that need the repository go to a <a href="#runners">runner</a>: the
-                desktop app, the cloud runner, the <code>hub</code> command line, or anything that
-                speaks
+                The server carries out the runs that need no code, with the organization’s own key
+                for a model provider. Runs that need the repository go to a
+                <a href="#runners">runner</a>: the desktop app, the cloud runner, the
+                <code>hub</code> command line, or anything that speaks
                 <a href="https://github.com/jash90/team-hub/blob/main/docs/agent-runs.md"
                   >the run contract</a
                 >.
@@ -489,8 +485,9 @@
               <h3>Also an MCP server</h3>
               <p>
                 A coding agent working in the repository can read its issue, comment, move it and
-                look things up in the knowledge base, with the permissions of the person whose
-                token it uses.
+                look things up in the knowledge base, with the permissions of the person it acts
+                for. It connects with that person’s API token; ChatGPT and Claude.ai, which take no
+                token, connect through OAuth.
               </p>
             </div>
           </div>
@@ -570,36 +567,22 @@
           <div class="pair entry" id="keys">
             <div class="text">
               <h3>A shared runner holds no keys</h3>
+            </div>
+            <div class="text">
               <p>
-                Each person stores their own model key and GitHub token (Settings → My keys), and
-                their work on a shared runner runs with those. A key is encrypted at rest, no
-                route gives it back, and it leaves the server in one place only: the answer to a
-                shared runner that claims that person’s work.
+                Each person stores their own model keys (Settings → My keys): Anthropic, OpenAI,
+                OpenRouter or Z.AI. Their agent runs on a shared runner use them. A key is
+                encrypted at rest, and Settings shows only its last four characters. It leaves the
+                server in one place only: the answer to a shared runner that claims that person’s
+                work. Access to the repository comes with each piece of work, through the GitHub
+                App.
               </p>
               <p class="honest">
-                A shared runner signs in with an administrator’s API token; it has no identity of
-                its own with narrower rights. The cloud runner has never run on a real host.
+                A runner that takes everybody’s agent runs signs in with an API token of the
+                instance’s administrator; for test jobs alone, an organization owner’s is enough.
+                It has no identity of its own with narrower rights.
               </p>
             </div>
-            <figure class="shot">
-              <a class="frame" href="landing-assets/img/en-keys-1600.webp">
-                <img
-                  class="light-only"
-                  src="landing-assets/img/en-keys-1600.webp"
-                  srcset="landing-assets/img/en-keys-800.webp 800w, landing-assets/img/en-keys-1600.webp 1600w"
-                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                  width="1600"
-                  height="810"
-                  alt="Settings, the My keys panel. A paragraph says that a shared runner belongs to the team and has no keys of its own. Below it two keys: a GitHub token, not set, with a field to paste one into; and an Anthropic API key, set, shown by its last four characters, with Replace and Remove buttons."
-                  loading="lazy"
-                  decoding="async"
-                />
-              </a>
-              <figcaption>
-                Settings → My keys: a GitHub token that is not set yet, and an Anthropic API key
-                that is set and shown by its last four characters only.
-              </figcaption>
-            </figure>
           </div>
 
           <div class="pair entry" id="schedule">
@@ -612,7 +595,8 @@
               </p>
               <p>
                 What can be scheduled comes from the modules. Today: run an agent on the issues a
-                query finds, and run the project’s test suite.
+                query finds, run the project’s test suite, have an agent explore the app, and run a
+                test scenario.
               </p>
             </div>
             <figure class="shot">
@@ -639,7 +623,7 @@
               </a>
               <figcaption>
                 A project’s schedule: one task in the morning, two after work, one on demand, of
-                both kinds. The test suite’s latest attempt failed because its runner stopped
+                two kinds. The test suite’s latest attempt failed because its runner stopped
                 answering, so the card keeps showing the result before it.
               </figcaption>
             </figure>
@@ -651,14 +635,14 @@
         <div class="wrap">
           <div class="chapter-head">
             <p class="kicker"><span class="num">05</span>Desktop app</p>
-            <h2 id="desktop-title">Nothing leaves your computer without a click.</h2>
+            <h2 id="desktop-title">No push and no pull request without your click.</h2>
             <p class="intro">
               A developer’s cockpit for macOS, Windows and Linux. The issues assigned to you become
               agent threads: an agent works on an issue in your local clone, in a git working tree
-              and branch of its own, and whatever should leave your computer (a comment, a status
-              change, a push, a pull request) waits for your click. The same app is one of the
-              team’s runners, for agent runs delegated on the web and for test suites, with this
-              computer’s processor, memory and disk.
+              and branch of its own. A push and a pull request always wait for your click. So do a
+              comment and a status change, unless the project’s administrator chose to trust them.
+              The same app is one of the team’s runners, for agent runs delegated on the web and
+              for test suites, with this computer’s processor, memory and disk.
             </p>
           </div>
 
@@ -683,6 +667,12 @@
                   File tools are tied to the working tree. Credential folders
                   (<code>~/.ssh</code>, <code>~/.aws</code>, <code>~/.config/gh</code>, …) and the
                   app’s own state cannot be read.
+                </li>
+                <li>
+                  These go to your TeamHub server without a click: a thread’s conversation and
+                  progress and, from a test run, its log, the report, the traces, the screenshots
+                  and other files the tests saved, and a lighter copy of each recording. Settings
+                  can turn the recordings off.
                 </li>
               </ul>
               <p>
@@ -752,64 +742,23 @@
           <div class="pair entry">
             <div class="text">
               <h3>Also a runner, on this computer</h3>
+            </div>
+            <div class="text">
               <p>
-                <strong>Runners</strong> opens the tracker’s list of runners in the app’s window,
+                The tracker’s <strong>Runners</strong> page, in the app’s window, lists the runners
                 with this computer marked. A new thread says where it runs: this computer (the
                 default), another runner, or any that fits.
               </p>
               <p>
-                <strong>Tests</strong> opens the project’s test jobs in the same window: it starts
-                a suite and follows the job live. By
-                default the app takes only the test jobs sent to this computer by name: running a
-                suite is running a repository’s code on your machine, so it happens when you asked
-                for it.
+                The project’s <strong>Tests</strong> page, in the same window, starts a suite and
+                follows the job live. By default the app takes only the test jobs sent to this
+                computer by name: running a suite is running a repository’s code on your machine,
+                so it happens when you asked for it.
               </p>
               <p class="honest">
                 On Linux with bubblewrap a suite runs inside the sandbox. On macOS and Windows
                 there is no such wrapper yet: a suite runs as you, with a clean environment.
               </p>
-            </div>
-            <div class="stack">
-              <figure class="shot">
-                <a class="frame" href="landing-assets/img/en-desk-runners-1600.webp">
-                  <img
-                    class="light-only"
-                    src="landing-assets/img/en-desk-runners-1600.webp"
-                    srcset="landing-assets/img/en-desk-runners-800.webp 800w, landing-assets/img/en-desk-runners-1600.webp 1600w"
-                    sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                    width="1600"
-                    height="1383"
-                    alt="The Runners view of the desktop app with four runners. The first, marked “This computer”, “computer” and “online”, takes test suites by name only and agent runs for project API, and is carrying out the thread on API-5. Then a second computer of the same person, and two cloud runners marked “shared service”, which take test suites and agent runs for every project."
-                    loading="lazy"
-                    decoding="async"
-                  />
-                </a>
-                <figcaption>
-                  Runners in the desktop app: this computer, which takes test suites by name only, a
-                  second computer, and the two shared cloud runners.
-                </figcaption>
-              </figure>
-              <figure class="shot">
-                <a class="frame" href="landing-assets/img/en-desk-tests-1600.webp">
-                  <img
-                    class="light-only"
-                    src="landing-assets/img/en-desk-tests-1600.webp"
-                    srcset="landing-assets/img/en-desk-tests-800.webp 800w, landing-assets/img/en-desk-tests-1600.webp 1600w"
-                    sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                    width="1600"
-                    height="1828"
-                    alt="The Tests view of the desktop app. A form, “Run the suite”, with a branch, an optional filter and Where set to “This computer”, and a note that the suite runs with this computer’s processor and memory while the server only stores what comes back. Below it job #1, finished on Cloud runner 1, with the end of its log: three tests passed, one failed, the report is sent. A button opens the session in the browser. At the bottom the list of jobs: #2 failed, #1 finished."
-                    loading="lazy"
-                    decoding="async"
-                  />
-                </a>
-                <figcaption>
-                  Tests in the app: the form that starts a suite, here set to this computer, and the
-                  project’s jobs wherever they ran. The job that is open was carried out on a cloud
-                  runner (a script played it); its session opens in the browser, where the recording
-                  is.
-                </figcaption>
-              </figure>
             </div>
           </div>
 
@@ -845,8 +794,11 @@
               <p class="honest">
                 Treat 0.7.9 as a preview. The app was written and run on Linux; the signed Apple silicon
                 build was installed on a Mac and used as a runner. The other installers were not
-                tried by a person before the release, and the Windows build has never been run at all.
-                From 0.7.1 on the app updates itself from the newest published release.
+                tried by a person before the release. On Windows an automatic check of the release
+                installs the app and starts its helper, without opening the window; no person has
+                used it there. From 0.7.1 on the app updates itself, when you click, from the newest
+                published release; a copy installed from the <code>.deb</code> or <code>.rpm</code>
+                only says that there is a new version.
                 The pictures above were taken before 0.2.0 put the tracker into the app’s window.
               </p>
             </div>
@@ -919,7 +871,10 @@
               <dl class="facts">
                 <div>
                   <dt>Server</dt>
-                  <dd>the address of a TeamHub server and an API token</dd>
+                  <dd>
+                    the address of a TeamHub server and your account there: e-mail and password, or a
+                    code you confirm on the server’s page; an API token works too
+                  </dd>
                 </div>
                 <div>
                   <dt>Node.js</dt>
@@ -931,11 +886,17 @@
                 </div>
                 <div>
                   <dt>git</dt>
-                  <dd>and a local clone of each repository agents should work in</dd>
+                  <dd>
+                    signed in to GitHub; the app clones a project’s repository for you or uses the
+                    clone you have
+                  </dd>
                 </div>
                 <div>
                   <dt>Model</dt>
-                  <dd>Claude Code signed in, or an Anthropic API key</dd>
+                  <dd>
+                    Claude Code signed in, or an Anthropic API key; for Codex, the Codex CLI in the
+                    version the release notes name, and a ChatGPT sign-in
+                  </dd>
                 </div>
               </dl>
             </div>
@@ -1117,37 +1078,29 @@ drift is not empty                        <span class="c">-- status and code dis
           <div class="pair entry">
             <div class="text">
               <h3>Import from Jira and Confluence</h3>
+            </div>
+            <div class="text">
               <p>
                 Jira Cloud and Server/Data Center over their API, or a CSV export, with the issue
                 keys kept, history, comments, worklogs, sprints, versions and links. Statuses,
-                types and people are mapped in a preview before anything is written, and an
-                imported project can be brought up to date again later.
+                types and people are mapped in a preview before anything is written.
               </p>
-              <p>Confluence spaces come into the knowledge base as a mirror.</p>
+              <p>
+                A project read over the API is copied once, or stays tied to Jira and is read again
+                every few minutes. With Jira Cloud it can be kept in sync both ways: what changes
+                here goes to Jira too.
+              </p>
+              <p>
+                A Confluence space is copied into the knowledge base once, or kept in sync both
+                ways, each time an owner starts the sync. A page that would lose something on its
+                way back to Confluence stays read-only here.
+              </p>
               <p class="honest">
-                Both imports have been tested against local fakes only, not yet against a real Jira
-                or Confluence.
+                Only Jira Cloud with team-managed projects has been tried for real.
+                Company-managed projects, Jira Server and Data Center, and Confluence have been
+                tested against local fakes only.
               </p>
             </div>
-            <figure class="shot">
-              <a class="frame" href="landing-assets/img/en-jira-1600.webp">
-                <img
-                  class="light-only"
-                  src="landing-assets/img/en-jira-1600.webp"
-                  srcset="landing-assets/img/en-jira-800.webp 800w, landing-assets/img/en-jira-1600.webp 1600w"
-                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                  width="1600"
-                  height="944"
-                  alt="Settings, Import from Jira: a connection form with the Jira address, an e-mail and a token, a note that the token is stored encrypted and that the import only reads from Jira, and a second panel for importing a CSV file."
-                  loading="lazy"
-                  decoding="async"
-                />
-              </a>
-              <figcaption>
-                Settings → Import from Jira: a connection over the API, or a CSV file. The import
-                only reads from Jira.
-              </figcaption>
-            </figure>
           </div>
         </div>
       </section>
@@ -1172,7 +1125,8 @@ drift is not empty                        <span class="c">-- status and code dis
               <dd>
                 <strong>SQLite in one file</strong> under the data directory, with FTS5 for text
                 search. Attachments and the instance key sit next to it; that directory is what you
-                back up.
+                back up. Test recordings can be moved to a storage node, another server, which then
+                needs a backup of its own.
               </dd>
             </div>
             <div>
@@ -1181,7 +1135,8 @@ drift is not empty                        <span class="c">-- status and code dis
                 Work that needs a repository on disk is not done by the server. Runners do it: the
                 desktop app, or the cloud runner, which is the desktop app’s core run headless in
                 a container. A cloud runner connects outwards only: to the TeamHub server, to
-                GitHub, to the model provider.
+                GitHub, to the model provider, to the npm registry, to where the test browser is
+                downloaded from, and to what a test suite opens.
               </dd>
             </div>
             <div>
@@ -1200,15 +1155,16 @@ drift is not empty                        <span class="c">-- status and code dis
               <dd>
                 Browser sessions are an HttpOnly cookie plus a CSRF token required on every write.
                 Passwords are hashed with Argon2; sign-in attempts are rate limited. API tokens are
-                stored hashed and shown once. Tokens of other systems are encrypted at rest with
-                the instance key and never returned by any route.
+                stored hashed and shown once. Keys and tokens of other systems are encrypted at
+                rest with the instance key, and Settings never shows more of one than its last
+                characters. A runner that claims work is handed those the work needs.
               </dd>
             </div>
             <div>
               <dt>Desktop app</dt>
               <dd>
                 A Tauri window over a Rust core that is also the <code>hub</code> command line. An
-                agent’s turn runs through the Claude Agent SDK.
+                agent’s turn runs through the Claude Agent SDK or the Codex CLI.
               </dd>
             </div>
             <div>
@@ -1254,6 +1210,11 @@ drift is not empty                        <span class="c">-- status and code dis
                 first account then asks for it.
               </p>
               <p>
+                Behind the proxy, set <code>TEAM_HUB_BASE_URL</code> to the <code>https://</code>
+                address people use: links in mail and webhook addresses are made from it, and the
+                session cookie is then sent over HTTPS only.
+              </p>
+              <p>
                 Agent runs in code and test jobs also need a <a href="#runners">runner</a>: the
                 desktop app on somebody’s computer, or the cloud runner as a second container
                 (<a class="ext" href="https://github.com/jash90/team-hub/blob/main/docs/cloud-runner.md">docs/cloud-runner.md</a
@@ -1261,7 +1222,8 @@ drift is not empty                        <span class="c">-- status and code dis
               </p>
               <p>
                 On Railway the repository deploys as it is: a volume at <code>/data</code>, a
-                public domain and two variables.
+                public domain and three variables, <code>TEAM_HUB_BASE_URL</code>,
+                <code>TEAM_HUB_SETUP_TOKEN</code> and <code>TEAM_HUB_CLIENT_IP_HEADER</code>.
               </p>
               <p class="links">
                 <a class="ext" href="https://github.com/jash90/team-hub#running-it"
@@ -1293,7 +1255,7 @@ drift is not empty                        <span class="c">-- status and code dis
               </div>
               <p>
                 The image holds the server and the built interface, listens on all interfaces, and
-                keeps everything in <code>/data</code>. Back up that directory.
+                keeps its data in <code>/data</code>. Back up that directory.
               </p>
             </div>
           </div>
@@ -1317,7 +1279,6 @@ drift is not empty                        <span class="c">-- status and code dis
             <div class="notyet">
               <h3>Missing, each meant to arrive as a module</h3>
               <ul>
-                <li>E-mail notifications</li>
                 <li>Custom fields</li>
                 <li>Automation rules beyond the code-driven ones</li>
                 <li>
@@ -1329,21 +1290,19 @@ drift is not empty                        <span class="c">-- status and code dis
               <h3>Known gaps in what is there</h3>
               <ul>
                 <li>
-                  Tested only against local fakes, never against the real thing: the Jira and
-                  Confluence imports, the GitHub API calls, and the server’s own agent runs
-                  <span>(a fake model)</span>.
+                  Tested only against local fakes, never against the real thing: company-managed
+                  Jira projects, Jira Server and Data Center, and Confluence
+                  <span>(the real Jira Cloud has been tried with team-managed projects)</span>.
                 </li>
                 <li>
-                  The desktop app has run on Linux only. Its macOS and Windows sandboxes, the tray,
-                  notifications and installers are unverified.
+                  No person has used the desktop app on Windows, and the installers for Intel Macs
+                  and for Linux were not tried by a person. On macOS the sandbox of an agent’s
+                  shell, the tray and the system notifications are unverified.
                 </li>
                 <li>
-                  A shared runner signs in with an administrator’s API token: it has no identity of
-                  its own with narrower rights.
-                </li>
-                <li>
-                  Recordings were verified with videos made by hand in the framework’s format, not
-                  with a real recorded run. The cloud runner has never run on a real host.
+                  A runner that takes everybody’s agent runs signs in with an API token of the
+                  instance’s administrator <span>(for test jobs alone, an organization owner’s is
+                  enough)</span>: it has no identity of its own with narrower rights.
                 </li>
                 <li>
                   The server writes English. The interface puts its errors, notifications and

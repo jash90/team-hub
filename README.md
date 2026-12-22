@@ -18,7 +18,7 @@ the knowledge base instead of bolted onto them.
   where an issue's status and its code disagree ("Done, but a pull request is still open").
 - **Knowledge** (modules `wiki`, `confluence`): a Markdown knowledge base with page trees,
   history and diff, pages and issues linked both ways, issues created from a page's task
-  list, and import of Confluence spaces as a mirror.
+  list, and Confluence spaces copied in once or kept in sync both ways.
 - **Timeline** (module `timeline`): a project's epics as bars on a time axis, from start
   date to due date, with sprints and releases behind them; drag a bar to plan, and an epic
   nobody has dated shows the span its issues suggest.
@@ -36,28 +36,32 @@ the knowledge base instead of bolted onto them.
   that computer, or the [cloud runner](docs/cloud-runner.md), a container next to the
   server that the whole team shares. One page lists them all; work can be left to any
   runner that fits or sent to one by name. A shared runner holds no keys: each person
-  stores their own model key and GitHub token (Settings → My keys), and their work runs
-  with those.
+  stores their own model keys (Settings → My keys), and their agent runs there use them;
+  access to the repository comes with the work, through the GitHub App.
 - **AI agents** (module `agents`): work on an issue can be handed to an agent from the
   issue's page (refine the description, break it into subtasks, review the pull request,
   implement it in code, or a task in your own words). A run shows what the agent did, asks
   when it needs a decision, and ends in *proposals*: a comment, a status change, subtasks.
   **An agent proposes, a person decides**; nothing changes until someone approves it, unless
   the project's administrator chose to trust a kind of change. The server carries out the
-  runs that need no code (with your own model provider key); runs that need the repository
-  go to a *runner*: the desktop app, the `hub` command line, or anything that speaks
-  [the run contract](docs/agent-runs.md). The module is also an MCP server, so a coding agent
-  working in the repository can read its issue, comment, move it and look things up in the
-  knowledge base, with the permissions of the person whose token it uses.
+  runs that need no code (with the organization's own key for a model provider); runs that
+  need the repository go to a *runner*: the desktop app, the `hub` command line, or anything
+  that speaks [the run contract](docs/agent-runs.md). The module is also an MCP server, so a
+  coding agent working in the repository can read its issue, comment, move it and look things
+  up in the knowledge base, with the permissions of the person it acts for: it connects with
+  their API token, or through OAuth as ChatGPT and Claude.ai do
+  ([docs/oauth.md](docs/oauth.md)).
 - **Import from Jira** (module `jira`): Jira Cloud and Server/Data Center over their API, or
   a CSV export, with the issue keys kept, history, comments, worklogs, sprints, versions and
-  links; statuses, types and people are mapped in a preview before anything is written, and
-  an imported project can be brought up to date again later.
+  links; statuses, types and people are mapped in a preview before anything is written. A
+  project is copied once, or stays tied to Jira and is read again every few minutes; with Jira
+  Cloud it can be kept in sync both ways.
 - **Desktop app** ([apps/desktop](apps/desktop/README.md)): a developer's cockpit for macOS,
   Windows and Linux. The issues assigned to you become agent threads: an agent works on an
-  issue in a working tree and branch of its own in your local clone, and whatever should
-  leave your computer (a comment, a push, a pull request) waits for your click. The same app
-  is a runner for work delegated on the web.
+  issue in a working tree and branch of its own in your local clone. A push and a pull
+  request always wait for your click; so do a comment and a status change, unless the
+  project's administrator chose to trust them. The same app is a runner for work delegated on
+  the web.
 
 Everything beyond the tracker is a module that can be switched off, for the whole instance
 or for one project, or left out of the build, and new ones plug in the same way: see
@@ -171,7 +175,7 @@ docker run -p 8080:8080 -v team-hub-data:/data -e TEAM_HUB_SETUP_TOKEN=choose-on
 ```
 
 The image holds the server, the built interface and the landing page, listens on all interfaces, and keeps
-everything in `/data`. On [Railway](https://railway.com) the repository deploys as it is:
+its data in `/data`. On [Railway](https://railway.com) the repository deploys as it is:
 connect it to a service, add a volume mounted at `/data`, a public domain, the variables
 `TEAM_HUB_BASE_URL=https://${{RAILWAY_PUBLIC_DOMAIN}}`, `TEAM_HUB_SETUP_TOKEN` and
 `TEAM_HUB_CLIENT_IP_HEADER=X-Real-IP`, and set the service's healthcheck path to `/api/bootstrap`.
@@ -406,8 +410,10 @@ webhooks for an OAuth 2.0 app: its webhooks are declared in a Connect app's desc
 Forge triggers), with nothing like Jira's `/rest/api/3/webhook` to register them, and its spaces
 are synced when an owner asks, so nothing here changes for Confluence.
 
-Back up the data directory. Without the instance key the stored integration tokens cannot be
-read and have to be entered again; everything else is in `team-hub.db`.
+Back up the data directory: it holds the database (`team-hub.db`), the attachments, the files
+of test runs and the instance key. Without that key the stored integration tokens cannot be
+read and have to be entered again. Test recordings moved to a storage node (Settings →
+Storage) are on that server, which needs a backup of its own.
 
 ## Development
 
@@ -456,20 +462,21 @@ enabled modules add. Plain words search the text; a bare key opens the issue.
 
 ## What it does not do yet
 
-Each of these is meant to arrive as a module: e-mail notifications, custom fields,
-automation rules beyond the code-driven ones, GitLab as a second code host (the drift rules
-and badges are host-neutral already), single sign-on.
+Each of these is meant to arrive as a module: custom fields, automation rules beyond the
+code-driven ones, GitLab as a second code host (the drift rules and badges are host-neutral
+already), single sign-on.
 
 Known gaps in what is there:
 
-- Tested only against local fakes, never against the real thing: the Jira and Confluence
-  imports, the GitHub API calls, and the server's own agent runs (a fake model). The
-  desktop app has run on Linux only; its macOS and Windows sandboxes, the tray,
-  notifications and installers are unverified.
-- A shared runner signs in with an administrator's API token: it has no identity of its
-  own with narrower rights. Recordings were verified with videos made by hand in the
-  framework's format, not with a real recorded run; the cloud runner has never run on a
-  real host.
+- Tested only against local fakes, never against the real thing: company-managed Jira
+  projects, Jira Server and Data Center, and Confluence (the real Jira Cloud has been tried
+  with team-managed projects).
+- No person has used the desktop app on Windows, and the installers for Intel Macs and for
+  Linux were not tried by a person. On macOS the sandbox of an agent's shell, the tray and
+  the system notifications are unverified.
+- A runner that takes everybody's agent runs signs in with an API token of the instance's
+  administrator (for test jobs alone, an organization owner's is enough): it has no identity
+  of its own with narrower rights.
 - The server writes English. The interface puts its errors, notifications and status lines
   into Polish as they arrive, from a dictionary the build checks against the server's
   sources. The descriptions of agent tools, which the agent itself reads, stay English.
