@@ -606,15 +606,26 @@ export const pl: Record<string, string> = {
   'Your new token': 'Twój nowy token',
   Copy: 'Kopiuj',
   'Copy it now. It is shown only this once; afterwards only its last characters are visible.': 'Skopiuj go teraz. Jest pokazywany tylko ten jeden raz; potem widać tylko jego końcówkę.',
-  'Invitations and notification mail are sent through Resend. The sender’s domain has to be verified there; without one, Resend only writes to the owner of its account.': 'Zaproszenia i maile z powiadomieniami wysyła Resend. Domena nadawcy musi być tam zweryfikowana; bez niej Resend pisze tylko do właściciela swojego konta.',
+  // e-mail of the instance, through Resend or an SMTP server (Settings → E-mail, TEAM-185)
+  'Invitations, links to set a password and notifications go out by mail, through Resend or an SMTP server. Whichever you choose, the settings of the other one stay stored.':
+    'Zaproszenia, linki do ustawienia hasła i powiadomienia wychodzą mailem przez Resend albo przez serwer SMTP. Cokolwiek wybierzesz, ustawienia drugiego sposobu pozostają zapisane.',
+  'How mail goes out': 'Sposób wysyłania maili',
+  'Fits when you have an account at Resend, with your domain verified there.': 'Pasuje, gdy masz konto w Resend, a w nim zweryfikowaną domenę.',
+  'SMTP server': 'Serwer SMTP',
+  'Fits when your company has a mail server, or your mail provider gives you access to one.':
+    'Pasuje, gdy firma ma własny serwer poczty albo dostęp do takiego serwera daje dostawca poczty.',
   Sender: 'Nadawca',
-  'An address in a domain verified in Resend, with or without a name.': 'Adres w domenie zweryfikowanej w Resend, z nazwą lub bez.',
+  'An address in a domain verified in Resend, with or without a name. Without such a domain, Resend only writes to the owner of its account.':
+    'Adres w domenie zweryfikowanej w Resend, z nazwą lub bez. Bez takiej domeny Resend pisze tylko do właściciela swojego konta.',
+  'An address this server lets you send from, with or without a name; often it has to be that of the user you sign in as. A mail that cannot be delivered comes back to it, and TeamHub does not learn of it.':
+    'Adres, z którego ten serwer pozwala wysyłać, z nazwą lub bez; często musi to być adres konta, na które się logujesz. Mail, którego nie da się dostarczyć, wraca na ten adres, a TeamHub się o tym nie dowiaduje.',
   'Resend API key': 'Klucz API Resend',
   'A key ending in {hint} is stored, encrypted. Leave blank to keep it.': 'Zapisany jest zaszyfrowany klucz zakończony na {hint}. Zostaw puste, aby go zachować.',
   'No key is stored. It is kept encrypted and never shown again. A key that may only send is enough.': 'Nie zapisano klucza. Jest przechowywany zaszyfrowany i nigdy więcej nie pokazywany. Wystarczy klucz tylko do wysyłania.',
   'Links in messages lead to {url}, not to the address you are at. TEAM_HUB_BASE_URL sets it on the server.': 'Linki w wiadomościach prowadzą do {url}, a nie pod adres, pod którym teraz jesteś. Ustawia to TEAM_HUB_BASE_URL na serwerze.',
   'Sent to {email}': 'Wysłano do {email}',
   'Send a test to me': 'Wyślij próbną do mnie',
+  'Save and send a test to me': 'Zapisz i wyślij próbną do mnie',
   'No mail has gone out since {when}.': 'Od {when} nie wyszedł żaden e-mail.',
   'Create a new key in Resend → API Keys, paste it below and save.': 'Utwórz nowy klucz w Resend → API Keys, wklej go poniżej i zapisz.',
   'Verify the sender’s domain in Resend → Domains, or change the sender to an address in a domain verified there.':
@@ -624,6 +635,62 @@ export const pl: Record<string, string> = {
   'This note goes away once a mail gets through. “Send a test to me” checks it right away.':
     'Komunikat zniknie, gdy uda się wysłać jakikolwiek e-mail. Przycisk „Wyślij próbną do mnie” sprawdza to od razu.',
   'Remove key': 'Usuń klucz',
+  Server: 'Serwer',
+  'A name or an IP address alone. A server inside your own network also has to be named in TEAM_HUB_ALLOWED_PRIVATE_HOSTS where TeamHub runs.':
+    'Sama nazwa albo sam adres IP. Serwer w Twojej własnej sieci trzeba też wpisać do TEAM_HUB_ALLOWED_PRIVATE_HOSTS tam, gdzie działa TeamHub.',
+  Encryption: 'Szyfrowanie',
+  'STARTTLS (usually port 587)': 'STARTTLS (zwykle port 587)',
+  'TLS (usually port 465)': 'TLS (zwykle port 465)',
+  'No encryption (usually port 25)': 'Bez szyfrowania (zwykle port 25)',
+  'Where the server does not offer it, nothing is sent. If your company issued the server’s certificate itself, name the file with its certificate authority in TEAM_HUB_SMTP_CA.':
+    'Jeśli serwer go nie oferuje, nic nie zostanie wysłane. Jeśli certyfikat serwera wystawiła sama firma, wskaż plik z jej urzędem certyfikacji w TEAM_HUB_SMTP_CA.',
+  'Only for a server that asks for no sign-in: a password is never sent without encryption.':
+    'Tylko dla serwera, który nie wymaga logowania: hasło nigdy nie jest wysyłane bez szyfrowania.',
+  Port: 'Port',
+  'User name': 'Nazwa użytkownika',
+  'Leave empty when the server asks for no sign-in.': 'Zostaw puste, gdy serwer nie wymaga logowania.',
+  'It is kept encrypted and never shown again.': 'Jest przechowywane zaszyfrowane i nigdy więcej nie pokazywane.',
+  'A password is stored, encrypted. Leave blank to keep it.': 'Zapisane jest zaszyfrowane hasło. Zostaw puste, aby je zachować.',
+  'The stored password is for {user} at {host}, port {port}, and is sent nowhere else. You changed one of these, so enter the password again.':
+    'Zapisane hasło jest dla użytkownika {user} na serwerze {host}, port {port}, i nie zostanie wysłane nigdzie indziej. Jedna z tych rzeczy się zmieniła, więc podaj hasło ponownie.',
+  'Saving this forgets the stored password.': 'Po zapisaniu tych zmian dotychczasowe hasło zostanie usunięte.',
+  'A server inside your own network has to be allowed first: name it in TEAM_HUB_ALLOWED_PRIVATE_HOSTS where TeamHub runs, then restart TeamHub.':
+    'Na serwer w Twojej własnej sieci trzeba najpierw pozwolić: wpisz go do TEAM_HUB_ALLOWED_PRIVATE_HOSTS tam, gdzie działa TeamHub, i uruchom TeamHub ponownie.',
+  'Check how the server’s name is spelled, and that the machine TeamHub runs on can look it up.':
+    'Sprawdź, czy w nazwie serwera nie ma literówki i czy maszyna, na której działa TeamHub, potrafi ją odnaleźć.',
+  'Check that the mail server is running and that the port goes with the encryption: usually 587 with STARTTLS, 465 with TLS, 25 without encryption. If all of that is right, a firewall may be in the way; some hosting companies block these ports.':
+    'Sprawdź, czy serwer poczty działa i czy port pasuje do szyfrowania: zwykle 587 przy STARTTLS, 465 przy TLS i 25 bez szyfrowania. Jeśli to się zgadza, połączenie może zatrzymywać zapora; niektóre firmy hostingowe blokują te porty.',
+  'Enter the server under the name its certificate is for. If your company issued the certificate itself, name the file with its certificate authority in TEAM_HUB_SMTP_CA where TeamHub runs, then restart TeamHub. One that has expired is renewed on the mail server.':
+    'Podaj serwer pod nazwą, na którą wystawiono jego certyfikat. Jeśli certyfikat wystawiła sama firma, wskaż plik z jej urzędem certyfikacji w TEAM_HUB_SMTP_CA tam, gdzie działa TeamHub, i uruchom TeamHub ponownie. Certyfikat, który wygasł, odnawia się na serwerze poczty.',
+  'Check the encryption together with the port: STARTTLS is usually at 587, TLS at 465. A server that offers neither can be used only without encryption, and so without a password.':
+    'Sprawdź szyfrowanie razem z portem: STARTTLS działa zwykle na 587, TLS na 465. Serwera, który nie oferuje żadnego z nich, można użyć tylko bez szyfrowania, a więc i bez hasła.',
+  'Leave the user name empty if this server asks for no sign-in. If it does ask, it may do so at another port, or only in ways TeamHub does not know, such as OAuth.':
+    'Zostaw nazwę użytkownika pustą, jeśli ten serwer nie wymaga logowania. Jeśli wymaga, być może logowanie działa na innym porcie albo tylko w sposób, którego TeamHub nie zna, na przykład przez OAuth.',
+  'This server asks for a sign-in, and a password is never sent without encryption. Choose STARTTLS or TLS first, with its port, then enter a user name and a password this server accepts, and save.':
+    'Ten serwer wymaga logowania, a hasło nigdy nie jest wysyłane bez szyfrowania. Najpierw wybierz STARTTLS albo TLS wraz z portem, a potem podaj nazwę użytkownika i hasło, które ten serwer przyjmuje, i zapisz.',
+  'Enter a user name and a password this server accepts, and save. Your provider may want a password made for programs (an app password), or have to allow this kind of sign-in first.':
+    'Podaj nazwę użytkownika i hasło, które ten serwer przyjmuje, i zapisz. Dostawca poczty może wymagać osobnego hasła dla programów (hasła aplikacji) albo najpierw musi zezwolić na takie logowanie.',
+  'Change the sender to an address this server accepts, usually that of the user you sign in as, or have whoever runs the server allow this one.':
+    'Zmień nadawcę na adres, który ten serwer przyjmuje, zwykle na adres konta, na które się logujesz, albo poproś osobę zarządzającą serwerem o zezwolenie na obecny.',
+  'This server passes no mail on for TeamHub. If it takes a user name and a password, choose STARTTLS or TLS and enter them. If not, have whoever runs it allow the address TeamHub connects from.':
+    'Ten serwer nie przekazuje dalej maili od TeamHub. Jeśli przyjmuje nazwę użytkownika i hasło, wybierz STARTTLS albo TLS i podaj je. Jeśli nie, poproś osobę, która nim zarządza, o zezwolenie na adres, z którego łączy się TeamHub.',
+  'That is the mail server’s own answer: whoever runs it can say what it means.': 'To odpowiedź samego serwera poczty: co oznacza, powie osoba, która nim zarządza.',
+  'What works differently without mail': 'Co działa inaczej bez poczty',
+  'Mail is not set up. TeamHub works without it, with these differences:': 'Poczta nie jest skonfigurowana. TeamHub działa bez niej, z takimi różnicami:',
+  'Nobody can be invited by mail, not even people an import brought. Owners add new people with a password they type and hand over themselves.':
+    'Nikogo nie da się zaprosić mailem, nawet osób z importu. Właściciele dodają nowe osoby z hasłem, które sami wpisują i przekazują.',
+  'Somebody who has an account already finds an invitation in their profile, if their address was confirmed before. For others the owner gets a link to hand over, or whoever runs the server prints one with the command below.':
+    'Kto ma już konto, znajdzie zaproszenie w swoim profilu, jeśli jego adres był wcześniej potwierdzony. Dla pozostałych właściciel dostaje link do przekazania albo osoba zarządzająca serwerem wypisuje go poniższym poleceniem.',
+  'Nobody can be sent a link to set a new password. Whoever runs the server prints one with this command, which the page for a forgotten password names too:':
+    'Nikomu nie da się wysłać linku do ustawienia nowego hasła. Osoba zarządzająca serwerem wypisuje go tym poleceniem, które podaje też strona dla tych, którzy zapomnieli hasła:',
+  'Addresses are not confirmed. While anybody may register, somebody can take an address that is not theirs, and can find out whether an address has an account.':
+    'Adresy nie są potwierdzane. Gdy każdy może się zarejestrować, ktoś może zająć adres, który do niego nie należy, i sprawdzić, czy dany adres ma konto.',
+  'News about issues and requests to join show only in the app, there is no daily summary, and owners are not told when somebody accepts an invitation.':
+    'Wiadomości o zadaniach i prośby o dołączenie widać tylko w aplikacji, nie ma dziennego podsumowania, a właściciele nie dowiadują się, że ktoś przyjął zaproszenie.',
+  'News from before mail is set up is not mailed later. Only the first daily summary of somebody who chose one may list what they have not read yet.':
+    'Wiadomości sprzed skonfigurowania poczty nie zostaną wysłane później. Tylko pierwsze dzienne podsumowanie osoby, która je wybrała, może wymienić to, czego jeszcze nie przeczytała.',
+  'Once mail is set up, an account whose address was never confirmed confirms it before it founds an organization or asks to join one. Owners of an organization founded by somebody who registered then add people by invitation only, without typing a password.':
+    'Gdy poczta będzie skonfigurowana, konto z nigdy niepotwierdzonym adresem musi go potwierdzić, zanim założy organizację albo poprosi o dołączenie. Właściciele organizacji założonej przez kogoś, kto się zarejestrował, dodają wtedy osoby tylko przez zaproszenie, bez wpisywania hasła.',
   // Atlassian Cloud (TEAM-56)
   'Atlassian Cloud': 'Atlassian Cloud',
   'Atlassian app': 'Aplikacja Atlassiana',

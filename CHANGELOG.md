@@ -40,10 +40,12 @@ is told from a server built from source in the middle of December 2026.
   last owner of an organization with other people and the last administrator are told whom to hand it to
   first. For somebody who cannot sign in, you delete it on the tab where you suspend accounts.
 - **The storage an organization gets by default** is set in Settings → Limits, without a restart.
-- **Mail through your own SMTP server**, instead of a Resend account.
-  [How to set it up](https://github.com/jash90/team-hub#e-mail).
-- **Why mail stands still.** When the mail provider refuses the key or the sender, or cannot be
-  reached, Settings → E-mail says since when, why, and what to do.
+- **Mail through an SMTP server**, your company's or your mail provider's, or through a Resend account
+  as before. You choose in Settings → E-mail and send yourself a test; the settings of the other one stay
+  stored. [How to set it up](https://github.com/jash90/team-hub#e-mail).
+- **Why mail stands still.** When Resend or the SMTP server refuses the sign-in or the sender, or cannot
+  be reached, Settings → E-mail says since when, why, and what to do. While mail is not set up, it lists
+  what works differently without it.
 - **A guide to runners.** The Runners page tells you, an organization's owner and a member each which
   runner they can use, and gives the commands to start it.
 - **Explorations over MCP.** An AI agent connected to TeamHub over MCP reads the history of a project's

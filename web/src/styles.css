@@ -356,6 +356,14 @@ textarea.input {
   font-size: 14px;
 }
 
+.without-mail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 0;
+  padding-left: 18px;
+}
+
 .notification-row {
   align-items: center;
   justify-content: space-between;

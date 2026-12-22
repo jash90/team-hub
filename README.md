@@ -200,9 +200,65 @@ connect it to a service, add a volume mounted at `/data`, a public domain, the v
 
 ### E-mail
 
-Invitations, links to set a password and notifications go out through a [Resend](https://resend.com)
-account, set up in Settings → E-mail, or through an SMTP server, which the instance's administrator
-sets up with `PUT /api/admin/mail` and an API token of their own:
+TeamHub mails invitations, links to set a password or to confirm an address, and notifications. The
+instance's administrator sets that up in **Settings → E-mail**, without a restart, in one of two ways:
+
+- **Resend** fits when you have an account at [Resend](https://resend.com) with your domain verified
+  there. Enter the sender, an address in that domain, and an API key; one that may only send is enough.
+  The screen also says how to add a webhook: a bounce or a spam report then stops notification mail to
+  that address.
+- **An SMTP server** fits when your company has a mail server or your mail provider gives you access to
+  one. Enter the sender, the server, its encryption and port, and the user name and the password you got
+  for it.
+
+**Save and send a test to me** mails you a message and shows what came back when it did not go. You can
+change between the two at any time: the settings of the other one stay stored. With neither, TeamHub works
+too, and the same screen lists what is different.
+
+**Encryption and ports.**
+
+| Encryption | Usual port | |
+|---|---|---|
+| STARTTLS | 587 | The connection is encrypted before the sign-in and the mail |
+| TLS | 465 | It is encrypted from the start |
+| None | 25 | Only for a server that asks for no sign-in, such as a relay in your own network |
+
+What you choose is never left out: from a server that does not offer it, or whose certificate no known
+authority vouches for, TeamHub turns away before it sends anything. The password is stored encrypted, never
+shown, and sent only to the server, port and user it was entered for, so changing one of these asks for it
+again. TeamHub signs in with a user name and a password, not with OAuth; some providers want a password made
+for programs (an app password). Some hosting companies block these ports. On Railway they are
+[open from the Pro plan up](https://docs.railway.com/networking/outbound-networking#email-delivery).
+
+**A mail server in your own network** has to be named in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`, or TeamHub
+refuses to connect to it. When your company issued its certificate itself, give TeamHub the file with the
+company's certificate authority in `TEAM_HUB_SMTP_CA`. In a container these are options of `docker run`:
+
+```
+-e TEAM_HUB_ALLOWED_PRIVATE_HOSTS=mail.corp.local -v ./company-ca.pem:/ca.pem:ro -e TEAM_HUB_SMTP_CA=/ca.pem
+```
+
+A container keeps the options it was made with, so one that is already running has to be made again: stop
+and remove it (`docker stop team-hub`, `docker rm team-hub`), then repeat the `docker run` you made it with,
+every option it had and these before the name of the image. The data stays in the volume.
+
+**When a mail does not go.** While no mail gets out, Settings → E-mail says since when, why, and what to do
+about it. An invitation, or a link an owner sends, fails right away with a message, and they send it again;
+the pages for registering and for a forgotten password show no difference, since that would tell who has an
+account. Notifications wait in a queue. When the next one would meet the same (a wrong key or password, an
+SMTP server that cannot be reached), the queue stops for one to five minutes and goes on where it was; when
+a quota at Resend is used up, it tries again every hour. Any other mail that does not go is tried at most
+eight times in about 22 hours, or given up at once when trying again cannot help, as with an address that
+does not exist. What an SMTP server took and then could not deliver comes back to the sender's mailbox, and
+TeamHub does not learn of it; Resend tells it through the webhook.
+
+**Why a mail may arrive twice.** When the connection breaks right after a mail was handed over, nobody knows
+whether the server took it, and TeamHub sends it again rather than lose it. Resend recognizes the second one
+for a day. An SMTP server does not, so both may arrive, under the same `Message-ID`, by which many mail
+systems show only one. Only a daily summary is not sent again there.
+
+**Over the API** the administrator does the same with an API token of their own: `PUT /api/admin/mail`
+changes what it is given, and `POST /api/admin/mail/test` sends the test.
 
 ```json
 {
@@ -212,18 +268,9 @@ sets up with `PUT /api/admin/mail` and an API token of their own:
 }
 ```
 
-`security` is `starttls` (usually port 587), `tls` (465) or `none`. Encryption that was chosen is never
-left out: without it, or with a certificate no known authority vouches for (`TEAM_HUB_SMTP_CA` adds your
-company's own), nothing is sent. `none` is for a server that asks for no sign-in, so without `username`
-and `password`. The password is stored encrypted and never shown; leave it out to keep it, as long as
-the server, the port and the user name stay the same. A server on your internal network has to be named
-in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`. `"transport": "resend"` goes back to Resend, whose key stays stored.
-
-`POST /api/admin/mail/test` sends a mail to whoever asks and answers with what the server said when it did
-not take it. While mail stands still, Settings → E-mail says why and since when, and notifications wait. An
-SMTP server reports a mail it could not deliver to the sender's own mailbox, and TeamHub does not learn of
-it. A mail whose answer was lost on the way is tried again, at most eight times in all and always with
-the same `Message-ID`, so it may come more than once; a daily summary is not tried again.
+`transport` is `smtp` or `resend` (with `apiKey` and `webhookSecret`), and `security` is `starttls`, `tls` or
+`none`. Leave out `password` to keep the stored one; for a server that asks for no sign-in, leave out
+`username` too.
 
 ### A new password
 
