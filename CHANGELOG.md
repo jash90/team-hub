@@ -45,7 +45,8 @@ is told from a server built from source in the middle of December 2026.
   [How it goes](https://github.com/jash90/team-hub#more-than-one-organization-on-your-own-instance).
 - **Invitations without mail.** On an instance that sends no mail an owner who invites somebody gets a link
   to hand over, also for a person who has an account in another organization: they join with that account.
-  The link stops working once whoever handed it over no longer owns the organization.
+  The link stops working once whoever handed it over no longer owns the organization, and while their
+  account is suspended.
 - **The storage an organization gets by default** is set in Settings → Limits, without a restart.
 - **Mail through an SMTP server**, your company's or your mail provider's, or through a Resend account
   as before. You choose in Settings → E-mail and send yourself a test; the settings of the other one stay

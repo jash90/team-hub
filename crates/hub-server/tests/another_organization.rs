@@ -270,6 +270,38 @@ async fn the_links_of_somebody_who_owns_the_organization_no_longer_stop_working(
     }
 }
 
+/// An owner whose account the administrator suspends does not come back through a link they kept, under a
+/// new account or under another they have. Restored, they own the organization still, and the link works.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_links_of_a_suspended_owner_let_nobody_in_until_they_are_restored() {
+    let mut s = scene(false, false).await;
+    let router = s.admin.router.clone();
+    let (mut olga, olga_id) = s.admin.member("Olga", "olga@company.dev").await;
+    s.admin.patch(&format!("/api/users/{olga_id}"), json!({ "orgRole": "owner" })).await;
+    // Another account of hers, in an organization of its own, with an address it has proven.
+    assert_eq!(found(&mut s.admin, "Marketing").await.0, StatusCode::OK);
+    let (mut other, other_id) = s.admin.member("Other Olga", "other@company.dev").await;
+    s.app.db.write(|tx| Ok(tx.execute("UPDATE user SET email_proven = 1 WHERE id = ?1", [other_id])?)).unwrap();
+    let kept = olga.post("/api/invitations", json!({ "name": "Spare", "email": "spare@company.dev", "orgRole": "owner" })).await["link"].clone();
+    let to_other = olga.post("/api/invitations", json!({ "name": "Other", "email": "other@company.dev", "orgRole": "owner" })).await["link"].clone();
+    assert!(opens(&router, &kept).await && opens(&router, &to_other).await);
+    assert_eq!(other.get("/api/me/invitations").await.as_array().unwrap().len(), 1);
+
+    s.admin.post("/api/admin/accounts/suspend", json!({ "email": "olga@company.dev", "reason": "Spam" })).await;
+    assert!(!opens(&router, &kept).await && !opens(&router, &to_other).await);
+    let answer = json!({ "token": token_of(kept.as_str().unwrap()), "password": "long enough" });
+    let accept = "/api/invitations/accept";
+    assert_eq!(Client::new(router.clone()).send(Method::POST, accept, Some(answer.clone())).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(other.send(Method::POST, accept, Some(json!({ "token": token_of(to_other.as_str().unwrap()) }))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(other.get("/api/me/invitations").await, json!([]));
+    assert_eq!(other.send(Method::POST, "/api/me/invitations/1/accept", Some(json!({}))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND role = 'owner'"), 2, "the administrator and Olga");
+
+    s.admin.post(&format!("/api/admin/accounts/{olga_id}/restore"), json!({})).await;
+    assert_eq!(other.get("/api/me/invitations").await.as_array().unwrap().len(), 1);
+    assert_eq!(Client::new(router).send(Method::POST, accept, Some(answer)).await.0, StatusCode::OK);
+}
+
 /// While the instance is open a member of somebody's organization founds one of their own, once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_founds_one_of_their_own_while_registration_is_open() {

@@ -969,6 +969,11 @@ fn store_password_link(tx: &Connection, user_id: Id, token: &str, invitation: &I
     Ok(())
 }
 
+/// Whether the invitation `i` lets anybody in as far as its sender goes. One a letter carried does. One
+/// whose link the sender was handed does not while the sender is suspended: they would come back through it
+/// under another account.
+const SENDER_ACTS: &str = "(i.mailed OR NOT EXISTS (SELECT 1 FROM user h WHERE h.id = i.invited_by AND h.active = 0))";
+
 /// What a link is, found by its token.
 enum Link {
     Password { user_id: Id, email: String, name: String },
@@ -992,7 +997,8 @@ enum Link {
 /// The link with this token. One mailed to a suspended account (`accounts`) is not found, as one that
 /// has expired is not: it lets nobody in, and whoever holds it is not told why. One an owner handed
 /// over is found, since they would learn from it that the address has an account, and lets nobody in
-/// either (`accept`). An invitation works again once the account is restored.
+/// either (`accept`). While whoever was handed the link is suspended themselves, it is not found
+/// (`SENDER_ACTS`). An invitation works again once the account is restored.
 fn find(connection: &Connection, token: &str) -> ApiResult<Link> {
     let digest = auth::digest(token.trim());
     let now = now_iso();
@@ -1007,30 +1013,29 @@ fn find(connection: &Connection, token: &str) -> ApiResult<Link> {
         return Ok(link);
     }
 
-    query_one(
-        connection,
+    let sql = format!(
         "SELECT i.org_id, i.user_id, i.email, CASE WHEN i.mailed THEN u.name ELSE i.name END, i.role, o.name, i.email = u.email COLLATE NOCASE,
                 COALESCE(s.role = 'admin', 0), i.mailed
          FROM invitation i JOIN user u ON u.id = i.user_id AND (u.active = 1 OR NOT i.mailed) JOIN organization o ON o.id = i.org_id
          LEFT JOIN user s ON s.id = i.invited_by
-         WHERE i.token_hash = ?1 AND i.expires_at > ?2",
-        (&digest, &now),
-        |row| {
-            let role: String = row.get(4)?;
+         WHERE i.token_hash = ?1 AND i.expires_at > ?2 AND {SENDER_ACTS}"
+    );
 
-            Ok(Link::Invitation {
-                org_id: row.get(0)?,
-                user_id: row.get(1)?,
-                email: row.get(2)?,
-                name: row.get(3)?,
-                role: OrgRole::parse(&role).unwrap_or(OrgRole::Member),
-                organization: row.get(5)?,
-                to_account: row.get(6)?,
-                by_operator: row.get(7)?,
-                mailed: row.get(8)?,
-            })
-        },
-    )?
+    query_one(connection, &sql, (&digest, &now), |row| {
+        let role: String = row.get(4)?;
+
+        Ok(Link::Invitation {
+            org_id: row.get(0)?,
+            user_id: row.get(1)?,
+            email: row.get(2)?,
+            name: row.get(3)?,
+            role: OrgRole::parse(&role).unwrap_or(OrgRole::Member),
+            organization: row.get(5)?,
+            to_account: row.get(6)?,
+            by_operator: row.get(7)?,
+            mailed: row.get(8)?,
+        })
+    })?
     .ok_or_else(no_invitation)
 }
 
@@ -1271,7 +1276,8 @@ fn move_session(tx: &Connection, user_id: Id, org_id: Id, session_token: Option<
 }
 
 /// Which invitations an account answers without their link: those sent to the address it has
-/// now, once it has shown it reads that address's mail. An address typed for it proves nothing.
+/// now, once it has shown it reads that address's mail. An address typed for it proves nothing. What
+/// `SENDER_ACTS` asks holds here too.
 const ANSWERABLE: &str = "i.expires_at > ?2 AND i.email = u.email COLLATE NOCASE AND u.email_proven = 1";
 
 /// The invitations `user_id` has into organizations they are not active in, for them to answer
@@ -1280,7 +1286,7 @@ pub fn received(connection: &Connection, user_id: Id) -> ApiResult<Vec<ReceivedI
     let sql = format!(
         "SELECT i.org_id, o.name, s.name, i.sent_at, i.expires_at FROM invitation i JOIN organization o ON o.id = i.org_id
          LEFT JOIN user s ON s.id = i.invited_by JOIN user u ON u.id = i.user_id
-         WHERE i.user_id = ?1 AND {ANSWERABLE}
+         WHERE i.user_id = ?1 AND {ANSWERABLE} AND {SENDER_ACTS}
            AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = i.org_id AND m.user_id = i.user_id AND m.active = 1)
          ORDER BY i.sent_at"
     );
@@ -1299,7 +1305,7 @@ pub fn received(connection: &Connection, user_id: Id) -> ApiResult<Vec<ReceivedI
 fn waiting(connection: &Connection, user_id: Id, org_id: Option<Id>, unmailed: bool) -> ApiResult<Option<(Id, OrgRole)>> {
     let sql = format!(
         "SELECT i.org_id, i.role FROM invitation i JOIN user u ON u.id = i.user_id
-         WHERE i.user_id = ?1 AND {ANSWERABLE} AND (?3 IS NULL OR i.org_id = ?3) AND (NOT ?4 OR i.mailed = 0) ORDER BY i.sent_at LIMIT 1"
+         WHERE i.user_id = ?1 AND {ANSWERABLE} AND {SENDER_ACTS} AND (?3 IS NULL OR i.org_id = ?3) AND (NOT ?4 OR i.mailed = 0) ORDER BY i.sent_at LIMIT 1"
     );
 
     query_one(connection, &sql, (user_id, now_iso(), org_id, unmailed), |row| {

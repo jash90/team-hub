@@ -393,8 +393,9 @@ have each handed the person a link, either sets the password, and they sign in w
 other. Any other account refuses a password set through the link, which whoever tries it is told. Such
 a link proves no address, and Invite again makes a new one in its place. It works only while whoever
 handed it over owns the organization: once they leave, are removed, deactivated or made a member, the
-invitation is withdrawn, as the audit log says, and another owner invites the person again. An account
-that has proven its address finds the invitation in its profile as well.
+invitation is withdrawn, as the audit log says, and another owner invites the person again. While
+their account is suspended the link lets nobody in. An account that has proven its address finds the
+invitation in its profile as well.
 
 Somebody who has a password but is in no organization any more cannot sign in to accept, nor can
 somebody whose account in another organization has no password yet (an import made it, say). Without
