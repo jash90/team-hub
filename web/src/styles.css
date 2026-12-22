@@ -801,6 +801,12 @@ a.issue-key:hover {
   color: var(--red);
 }
 
+/* Whom to ask for more room; what the projects take comes right under it. */
+.storage-contact {
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+
 .storage-table .inline-form {
   margin-top: 0;
 }
@@ -4002,6 +4008,15 @@ td > .picker-field {
 .auth-language {
   align-self: center;
   margin-top: 6px;
+}
+
+/* The operator's terms, privacy policy and contact, at the bottom of a page. */
+.legal-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 16px;
+  font-size: 13px;
 }
 
 /* The two ways into an organization the sign-up page offers (TEAM-64). */

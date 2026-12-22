@@ -199,6 +199,7 @@ export const exact: Record<string, string> = {
   'Too many attempts; try again in a few minutes': 'Zbyt wiele prób; spróbuj ponownie za kilka minut',
   'Too many accounts were created from here; try again in an hour': 'Z tego adresu założono już zbyt wiele kont; spróbuj ponownie za godzinę',
   'This instance does not take new accounts; ask an administrator for an invitation': 'Ta instancja nie przyjmuje nowych kont; poproś administratora o zaproszenie',
+  'Accept the terms to create an account': 'Zaakceptuj regulamin, aby założyć konto',
   'Missing or stale CSRF token; reload the page': 'Brak tokenu CSRF albo token jest nieaktualny; odśwież stronę',
   'The setup token is not right': 'Token instalacyjny jest nieprawidłowy',
   'This instance is already set up': 'Ta instancja jest już skonfigurowana',

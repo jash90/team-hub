@@ -5,6 +5,7 @@ import type { ApiToken } from '../bindings/ApiToken.ts';
 import type { ModuleInfo } from '../bindings/ModuleInfo.ts';
 import type { PersonalKeyState } from '../bindings/PersonalKeyState.ts';
 import type { ReceivedInvitation } from '../bindings/ReceivedInvitation.ts';
+import { LegalLinks } from '../components/legal.tsx';
 import { Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
 import { currentLanguage, formatDate, setLanguage, t, timeAgo } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
@@ -82,6 +83,7 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'atlassian' && (owner || operator) && <AtlassianSettings />}
         {moduleTabs.find((entry) => entry.id === active)?.render()}
       </div>
+      <LegalLinks />
     </div>
   );
 }

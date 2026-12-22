@@ -1,0 +1,416 @@
+//! The terms, the privacy policy and the contact of whoever runs the instance (TEAM-169): where they
+//! are served, what the application is told of them, and that nobody new makes an account without
+//! accepting the terms. An instance whose operator set none of them is as it was.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+use axum::body::{Body, Bytes};
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use axum::Router;
+use common::resend::Resend;
+use common::Client;
+use http_body_util::BodyExt;
+use hub_app::config::LegalTexts;
+use hub_app::{App, Config};
+use hub_server::build_router;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+const ALL: [(&str, &str); 5] = [
+    ("terms.html", "the terms in English"),
+    ("privacy.html", "the privacy policy in English"),
+    ("pl/terms.html", "the terms in Polish"),
+    ("pl/privacy.html", "the privacy policy in Polish"),
+    ("style.css", "body { color: black }"),
+];
+const ADDRESSES: [&str; 5] = ["/terms", "/privacy", "/pl/terms", "/pl/privacy", "/legal-assets/style.css"];
+
+fn directory() -> PathBuf {
+    let directory = std::env::temp_dir().join(format!("team-hub-legal-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+
+    directory
+}
+
+/// A folder of the operator with these files.
+fn folder(files: &[(&str, &str)]) -> PathBuf {
+    let folder = directory();
+    std::fs::create_dir_all(folder.join("pl")).unwrap();
+
+    for (name, content) in files {
+        std::fs::write(folder.join(name), content).unwrap();
+    }
+
+    folder
+}
+
+/// The configuration of an instance with a built interface of one line and these texts, behind a
+/// proxy that names the caller's address, taking new accounts.
+fn config(legal: LegalTexts) -> Config {
+    let root = directory();
+    std::fs::write(root.join("index.html"), "the application").unwrap();
+
+    Config {
+        web_dir: root.clone(),
+        legal,
+        registration: true,
+        client_ip_header: Some("x-real-ip".to_string()),
+        base_url: "https://hub.example/".to_string(),
+        ..Config::for_tests(root.join("data"))
+    }
+}
+
+fn start(config: Config) -> (App, Router) {
+    let app = App::new(config, Vec::new()).expect("the test application starts");
+
+    (app.clone(), build_router(app))
+}
+
+struct Answer {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+impl Answer {
+    fn text(&self) -> &str {
+        std::str::from_utf8(&self.body).unwrap()
+    }
+
+    fn header(&self, name: header::HeaderName) -> &str {
+        self.headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default()
+    }
+}
+
+/// The whole answer, as it leaves the server.
+async fn send(router: &Router, request: Request<Body>) -> Answer {
+    let response = router.clone().oneshot(request).await.expect("the router answers");
+
+    Answer { status: response.status(), headers: response.headers().clone(), body: response.into_body().collect().await.unwrap().to_bytes() }
+}
+
+async fn open(router: &Router, path: &str) -> Answer {
+    send(router, Request::builder().uri(path).body(Body::empty()).unwrap()).await
+}
+
+/// Somebody at `address` registers with `email`, accepting the terms, not accepting them, or
+/// saying nothing of them.
+async fn register(router: &Router, address: &str, email: &str, accept: Option<bool>) -> Answer {
+    let mut body = json!({ "name": "Nina Newcomer", "email": email, "password": "long enough", "language": "en" });
+
+    if let Some(accept) = accept {
+        body["acceptTerms"] = json!(accept);
+    }
+
+    let request = Request::builder().method(Method::POST).uri("/api/register").header("x-real-ip", address);
+
+    send(router, request.header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())).unwrap()).await
+}
+
+fn accounts(app: &App) -> i64 {
+    app.read(|connection| Ok(connection.query_row("SELECT count(*) FROM user", [], |row| row.get(0))?)).unwrap()
+}
+
+#[tokio::test]
+async fn an_instance_whose_operator_set_nothing_is_as_it_was() {
+    let (_, router) = start(config(LegalTexts::default()));
+    Client::new(router.clone()).setup(false).await;
+
+    for path in ADDRESSES {
+        let answer = open(&router, path).await;
+        assert_eq!((answer.status, answer.text()), (StatusCode::OK, "the application"), "{path}");
+        assert_eq!(answer.header(header::CONTENT_SECURITY_POLICY), "", "{path}");
+    }
+
+    assert_eq!(Client::new(router.clone()).get("/api/bootstrap").await["legal"], json!({ "terms": false, "privacy": false, "contact": null }));
+    assert_eq!(register(&router, "203.0.113.10", "nina@newco.dev", None).await.status, StatusCode::OK);
+    // Accepting what is not there changes nothing either.
+    assert_eq!(register(&router, "203.0.113.10", "nora@newco.dev", Some(true)).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_texts_are_for_anyone_in_both_languages_under_the_landing_pages_policy() {
+    let landing = directory();
+    std::fs::create_dir_all(landing.join("pl")).unwrap();
+    std::fs::write(landing.join("index.html"), "the page in English").unwrap();
+    std::fs::write(landing.join("pl").join("index.html"), "the page in Polish").unwrap();
+
+    for landing_dir in [None, Some(landing)] {
+        let shown = landing_dir.is_some();
+        let config = Config { landing_dir, contact: Some("kontakt@hub.example".to_string()), ..config(LegalTexts::read(&folder(&ALL)).unwrap()) };
+        let (_, router) = start(config);
+
+        // Before the instance is set up too.
+        assert_eq!(open(&router, "/terms").await.text(), "the terms in English");
+        Client::new(router.clone()).setup(false).await;
+
+        for (path, text, kind) in [
+            ("/terms", "the terms in English", "text/html; charset=utf-8"),
+            ("/privacy", "the privacy policy in English", "text/html; charset=utf-8"),
+            ("/pl/terms", "the terms in Polish", "text/html; charset=utf-8"),
+            ("/pl/privacy", "the privacy policy in Polish", "text/html; charset=utf-8"),
+            ("/legal-assets/style.css", "body { color: black }", "text/css; charset=utf-8"),
+        ] {
+            let answer = open(&router, path).await;
+            assert_eq!((answer.status, answer.text(), answer.header(header::CONTENT_TYPE)), (StatusCode::OK, text, kind), "{path}, landing: {shown}");
+            assert_eq!(answer.header(header::CACHE_CONTROL), "no-cache", "{path}");
+            assert!(answer.header(header::CONTENT_SECURITY_POLICY).starts_with("default-src 'none'; "), "{path}");
+
+            if shown {
+                let page = open(&router, "/pl/").await;
+                assert_eq!(page.text(), "the page in Polish");
+                assert_eq!(answer.header(header::CONTENT_SECURITY_POLICY), page.header(header::CONTENT_SECURITY_POLICY), "{path}");
+            }
+        }
+
+        let told = json!({ "terms": true, "privacy": true, "contact": "kontakt@hub.example" });
+        assert_eq!(Client::new(router.clone()).get("/api/bootstrap").await["legal"], told);
+        // The rest of what is under `/legal-assets/` is nobody's.
+        assert_eq!(open(&router, "/legal-assets/terms.html").await.text(), "the application");
+    }
+}
+
+#[tokio::test]
+async fn a_text_in_one_language_is_shown_in_both_and_a_missing_one_has_no_address() {
+    let (_, router) = start(config(LegalTexts::read(&folder(&[("pl/privacy.html", "the privacy policy in Polish")])).unwrap()));
+    Client::new(router.clone()).setup(false).await;
+
+    for path in ["/privacy", "/pl/privacy"] {
+        assert_eq!(open(&router, path).await.text(), "the privacy policy in Polish", "{path}");
+    }
+
+    for path in ["/terms", "/pl/terms", "/legal-assets/style.css"] {
+        assert_eq!(open(&router, path).await.text(), "the application", "{path}");
+    }
+
+    assert_eq!(Client::new(router.clone()).get("/api/bootstrap").await["legal"], json!({ "terms": false, "privacy": true, "contact": null }));
+    // A privacy policy informs: only terms are accepted.
+    assert_eq!(register(&router, "203.0.113.10", "nina@newco.dev", None).await.status, StatusCode::OK);
+
+    let (_, router) = start(config(LegalTexts::read(&folder(&[("terms.html", "the terms in English")])).unwrap()));
+    assert_eq!(open(&router, "/pl/terms").await.text(), "the terms in English");
+}
+
+#[tokio::test]
+async fn a_text_changed_on_the_disk_is_shown_only_after_the_next_start() {
+    let folder = folder(&ALL);
+    let (_, router) = start(config(LegalTexts::read(&folder).unwrap()));
+
+    std::fs::write(folder.join("terms.html"), "other terms").unwrap();
+    std::fs::remove_file(folder.join("privacy.html")).unwrap();
+    std::fs::write(folder.join("style.css"), "body { color: red }").unwrap();
+
+    assert_eq!(open(&router, "/terms").await.text(), "the terms in English");
+    assert_eq!(open(&router, "/privacy").await.text(), "the privacy policy in English");
+    assert_eq!(open(&router, "/legal-assets/style.css").await.text(), "body { color: black }");
+
+    let (_, router) = start(config(LegalTexts::read(&folder).unwrap()));
+    assert_eq!(open(&router, "/terms").await.text(), "other terms");
+    assert_eq!(open(&router, "/privacy").await.text(), "the privacy policy in Polish");
+}
+
+#[test]
+fn a_folder_that_does_not_show_what_its_operator_expects_is_an_error() {
+    let missing = directory().join("nothing-here");
+    // As a mount leaves it when the path on the host is wrong.
+    let empty = folder(&[]);
+    let style_alone = folder(&[("style.css", "body {}")]);
+    // There, and no file to read (a container's root reads whatever the permissions say).
+    let unreadable = folder(&[("privacy.html", "the privacy policy in English")]);
+    std::fs::create_dir(unreadable.join("terms.html")).unwrap();
+    // Saved in another encoding than the one the page is served in.
+    let encoded = folder(&[]);
+    std::fs::write(encoded.join("terms.html"), b"Regulamin us\xb3ugi").unwrap();
+    // Links out of the folder, which lead nowhere once it is mounted in a container: to one text, and
+    // to all the Polish ones.
+    let linked = folder(&[("privacy.html", "the privacy policy in English")]);
+    std::os::unix::fs::symlink("../elsewhere/terms.html", linked.join("terms.html")).unwrap();
+    let polish_linked = folder(&[("terms.html", "the terms in English")]);
+    std::fs::remove_dir(polish_linked.join("pl")).unwrap();
+    std::os::unix::fs::symlink("../elsewhere", polish_linked.join("pl")).unwrap();
+
+    for (folder, named) in [
+        (&missing, "nothing-here"),
+        (&empty, "none of terms.html"),
+        (&style_alone, "none of terms.html"),
+        (&unreadable, "terms.html cannot be read"),
+        (&encoded, "terms.html cannot be read"),
+        (&linked, "terms.html cannot be read"),
+        (&polish_linked, "pl/terms.html cannot be read"),
+    ] {
+        let message = LegalTexts::read(folder).expect_err(named).message;
+        assert!(message.contains("TEAM_HUB_LEGAL_DIR") && message.contains(named), "{message}");
+    }
+}
+
+#[test]
+fn a_link_to_a_text_that_is_there_is_read_like_the_text() {
+    let elsewhere = folder(&[("terms.html", "the terms in Polish"), ("policy.html", "the privacy policy in English")]);
+    let linked = folder(&[("terms.html", "the terms in English")]);
+    std::fs::remove_dir(linked.join("pl")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, linked.join("pl")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("policy.html"), linked.join("privacy.html")).unwrap();
+
+    let texts = LegalTexts::read(&linked).unwrap();
+    assert_eq!(texts.terms.unwrap().polish, "the terms in Polish");
+    // The folder `pl` leads to has no privacy policy: a missing text, as in a folder without links.
+    assert_eq!(texts.privacy.unwrap().polish, "the privacy policy in English");
+}
+
+/// What the server says when it is started with these variables. It never stays up: the address it
+/// is told to listen on is nobody's on this machine.
+fn started(variables: &[(&str, &Path)]) -> String {
+    let mut server = Command::new(env!("CARGO_BIN_EXE_team-hub"));
+    server.env_clear().env("TEAM_HUB_DATA_DIR", directory()).env("TEAM_HUB_BIND", "203.0.113.1").envs(variables.iter().copied());
+
+    let output = server.output().expect("the server runs");
+    assert!(!output.status.success());
+
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+fn the_server_does_not_start_with_a_contact_or_a_folder_it_cannot_show() {
+    let contact = started(&[("TEAM_HUB_CONTACT", Path::new("http://hub.example/contact"))]);
+    assert!(contact.contains("TEAM_HUB_CONTACT has to be an e-mail address or an address that starts with https://"), "{contact}");
+
+    let missing = directory().join("nothing-here");
+    let folder_missing = started(&[("TEAM_HUB_LEGAL_DIR", &missing)]);
+    assert!(folder_missing.contains("TEAM_HUB_LEGAL_DIR names") && folder_missing.contains("nothing-here"), "{folder_missing}");
+
+    // With both right it gets as far as the address to listen on.
+    let right = started(&[("TEAM_HUB_CONTACT", Path::new("kontakt@hub.example")), ("TEAM_HUB_LEGAL_DIR", &folder(&ALL))]);
+    assert!(!right.contains("TEAM_HUB_"), "{right}");
+}
+
+/// The configuration of an instance that has terms, and a stand-in for Resend it sends mail to.
+fn with_terms() -> (Config, Arc<Resend>) {
+    let (resend, url) = Resend::start();
+
+    (Config { resend_url: url, ..config(LegalTexts::read(&folder(&ALL)).unwrap()) }, resend)
+}
+
+async fn set_up_mail(admin: &mut Client) {
+    let saved = admin.put("/api/admin/mail", json!({ "apiKey": "re_secret_1234", "from": "TeamHub <hello@hub.dev>" })).await;
+    assert_eq!(saved["ready"], true, "{saved}");
+}
+
+#[tokio::test]
+async fn nobody_registers_without_accepting_the_terms_and_the_refusal_says_nothing_of_the_address() {
+    for mail in [false, true] {
+        let (config, resend) = with_terms();
+        let (app, router) = start(config);
+        let mut admin = Client::new(router.clone());
+        admin.setup(false).await;
+
+        if mail {
+            set_up_mail(&mut admin).await;
+        }
+
+        let known = register(&router, "203.0.113.20", "admin@example.com", None).await;
+        assert_eq!(known.status, StatusCode::BAD_REQUEST);
+        let body: Value = serde_json::from_slice(&known.body).unwrap();
+        assert_eq!(body["error"]["code"], "terms_not_accepted", "{body}");
+
+        // More than one address may try to register within an hour: a refusal is not counted.
+        for (email, accept) in [
+            ("nina@newco.dev", None),
+            ("nina@newco.dev", Some(false)),
+            ("admin@example.com", Some(false)),
+            ("no address at all", None),
+            ("nina@newco.dev", None),
+            ("admin@example.com", None),
+        ] {
+            let answer = register(&router, "203.0.113.20", email, accept).await;
+            assert_eq!((answer.status, &answer.headers, &answer.body), (known.status, &known.headers, &known.body), "{email}, mail: {mail}");
+        }
+
+        assert_eq!((accounts(&app), resend.count()), (1, 0), "no account and no mail came of it");
+
+        for number in 0..5 {
+            let answer = register(&router, "203.0.113.20", &format!("person{number}@newco.dev"), Some(true)).await;
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.text());
+        }
+
+        assert_eq!(accounts(&app), 6);
+        assert_eq!(register(&router, "203.0.113.20", "person5@newco.dev", Some(true)).await.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+}
+
+#[tokio::test]
+async fn an_instance_that_takes_no_accounts_says_that_and_not_that_the_terms_are_missing() {
+    let (config, _resend) = with_terms();
+    let (_, router) = start(Config { registration: false, ..config });
+    Client::new(router.clone()).setup(false).await;
+
+    assert_eq!(register(&router, "203.0.113.20", "nina@newco.dev", None).await.status, StatusCode::FORBIDDEN);
+}
+
+async fn answer_invitation(client: &mut Client, body: Value) -> (StatusCode, Value) {
+    client.send(Method::POST, "/api/invitations/accept", Some(body)).await
+}
+
+/// The token of the last link that was mailed.
+fn mailed_token(resend: &Resend) -> String {
+    let text = resend.last()["text"].as_str().unwrap().to_string();
+
+    text.split("https://hub.example/invite#").nth(1).unwrap().lines().next().unwrap().to_string()
+}
+
+/// An invitation that sets a password is how somebody without an account gets one, so it takes the
+/// terms too; answering one with an account that signs in already, and setting a new password, do
+/// not.
+#[tokio::test]
+async fn an_invitation_takes_the_terms_only_when_it_gives_somebody_an_account() {
+    let (config, resend) = with_terms();
+    let (app, router) = start(config);
+    let mut admin = Client::new(router.clone());
+    admin.setup(false).await;
+    set_up_mail(&mut admin).await;
+
+    admin.post("/api/invitations", json!({ "name": "Nina Newcomer", "email": "nina@newco.dev" })).await;
+    let token = mailed_token(&resend);
+    let mut nina = Client::new(router.clone());
+
+    for accept in [json!({}), json!({ "acceptTerms": false })] {
+        let mut body = json!({ "token": token, "password": "long enough" });
+        body.as_object_mut().unwrap().extend(accept.as_object().unwrap().clone());
+        let (status, body) = answer_invitation(&mut nina, body).await;
+        assert_eq!((status, &body["error"]["code"]), (StatusCode::BAD_REQUEST, &json!("terms_not_accepted")), "{body}");
+    }
+
+    // The refusal left everything as it was: no password is set and the link still works.
+    let sign_in = json!({ "email": "nina@newco.dev", "password": "long enough" });
+    assert_eq!(nina.refused(Method::POST, "/api/login", Some(sign_in)).await, StatusCode::UNAUTHORIZED);
+    // A link that is nobody's says so first.
+    let (status, body) = answer_invitation(&mut nina, json!({ "token": "nothing", "password": "long enough" })).await;
+    assert_eq!((status, &body["error"]["code"]), (StatusCode::NOT_FOUND, &json!("no_invitation")), "{body}");
+
+    let (status, body) = answer_invitation(&mut nina, json!({ "token": token, "password": "long enough", "acceptTerms": true })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(nina.get("/api/bootstrap").await["user"]["email"], "nina@newco.dev");
+    let nina_id = body["user"]["id"].as_i64().unwrap();
+
+    // A new password for an account that signs in already.
+    admin.post(&format!("/api/users/{nina_id}/password-link"), json!({ "language": "en" })).await;
+    let (status, body) = answer_invitation(&mut nina, json!({ "token": mailed_token(&resend), "password": "even longer" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // An invitation for somebody who has an account: here a newcomer who registered, in no
+    // organization yet, and accepted the terms then.
+    assert_eq!(register(&router, "203.0.113.30", "rita@newco.dev", Some(true)).await.status, StatusCode::OK);
+    let mut rita = Client::new(router.clone());
+    rita.post("/api/login", json!({ "email": "rita@newco.dev", "password": "long enough" })).await;
+    admin.post("/api/invitations", json!({ "name": "Rita", "email": "rita@newco.dev" })).await;
+    let (status, body) = answer_invitation(&mut rita, json!({ "token": mailed_token(&resend) })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(accounts(&app), 3);
+}

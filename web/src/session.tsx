@@ -5,6 +5,7 @@ import type { Bootstrap } from './bindings/Bootstrap.ts';
 import type { Project } from './bindings/Project.ts';
 import type { User } from './bindings/User.ts';
 import { currentLanguage } from './i18n/index.ts';
+import { setLegal } from './legal.ts';
 import { onSite } from './links.ts';
 
 export type LiveEvent = {
@@ -118,6 +119,7 @@ export async function loadBootstrap(): Promise<Bootstrap> {
   loadedCsrf = boot.csrf;
   setCsrf(boot.csrf);
   setShownOrg(boot.org?.id ?? null);
+  setLegal(boot.legal);
 
   return boot;
 }

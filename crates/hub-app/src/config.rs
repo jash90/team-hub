@@ -2,6 +2,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use axum::body::Bytes;
+
 use crate::error::{ApiError, ApiResult};
 use crate::outbound::{Outbound, ALLOWED_PRIVATE_HOSTS_VAR};
 
@@ -98,6 +100,90 @@ pub fn parse_size(text: &str) -> Option<i64> {
     (bytes.is_finite() && bytes >= 0.0 && bytes < i64::MAX as f64).then_some(bytes.round() as i64)
 }
 
+/// The folder with the texts of whoever runs the instance.
+pub const LEGAL_DIR_VAR: &str = "TEAM_HUB_LEGAL_DIR";
+/// Where people write to whoever runs the instance.
+pub const CONTACT_VAR: &str = "TEAM_HUB_CONTACT";
+
+/// One of the operator's texts, a page of HTML in each language of the interface. One that came in
+/// a single language is the same page in both.
+#[derive(Debug, Clone)]
+pub struct LegalText {
+    pub english: Bytes,
+    pub polish: Bytes,
+}
+
+/// The texts of whoever runs the instance (`TEAM_HUB_LEGAL_DIR`, TEAM-169): its terms, its privacy
+/// policy and the stylesheet they share. They are read once, at the start, and served from memory:
+/// a file changed later shows after the next start, so nobody accepts a text that is not the one
+/// this server has been showing.
+#[derive(Debug, Clone, Default)]
+pub struct LegalTexts {
+    pub terms: Option<LegalText>,
+    pub privacy: Option<LegalText>,
+    pub style: Option<Bytes>,
+}
+
+impl LegalTexts {
+    /// Reads `terms.html`, `privacy.html`, the same two in `pl/`, and `style.css`; each may be
+    /// missing. An error when the folder is not there, a file in it cannot be read, or it has none
+    /// of the texts, as a folder Docker makes for a mount whose path is wrong: whoever named it
+    /// believes its texts are shown. A link to a place that is not there is a file that cannot be
+    /// read, not a missing one: in a container, that is any link that leads out of the mounted folder.
+    pub fn read(folder: &Path) -> ApiResult<Self> {
+        if !folder.is_dir() {
+            return Err(ApiError::internal(format!("{LEGAL_DIR_VAR} names {}, and there is no such folder", folder.display())));
+        }
+
+        // The file itself, or `pl` on the way to it.
+        let broken_link = |path: &Path| path.ancestors().take_while(|entry| *entry != folder).any(|entry| entry.is_symlink() && !entry.exists());
+        let file = |name: &str| -> ApiResult<Option<Bytes>> {
+            let path = folder.join(name);
+
+            match std::fs::read_to_string(&path) {
+                Ok(text) => Ok(Some(text.into())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound && !broken_link(&path) => Ok(None),
+                Err(error) => Err(ApiError::internal(format!("{LEGAL_DIR_VAR}: {} cannot be read: {error}", path.display()))),
+            }
+        };
+        let text = |name: &str| -> ApiResult<Option<LegalText>> {
+            Ok(match (file(name)?, file(&format!("pl/{name}"))?) {
+                (Some(english), Some(polish)) => Some(LegalText { english, polish }),
+                (Some(only), None) | (None, Some(only)) => Some(LegalText { english: only.clone(), polish: only }),
+                (None, None) => None,
+            })
+        };
+        let texts = Self { terms: text("terms.html")?, privacy: text("privacy.html")?, style: file("style.css")? };
+
+        if texts.terms.is_none() && texts.privacy.is_none() {
+            return Err(ApiError::internal(format!(
+                "{LEGAL_DIR_VAR} names {}, which has none of terms.html, privacy.html, pl/terms.html and pl/privacy.html",
+                folder.display()
+            )));
+        }
+
+        Ok(texts)
+    }
+}
+
+/// What `TEAM_HUB_CONTACT` says: an e-mail address, or the address of a page that starts with
+/// `https://`. An error for anything else, since it becomes a link that everybody is shown.
+pub fn contact(value: &str) -> ApiResult<String> {
+    let value = value.trim();
+    let page = value.starts_with("https://") && !value.contains(char::is_whitespace) && url::Url::parse(value).is_ok();
+    // Narrower than what mail allows: nothing that means something in a `mailto:` link.
+    let plain = |part: &str| !part.is_empty() && part.chars().all(|character| character.is_alphanumeric() || "-_+'".contains(character));
+    let mailbox = value
+        .split_once('@')
+        .is_some_and(|(local, domain)| local.split('.').all(plain) && domain.contains('.') && domain.split('.').all(plain));
+
+    if page || mailbox {
+        Ok(value.to_string())
+    } else {
+        Err(ApiError::internal(format!("{CONTACT_VAR} has to be an e-mail address or an address that starts with https://, not {value:?}")))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Database, attachments and the generated secret key live here.
@@ -112,6 +198,11 @@ pub struct Config {
     /// way to the sign-in and to the desktop app. `None`: such a visitor gets the sign-in
     /// right away.
     pub landing_dir: Option<PathBuf>,
+    /// The terms and the privacy policy of whoever runs the instance (`TEAM_HUB_LEGAL_DIR`). Whoever
+    /// makes an account of their own accepts the terms (`services::signup::check_terms`).
+    pub legal: LegalTexts,
+    /// Where people write to whoever runs the instance (`TEAM_HUB_CONTACT`), shown to everybody.
+    pub contact: Option<String>,
     /// Encrypts stored integration tokens.
     pub secret_key: [u8; 32],
     /// When set, the first account can only be created by someone who knows it. For an
@@ -213,6 +304,8 @@ impl Config {
                 Some("off") => None,
                 _ => Some(PathBuf::from(env("TEAM_HUB_LANDING_DIR").unwrap_or_else(|| "landing".to_string()))),
             },
+            legal: env(LEGAL_DIR_VAR).map(|folder| LegalTexts::read(Path::new(&folder))).transpose()?.unwrap_or_default(),
+            contact: env(CONTACT_VAR).map(|value| contact(&value)).transpose()?,
             data_dir,
             port,
             secret_key,
@@ -242,6 +335,8 @@ impl Config {
             base_url: "http://localhost".to_string(),
             web_dir: PathBuf::from("web/dist"),
             landing_dir: None,
+            legal: LegalTexts::default(),
+            contact: None,
             secret_key: [7; 32],
             setup_token: None,
             // Nothing listens there: no test sends a message by accident.
@@ -309,6 +404,35 @@ mod tests {
 
         for refused in ["", "G", "five", "5X", "-1", "1e400"] {
             assert_eq!(parse_size(refused), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn the_contact_is_an_e_mail_address_or_a_page_and_nothing_else_that_a_link_could_do() {
+        for taken in ["kontakt@teamhub.pl", "it.help+hub@corp.example.com", "https://intranet/help", "https://example.com/contact?topic=hub#form"] {
+            assert_eq!(contact(taken).unwrap(), taken);
+        }
+
+        assert_eq!(contact("  kontakt@teamhub.pl ").unwrap(), "kontakt@teamhub.pl");
+
+        for refused in [
+            "kontakt",
+            "kontakt@teamhub",
+            "kontakt@teamhub.",
+            "@teamhub.pl",
+            "mailto:kontakt@teamhub.pl",
+            "kontakt@teamhub.pl?bcc=x@y.pl",
+            "a@teamhub.pl,b@teamhub.pl",
+            "Kontakt <kontakt@teamhub.pl>",
+            "http://teamhub.pl/contact",
+            "http://help@teamhub.pl/contact",
+            "https://",
+            "https://teamhub.pl/our contact",
+            "javascript:alert(1)//@teamhub.pl",
+            "+48 600 000 000",
+        ] {
+            let message = contact(refused).expect_err(refused).message;
+            assert!(message.contains("TEAM_HUB_CONTACT") && message.contains("https://"), "{message}");
         }
     }
 }

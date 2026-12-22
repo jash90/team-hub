@@ -829,6 +829,10 @@ pub struct Bootstrap {
     /// Anybody may create an account (`/register`). Absent from the answer of an older server.
     #[serde(default)]
     pub registration_open: bool,
+    /// The texts and the contact of whoever runs the instance (TEAM-169). Nothing of them from an
+    /// older server.
+    #[serde(default)]
+    pub legal: Legal,
     pub user: Option<User>,
     pub csrf: Option<String>,
     pub users: Vec<User>,
@@ -853,6 +857,20 @@ pub struct Bootstrap {
     /// signed out or in an organization, and from an older server.
     #[serde(default)]
     pub lobby: Option<Lobby>,
+}
+
+/// What whoever runs the instance has set for the people who use it (TEAM-169): which of its texts
+/// there are, each at its own address (`/terms`, `/privacy`, in Polish under `/pl/`), and where to
+/// write to it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Legal {
+    /// There are terms, which whoever makes an account of their own accepts.
+    pub terms: bool,
+    pub privacy: bool,
+    /// An e-mail address, or the address of a page that starts with `https://`.
+    pub contact: Option<String>,
 }
 
 /// A signed-in account that belongs to no organization yet (TEAM-64): it founds one or asks to

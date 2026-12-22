@@ -41,17 +41,19 @@ export function signedOutJoin(registrationOpen: boolean): 'choose' | 'sign-in' {
 /**
  * What registering sends. The code to join goes along only when the person joins: the server
  * keeps it for the new account and asks with it once the account may ask (at once without mail,
- * once the address is confirmed with it), and an owner still answers.
+ * once the address is confirmed with it), and an owner still answers. Accepting the terms goes
+ * along once the person did, which only an instance that has terms asks for (TEAM-169).
  */
 export function registration(
   form: { name: string; email: string; password: string },
   intent: Intent,
   code: string,
   language: string,
-): { name: string; email: string; password: string; language: string; joinCode?: string } {
+  acceptsTerms = false,
+): { name: string; email: string; password: string; language: string; joinCode?: string; acceptTerms?: true } {
   const cleaned = intent === 'join' ? joinCode(code) : '';
 
-  return cleaned ? { ...form, language, joinCode: cleaned } : { ...form, language };
+  return { ...form, language, ...(cleaned && { joinCode: cleaned }), ...(acceptsTerms && { acceptTerms: true }) };
 }
 
 /**

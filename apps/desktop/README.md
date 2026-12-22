@@ -236,7 +236,8 @@ follow and answers by switching the view. It starts nothing and changes nothing.
 reaches what the server could already reach (it can queue work for this computer's runner,
 inside the sandbox below) and no further: pushes, pull requests, repository folders and the
 settings of the sandbox are decided in the files that came with the app. A link that leads
-away from the server opens in your browser.
+away from the server opens in your browser, and so do the server's own terms and privacy policy;
+an e-mail address opens in your mail program.
 
 On Linux Tauri stacks a window's webviews one under another and ignores positions, so
 `stage.rs` lays the two out itself with a GTK overlay; on macOS and Windows it uses Tauri's

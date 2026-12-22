@@ -24,8 +24,8 @@ use tower_http::services::ServeDir;
 const ASSETS: &str = "landing-assets";
 
 /// The pages load nothing from anywhere else and have no inline script or style, so the
-/// policy can say so.
-const POLICY: &str = "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; \
+/// policy can say so. The operator's texts (`legal`) are held to the same.
+pub const POLICY: &str = "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; \
                       base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /// The folder to serve, when this instance shows the page and the page is there.
