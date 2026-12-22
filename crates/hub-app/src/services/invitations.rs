@@ -43,7 +43,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
 use crate::services::mail::{self, escape, Message};
 use crate::services::membership::{self, CAN_SIGN_IN, NEWCOMER};
-use crate::services::{joining, limits, oauth, orgs, outbox, signup};
+use crate::services::{accounts, joining, limits, oauth, orgs, outbox, signup};
 use crate::services::users::{self, clean_email, get_user};
 
 const DAYS: i64 = 7;
@@ -145,8 +145,11 @@ fn signs_in_here(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<
 }
 
 /// Who of the people of `org_id` may be invited into it: somebody who does not sign in to it,
-/// because they have no password yet or are switched off in it.
+/// because they have no password yet or are switched off in it. Not one the instance's administrator
+/// suspended, whom no invitation lets in.
 fn may_be_invited(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
+    accounts::refuse_if_suspended(connection, user_id)?;
+
     match signs_in_here(connection, org_id, user_id)? {
         None => Err(ApiError::not_found("User")),
         Some(true) => Err(ApiError::conflict("This person can sign in already")),
@@ -157,6 +160,8 @@ fn may_be_invited(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult
 /// Who of the people of `org_id` may get a link to set a new password from it: somebody who signs
 /// in to it now.
 fn may_reset(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
+    accounts::refuse_if_suspended(connection, user_id)?;
+
     match signs_in_here(connection, org_id, user_id)? {
         None => Err(ApiError::not_found("User")),
         Some(false) => Err(ApiError::conflict("Only somebody who can sign in gets a link to set a new password; invite the others")),
@@ -169,7 +174,7 @@ fn may_reset(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> 
 pub fn list_access(connection: &Connection, org_id: Id) -> ApiResult<Vec<PersonAccess>> {
     query_all(
         connection,
-        "SELECT u.id, u.password_hash IS NOT NULL, i.email, i.sent_at, i.expires_at, p.email, p.sent_at, p.expires_at
+        "SELECT u.id, u.password_hash IS NOT NULL, i.email, i.sent_at, i.expires_at, p.email, p.sent_at, p.expires_at, u.active = 0
          FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?1
          LEFT JOIN invitation i ON i.user_id = u.id AND i.org_id = ?1
          LEFT JOIN password_link p ON p.user_id = u.id AND p.org_id = ?1
@@ -184,7 +189,7 @@ pub fn list_access(connection: &Connection, org_id: Id) -> ApiResult<Vec<PersonA
                 (None, None) => None,
             };
 
-            Ok(PersonAccess { user_id: row.get(0)?, has_password: row.get(1)?, invitation })
+            Ok(PersonAccess { user_id: row.get(0)?, has_password: row.get(1)?, invitation, suspended: row.get(8)? })
         },
     )
 }
@@ -497,6 +502,39 @@ fn no_password_message(email: &str, inviter: Option<&str>, login: &str, polish: 
     }
 }
 
+/// The letter to somebody who asked for a new password for a suspended account: the mailbox alone
+/// learns that it is, the page that asked does not, and why is not said. `login` shows which TeamHub
+/// it is about, and whom to write to.
+fn suspended_message(email: &str, login: &str, polish: bool) -> Message {
+    if polish {
+        compose(
+            email,
+            "Twoje konto w TeamHub".to_string(),
+            "Cześć!".to_string(),
+            vec![
+                "Ktoś, zapewne Ty, poprosił o nowe hasło do TeamHub dla tego adresu. Administrator tego TeamHub zawiesił konto z tym adresem, więc nowe hasło nic by nie dało.".to_string(),
+                "Jeśli chcesz wiedzieć dlaczego albo prosić o przywrócenie konta, napisz do administratora.".to_string(),
+            ],
+            "Przejdź do TeamHub",
+            "Jeśli to nie Ty, nic nie rób: nic się nie zmieniło.".to_string(),
+            login,
+        )
+    } else {
+        compose(
+            email,
+            "Your TeamHub account".to_string(),
+            "Hello,".to_string(),
+            vec![
+                "Somebody, probably you, asked for a new TeamHub password for this address. The administrator of this TeamHub suspended the account with it, so a new password would not help.".to_string(),
+                "To ask why, or to have the account restored, write to the administrator.".to_string(),
+            ],
+            "Go to TeamHub",
+            "If it was not you, do nothing: nothing has changed.".to_string(),
+            login,
+        )
+    }
+}
+
 pub(crate) fn compose(email: &str, subject: String, hello: String, lines: Vec<String>, button: &str, ending: String, link: &str) -> Message {
     let paragraphs: String = lines.iter().map(|line| format!("<p>{}</p>", escape(line))).collect();
 
@@ -753,13 +791,19 @@ pub fn password_link(app: &App, caller: &AuthUser, user_id: Id, language: &str, 
 }
 
 /// A link to set a new password for the account with this address, made without sending any
-/// mail: for whoever runs the server, when it cannot send mail or nobody can sign in.
+/// mail: for whoever runs the server, when it cannot send mail or nobody can sign in. None for a
+/// suspended account, which it would not let in (`find`).
 pub fn password_link_for_operator(app: &App, email: &str) -> ApiResult<String> {
-    let (user_id, stored): (Id, String) = app
+    let (user_id, stored, active): (Id, String, bool) = app
         .read(|connection| {
-            query_one(connection, "SELECT id, email FROM user WHERE email = ?1", [email.trim()], |row| Ok((row.get(0)?, row.get(1)?)))
+            query_one(connection, "SELECT id, email, active FROM user WHERE email = ?1", [email.trim()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         })?
         .ok_or_else(|| ApiError::not_found("User"))?;
+
+    if !active {
+        return Err(ApiError::conflict("This account is suspended: an administrator restores it in Settings → Organizations first"));
+    }
+
     let (token, link, invitation) = new_link(app, &stored, InvitationKind::Password, DAYS)?;
 
     app.db.write(|tx| store_password_link(tx, user_id, &token, &invitation, None, None))?;
@@ -803,6 +847,8 @@ pub(crate) fn mailed_invitation(connection: &Connection, email: &str, user_id: O
 ///   has not asked it in (somebody an import or an owner made an account for), or into none (somebody
 ///   who left their only one). The letter says so, and names the organization whose invitation waits
 ///   at the address, when one was mailed there: its own link sets the password.
+/// - A suspended account (`accounts`) gets no link either, and its letter says that it is suspended and
+///   who lifts it. No invitation is named: none lets the person in meanwhile.
 /// - An address nothing is known about gets nothing: anybody could have mail sent to it otherwise.
 pub fn forgotten_password(app: &App, email: &str, language: &str) -> ApiResult<()> {
     // Counted before the address is looked up, so that over the limit the last link that went out
@@ -839,7 +885,12 @@ pub fn forgotten_password(app: &App, email: &str, language: &str) -> ApiResult<(
 
     if account.is_some() || inviter.is_some() {
         let login = format!("{}/login", app.config.base_url.trim_end_matches('/'));
-        mail::send(app, &no_password_message(email, inviter.as_deref(), &login, polish))?;
+        let suspended = match &account {
+            Some((user_id, ..)) => app.read(|connection| accounts::is_suspended(connection, *user_id))?,
+            None => false,
+        };
+        let message = if suspended { suspended_message(email, &login, polish) } else { no_password_message(email, inviter.as_deref(), &login, polish) };
+        mail::send(app, &message)?;
     }
 
     Ok(())
@@ -917,12 +968,15 @@ enum Link {
     },
 }
 
+/// The link with this token. One to a suspended account (`accounts`) is not found, as one that has
+/// expired is not: it lets nobody in, and whoever holds it, an owner who handed an invitation over
+/// among them, is not told why. An invitation works again once the account is restored.
 fn find(connection: &Connection, token: &str) -> ApiResult<Link> {
     let digest = auth::digest(token.trim());
     let now = now_iso();
     let reset = query_one(
         connection,
-        "SELECT p.user_id, p.email, u.name FROM password_link p JOIN user u ON u.id = p.user_id WHERE p.token_hash = ?1 AND p.expires_at > ?2",
+        "SELECT p.user_id, p.email, u.name FROM password_link p JOIN user u ON u.id = p.user_id AND u.active = 1 WHERE p.token_hash = ?1 AND p.expires_at > ?2",
         (&digest, &now),
         |row| Ok(Link::Password { user_id: row.get(0)?, email: row.get(1)?, name: row.get(2)? }),
     )?;
@@ -934,7 +988,7 @@ fn find(connection: &Connection, token: &str) -> ApiResult<Link> {
     query_one(
         connection,
         "SELECT i.org_id, i.user_id, i.email, u.name, i.role, o.name, i.email = u.email COLLATE NOCASE, COALESCE(s.role = 'admin', 0), i.mailed
-         FROM invitation i JOIN user u ON u.id = i.user_id JOIN organization o ON o.id = i.org_id LEFT JOIN user s ON s.id = i.invited_by
+         FROM invitation i JOIN user u ON u.id = i.user_id AND u.active = 1 JOIN organization o ON o.id = i.org_id LEFT JOIN user s ON s.id = i.invited_by
          WHERE i.token_hash = ?1 AND i.expires_at > ?2",
         (&digest, &now),
         |row| {
@@ -1107,7 +1161,7 @@ fn set_password(tx: &Connection, org_id: Option<Id>, user_id: Id, email: &str, p
     // was on its way, and a link made before the rule existed must not get round it.
     keeps_address(tx, org_id, user_id, email).map_err(|_| no_invitation())?;
 
-    tx.execute("UPDATE user SET email = ?1, password_hash = ?2, active = 1, email_proven = ?4 WHERE id = ?3", (email, hash, user_id, proves))?;
+    tx.execute("UPDATE user SET email = ?1, password_hash = ?2, email_proven = ?4 WHERE id = ?3", (email, hash, user_id, proves))?;
     tx.execute("DELETE FROM session WHERE user_id = ?1", [user_id])?;
     // Each organization a token acted in reads that it went, as when it is revoked by hand.
     let tokens = query_all(tx, "SELECT id, org_id, name FROM api_token WHERE user_id = ?1 ORDER BY id", [user_id], |row| {

@@ -1,24 +1,26 @@
 //! Instance administration, which only the instance's administrator (its operator) does:
 //! switching modules, the storage quota of each organization (TEAM-63), the limits on what costs
 //! (`services::limits`): the instance's own, and for each organization its AI and the modules
-//! switched off for it; and suspending an organization and restoring it (`services::suspension`,
-//! TEAM-178). The administrator limits an organization from here, never from inside it: these routes
-//! show its AI without any key, the names and addresses of its owners and how many people it has, and
-//! nothing of its projects, issues or pages.
+//! switched off for it; and suspending an organization (`services::suspension`, TEAM-178) or an
+//! account (`services::accounts`, TEAM-181) and restoring it. The administrator limits an
+//! organization from here, never from inside it: these routes show its AI without any key, the names
+//! and addresses of its owners and how many people it has, and nothing of its projects, issues or
+//! pages.
 //!
 //! `/admin/orgs` is what the Storage and Limits tabs read and set. `/admin/organizations` is the
 //! Organizations tab's: the list with the owners, and what is done to an organization as a whole,
 //! each a `POST` that says what it does. Nothing under either deletes an organization, which only its
-//! owners ask for (`/org/deletion`).
+//! owners ask for (`/org/deletion`). `/admin/accounts` is the same tab's: an account is looked for,
+//! and suspended, by its exact address, which goes in the body so that no log of requests keeps it.
 
 use axum::extract::{Path, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use hub_app::auth::EvenFrozen;
 use hub_app::db::query_all;
-use hub_app::services::{limits, storage, suspension};
+use hub_app::services::{accounts, limits, storage, suspension};
 use hub_app::{ApiError, ApiResult, App, AuthUser};
-use hub_core::{Id, InstanceLimits, InstanceOrganization, InstanceStorage, OrgAiLimits, OrgLimits, OrgStorage};
+use hub_core::{Id, InstanceAccount, InstanceLimits, InstanceOrganization, InstanceStorage, OrgAiLimits, OrgLimits, OrgStorage};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -26,6 +28,10 @@ use super::shared::Reply;
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .route("/admin/accounts/find", post(find_account))
+        .route("/admin/accounts/suspend", post(suspend_account))
+        .route("/admin/accounts/suspended", get(suspended_accounts))
+        .route("/admin/accounts/{id}/restore", post(restore_account))
         .route("/admin/modules/{id}", put(set_module))
         .route("/admin/organizations", get(organizations))
         .route("/admin/organizations/{id}/suspend", post(suspend))
@@ -97,13 +103,13 @@ async fn organizations(State(app): State<App>, user: AuthUser) -> Reply<Vec<Inst
     app.run(move |app| app.read(|connection| suspension::organizations(connection, app))).await.map(Json)
 }
 
-/// The administrator, in the browser: an API token that leaked, or a runner's, suspends nobody and
-/// does not read the owners' addresses.
+/// The administrator, in the browser: an API token that leaked, or a runner's, suspends nobody, looks
+/// for nobody's account and does not read the owners' addresses.
 fn in_person(user: &AuthUser) -> ApiResult<()> {
     user.require_operator()?;
 
     if user.via_token {
-        return Err(ApiError::forbidden("Organizations are listed, suspended and restored in the browser, not with an API token"));
+        return Err(ApiError::forbidden("Organizations and accounts are looked up, suspended and restored in the browser, not with an API token"));
     }
 
     Ok(())
@@ -129,6 +135,51 @@ async fn suspend(State(app): State<App>, EvenFrozen(user): EvenFrozen, Path(id):
 async fn restore(State(app): State<App>, EvenFrozen(user): EvenFrozen, Path(id): Path<Id>) -> Reply<Value> {
     in_person(&user)?;
     app.run(move |app| suspension::restore(app, &user.actor(), id)).await?;
+
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct AccountRequest {
+    #[serde(default)]
+    email: String,
+}
+
+/// The account with this exact address, or `null`. Asked for as a write is, but it changes nothing, so
+/// it is answered also while the administrator's own organization can only be read.
+async fn find_account(State(app): State<App>, EvenFrozen(user): EvenFrozen, Json(request): Json<AccountRequest>) -> Reply<Option<InstanceAccount>> {
+    in_person(&user)?;
+    app.run(move |app| app.read(|connection| accounts::find(connection, &request.email))).await.map(Json)
+}
+
+/// The accounts that are suspended, for restoring them.
+async fn suspended_accounts(State(app): State<App>, user: AuthUser) -> Reply<Vec<InstanceAccount>> {
+    in_person(&user)?;
+    app.run(move |app| app.read(accounts::suspended)).await.map(Json)
+}
+
+#[derive(Deserialize)]
+struct SuspendAccountRequest {
+    #[serde(default)]
+    email: String,
+    /// Why, for the administrators alone.
+    #[serde(default)]
+    reason: String,
+}
+
+/// Suspends the account with this exact address: from now on nobody acts as it. Written, without the
+/// reason, to the audit log of each of the person's organizations.
+async fn suspend_account(State(app): State<App>, EvenFrozen(user): EvenFrozen, Json(request): Json<SuspendAccountRequest>) -> Reply<Value> {
+    in_person(&user)?;
+    app.run(move |app| accounts::suspend(app, &user.actor(), &request.email, &request.reason)).await?;
+
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Restores a suspended account. Written to the same logs.
+async fn restore_account(State(app): State<App>, EvenFrozen(user): EvenFrozen, Path(id): Path<Id>) -> Reply<Value> {
+    in_person(&user)?;
+    app.run(move |app| accounts::restore(app, &user.actor(), id)).await?;
 
     Ok(Json(json!({ "ok": true })))
 }

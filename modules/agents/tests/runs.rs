@@ -1351,6 +1351,62 @@ async fn a_run_of_the_servers_under_way_when_its_organization_can_only_be_read_a
     }
 }
 
+/// The instance's administrator suspends whoever asked for a run (TEAM-181), or restores them: a
+/// member, since the administrator's own account is never suspended.
+fn suspend(world: &World, user_id: Id, suspended: bool) {
+    world.app.db.write(|tx| Ok(tx.execute("UPDATE user SET active = ?1 WHERE id = ?2", (!suspended, user_id))?)).expect("changed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suspended_persons_runs_wait_for_the_server_one_under_way_too_and_hold_up_nobody_elses() {
+    let world = world();
+    let (fake, address) = fake_model().await;
+    world.configure(&address).await;
+    world.ok(Method::PUT, "/projects/WEB/trust", Some(json!({ "kinds": ["comment"] }))).await;
+    issue(&world, "WEB", "Somebody else's", "");
+    let (piotr, token) = person(&world.app, "Piotr Runner", "piotr@example.com", Role::Member);
+    let start = |key: &'static str, kind: &'static str, instructions: &'static str| {
+        let (world, token) = (&world, &token);
+        async move {
+            let (status, run) = world.send(token, Method::POST, &format!("/issues/{key}/runs"), Some(json!({ "kind": kind, "instructions": instructions }))).await;
+            assert_eq!(status, StatusCode::OK, "{run}");
+            run["id"].as_i64().unwrap()
+        }
+    };
+    let under_way = start("WEB-1", "triage", "[slow]").await;
+    let queued = start("WEB-2", "summarize", "").await;
+    let app = world.app.clone();
+    let worker = tokio::task::spawn_blocking(move || worker::run_next(&app).expect("the worker"));
+
+    // It comes while the model is asked. What is proposed in that very moment is applied for nobody,
+    // though the project trusts its kind.
+    fake.arrived.notified().await;
+    suspend(&world, piotr.id, true);
+    let app = world.app.clone();
+    let payload = json!({ "body": "Made at the last moment" });
+    let made = tokio::task::spawn_blocking(move || proposals::submit(&app, Actor::system("AI"), under_way, AgentProposalKind::Comment, &payload).expect("a proposal")).await.unwrap();
+    assert_eq!(made.state, AgentProposalState::Pending);
+    fake.release.notify_one();
+    assert!(worker.await.expect("the worker finishes"));
+
+    let detail = world.run(under_way).await;
+    assert_eq!(detail["run"]["state"], "queued", "{detail}");
+    assert_eq!(texts(&detail["events"]).last(), Some(&"The account of whoever asked for this run is suspended; the run is queued again"));
+    assert_eq!(world.count("SELECT count(*) FROM comment"), 0);
+
+    // His wait; somebody else's, asked for later, goes on.
+    let other = world.start("WEB-3", "summarize", "").await;
+    assert!(world.work().await);
+    assert_eq!(world.run(other).await["run"]["state"], "succeeded");
+    assert!(!world.work().await, "nothing else is taken");
+    assert_eq!(world.run(queued).await["run"]["state"], "queued");
+
+    suspend(&world, piotr.id, false);
+    fake.release.notify_one();
+    assert!(world.work().await && world.work().await);
+    assert_eq!(world.run(queued).await["run"]["state"], "succeeded");
+}
+
 // ---------- runners elsewhere ----------
 
 async fn claim(world: &World, token: &str, runner: &str, kinds: Value) -> Value {

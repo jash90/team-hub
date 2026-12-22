@@ -110,7 +110,7 @@ test('the first organization of the instance is not offered to be suspended', ()
   assert.doesNotMatch(row({ id: 1 }), /<button/);
 });
 
-test('every phrase of the tab has Polish, and none promises that an account can be suspended', () => {
+test('every phrase of the tab has Polish, and it says what suspending an organization does not stop', () => {
   const source = readFileSync(new URL('../src/views/settings-instance.tsx', import.meta.url), 'utf8');
   const phrases = [...source.matchAll(/\bt\(\s*'((?:[^'\\]|\\.)*)'/g)].map((match) => match[1]);
 
@@ -119,5 +119,5 @@ test('every phrase of the tab has Polish, and none promises that an account can 
 
   const honest = phrases.find((phrase) => phrase.startsWith('A founder can delete a suspended organization'));
   assert.ok(honest, 'what a suspension does not stop');
-  assert.match(honest, /which this version does not do/);
+  assert.match(honest, /suspending their account too, under Accounts below/);
 });

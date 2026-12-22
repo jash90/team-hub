@@ -1104,4 +1104,18 @@ CREATE INDEX mail_outbox_due ON mail_outbox (next_attempt_at) WHERE sent_at IS N
 ALTER TABLE organization ADD COLUMN suspended_at TEXT;
 ALTER TABLE organization ADD COLUMN suspension_reason TEXT;
 "#,
+    r#"
+-- The administrator of the instance suspends an account (TEAM-181): `active`, which every way in asks
+-- for, is 0 while it lasts, and `suspended_at` and `suspension_reason` say since when and why, the
+-- reason for the administrators alone. The three are set together and undone together
+-- (`services::accounts`).
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and asks
+-- for `active` too, so a suspended person stays out there with their tokens and apps. It does not know
+-- why, though: an invitation, or the link `team-hub reset-password` prints, sets a password and
+-- `active` with it, which lets them back in, and their queued agent runs and test jobs go to runners.
+-- Whoever was let back in so is not suspended once this version is back either, whatever the two
+-- columns still say, and the administrator suspends them again. Nothing needs undoing.
+ALTER TABLE user ADD COLUMN suspended_at TEXT;
+ALTER TABLE user ADD COLUMN suspension_reason TEXT;
+"#,
 ];

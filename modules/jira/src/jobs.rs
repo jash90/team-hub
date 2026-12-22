@@ -2,7 +2,7 @@
 //! survives the page that started it.
 
 use hub_app::db::{now_iso, query_all, query_one};
-use hub_app::services::org_deletion;
+use hub_app::services::{accounts, org_deletion};
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -157,7 +157,8 @@ pub fn finish_in(tx: &Tx, id: Id, state: JiraJobState, error: Option<&str>) -> A
 
 /// Whether job `id` of organization `org_id` was asked to stop. An error once the organization's data
 /// can only be read (`org_deletion::is_frozen`: suspended while the job ran, say), which ends the job
-/// as failed and says why; a read without a job (`NO_JOB`), which nobody can cancel, stops so too.
+/// as failed and says why; a read without a job (`NO_JOB`), which nobody can cancel, stops so too. An
+/// error as well once the account of whoever started the job is suspended: it works in their name.
 pub fn cancel_requested(connection: &Connection, org_id: Id, id: Id) -> ApiResult<bool> {
     org_deletion::refuse_if_frozen(connection, org_id)?;
 
@@ -165,7 +166,17 @@ pub fn cancel_requested(connection: &Connection, org_id: Id, id: Id) -> ApiResul
         return Ok(false);
     }
 
-    Ok(query_one(connection, "SELECT cancel FROM jira_job WHERE id = ?1", [id], |row| row.get::<_, bool>(0))?.unwrap_or(true))
+    let Some((cancel, started_by)) =
+        query_one(connection, "SELECT cancel, started_by FROM jira_job WHERE id = ?1", [id], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<Id>>(1)?)))?
+    else {
+        return Ok(true);
+    };
+
+    if let Some(user_id) = started_by {
+        accounts::refuse_work(connection, user_id)?;
+    }
+
+    Ok(cancel)
 }
 
 /// Asks a job of organization `org_id` to stop after the page of issues it is on. What it has

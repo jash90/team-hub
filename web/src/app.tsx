@@ -74,12 +74,12 @@ export function App() {
 
   // The bootstrap lists the projects and what is switched off in each, and names the
   // organization. When somebody else changes a project, renames the organization or asks to delete
-  // it (or takes that back), or the administrator suspends or restores it, this browser asks again
-  // instead of waiting for its next reload.
+  // it (or takes that back), or the administrator suspends or restores it or one of its people, this
+  // browser asks again instead of waiting for its next reload.
   const again = useRef<number | undefined>(undefined);
 
   useLive((event) => {
-    if (event.kind.startsWith('project.') || event.kind === 'instance.modules' || event.kind === 'org.renamed' || event.kind === 'org.deletion' || event.kind === 'org.suspension') {
+    if (event.kind.startsWith('project.') || event.kind === 'instance.modules' || event.kind === 'org.renamed' || event.kind === 'org.deletion' || event.kind === 'org.suspension' || event.kind === 'member.suspension') {
       window.clearTimeout(again.current);
       again.current = window.setTimeout(() => void refresh().catch(() => undefined), 300);
     }

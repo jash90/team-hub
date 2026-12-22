@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hub_app::db::{query_all, query_one};
+use hub_app::services::accounts;
 use hub_app::services::org_deletion::FROZEN;
 use hub_app::services::orgs::project_org;
 use hub_app::auth::acting_in;
@@ -47,13 +48,43 @@ fn admin(connection: &Connection, project_id: Id) -> ApiResult<AuthUser> {
         [project_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    // In the project's organization, as all work in the background is, and only while they own it.
-    let owner = match found {
-        Some((user_id, org_id)) => acting_in(connection, user_id, org_id)?.filter(AuthUser::is_owner),
-        None => None,
-    };
 
-    owner.ok_or_else(|| ApiError::conflict("Whoever switched on sending changes to Jira no longer owns the organization; switch it on again"))
+    if let Some((user_id, org_id)) = found {
+        // In the project's organization, as all work in the background is, and only while they own it.
+        if let Some(owner) = acting_in(connection, user_id, org_id)?.filter(AuthUser::is_owner) {
+            return Ok(owner);
+        }
+
+        if owns_suspended(connection, user_id, org_id)? {
+            return Err(ApiError::conflict(
+                "The account of whoever switched on sending changes to Jira is suspended; it goes on once the account is restored, or another owner switches it on again",
+            ));
+        }
+    }
+
+    Err(ApiError::conflict("Whoever switched on sending changes to Jira no longer owns the organization; switch it on again"))
+}
+
+/// Whether `user_id` still owns `org_id` and does not act there only because the instance's
+/// administrator suspended their account (TEAM-181). Of somebody who left, the organization is not told.
+fn owns_suspended(connection: &Connection, user_id: Id, org_id: Id) -> ApiResult<bool> {
+    let owns: Option<i64> = query_one(
+        connection,
+        "SELECT 1 FROM org_member WHERE org_id = ?1 AND user_id = ?2 AND role = 'owner' AND active = 1",
+        (org_id, user_id),
+        |row| row.get(0),
+    )?;
+
+    Ok(owns.is_some() && accounts::is_suspended(connection, user_id)?)
+}
+
+/// Refuses to send any more of a project's changes to Jira once its organization's data can only be
+/// read, or whoever they are sent in the name of no longer acts there (`admin`), whom a session kept
+/// from an earlier round was opened for: asked before each thing sent, since those before it took a while.
+pub fn refuse_if_over(connection: &Connection, project_id: Id) -> ApiResult<()> {
+    write_back::refuse_if_frozen(connection, project_id)?;
+
+    admin(connection, project_id).map(|_| ())
 }
 
 /// Whoever a project that only reads Jira (TEAM-57) is read in the name of: the first of these who
@@ -70,10 +101,20 @@ fn reader(connection: &Connection, project_id: Id) -> ApiResult<AuthUser> {
         |row| row.get(0),
     )?;
 
+    let mut suspended = false;
+
     for user_id in candidates.into_iter().flatten() {
         if let Some(owner) = acting_in(connection, user_id, org_id)?.filter(AuthUser::is_owner) {
             return Ok(owner);
         }
+
+        suspended |= owns_suspended(connection, user_id, org_id)?;
+    }
+
+    if suspended {
+        return Err(ApiError::conflict(
+            "The account of the owner this project is read from Jira for is suspended; it is read again once the account is restored, or another owner imports it",
+        ));
     }
 
     Err(ApiError::conflict("Nobody who imported this project from Jira or connected the organization to Atlassian owns it any more; import it again"))
@@ -1307,15 +1348,15 @@ fn send_all(app: &App, project_id: Id, remote_key: &str, session: &mut Option<Se
 }
 
 /// Sends the issues `waiting` one after another, and what is `structural` around them. Nothing more
-/// goes to Jira once the organization's data can only be read (`org_deletion::is_frozen`): what was
-/// not sent waits, marked as it was.
+/// goes to Jira once that is over (`refuse_if_over`: the organization, or the account of whoever
+/// switched sending on, suspended meanwhile): what was not sent waits, marked as it was.
 fn send(app: &App, session: &mut Session, waiting: &[(Id, i64, bool, bool)], structural: bool) -> ApiResult<()> {
     if structural {
         structure::push(app, &session.client, session.project_id, &mut session.structure)?;
     }
 
     for (issue_id, serial, rank, placed) in waiting {
-        app.read(|connection| write_back::refuse_if_frozen(connection, session.project_id))?;
+        app.read(|connection| refuse_if_over(connection, session.project_id))?;
 
         match session.sync(app, *issue_id, *rank, *placed) {
             Ok(()) => {

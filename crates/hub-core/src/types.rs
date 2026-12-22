@@ -664,6 +664,10 @@ pub struct PersonAccess {
     pub user_id: Id,
     pub has_password: bool,
     pub invitation: Option<Invitation>,
+    /// The instance's administrator suspended the account (TEAM-181): nobody signs in to it, and only
+    /// the administrator lifts it. Never why. Absent from the answer of an older server.
+    #[serde(default)]
+    pub suspended: bool,
 }
 
 /// What somebody who opened an invitation sees before answering it.
@@ -897,6 +901,51 @@ pub struct InstanceOrgOwner {
     pub id: Id,
     pub name: String,
     pub email: String,
+}
+
+/// An account as the instance's administrator sees it on the Organizations tab (TEAM-181): one found by
+/// its exact address, or one that is suspended. Of somebody who owns an organization it has what the
+/// list of organizations shows already, their name and which they own; of anybody else only that the
+/// account exists, since when, and how many organizations it is in, never which nor whose it is.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InstanceAccount {
+    pub id: Id,
+    pub email: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+    pub created_at: String,
+    pub organizations: i64,
+    pub owned: Vec<OwnedOrganization>,
+    /// It administers the instance, and is not suspended while it does.
+    pub operator: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub suspension: Option<AccountSuspension>,
+}
+
+/// An organization an account owns, for the instance's administrator (TEAM-181).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OwnedOrganization {
+    pub id: Id,
+    pub name: String,
+    /// No other owner of it can sign in: with the account suspended, nobody runs it.
+    pub sole_owner: bool,
+}
+
+/// The suspension of an account by the instance's administrator (TEAM-181).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AccountSuspension {
+    pub suspended_at: String,
+    /// Why, for the administrators of the instance alone: neither the person nor their organizations
+    /// are told.
+    pub reason: String,
 }
 
 string_enum!(
@@ -1179,6 +1228,10 @@ string_enum!(
         MemberActivated => "member.activated",
         MemberRemoved => "member.removed",
         MemberLeft => "member.left",
+        /// The instance's administrator suspended the person's account, or lifted it (TEAM-181): in the
+        /// log of every organization they are one of the people of, without the reason.
+        MemberSuspended => "member.suspended",
+        MemberRestored => "member.restored",
         MemberPasswordLinkSent => "member.password_link_sent",
         MemberPasswordLinkWithdrawn => "member.password_link_withdrawn",
         InvitationSent => "invitation.sent",

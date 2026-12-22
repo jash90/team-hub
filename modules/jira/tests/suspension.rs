@@ -2,7 +2,8 @@
 //! under way for it, against the fake Jira: an import a person started, a read of the worker's, the
 //! sending of changes. Each stops, nothing more is stored here nor sent there, and nothing is left
 //! that reads as a fault of the project once the organization is restored. Nor does what stopped
-//! hold up a deletion its owners may ask for meanwhile.
+//! hold up a deletion its owners may ask for meanwhile. Suspending the account of whoever all that is
+//! done in the name of (TEAM-181) stops it too, and the job or the project says why.
 mod common;
 
 use std::collections::HashMap;
@@ -41,9 +42,18 @@ fn restore(app: &App) {
 
 /// Has organization 1 suspended the moment Jira is asked for `request`, before it answers.
 fn suspend_during(setup: &Setup, request: &str) {
+    execute_during(setup, request, SUSPEND.to_string());
+}
+
+fn execute_during(setup: &Setup, request: &str, sql: String) {
     let app = setup.app.clone();
 
-    setup.fake.with(|upstream| upstream.meanwhile = Some((request.to_string(), Box::new(move |_| execute(&app, SUSPEND)))));
+    setup.fake.with(|upstream| upstream.meanwhile = Some((request.to_string(), Box::new(move |_| execute(&app, &sql)))));
+}
+
+/// The account of the owner everything of Jira's is done in the name of, suspended (TEAM-181).
+fn suspend_account(setup: &Setup) -> String {
+    format!("UPDATE user SET active = 0 WHERE id = {}", setup.admin.user.id)
 }
 
 fn edit(setup: &Setup, key: &str, summary: &str) {
@@ -108,6 +118,30 @@ async fn an_import_under_way_stops_says_why_holds_no_deletion_up_and_is_picked_u
     restore(&app);
     let done = admin.import(json!({ "projectKey": "WEB" })).await;
     assert_eq!((done["report"]["created"].as_i64(), count(&app, "SELECT count(*) FROM issue")), (Some(56), 60), "{done}");
+}
+
+/// The same of the account of whoever started an import (TEAM-181), which works in their name: it stops
+/// at its next page, and another owner starts it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_stops_and_says_why_once_the_account_of_whoever_started_it_is_suspended() {
+    let mut upstream = fake::demo(false, common::BEARER);
+    upstream.page_size = 2;
+    let Setup { app, admin, .. } = connected(upstream).await;
+    execute(&app, "CREATE TRIGGER suspend AFTER UPDATE ON jira_job WHEN NEW.processed >= 4 BEGIN UPDATE user SET active = 0 WHERE id = NEW.started_by; END");
+
+    let job = admin.post("/jira/import", json!({ "projectKey": "WEB" })).await["id"].as_i64().unwrap();
+    let state = format!("SELECT state FROM jira_job WHERE id = {job}");
+    for _ in 0..600 {
+        if text(&app, &state).as_deref() == Some("failed") {
+            break;
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    assert_eq!(text(&app, &state).as_deref(), Some("failed"));
+    assert_eq!(text(&app, &format!("SELECT error FROM jira_job WHERE id = {job}")).as_deref(), Some("The administrator of this instance suspended the account of whoever started this"));
+    assert_eq!(count(&app, "SELECT count(*) FROM issue"), 4, "what was imported stays, and nothing came after it");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -196,6 +230,77 @@ async fn changes_not_sent_yet_as_the_suspension_came_wait_and_go_once_the_organi
     assert!(setup.app.read(|connection| write_back::org_let_go(&setup.app, connection, 1)).is_err(), "sending holds it up again");
     round(&setup, |_| false).await;
     assert_eq!(writes(&setup), ["PUT /rest/api/3/issue/WEB-7"]);
+    nothing_wrong(&setup.app);
+}
+
+/// Changes go to Jira in the name of the owner who switched that on: once their account is suspended,
+/// nothing more goes there, through a connection kept from an earlier round either, and the project's
+/// settings say what is wrong, not that they no longer own the organization.
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_wait_and_the_settings_say_why_once_the_account_of_whoever_switched_sending_on_is_suspended() {
+    const WHY: &str = "The account of whoever switched on sending changes to Jira is suspended; it goes on once the account is restored, or another owner switches it on again";
+    let setup = sending(small(true)).await;
+    let app = setup.app.clone();
+    let error = || text(&setup.app, "SELECT write_back_error FROM jira_project");
+    let kept = |mut sessions| {
+        let app = app.clone();
+
+        tokio::task::spawn_blocking(move || {
+            push::round(&app, &mut sessions, &|_| false).unwrap();
+            sessions
+        })
+    };
+
+    edit(&setup, "WEB-2", "Cart, renamed here");
+    let sessions = kept(HashMap::new()).await.unwrap();
+    assert_eq!(writes(&setup), ["PUT /rest/api/3/issue/WEB-2"]);
+    execute(&setup.app, &suspend_account(&setup));
+    edit(&setup, "WEB-7", "Refunds, renamed here");
+    kept(sessions).await.unwrap();
+    assert_eq!((writes(&setup), error().as_deref()), (Vec::new(), Some(WHY)));
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_problem"), 0, "nothing is wrong with the issue");
+    // A round that reads Jira first says the same.
+    round(&setup, |_| true).await;
+    assert_eq!((writes(&setup), error().as_deref()), (Vec::new(), Some(WHY)));
+
+    // Whoever left the organization is none of its people: it is not told that they are suspended.
+    execute(&setup.app, &format!("UPDATE org_member SET active = 0 WHERE user_id = {}", setup.admin.user.id));
+    round(&setup, |_| true).await;
+    assert_eq!(error().as_deref(), Some("Whoever switched on sending changes to Jira no longer owns the organization; switch it on again"));
+
+    execute(&setup.app, "UPDATE user SET active = 1; UPDATE org_member SET active = 1");
+    round(&setup, |_| true).await;
+    assert_eq!(writes(&setup), ["PUT /rest/api/3/issue/WEB-7"]);
+    nothing_wrong(&setup.app);
+
+    // While the first of several things is being sent, too.
+    let access = ProjectAccess { id: 1, key: "WEB".to_string(), role: ProjectRole::Admin };
+    let create = |tx: &hub_app::Tx| {
+        create_version(tx, &access, &VersionInput { name: Some("2.0".to_string()), ..Default::default() })?;
+        add_component(tx, &access, &ComponentInput { name: Some("Search".to_string()), ..Default::default() })
+    };
+    setup.app.write(setup.admin.user.actor(), create).unwrap();
+    execute_during(&setup, "POST /rest/api/3/version", suspend_account(&setup));
+    round(&setup, |_| false).await;
+    assert_eq!((writes(&setup), error().as_deref()), (vec!["POST /rest/api/3/version".to_string()], Some(WHY)));
+    assert_eq!(count(&setup.app, "SELECT count(*) FROM jira_problem"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_project_only_read_from_jira_says_that_the_account_it_is_read_in_the_name_of_is_suspended() {
+    let setup = connected(small(true)).await;
+    setup.admin.import(json!({ "projectKey": "WEB" })).await;
+    setup.fake.with(|upstream| upstream.retitle("WEB-7", "acc-ada", "Renamed in Jira"));
+    let renamed = "SELECT count(*) FROM issue WHERE summary = 'Renamed in Jira'";
+
+    execute(&setup.app, &suspend_account(&setup));
+    round(&setup, |_| true).await;
+    let why = "The account of the owner this project is read from Jira for is suspended; it is read again once the account is restored, or another owner imports it";
+    assert_eq!((text(&setup.app, "SELECT write_back_error FROM jira_project").as_deref(), count(&setup.app, renamed)), (Some(why), 0));
+
+    execute(&setup.app, "UPDATE user SET active = 1");
+    round(&setup, |_| true).await;
+    assert_eq!(count(&setup.app, renamed), 1);
     nothing_wrong(&setup.app);
 }
 

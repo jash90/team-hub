@@ -195,17 +195,19 @@ async fn the_answer_is_the_same_to_the_byte_whoever_the_address_belongs_to() {
     passwordless(&scene.app, "zofia@hub.dev");
     let (_, rita_id) = scene.admin.member("Rita Gone", "rita@hub.dev").await;
     scene.admin.delete(&format!("/api/users/{rita_id}/membership")).await;
+    scene.admin.member("Sue Suspended", "sue@hub.dev").await;
+    scene.admin.post("/api/admin/accounts/suspend", json!({ "email": "sue@hub.dev", "reason": "Spam" })).await;
     let before = resend.count();
 
     let unknown = ask(&scene.router, "203.0.113.3", "nobody@hub.dev").await;
     assert_eq!(unknown.0, StatusCode::OK);
 
-    for email in ["marta@hub.dev", "nina@newco.dev", "zofia@hub.dev", "rita@hub.dev", "nobody@example.com"] {
+    for email in ["marta@hub.dev", "nina@newco.dev", "zofia@hub.dev", "rita@hub.dev", "sue@hub.dev", "nobody@example.com"] {
         assert_eq!(ask(&scene.router, "203.0.113.3", email).await, unknown, "{email}");
     }
 
-    // Four mailboxes hear of it; the two addresses nobody has, or reads, do not.
-    eventually("four mails", || resend.count() == before + 4).await;
+    // Five mailboxes hear of it; the two addresses nobody has, or reads, do not.
+    eventually("five mails", || resend.count() == before + 5).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -252,6 +254,44 @@ async fn an_account_nobody_signs_in_to_gets_a_letter_without_a_link() {
     forgotten_password(&scene.app, "nobody@hub.dev", "en").unwrap();
     forgotten_password(&scene.app, "ex@example.com", "en").unwrap();
     assert_eq!((resend.count(), links(&scene.app, "ex@example.com")), (before, 0));
+}
+
+/// The mailbox of a suspended account (TEAM-181) alone learns that it is suspended, and not why.
+/// Registering with the address again is answered as any registration and changes nothing either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suspended_account_gets_a_letter_that_says_so_and_no_link() {
+    let (mut scene, resend) = scene_with_mail().await;
+    let (_, sue_id) = scene.admin.member("Sue Suspended", "sue@hub.dev").await;
+    newcomer(&scene, "203.0.113.20", "nina@newco.dev").await;
+    let nina_id = count(&scene.app, "SELECT id FROM user WHERE email = 'nina@newco.dev'", []);
+
+    for (email, id) in [("sue@hub.dev", sue_id), ("nina@newco.dev", nina_id)] {
+        // Another organization's invitation waits, which would not let them in.
+        write(
+            &scene.app,
+            "INSERT INTO invitation (org_id, user_id, token_hash, email, sent_at, expires_at, mailed) VALUES (1, ?1, ?2, ?2, '2026-12-01', '2999-01-01', 1)",
+            (id, email),
+        );
+        scene.admin.post("/api/admin/accounts/suspend", json!({ "email": email, "reason": "Invitations to strangers" })).await;
+
+        for (language, says, writes) in [("en", "suspended the account with it", "write to the administrator"), ("pl", "zawiesił konto z tym adresem", "napisz do administratora")] {
+            forgotten_password(&scene.app, email, language).unwrap();
+            let mail = resend.last();
+            assert_eq!(mail["to"], json!([email]));
+            assert!(text(&mail).contains(says) && text(&mail).contains(writes) && text(&mail).contains("https://hub.example/login"), "{mail}");
+            for untold in ["/invite#", "Invitations to strangers", "invitation to the organization", "zaproszenie do organizacji"] {
+                assert!(!text(&mail).contains(untold), "{untold}: {mail}");
+            }
+            assert_eq!(links(&scene.app, email), 0);
+        }
+
+        let mut guest = browser(&scene.router, "203.0.113.21");
+        let answer = |email: &str| json!({ "name": "Anybody", "email": email, "password": "long enough", "language": "en" });
+        let again = guest.send(Method::POST, "/api/register", Some(answer(email))).await;
+        assert_eq!(again, guest.send(Method::POST, "/api/register", Some(answer(&format!("new-{email}")))).await);
+        assert_eq!(count(&scene.app, "SELECT active FROM user WHERE email = ?1", [email]), 0);
+        assert_eq!((links(&scene.app, email), login(&scene.router, email, "long enough").await), (0, StatusCode::UNAUTHORIZED));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

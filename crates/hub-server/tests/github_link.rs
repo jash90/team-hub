@@ -225,6 +225,24 @@ async fn a_token_near_its_end_is_renewed_before_it_is_handed_out() {
     assert_eq!(count(&hub.app, "SELECT count(*) FROM secret WHERE name LIKE 'user:%:github.refresh_token'"), 0);
 }
 
+/// What others still finish of the work a suspended person asked for (TEAM-181), a pull request of
+/// tests say, is not done on GitHub in their name: their token is handed to nobody, nor renewed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_suspended_persons_token_is_used_for_nothing_until_they_are_restored() {
+    let mut hub = registered().await;
+    let (mut mia, mia_id) = hub.admin.member("Mia Member", "mia@example.com").await;
+    hub.link(&mut mia).await;
+    assert!(token(&hub.app, mia_id).await.is_some());
+
+    hub.admin.post("/api/admin/accounts/suspend", json!({ "email": "mia@example.com", "reason": "Spam" })).await;
+    nearly_expired(&hub.app, mia_id);
+    assert_eq!(token(&hub.app, mia_id).await, None);
+    assert_eq!(hub.github.state().renewals, 0);
+
+    hub.admin.post(&format!("/api/admin/accounts/{mia_id}/restore"), json!({})).await;
+    assert!(token(&hub.app, mia_id).await.is_some(), "the link is as it was");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refresh_token_github_refuses_ends_the_link() {
     let mut hub = registered().await;

@@ -132,7 +132,7 @@ tasks marked `running` and start them on a thread of their own, and the check ha
 thread. How a run ends is announced as `task.updated`.
 
 The task runs as `runAs` whoever presses the button. When that person has been deactivated
-in the project's organization, is no longer in it, or can no longer see the project, the attempt fails with a reason that says so, and the
+in the project's organization or suspended by the instance's administrator, is no longer in it, or can no longer see the project, the attempt fails with a reason that says so, and the
 module is not asked.
 
 A failure (from `start_task` or from `finish`) sets `state: failed` and `lastError`, and

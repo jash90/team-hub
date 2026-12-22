@@ -335,7 +335,9 @@ pub fn withdraw(tx: &Tx, caller: &Account, request_id: Id) -> ApiResult<()> {
 
 /// Withdraws every request of `user_id` that still waits: their address has changed, and the
 /// owners were shown the old one, which may be all that made them say yes. Asking again shows the
-/// new one, confirmed first while the instance sends mail (`ask`).
+/// new one, confirmed first while the instance sends mail (`ask`). Also once their account is
+/// suspended (`accounts`): nobody is let in as it, and the owners read what they would had the person
+/// withdrawn it.
 pub fn withdraw_all(tx: &Tx, user_id: Id) -> ApiResult<()> {
     let waiting: Vec<(Id, Id)> =
         query_all(tx, "SELECT id, org_id FROM org_join_request WHERE user_id = ?1 AND decision IS NULL", [user_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -359,7 +361,7 @@ fn close_as_withdrawn(tx: &Tx, user_id: Id, request_id: Id, org_id: Id) -> ApiRe
         (org_id, ASKED, user_id),
     )?;
 
-    tx.emit_to_owners(org_id, CHANGED, json!({}))
+    tx.emit_to_owners_as(&Actor::user(user_id), org_id, CHANGED, json!({}))
 }
 
 /// Closes the request of `user_id` waiting in `org_id`, if any, once they have become one of its

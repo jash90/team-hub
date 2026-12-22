@@ -143,23 +143,31 @@ impl Tx<'_> {
     /// An event in the organization of the project it is about. One about no project names its
     /// organization with `emit_in`.
     pub fn emit(&self, kind: &str, project_id: Option<Id>, issue_id: Option<Id>, payload: serde_json::Value) -> ApiResult<()> {
-        self.announce(None, kind, project_id, issue_id, payload, false)
+        self.announce(&self.actor, None, kind, project_id, issue_id, payload, false)
     }
 
     /// An event in `org_id`, about a project of it or about none (a space of no project, a
     /// project being deleted, the organization's settings).
     pub fn emit_in(&self, org_id: Id, kind: &str, project_id: Option<Id>, payload: serde_json::Value) -> ApiResult<()> {
-        self.announce(Some(org_id), kind, project_id, None, payload, false)
+        self.announce(&self.actor, Some(org_id), kind, project_id, None, payload, false)
     }
 
     /// An event about the administration of `org_id` (an import under way, say), which is
     /// about no project and is no business of anybody but its owners.
     pub fn emit_to_owners(&self, org_id: Id, kind: &str, payload: serde_json::Value) -> ApiResult<()> {
-        self.announce(Some(org_id), kind, None, None, payload, true)
+        self.emit_to_owners_as(&self.actor, org_id, kind, payload)
     }
 
+    /// The same said to be done by `actor`, where the owners are not to hear that somebody else did it
+    /// (what the person withdrew, though the administrator of the instance had it withdrawn).
+    pub fn emit_to_owners_as(&self, actor: &Actor, org_id: Id, kind: &str, payload: serde_json::Value) -> ApiResult<()> {
+        self.announce(actor, Some(org_id), kind, None, None, payload, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn announce(
         &self,
+        actor: &Actor,
         org_id: Option<Id>,
         kind: &str,
         project_id: Option<Id>,
@@ -175,13 +183,13 @@ impl Tx<'_> {
 
         self.connection.execute(
             "INSERT INTO event (at, actor_id, actor_label, kind, project_id, issue_id, payload, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            (&self.now, self.actor.user_id, &self.actor.label, kind, project_id, issue_id, payload.to_string(), org_id),
+            (&self.now, actor.user_id, &actor.label, kind, project_id, issue_id, payload.to_string(), org_id),
         )?;
         self.events.borrow_mut().push(Event {
             id: self.connection.last_insert_rowid(),
             at: self.now.clone(),
-            actor_id: self.actor.user_id,
-            actor_label: self.actor.label.clone(),
+            actor_id: actor.user_id,
+            actor_label: actor.label.clone(),
             kind: kind.to_string(),
             project_id,
             issue_id,
@@ -614,8 +622,14 @@ impl App {
     }
 
     /// A person's own token for the code host, from the first module switched on that has an
-    /// account of theirs linked (`Module::user_token`); `None` when none has.
+    /// account of theirs linked (`Module::user_token`); `None` when none has. `None` too while the
+    /// person's account here is suspended: what a colleague or a runner still finishes of their work
+    /// is not done there in their name.
     pub fn user_token(&self, user_id: Id) -> ApiResult<Option<crate::module::UserToken>> {
+        if self.read(|connection| crate::services::accounts::is_suspended(connection, user_id))? {
+            return Ok(None);
+        }
+
         for module in self.enabled_modules() {
             match module.user_token(self, user_id) {
                 Some(Ok(Some(token))) => return Ok(Some(token)),

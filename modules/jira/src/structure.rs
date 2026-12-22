@@ -13,9 +13,10 @@ use serde_json::{json, Map, Value};
 use crate::client::{Client, AMBIGUOUS, NOT_ANSWERED};
 use crate::import::{SprintSnapshot, SprintValues, LABEL};
 use crate::mapping::{clean_name, Structure};
+use crate::push::refuse_if_over;
 use crate::remote::{self, RemoteComponent, RemoteVersion};
 use crate::synced::{merge, Snapshot, Synced};
-use crate::write_back::{clear_problem, note_problem, refuse_if_frozen};
+use crate::write_back::{clear_problem, note_problem};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -425,10 +426,9 @@ fn refused(connection: &Connection, project_id: Id, subject: &str) -> ApiResult<
 }
 
 /// Whether a thing about to be sent is passed over: Jira would not take it before (`refused`). An
-/// error once the organization's data can only be read, which ends the sending: asked before each
-/// thing, since those before it took a while.
+/// error once nothing more is sent (`refuse_if_over`), which ends the sending.
 fn passed_over(connection: &Connection, project_id: Id, subject: &str) -> ApiResult<bool> {
-    refuse_if_frozen(connection, project_id)?;
+    refuse_if_over(connection, project_id)?;
 
     refused(connection, project_id, subject)
 }

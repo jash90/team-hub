@@ -21,7 +21,7 @@ import { MailCard } from './settings-mail.tsx';
 import { NotificationsCard } from './settings-notifications.tsx';
 import { JoinAnotherCard } from './settings-joining.tsx';
 import { OrganizationSettings } from './settings-organization.tsx';
-import { InstanceOrganizationsTab } from './settings-instance.tsx';
+import { InstanceAccountsCard, InstanceOrganizationsTab } from './settings-instance.tsx';
 import { LimitsSettings } from './settings-limits.tsx';
 import { InstanceStorageTab } from './settings-storage.tsx';
 
@@ -80,7 +80,12 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'keys' && <Keys />}
         {active === 'organization' && <OrganizationSettings />}
         {active === 'audit' && (owner || operator) && <AuditLog />}
-        {active === 'organizations' && operator && <InstanceOrganizationsTab />}
+        {active === 'organizations' && operator && (
+          <>
+            <InstanceOrganizationsTab />
+            <InstanceAccountsCard />
+          </>
+        )}
         {active === 'mail' && operator && <MailCard />}
         {active === 'modules' && operator && <Modules />}
         {active === 'storage' && operator && <InstanceStorageTab />}

@@ -390,6 +390,15 @@ account and leaves, and its owners still download an archive of its data and may
 not close anybody's account: a founder can delete the suspended organization and, once it is gone,
 found another while registration is open. The first organization of the instance is never suspended.
 
+On the same tab the administrator suspends an account, found by its exact address, and restores it.
+Of somebody who owns an organization they see the name and what they own; of anybody else only that
+the account exists, since when, and in how many organizations it is. A suspended person is signed out
+everywhere at once and does not sign in, by a link to set a password neither; their API tokens,
+connected apps and runners stop, and their queued agent runs and test jobs wait. Restored, all of that
+works again, but they sign in anew. Their organizations see on People and in the audit log that the
+administrator suspended them, not why, and an organization left without an owner who can sign in stays
+so until then. The administrator suspends neither themselves nor another administrator.
+
 Issue keys are unique only within an organization, so links that leave the application (mail,
 an agent's answer, a copied link) name the organization: `/issue/WEB-12?org=2`. Opened by an
 active member of that organization, the page switches to it first; opened by anybody else, the
@@ -599,8 +608,8 @@ after the start:
   since is not there.
 - **Deleted organizations** are back, without their files unless you put those back too. One whose week
   was running goes again as soon as it is over, which may be a minute after the start.
-- **Suspensions** are as they were then: an organization suspended since works again, and one restored
-  since is suspended. So write down which organizations are suspended, and why (Settings →
+- **Suspensions** are as they were then: an organization or an account suspended since works again, and
+  one restored since is suspended. So write down which are suspended, and why (Settings →
   Organizations), before going back, and suspend them again afterwards. A version from before
   organizations could be suspended lets all of them work until it is updated.
 - **Mail** that was waiting at the time of the copy goes out within seconds of the start, again if it
