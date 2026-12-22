@@ -122,6 +122,8 @@ export const pl: Record<string, string> = {
   Terms: 'Regulamin',
   'Privacy policy': 'Polityka prywatności',
   Contact: 'Kontakt',
+  // Not "Dziennik zmian": that is the audit log.
+  Changelog: 'Co nowego',
   'I accept the': 'Akceptuję',
   terms: 'regulamin',
   'How your data is handled:': 'Jak przetwarzamy Twoje dane:',

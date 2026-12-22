@@ -11,6 +11,9 @@ use hub_server::{build_router, modules};
 #[global_allocator]
 static ALLOCATOR: hub_mod_e2e::compare_process::WatchedAllocator = hub_mod_e2e::compare_process::WatchedAllocator;
 
+/// The version of the server (docs/server-releases.md), as `/api/bootstrap` says it too.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 fn main() {
     // The child process the server compares a scenario's downloaded file in (`compare_process`), started
     // by the server with a command nobody else needs. First of all: its stdout carries only its answer,
@@ -27,7 +30,13 @@ fn main() {
         None => start(),
         Some("reset-password") => reset_password(args.get(1).map(String::as_str)),
         Some("backup") => backup(&args[1..]),
-        Some(other) => Err(format!("no command `{other}`; run it without one, `team-hub reset-password <e-mail>` or `team-hub backup [folder]`").into()),
+        Some("--version") => {
+            println!("team-hub {VERSION}");
+            Ok(())
+        }
+        Some(other) => {
+            Err(format!("no command `{other}`; run it without one, `team-hub reset-password <e-mail>`, `team-hub backup [folder]` or `team-hub --version`").into())
+        }
     };
 
     if let Err(error) = result {
@@ -57,7 +66,7 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
 
     runtime.block_on(async move {
         let listener = tokio::net::TcpListener::bind((config.bind.as_str(), config.port)).await?;
-        tracing::info!("team-hub listening on http://{}", listener.local_addr()?);
+        tracing::info!("team-hub {VERSION} listening on http://{}", listener.local_addr()?);
 
         let (stopping, stopped) = tokio::sync::oneshot::channel();
 

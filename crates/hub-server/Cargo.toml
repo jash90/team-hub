@@ -1,6 +1,9 @@
 [package]
 name = "hub-server"
-version.workspace = true
+# The server's own version, not the workspace's, which the desktop app's locked builds record:
+# Settings, `team-hub --version`, the log and the published image say it. scripts/check-server-version.mjs
+# keeps CHANGELOG.md and the root Cargo.lock at the same one; docs/server-releases.md says how it changes.
+version = "1.0.0"
 edition.workspace = true
 publish.workspace = true
 

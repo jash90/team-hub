@@ -1,0 +1,70 @@
+# TeamHub server
+
+TeamHub is an issue tracker for software teams that runs on your own server: projects, boards and
+sprints, a knowledge base, the code on GitHub, end-to-end tests and coding agents, in one program
+with its data in one folder. This page is for whoever runs that server: what each version brings, and
+what to know before you upgrade. The versions after this one are in
+[the repository](https://github.com/jash90/team-hub). The desktop app has versions and
+[release notes](https://github.com/jash90/team-hub/releases) of its own.
+
+## 1.0.0
+
+The first version of the server with a number: until now every build called itself 0.1.0. What is new
+is told from a server built from source in the middle of December 2026.
+
+### New
+
+- **A ready image.** `ghcr.io/jash90/team-hub:1.0.0`, for amd64 and arm64, so you no longer have to
+  build it yourself. In it, `team-hub` followed by a command works by that short name:
+  `docker exec <container> team-hub backup`.
+- **The server says its version**: at the bottom of Settings, with this page beside it, in the log when
+  it starts, and as `team-hub --version`.
+- **Copies of the database.** The server makes one every day and one before an upgrade changes the
+  database, into `backups/` in the data directory. `team-hub backup` makes one whenever you want, also
+  while the server runs, and lists what else a whole backup needs. Settings → Storage shows the newest
+  copy and warns when it is late.
+  [What a whole backup is, and how to go back to a copy](https://github.com/jash90/team-hub#backups).
+- **A private instance opens on its sign-in.** The page that presents TeamHub to strangers shows only
+  while anybody may register, unless you say otherwise.
+- **Your own terms, privacy policy and contact.** Give the server a folder with your texts, and they are
+  linked from the sign-in and from Settings; whoever makes an account then accepts the terms.
+- **A forgotten password** no longer needs you: the sign-in page mails a link to the address of the
+  account. On an instance that sends no mail it names the command to run, `team-hub reset-password`.
+- **Suspending an organization.** Settings → Organizations lists every organization with its owners and
+  the space its files take. There you suspend one, with a reason its people read, and restore it. While
+  it is suspended its data can only be read.
+- **Suspending an account.** On the same tab you find an account by its exact address, suspend it and
+  restore it. The person is signed out at once, and their API tokens, connected apps and runners stop.
+- **The storage an organization gets by default** is set in Settings → Limits, without a restart.
+- **Mail through your own SMTP server**, instead of a Resend account.
+  [How to set it up](https://github.com/jash90/team-hub#e-mail).
+- **Why mail stands still.** When the mail provider refuses the key or the sender, or cannot be
+  reached, Settings → E-mail says since when, why, and what to do.
+- **A guide to runners.** The Runners page tells you, an organization's owner and a member each which
+  runner they can use, and gives the commands to start it.
+- **Explorations over MCP.** An AI agent connected to TeamHub over MCP reads the history of a project's
+  explorations, with their findings, scenarios and files.
+
+### Before you upgrade
+
+- **The first start changes the database, and copies it before that.** It needs free disk of three
+  times the size of the database. Without it the start stops before anything changes and says how much
+  is missing; the version you had still starts.
+- **Daily copies take disk**: seven stay, each as large as the database, and one is made only where
+  nothing else needs the room. Set `TEAM_HUB_BACKUPS=0` if your hosting makes copies already. They lie on
+  the same disk as the database, so keep one elsewhere too.
+- **What somebody deletes stays in the copies** the server made before that, for 30 days at most, and in
+  a copy made with `team-hub backup` until you delete it. Check what your privacy policy says.
+- **`/` shows the sign-in** on an instance where nobody can register by themselves. To keep the page
+  about TeamHub there, set `TEAM_HUB_LANDING=on`. A word that is neither `on` nor `off` (nor `true`,
+  `yes`, `1` or their opposites) used to count as `on`, and now stops the start.
+- **New variables**, none of which you have to set: `TEAM_HUB_BACKUPS` (how many daily copies stay),
+  `TEAM_HUB_MIGRATION_COPY` (`off` leaves out the copy before an upgrade), `TEAM_HUB_LEGAL_DIR` (the
+  folder with your terms and privacy policy), `TEAM_HUB_CONTACT` (where people write to you) and
+  `TEAM_HUB_SMTP_CA` (your company's own certificate authority, for the SMTP server).
+  [All variables](https://github.com/jash90/team-hub#running-it).
+- **Runners and desktop apps** keep working as they are: there is nothing to rebuild.
+- **Going back.** The version you had starts on the changed database too, but knows nothing of
+  suspended organizations: they work again there. A suspended account stays out, unless somebody sets it
+  a new password by an invitation or by `team-hub reset-password`. To undo the upgrade whole, put back the copy from
+  before it, which ends in `-before-migrating.db`.

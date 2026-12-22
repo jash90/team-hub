@@ -108,6 +108,12 @@ jobs:
             web/package-lock.json
             apps/desktop/ui/package-lock.json
 
+      # What the release of the server would refuse, while the version is still easy to change.
+      - name: The server's version is the changelog's, and the scripts of its release work
+        run: |
+          node scripts/check-server-version.mjs
+          node --test scripts/server-release.test.mjs
+
       # The build checks the module boundaries, the server's messages and the types first.
       - name: The interface builds
         run: |
