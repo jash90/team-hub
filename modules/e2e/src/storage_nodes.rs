@@ -93,6 +93,13 @@ fn existing(connection: &Connection, id: Id) -> ApiResult<Node> {
     node(connection, id)?.ok_or_else(|| ApiError::not_found("Storage node"))
 }
 
+/// Where every node keeps its recordings (`user@host:port/folder`), for whoever backs the instance up: a
+/// copy of the database names those files and does not have them. The database may be of a version
+/// that has no nodes yet.
+pub fn places(connection: &Connection) -> Vec<String> {
+    query_all(connection, "SELECT username || '@' || host || ':' || port || root_path FROM e2e_storage_node ORDER BY id", [], |row| row.get(0)).unwrap_or_default()
+}
+
 /// The name of the sealed secret that holds the private key of node `id`.
 fn key_secret(id: Id) -> String {
     format!("e2e_storage_node:{id}:key")

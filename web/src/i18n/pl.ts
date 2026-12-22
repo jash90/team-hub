@@ -761,6 +761,15 @@ export const pl: Record<string, string> = {
   'Change the default quota in Settings → Limits': 'Zmień domyślny limit w Ustawienia → Limity',
   'The disk has less free than the room kept for the database: no uploads are taken.':
     'Na dysku jest mniej wolnego miejsca, niż zarezerwowano dla bazy danych: żadne pliki nie są przyjmowane.',
+  // the copies of the database beside it (TEAM-180)
+  'Newest copy of the database: {date} ({ago}), {size}. Copies kept: {count}.': 'Najnowsza kopia bazy danych: {date} ({ago}), {size}. Liczba kopii: {count}.',
+  'Daily copies of the database are off (TEAM_HUB_BACKUPS=0): make sure something else makes them, such as your hosting.':
+    'Codzienne kopie bazy danych są wyłączone (TEAM_HUB_BACKUPS=0): upewnij się, że robi je coś innego, na przykład Twój hosting.',
+  'The copies are on the server’s own disk, so they do not replace one kept elsewhere.': 'Kopie leżą na dysku serwera, więc nie zastępują kopii trzymanej w innym miejscu.',
+  'There is no copy of the database yet. The server makes the first a minute or so after it starts; if there is none by then, its log says why.':
+    'Nie ma jeszcze żadnej kopii bazy danych. Pierwszą serwer robi około minuty po uruchomieniu; jeśli potem nadal jej nie ma, przyczyna jest w logu serwera.',
+  'No copy of the database for more than 48 hours, though the server should make one every day. Most often the disk has too little room; the server’s log says why.':
+    'Od ponad 48 godzin nie powstała żadna kopia bazy danych, choć serwer powinien robić ją codziennie. Najczęściej na dysku jest za mało miejsca; przyczyna jest w logu serwera.',
   Used: 'Zajęte',
   'Quota (GB)': 'Limit (GB)',
   'Own quota': 'Własny limit',
@@ -1253,11 +1262,11 @@ export const pl: Record<string, string> = {
   '{name} (to be deleted)': '{name} (do usunięcia)',
   'The organization stays': 'Organizacja zostaje',
   'Delete the organization': 'Usuwanie organizacji',
-  'Deletes the organization with all its projects, issues, pages, files and settings. For a week its data can only be read and any owner can keep it; then it goes for good, and within 30 more days from the copies of the database the server makes before an update. Accounts stay: whoever belongs to no other organization can found or join one.':
-    'Usuwa organizację ze wszystkimi projektami, zadaniami, stronami, plikami i ustawieniami. Przez tydzień jej dane można tylko przeglądać, a każdy właściciel może ją zachować; potem znika na dobre, a w ciągu kolejnych 30 dni także z kopii bazy danych, które serwer robi przed aktualizacją. Konta zostają: kto nie należy do innej organizacji, może założyć nową albo do jakiejś dołączyć.',
+  'Deletes the organization with all its projects, issues, pages, files and settings. For a week its data can only be read and any owner can keep it; then it goes for good, and within 30 more days from the copies of the database the server makes by itself. Accounts stay: whoever belongs to no other organization can found or join one.':
+    'Usuwa organizację ze wszystkimi projektami, zadaniami, stronami, plikami i ustawieniami. Przez tydzień jej dane można tylko przeglądać, a każdy właściciel może ją zachować; potem znika na dobre, a w ciągu kolejnych 30 dni także z kopii bazy danych, które serwer robi sam. Konta zostają: kto nie należy do innej organizacji, może założyć nową albo do jakiejś dołączyć.',
   'Delete organization': 'Usuń organizację',
-  '{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good, and within 30 more days from the copies of the database the server makes before an update.':
-    '{name} zażądał(a) usunięcia organizacji. Do {date} jej dane można tylko przeglądać; potem zostanie usunięta na dobre, a w ciągu kolejnych 30 dni także z kopii bazy danych, które serwer robi przed aktualizacją.',
+  '{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good, and within 30 more days from the copies of the database the server makes by itself.':
+    '{name} zażądał(a) usunięcia organizacji. Do {date} jej dane można tylko przeglądać; potem zostanie usunięta na dobre, a w ciągu kolejnych 30 dni także z kopii bazy danych, które serwer robi sam.',
   'Every project, issue, page, test and agent run, file, setting and key of the organization goes, and its connections to GitHub and Atlassian are forgotten here. Nothing is deleted in GitHub, Jira or Confluence. For a week everybody can still read it, and any owner can keep it.':
     'Znikną wszystkie projekty, zadania, strony, przebiegi testów i agentów, pliki, ustawienia i klucze organizacji, a jej połączenia z GitHubem i Atlassianem zostaną tu zapomniane. W GitHubie, Jirze ani Confluence nic nie zostanie usunięte. Przez tydzień wszyscy mogą ją jeszcze przeglądać, a każdy właściciel może ją zachować.',
 };

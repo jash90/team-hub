@@ -166,6 +166,7 @@ The desktop app is built separately, from `apps/desktop`; see
 | `TEAM_HUB_ORG_QUOTA` | `5G` | What the files of one organization (attachments, test run files) may take together, in bytes or with `K`, `M`, `G` or `T` after the number (powers of 1024). Past it, new uploads are refused; nothing is deleted. The instance's administrator sets another default in Settings → Limits, and gives an organization a quota of its own in Settings → Storage. |
 | `TEAM_HUB_DISK_RESERVE` | `2G` | Free disk kept for the database on the disk of the data directory (`TEAM_HUB_DATA_DIR`): once an upload would leave less free, every upload is refused until there is room again. Written like `TEAM_HUB_ORG_QUOTA`. |
 | `TEAM_HUB_MIGRATION_COPY` | `on` | Before a start migrates the database, the server copies it into `backups/` in the data directory ([Copies of the database](#copies-of-the-database)). That needs free disk of three times the size of the database (the copy, and the room a change of every table takes), and the disk kept for it (`TEAM_HUB_DISK_RESERVE`) counts as free; without it the start stops before anything changes and says how much is missing. `off` migrates without a copy, for when you make one by other means. |
+| `TEAM_HUB_BACKUPS` | `7` | How many daily copies of the database stay in `backups/` in the data directory, from `0` (none is made, for when your hosting makes them) to `30`; the server does not start with anything else. They take only disk that nothing else needs, see [Copies of the database](#copies-of-the-database). |
 | `TEAM_HUB_MAIL_PER_SECOND` | `5` | How many notification mails the queue sends a second. Resend allows a team 10 requests a second by default; raise it if your Resend plan allows more. |
 | `TEAM_HUB_SERVER_AGENT_RUNS` | `2` | How many agent runs the server carries out at once for the organizations' own keys, never two of one organization. Waiting runs are taken in turn: next is the organization served least recently, so one organization's long run holds up nobody else's. Each run waits mostly on its model provider, so raise it when many organizations queue runs at the same time. |
 | `TEAM_HUB_COMPARISONS` | `2` | How many comparisons of a test scenario's downloaded file with its expected file run at once. Each runs in a child process that may take up to 2 GB of memory, so keep this number times 2 GB well within the memory the server may use, next to the server's own. Comparisons past it wait for a free place. |
@@ -188,7 +189,7 @@ docker build -t team-hub .
 ```
 
 ```bash
-docker run -p 8080:8080 -v team-hub-data:/data -e TEAM_HUB_SETUP_TOKEN=choose-one team-hub
+docker run --name team-hub -p 8080:8080 -v team-hub-data:/data -e TEAM_HUB_SETUP_TOKEN=choose-one team-hub
 ```
 
 The image holds the server, the built interface and the landing page, listens on all interfaces, and keeps
@@ -451,26 +452,120 @@ webhooks for an OAuth 2.0 app: its webhooks are declared in a Connect app's desc
 Forge triggers), with nothing like Jira's `/rest/api/3/webhook` to register them, and its spaces
 are synced when an owner asks, so nothing here changes for Confluence.
 
-Back up the data directory: it holds the database (`team-hub.db`), the attachments, the files
-of test runs and the instance key. Without that key the stored integration tokens cannot be
-read and have to be entered again. Test recordings moved to a storage node (Settings →
-Storage) are on that server, which needs a backup of its own.
+### Backups
+
+A whole backup of an instance is:
+
+- the database, `team-hub.db` in the data directory. Never copy that file by itself: the newest writes
+  are in the files beside it, after a stop too. Take a copy that the server or `team-hub backup` made;
+- the files: `attachments`, `e2e-artifacts` (test runs) and `e2e-test-files` in the data directory.
+  Copy them after the database, so that every file it names is there;
+- the instance key: `secret.key` in the data directory, or the value of `TEAM_HUB_SECRET_KEY`. Without
+  it the stored keys and integration tokens cannot be read and have to be entered again. Whoever has
+  both it and the database can read them;
+- the recordings moved to a storage node (Settings → Storage), which are on that server.
+
+Keep it on another machine: what lies on the server's own disk goes with that disk.
+
+```bash
+team-hub backup
+```
+
+copies the database to `backups/<time>-by-hand.db` in the data directory, or to the folder you name
+after the command, and prints where the copy is, then the paths of everything else on the list above
+that this instance has. It works while the server runs, without holding it up, and when it does not. Run
+it as the account the server runs under or as root, with the same variables; in the container:
+
+```bash
+docker exec team-hub /app/team-hub backup
+```
+
+**A copy made this way stays until you delete it**, with all it holds of organizations and accounts
+deleted since. It is not made where it would leave the disk with less free than `TEAM_HUB_DISK_RESERVE`,
+or than an update may take (three times the size of the database): name a folder on another disk
+then. A folder in the container that is not on the volume goes with the container.
 
 ### Copies of the database
 
-A new version of the server may change the database when it starts. Before it does, it copies the
-database to `backups/<time>-before-migrating.db` in the data directory. At most three copies stay,
-none longer than 30 days. When the change fails, the copy from before it stays through every later
-try. A try more than an hour later makes another one beside it, with what was written meanwhile and
-the part of the change that did work. The copies are for an update that went wrong. They hold the
-database alone, without the files, and lie on the same disk, so they do not replace a backup of the
-data directory kept elsewhere. Whatever is deleted meanwhile, a whole organization too, stays in a
-copy made before that until the copy goes: up to 30 days.
+The server makes copies by itself too, into `backups/` in the data directory:
 
-To go back to a copy, stop the server, remove `team-hub.db-wal` and `team-hub.db-shm`, put the copy
-in the place of `team-hub.db`, and start the version from before the update. What was written since
-the copy is lost, and what was deleted or revoked since (accounts, organizations, sessions, API
-tokens) is back.
+- **every day**, `<time>-daily.db`. The newest seven stay (`TEAM_HUB_BACKUPS`);
+- **before an update changes the database**, `<time>-before-migrating.db`. At most three stay. When the
+  change fails, the copy from before it stays through every later try. A try more than an hour later
+  makes another one beside it, with what was written meanwhile and the part of the change that did work.
+
+Neither kind stays for longer than 30 days, and making one never removes one of another kind but for
+want of disk before an update, when daily ones go. They hold the database alone and lie on the same disk, so they do not replace a backup kept elsewhere. Whatever is
+deleted, a whole organization too, stays in the copies made before that until they go: about a week
+with seven daily copies, and 30 days at most.
+
+Daily copies give way to everything else on the disk. One is made only where it leaves free what
+`TEAM_HUB_DISK_RESERVE` keeps and what an update may take (three times the database), and the oldest go,
+down to the last, as soon as a file or an update needs their room. On a volume of 5 GB, with 2 GB
+kept and a database of 120 MB, seven fit while the files take less than 2 GB. A database of more than
+1 GB gets none on such a volume. Copies from before an update and copies made by hand stay, and are
+part of the disk that is kept, as long as they leave half of it and what an update may take. Past that
+they take room from uploads: on such a volume, for a database of 500 MB, from the second copy made by
+hand. Delete the ones you have elsewhere.
+
+Settings → Storage shows the instance's administrator the newest copy, its size and how many there
+are, and warns when it is more than 48 hours old; the server's log says why none was made.
+
+### Going back to a copy
+
+The whole instance goes back to the moment of the copy. With the container above and a copy in its
+volume:
+
+1. Stop the server.
+
+   ```bash
+   docker stop team-hub
+   ```
+
+2. Put the database away with the two files beside it, `team-hub.db-wal` and `team-hub.db-shm`, and the
+   copy in its place. Those two belong to the old database: left there, SQLite would write what
+   is in them into the copy and break it.
+
+   ```bash
+   docker run --rm -it -v team-hub-data:/data debian:bookworm-slim bash
+   cd /data
+   ls backups
+   copy=backups/2026-12-22T03-10-00.000Z-daily.db
+   old=replaced-$(date +%s)
+   cp -p $copy restored.db && mkdir $old && mv team-hub.db* $old/ && mv restored.db team-hub.db
+   exit
+   ```
+
+   The last command but one stops at the first thing that fails, such as a mistyped name, and the
+   database is then where it was. To try another copy, begin again with step 1.
+
+   For a copy kept elsewhere, put back the files that were copied with it, and its `secret.key`, too.
+   Without a container the same commands do, run as the account the server runs under.
+
+3. Start the server: `docker start team-hub`, or the version from before an update that went
+   wrong. A newer version migrates the copy again.
+
+4. Look around, then delete the `replaced-…` folders, one for each time you did step 2: they hold what was
+   deleted meanwhile, and nothing removes them.
+
+What was written since the copy is lost, and **what was undone since is back**. Check these right
+after the start:
+
+- **Sessions and API tokens** that were signed out or revoked work again, those of runners and of the
+  desktop app too, and so do links to set a password or to join that were used or replaced, until
+  they run out.
+- **Passwords** are the ones from then. Somebody who changed theirs because it leaked has the leaked
+  one again: send them a link for a new one, which also signs them out everywhere and revokes their
+  tokens (`team-hub reset-password <e-mail>`).
+- **Memberships**: whoever left or was removed is back, with the role they had, and whoever joined
+  since is not there.
+- **Deleted organizations** are back, without their files unless you put those back too. One whose week
+  was running goes again as soon as it is over, which may be a minute after the start.
+- **Mail** that was waiting at the time of the copy goes out within seconds of the start, again if it
+  has gone out since.
+- Files added since stay on the disk and nothing names them; files deleted since are missing.
+- Atlassian changes its refresh token each time it is used, so an organization may have to connect to
+  Atlassian again.
 
 An older version starts on the database of a newer one too, as it does after a rollback on Railway,
 but it may not understand everything there. Its log then says what is newer and which copy to go

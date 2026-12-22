@@ -9,7 +9,10 @@
 //!   cleanup of old data removes (`services::retention`) stops counting.
 //! - The instance keeps free disk for the database (`TEAM_HUB_DISK_RESERVE`, 2 GB): once less than
 //!   that would be left on the disk of the data directory, every upload is refused with 507,
-//!   whatever the quotas say, so that the database can go on writing.
+//!   whatever the quotas say, so that the database can go on writing. The daily copies of the
+//!   database (`services::backups`) are no reason to refuse one: they go when a file that was
+//!   accepted needs their room (`backups::give_way`). The others are part of the disk kept for the
+//!   database, up to half of it and never of what a migration takes.
 //! - Inside an organization the operator may also limit each project, and what one file of a test
 //!   run and one run take (the e2e module's `limits`): an upload must fit those and the quota, and
 //!   the refusal names the limit that ran out (`quota_full_of` for the quota, with its numbers).
@@ -31,6 +34,7 @@ use crate::config::Config;
 use crate::db::query_all;
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
+use crate::services::backups;
 use crate::services::limits::{self, Knob};
 
 /// The largest quota the operator may give an organization, or every one without its own (1 PiB):
@@ -147,6 +151,8 @@ pub fn instance(connection: &Connection, app: &App) -> ApiResult<InstanceStorage
         default_quota_bytes,
         disk_reserve_bytes: app.config.disk_reserve_bytes,
         free_bytes: free_bytes(&app.config).map(|free| i64::try_from(free).unwrap_or(i64::MAX)),
+        takes_files: free_bytes(&app.config).is_none_or(|free| backups::leaves_reserve(&app.config, free, 0)),
+        copies: backups::overview(&app.config),
         organizations,
     })
 }
@@ -157,13 +163,14 @@ pub fn free_bytes(config: &Config) -> Option<u64> {
 }
 
 /// Refuses a file of `incoming` bytes when taking it would leave less free disk than the room kept
-/// for the database. A disk the server cannot measure refuses nothing.
+/// for the database, where the copies of the database count as `backups::leaves_reserve` says. A disk
+/// the server cannot measure refuses nothing. Once every other check has let the file in too, call
+/// `backups::give_way`.
 pub fn check_disk(config: &Config, incoming: u64) -> ApiResult<()> {
     let Some(free) = free_bytes(config) else { return Ok(()) };
-    let reserve = u64::try_from(config.disk_reserve_bytes).unwrap_or(0);
 
-    if free < reserve.saturating_add(incoming) {
-        tracing::warn!("an upload of {incoming} bytes is refused: {free} bytes are free, {reserve} are kept for the database");
+    if !backups::leaves_reserve(config, free, incoming) {
+        tracing::warn!("an upload of {incoming} bytes is refused: {free} bytes are free, {} are kept for the database", config.disk_reserve_bytes);
         return Err(disk_short());
     }
 
@@ -181,10 +188,14 @@ pub fn check_quota(connection: &Connection, app: &App, org_id: Id, incoming: u64
     Ok(())
 }
 
-/// Both checks, the disk first: a file of `incoming` bytes for `org_id`.
+/// Both checks, the disk first: a file of `incoming` bytes for `org_id`. When it passes, the daily
+/// copies of the database give way to it.
 pub fn check_upload(connection: &Connection, app: &App, org_id: Id, incoming: u64) -> ApiResult<()> {
     check_disk(&app.config, incoming)?;
-    check_quota(connection, app, org_id, incoming)
+    check_quota(connection, app, org_id, incoming)?;
+    backups::give_way(&app.config, incoming);
+
+    Ok(())
 }
 
 /// How many more bytes `org_id` may take.

@@ -761,9 +761,31 @@ pub struct OrgStorage {
     pub delete_after: Option<String>,
 }
 
+/// A copy of the database the server has in its data directory: when it was made, and its size.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DatabaseCopy {
+    pub made_at: String,
+    pub bytes: i64,
+}
+
+/// The copies of the database in the server's data directory, whatever they were made for (every
+/// day, before an update changed the database, by hand), and how many daily ones stay there: 0 when
+/// the server makes none (`TEAM_HUB_BACKUPS`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DatabaseCopies {
+    pub daily: i64,
+    pub count: i64,
+    pub newest: Option<DatabaseCopy>,
+}
+
 /// The storage of every organization, for the instance's operator, with what the instance itself
-/// keeps: the default quota, the free disk kept for the database, and how much is free now
-/// (`None` when the server cannot tell).
+/// keeps: the default quota, the free disk kept for the database, how much is free now (`None` when
+/// the server cannot tell), whether that is enough for the server to take files, and the copies of the
+/// database.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -771,6 +793,8 @@ pub struct InstanceStorage {
     pub default_quota_bytes: i64,
     pub disk_reserve_bytes: i64,
     pub free_bytes: Option<i64>,
+    pub takes_files: bool,
+    pub copies: DatabaseCopies,
     pub organizations: Vec<OrgStorage>,
 }
 

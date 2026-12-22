@@ -112,11 +112,13 @@ removed), and an organization's archive 7 days after it was ready. A thread of i
 batches of 500 rows, each in a transaction of its own, so it never holds the writing connection
 for long. It logs what it removed. Mail in the outbox goes 30 days after it was sent or given up.
 
-A start that has migrations to run first copies the database into `backups/` under the data
-directory (`crates/hub-app/src/services/backups.rs`; the README's "Copies of the database"). At
-most three copies stay, and the same thread removes each 30 days after it was made. A copy belongs
-to no organization and holds the rows of all, so what was deleted in any of these ways, or with its
-organization, may be in one for up to 30 days more.
+The server copies the database into `backups/` under the data directory by itself
+(`crates/hub-app/src/services/backups.rs`; the README's "Copies of the database"): a start that has
+migrations to run does so first, and the same thread makes one a day at the end of its round, on a reading
+connection, so that no write waits. At most three copies from before a migration and
+`TEAM_HUB_BACKUPS` daily ones stay, none longer than 30 days. A copy belongs to no organization and
+holds the rows of all, so what was deleted in any of these ways, or with its organization, may be in
+one for up to 30 days more. One made by hand (`team-hub backup`) stays until somebody deletes it.
 
 ### How much an organization may store
 
@@ -176,7 +178,10 @@ members see none of it.
 
 The database and the files share one disk. The instance keeps room on it for the database
 (`TEAM_HUB_DISK_RESERVE`, 2 GB): once a file would leave less free than that, every upload is
-refused with 507, whatever the quotas say, while everything else goes on writing. The Jira CSV
+refused with 507, whatever the quotas say, while everything else goes on writing. The daily copies
+of the database do not count: they go, the oldest first, when a file that every check let in needs
+their room. The others are part of the disk that is kept, up to half of it, and never of what a
+migration takes. The Jira CSV
 export, which waits in the database for a few days, is refused then too, but counts against no quota.
 
 Recordings of test runs need not stay on that disk. The instance's operator can add **storage

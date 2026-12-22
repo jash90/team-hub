@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 
 import { api } from '../api.ts';
+import type { DatabaseCopies } from '../bindings/DatabaseCopies.ts';
 import type { E2eProjectStorage } from '../bindings/E2eProjectStorage.ts';
 import type { E2eProjectsStorage } from '../bindings/E2eProjectsStorage.ts';
 import type { E2eStorageDefaults } from '../bindings/E2eStorageDefaults.ts';
@@ -9,20 +10,20 @@ import type { OrgStorage } from '../bindings/OrgStorage.ts';
 import { bytesToMb, changesQuota, gbToBytes, mbToBytes, optionalBytes, share } from '../bytes.ts';
 import { ContactLink } from '../components/legal.tsx';
 import { Button, ErrorNote, ProgressBar, SettingsCard, SkeletonRows, TableScroll, Tag, useBusy } from '../components/ui.tsx';
-import { formatDateTime, formatGb, formatSize, t } from '../i18n/index.ts';
+import { formatDateTime, formatGb, formatSize, t, timeAgo } from '../i18n/index.ts';
 import { legal } from '../legal.ts';
 import { useInstanceModules, type StorageColumn } from '../modules.ts';
 import { Link } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
 
-/** "1.2 GB of 5 GB", with the bar that shows it. */
-function Usage({ storage }: { storage: { usedBytes: number; quotaBytes: number } }) {
+/** "1.2 GB of 5 GB", with the bar that shows it; the quota with the decimals it was set with. */
+export function Usage({ storage }: { storage: { usedBytes: number; quotaBytes: number } }) {
   const full = storage.usedBytes >= storage.quotaBytes;
 
   return (
     <span className="storage-usage">
       <ProgressBar done={Math.round(share(storage.usedBytes, storage.quotaBytes) * 1000)} total={1000} />
-      <span className={full ? 'storage-full' : undefined}>{t('{used} of {quota}', { used: formatSize(storage.usedBytes), quota: formatSize(storage.quotaBytes) })}</span>
+      <span className={full ? 'storage-full' : undefined}>{t('{used} of {quota}', { used: formatSize(storage.usedBytes), quota: formatSize(storage.quotaBytes, 2) })}</span>
     </span>
   );
 }
@@ -100,7 +101,7 @@ function OwnProjectsStorage() {
                   <td>
                     <ProjectUsage project={project} />
                   </td>
-                  <td>{project.quotaBytes === null ? t('The organization’s') : formatSize(project.quotaBytes)}</td>
+                  <td>{project.quotaBytes === null ? t('The organization’s') : formatSize(project.quotaBytes, 2)}</td>
                   <td>{formatSize(project.maxFileBytes ?? data.defaults.maxFileBytes)}</td>
                   <td>{formatSize(project.maxRunBytes ?? data.defaults.maxRunBytes)}</td>
                 </tr>
@@ -133,6 +134,41 @@ export function InstanceStorageTab() {
   return parts.reduceRight<ReactNode>((children, part) => <part.Provider>{children}</part.Provider>, content);
 }
 
+/** A daily copy of the database should never be older than this. */
+const LATE_MS = 48 * 3600 * 1000;
+
+/**
+ * The copies of the database the server has beside it (TEAM-180), for the instance's operator: the
+ * newest and how many there are, and whether the daily ones are switched off, missing or late.
+ */
+export function DatabaseCopiesNote({ copies }: { copies: DatabaseCopies }) {
+  const { newest } = copies;
+  const on = copies.daily > 0;
+
+  return (
+    <div className="storage-copies">
+      {newest && (
+        <p className="muted">
+          {t('Newest copy of the database: {date} ({ago}), {size}. Copies kept: {count}.', {
+            date: formatDateTime(newest.madeAt),
+            ago: timeAgo(newest.madeAt),
+            size: formatSize(newest.bytes),
+            count: copies.count,
+          })}{' '}
+          {t('The copies are on the server’s own disk, so they do not replace one kept elsewhere.')}
+        </p>
+      )}
+      {!on && <p className="muted">{t('Daily copies of the database are off (TEAM_HUB_BACKUPS=0): make sure something else makes them, such as your hosting.')}</p>}
+      {on && !newest && (
+        <p className="storage-full">{t('There is no copy of the database yet. The server makes the first a minute or so after it starts; if there is none by then, its log says why.')}</p>
+      )}
+      {on && newest && Date.now() - Date.parse(newest.madeAt) > LATE_MS && (
+        <p className="storage-full">{t('No copy of the database for more than 48 hours, though the server should make one every day. Most often the disk has too little room; the server’s log says why.')}</p>
+      )}
+    </div>
+  );
+}
+
 /** Every organization's storage and quota, and the instance's disk, for the instance's operator. */
 export function InstanceStorageCard({ columns = [] }: { columns?: StorageColumn[] }) {
   const storage = useRemote(() => api.get<InstanceStorage>('/api/admin/orgs'), []);
@@ -158,7 +194,8 @@ export function InstanceStorageCard({ columns = [] }: { columns?: StorageColumn[
                 })}{' '}
             <Link href="/settings/limits">{t('Change the default quota in Settings → Limits')}</Link>
           </p>
-          {data.freeBytes !== null && data.freeBytes < data.diskReserveBytes && <p className="storage-full">{t('The disk has less free than the room kept for the database: no uploads are taken.')}</p>}
+          {!data.takesFiles && <p className="storage-full">{t('The disk has less free than the room kept for the database: no uploads are taken.')}</p>}
+          <DatabaseCopiesNote copies={data.copies} />
           {projects && <StorageDefaultsForm />}
           <table className="table table-plain storage-table">
             <thead>

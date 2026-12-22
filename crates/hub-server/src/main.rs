@@ -1,4 +1,7 @@
-use hub_app::services::invitations;
+use std::path::{Path, PathBuf};
+
+use hub_app::config::{self, FreeSpace};
+use hub_app::services::{backups, invitations};
 use hub_app::{App, Config};
 use hub_server::{build_router, modules};
 
@@ -23,7 +26,8 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         None => start(),
         Some("reset-password") => reset_password(args.get(1).map(String::as_str)),
-        Some(other) => Err(format!("no command `{other}`; run it without one, or `team-hub reset-password <e-mail>`").into()),
+        Some("backup") => backup(&args[1..]),
+        Some(other) => Err(format!("no command `{other}`; run it without one, `team-hub reset-password <e-mail>` or `team-hub backup [folder]`").into()),
     };
 
     if let Err(error) = result {
@@ -83,6 +87,49 @@ fn reset_password(email: Option<&str>) -> Result<(), Box<dyn std::error::Error>>
     eprintln!("Works for 7 days, once. Setting the password signs the person out everywhere and revokes their API tokens.");
 
     Ok(())
+}
+
+/// Copies the database, whether the server runs or not, to `folder` or to `backups/` in the data
+/// directory, and prints where the copy is; then, apart from it, what else a whole backup of this
+/// instance has. Unlike a start it makes no secret key and migrates nothing.
+fn backup(arguments: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let folder = match arguments {
+        [] => None,
+        [folder] if !folder.is_empty() && !folder.starts_with('-') => Some(std::path::absolute(folder)?),
+        _ => return Err("usage: team-hub backup [folder]".into()),
+    };
+    let data_dir = std::path::absolute(config::data_dir())?;
+    let copy = backups::by_hand(&data_dir, folder.as_deref(), config::disk_reserve(), &FreeSpace::of_disk(), chrono::Utc::now())?;
+
+    println!("{}", copy.display());
+    eprintln!("That is the database alone. It stays until you delete it, with everything the database holds now.");
+    eprintln!("A whole backup also has these, copied after the database, so that every file it names is there:");
+
+    for (folder, what) in file_folders(&data_dir).into_iter().filter(|(folder, _)| folder.is_dir()) {
+        eprintln!("  {} ({what})", folder.display());
+    }
+
+    // The copy names the recordings on storage nodes, and does not have them.
+    #[cfg(feature = "e2e")]
+    for node in hub_mod_e2e::storage_nodes::places(&backups::open(&copy)?) {
+        eprintln!("  {node} (recordings of test runs, on a storage node)");
+    }
+
+    let key = config::secret_key_file(&data_dir).map_or_else(|| format!("the value of {}", config::SECRET_KEY_VAR), |file| file.display().to_string());
+    eprintln!("  {key} (the instance key: without it the stored keys and tokens cannot be read)");
+
+    Ok(())
+}
+
+/// Where the server that keeps its data in `data_dir` has files of its own beside the database.
+fn file_folders(data_dir: &Path) -> Vec<(PathBuf, &'static str)> {
+    vec![
+        (config::attachments_in(data_dir), "the files attached to issues"),
+        #[cfg(feature = "e2e")]
+        (data_dir.join(hub_mod_e2e::artifacts::FOLDER), "the files of test runs"),
+        #[cfg(feature = "e2e")]
+        (data_dir.join(hub_mod_e2e::test_files::FOLDER), "the test files of projects"),
+    ]
 }
 
 /// How long requests in flight get to finish once the process is asked to stop. The live
