@@ -6,6 +6,7 @@ use axum::body::Bytes;
 
 use crate::error::{ApiError, ApiResult};
 use crate::outbound::{Outbound, ALLOWED_PRIVATE_HOSTS_VAR};
+use crate::services::backups::KEPT_DAYS;
 
 /// How much room is left on the disk that holds a path, in bytes; `None` when that cannot be told.
 /// Uploads ask it before they take a file (`services::storage`), so a full disk never stops the
@@ -102,6 +103,24 @@ pub fn parse_size(text: &str) -> Option<i64> {
 
 /// Whether a start that migrates the database copies it first.
 pub const MIGRATION_COPY_VAR: &str = "TEAM_HUB_MIGRATION_COPY";
+
+/// How many daily copies of the database stay.
+pub const DAILY_COPIES_VAR: &str = "TEAM_HUB_BACKUPS";
+/// How many stay unless the operator says otherwise: a week of them.
+const DEFAULT_DAILY_COPIES: usize = 7;
+
+/// What `TEAM_HUB_BACKUPS` says: a whole number, 0 for none at all. An error for anything else: an
+/// operator who wrote `off` would get copies, and one who wrote more than [`KEPT_DAYS`] would count
+/// on some that go before that.
+pub fn daily_copies(value: Option<&str>) -> ApiResult<usize> {
+    let Some(value) = value else { return Ok(DEFAULT_DAILY_COPIES) };
+
+    value.trim().parse().ok().filter(|count| i64::try_from(*count).is_ok_and(|count| count <= KEPT_DAYS)).ok_or_else(|| {
+        ApiError::internal(format!(
+            "{DAILY_COPIES_VAR} has to be how many daily copies of the database stay, from 0 (none is made) to {KEPT_DAYS}, not {value:?}"
+        ))
+    })
+}
 
 /// When the page about team-hub shows.
 pub const LANDING_VAR: &str = "TEAM_HUB_LANDING";
@@ -278,6 +297,9 @@ pub struct Config {
     /// A start that migrates the database copies it first (`services::backups`). `TEAM_HUB_MIGRATION_COPY=off`
     /// is for those who copy it by other means; any other word leaves the copy on.
     pub migration_copy: bool,
+    /// How many daily copies of the database stay (`TEAM_HUB_BACKUPS`, `services::backups`); with 0 the
+    /// server makes none.
+    pub daily_copies: usize,
     /// Where requests to the addresses organizations set (Jira, Confluence, the AI provider,
     /// GitHub) may go: nowhere on the server's own network, except the hosts and ranges the
     /// operator lists in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`.
@@ -302,14 +324,17 @@ fn parse_key(text: &str) -> ApiResult<[u8; 32]> {
         .ok_or_else(|| ApiError::internal("the secret key must be 64 hex characters"))
 }
 
+pub const SECRET_KEY_VAR: &str = "TEAM_HUB_SECRET_KEY";
+const SECRET_KEY_FILE: &str = "secret.key";
+
 /// The key from `TEAM_HUB_SECRET_KEY`, or one generated on first start and kept in the data
 /// directory, readable only by its owner.
 fn load_secret_key(data_dir: &std::path::Path) -> ApiResult<[u8; 32]> {
-    if let Some(text) = env("TEAM_HUB_SECRET_KEY") {
+    if let Some(text) = env(SECRET_KEY_VAR) {
         return parse_key(&text);
     }
 
-    let path = data_dir.join("secret.key");
+    let path = data_dir.join(SECRET_KEY_FILE);
 
     if let Ok(text) = std::fs::read_to_string(&path) {
         return parse_key(&text);
@@ -328,9 +353,34 @@ fn load_secret_key(data_dir: &std::path::Path) -> ApiResult<[u8; 32]> {
     Ok(key)
 }
 
+/// The data directory (`TEAM_HUB_DATA_DIR`).
+pub fn data_dir() -> PathBuf {
+    PathBuf::from(env("TEAM_HUB_DATA_DIR").unwrap_or_else(|| "data".to_string()))
+}
+
+/// The free disk kept for the database (`TEAM_HUB_DISK_RESERVE`).
+pub fn disk_reserve() -> i64 {
+    env("TEAM_HUB_DISK_RESERVE").and_then(|value| parse_size(&value)).unwrap_or(DEFAULT_DISK_RESERVE_BYTES)
+}
+
+/// Where the key is that encrypts stored tokens, when it is a file: the environment did not name it.
+pub fn secret_key_file(data_dir: &Path) -> Option<PathBuf> {
+    Some(data_dir.join(SECRET_KEY_FILE)).filter(|file| env(SECRET_KEY_VAR).is_none() && file.is_file())
+}
+
+/// The database of the server that keeps its data in `data_dir`.
+pub fn database_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("team-hub.db")
+}
+
+/// The files attached to issues.
+pub fn attachments_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("attachments")
+}
+
 impl Config {
     pub fn from_env() -> ApiResult<Self> {
-        let data_dir = PathBuf::from(env("TEAM_HUB_DATA_DIR").unwrap_or_else(|| "data".to_string()));
+        let data_dir = data_dir();
         // `PORT` is what hosting platforms hand a container.
         let port = env("TEAM_HUB_PORT").or_else(|| env("PORT")).and_then(|value| value.parse().ok()).unwrap_or(8080);
         let secret_key = load_secret_key(&data_dir)?;
@@ -357,10 +407,11 @@ impl Config {
             registration: env("TEAM_HUB_REGISTRATION")
                 .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes")),
             org_quota_bytes: env("TEAM_HUB_ORG_QUOTA").and_then(|value| parse_size(&value)).filter(|bytes| *bytes > 0).unwrap_or(DEFAULT_ORG_QUOTA_BYTES),
-            disk_reserve_bytes: env("TEAM_HUB_DISK_RESERVE").and_then(|value| parse_size(&value)).unwrap_or(DEFAULT_DISK_RESERVE_BYTES),
+            disk_reserve_bytes: disk_reserve(),
             free_space: FreeSpace::of_disk(),
             migration_copy: !env(MIGRATION_COPY_VAR)
                 .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no")),
+            daily_copies: daily_copies(env(DAILY_COPIES_VAR).as_deref())?,
             outbound: Outbound::parse(&env(ALLOWED_PRIVATE_HOSTS_VAR).unwrap_or_default()).map_err(ApiError::internal)?,
         })
     }
@@ -393,17 +444,18 @@ impl Config {
             // The machine the tests run on decides nothing: a test that needs a full disk says so.
             free_space: FreeSpace::unknown(),
             migration_copy: true,
+            daily_copies: 0,
             // The stand-ins tests run for Jira, GitHub and the model listen on this machine.
             outbound: Outbound::for_tests(),
         }
     }
 
     pub fn database_path(&self) -> PathBuf {
-        self.data_dir.join("team-hub.db")
+        database_in(&self.data_dir)
     }
 
     pub fn attachments_dir(&self) -> PathBuf {
-        self.data_dir.join("attachments")
+        attachments_in(&self.data_dir)
     }
 }
 
@@ -448,6 +500,20 @@ mod tests {
         for refused in ["enabled", "auto", "2"] {
             let message = landing_page(Some(refused)).expect_err(refused).message;
             assert!(message.contains("TEAM_HUB_LANDING") && message.contains("on or off") && message.contains(refused), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_week_of_daily_copies_stays_unless_the_operator_names_another_number_up_to_thirty() {
+        assert_eq!(daily_copies(None).unwrap(), 7);
+
+        for (value, count) in [("0", 0), (" 3 ", 3), ("30", 30)] {
+            assert_eq!(daily_copies(Some(value)).unwrap(), count, "{value:?}");
+        }
+
+        for refused in ["off", "31", "-1", "2.5", "7 days"] {
+            let message = daily_copies(Some(refused)).expect_err(refused).message;
+            assert!(message.contains("TEAM_HUB_BACKUPS") && message.contains("from 0 (none is made) to 30") && message.contains(refused), "{message}");
         }
     }
 

@@ -84,6 +84,10 @@ name = "oauth"
 required-features = ["agents"]
 
 [[test]]
+name = "backup"
+required-features = ["e2e"]
+
+[[test]]
 name = "retention"
 required-features = ["github", "e2e", "agents"]
 

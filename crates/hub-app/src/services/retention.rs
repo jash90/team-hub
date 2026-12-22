@@ -14,9 +14,11 @@
 //! - an archive of the organization's data that an owner asked for, 7 days after it was ready,
 //!   from disk too, and a failed one 7 days after it was asked for (`services::exports`).
 //!
-//! What belongs to no organization: the copies of the database made before a start migrated it, after
-//! 30 days (`services::backups`). Each holds everything that was in the database, so data that went
-//! in any of these ways, or with its organization, may still be in a copy for up to 30 days more.
+//! What belongs to no organization: the copies of the database the server makes by itself, before a
+//! start migrates it and every day, after 30 days at the latest (`services::backups`). Each holds
+//! everything that was in the database, so data that went in any of these ways, or with its
+//! organization, may still be in a copy for up to 30 days more. A copy somebody made with
+//! `team-hub backup` stays until they delete it.
 //!
 //! Files removed here stop counting against the organization's storage quota (`services::storage`);
 //! each round ends by counting every organization's usage again.
@@ -224,6 +226,11 @@ impl Janitor {
 
                 if let Err(error) = clean(&self.app, (self.clock)()) {
                     tracing::warn!("retention: {}", error.message);
+                }
+
+                // After both, so that what they removed is not in the copy.
+                if let Err(error) = super::backups::run_due(&self.app.config, &self.app.db, (self.clock)()) {
+                    tracing::warn!("no daily copy of the database was made: {}", error.message);
                 }
 
                 std::thread::sleep(EVERY);

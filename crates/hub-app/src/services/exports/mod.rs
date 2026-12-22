@@ -47,7 +47,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use super::audit::Target;
 use super::retention::{self, Removed};
-use super::{org_deletion, storage};
+use super::{backups, org_deletion, storage};
 use crate::app::{Actor, App};
 use crate::auth::AuthUser;
 use crate::config::Config;
@@ -217,6 +217,7 @@ pub fn request(app: &App, user: &AuthUser) -> ApiResult<OrgExport> {
 
         Ok(id)
     })?;
+    backups::give_way(&app.config, file_bytes);
 
     // As `latest` shows it, with the earlier archive that can still be downloaded.
     app.read(|connection| latest(connection, user.org, Utc::now()))?.filter(|export| export.id == id).ok_or_else(|| ApiError::not_found("Export"))

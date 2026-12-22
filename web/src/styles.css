@@ -807,6 +807,13 @@ a.issue-key:hover {
   overflow-wrap: anywhere;
 }
 
+/* The copies of the database (TEAM-180), apart from the disk they are on. */
+.storage-copies {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .storage-table .inline-form {
   margin-top: 0;
 }
