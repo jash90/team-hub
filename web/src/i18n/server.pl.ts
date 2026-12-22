@@ -200,6 +200,29 @@ export const exact: Record<string, string> = {
     'Pod adres tej osoby nic nie dojdzie; może zmienić hasło sama',
   'The sender has to be an address, or a name with an address: TeamHub <hello@example.com>': 'Nadawcą musi być adres albo nazwa z adresem: TeamHub <hello@example.com>',
   'Sending e-mail is not set up; an administrator can do that in Settings → E-mail': 'Wysyłanie e-maili nie jest skonfigurowane; administrator może to zrobić w Ustawienia → E-mail',
+  // Mail through an SMTP server (TEAM-182): what is not stored, and why mail stands still.
+  'The mail server has to be a name or an IP address alone, without a port or a path: smtp.example.com':
+    'Serwerem poczty musi być sama nazwa albo sam adres IP, bez portu i bez ścieżki: smtp.example.com',
+  "The mail server's port has to be a number from 1 to 65535": 'Port serwera poczty musi być liczbą od 1 do 65535',
+  'The user name and the password cannot have line breaks or other control characters':
+    'Nazwa użytkownika i hasło nie mogą zawierać znaków końca wiersza ani innych znaków sterujących',
+  'A password is never sent without encryption; choose STARTTLS or TLS, or leave the user name empty':
+    'Hasło nigdy nie jest wysyłane bez szyfrowania; wybierz STARTTLS albo TLS lub zostaw nazwę użytkownika pustą',
+  'Enter the user name the password is for': 'Podaj nazwę użytkownika, do której należy to hasło',
+  'Enter the password for this user name': 'Podaj hasło do tej nazwy użytkownika',
+  'The settings point to another mail server or user; enter the password for it':
+    'Ustawienia wskazują inny serwer poczty albo innego użytkownika; podaj hasło do niego',
+  'The mail server of this instance did not take the message; its administrator sees why in Settings → E-mail':
+    'Serwer poczty tej instancji nie przyjął wiadomości; jej administrator widzi powód w Ustawienia → E-mail',
+  'The sender is not written as an address an SMTP server takes': 'Nadawca nie jest zapisany jako adres, który przyjmie serwer SMTP',
+  'The recipient is not written as an address an SMTP server takes': 'Odbiorca nie jest zapisany jako adres, który przyjmie serwer SMTP',
+  'The mail server does not offer to encrypt the connection (STARTTLS), so nothing was sent to it':
+    'Serwer poczty nie oferuje szyfrowania połączenia (STARTTLS), więc nic do niego nie wysłano',
+  'The mail server offers no sign-in with a user name and a password': 'Serwer poczty nie oferuje logowania nazwą użytkownika i hasłem',
+  'The mail server did not answer in time': 'Serwer poczty nie odpowiedział na czas',
+  'The mail server closed the connection without an answer': 'Serwer poczty zamknął połączenie bez odpowiedzi',
+  'the name leads to no address': 'nazwa nie prowadzi do żadnego adresu',
+  'the name lookup took too long': 'wyszukanie nazwy trwało zbyt długo',
   'The language has to be pl or en': 'Język musi być pl albo en',
   'That is not a webhook signing secret: Resend shows one starting with whsec_': 'To nie jest sekret podpisu webhooka: Resend pokazuje taki, który zaczyna się od whsec_',
   'The event is not signed with the webhook secret set in Settings → E-mail': 'Zdarzenie nie jest podpisane sekretem webhooka ustawionym w Ustawienia → E-mail',
@@ -1353,6 +1376,14 @@ export const patterns: Record<string, string> = {
   'Could not reach Resend: {error}': 'Nie udało się połączyć z Resend: {error}',
   'Resend did not send the message: HTTP {status}': 'Resend nie wysłał wiadomości: HTTP {status}',
   'Resend did not send the message: {said}': 'Resend nie wysłał wiadomości: {said}',
+  'Could not connect to the mail server: {why}': 'Nie udało się połączyć z serwerem poczty: {t:why}',
+  'The connection to the mail server could not be encrypted: {error}': 'Nie udało się zaszyfrować połączenia z serwerem poczty: {error}',
+  'The connection to the mail server broke: {error}': 'Połączenie z serwerem poczty zostało przerwane: {error}',
+  'The mail server refused the connection: {said}': 'Serwer poczty odrzucił połączenie: {said}',
+  'The mail server did not switch encryption on: {said}': 'Serwer poczty nie włączył szyfrowania: {said}',
+  'The mail server refused the sign-in: {said}': 'Serwer poczty odrzucił logowanie: {said}',
+  'The mail server did not take the sender: {said}': 'Serwer poczty nie przyjął nadawcy: {said}',
+  'The mail server did not take the message: {said}': 'Serwer poczty nie przyjął wiadomości: {said}',
   // Why mail stands still (Settings → E-mail), when the key was stored under another TEAM_HUB_SECRET_KEY.
   'the stored secret "{name}" cannot be read with this instance key': 'zapisanego sekretu „{name}” nie da się odczytać kluczem tej instancji',
   'Could not reach Jira: {error}': 'Nie udało się połączyć z Jirą: {error}',

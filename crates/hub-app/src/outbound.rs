@@ -1,8 +1,8 @@
 //! Requests to addresses that an organization or the instance's administrator sets: Jira,
-//! Confluence, the AI provider, GitHub. Such a request carries a token, so it must never reach
-//! the server's own network: this machine, a private or shared range, a link-local address
-//! (where clouds answer with their metadata and credentials), an unspecified or a multicast
-//! one, nor the IPv4-mapped forms of these.
+//! Confluence, the AI provider, GitHub, the SMTP server. Such a request carries a token or a
+//! password, so it must never reach the server's own network: this machine, a private or shared
+//! range, a link-local address (where clouds answer with their metadata and credentials), an
+//! unspecified or a multicast one, nor the IPv4-mapped forms of these.
 //!
 //! The address is checked twice. When it is saved ([`Outbound::check_url`]), so an owner hears
 //! at once that it cannot be used. And before every connection, by the resolver of the agent
@@ -10,7 +10,8 @@
 //! internal, so a name that leads elsewhere at request time than when it was saved (DNS
 //! rebinding) and a redirect to an internal address are refused too. The agent connects
 //! directly, never through a proxy from the environment: with a proxy the proxy would look the
-//! name up, and nothing here would see where it leads.
+//! name up, and nothing here would see where it leads. Mail through an SMTP server uses no such
+//! agent: it connects to the very addresses judged here (`services::mail::smtp`).
 //!
 //! Only the operator of the instance can let such requests through, for named hosts or ranges,
 //! with `TEAM_HUB_ALLOWED_PRIVATE_HOSTS` (read into [`crate::Config`]); nothing an organization
@@ -154,7 +155,7 @@ impl std::error::Error for Refused {}
 
 /// Why a host gave no addresses to connect to.
 #[derive(Debug)]
-enum Unresolved {
+pub(crate) enum Unresolved {
     Refused(Refused),
     Failed(io::Error),
 }
@@ -254,8 +255,9 @@ impl Outbound {
         receiver.recv_timeout(wait).unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "the name lookup took too long")))
     }
 
-    /// The addresses `host` leads to, refused when any of them is internal and not allowed.
-    fn addresses(&self, host: &str, port: u16, wait: Option<Duration>) -> Result<Vec<SocketAddr>, Unresolved> {
+    /// The addresses `host` leads to, refused when any of them is internal and not allowed. Whoever
+    /// connects without [`Outbound::agent`] connects to these, and never looks the name up again.
+    pub(crate) fn addresses(&self, host: &str, port: u16, wait: Option<Duration>) -> Result<Vec<SocketAddr>, Unresolved> {
         let name = host.trim_start_matches('[').trim_end_matches(']');
         let found = match name.parse::<IpAddr>() {
             Ok(ip) => vec![SocketAddr::new(ip, port)],
@@ -283,7 +285,12 @@ impl Outbound {
             url::Host::Ipv6(ip) => ip.to_string(),
         };
 
-        match self.addresses(&name, parsed.port_or_known_default().unwrap_or(443), Some(SAVE_LOOKUP)) {
+        self.check_host(&name, parsed.port_or_known_default().unwrap_or(443))
+    }
+
+    /// [`Outbound::check_url`] for a host that comes without a URL.
+    pub fn check_host(&self, host: &str, port: u16) -> ApiResult<()> {
+        match self.addresses(host, port, Some(SAVE_LOOKUP)) {
             Err(Unresolved::Refused(_)) => Err(ApiError::bad_request(INTERNAL_ADDRESS)),
             Ok(_) | Err(Unresolved::Failed(_)) => Ok(()),
         }

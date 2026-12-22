@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Bytes;
+use lettre::transport::smtp::client::{Certificate, TlsParameters};
 
 use crate::error::{ApiError, ApiResult};
 use crate::outbound::{Outbound, ALLOWED_PRIVATE_HOSTS_VAR};
@@ -238,6 +239,18 @@ pub fn contact(value: &str) -> ApiResult<String> {
     }
 }
 
+pub const SMTP_CA_VAR: &str = "TEAM_HUB_SMTP_CA";
+
+/// The certificate authorities in the PEM file `TEAM_HUB_SMTP_CA` names. An error for a file that
+/// cannot be read or has no certificate that can vouch for a server.
+pub fn smtp_ca(file: &Path) -> ApiResult<Certificate> {
+    let refused = |why: &dyn fmt::Display| ApiError::internal(format!("{SMTP_CA_VAR}: {}: {why}", file.display()));
+    let ca = Certificate::from_pem(&std::fs::read(file).map_err(|error| refused(&error))?).map_err(|error| refused(&error))?;
+    TlsParameters::builder("localhost".to_string()).add_root_certificate(ca.clone()).build().map_err(|error| refused(&error))?;
+
+    Ok(ca)
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Database, attachments and the generated secret key live here.
@@ -270,6 +283,9 @@ pub struct Config {
     /// Only tests and a trial against a stand-in change them.
     pub atlassian_auth_url: String,
     pub atlassian_api_url: String,
+    /// The company's own certificate authority (`TEAM_HUB_SMTP_CA`), which may vouch for the SMTP
+    /// server beside those everybody knows.
+    pub smtp_ca: Option<Certificate>,
     /// How many mails the queue sends a second (`TEAM_HUB_MAIL_PER_SECOND`). Resend allows a
     /// team 10 requests a second by default; half of it leaves room for invitations.
     pub mail_per_second: u32,
@@ -300,9 +316,9 @@ pub struct Config {
     /// How many daily copies of the database stay (`TEAM_HUB_BACKUPS`, `services::backups`); with 0 the
     /// server makes none.
     pub daily_copies: usize,
-    /// Where requests to the addresses organizations set (Jira, Confluence, the AI provider,
-    /// GitHub) may go: nowhere on the server's own network, except the hosts and ranges the
-    /// operator lists in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`.
+    /// Where requests to the addresses that are set in the app (Jira, Confluence, the AI provider,
+    /// GitHub, the SMTP server) may go: nowhere on the server's own network, except the hosts and
+    /// ranges the operator lists in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`.
     pub outbound: Outbound,
 }
 
@@ -400,6 +416,7 @@ impl Config {
             resend_url: env("TEAM_HUB_RESEND_URL").unwrap_or_else(|| "https://api.resend.com".to_string()),
             atlassian_auth_url: env("TEAM_HUB_ATLASSIAN_AUTH_URL").unwrap_or_else(|| "https://auth.atlassian.com".to_string()),
             atlassian_api_url: env("TEAM_HUB_ATLASSIAN_API_URL").unwrap_or_else(|| "https://api.atlassian.com".to_string()),
+            smtp_ca: env(SMTP_CA_VAR).map(|file| smtp_ca(Path::new(&file))).transpose()?,
             mail_per_second: env("TEAM_HUB_MAIL_PER_SECOND").and_then(|value| value.trim().parse().ok()).filter(|rate| *rate > 0).unwrap_or(5),
             server_agent_runs: server_agent_runs(env(SERVER_AGENT_RUNS_VAR).as_deref()),
             comparisons_at_once: comparisons_at_once(env(COMPARISONS_AT_ONCE_VAR).as_deref()),
@@ -434,6 +451,7 @@ impl Config {
             resend_url: "http://127.0.0.1:9".to_string(),
             atlassian_auth_url: "http://127.0.0.1:9".to_string(),
             atlassian_api_url: "http://127.0.0.1:9".to_string(),
+            smtp_ca: None,
             mail_per_second: 5,
             server_agent_runs: DEFAULT_SERVER_AGENT_RUNS,
             comparisons_at_once: DEFAULT_COMPARISONS_AT_ONCE,

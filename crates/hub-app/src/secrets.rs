@@ -42,12 +42,22 @@ fn open(key: &[u8; 32], name: &str, stored: Option<(Vec<u8>, Vec<u8>)>) -> ApiRe
 }
 
 pub fn set_secret(connection: &Connection, key: &[u8; 32], name: &str, value: &str) -> ApiResult<()> {
+    store_secret(connection, key, name, value, &hint_of(value))
+}
+
+/// A password somebody chose: its end would give more of it away than a token's does, so the hint
+/// says only that there is one.
+pub fn set_password(connection: &Connection, key: &[u8; 32], name: &str, value: &str) -> ApiResult<()> {
+    store_secret(connection, key, name, value, &hint_of(""))
+}
+
+fn store_secret(connection: &Connection, key: &[u8; 32], name: &str, value: &str, hint: &str) -> ApiResult<()> {
     let (nonce, sealed) = seal(key, value)?;
 
     connection.execute(
         "INSERT INTO secret (name, nonce, sealed, hint, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (name) DO UPDATE SET nonce = ?2, sealed = ?3, hint = ?4, updated_at = ?5",
-        (name, nonce.as_slice(), sealed, hint_of(value), now_iso()),
+        (name, nonce.as_slice(), sealed, hint, now_iso()),
     )?;
 
     Ok(())

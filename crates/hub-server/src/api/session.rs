@@ -282,7 +282,7 @@ async fn request_password_reset(State(app): State<App>, client: ClientIp, Json(r
 
     tokio::task::spawn_blocking(move || {
         if let Err(error) = invitations::forgotten_password(&app, &email, &request.language) {
-            tracing::warn!("a mail about a new password did not go out: {}", error.message);
+            tracing::warn!("a mail about a new password did not go out: {}", error.for_log());
         }
     });
 

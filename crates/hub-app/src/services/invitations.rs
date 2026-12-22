@@ -650,7 +650,7 @@ pub fn invite_address(
         Delivery::WhenPossible if ready && reachable => match mail::send(app, &letter) {
             Ok(()) => true,
             Err(error) => {
-                tracing::warn!("an invitation was kept without its message: {}", error.message);
+                tracing::warn!("an invitation was kept without its message: {}", error.for_log());
                 false
             }
         },

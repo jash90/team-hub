@@ -3,4 +3,4 @@
 /**
  * What stands in the way of every message, as far as it tells what to do about it.
  */
-export type MailTroubleCause = "key" | "sender" | "connection" | "other";
+export type MailTroubleCause = "key" | "sender" | "connection" | "encryption" | "other";

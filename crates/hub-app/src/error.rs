@@ -10,13 +10,25 @@ pub struct ApiError {
     pub status: StatusCode,
     pub code: &'static str,
     pub message: String,
+    /// What the log has in place of `message`.
+    logged: Option<String>,
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
 impl ApiError {
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
-        Self { status, code, message: message.into() }
+        Self { status, code, message: message.into(), logged: None }
+    }
+
+    /// The same error, of which the log has `text`: the message is for whoever asked, and may name
+    /// somebody the log has no business with.
+    pub fn logged_as(self, text: String) -> Self {
+        Self { logged: Some(text), ..self }
+    }
+
+    pub fn for_log(&self) -> &str {
+        self.logged.as_ref().unwrap_or(&self.message)
     }
 
     pub fn bad_request(message: impl Into<String>) -> Self {
@@ -51,7 +63,7 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         if self.status.is_server_error() {
-            tracing::error!(code = self.code, "{}", self.message);
+            tracing::error!(code = self.code, "{}", self.for_log());
         }
 
         (self.status, Json(json!({ "error": { "code": self.code, "message": self.message } }))).into_response()

@@ -46,7 +46,7 @@ async fn mail_settings(State(app): State<App>, user: AuthUser) -> Reply<MailSett
 
 async fn save_mail_settings(State(app): State<App>, user: AuthUser, Json(patch): Json<MailPatch>) -> Reply<MailSettings> {
     user.require_operator()?;
-    app.run(move |app| app.db.write(|tx| mail::save_settings(app, tx, &patch))).await.map(Json)
+    app.run(move |app| mail::save_settings(app, &patch)).await.map(Json)
 }
 
 async fn lift_suppression(State(app): State<App>, user: AuthUser, Path(email): Path<String>) -> Reply<MailSettings> {

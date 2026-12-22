@@ -556,6 +556,48 @@ pub struct MailSettings {
     /// Why mail stands still, while it does: none once a message got through.
     #[serde(default)]
     pub trouble: Option<MailTrouble>,
+    /// What carries the messages; the settings of the other one stay stored.
+    #[serde(default)]
+    pub transport: MailTransport,
+    /// None until a server was entered.
+    #[serde(default)]
+    pub smtp: Option<SmtpSettings>,
+}
+
+/// What carries the messages of this instance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum MailTransport {
+    #[default]
+    Resend,
+    Smtp,
+}
+
+/// The SMTP server messages go through, without its password.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SmtpSettings {
+    pub host: String,
+    pub port: u16,
+    pub security: SmtpSecurity,
+    /// Empty when the server asks for no sign-in.
+    pub username: String,
+    pub password_stored: bool,
+}
+
+/// How the connection to an SMTP server is encrypted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum SmtpSecurity {
+    /// It starts without encryption and must switch it on before anything is sent (port 587).
+    Starttls,
+    /// It is encrypted from the start (port 465).
+    Tls,
+    /// Not at all: only for a server that asks for no sign-in.
+    None,
 }
 
 /// Why the messages of this instance do not go out, whoever they are to.
@@ -564,8 +606,8 @@ pub struct MailSettings {
 #[ts(export)]
 pub struct MailTrouble {
     pub cause: MailTroubleCause,
-    /// What Resend answered to the last message, or why it could not be asked. It names no
-    /// recipient and quotes no message.
+    /// What Resend or the SMTP server answered to the last message, or why it could not be asked.
+    /// It names no recipient and quotes no message.
     pub said: String,
     /// When the first message since the last one that got through was refused.
     pub since: String,
@@ -576,12 +618,16 @@ pub struct MailTrouble {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub enum MailTroubleCause {
-    /// Resend refuses the key, or the stored one cannot be read here.
+    /// Resend refuses the key, or the SMTP server the user name and the password; or the stored key
+    /// or password cannot be read here.
     Key,
-    /// Resend does not take the sender: its domain is not verified there, or it is not written as an address.
+    /// Resend or the SMTP server does not take the sender: its domain is not verified there, the
+    /// user may not send as it, or it is not written as an address.
     Sender,
-    /// Resend could not be reached.
+    /// Resend or the SMTP server could not be reached.
     Connection,
+    /// The SMTP server offers no encryption, or has a certificate that nobody known vouches for.
+    Encryption,
     Other,
 }
 

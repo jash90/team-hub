@@ -195,6 +195,7 @@ async fn who_may_invite_whom_and_where() {
         (Method::GET, "/api/admin/access", None),
         (Method::GET, "/api/admin/mail", None),
         (Method::PUT, "/api/admin/mail", Some(json!({ "from": "x@hub.dev" }))),
+        (Method::PUT, "/api/admin/mail", Some(json!({ "transport": "smtp", "smtp": { "host": "localhost", "port": 25, "security": "none" } }))),
         (Method::POST, "/api/admin/mail/test", Some(json!({}))),
     ] {
         assert_eq!(member.refused(method, path, body).await, StatusCode::FORBIDDEN, "{path}");

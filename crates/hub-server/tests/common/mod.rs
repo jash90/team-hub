@@ -3,6 +3,7 @@
 pub mod atlassian;
 pub mod github;
 pub mod resend;
+pub mod smtp;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
