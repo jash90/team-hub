@@ -7,7 +7,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use axum::http::{Method, StatusCode};
-use common::github::{branch, signature, Hub, Throttle, APP_EVENTS, WEBHOOK_SECRET};
+use common::github::{branch, days_ago, signature, Hub, Throttle, APP_EVENTS, WEBHOOK_SECRET};
 use common::{keys, test_app, Client};
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
@@ -79,12 +79,6 @@ impl Hub {
     async fn web_repo(&mut self) -> i64 {
         self.admin.get("/api/m/github/projects/WEB").await["repos"][0]["id"].as_i64().unwrap()
     }
-}
-
-/// A moment by today's clock: a pull request is stale a week after its last change, so one with
-/// a date written down becomes so some day.
-fn days_ago(days: i64) -> String {
-    (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 fn pull(number: i64, title: &str, branch: &str, action: &str, extra: Value) -> Value {
@@ -625,7 +619,7 @@ async fn a_pull_request_is_merged_closed_and_reopened_from_the_app() {
         json!({ "number": number, "title": format!("WEB-{} change {number}", if number == 5 { 1 } else { 2 }), "state": "open", "merged": false, "draft": false,
                 "mergeable": true, "mergeable_state": if number == 8 { "dirty" } else { "clean" }, "user": { "login": "octocat" },
                 "head": { "ref": format!("feature/{number}"), "sha": format!("sha-{number}"), "repo": { "full_name": if number == 9 { "fork/web" } else { "acme/web" } } },
-                "base": { "ref": "main" }, "html_url": format!("https://github.com/acme/web/pull/{number}"), "updated_at": "2026-11-12T08:00:00Z" })
+                "base": { "ref": "main" }, "html_url": format!("https://github.com/acme/web/pull/{number}"), "updated_at": days_ago(0) })
     };
     {
         let mut github = hub.github.state();

@@ -1960,6 +1960,14 @@ fn comment_link(app: &App, local_id: i64) -> (String, String) {
     (seen.to_string(), digest.to_string())
 }
 
+/// A comment is edited here while no import runs. It is dated a minute from now: of an edit made in
+/// the very millisecond an import starts or finishes in, the import cannot say that it is not its own.
+fn edit_between_imports(app: &App, admin: &Client, comment: i64, text: &str) {
+    let at = (chrono::Utc::now() + chrono::Duration::minutes(1)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    app.write_at(admin.user.actor(), at, |tx| update_comment(tx, &admin.user, comment, text)).unwrap();
+}
+
 /// Zofia's comment on WEB-2 is edited here; then in Jira too.
 async fn comment_edited_here_and_in_jira(app: &App, admin: &Client, fake: &common::fake::Fake, text: &str) -> i64 {
     let comment = first_comment(app, "WEB-2");
@@ -2113,7 +2121,7 @@ async fn a_comment_of_an_import_that_remembered_no_body_is_told_by_its_time() {
         Ok(())
     })
     .unwrap();
-    app.write(admin.user.actor(), |tx| update_comment(tx, &admin.user, comment, "LOCAL edit of an imported comment")).unwrap();
+    edit_between_imports(&app, &admin, comment, "LOCAL edit of an imported comment");
     fake.with(|upstream| {
         let issue = upstream.issue("WEB-2");
 
@@ -3605,7 +3613,7 @@ async fn an_edit_made_while_another_project_was_imported_is_kept() {
 
         let comment = count(&app, "SELECT c.id FROM comment c JOIN issue i ON i.id = c.issue_id WHERE i.key = 'WEB-2' ORDER BY c.id LIMIT 1");
 
-        app.write(admin.user.actor(), |tx| update_comment(tx, &admin.user, comment, "LOCAL edit")).unwrap();
+        edit_between_imports(&app, &admin, comment, "LOCAL edit");
         // An import from before it remembered what it wrote; another ran when this was edited.
         sql(
             &app,

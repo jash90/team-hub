@@ -558,6 +558,9 @@ async fn a_job_past_its_time_is_stopped_and_one_without_a_report_fails_with_the_
 
     assert!(printed.exists(), "the suite was never reached");
 
+    // The next one is to end by itself, however busy the machine is.
+    options.minute = Duration::from_secs(60);
+
     let runner = hub_desktop_core::jobs::JobRunner::new(core, options);
 
     // No report: the suite's exit code and where the report was looked for.

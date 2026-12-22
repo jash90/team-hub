@@ -41,3 +41,14 @@ pub use app::{Core, Desktop, OpenOptions};
 /// workspace's version never reaches a release (TEAM-118).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub use error::{CoreError, CoreResult};
+
+/// Writes a program for a test to start. A shell writes it, not this process: a file open for writing
+/// here is also open in a process another test has just forked, until that one executes its own
+/// program, and nobody can start the file before ("Text file busy").
+#[cfg(all(test, unix))]
+pub(crate) fn write_program(path: &std::path::Path, text: &str) {
+    let write = "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\"";
+    let written = std::process::Command::new("sh").args(["-c", write]).arg(path).arg(text).status().unwrap();
+
+    assert!(written.success(), "{}", path.display());
+}

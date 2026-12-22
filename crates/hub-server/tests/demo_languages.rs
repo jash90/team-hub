@@ -253,8 +253,16 @@ async fn runs_on_pull_requests(client: &mut Client) -> usize {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_demo_is_one_data_set_in_two_languages() {
-    let mut english = demo("Alex Morgan", Some("en")).await;
-    let mut polish = demo("Alex Morgan", None).await;
+    // The dates in it count from the day it is made, so when midnight passes between the two they
+    // are made again.
+    let (mut english, mut polish) = loop {
+        let day = chrono::Utc::now().date_naive();
+        let made = (demo("Alex Morgan", Some("en")).await, demo("Alex Morgan", None).await);
+
+        if chrono::Utc::now().date_naive() == day {
+            break made;
+        }
+    };
 
     assert_eq!(keys(&english.get("/api/projects").await), ["API", "WEB"]);
     assert_eq!(keys(&polish.get("/api/projects").await), ["API", "WEB"]);
