@@ -3,14 +3,16 @@
 //
 //   node tools/verify.js [base URL]  (needs Playwright: npm i playwright)
 //
-// The base URL is a team-hub server that has been set up, opened signed out: that is how
-// the page is served, with its Content-Security-Policy, and where the sign-in link leads
-// somewhere. The folder under `python3 -m http.server 8198` works too, except for that link.
+// The base URL is a team-hub server that has been set up and shows the page (registration
+// open, or TEAM_HUB_LANDING=on), opened signed out: that is how the page is served, with its
+// Content-Security-Policy, and where the sign-in link leads somewhere. The folder under
+// `python3 -m http.server 8198` works too, except for that link.
 //
 // What it looks at, for both languages: console errors, failed requests,
 // requests that leave the host, CSP violations, inline style or script,
-// lang/hreflang/canonical, head resources, internal links and anchors, images
-// (broken, dimensions, alt text, every srcset file), heading order, landmarks,
+// lang, the addresses of teamhub.pl in the head (canonical, hreflang, Open Graph and
+// Twitter; the files they name are asked for at the base URL), internal links and
+// anchors, images (broken, dimensions, alt text, every srcset file), heading order, landmarks,
 // the chapters and their numbers, a caption on every figure, the figures each
 // chapter is expected to have, the download block and the licence, the
 // lightbox from the keyboard, tab order, 360/768/1280/1600 px in light and
@@ -20,6 +22,8 @@
 // two pages share no screenshot file (each page shows captures in its own language).
 const { chromium } = require('playwright');
 const BASE = process.argv[2] || 'http://127.0.0.1:8198/';
+// The address both pages name as their own, on whichever instance they are.
+const SITE = 'https://www.teamhub.pl/';
 let failures = 0;
 const ok = (cond, label, detail = '') => {
   console.log((cond ? 'PASS ' : 'FAIL ') + label + (detail ? ' — ' + detail : ''));
@@ -146,23 +150,37 @@ const shapes = {};
     // language
     const lang = await page.evaluate(() => document.documentElement.lang);
     ok(lang === (path ? 'pl' : 'en'), `[${name}] html lang is ${lang}`);
-    const alts = await page.evaluate(() =>
-      [...document.querySelectorAll('link[rel=alternate][hreflang]')].map((l) => l.hreflang + '=' + l.href),
+
+    // the page's own addresses, as they are written: a relative one resolves to the right place on
+    // the host it is opened at and nowhere else
+    const image = SITE + `landing-assets/og-${lang}.png`;
+    const own = {
+      canonical: SITE + path,
+      'hreflang en': SITE,
+      'hreflang pl': SITE + 'pl/',
+      'hreflang x-default': SITE,
+      'og:url': SITE + path,
+      'og:image': image,
+      'twitter:image': image,
+    };
+    const written = await page.evaluate(() =>
+      [
+        ...document.querySelectorAll(
+          'link[rel=canonical],link[rel=alternate],meta[property="og:url"],meta[property="og:image"],meta[name="twitter:image"]',
+        ),
+      ].map((e) =>
+        e.tagName === 'LINK'
+          ? [e.hreflang ? 'hreflang ' + e.hreflang : e.rel, e.getAttribute('href')]
+          : [e.getAttribute('property') || e.name, e.content],
+      ),
     );
     ok(
-      alts.length === 3 &&
-        alts.includes('en=' + BASE) &&
-        alts.includes('pl=' + BASE + 'pl/') &&
-        alts.includes('x-default=' + BASE),
-      `[${name}] hreflang links`,
-      alts.join(' '),
-    );
-    ok(
-      await page.evaluate(() => document.querySelector('link[rel=canonical]').href === location.href),
-      `[${name}] canonical resolves to the page itself`,
+      JSON.stringify(written) === JSON.stringify(Object.entries(own)),
+      `[${name}] canonical, hreflang, og:url and both preview images are whole addresses of ${SITE}`,
+      written.map((pair) => pair.join(' ')).join(' | '),
     );
 
-    // head resources
+    // head resources; what is at teamhub.pl's addresses is asked for here, never there
     const head = await page.evaluate(() =>
       [...document.querySelectorAll('link[href]')]
         .map((l) => l.href)
@@ -172,7 +190,7 @@ const shapes = {};
           ),
         ),
     );
-    for (const u of new Set(head)) {
+    for (const u of new Set(head.map((u) => u.replace(SITE, BASE)))) {
       const s = await status(ctx, u);
       ok(s === 200, `[${name}] head resource ${u.replace(BASE, '/')}`, String(s));
     }

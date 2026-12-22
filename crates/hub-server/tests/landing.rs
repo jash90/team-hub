@@ -3,13 +3,16 @@
 mod common;
 
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
+use common::resend::Resend;
 use common::Client;
 use http_body_util::BodyExt;
+use hub_app::config::{landing_page, LandingPage};
 use hub_app::{App, Config};
 use hub_server::build_router;
 use serde_json::json;
@@ -20,11 +23,21 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 /// An instance with a built interface and a landing page of one line each, so that a test
 /// can tell which of them it was given.
 fn instance(landing: bool) -> (Router, PathBuf) {
-    instance_with(landing, false)
+    instance_with(if landing { LandingPage::Always } else { LandingPage::Never }, false)
 }
 
-/// The same, with registration open or not.
-fn instance_with(landing: bool, registration: bool) -> (Router, PathBuf) {
+/// The same, with what the operator says of the page, and registration open or not.
+fn instance_with(landing: LandingPage, registration: bool) -> (Router, PathBuf) {
+    let (config, root) = config(landing, registration);
+
+    (start(config), root)
+}
+
+fn start(config: Config) -> Router {
+    build_router(App::new(config, Vec::new()).expect("the test application starts"))
+}
+
+fn config(landing: LandingPage, registration: bool) -> (Config, PathBuf) {
     let root = std::env::temp_dir().join(format!("team-hub-landing-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&root);
 
@@ -43,16 +56,18 @@ fn instance_with(landing: bool, registration: bool) -> (Router, PathBuf) {
 
     let mut config = Config::for_tests(root.join("data"));
     config.web_dir = web;
-    config.landing_dir = landing.then_some(page);
+    config.landing = landing;
+    config.landing_dir = page;
     config.registration = registration;
 
-    (build_router(App::new(config, Vec::new()).expect("the test application starts")), root)
+    (config, root)
 }
 
 struct Page {
     status: StatusCode,
     body: String,
     cache: String,
+    vary: String,
     policy: bool,
     location: String,
 }
@@ -70,6 +85,7 @@ async fn open(client: &Client, path: &str) -> Page {
     Page {
         status: response.status(),
         cache: text(header::CACHE_CONTROL),
+        vary: text(header::VARY),
         policy: response.headers().contains_key(header::CONTENT_SECURITY_POLICY),
         location: text(header::LOCATION),
         body: String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap(),
@@ -86,7 +102,7 @@ async fn set_up(client: &mut Client) {
 
 #[tokio::test]
 async fn an_account_in_no_organization_yet_sees_the_application() {
-    let (router, _) = instance_with(true, true);
+    let (router, _) = instance_with(LandingPage::Always, true);
     set_up(&mut Client::new(router.clone())).await;
     let mut newcomer = Client::new(router.clone());
     let (status, body) =
@@ -170,9 +186,10 @@ async fn an_instance_without_the_page_shows_the_sign_in_right_away() {
 
         let mut config = Config::for_tests(root.join("data2"));
         config.web_dir = root.join("web");
-        config.landing_dir = Some(root.join("landing"));
+        config.landing = LandingPage::Always;
+        config.landing_dir = root.join("landing");
 
-        (build_router(App::new(config, Vec::new()).unwrap()), root)
+        (start(config), root)
     }] {
         let mut owner = Client::new(router.clone());
         set_up(&mut owner).await;
@@ -183,6 +200,133 @@ async fn an_instance_without_the_page_shows_the_sign_in_right_away() {
         // No page in Polish either: the address is the application's, like any other.
         assert_eq!(open(&visitor, "/pl/").await.body, "the application");
     }
+}
+
+/// What `/` and `/pl/` answer `client`: the two bodies, once what goes with each is checked.
+async fn fronts(client: &Client) -> [String; 2] {
+    let (front, polish) = (open(client, "/").await, open(client, "/pl/").await);
+
+    for page in [&front, &polish] {
+        assert_eq!(page.status, StatusCode::OK);
+        assert_eq!(page.policy, page.body != "the application", "only the page has a policy of its own: {}", page.body);
+    }
+
+    // `/` depends on who asks and is never kept. The page in Polish is kept for a while by anybody,
+    // and the application in its place never without asking, or it would hide the page once it shows.
+    assert_eq!(front.cache, "no-store");
+    assert!(front.vary.contains("cookie"), "{}", front.vary);
+    assert_eq!(polish.cache, if polish.body == "the application" { "no-cache" } else { "public, max-age=300, must-revalidate" });
+    assert!(!polish.vary.contains("cookie"), "what everybody is given depends on nobody");
+
+    [front.body, polish.body]
+}
+
+const PAGE: [&str; 2] = ["the page in English", "the page in Polish"];
+const APPLICATION: [&str; 2] = ["the application", "the application"];
+
+/// The three things the operator can say in `TEAM_HUB_LANDING`, on an instance that takes new accounts
+/// and on one that does not.
+#[tokio::test]
+async fn the_page_shows_while_anybody_may_register_unless_the_operator_says_always_or_never() {
+    for (word, registration, expected) in [
+        (None, true, PAGE),
+        (None, false, APPLICATION),
+        (Some("on"), true, PAGE),
+        (Some("on"), false, PAGE),
+        (Some("off"), true, APPLICATION),
+        (Some("off"), false, APPLICATION),
+    ] {
+        let (router, _) = instance_with(landing_page(word).unwrap(), registration);
+        let visitor = Client::new(router.clone());
+
+        // Nobody has set the instance up: its setup form is at both addresses, whatever the operator says.
+        assert_eq!([open(&visitor, "/").await.body, open(&visitor, "/pl/").await.body], APPLICATION, "{word:?}, registration: {registration}");
+
+        set_up(&mut Client::new(router)).await;
+
+        assert_eq!([open(&visitor, "/").await.body, open(&visitor, "/pl/").await.body], expected, "{word:?}, registration: {registration}");
+    }
+}
+
+#[test]
+fn the_server_does_not_start_with_another_word_for_when_the_page_shows() {
+    let (config, _) = config(LandingPage::Never, false);
+    let output = Command::new(env!("CARGO_BIN_EXE_team-hub"))
+        .env_clear()
+        .env("TEAM_HUB_DATA_DIR", config.data_dir)
+        .env("TEAM_HUB_LANDING", "enabled")
+        // Nobody's address on this machine: the server never stays up, whatever it makes of the word.
+        .env("TEAM_HUB_BIND", "203.0.113.1")
+        .output()
+        .expect("the server runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+
+    assert!(!output.status.success());
+    assert!(said.contains("TEAM_HUB_LANDING has to be on or off, not \"enabled\""), "{said}");
+}
+
+#[tokio::test]
+async fn opening_and_closing_registration_shows_and_hides_the_page_without_a_restart() {
+    let (router, _) = instance_with(LandingPage::WhileRegistrationOpen, false);
+    let mut owner = Client::new(router.clone());
+    let visitor = Client::new(router);
+    set_up(&mut owner).await;
+    assert_eq!(fronts(&visitor).await, APPLICATION);
+
+    // `null` gives registration back what the environment says, which is closed here.
+    for (registration, expected) in [(json!(true), PAGE), (json!(false), APPLICATION), (json!(true), PAGE), (json!(null), APPLICATION)] {
+        owner.put("/api/admin/limits", json!({ "registration": registration })).await;
+
+        assert_eq!(fronts(&visitor).await, expected, "registration: {registration}");
+        // Whoever is signed in has the application at `/`, and in Polish what everybody has.
+        assert_eq!(fronts(&owner).await, ["the application", expected[1]], "registration: {registration}");
+
+        // The page's files stay: somebody may have opened it just before it went.
+        assert_eq!(open(&visitor, "/landing-assets/img/board.webp").await.body, "a picture");
+        assert_eq!(open(&visitor, "/robots.txt").await.body, "User-agent: *");
+    }
+}
+
+/// One program for both ways of running it (TEAM-170), with nothing said of the page: an instance
+/// open to strangers, and a company's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_instance_welcomes_strangers_and_a_companys_own_opens_on_its_sign_in() {
+    let (open_config, _) = config(LandingPage::WhileRegistrationOpen, true);
+    let open_to_all = start(open_config);
+    set_up(&mut Client::new(open_to_all.clone())).await;
+
+    let mut stranger = Client::new(open_to_all);
+    assert_eq!(fronts(&stranger).await, PAGE);
+    assert_eq!(stranger.get("/api/bootstrap").await["registrationOpen"], true);
+    stranger.post("/api/register", json!({ "name": "Nina", "email": "nina@newco.dev", "password": "long enough" })).await;
+    stranger.post("/api/orgs", json!({ "name": "NewCo" })).await;
+    let bootstrap = stranger.get("/api/bootstrap").await;
+    assert_eq!((&bootstrap["org"]["name"], &bootstrap["user"]["name"]), (&json!("NewCo"), &json!("Nina")), "{bootstrap}");
+    assert_eq!(open(&stranger, "/").await.body, "the application");
+
+    let (resend, url) = Resend::start();
+    let (mut company_config, _) = config(LandingPage::WhileRegistrationOpen, false);
+    company_config.resend_url = url;
+    company_config.base_url = "https://hub.example/".to_string();
+    let company = start(company_config);
+    let mut owner = Client::new(company.clone());
+    set_up(&mut owner).await;
+
+    let mut guest = Client::new(company);
+    assert_eq!(fronts(&guest).await, APPLICATION);
+    assert_eq!(guest.get("/api/bootstrap").await["registrationOpen"], false);
+    let account = json!({ "name": "Nina", "email": "nina@newco.dev", "password": "long enough" });
+    assert_eq!(guest.refused(Method::POST, "/api/register", Some(account)).await, StatusCode::FORBIDDEN);
+
+    // Its people come in through an invitation, whose link is the application's.
+    owner.put("/api/admin/mail", json!({ "apiKey": "re_secret_1234", "from": "TeamHub <hello@company.dev>" })).await;
+    owner.post("/api/invitations", json!({ "name": "Anna", "email": "anna@company.dev" })).await;
+    let mail = resend.last()["text"].as_str().unwrap().to_string();
+    let token = mail.split("https://hub.example/invite#").nth(1).unwrap().lines().next().unwrap();
+    assert_eq!(open(&guest, "/invite").await.body, "the application");
+    guest.post("/api/invitations/accept", json!({ "token": token, "password": "long enough" })).await;
+    assert_eq!(guest.get("/api/bootstrap").await["user"]["name"], "Anna");
+    assert_eq!(open(&guest, "/").await.body, "the application");
 }
 
 /// The application's page is checked with the server on every load, so that a browser never shows

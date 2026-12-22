@@ -100,6 +100,38 @@ pub fn parse_size(text: &str) -> Option<i64> {
     (bytes.is_finite() && bytes >= 0.0 && bytes < i64::MAX as f64).then_some(bytes.round() as i64)
 }
 
+/// When the page about team-hub shows.
+pub const LANDING_VAR: &str = "TEAM_HUB_LANDING";
+
+/// When the page about team-hub (`landing/`) is what a visitor who is not signed in sees at `/`
+/// (`TEAM_HUB_LANDING`, TEAM-170). Otherwise such a visitor gets the sign-in right away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandingPage {
+    /// Whether the instance takes new accounts or not.
+    Always,
+    /// While anybody may register (`services::limits::registration`), which the instance's
+    /// administrator changes without a restart. A private instance opens on its sign-in.
+    WhileRegistrationOpen,
+    Never,
+}
+
+/// What `TEAM_HUB_LANDING` says, like `TEAM_HUB_REGISTRATION` in upper or lower case; without it the
+/// page follows registration. An error for any other word: whichever of the three it were taken
+/// for, the page could show or be missing against what the operator meant, and nothing would say so.
+pub fn landing_page(value: Option<&str>) -> ApiResult<LandingPage> {
+    let Some(value) = value else {
+        return Ok(LandingPage::WhileRegistrationOpen);
+    };
+
+    match value.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" | "yes" => Ok(LandingPage::Always),
+        "off" | "false" | "0" | "no" => Ok(LandingPage::Never),
+        _ => Err(ApiError::internal(format!(
+            "{LANDING_VAR} has to be on or off, not {value:?}; without it the landing page shows only while registration is open"
+        ))),
+    }
+}
+
 /// The folder with the texts of whoever runs the instance.
 pub const LEGAL_DIR_VAR: &str = "TEAM_HUB_LEGAL_DIR";
 /// Where people write to whoever runs the instance.
@@ -194,10 +226,11 @@ pub struct Config {
     pub base_url: String,
     /// The built web interface.
     pub web_dir: PathBuf,
-    /// The page about team-hub that a visitor who is not signed in sees at `/`, with the
-    /// way to the sign-in and to the desktop app. `None`: such a visitor gets the sign-in
-    /// right away.
-    pub landing_dir: Option<PathBuf>,
+    /// When a visitor who is not signed in sees the page about team-hub at `/`, with the way to
+    /// the sign-in and to the desktop app.
+    pub landing: LandingPage,
+    /// Where that page is (`TEAM_HUB_LANDING_DIR`).
+    pub landing_dir: PathBuf,
     /// The terms and the privacy policy of whoever runs the instance (`TEAM_HUB_LEGAL_DIR`). Whoever
     /// makes an account of their own accepts the terms (`services::signup::check_terms`).
     pub legal: LegalTexts,
@@ -300,10 +333,8 @@ impl Config {
             bind: env("TEAM_HUB_BIND").unwrap_or_else(|| "127.0.0.1".to_string()),
             base_url: env("TEAM_HUB_BASE_URL").unwrap_or_else(|| format!("http://localhost:{port}")),
             web_dir: PathBuf::from(env("TEAM_HUB_WEB_DIR").unwrap_or_else(|| "web/dist".to_string())),
-            landing_dir: match env("TEAM_HUB_LANDING").as_deref().map(str::trim) {
-                Some("off") => None,
-                _ => Some(PathBuf::from(env("TEAM_HUB_LANDING_DIR").unwrap_or_else(|| "landing".to_string()))),
-            },
+            landing: landing_page(env(LANDING_VAR).as_deref())?,
+            landing_dir: PathBuf::from(env("TEAM_HUB_LANDING_DIR").unwrap_or_else(|| "landing".to_string())),
             legal: env(LEGAL_DIR_VAR).map(|folder| LegalTexts::read(Path::new(&folder))).transpose()?.unwrap_or_default(),
             contact: env(CONTACT_VAR).map(|value| contact(&value)).transpose()?,
             data_dir,
@@ -334,7 +365,8 @@ impl Config {
             port: 0,
             base_url: "http://localhost".to_string(),
             web_dir: PathBuf::from("web/dist"),
-            landing_dir: None,
+            landing: LandingPage::Never,
+            landing_dir: PathBuf::from("landing"),
             legal: LegalTexts::default(),
             contact: None,
             secret_key: [7; 32],
@@ -390,6 +422,24 @@ mod tests {
         assert_eq!(comparisons_at_once(Some("-3")), 2);
         assert_eq!(comparisons_at_once(Some("all")), 2);
         assert_eq!(Config::for_tests(PathBuf::from("data")).comparisons_at_once, DEFAULT_COMPARISONS_AT_ONCE);
+    }
+
+    #[test]
+    fn the_landing_page_follows_registration_unless_the_operator_says_always_or_never() {
+        assert_eq!(landing_page(None).unwrap(), LandingPage::WhileRegistrationOpen);
+
+        for always in ["on", "true", "1", "yes", " ON ", "Yes"] {
+            assert_eq!(landing_page(Some(always)).unwrap(), LandingPage::Always, "{always:?}");
+        }
+
+        for never in ["off", "false", "0", "no", " Off ", "FALSE"] {
+            assert_eq!(landing_page(Some(never)).unwrap(), LandingPage::Never, "{never:?}");
+        }
+
+        for refused in ["enabled", "auto", "2"] {
+            let message = landing_page(Some(refused)).expect_err(refused).message;
+            assert!(message.contains("TEAM_HUB_LANDING") && message.contains("on or off") && message.contains(refused), "{message}");
+        }
     }
 
     #[test]

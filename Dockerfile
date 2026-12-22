@@ -1,5 +1,5 @@
 # team-hub as one image: the server binary, the built interface, and the page a visitor
-# who is not signed in sees first (landing/).
+# who is not signed in sees first where registration is open (landing/).
 #
 #   docker build -t team-hub .
 #   docker run -p 8080:8080 -v team-hub-data:/data team-hub
@@ -32,8 +32,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 COPY --from=server /src/target/release/team-hub /app/team-hub
 COPY --from=web /src/web/dist /app/web
-# The page at / for somebody who is not signed in. TEAM_HUB_LANDING=off leaves it out:
-# such a visitor then gets the sign-in right away.
+# The page at / for somebody who is not signed in, while registration is open. TEAM_HUB_LANDING=on
+# shows it always and off never: such a visitor then gets the sign-in right away.
 COPY landing/index.html landing/robots.txt /app/landing/
 COPY landing/pl /app/landing/pl
 COPY landing/landing-assets /app/landing/landing-assets
