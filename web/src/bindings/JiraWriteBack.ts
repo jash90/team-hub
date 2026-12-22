@@ -36,7 +36,7 @@ localIssues: Array<string>,
 clashes: Array<JiraClash>, 
 /**
  * How it is kept in step with Jira; a project that only reads Jira is read all the same.
- * None while the module is switched off for it, or its organization is to be deleted: it is
- * not read at all.
+ * None while the module is switched off for it, or its organization is to be deleted or
+ * suspended: it is not read at all.
  */
 freshness: JiraFreshness | null, };

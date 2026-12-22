@@ -326,6 +326,32 @@ async fn synchronisation_uses_the_installation_token_for_its_repositories_and_re
     assert_eq!(hub.unreached("acme/web").await, StatusCode::CONFLICT, "an uninstalled app no longer calls GitHub for the repository");
 }
 
+/// The poll reads its list of repositories once, and works through it for a while (TEAM-178).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_synchronisation_under_way_as_its_organization_is_suspended_stores_nothing_and_is_no_fault_of_the_repository() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.github.state().user_installations = vec![5];
+    hub.install(5).await;
+    hub.event("installation", installation(5, "created")).await;
+    hub.sync("acme/web").await;
+    let before = hub.repo("acme/web").await;
+    let app = hub.app.clone();
+    let suspended_at = |value: &str| app.db.write(|tx| Ok(tx.execute(&format!("UPDATE organization SET suspended_at = {value} WHERE id = 1"), [])?)).unwrap();
+    let repo = app.read(hub_mod_github::model::repos_to_poll).unwrap().into_iter().find(|repo| repo.full_name == "acme/web").unwrap();
+
+    suspended_at("'2026-12-22T10:00:00.000Z'");
+    let worker = app.clone();
+    let outcome = tokio::task::spawn_blocking(move || hub_mod_github::client::sync_and_record(&worker, &repo)).await.unwrap();
+    assert_eq!(outcome.unwrap_err().code, hub_app::services::org_deletion::FROZEN);
+    let after = hub.repo("acme/web").await;
+    assert_eq!((after["lastSyncedAt"].clone(), after["syncError"].clone()), (before["lastSyncedAt"].clone(), Value::Null));
+
+    suspended_at("NULL");
+    hub.sync("acme/web").await;
+    assert_ne!(hub.repo("acme/web").await["lastSyncedAt"], before["lastSyncedAt"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn without_an_installation_nothing_calls_github_and_no_manual_webhook_is_taken() {
     let mut hub = web().await;

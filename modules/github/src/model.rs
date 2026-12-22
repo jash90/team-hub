@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use hub_app::db::{query_all, query_one};
+use hub_app::services::org_deletion::WORKING_ORGS;
 use hub_app::ApiResult;
 use hub_core::dev::{CheckState, DevSummary, DriftKind, PrBadge, PrState, ReviewState};
 use hub_core::{Id, IssueRow};
@@ -554,13 +555,11 @@ pub fn project_repos(connection: &Connection, project_id: Id) -> ApiResult<Vec<G
 }
 
 /// Every repository the poll catches up on: those of every organization but one that is to be
-/// deleted (TEAM-63), which can only be read and whose webhooks are ignored too.
+/// deleted (TEAM-63) or suspended (TEAM-178), which can only be read and whose webhooks are ignored too.
 pub fn repos_to_poll(connection: &Connection) -> ApiResult<Vec<GithubRepo>> {
     query_all(
         connection,
-        &format!(
-            "{REPO_SELECT} WHERE r.project_id IN (SELECT p.id FROM project p JOIN organization o ON o.id = p.org_id WHERE o.delete_after IS NULL) ORDER BY r.id"
-        ),
+        &format!("{REPO_SELECT} WHERE r.project_id IN (SELECT id FROM project WHERE org_id IN {WORKING_ORGS}) ORDER BY r.id"),
         [],
         map_repo,
     )

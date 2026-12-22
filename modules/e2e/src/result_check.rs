@@ -30,6 +30,7 @@ use std::sync::OnceLock;
 use std::thread::JoinHandle;
 
 use hub_app::db::{query_all, query_one};
+use hub_app::services::org_deletion::WORKING_ORGS;
 use hub_app::{Actor, ApiError, ApiResult, App, Tx};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -237,14 +238,23 @@ pub fn compare_job_through(app: &App, job_id: Id, gate: &Gate) -> ApiResult<()> 
     compare_job_in(app, job_id, &gate.take())
 }
 
+/// Of `e2e_job j`: the jobs whose organization goes on working. The checks of one that can only be
+/// read now (to be deleted, or suspended) wait, and are compared once it works again.
+fn working() -> String {
+    format!("j.project_id IN (SELECT id FROM project WHERE org_id IN {WORKING_ORGS})")
+}
+
 /// What the check of the run of `job_id` knows of its files, when it waits to be compared.
 fn pending_check(app: &App, job_id: Id) -> ApiResult<Option<Pending>> {
     app.read(|connection| {
         query_one(
             connection,
-            "SELECT j.project_id, j.run_id, k.expected_file_id, k.expected_stored, k.download_path, k.download_redaction
-             FROM e2e_scenario_run_check k JOIN e2e_job j ON j.id = k.job_id
-             WHERE k.job_id = ?1 AND k.outcome IS NULL AND k.compare_started_at IS NULL AND j.state IN ('succeeded', 'failed', 'cancelled')",
+            &format!(
+                "SELECT j.project_id, j.run_id, k.expected_file_id, k.expected_stored, k.download_path, k.download_redaction
+                 FROM e2e_scenario_run_check k JOIN e2e_job j ON j.id = k.job_id
+                 WHERE k.job_id = ?1 AND k.outcome IS NULL AND k.compare_started_at IS NULL AND j.state IN ('succeeded', 'failed', 'cancelled') AND {}",
+                working()
+            ),
             [job_id],
             |row| {
                 let redaction: Option<String> = row.get(5)?;
@@ -334,8 +344,11 @@ pub fn compare_pending_through(app: &App, gate: &Gate) -> ApiResult<Vec<JoinHand
     let pending: Vec<Id> = app.read(|connection| {
         query_all(
             connection,
-            "SELECT k.job_id FROM e2e_scenario_run_check k JOIN e2e_job j ON j.id = k.job_id
-             WHERE k.outcome IS NULL AND k.compare_started_at IS NULL AND j.state IN ('succeeded', 'failed', 'cancelled') ORDER BY k.job_id LIMIT ?1",
+            &format!(
+                "SELECT k.job_id FROM e2e_scenario_run_check k JOIN e2e_job j ON j.id = k.job_id
+                 WHERE k.outcome IS NULL AND k.compare_started_at IS NULL AND j.state IN ('succeeded', 'failed', 'cancelled') AND {} ORDER BY k.job_id LIMIT ?1",
+                working()
+            ),
             [free as i64],
             |row| row.get(0),
         )

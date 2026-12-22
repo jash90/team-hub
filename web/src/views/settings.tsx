@@ -21,6 +21,7 @@ import { MailCard } from './settings-mail.tsx';
 import { NotificationsCard } from './settings-notifications.tsx';
 import { JoinAnotherCard } from './settings-joining.tsx';
 import { OrganizationSettings } from './settings-organization.tsx';
+import { InstanceOrganizationsTab } from './settings-instance.tsx';
 import { LimitsSettings } from './settings-limits.tsx';
 import { InstanceStorageTab } from './settings-storage.tsx';
 
@@ -42,6 +43,7 @@ export function SettingsView({ tab }: { tab?: string }) {
     ...(owner || operator ? [{ id: 'audit', label: t('Audit log') }] : []),
     ...(operator
       ? [
+          { id: 'organizations', label: t('Organizations') },
           { id: 'mail', label: t('E-mail') },
           { id: 'modules', label: t('Modules') },
           { id: 'storage', label: t('Storage') },
@@ -78,6 +80,7 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'keys' && <Keys />}
         {active === 'organization' && <OrganizationSettings />}
         {active === 'audit' && (owner || operator) && <AuditLog />}
+        {active === 'organizations' && operator && <InstanceOrganizationsTab />}
         {active === 'mail' && operator && <MailCard />}
         {active === 'modules' && operator && <Modules />}
         {active === 'storage' && operator && <InstanceStorageTab />}

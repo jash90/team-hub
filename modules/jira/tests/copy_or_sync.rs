@@ -764,6 +764,22 @@ async fn an_import_cancelled_as_its_reading_ends_neither_lets_go_nor_switches_se
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_suspension_that_comes_as_its_reading_ends_neither_lets_go_nor_switches_sending_on() {
+    let setup = imported().await;
+    let app = &setup.app;
+    let before = ties(app);
+    let job = read_through(&setup);
+    sql(&setup, "UPDATE organization SET suspended_at = '2026-12-22T10:00:00.000Z', suspension_reason = 'Spam' WHERE id = ?1", FIRST_ORG);
+
+    for mode in [JiraImportMode::Copy, JiraImportMode::Sync] {
+        let refused = finish(&setup, job, mode).await.expect_err("an organization that can only be read");
+        assert!(refused.contains("suspended this organization"), "{mode:?}: {refused}");
+        assert_eq!(ties(app), before, "{mode:?}");
+        assert_eq!(count(app, "SELECT write_back FROM jira_project"), 0, "{mode:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_copy_does_not_let_go_of_a_project_whose_sending_was_switched_on_while_it_ran() {
     let setup = imported().await;
     let app = &setup.app;

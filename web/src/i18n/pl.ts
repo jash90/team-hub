@@ -754,6 +754,30 @@ export const pl: Record<string, string> = {
   'What each organization’s files take, and its quota; an organization its owners asked to delete says when it goes. A lower quota deletes nothing: the organization’s uploads are refused until enough is gone. When the disk has less free than the room kept for the database, every upload is refused.':
     'Ile miejsca zajmują pliki każdej organizacji i jaki ma limit; przy organizacji, której usunięcia zażądali właściciele, widać, kiedy zniknie. Niższy limit niczego nie usuwa: pliki organizacji są odrzucane, dopóki wystarczająco dużo nie zniknie. Gdy na dysku zostaje mniej wolnego miejsca, niż jest zarezerwowane dla bazy danych, odrzucany jest każdy plik.',
   'Deleted after {date}': 'Do usunięcia po {date}',
+  // the Organizations tab (TEAM-178)
+  Organizations: 'Organizacje',
+  'Every organization on this instance, with its owners. In a suspended organization data can only be read: its agents, tests, scheduled tasks, imports and syncs stop, and nobody joins it. Its owners can still download an archive of its data and delete it.':
+    'Wszystkie organizacje na tej instancji i ich właściciele. W zawieszonej organizacji dane można tylko przeglądać: jej agenci, testy, zadania z harmonogramu, importy i synchronizacje są zatrzymane i nikt do niej nie dołącza. Właściciele mogą nadal pobrać archiwum jej danych i ją usunąć.',
+  'A founder can delete a suspended organization and, once it is gone, found another one while registration is open. Stopping abuse usually takes suspending their account too, which this version does not do.':
+    'Założyciel może usunąć zawieszoną organizację, a gdy już jej nie będzie, założyć następną, jeśli rejestracja jest otwarta. Żeby powstrzymać nadużycia, zwykle trzeba zawiesić także jego konto, czego ta wersja nie umożliwia.',
+  Owners: 'Właściciele',
+  'Suspended since {date}': 'Zawieszona od {date}',
+  'founded {date}': 'założona {date}',
+  Suspend: 'Zawieś',
+  Restore: 'Przywróć',
+  'Suspend the organization?': 'Zawiesić organizację?',
+  'From now on its people can only read its data, and what runs for it stops, an import from Jira under way too. Each person can still change their own account and leave. You can restore it at any time.':
+    'Od tej chwili jej członkowie mogą tylko przeglądać jej dane, a wszystko, co dla niej działa w tle, zostaje zatrzymane, także trwający import z Jiry. Każdy może nadal zmieniać własne konto i odejść. Organizację można przywrócić w dowolnej chwili.',
+  Reason: 'Powód',
+  'Everybody in the organization reads it at the top of every page, and its owners in the audit log too.':
+    'Czyta go każdy w organizacji na górze każdej strony, a właściciele także w dzienniku zmian.',
+  'Organization suspended': 'Organizacja została zawieszona',
+  'Restore the organization?': 'Przywrócić organizację?',
+  'Its people change its data again, and its scheduled tasks, syncs and queued runs go on by themselves. An import from Jira that the suspension stopped does not: an owner starts it again.':
+    'Jej członkowie znów mogą zmieniać jej dane, a zadania z harmonogramu, synchronizacje i zlecenia z kolejki ruszą same. Import z Jiry przerwany przez zawieszenie sam nie ruszy: właściciel musi uruchomić go jeszcze raz.',
+  'The suspension ends, but an owner asked to delete the organization: its data can still only be read, and after {date} it is deleted, unless one of its owners keeps it.':
+    'Zawieszenie się skończy, ale jeden z właścicieli poprosił o usunięcie tej organizacji: jej dane nadal będzie można tylko przeglądać, a po {date} zostanie ona usunięta, chyba że któryś z właścicieli ją zachowa.',
+  'Organization restored': 'Organizacja została przywrócona',
   'Free on disk: unknown. Kept for the database: {reserve}. Default quota: {quota}.':
     'Wolne na dysku: nieznane. Zarezerwowane dla bazy danych: {reserve}. Domyślny limit: {quota}.',
   'Free on disk: {free}. Kept for the database: {reserve}. Default quota: {quota}.':
@@ -812,6 +836,8 @@ export const pl: Record<string, string> = {
   'Asked for an archive of the organization’s data': 'Zlecono utworzenie archiwum danych organizacji',
   'Asked to delete the organization: {target}': 'Zażądano usunięcia organizacji: {target}',
   'Kept the organization instead of deleting it: {target}': 'Wycofano usunięcie organizacji: {target}',
+  'Suspended the organization: {target}': 'Zawieszono organizację: {target}',
+  'Restored the organization: {target}': 'Przywrócono organizację: {target}',
   'To be deleted after': 'Do usunięcia po',
   Quota: 'Limit',
   'Added a person: {target}': 'Dodano osobę: {target}',
@@ -1260,6 +1286,12 @@ export const pl: Record<string, string> = {
     'Ta organizacja zostanie usunięta razem ze wszystkim, co zawiera, po {date}. Do tego czasu jej dane można tylko przeglądać; każdy może nadal zmieniać własne konto i odejść z organizacji.',
   'Keep the organization': 'Zachowaj organizację',
   '{name} (to be deleted)': '{name} (do usunięcia)',
+  // an organization the administrator suspended (TEAM-178)
+  'The administrator of this instance suspended this organization on {date}. Its data can only be read; each person can still change their own account and leave the organization.':
+    'Administrator tej instancji zawiesił tę organizację {date}. Jej dane można tylko przeglądać; każdy może nadal zmieniać własne konto i odejść z organizacji.',
+  'Download its data or delete it': 'Pobierz jej dane albo ją usuń',
+  'Reason: {reason}': 'Powód: {reason}',
+  '{name} (suspended)': '{name} (zawieszona)',
   'The organization stays': 'Organizacja zostaje',
   'Delete the organization': 'Usuwanie organizacji',
   'Deletes the organization with all its projects, issues, pages, files and settings. For a week its data can only be read and any owner can keep it; then it goes for good, and within 30 more days from the copies of the database the server makes by itself. Accounts stay: whoever belongs to no other organization can found or join one.':
@@ -1280,4 +1312,5 @@ export const plPlurals: Record<string, [string, string, string]> = {
   commit: ['commit', 'commity', 'commitów'],
   day: ['dzień', 'dni', 'dni'],
   task: ['czynność', 'czynności', 'czynności'],
+  person: ['osoba', 'osoby', 'osób'],
 };

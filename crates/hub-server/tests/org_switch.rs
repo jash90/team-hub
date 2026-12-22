@@ -63,7 +63,7 @@ async fn bootstrap_names_the_current_organization_and_every_one_the_person_is_ac
     assert_eq!(boot["org"], json!({ "id": 1, "name": "team-hub" }));
     assert_eq!(
         boot["orgs"],
-        json!([{ "id": 2, "name": "Other company", "role": "member" }, { "id": 1, "name": "team-hub", "role": "member" }]),
+        json!([{ "id": 2, "name": "Other company", "role": "member", "suspended": false }, { "id": 1, "name": "team-hub", "role": "member", "suspended": false }]),
         "by name, with the role in each"
     );
     assert_eq!(scene.mia.get("/api/me/orgs").await, boot["orgs"]);
@@ -71,11 +71,11 @@ async fn bootstrap_names_the_current_organization_and_every_one_the_person_is_ac
 
     // Somebody in one organization has one to show, and no switcher.
     let admin = scene.admin.get("/api/bootstrap").await;
-    assert_eq!(admin["orgs"], json!([{ "id": 1, "name": "team-hub", "role": "owner" }]));
+    assert_eq!(admin["orgs"], json!([{ "id": 1, "name": "team-hub", "role": "owner", "suspended": false }]));
 
     // An organization the person was switched off in is not theirs to switch to.
     scene.app.db.write(|tx| Ok(tx.execute("UPDATE org_member SET active = 0 WHERE org_id = 2 AND user_id = ?1", [scene.mia_id])?)).unwrap();
-    assert_eq!(scene.mia.get("/api/me/orgs").await, json!([{ "id": 1, "name": "team-hub", "role": "member" }]));
+    assert_eq!(scene.mia.get("/api/me/orgs").await, json!([{ "id": 1, "name": "team-hub", "role": "member", "suspended": false }]));
 
     // Signed out, there is none.
     let boot = Client::new(scene.admin.router.clone()).get("/api/bootstrap").await;
@@ -91,13 +91,13 @@ async fn the_organizations_carry_the_role_in_each_and_go_by_name_whatever_its_ca
     let boot = scene.mia.get("/api/bootstrap").await;
 
     assert_eq!(boot["org"]["id"], 1, "she acts in the one she is a member of");
-    assert_eq!(boot["orgs"], json!([{ "id": 2, "name": "Other company", "role": "owner" }, { "id": 1, "name": "team-hub", "role": "member" }]));
+    assert_eq!(boot["orgs"], json!([{ "id": 2, "name": "Other company", "role": "owner", "suspended": false }, { "id": 1, "name": "team-hub", "role": "member", "suspended": false }]));
 
     // A lowercase name goes before a capital one that comes after it in the alphabet.
     scene.admin.patch("/api/org", json!({ "name": "acme" })).await;
     assert_eq!(
         scene.mia.get("/api/me/orgs").await,
-        json!([{ "id": 1, "name": "acme", "role": "member" }, { "id": 2, "name": "Other company", "role": "owner" }])
+        json!([{ "id": 1, "name": "acme", "role": "member", "suspended": false }, { "id": 2, "name": "Other company", "role": "owner", "suspended": false }])
     );
 }
 

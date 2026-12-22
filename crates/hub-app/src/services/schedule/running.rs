@@ -18,7 +18,7 @@ use crate::app::{Actor, App, Tx};
 use crate::auth::{acting_in, AuthUser};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
-use crate::services::orgs;
+use crate::services::{org_deletion, orgs};
 use crate::services::users::get_user;
 
 /// Who the journal names for what the schedule does by itself.
@@ -104,6 +104,9 @@ fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str
     let person = get_user(connection, row.task.run_as)?;
     let name = &person.name;
     let org_id = orgs::project_org(connection, row.project_id)?;
+    // Several tasks start one after another: their organization may have been suspended, or asked to be
+    // deleted, since they were marked as running.
+    org_deletion::refuse_if_frozen(connection, org_id)?;
     // Whether they are active is their membership's in the project's organization (TEAM-62).
     let active: Option<bool> = query_one(
         connection,

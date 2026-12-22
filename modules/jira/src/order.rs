@@ -9,6 +9,7 @@ use hub_core::Id;
 use rusqlite::Connection;
 
 use crate::client::Client;
+use crate::write_back;
 
 const LABEL: &str = "Jira";
 
@@ -21,6 +22,9 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
     let order = client.order(remote_key)?;
 
     app.write(Actor::system(LABEL), |tx| {
+        // The organization was suspended, or asked to be deleted, while Jira was asked.
+        write_back::refuse_if_frozen(tx, project_id)?;
+
         let sending: Option<Id> = query_one(
             tx,
             "SELECT d.issue_id FROM jira_dirty d JOIN issue i ON i.id = d.issue_id WHERE i.project_id = ?1 AND d.rank = 1",

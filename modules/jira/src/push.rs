@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hub_app::db::{query_all, query_one};
+use hub_app::services::org_deletion::FROZEN;
 use hub_app::services::orgs::project_org;
 use hub_app::auth::acting_in;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
@@ -1305,12 +1306,17 @@ fn send_all(app: &App, project_id: Id, remote_key: &str, session: &mut Option<Se
     outcome
 }
 
+/// Sends the issues `waiting` one after another, and what is `structural` around them. Nothing more
+/// goes to Jira once the organization's data can only be read (`org_deletion::is_frozen`): what was
+/// not sent waits, marked as it was.
 fn send(app: &App, session: &mut Session, waiting: &[(Id, i64, bool, bool)], structural: bool) -> ApiResult<()> {
     if structural {
         structure::push(app, &session.client, session.project_id, &mut session.structure)?;
     }
 
     for (issue_id, serial, rank, placed) in waiting {
+        app.read(|connection| write_back::refuse_if_frozen(connection, session.project_id))?;
+
         match session.sync(app, *issue_id, *rank, *placed) {
             Ok(()) => {
                 app.db.write(|tx| {
@@ -1428,8 +1434,11 @@ fn pull_rest(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Ap
     // Whatever Jira makes of that question, everything else is in step.
     let outcome = placement::pull(app, client, project_id, remote_key);
 
-    if let Err(error) = &outcome {
-        tracing::warn!("the board and the backlog of {remote_key} could not be read from Jira: {}", error.message);
+    match &outcome {
+        // Nothing is wrong with the board: the organization's data can only be read by now.
+        Err(error) if error.code == FROZEN => return outcome,
+        Err(error) => tracing::warn!("the board and the backlog of {remote_key} could not be read from Jira: {}", error.message),
+        Ok(()) => {}
     }
 
     app.write(Actor::system(LABEL), |tx| match &outcome {
@@ -1485,9 +1494,14 @@ fn step(app: &App, sessions: &mut HashMap<Id, Option<Session>>, project_id: Id, 
     noted(app, project_id, outcome)
 }
 
-/// Writes down what a round that read the project from Jira came to: why it failed, or nothing.
+/// Writes down what a round that read the project from Jira came to: why it failed, or nothing. A
+/// round that stopped because the organization's data can only be read now leaves no trace: nothing is
+/// wrong with the project, which is read again once the organization works.
 fn noted(app: &App, project_id: Id, outcome: ApiResult<()>) -> ApiResult<()> {
-    let error = outcome.err().map(|error| error.message);
+    let error = match outcome {
+        Err(error) if error.code == FROZEN => return Ok(()),
+        outcome => outcome.err().map(|error| error.message),
+    };
 
     app.db.write(|tx| {
         tx.execute("UPDATE jira_project SET write_back_error = ?1 WHERE project_id = ?2 AND write_back_error IS NOT ?1", (&error, project_id))?;

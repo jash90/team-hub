@@ -753,15 +753,12 @@ async fn a_page_made_after_a_copy_once_or_after_letting_go_is_never_queued_and_n
     assert!(fake.take_creates().is_empty() && fake.take_requests().is_empty(), "nothing is sent or read");
 }
 
-/// Marks the organization as one that is to be deleted (TEAM-63), or takes that back.
-fn freeze(app: &App, frozen: bool) {
-    let sql = if frozen {
-        "UPDATE organization SET deletion_requested_at = '2026-01-01T00:00:00.000Z', delete_after = '2026-01-08T00:00:00.000Z' WHERE id = ?1"
-    } else {
-        "UPDATE organization SET deletion_requested_at = NULL, delete_after = NULL WHERE id = ?1"
-    };
+/// Marks the organization by `column` as one that is to be deleted (TEAM-63, `delete_after`) or
+/// suspended (TEAM-178, `suspended_at`), or takes that back.
+fn freeze(app: &App, column: &str, frozen: bool) {
+    let value = if frozen { "'2026-01-08T00:00:00.000Z'" } else { "NULL" };
 
-    app.db.write(|tx| Ok(tx.execute(sql, [FIRST_ORG])?)).unwrap();
+    app.db.write(|tx| Ok(tx.execute(&format!("UPDATE organization SET {column} = {value} WHERE id = ?1"), [FIRST_ORG])?)).unwrap();
 }
 
 fn assert_frozen((status, answer): (StatusCode, Value)) {
@@ -769,7 +766,7 @@ fn assert_frozen((status, answer): (StatusCode, Value)) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_sync_under_way_sends_no_more_trashes_or_creates_once_the_organization_is_to_be_deleted() {
+async fn a_sync_under_way_sends_no_more_trashes_or_creates_once_the_organization_can_only_be_read() {
     let (app, owner, member, fake) = two_way_space(&[
         ("1", "Home", None, "<p>Welcome.</p>"),
         ("2", "Guide", None, "<p>Read me.</p>"),
@@ -789,7 +786,7 @@ async fn a_sync_under_way_sends_no_more_trashes_or_creates_once_the_organization
             release(&owner).await,
             (StatusCode::CONFLICT, "The space DOC is being synced with Confluence; let go of Confluence once that is done".to_string())
         );
-        freeze(&app, true);
+        freeze(&app, "delete_after", true);
         go_on.send(()).expect("the trash goes on");
     });
     assert_frozen(answer);
@@ -802,9 +799,9 @@ async fn a_sync_under_way_sends_no_more_trashes_or_creates_once_the_organization
     fake.take_requests();
     assert_frozen(owner.send(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))).await);
     assert!(fake.take_requests().is_empty());
-    freeze(&app, false);
+    freeze(&app, "delete_after", false);
 
-    // Frozen while Confluence creates the first of two pages: it is recorded, the second page and
+    // Suspended while Confluence creates the first of two pages: it is recorded, the second page and
     // the edit wait.
     create(&member, "Draft", None, "Later.").await;
     let home = page(&member, "Home").await;
@@ -813,7 +810,7 @@ async fn a_sync_under_way_sends_no_more_trashes_or_creates_once_the_organization
     let (answer, ()) = tokio::join!(owner.send(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))), async {
         arrived.await.expect("the create reaches Confluence");
         assert_eq!(release(&owner).await.0, StatusCode::CONFLICT, "the create runs under the sync's claim too");
-        freeze(&app, true);
+        freeze(&app, "suspended_at", true);
         go_on.send(()).expect("the create goes on");
     });
     assert_frozen(answer);
@@ -827,8 +824,8 @@ async fn a_sync_under_way_sends_no_more_trashes_or_creates_once_the_organization
     assert!(fake.take_writes().is_empty(), "the edit is not sent");
     assert_eq!(fake.page("1").0, 1);
 
-    // Taken back, the next sync sends the rest.
-    freeze(&app, false);
+    // Restored, the next sync sends the rest.
+    freeze(&app, "suspended_at", false);
     let report = sync(&owner).await;
     assert_eq!((report["createdRemote"].as_i64(), report["pushed"].as_i64(), report["trashed"].as_i64()), (Some(1), Some(1), Some(0)), "{report}");
     assert_eq!(rows_of(&app, "confluence_create", "DOC"), 0);

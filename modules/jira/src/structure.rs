@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hub_app::db::{query_all, query_one};
+use hub_app::services::org_deletion::FROZEN;
 use hub_app::{Actor, ApiResult, App, Tx};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -14,7 +15,7 @@ use crate::import::{SprintSnapshot, SprintValues, LABEL};
 use crate::mapping::{clean_name, Structure};
 use crate::remote::{self, RemoteComponent, RemoteVersion};
 use crate::synced::{merge, Snapshot, Synced};
-use crate::write_back::{clear_problem, note_problem};
+use crate::write_back::{clear_problem, note_problem, refuse_if_frozen};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -423,9 +424,19 @@ fn refused(connection: &Connection, project_id: Id, subject: &str) -> ApiResult<
     Ok(found.is_some())
 }
 
-/// Whether an error is about the one thing that was sent, not about Jira or the way there.
+/// Whether a thing about to be sent is passed over: Jira would not take it before (`refused`). An
+/// error once the organization's data can only be read, which ends the sending: asked before each
+/// thing, since those before it took a while.
+fn passed_over(connection: &Connection, project_id: Id, subject: &str) -> ApiResult<bool> {
+    refuse_if_frozen(connection, project_id)?;
+
+    refused(connection, project_id, subject)
+}
+
+/// Whether an error is about the one thing that was sent, not about Jira or the way there, nor about
+/// the organization, whose data can only be read by now.
 pub fn about_this(code: &str) -> bool {
-    code != NOT_ANSWERED && code != AMBIGUOUS
+    code != NOT_ANSWERED && code != AMBIGUOUS && code != FROZEN
 }
 
 /// Sends what is here and Jira does not have. Sprints completed here are left for
@@ -435,7 +446,7 @@ pub fn push(app: &App, client: &Client, project_id: Id, structure: &mut Structur
         for (id, remote_id, synced, changed) in app.read(|connection| ahead(connection, kind, project_id))? {
             let subject = format!("{}:{id}", kind.table());
 
-            if app.read(|connection| refused(connection, project_id, &subject))? {
+            if app.read(|connection| passed_over(connection, project_id, &subject))? {
                 continue;
             }
 
@@ -527,7 +538,7 @@ fn noon(day: &Option<String>) -> Option<String> {
 fn push_sprint(app: &App, client: &Client, project_id: Id, structure: &mut Structure, sprint: &Planned, complete: bool) -> ApiResult<()> {
     let subject = format!("sprint:{}", sprint.id);
 
-    if !sprint.ahead() || app.read(|connection| refused(connection, project_id, &subject))? {
+    if !sprint.ahead() || app.read(|connection| passed_over(connection, project_id, &subject))? {
         return Ok(());
     }
 

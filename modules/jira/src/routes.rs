@@ -660,7 +660,7 @@ fn describe_write_back(app: &App, connection: &Connection, org_id: Id) -> ApiRes
                     problems: Vec::new(),
                     local_issues: Vec::new(),
                     clashes: Vec::new(),
-                    // Switched off for the project, or the organization is to be deleted: not read.
+                    // Switched off for the project, or the organization can only be read now: not read.
                     freshness: None,
                 },
             ))

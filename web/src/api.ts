@@ -43,14 +43,14 @@ export function onOrgChanged(listener: (() => void) | null): void {
   orgChanged = listener;
 }
 
-/** The refusal of a write to an organization that is to be deleted (TEAM-63). */
+/** The refusal of a write to an organization that is to be deleted (TEAM-63) or suspended (TEAM-178). */
 export const ORG_FROZEN = 'org_frozen';
 
 let orgFrozen: (() => void) | null = null;
 
 /**
- * Who is told that a write was refused because the organization is to be deleted: the page loads
- * the organization again, and shows that its data can only be read until then.
+ * Who is told that a write was refused because the organization is to be deleted or suspended: the
+ * page loads the organization again, and shows that its data can only be read.
  */
 export function onOrgFrozen(listener: (() => void) | null): void {
   orgFrozen = listener;

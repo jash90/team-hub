@@ -859,9 +859,9 @@ pub fn add(tx: &Tx, row: &RunRow, kind: AgentProposalKind, payload: &Value) -> A
 }
 
 /// Records a proposal and, when the project trusts its kind, applies it at once on behalf
-/// of the person who asked for the run. In an organization that is to be deleted (TEAM-63)
-/// nothing is applied: the proposal waits for a person, who can decide it only if the deletion
-/// is taken back.
+/// of the person who asked for the run. In an organization that is to be deleted (TEAM-63) or is
+/// suspended (TEAM-178) nothing is applied: the proposal waits for a person, who can decide it only
+/// once the deletion is taken back or the organization restored.
 pub fn submit(app: &App, actor: Actor, run_id: Id, kind: AgentProposalKind, payload: &Value) -> ApiResult<AgentProposal> {
     let (id, row, trusted) = app.write(actor, |tx| {
         let row = runs::load(tx, run_id)?;

@@ -26,7 +26,7 @@ use hub_app::{
 };
 use hub_core::{Id, IssuePatch, NewIssue, ProjectRole, Role};
 use hub_mod_agents::model::RETRY_BASE_MS;
-use hub_mod_agents::types::AgentProposalState;
+use hub_mod_agents::types::{AgentProposalKind, AgentProposalState};
 use hub_mod_agents::{proposals, runs, worker, AgentsModule};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -1281,47 +1281,74 @@ async fn the_operator_changes_how_many_runs_go_at_once_without_a_restart() {
     assert_eq!((state(&world, ours), state(&world, theirs)), ("succeeded".to_string(), "succeeded".to_string()));
 }
 
-/// Freezes the administrator's organization as a request to delete it does (TEAM-63).
-fn freeze(world: &World) {
-    world.app.db.write(|tx| Ok(tx.execute("UPDATE organization SET delete_after = '2099-01-01T00:00:00.000Z' WHERE id = 1", [])?)).expect("frozen");
+/// What freezes an organization (`org_deletion::is_frozen`): a request to delete it (TEAM-63), and the
+/// instance's administrator suspending it (TEAM-178).
+const FREEZES: [&str; 2] = ["delete_after", "suspended_at"];
+
+/// Freezes the administrator's organization by `column`.
+fn freeze(world: &World, column: &str) {
+    world.app.db.write(|tx| Ok(tx.execute(&format!("UPDATE organization SET {column} = '2099-01-01T00:00:00.000Z' WHERE id = 1"), [])?)).expect("frozen");
+}
+
+/// The deletion taken back, or the organization restored.
+fn thaw(world: &World, column: &str) {
+    world.app.db.write(|tx| Ok(tx.execute(&format!("UPDATE organization SET {column} = NULL WHERE id = 1"), [])?)).expect("working again");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_server_leaves_the_queued_runs_of_an_organization_that_is_to_be_deleted_which_can_still_stop_them() {
-    let world = world();
-    let (_fake, address) = fake_model().await;
-    world.configure(&address).await;
-    let queued = world.start("WEB-1", "summarize", "").await;
-    freeze(&world);
+async fn the_server_leaves_the_queued_runs_of_an_organization_that_can_only_be_read_which_can_still_stop_them() {
+    for column in FREEZES {
+        let world = world();
+        let (_fake, address) = fake_model().await;
+        world.configure(&address).await;
+        let stopped = world.start("WEB-1", "summarize", "").await;
+        let kept = world.start("WEB-2", "summarize", "").await;
+        freeze(&world, column);
 
-    assert!(!world.work().await, "the organization can only be read");
-    assert_eq!(world.run(queued).await["run"]["state"], "queued");
-    assert_eq!(world.post(&format!("/runs/{queued}/cancel"), json!({})).await["state"], "cancelled", "a run can still be stopped");
+        assert!(!world.work().await, "{column}: the organization can only be read");
+        assert_eq!(world.run(stopped).await["run"]["state"], "queued");
+        // Nor does a runner get one.
+        let wanted = json!({ "runnerId": "desk-1", "kinds": ["summarize"] });
+        assert_eq!(world.send(&world.token, Method::POST, "/runs/claim", Some(wanted)).await.0, StatusCode::LOCKED, "{column}");
+        assert_eq!(world.post(&format!("/runs/{stopped}/cancel"), json!({})).await["state"], "cancelled", "a run can still be stopped");
+
+        // What waited is taken once the organization works again.
+        thaw(&world, column);
+        assert!(world.work().await, "{column}");
+        assert_eq!(world.run(kept).await["run"]["state"], "succeeded", "{column}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_trusted_proposal_of_a_run_whose_organization_is_now_to_be_deleted_waits_for_a_person() {
-    let world = world();
-    let (fake, address) = fake_model().await;
-    world.configure(&address).await;
-    world.ok(Method::PUT, "/projects/WEB/trust", Some(json!({ "kinds": ["comment"] }))).await;
-    let id = world.start("WEB-1", "triage", "[slow]").await;
-    let app = world.app.clone();
-    let worker = tokio::task::spawn_blocking(move || worker::run_next(&app).expect("the worker"));
+async fn a_run_of_the_servers_under_way_when_its_organization_can_only_be_read_applies_nothing_and_waits_in_the_queue() {
+    for column in FREEZES {
+        let world = world();
+        let (fake, address) = fake_model().await;
+        world.configure(&address).await;
+        world.ok(Method::PUT, "/projects/WEB/trust", Some(json!({ "kinds": ["comment"] }))).await;
+        let id = world.start("WEB-1", "triage", "[slow]").await;
+        let app = world.app.clone();
+        let worker = tokio::task::spawn_blocking(move || worker::run_next(&app).expect("the worker"));
 
-    // The request to delete the organization comes while the model is asked.
-    fake.arrived.notified().await;
-    freeze(&world);
-    fake.release.notify_one();
-    fake.arrived.notified().await;
-    fake.release.notify_one();
-    assert!(worker.await.expect("the worker finishes"));
+        // It comes while the model is asked. A proposal made in that very moment waits for a person,
+        // though the project trusts its kind.
+        fake.arrived.notified().await;
+        freeze(&world, column);
+        let app = world.app.clone();
+        let payload = json!({ "body": "Made at the last moment" });
+        let made = tokio::task::spawn_blocking(move || proposals::submit(&app, Actor::system("AI"), id, AgentProposalKind::Comment, &payload).expect("a proposal")).await.unwrap();
+        assert_eq!(made.state, AgentProposalState::Pending, "{column}");
+        fake.release.notify_one();
+        assert!(worker.await.expect("the worker finishes"));
 
-    let detail = world.run(id).await;
-    let states: Vec<(&str, &str)> =
-        detail["proposals"].as_array().expect("proposals").iter().map(|p| (p["kind"].as_str().unwrap(), p["state"].as_str().unwrap())).collect();
-    assert_eq!(states, [("update_fields", "pending"), ("comment", "pending")], "{detail}");
-    assert_eq!(world.count("SELECT count(*) FROM comment"), 0, "nothing was applied to the issue");
+        // The model's answer is not used and it is asked nothing more: the run waits.
+        let detail = world.run(id).await;
+        assert_eq!(detail["run"]["state"], "queued", "{column}: {detail}");
+        assert_eq!(detail["proposals"].as_array().map(Vec::len), Some(1), "{column}: {detail}");
+        assert_eq!(texts(&detail["events"]).last(), Some(&"The organization can only be read now; the run is queued again"));
+        assert_eq!(world.count("SELECT count(*) FROM comment"), 0, "{column}: nothing was applied to the issue");
+        assert!(!world.work().await, "{column}: not taken again until the organization works");
+    }
 }
 
 // ---------- runners elsewhere ----------

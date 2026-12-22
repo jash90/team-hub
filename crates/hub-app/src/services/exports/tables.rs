@@ -74,10 +74,13 @@ pub fn secret_looking(column: &str) -> bool {
 /// (`Module::org_link_ends`).
 pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
     vec![
-        // With its deletion, should one be asked for (TEAM-63): when, by whom and until when.
+        // With its deletion, should one be asked for (TEAM-63): when, by whom and until when. And with
+        // its suspension (TEAM-178): since when, and the reason its people are shown.
         OrgTable::rows(
             "organization",
-            "SELECT id, name, created_at, founded_by, deletion_requested_at, deletion_requested_by, delete_after, deleting_since FROM organization WHERE id = ?1",
+            "SELECT id, name, created_at, founded_by, deletion_requested_at, deletion_requested_by, delete_after, deleting_since,
+                    suspended_at, suspension_reason
+             FROM organization WHERE id = ?1",
         ),
         // Its members and former members, whom its issues, comments and changes name; never a
         // password hash, nor what belongs to the account alone. Of a former member only what the

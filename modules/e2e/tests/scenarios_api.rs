@@ -551,6 +551,12 @@ async fn a_pull_request_the_server_did_not_get_to_is_opened_later_and_one_it_was
             Ok(tx.execute("UPDATE e2e_job SET pull_request_state = 'opening' WHERE id = ?1", [ids[1]])?)
         })
         .unwrap();
+    // While the organization is suspended (TEAM-178) none is opened for it; restored, it is.
+    let suspended_at = |value: &str| app.db.write(|tx| Ok(tx.execute(&format!("UPDATE organization SET suspended_at = {value} WHERE id = 1"), [])?)).unwrap();
+    suspended_at("'2026-01-01T00:00:00.000Z'");
+    hub_mod_e2e::scenarios::recover_deliveries(&app).unwrap();
+    assert!(opened(&host).is_empty());
+    suspended_at("NULL");
     hub_mod_e2e::scenarios::recover_deliveries(&app).unwrap();
 
     let first = viewer.get(&format!("/jobs/{}/scenarios", ids[0])).await;
