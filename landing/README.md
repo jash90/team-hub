@@ -1,19 +1,22 @@
 # team-hub landing page
 
-The first page a visitor of a team-hub instance sees: what team-hub is, what makes it
+The first page a visitor of an open team-hub instance sees: what team-hub is, what makes it
 different, how to run it, where to get the desktop app, and what it does not do yet, with
 the way to the sign-in. English at `/`, Polish at `/pl/`.
 
 It is not a site of its own. The server serves this folder (`crates/hub-server/src/landing.rs`):
 
+- It shows while anybody may register (`TEAM_HUB_REGISTRATION`, or the switch in Settings →
+  Limits, without a restart). A private instance opens on its sign-in: it has nobody to tell
+  about team-hub. `TEAM_HUB_LANDING=on` on the server shows the page always, `off` never. An
+  instance nobody has set up yet shows its setup form instead.
 - `/` is this page for somebody who is not signed in, and the application for somebody
-  who is. An instance nobody has set up yet shows its setup form there instead.
-- `/pl/` is the Polish page, for anyone.
+  who is.
+- `/pl/` is the Polish page, for anyone, signed in or not. While the page does not show, it is an
+  address of the application like any other.
 - **Sign in** leads to `/login`, which is the application's sign-in form; **Get the desktop
   app** leads to the download chapter and from there to the releases on GitHub.
-- `TEAM_HUB_LANDING=off` on the server leaves the page out: a visitor then gets the
-  sign-in right away. `TEAM_HUB_LANDING_DIR` says where this folder is (`landing`, and
-  `/app/landing` in the image).
+- `TEAM_HUB_LANDING_DIR` says where this folder is (`landing`, and `/app/landing` in the image).
 
 Hand-written HTML, one stylesheet and one small script. There is no build step, no
 framework and no dependency: what is in this folder is what is served. The page makes no
@@ -48,8 +51,8 @@ python3 -m http.server 8198
 in this folder, then <http://localhost:8198/> and <http://localhost:8198/pl/>. The sign-in
 link leads nowhere there, and the response headers are not the server's.
 
-As it is served: start team-hub from the top of the repository (`cargo run -p hub-server`,
-with the interface built) and open it signed out.
+As it is served: start team-hub from the top of the repository (`TEAM_HUB_LANDING=on cargo run -p
+hub-server`, with the interface built), set it up and open it signed out.
 
 ## How it is served
 
@@ -59,10 +62,14 @@ and `landing-assets/` to `/app/landing`. What the server does:
 - a Content-Security-Policy on both pages that allows only this origin (`default-src
   'none'`, then `'self'` for images, style, script and fonts);
 - `Cache-Control`: `no-store` for `/`, because what is there depends on who asks; five
-  minutes for `/pl/`; a year and `immutable` for `landing-assets/img/`,
-  `landing-assets/fonts/` and for `site.css` / `site.js` when they are asked for with
-  `?v=`; an hour for the other files;
+  minutes for `/pl/`, which anybody may keep because it depends on the instance alone (while
+  the page does not show, the application answers there with `no-cache`); a year and
+  `immutable` for `landing-assets/img/`, `landing-assets/fonts/` and for `site.css` /
+  `site.js` when they are asked for with `?v=`; an hour for the other files;
 - `/pl` → `/pl/`;
+- `robots.txt` and `landing-assets/` are there while the page does not show, too: they say
+  nothing of the instance, and a page opened before registration was closed still needs its
+  files. With `TEAM_HUB_LANDING=off` they are not;
 - a file that `landing-assets/` does not have is a 404; any other address is the
   application's. The application's page there is sent with `Cache-Control: no-cache`, checked
   with the server on each load so that no browser runs the version from before a deploy, and its
@@ -82,13 +89,17 @@ Because of that policy the pages must not contain inline `<script>`, inline `<st
 
 ### The site's address
 
-Every address in the pages is relative, except the sign-in (`/login`), so the pages work
-on any domain. Search engines and link previews prefer absolute addresses in a few
-places. For an instance with a public address (say `https://team-hub.example`), put it in:
+What the pages load and link to within the instance is relative, except the sign-in (`/login`),
+so they work on any domain. In the head, search engines and link previews want whole addresses,
+and those are of `https://www.teamhub.pl/` on every instance, since the page is about TeamHub and
+not about the instance that shows it, and a copy names the original:
 
-1. `<link rel="canonical">` in both pages (`https://team-hub.example/` and `…/pl/`);
+1. `<link rel="canonical">` in both pages (`https://www.teamhub.pl/` and `…/pl/`);
 2. the three `<link rel="alternate" hreflang>` lines in both pages;
 3. `og:url`, `og:image` and `twitter:image` in both pages.
+
+A visitor's browser loads nothing from there. When the address changes, change `SITE` in
+`tools/verify.js` too.
 
 ## Where the copy lives
 
@@ -202,22 +213,24 @@ or a window") and has its own language switch.
 
 `tools/verify.js` opens both pages in a real browser (Playwright) and checks: no console
 errors, no failed request, no request that leaves the host, no CSP violation, no inline
-style or script, `lang` / `hreflang` / canonical, every internal link, anchor, image and
-`srcset` file, image dimensions and alt text, heading order, the ten chapters and their
-numbers, a caption on every figure, the figures each chapter is expected to have, the
-download block (the release's files, all of one version; `/releases/latest`; what the
-first start needs), the licence, the lightbox from the keyboard (opens, arrows, Escape,
-focus returns), tab order, 360 / 768 / 1280 / 1600 px in light and dark for horizontal
-overflow and for pictures whose declared size does not match the file shown, the page
-with JavaScript off, the way to the sign-in, that both languages have the same chapters, figures
-and anchors, and that each page references only screenshots of its own language.
+style or script, `lang`, the addresses of teamhub.pl in the head (canonical, `hreflang`,
+previews; the files they name are asked for at the address under test), every internal link,
+anchor, image and `srcset` file, image dimensions and alt text, heading order, the ten
+chapters and their numbers, a caption on every figure, the figures each chapter is expected
+to have, the download block (the release's files, all of one version; `/releases/latest`;
+what the first start needs), the licence, the lightbox from the keyboard (opens, arrows,
+Escape, focus returns), tab order, 360 / 768 / 1280 / 1600 px in light and dark for
+horizontal overflow and for pictures whose declared size does not match the file shown, the
+page with JavaScript off, the way to the sign-in, that both languages have the same
+chapters, figures and anchors, and that each page references only screenshots of its own
+language.
 
 ```bash
 node tools/verify.js http://127.0.0.1:8080/
 ```
 
-against a team-hub server that has been set up, opened signed out: that is the page as it
-is served, policy included.
+against a team-hub server that has been set up and shows the page (registration open, or
+`TEAM_HUB_LANDING=on`), opened signed out: that is the page as it is served, policy included.
 
 `tools/og-image.js` renders the two link-preview images from the page's own stylesheet
 (serve the folder with `python3 -m http.server 8198` for it, not with the team-hub server,

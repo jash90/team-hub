@@ -15,7 +15,7 @@ use axum::Router;
 use common::resend::Resend;
 use common::Client;
 use http_body_util::BodyExt;
-use hub_app::config::LegalTexts;
+use hub_app::config::{LandingPage, LegalTexts};
 use hub_app::{App, Config};
 use hub_server::build_router;
 use serde_json::{json, Value};
@@ -143,9 +143,13 @@ async fn the_texts_are_for_anyone_in_both_languages_under_the_landing_pages_poli
     std::fs::write(landing.join("index.html"), "the page in English").unwrap();
     std::fs::write(landing.join("pl").join("index.html"), "the page in Polish").unwrap();
 
-    for landing_dir in [None, Some(landing)] {
-        let shown = landing_dir.is_some();
-        let config = Config { landing_dir, contact: Some("kontakt@hub.example".to_string()), ..config(LegalTexts::read(&folder(&ALL)).unwrap()) };
+    for shown in [false, true] {
+        let config = Config {
+            landing: if shown { LandingPage::Always } else { LandingPage::Never },
+            landing_dir: landing.clone(),
+            contact: Some("kontakt@hub.example".to_string()),
+            ..config(LegalTexts::read(&folder(&ALL)).unwrap())
+        };
         let (_, router) = start(config);
 
         // Before the instance is set up too.

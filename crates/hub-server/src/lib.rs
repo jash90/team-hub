@@ -127,7 +127,7 @@ pub fn build_router(app: App) -> Router {
         .merge(legal::routes(&app));
 
     if let Some(directory) = landing::directory(&app) {
-        router = router.merge(landing::routes(&app, directory));
+        router = router.merge(landing::routes(directory));
     }
 
     router

@@ -4,6 +4,12 @@
 //! `/` is that page for somebody who is not signed in, and the application for somebody who
 //! is. An instance nobody has set up yet shows its setup form instead: whoever opens it
 //! first is its owner, not a visitor. `/pl/` is the same page in Polish, for anyone.
+//!
+//! The page shows while registration is open, unless the operator says always or never
+//! (`TEAM_HUB_LANDING`, TEAM-170): a company's own instance has nobody to tell about team-hub, and
+//! opens on its sign-in. While it does not show, both addresses are the application's. The page's
+//! files and `robots.txt` stay where they are then: they say nothing of the instance, and whoever
+//! opened the page before registration was closed still needs them.
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +21,8 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::Router;
 use hub_app::auth::MaybeUser;
-use hub_app::services::users;
+use hub_app::config::LandingPage;
+use hub_app::services::{limits, users};
 use hub_app::{ApiError, App};
 use tower_http::services::ServeDir;
 
@@ -28,9 +35,13 @@ const ASSETS: &str = "landing-assets";
 pub const POLICY: &str = "default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; \
                       base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-/// The folder to serve, when this instance shows the page and the page is there.
+/// The folder to serve, when this instance may show the page and the page is there.
 pub fn directory(app: &App) -> Option<PathBuf> {
-    let directory = app.config.landing_dir.clone()?;
+    if app.config.landing == LandingPage::Never {
+        return None;
+    }
+
+    let directory = app.config.landing_dir.clone();
 
     if directory.join("index.html").is_file() {
         Some(directory)
@@ -57,19 +68,31 @@ async fn page(path: &Path, cache: &'static str, policy: Option<&'static str>) ->
     response
 }
 
-/// Whether this request should see the page about team-hub and not the application.
-async fn is_visitor(app: &App, caller: Result<MaybeUser, ApiError>) -> bool {
-    // A newcomer in no organization yet is signed in too: the application shows them the way in.
-    if caller.is_ok_and(|caller| caller.user.is_some() || caller.newcomer.is_some()) {
-        return false;
-    }
-
-    // When that cannot be told, the application says what is wrong better than this page.
-    app.run(|app| app.read(users::setup_required)).await.is_ok_and(|setup_required| !setup_required)
+/// The application, where the page about team-hub does not show.
+async fn application(app: &App, cache: &'static str) -> Response {
+    page(&app.config.web_dir.join("index.html"), cache, None).await
 }
 
-pub fn routes(app: &App, directory: PathBuf) -> Router<App> {
-    let application = app.config.web_dir.join("index.html");
+/// Whether the instance shows the page about team-hub now, whoever asks. Looked up for every
+/// request, since the administrator opens and closes registration without a restart.
+async fn shown(app: &App) -> bool {
+    let shown = app.run(|app| {
+        app.read(|connection| {
+            let wanted = match app.config.landing {
+                LandingPage::Always => true,
+                LandingPage::WhileRegistrationOpen => limits::registration(connection, &app.config)?,
+                LandingPage::Never => false,
+            };
+
+            Ok(wanted && !users::setup_required(connection)?)
+        })
+    });
+
+    // When that cannot be told, the application says what is wrong better than this page.
+    shown.await.unwrap_or(false)
+}
+
+pub fn routes(directory: PathBuf) -> Router<App> {
     let english = directory.join("index.html");
     let polish = directory.join("pl").join("index.html");
     let robots = directory.join("robots.txt");
@@ -77,14 +100,27 @@ pub fn routes(app: &App, directory: PathBuf) -> Router<App> {
     // What `/` answers depends on the session, so nothing may keep it: a browser that kept
     // the page would show it to somebody who has signed in since.
     let front = move |State(app): State<App>, caller: Result<MaybeUser, ApiError>| async move {
-        let mut response = if is_visitor(&app, caller).await {
+        // A newcomer in no organization yet is signed in too: the application shows them the way in.
+        let signed_in = caller.is_ok_and(|caller| caller.user.is_some() || caller.newcomer.is_some());
+        let mut response = if !signed_in && shown(&app).await {
             page(&english, "no-store", Some(POLICY)).await
         } else {
-            page(&application, "no-store", None).await
+            application(&app, "no-store").await
         };
 
         response.headers_mut().insert(VARY, HeaderValue::from_static("cookie"));
         response
+    };
+
+    // Anybody between the server and the browser may keep the page for a while, so it depends on the
+    // instance alone, never on who asks. In its place the application is checked again on each load,
+    // as at every other address of its own.
+    let front_in_polish = move |State(app): State<App>| async move {
+        if shown(&app).await {
+            page(&polish, "public, max-age=300, must-revalidate", Some(POLICY)).await
+        } else {
+            application(&app, "no-cache").await
+        }
     };
 
     let assets = Router::new().fallback_service(ServeDir::new(directory.join(ASSETS))).layer(middleware::from_fn(cached));
@@ -92,7 +128,7 @@ pub fn routes(app: &App, directory: PathBuf) -> Router<App> {
     Router::new()
         .route("/", get(front))
         .route("/pl", get(|| async { Redirect::permanent("/pl/") }))
-        .route("/pl/", get(move || async move { page(&polish, "public, max-age=300, must-revalidate", Some(POLICY)).await }))
+        .route("/pl/", get(front_in_polish))
         .route(
             "/robots.txt",
             get(move || async move {
