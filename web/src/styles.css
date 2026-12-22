@@ -4031,6 +4031,15 @@ td > .picker-field {
   font-size: 13px;
 }
 
+/* The server's version, under everything else in Settings. */
+.server-version {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 /* The two ways into an organization the sign-up page offers (TEAM-64). */
 .signup-choices {
   display: flex;

@@ -178,10 +178,9 @@ The desktop app is built separately, from `apps/desktop`; see
 
 The instance's administrator overrides `TEAM_HUB_REGISTRATION`, `TEAM_HUB_ORG_QUOTA`, `TEAM_HUB_MAIL_PER_SECOND`, `TEAM_HUB_SERVER_AGENT_RUNS` and `TEAM_HUB_COMPARISONS` in Settings → Limits, without a restart: the value above holds until they set one, and again once they give it its default back. `TEAM_HUB_DISK_RESERVE` is only shown there.
 
-**When you update an instance that is already running:** the page about team-hub used to show at `/`
-on every instance whose `TEAM_HUB_LANDING` was not exactly `off`. Now it follows registration, so a
-private instance shows its sign-in there instead; set `TEAM_HUB_LANDING=on` to keep the page. A word
-that is not in the table above used to count as `on`, and now stops the start.
+**When you update an instance that is already running**, read *Before you upgrade* in
+[CHANGELOG.md](CHANGELOG.md) first. Settings says at the bottom which version an instance runs, and
+`team-hub --version` prints it.
 
 ### In a container
 
@@ -252,10 +251,11 @@ command:
 team-hub reset-password anna@example.com
 ```
 
-In the container the binary is `/app/team-hub` (on Railway: `railway ssh`, then
-`/app/team-hub reset-password …`). It uses the same variables as the server
-(`TEAM_HUB_DATA_DIR`, `TEAM_HUB_BASE_URL`) and works for 7 days, once. Setting the password signs the person out everywhere and revokes their API
-tokens.
+In the container that is `docker exec team-hub team-hub reset-password anna@example.com`, where the
+first `team-hub` is the container's name; on Railway, `railway ssh` and then the command as above. An
+image built before version 1.0.0 knows its commands only as `/app/team-hub`. It uses the same variables
+as the server (`TEAM_HUB_DATA_DIR`, `TEAM_HUB_BASE_URL`), and the link works for 7 days, once. Setting
+the password signs the person out everywhere and revokes their API tokens.
 
 ### Signing up
 
@@ -521,10 +521,11 @@ team-hub backup
 copies the database to `backups/<time>-by-hand.db` in the data directory, or to the folder you name
 after the command, and prints where the copy is, then the paths of everything else on the list above
 that this instance has. It works while the server runs, without holding it up, and when it does not. Run
-it as the account the server runs under or as root, with the same variables; in the container:
+it as the account the server runs under or as root, with the same variables; in the container (with
+`/app/team-hub backup` in an image built before version 1.0.0):
 
 ```bash
-docker exec team-hub /app/team-hub backup
+docker exec team-hub team-hub backup
 ```
 
 **A copy made this way stays until you delete it**, with all it holds of organizations and accounts
@@ -649,6 +650,7 @@ in `web/src/bindings/` from the Rust ones.
 | `integrations/e2e-reporter` | Reporter that sends e2e test runs to team-hub. |
 | `e2e` | End-to-end tests of team-hub itself, written with the e2e framework. |
 
+How a version of the server is released is in [docs/server-releases.md](docs/server-releases.md).
 How the pieces fit, where work runs (requests on blocking threads, Rayon for parallel reads
 and computation, serial writes) and the safety rules are in [docs/architecture.md](docs/architecture.md).
 

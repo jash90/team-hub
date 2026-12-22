@@ -1,0 +1,218 @@
+# Builds the image of a version of the server and publishes it as ghcr.io/jash90/team-hub, for
+# amd64 and arm64.
+#
+#   git tag server-v1.0.0 <commit of main> && git push origin server-v1.0.0
+#       publishes 1.0.0, unless it is published already, and moves 1.0 and latest to it when no newer
+#       version has a tag.
+#   A pull request that changes this workflow or the Dockerfile, or Actions → Server release → Run workflow
+#       a dry run: both images are built, started and asked the same things; nothing is published.
+#
+# How to release a version: docs/server-releases.md. There is no GitHub Release for the server: the
+# desktop app and the landing page's download button follow the one marked Latest.
+#
+# Each image is built on a machine of its own kind, without emulation, and published as it was
+# tried: the last job takes the files of the images and builds nothing. It is also the only job
+# that may write anything, and it runs for a tag alone, so no code of a pull request, and none that
+# a build fetches, ever runs beside a token that can publish.
+name: Server release
+
+on:
+  push:
+    tags: ['server-v*']
+  pull_request:
+    paths:
+      - .github/workflows/server-release.yml
+      - Dockerfile
+      - .dockerignore
+      - scripts/check-server-image.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Releases go one after another, so that each finds the tags of those before it. A push to a pull
+# request stops the run of what it replaces.
+concurrency:
+  group: server-release-${{ github.event.pull_request.number || github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE: ghcr.io/jash90/team-hub
+
+jobs:
+  version:
+    name: The version may be released
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # What CI said of the tagged commit.
+      actions: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: The tag, the server and the changelog say the same version
+        id: check
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: |
+          version=$(node scripts/check-server-version.mjs "$TAG" | tee /dev/stderr | tail -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # CI runs for what a push to main ends on, so the tag belongs on such a commit.
+      - name: The tagged commit is on main, and CI passed there
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(git rev-parse HEAD)
+
+          place=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$commit" --jq .status)
+          if [ "$place" != identical ] && [ "$place" != behind ]; then
+            echo "::error::$commit is not on main. A version is released from main: delete the tag and put it on a commit there."
+            exit 1
+          fi
+
+          ci=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$commit" \
+            --jq '.workflow_runs[0] | .conclusion // .status // "no run"')
+          if [ "$ci" != success ]; then
+            echo "::error::CI on main did not pass for $commit (it says: $ci). Once it has, run this job again."
+            exit 1
+          fi
+
+  image:
+    name: Image · ${{ matrix.arch }}
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      ARCH: ${{ matrix.arch }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Without a cache: a release is built from nothing but its source. `load` keeps the image on
+      # this machine; an attestation would be a second manifest, which such an image cannot have.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          provenance: false
+          tags: team-hub:${{ matrix.arch }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.licenses=MIT
+
+      - name: It starts, says its version and copies its database
+        run: scripts/check-server-image.sh "team-hub:$ARCH" "$VERSION"
+
+      - name: The image as a file
+        if: github.event_name == 'push'
+        run: docker save --output "$ARCH.tar" "team-hub:$ARCH"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: server-image-${{ matrix.arch }}
+          path: ${{ matrix.arch }}.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish
+    # A tag only. A dry run stops at the images above.
+    if: github.event_name == 'push'
+    needs: [version, image]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: server-image-*
+          merge-multiple: true
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # A version that people have pulled stays what it was: this run may be an old one started
+      # again, or the tag moved to another commit. Whatever the registry says but that the version is
+      # not there stops the release too, for it may be there.
+      - name: The version is not published yet
+        run: |
+          if said=$(docker buildx imagetools inspect "$IMAGE:$VERSION" 2>&1); then
+            echo "::error::$VERSION is published already, and a published number is never used again. Release what changed as the next one."
+            exit 1
+          fi
+
+          if [[ $said != *"$IMAGE:$VERSION: not found"* ]]; then
+            echo "$said"
+            echo "::error::The registry did not say whether $VERSION is published, so nothing was. Its answer is above."
+            exit 1
+          fi
+
+      - name: Each image under a tag of its own
+        run: |
+          for arch in amd64 arm64; do
+            docker load --input "$arch.tar"
+            docker tag "team-hub:$arch" "$IMAGE:$VERSION-$arch"
+            docker push "$IMAGE:$VERSION-$arch"
+          done
+
+      # What people pull: a list of the two images, from which Docker takes the one for its machine. The
+      # version itself comes last, so a release that failed before it can be run again from its start.
+      - name: Both under 1.0 and latest when it is the newest, and under the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/server-v" --jq '.[].ref' |
+            node scripts/server-image-tags.mjs "$VERSION")
+          for tag in $tags; do
+            docker buildx imagetools create --tag "$IMAGE:$tag" "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
+          done
+
+          docker buildx imagetools inspect "$IMAGE:$VERSION"

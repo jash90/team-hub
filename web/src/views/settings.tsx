@@ -7,6 +7,7 @@ import type { PersonalKeyState } from '../bindings/PersonalKeyState.ts';
 import type { ReceivedInvitation } from '../bindings/ReceivedInvitation.ts';
 import type { Runner } from '../bindings/Runner.ts';
 import { LegalLinks } from '../components/legal.tsx';
+import { ServerVersion } from '../components/server-version.tsx';
 import { Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
 import { currentLanguage, formatDate, setLanguage, t, timeAgo } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
@@ -94,6 +95,7 @@ export function SettingsView({ tab }: { tab?: string }) {
         {moduleTabs.find((entry) => entry.id === active)?.render()}
       </div>
       <LegalLinks />
+      <ServerVersion />
     </div>
   );
 }
@@ -432,7 +434,7 @@ function Modules() {
         {boot.modules.map((module) => (
           <div key={module.id} className="module-row">
             <div>
-              <strong>{translateServer(module.name)}</strong> <span className="muted">v{module.version}</span>
+              <strong>{translateServer(module.name)}</strong>
               {module.dependsOn.length > 0 && (
                 <span className="muted">
                   {' '}

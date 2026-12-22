@@ -31,6 +31,8 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=server /src/target/release/team-hub /app/team-hub
+# `docker exec <container> team-hub backup`, as the README and the server's own messages write it.
+RUN ln -s /app/team-hub /usr/local/bin/team-hub
 COPY --from=web /src/web/dist /app/web
 # The page at / for somebody who is not signed in, while registration is open. TEAM_HUB_LANDING=on
 # shows it always and off never: such a visitor then gets the sign-in right away.
