@@ -2,8 +2,11 @@ import { useState } from 'react';
 
 import { api } from '../api.ts';
 import type { MailSettings } from '../bindings/MailSettings.ts';
+import type { MailTrouble } from '../bindings/MailTrouble.ts';
+import { Icon } from '../components/icon.tsx';
 import { Button, ErrorNote, Field, SettingsCard, SkeletonForm, useBusy } from '../components/ui.tsx';
-import { currentLanguage, formatDate, t } from '../i18n/index.ts';
+import { currentLanguage, formatDate, formatDateTime, t } from '../i18n/index.ts';
+import { translateServer } from '../i18n/server.ts';
 import { useRemote, useSession } from '../session.tsx';
 
 export function MailCard() {
@@ -22,6 +25,44 @@ export function MailCard() {
   }
 
   return <MailForm settings={settings.data} reload={settings.reload} />;
+}
+
+/** What the administrator can do about mail that stands still, when the cause says it. */
+function adviceFor(cause: MailTrouble['cause']): string | null {
+  switch (cause) {
+    case 'key':
+      return t('Create a new key in Resend → API Keys, paste it below and save.');
+    case 'sender':
+      return t('Verify the sender’s domain in Resend → Domains, or change the sender to an address in a domain verified there.');
+    case 'connection':
+      return t('Check that the server TeamHub runs on is connected to the internet and that no firewall keeps it from reaching Resend.');
+    case 'other':
+      return null;
+  }
+}
+
+/** Since when mail stands still, why, and what to do about it. */
+export function TroubleNote({ trouble }: { trouble: MailTrouble }) {
+  const advice = adviceFor(trouble.cause);
+
+  return (
+    <div className="note note-error" role="alert">
+      <Icon name="alert" />
+      <span>
+        <strong>{t('No mail has gone out since {when}.', { when: formatDateTime(trouble.since) })}</strong>
+        <br />
+        {translateServer(trouble.said)}
+        <br />
+        {advice && (
+          <>
+            {advice}
+            <br />
+          </>
+        )}
+        {t('This note goes away once a mail gets through. “Send a test to me” checks it right away.')}
+      </span>
+    </div>
+  );
 }
 
 function MailForm({ settings, reload }: { settings: MailSettings; reload: () => void }) {
@@ -49,6 +90,7 @@ function MailForm({ settings, reload }: { settings: MailSettings; reload: () => 
           void run(save, t('Saved'));
         }}
       >
+        {settings.trouble && <TroubleNote trouble={settings.trouble} />}
         <Field label={t('Sender')} hint={t('An address in a domain verified in Resend, with or without a name.')}>
           <input className="input" value={form.from} onChange={(event) => setForm({ ...form, from: event.target.value })} placeholder="TeamHub <hello@example.com>" />
         </Field>
@@ -85,7 +127,8 @@ function MailForm({ settings, reload }: { settings: MailSettings; reload: () => 
                   await save();
                 }
 
-                await api.post('/api/admin/mail/test', { language: currentLanguage() });
+                // Whether it went or not, the note about mail that stands still changes with it.
+                await api.post('/api/admin/mail/test', { language: currentLanguage() }).finally(reload);
               }, t('Sent to {email}', { email: user.email }))
             }
           >

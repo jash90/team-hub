@@ -408,7 +408,7 @@ impl Postman {
                 // Nothing can go until somebody fixes the settings or the Resend account.
                 Err(Refusal::NotSetUp | Refusal::Account { .. } | Refusal::Broken { .. }) => return Ok(NOT_SET_UP),
                 Err(Refusal::Slow { wait, .. }) => return Ok(wait),
-                Err(Refusal::Failed { said, again }) => self.failed(&queued, &said, again)?,
+                Err(Refusal::Failed { said, again, .. }) => self.failed(&queued, &said, again)?,
             }
         }
 
@@ -553,8 +553,8 @@ impl Postman {
                 Err(Refusal::NotSetUp | Refusal::Account { .. } | Refusal::Broken { .. }) => return Ok(Some(NOT_SET_UP)),
                 Err(Refusal::Slow { wait, .. }) => return Ok(Some(wait)),
                 // Refused for good: today's is given up; tomorrow's is another mail.
-                Err(Refusal::Failed { said, again: false }) => record("sent_at", Some(&said))?,
-                Err(Refusal::Failed { said, again: true }) => record("tried_at", Some(&said))?,
+                Err(Refusal::Failed { said, again: false, .. }) => record("sent_at", Some(&said))?,
+                Err(Refusal::Failed { said, again: true, .. }) => record("tried_at", Some(&said))?,
             }
         }
 

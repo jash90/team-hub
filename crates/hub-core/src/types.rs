@@ -553,6 +553,36 @@ pub struct MailSettings {
     /// Addresses that get no notification mail, newest first.
     #[serde(default)]
     pub suppressed: Vec<MailSuppression>,
+    /// Why mail stands still, while it does: none once a message got through.
+    #[serde(default)]
+    pub trouble: Option<MailTrouble>,
+}
+
+/// Why the messages of this instance do not go out, whoever they are to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MailTrouble {
+    pub cause: MailTroubleCause,
+    /// What Resend answered to the last message, or why it could not be asked. It names no
+    /// recipient and quotes no message.
+    pub said: String,
+    /// When the first message since the last one that got through was refused.
+    pub since: String,
+}
+
+/// What stands in the way of every message, as far as it tells what to do about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum MailTroubleCause {
+    /// Resend refuses the key, or the stored one cannot be read here.
+    Key,
+    /// Resend does not take the sender: its domain is not verified there, or it is not written as an address.
+    Sender,
+    /// Resend could not be reached.
+    Connection,
+    Other,
 }
 
 /// An address that gets no notification mail: a mail to it bounced for good, or was reported
