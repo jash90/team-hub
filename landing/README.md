@@ -107,20 +107,18 @@ those change, this page should follow, in particular:
 - **"Download"** (`#download`) follows `apps/desktop/RELEASE_NOTES.md`: what the first
   start downloads and how big it is, Node.js and npm, unsigned builds, and the table of the
   release's files. The file names carry the version, so the table, its caption and the
-  sentence "0.1.0 is the first" change with every release. The button points at
-  `/releases/latest` and stays as it is. The wording is true before the release is
-  published too ("if the page shows no release yet").
+  sentences that name the current version change with every release. The button points at
+  `/releases/latest` and stays as it is.
 - **"How it is built"** (`#built`): the sign-in row repeats `docs/architecture.md`,
-  "Sign-in and safety", and nothing more. The page does not say what the server needs
-  "nothing" of: say what is there (one binary, SQLite in one file, runners for work in
+  "Sign-in and safety", and `docs/runners.md` on what a runner is handed, and nothing more.
+  The page does not say what the server needs "nothing" of: say what is there (one binary, SQLite in one file, runners for work in
   code) instead.
 - **The licence** is MIT (`LICENSE` at the top of the repository): named in "How it is
   built" and in the footer.
 - **Captures that are not the real thing say so in their caption**: in the desktop thread
   and its push preview a scripted stand-in for the model wrote the agent's lines and the
   commit (the app's core and the server are real); the test session was posted by a script
-  that plays the runner, with a recording put together from screenshots; the test job in
-  the desktop Tests view was carried out by the same script.
+  that plays the runner, with a recording put together from screenshots.
 
 Polish: the words are the interface's own (`zadanie`, `tablica`, `backlog`, `baza wiedzy`,
 `wydanie`, `oś czasu`, `przebieg` for a test run, `uruchomienie testów` for a test job,

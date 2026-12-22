@@ -231,9 +231,10 @@
             <div class="text">
               <h3>Rozjazd</h3>
               <p>
-                Rozjazd to miejsce, w&nbsp;którym status zadania mówi co innego niż jego kod. Zadanie
-                jest w&nbsp;review, ale poproszono w&nbsp;nim o&nbsp;poprawki. Wciąż czeka w&nbsp;„To Do”, choć kod już
-                jest. Testy nie przechodzą. Od kilku dni w&nbsp;toku, bez gałęzi i&nbsp;commitów.
+                Rozjazd to miejsce, w&nbsp;którym status zadania mówi co innego niż jego kod. Na
+                przykład: zadanie jest w&nbsp;review, ale poproszono w&nbsp;nim o&nbsp;poprawki;
+                wciąż czeka w&nbsp;„To Do”, choć kod już jest; testy nie przechodzą; od kilku dni
+                jest w&nbsp;toku, bez gałęzi i&nbsp;commitów.
               </p>
               <p>
                 Ten sam trójkąt widać na tablicy, w&nbsp;backlogu i&nbsp;w&nbsp;wyszukiwaniu,
@@ -327,8 +328,8 @@
                 pojawi się w&nbsp;tym zadaniu, a&nbsp;zadanie pokazuje swoje strony.
               </p>
               <p>
-                Z&nbsp;listy zadań na stronie można utworzyć zadania w&nbsp;trackerze. Przestrzenie
-                z&nbsp;Confluence można zaimportować jako kopię, która nadąża za oryginałem.
+                Z&nbsp;listy zadań na stronie można utworzyć zadania w&nbsp;trackerze. Przestrzeń
+                z&nbsp;Confluence można skopiować raz albo synchronizować w&nbsp;obie strony.
               </p>
             </div>
             <figure class="shot">
@@ -395,10 +396,6 @@
                 otwiera się jako sesja do obejrzenia: nagranie, w&nbsp;którym każdy krok jest przypięty
                 do swojej chwili, obrazy z&nbsp;nagrania krok po kroku, zrzuty ekranu, błąd i&nbsp;strona
                 śladu.
-              </p>
-              <p class="honest">
-                Nagrania sprawdzono dotąd na filmach przygotowanych ręcznie w&nbsp;formacie frameworka,
-                jeszcze nie na prawdziwym nagranym przebiegu.
               </p>
             </div>
             <figure class="shot">
@@ -481,8 +478,8 @@
             <div class="text">
               <h3>Kto wykonuje zlecenie</h3>
               <p>
-                Zlecenia, które nie wymagają kodu, wykonuje sam serwer, z&nbsp;Twoim kluczem do dostawcy
-                modelu. Te, które wymagają repozytorium, trafiają do
+                Zlecenia, które nie wymagają kodu, wykonuje sam serwer, z&nbsp;kluczem organizacji do
+                dostawcy modelu. Te, które wymagają repozytorium, trafiają do
                 <a href="#runners">runnera</a>: aplikacji desktopowej, runnera w&nbsp;chmurze,
                 polecenia <code>hub</code> albo dowolnego programu, który zna
                 <a href="https://github.com/jash90/team-hub/blob/main/docs/agent-runs.md"
@@ -494,8 +491,9 @@
               <h3>Moduł jest też serwerem MCP</h3>
               <p>
                 Agent programistyczny pracujący w&nbsp;repozytorium może przeczytać swoje zadanie,
-                skomentować je, zmienić mu status i&nbsp;zajrzeć do bazy wiedzy, z&nbsp;uprawnieniami osoby,
-                której tokenu używa.
+                skomentować je, zmienić mu status i&nbsp;zajrzeć do bazy wiedzy, z&nbsp;uprawnieniami
+                osoby, w&nbsp;której imieniu działa. Łączy się tokenem API tej osoby, a&nbsp;ChatGPT
+                i&nbsp;Claude.ai, które tokenu nie przyjmują, przez OAuth.
               </p>
             </div>
           </div>
@@ -576,37 +574,23 @@
           <div class="pair entry" id="keys">
             <div class="text">
               <h3>Wspólny runner nie ma własnych kluczy</h3>
+            </div>
+            <div class="text">
               <p>
-                Każda osoba zapisuje w&nbsp;TeamHubie własny klucz do modelu i&nbsp;własny token GitHuba
-                (Ustawienia → Moje klucze), a&nbsp;jej praca na wspólnym runnerze korzysta właśnie z&nbsp;nich.
-                Klucz jest przechowywany zaszyfrowany, żadna trasa go nie zwraca, a&nbsp;serwer opuszcza
-                w&nbsp;jednym tylko miejscu: w&nbsp;odpowiedzi dla wspólnego runnera, który podjął pracę tej
-                osoby.
+                Każda osoba zapisuje w&nbsp;TeamHubie własne klucze do modeli (Ustawienia → Moje
+                klucze): Anthropic, OpenAI, OpenRouter albo Z.AI. Korzystają z&nbsp;nich jej zlecenia
+                dla agentów na wspólnym runnerze. Klucz jest przechowywany zaszyfrowany,
+                a&nbsp;w&nbsp;Ustawieniach widać tylko jego cztery ostatnie znaki. Poza serwer klucz
+                trafia tylko w&nbsp;jednym przypadku: w&nbsp;odpowiedzi dla wspólnego runnera, który
+                podjął pracę tej osoby. Dostęp do repozytorium runner dostaje z&nbsp;każdą pracą
+                osobno, przez aplikację GitHub.
               </p>
               <p class="honest">
-                Wspólny runner loguje się tokenem API administratora; nie ma własnej tożsamości
-                z&nbsp;węższymi uprawnieniami. Runner w&nbsp;chmurze nie działał dotąd na prawdziwym hoście.
+                Runner, który przyjmuje zlecenia dla agentów od wszystkich, loguje się tokenem API
+                administratora instancji; do samych testów wystarczy token właściciela organizacji.
+                Runner nie ma własnej tożsamości z&nbsp;węższymi uprawnieniami.
               </p>
             </div>
-            <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-keys-1600.webp">
-                <img
-                  class="light-only"
-                  src="../landing-assets/img/pl-keys-1600.webp"
-                  srcset="../landing-assets/img/pl-keys-800.webp 800w, ../landing-assets/img/pl-keys-1600.webp 1600w"
-                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                  width="1600"
-                  height="846"
-                  alt="Ustawienia, panel „Moje klucze”. Akapit wyjaśnia, że wspólny runner należy do zespołu i nie ma własnych kluczy. Niżej dwa klucze: token GitHuba, nieustawiony, z polem do wklejenia, oraz klucz API Anthropic, ustawiony, pokazany czterema ostatnimi znakami, z przyciskami Zastąp i Usuń."
-                  loading="lazy"
-                  decoding="async"
-                />
-              </a>
-              <figcaption>
-                Ustawienia → Moje klucze: token GitHuba jeszcze nieustawiony, klucz API Anthropic
-                ustawiony i&nbsp;pokazany tylko czterema ostatnimi znakami.
-              </figcaption>
-            </figure>
           </div>
 
           <div class="pair entry" id="schedule">
@@ -618,9 +602,10 @@
                 a&nbsp;nieudana próba zostawia na widoku ostatni dobry wynik.
               </p>
               <p>
-                To, co można zaplanować, pochodzi z&nbsp;modułów. Dziś są to dwie czynności:
-                uruchomienie agenta na zadaniach, które znajdzie zapytanie, i&nbsp;uruchomienie testów
-                projektu.
+                To, co można zaplanować, pochodzi z&nbsp;modułów. Dziś są to cztery czynności:
+                uruchomienie agenta na zadaniach, które znajdzie zapytanie, uruchomienie testów
+                projektu, eksploracja aplikacji przez agenta i&nbsp;uruchomienie scenariusza
+                testowego.
               </p>
             </div>
             <figure class="shot">
@@ -646,8 +631,8 @@
                 </picture>
               </a>
               <figcaption>
-                Harmonogram projektu: jedna czynność rano, dwie po pracy, jedna na żądanie, obu
-                rodzajów. Ostatnia próba uruchomienia testów nie powiodła się, bo runner przestał
+                Harmonogram projektu: jedna czynność rano, dwie po pracy, jedna na żądanie; są
+                dwóch rodzajów. Ostatnia próba uruchomienia testów nie powiodła się, bo runner przestał
                 odpowiadać, więc karta wciąż pokazuje wynik sprzed niej.
               </figcaption>
             </figure>
@@ -659,15 +644,15 @@
         <div class="wrap">
           <div class="chapter-head">
             <p class="kicker"><span class="num">05</span>Aplikacja desktopowa</p>
-            <h2 id="desktop-title">Nic nie opuszcza Twojego komputera bez kliknięcia.</h2>
+            <h2 id="desktop-title">Żadnego wypchnięcia ani pull requesta bez Twojego kliknięcia.</h2>
             <p class="intro">
               Kokpit programisty na macOS, Windows i&nbsp;Linuksa. Zadania przypisane do Ciebie stają
-              się wątkami agentów: agent pracuje nad zadaniem w&nbsp;Twoim lokalnym klonie, we własnym
-              drzewie roboczym gita i&nbsp;na własnej gałęzi, a&nbsp;wszystko, co miałoby opuścić komputer
-              (komentarz, zmiana statusu, wypchnięcie gałęzi, pull request), czeka na Twoje
-              kliknięcie. Ta sama aplikacja jest jednym z&nbsp;runnerów zespołu: wykonuje zlecenia dla
-              agentów zlecone w&nbsp;przeglądarce oraz testy, na procesorze, pamięci i&nbsp;dysku tego
-              komputera.
+              się wątkami agentów: agent pracuje nad zadaniem w&nbsp;Twoim lokalnym klonie, we
+              własnym drzewie roboczym gita i&nbsp;na własnej gałęzi. Wypchnięcie gałęzi i&nbsp;pull
+              request zawsze czekają na Twoje kliknięcie. Komentarz i&nbsp;zmiana statusu też, chyba
+              że administrator projektu uznał je za zaufane. Ta sama aplikacja jest jednym
+              z&nbsp;runnerów zespołu: wykonuje zlecenia dla agentów zlecone w&nbsp;przeglądarce oraz
+              testy, na procesorze, pamięci i&nbsp;dysku tego komputera.
             </p>
           </div>
 
@@ -692,6 +677,12 @@
                   Narzędzia plikowe agenta są przypięte do drzewa roboczego. Folderów
                   z&nbsp;poświadczeniami (<code>~/.ssh</code>, <code>~/.aws</code>,
                   <code>~/.config/gh</code>…) ani stanu samej aplikacji agent nie przeczyta.
+                </li>
+                <li>
+                  Bez kliknięcia trafiają na Twój serwer TeamHub: rozmowa i&nbsp;postęp wątku,
+                  a&nbsp;z&nbsp;uruchomienia testów log, raport, strony śladu, zrzuty ekranu i&nbsp;inne
+                  pliki zapisane przez testy oraz lżejsza kopia każdego nagrania. Wysyłanie nagrań
+                  wyłączysz w&nbsp;Ustawieniach.
                 </li>
               </ul>
               <p>
@@ -764,62 +755,25 @@
           <div class="pair entry">
             <div class="text">
               <h3>Także runner, na tym komputerze</h3>
+            </div>
+            <div class="text">
               <p>
-                Strona <strong>Runnery</strong> trackera pokazuje w&nbsp;oknie aplikacji listę runnerów, z&nbsp;zaznaczonym tym komputerem. Nowy wątek mówi, gdzie ma pracować: na tym komputerze
-                (domyślnie), na innym runnerze albo na dowolnym pasującym.
+                Strona <strong>Runnery</strong> trackera pokazuje w&nbsp;oknie aplikacji listę
+                runnerów, z&nbsp;zaznaczonym tym komputerem. Nowy wątek mówi, gdzie ma pracować: na
+                tym komputerze (domyślnie), na innym runnerze albo na dowolnym pasującym.
               </p>
               <p>
-                Strona <strong>Testy</strong> pokazuje w&nbsp;tym samym oknie testy projektu: uruchamia
-                je i&nbsp;śledzi uruchomienie na żywo. Domyślnie aplikacja przyjmuje tylko te testy, które wysłano do tego komputera
-                imiennie: uruchomienie testów to uruchomienie kodu z&nbsp;repozytorium na Twoim
-                komputerze, więc dzieje się wtedy, gdy o&nbsp;to prosisz.
+                Strona <strong>Testy</strong> projektu, w&nbsp;tym samym oknie, uruchamia testy
+                i&nbsp;pokazuje ich przebieg na żywo. Domyślnie aplikacja przyjmuje tylko te testy,
+                które wysłano do tego komputera imiennie: uruchomienie testów to uruchomienie kodu
+                z&nbsp;repozytorium na Twoim komputerze, więc dzieje się wtedy, gdy o&nbsp;to
+                prosisz.
               </p>
               <p class="honest">
-                Na Linuksie z&nbsp;bubblewrap testy działają w&nbsp;piaskownicy. Na macOS i&nbsp;Windows takiej
-                osłony jeszcze nie ma: testy działają jako Ty, z&nbsp;czystym środowiskiem.
+                Na Linuksie z&nbsp;bubblewrap testy działają w&nbsp;piaskownicy. Na macOS
+                i&nbsp;Windows takiej osłony jeszcze nie ma: testy działają jako Ty, z&nbsp;czystym
+                środowiskiem.
               </p>
-            </div>
-            <div class="stack">
-              <figure class="shot">
-                <a class="frame" href="../landing-assets/img/pl-desk-runners-1600.webp">
-                  <img
-                    class="light-only"
-                    src="../landing-assets/img/pl-desk-runners-1600.webp"
-                    srcset="../landing-assets/img/pl-desk-runners-800.webp 800w, ../landing-assets/img/pl-desk-runners-1600.webp 1600w"
-                    sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                    width="1600"
-                    height="1383"
-                    alt="Widok Runnery w&nbsp;aplikacji desktopowej, z&nbsp;czterema runnerami. Pierwszy, z&nbsp;oznaczeniami „Ten komputer”, „komputer” i&nbsp;„połączono”, przyjmuje testy tylko po nazwie oraz zlecenia dla agentów w&nbsp;projekcie API i&nbsp;właśnie wykonuje wątek zadania API-5. Dalej drugi komputer tej samej osoby i&nbsp;dwa runnery w&nbsp;chmurze z&nbsp;oznaczeniem „usługa wspólna”, które przyjmują testy i&nbsp;zlecenia dla agentów w&nbsp;każdym projekcie."
-                    loading="lazy"
-                    decoding="async"
-                  />
-                </a>
-                <figcaption>
-                  Runnery w&nbsp;aplikacji desktopowej: ten komputer, który przyjmuje testy tylko
-                  imiennie, drugi komputer i&nbsp;dwa wspólne runnery w&nbsp;chmurze.
-                </figcaption>
-              </figure>
-              <figure class="shot">
-                <a class="frame" href="../landing-assets/img/pl-desk-tests-1600.webp">
-                  <img
-                    class="light-only"
-                    src="../landing-assets/img/pl-desk-tests-1600.webp"
-                    srcset="../landing-assets/img/pl-desk-tests-800.webp 800w, ../landing-assets/img/pl-desk-tests-1600.webp 1600w"
-                    sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                    width="1600"
-                    height="1861"
-                    alt="Widok Testy w&nbsp;aplikacji desktopowej. Formularz „Uruchom zestaw” z&nbsp;gałęzią, opcjonalnym filtrem i&nbsp;polem „Gdzie” ustawionym na „Ten komputer” oraz notatka, że zestaw działa na procesorze i&nbsp;pamięci tego komputera, a&nbsp;serwer tylko przechowuje to, co wróci. Niżej zadanie nr 1, ukończone na runnerze w&nbsp;chmurze, z&nbsp;końcem logu: trzy testy zaliczone, jeden niezaliczony, raport wysłany. Przycisk otwiera sesję w&nbsp;przeglądarce. Na dole lista: nr 2 nieudane, nr 1 ukończono."
-                    loading="lazy"
-                    decoding="async"
-                  />
-                </a>
-                <figcaption>
-                  Testy w&nbsp;aplikacji: formularz, który uruchamia zestaw, tu ustawiony na ten
-                  komputer, oraz uruchomienia testów projektu niezależnie od tego, gdzie się
-                  wykonały. Otwarte uruchomienie wykonał runner w&nbsp;chmurze (grał go skrypt);
-                  jego sesja otwiera się w&nbsp;przeglądarce, bo tam jest nagranie.
-                </figcaption>
-              </figure>
             </div>
           </div>
 
@@ -854,11 +808,14 @@
               </div>
               <p class="honest">
                 Traktuj 0.7.9 jako wersję poglądową. Aplikacja powstała i&nbsp;była uruchamiana na
-                Linuksie; podpisaną wersję dla Maców z&nbsp;Apple silicon zainstalowano na Macu i&nbsp;użyto jako
-                runnera. Zrzuty ekranu powyżej powstały, zanim wersja 0.2.0 umieściła tracker w&nbsp;oknie
-                aplikacji. Pozostałych instalatorów nikt nie wypróbował przed wydaniem, a&nbsp;wersja dla
-                Windows nie została dotąd uruchomiona ani razu. Od 0.7.1 aplikacja sama aktualizuje się
-                do najnowszego opublikowanego wydania.
+                Linuksie; podpisaną wersję dla Maców z&nbsp;Apple silicon zainstalowano na Macu
+                i&nbsp;użyto jako runnera. Zrzuty ekranu powyżej powstały, zanim wersja 0.2.0
+                umieściła tracker w&nbsp;oknie aplikacji. Pozostałych instalatorów nikt nie
+                wypróbował przed wydaniem. Na Windows automatyczny test wydania instaluje aplikację
+                i&nbsp;uruchamia jej program pomocniczy, ale nie otwiera okna; nikt jej tam jeszcze
+                nie używał. Od 0.7.1 aplikacja po Twoim kliknięciu sama aktualizuje się do
+                najnowszego opublikowanego wydania; zainstalowana z&nbsp;pakietu <code>.deb</code>
+                albo <code>.rpm</code> tylko informuje, że jest nowa wersja.
               </p>
             </div>
             <div>
@@ -930,7 +887,10 @@
               <dl class="facts">
                 <div>
                   <dt>Serwer</dt>
-                  <dd>adres serwera TeamHub i&nbsp;token API</dd>
+                  <dd>
+                    adres serwera TeamHub i&nbsp;Twoje konto na nim: e-mail i&nbsp;hasło albo kod,
+                    który potwierdzasz na stronie serwera; zadziała też token API
+                  </dd>
                 </div>
                 <div>
                   <dt>Node.js</dt>
@@ -942,11 +902,18 @@
                 </div>
                 <div>
                   <dt>git</dt>
-                  <dd>i&nbsp;lokalny klon każdego repozytorium, w&nbsp;którym mają pracować agenci</dd>
+                  <dd>
+                    zalogowany do GitHuba; aplikacja sama sklonuje repozytorium projektu albo użyje
+                    klonu, który już masz
+                  </dd>
                 </div>
                 <div>
                   <dt>Model</dt>
-                  <dd>zalogowany Claude Code albo klucz API Anthropic</dd>
+                  <dd>
+                    zalogowany Claude Code albo klucz API Anthropic; do pracy z&nbsp;Codex: Codex CLI
+                    w&nbsp;wersji podanej w&nbsp;informacjach o&nbsp;wydaniu i&nbsp;logowanie do
+                    ChatGPT
+                  </dd>
                 </div>
               </dl>
             </div>
@@ -1130,37 +1097,31 @@ drift is not empty                        <span class="c">-- status nie zgadza s
           <div class="pair entry">
             <div class="text">
               <h3>Import z&nbsp;Jiry i&nbsp;Confluence</h3>
+            </div>
+            <div class="text">
               <p>
-                Jira Cloud oraz Server i&nbsp;Data Center przez API albo z&nbsp;eksportu CSV: z&nbsp;zachowaniem
-                kluczy zadań, z&nbsp;historią, komentarzami, czasem pracy, sprintami, wersjami
-                i&nbsp;powiązaniami. Statusy, typy i&nbsp;osoby mapujesz na podglądzie, zanim cokolwiek
-                zostanie zapisane, a&nbsp;zaimportowany projekt można później zaktualizować ponownie.
+                Jira Cloud oraz Server i&nbsp;Data Center przez API albo z&nbsp;eksportu CSV:
+                z&nbsp;zachowaniem kluczy zadań, z&nbsp;historią, komentarzami, czasem pracy,
+                sprintami, wersjami i&nbsp;powiązaniami. Statusy, typy i&nbsp;osoby mapujesz na
+                podglądzie, zanim cokolwiek zostanie zapisane.
               </p>
-              <p>Przestrzenie Confluence trafiają do bazy wiedzy jako kopia oryginału.</p>
+              <p>
+                Projekt pobrany przez API można skopiować raz albo zostawić powiązany z&nbsp;Jirą;
+                wtedy TeamHub odczytuje go ponownie co kilka minut. Z&nbsp;Jira Cloud może się też
+                synchronizować w&nbsp;obie strony: to, co zmienisz tutaj, trafia również do Jiry.
+              </p>
+              <p>
+                Przestrzeń Confluence można skopiować do bazy wiedzy raz albo synchronizować
+                w&nbsp;obie strony, za każdym razem na polecenie właściciela organizacji. Strona,
+                która w&nbsp;drodze powrotnej do Confluence coś by straciła, zostaje tutaj tylko do
+                odczytu.
+              </p>
               <p class="honest">
-                Oba importy były dotąd testowane tylko na lokalnych atrapach, jeszcze nie na
-                prawdziwej Jirze ani prawdziwym Confluence.
+                Na prawdziwym systemie sprawdzono tylko Jira Cloud z&nbsp;projektami zarządzanymi
+                przez zespół. Projekty zarządzane przez firmę, Jira Server i&nbsp;Data Center oraz
+                Confluence były testowane wyłącznie na lokalnych atrapach.
               </p>
             </div>
-            <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-jira-1600.webp">
-                <img
-                  class="light-only"
-                  src="../landing-assets/img/pl-jira-1600.webp"
-                  srcset="../landing-assets/img/pl-jira-800.webp 800w, ../landing-assets/img/pl-jira-1600.webp 1600w"
-                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                  width="1600"
-                  height="939"
-                  alt="Ustawienia, karta „Import z&nbsp;Jiry”: formularz połączenia z&nbsp;adresem Jiry, e-mailem i&nbsp;tokenem, informacja, że token jest przechowywany zaszyfrowany, a&nbsp;import tylko czyta z&nbsp;Jiry, oraz drugi panel do importu pliku CSV."
-                  loading="lazy"
-                  decoding="async"
-                />
-              </a>
-              <figcaption>
-                Ustawienia → Import z&nbsp;Jiry: połączenie przez API albo plik CSV. Import tylko
-                czyta z&nbsp;Jiry.
-              </figcaption>
-            </figure>
           </div>
         </div>
       </section>
@@ -1185,7 +1146,8 @@ drift is not empty                        <span class="c">-- status nie zgadza s
               <dd>
                 <strong>SQLite w&nbsp;jednym pliku</strong> w&nbsp;katalogu danych, z&nbsp;wyszukiwaniem
                 pełnotekstowym FTS5. Obok leżą załączniki i&nbsp;klucz instancji; kopię zapasową robi
-                się z&nbsp;tego katalogu.
+                się z&nbsp;tego katalogu. Nagrania testów można przenieść na węzeł przechowywania, czyli
+                inny serwer, który wymaga wtedy własnej kopii zapasowej.
               </dd>
             </div>
             <div>
@@ -1194,7 +1156,9 @@ drift is not empty                        <span class="c">-- status nie zgadza s
                 Pracy, która wymaga repozytorium na dysku, serwer nie wykonuje. Robią to runnery:
                 aplikacja desktopowa albo runner w&nbsp;chmurze, czyli rdzeń aplikacji desktopowej
                 uruchomiony bez okna w&nbsp;kontenerze. Runner w&nbsp;chmurze łączy się tylko na zewnątrz:
-                z&nbsp;serwerem TeamHub, z&nbsp;GitHubem i&nbsp;z&nbsp;dostawcą modelu.
+                z&nbsp;serwerem TeamHub, z&nbsp;GitHubem, z&nbsp;dostawcą modelu, z&nbsp;rejestrem npm,
+                z&nbsp;serwerem, z&nbsp;którego pobiera przeglądarkę do testów, i&nbsp;z&nbsp;tym, co
+                otwierają testy.
               </dd>
             </div>
             <div>
@@ -1216,15 +1180,17 @@ drift is not empty                        <span class="c">-- status nie zgadza s
               <dd>
                 Sesja przeglądarki to ciasteczko HttpOnly i&nbsp;token CSRF wymagany przy każdym
                 zapisie. Hasła są haszowane algorytmem Argon2, a&nbsp;liczba prób logowania jest
-                ograniczana. Tokeny API są przechowywane jako skróty i&nbsp;pokazywane raz. Tokeny
-                innych systemów są szyfrowane kluczem instancji i&nbsp;żadna trasa ich nie zwraca.
+                ograniczana. Tokeny API są przechowywane jako skróty i&nbsp;pokazywane raz. Klucze
+                i&nbsp;tokeny innych systemów są szyfrowane kluczem instancji, a&nbsp;Ustawienia pokazują
+                najwyżej ich ostatnie znaki. Runner, który podejmuje pracę, dostaje te, których ona
+                wymaga.
               </dd>
             </div>
             <div>
               <dt>Aplikacja desktopowa</dt>
               <dd>
                 Okno Tauri nad rdzeniem w&nbsp;Ruście, który jest też poleceniem <code>hub</code>. Turę
-                agenta wykonuje Claude Agent SDK.
+                agenta wykonuje Claude Agent SDK albo Codex CLI.
               </dd>
             </div>
             <div>
@@ -1271,6 +1237,12 @@ drift is not empty                        <span class="c">-- status nie zgadza s
                 pierwszego konta będzie wtedy wymagało jego podania.
               </p>
               <p>
+                Gdy serwer stoi za proxy, ustaw <code>TEAM_HUB_BASE_URL</code> na adres
+                <code>https://</code>, którego używają ludzie: powstają z&nbsp;niego linki
+                w&nbsp;mailach i&nbsp;adresy webhooków, a&nbsp;ciasteczko sesji jest wtedy wysyłane
+                tylko przez HTTPS.
+              </p>
+              <p>
                 Zlecenia dla agentów w&nbsp;kodzie i&nbsp;uruchomienia testów potrzebują jeszcze
                 <a href="#runners">runnera</a>: aplikacji desktopowej na czyimś komputerze albo
                 runnera w&nbsp;chmurze jako drugiego kontenera
@@ -1279,7 +1251,8 @@ drift is not empty                        <span class="c">-- status nie zgadza s
               </p>
               <p>
                 Na Railway repozytorium wdraża się tak, jak jest: wolumen pod <code>/data</code>,
-                domena publiczna i&nbsp;dwie zmienne.
+                domena publiczna i&nbsp;trzy zmienne: <code>TEAM_HUB_BASE_URL</code>,
+                <code>TEAM_HUB_SETUP_TOKEN</code> i&nbsp;<code>TEAM_HUB_CLIENT_IP_HEADER</code>.
               </p>
               <p class="links">
                 <a class="ext" href="https://github.com/jash90/team-hub#running-it"
@@ -1311,7 +1284,7 @@ drift is not empty                        <span class="c">-- status nie zgadza s
               </div>
               <p>
                 Obraz zawiera serwer i&nbsp;zbudowany interfejs, nasłuchuje na wszystkich interfejsach
-                i&nbsp;wszystko trzyma w <code>/data</code>. Rób kopie zapasowe tego katalogu.
+                i&nbsp;trzyma dane w <code>/data</code>. Rób kopie zapasowe tego katalogu.
               </p>
             </div>
           </div>
@@ -1335,7 +1308,6 @@ drift is not empty                        <span class="c">-- status nie zgadza s
             <div class="notyet">
               <h3>Brakuje; każda z&nbsp;tych rzeczy ma przyjść jako moduł</h3>
               <ul>
-                <li>Powiadomienia e-mail</li>
                 <li>Pola niestandardowe</li>
                 <li>Reguły automatyzacji inne niż te sterowane kodem</li>
                 <li>
@@ -1347,22 +1319,20 @@ drift is not empty                        <span class="c">-- status nie zgadza s
               <h3>Znane braki w&nbsp;tym, co już jest</h3>
               <ul>
                 <li>
-                  Testowane tylko na lokalnych atrapach, nigdy na prawdziwych systemach: importy
-                  z&nbsp;Jiry i&nbsp;Confluence, wywołania API GitHuba oraz zlecenia wykonywane przez serwer
-                  <span>(na udawanym modelu)</span>.
+                  Testowane tylko na lokalnych atrapach, nigdy na prawdziwych systemach: projekty
+                  Jiry zarządzane przez firmę, Jira Server i&nbsp;Data Center oraz Confluence
+                  <span>(na prawdziwym systemie sprawdzono Jira Cloud z&nbsp;projektami zarządzanymi
+                  przez zespół)</span>.
                 </li>
                 <li>
-                  Aplikacja desktopowa działała dotąd tylko na Linuksie. Piaskownice na macOS
-                  i&nbsp;Windows, zasobnik, powiadomienia i&nbsp;instalatory nie są sprawdzone.
+                  Na Windows nikt jeszcze nie używał aplikacji desktopowej, a&nbsp;instalatorów dla
+                  Maców z&nbsp;procesorem Intel i&nbsp;dla Linuksa nikt nie wypróbował. Na macOS nie
+                  sprawdzono piaskownicy dla powłoki agenta, zasobnika ani powiadomień systemowych.
                 </li>
                 <li>
-                  Wspólny runner loguje się tokenem API administratora: nie ma własnej tożsamości
-                  z&nbsp;węższymi uprawnieniami.
-                </li>
-                <li>
-                  Nagrania sprawdzono na filmach przygotowanych ręcznie w&nbsp;formacie frameworka,
-                  a&nbsp;nie na prawdziwym nagranym przebiegu. Runner w&nbsp;chmurze nie działał
-                  dotąd na prawdziwym hoście.
+                  Runner, który przyjmuje zlecenia dla agentów od wszystkich, loguje się tokenem API
+                  administratora instancji <span>(do samych testów wystarczy token właściciela
+                  organizacji)</span>: nie ma własnej tożsamości z&nbsp;węższymi uprawnieniami.
                 </li>
                 <li>
                   Serwer pisze po angielsku. Interfejs na bieżąco tłumaczy na polski jego błędy,
