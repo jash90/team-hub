@@ -2405,10 +2405,11 @@ impl Core {
                 runner.runs_api = Some(false);
                 runner.error = Some("This server has no agent runs API; threads work locally and are not shown on the web.".to_string());
             }
-            // Only an administrator's token may run the team's runner. Asked again with the next heartbeat.
+            // Only the instance administrator's token may run a shared runner that takes agent runs;
+            // an owner's still takes test jobs. Asked again with the next heartbeat.
             Err(CoreError::Api { status: 403, message, .. }) if self.headless.as_ref().is_some_and(|headless| headless.shared) => {
                 runner.error = Some(format!(
-                    "The server does not take this runner as a shared one: {message}. Give it an administrator's API token (TEAM_HUB_TOKEN), or set RUNNER_SHARED=0 and a model key of its own (ANTHROPIC_API_KEY). Trying again."
+                    "The server gives this shared runner no agent runs: {message}. For agent runs set RUNNER_SHARED=0 and a model key of its own (ANTHROPIC_API_KEY); a shared runner takes them only with the API token of the instance's administrator (TEAM_HUB_TOKEN), and with an organization owner's it takes test jobs alone. Trying again."
                 ));
             }
             Err(error) => runner.error = Some(error.to_string()),

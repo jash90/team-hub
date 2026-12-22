@@ -267,7 +267,7 @@ impl RunnerEnv {
 
         if self.shared {
             limits.push(format!(
-                "A shared runner: it works with the model key each person stores in TeamHub (Settings → My keys), and {TOKEN_VARIABLE} has to be an administrator's"
+                "A shared runner: it takes agent runs, each with the model key its person stores in TeamHub (Settings → My keys), only when {TOKEN_VARIABLE} is of the instance's administrator; with an organization owner's it takes test jobs alone. A runner of your own takes agent runs with RUNNER_SHARED=0 and a model key of its own ({MODEL_KEY_VARIABLE})"
             ));
         } else if self.model_key.is_none() {
             limits.push(format!("{MODEL_KEY_VARIABLE} is not set: this runner takes test jobs only, no agent runs"));
@@ -495,6 +495,8 @@ mod tests {
         assert!(shared.shared && headless.shared && headless.model_key.is_none());
         assert_eq!(headless.kinds, RUNNER_KINDS.to_vec());
         assert!(headless.settings(config::default_settings()).runner_enabled);
+        // Its log says whose token that takes, and what to set with anybody else's.
+        assert!(shared.limits()[0].contains("the instance's administrator") && shared.limits()[0].contains("RUNNER_SHARED=0"), "{:?}", shared.limits());
 
         // A model key makes it its owner's; RUNNER_SHARED says it outright, both ways.
         assert!(!with(&[("ANTHROPIC_API_KEY", "sk-ant-x")]).shared);

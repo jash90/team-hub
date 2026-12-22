@@ -500,7 +500,8 @@ function RunnersCard() {
   return (
     <SettingsCard
       title={t('Runners')}
-      lead={t('Work in a repository (implementing an issue, reviewing a pull request) is carried out by a runner on someone’s machine: the TeamHub desktop app, or a coding agent connected as above, which finds its work with the list_my_runs tool. A runner signs in with your API token and takes the runs you delegate, or anyone’s that are marked as shared.')}
+      lead={t('Work in a repository (implementing an issue, reviewing a pull request) is carried out by a runner: the TeamHub desktop app, a container, or a coding agent connected as above, which finds its work with the list_my_runs tool.')}
+      action={<Link href="/runners">{t('How to connect a runner')}</Link>}
     >
       {runners.error && <ErrorNote message={runners.error} />}
       {runners.data?.length === 0 && <p className="muted">{t('No runner has connected yet.')}</p>}

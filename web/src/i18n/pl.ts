@@ -1055,6 +1055,8 @@ export const pl: Record<string, string> = {
   Replace: 'Zastąp',
   'The team’s runner: it takes anyone’s work and carries it out with that person’s own model key (Settings → My keys) and the GitHub App’s access to the work’s repository.':
     'Runner zespołu: bierze pracę każdej osoby i wykonuje ją na jej własnym kluczu modelu (Ustawienia → Moje klucze) i z dostępem aplikacji GitHub do repozytorium tej pracy.',
+  'The team’s runner for test jobs: it takes anyone’s, with the GitHub App’s access to the job’s repository. It takes no agent runs.':
+    'Runner zespołu do zadań testów: bierze zadania każdej osoby, z dostępem aplikacji GitHub do repozytorium zadania. Zadań agentów nie bierze.',
   shared: 'wspólny',
   'A shared runner works with your own model key.': 'Wspólny runner pracuje na Twoim własnym kluczu modelu.',
   'Set it in Settings → My keys': 'Ustaw go w Ustawienia → Moje klucze',
@@ -1062,8 +1064,8 @@ export const pl: Record<string, string> = {
   'Agent runs and test suites need a repository on disk. A runner has one and carries them out: the desktop app on somebody’s computer, using that computer, or a service in a container, using the container.':
     'Zadania agentów i testy potrzebują repozytorium na dysku. Runner je ma i wykonuje tę pracę: aplikacja desktopowa na czyimś komputerze korzysta z tego komputera, a usługa w kontenerze z zasobów kontenera.',
   'No runner has connected yet': 'Żaden runner jeszcze się nie połączył',
-  'Open the desktop app and connect it to this server with an API token, or deploy the cloud runner next to the server. Either shows up here as soon as it has said hello.':
-    'Otwórz aplikację desktopową i połącz ją z tym serwerem tokenem API albo uruchom runner chmurowy obok serwera. Każdy z nich pojawi się tutaj, gdy tylko się zgłosi.',
+  'Agent runs in code and test jobs wait until one does. How to connect one is below.':
+    'Zadania agentów w kodzie i zadania testów poczekają, aż któryś się połączy. Jak podłączyć runnera, przeczytasz niżej.',
   Yours: 'Twoje',
   'Other people’s, connected now': 'Innych osób, teraz połączone',
   connected: 'połączony',
@@ -1077,6 +1079,62 @@ export const pl: Record<string, string> = {
   'last heard from {when}': 'ostatni sygnał {when}',
   'any project': 'dowolny projekt',
   'only what is sent to it by name': 'tylko to, co wysłano do niego imiennie',
+  'No shared runner takes agent runs in this organization now, so nothing here uses these keys. They belong to your account: a shared runner in another organization of yours may still use them.':
+    'Żaden wspólny runner nie bierze teraz zadań agentów w tej organizacji, więc nic tu nie korzysta z tych kluczy. Klucze należą do Twojego konta: wspólny runner w innej Twojej organizacji nadal może ich używać.',
+
+  // ---- how to connect a runner (TEAM-172) ----
+  'Connect a runner': 'Podłącz runnera',
+  'TeamHub does not run runners for organizations: this work happens on people’s own computers or in their own container.':
+    'TeamHub nie prowadzi runnerów za organizacje: ta praca odbywa się na komputerach ludzi albo w ich własnym kontenerze.',
+  'Issues and boards need no runner, and neither does an assistant you connect over MCP. Refining a description, breaking an issue down, summarising and triage need none either: the server asks the model itself, with the organization’s key.':
+    'Zadania i tablice nie potrzebują runnera, tak samo jak asystent podłączony przez MCP. Nie wymagają go też dopracowanie opisu, rozbicie na podzadania, podsumowanie i wstępna ocena: serwer sam pyta model, na kluczu organizacji.',
+  'Settings → AI agents': 'Ustawienia → Agenci AI',
+  'Settings → API tokens': 'Ustawienia → Tokeny API',
+  'Settings → GitHub': 'Ustawienia → GitHub',
+  'Settings → My keys': 'Ustawienia → Moje klucze',
+  'Settings → Profile': 'Ustawienia → Profil',
+  '1. The desktop app, on your computer': '1. Aplikacja desktopowa na Twoim komputerze',
+  'It works on your own sign-in to Claude or Codex, and needs Node.js 22.18 or newer with npm.':
+    'Działa na Twoim własnym logowaniu do Claude albo Codexa i potrzebuje Node.js 22.18 lub nowszego razem z npm.',
+  'Download the newest version': 'Pobierz najnowszą wersję',
+  'In the app, enter this server’s address and sign in to your account:': 'W aplikacji podaj adres tego serwera i zaloguj się na swoje konto:',
+  'Then map or clone each project’s repository under Repositories. In those projects the app takes your agent runs, and other people’s that let anyone’s runner take them. It takes the test jobs you send to it by name; its settings let it take the queue’s too.':
+    'Potem w zakładce Repozytoria wskaż albo sklonuj repozytorium każdego projektu. W tych projektach aplikacja bierze Twoje zadania agentów oraz zadania innych osób, które może podjąć runner dowolnej osoby. Zadania testów bierze te, które wyślesz do niej imiennie; w jej ustawieniach można włączyć także branie testów z kolejki.',
+  '2. A shared runner for the organization, in a container': '2. Wspólny runner organizacji w kontenerze',
+  '2. Your organization’s own container': '2. Własny kontener organizacji',
+  '2. A container of your own': '2. Twój własny kontener',
+  'It takes everybody’s agent runs and test jobs, in the organization its token is from and the projects the token’s person can edit.':
+    'Bierze zadania agentów i testów wszystkich osób, w organizacji, z której pochodzi jego token, i w projektach, które może edytować właściciel tokena.',
+  'An agent run uses the model key of the person who started it. Without that key it waits.': 'Zadanie agenta korzysta z klucza modelu osoby, która je zleciła. Bez tego klucza czeka.',
+  'Make an API token for this runner alone, as an administrator of this instance: with anybody else’s, a shared runner gets no agent runs.':
+    'Utwórz token API tylko dla tego runnera, jako administrator tej instancji: z tokenem kogokolwiek innego wspólny runner nie dostanie zadań agentów.',
+  'TEAM_HUB_URL has to be an address the container can reach: next to the server that is its private address, never localhost.':
+    'TEAM_HUB_URL musi być adresem osiągalnym z kontenera: obok serwera jest to jego adres prywatny, nigdy localhost.',
+  'The GitHub App has to be installed on the repositories, and each repository connected to its project.':
+    'Aplikacja GitHub musi być zainstalowana na repozytoriach, a każde repozytorium podłączone do swojego projektu.',
+  'It takes the test jobs of every project in the organization, except those sent to another runner or started on somebody’s own Claude or Codex sign-in.':
+    'Bierze zadania testów z każdego projektu organizacji, oprócz wysłanych do innego runnera i zleconych na czyimś własnym logowaniu do Claude albo Codexa.',
+  'It takes the test jobs of every project you can edit, other people’s included, except those sent to another runner or started on somebody’s own Claude or Codex sign-in. RUNNER_TEST_JOBS=0 in the file leaves test jobs out.':
+    'Bierze zadania testów z każdego projektu, który możesz edytować, także zlecone przez innych, oprócz wysłanych do innego runnera i zleconych na czyimś własnym logowaniu do Claude albo Codexa. RUNNER_TEST_JOBS=0 w pliku wyłącza zadania testów.',
+  'It takes your agent runs, and other people’s when they send one to it by name or let anyone’s runner take it.':
+    'Bierze Twoje zadania agentów, a zadania innych osób wtedy, gdy wyślą je do niego imiennie albo pozwolą podjąć je runnerowi dowolnej osoby.',
+  'Agent runs there are Claude Code with Anthropic, on the key in the container, whoever started them. TeamHub neither sees that key nor counts its cost toward the monthly cap: set a limit in the Claude Console.':
+    'Zadania agentów wykonuje tam Claude Code z Anthropic, na kluczu z kontenera, niezależnie od tego, kto je zlecił. TeamHub nie widzi tego klucza i nie wlicza jego kosztu do miesięcznego limitu: ustaw limit w Claude Console.',
+  'Make an API token for this runner alone. It works as you, in this organization.': 'Utwórz token API tylko dla tego runnera. Runner działa z nim jako Ty, w tej organizacji.',
+  'Your own runs and test jobs use your GitHub account, so link it first.': 'Twoje własne zadania agentów i testów korzystają z Twojego konta GitHub, więc najpierw je połącz.',
+  'Other people’s use the GitHub App: it has to be installed on your repositories, and each repository connected to its project.':
+    'Zadania innych osób korzystają z aplikacji GitHub: musi być zainstalowana na Waszych repozytoriach, a każde repozytorium podłączone do swojego projektu.',
+  'Other people’s use the GitHub App, which an owner of the organization connects. For a container that serves every project, ask an owner too: theirs reaches all of them.':
+    'Zadania innych osób korzystają z aplikacji GitHub, którą podłącza właściciel organizacji. O kontener dla wszystkich projektów też poproś właściciela: jego kontener sięga do każdego z nich.',
+  'Build the image. None is published yet, so Docker builds it from the public repository, which takes several minutes:':
+    'Zbuduj obraz. Żaden nie jest jeszcze opublikowany, więc Docker zbuduje go z publicznego repozytorium, co potrwa kilka minut:',
+  'Save this as runner.env, replacing each value that ends in dots with your own, and keep it readable to you alone (chmod 600 runner.env):':
+    'Zapisz to jako runner.env, podmieniając każdą wartość zakończoną kropkami na własną, i zostaw plik czytelny tylko dla siebie (chmod 600 runner.env):',
+  'Start it in the folder with that file:': 'Uruchom kontener w folderze z tym plikiem:',
+  'It shows up here as “Cloud runner” within a minute. If it does not, “docker logs team-hub-runner” says why. Pick the repository when you start a run: a container cannot choose one. Agents in a container started this way have no shell: they edit files and commit, but cannot run the project’s tests.':
+    'W ciągu minuty pojawi się tutaj jako „Cloud runner”. Jeśli nie, „docker logs team-hub-runner” powie dlaczego. Zlecając zadanie agenta, wybierz repozytorium: kontener nie wybierze go sam. Agenci w tak uruchomionym kontenerze nie mają powłoki: edytują pliki i robią commity, ale nie uruchomią testów projektu.',
+  'All settings, and how the container is kept safe': 'Wszystkie ustawienia i zabezpieczenia kontenera',
+
   // the schedule ("task" is "czynność": "zadanie" is taken by issues)
   Schedule: 'Harmonogram',
   'Recurring work of this project: it runs every morning, every afternoon, or when somebody asks.':

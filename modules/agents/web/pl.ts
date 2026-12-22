@@ -243,8 +243,8 @@ export const polish: Record<string, string> = {
     'Dla planu GLM Coding Plan ustaw https://api.z.ai/api/coding/paas/v4; poza tym zmień tylko wtedy, gdy ruch ma iść przez własną bramkę. Adres musi zaczynać się od https.',
   'Key removed': 'Klucz usunięty',
   'Remove key': 'Usuń klucz',
-  'Work in a repository (implementing an issue, reviewing a pull request) is carried out by a runner on someone’s machine: the TeamHub desktop app, or a coding agent connected as above, which finds its work with the list_my_runs tool. A runner signs in with your API token and takes the runs you delegate, or anyone’s that are marked as shared.':
-    'Pracę w repozytorium (implementację zadania, przegląd pull requesta) wykonuje runner na czyimś komputerze: aplikacja desktopowa TeamHub albo agent programistyczny podłączony jak wyżej, który znajduje swoje zlecenia narzędziem list_my_runs. Runner loguje się Twoim tokenem API i podejmuje zlecenia, które zlecasz Ty, albo dowolne oznaczone jako wspólne.',
+  'Work in a repository (implementing an issue, reviewing a pull request) is carried out by a runner: the TeamHub desktop app, a container, or a coding agent connected as above, which finds its work with the list_my_runs tool.':
+    'Pracę w repozytorium (implementację zadania, przegląd pull requesta) wykonuje runner: aplikacja desktopowa TeamHub, kontener albo agent programistyczny podłączony jak wyżej, który znajduje swoje zlecenia narzędziem list_my_runs.',
   'No runner has connected yet.': 'Żaden runner jeszcze się nie podłączył.',
   'What agents may do without asking': 'Co agenci mogą robić bez pytania',
   'An agent proposes and a person decides. For the kinds ticked here, this project skips the decision: the proposal is applied at once, in the name of whoever asked for the run. Leave everything unticked to review every change.':

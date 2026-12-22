@@ -5,12 +5,14 @@ import type { ApiToken } from '../bindings/ApiToken.ts';
 import type { ModuleInfo } from '../bindings/ModuleInfo.ts';
 import type { PersonalKeyState } from '../bindings/PersonalKeyState.ts';
 import type { ReceivedInvitation } from '../bindings/ReceivedInvitation.ts';
+import type { Runner } from '../bindings/Runner.ts';
 import { LegalLinks } from '../components/legal.tsx';
 import { Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
 import { currentLanguage, formatDate, setLanguage, t, timeAgo } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
 import { useModules } from '../modules.ts';
 import { navigate } from '../router.tsx';
+import { sharesAgentRuns } from '../runner-guide.ts';
 import { useRemote, useSession } from '../session.tsx';
 import { ConnectedAppsCard } from './settings-apps.tsx';
 import { AtlassianSettings } from './settings-atlassian.tsx';
@@ -261,6 +263,7 @@ function ReceivedInvitations() {
  */
 function Keys() {
   const keys = useRemote(() => api.get<PersonalKeyState[]>('/api/me/keys'), []);
+  const runners = useRemote(() => api.get<Runner[]>('/api/runners'), []);
 
   return (
     <SettingsCard
@@ -269,6 +272,9 @@ function Keys() {
     >
       {keys.error && <p className="muted">{keys.error}</p>}
       {keys.data?.length === 0 && <p className="muted">{t('No module that is switched on uses personal keys.')}</p>}
+      {runners.data && !runners.data.some((runner) => runner.online && sharesAgentRuns(runner)) && (
+        <p className="note">{t('No shared runner takes agent runs in this organization now, so nothing here uses these keys. They belong to your account: a shared runner in another organization of yours may still use them.')}</p>
+      )}
       {keys.data?.map((key) => (
         <KeyRow key={key.name} state={key} onChanged={() => void keys.reload()} />
       ))}

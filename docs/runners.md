@@ -8,11 +8,36 @@ server for work.
 | Runner | What it is | `interactive` | Whose resources |
 |---|---|---|---|
 | The desktop app | Somebody's computer, with the person at it | `true` | That computer's CPU, memory and disk; the person's own model sign-in |
-| The cloud runner (`docs/cloud-runner.md`) | A container, e.g. a service next to the server | `false` | The container's; the model key set on it |
+| The cloud runner (`docs/cloud-runner.md`) | A container: a service next to the server, or an organization's own anywhere | `false` | The container's; the model key set on it, or each person's own when it is shared |
 
 A runner has one stable id (per installation) and uses it for both kinds of work. The web
 interface and the desktop app show the same list and the same runs and jobs: both read the
 server, and the server announces every change.
+
+## Who can run what
+
+The Runners page guides each person to what they can run (TEAM-172, `web/src/runner-guide.ts`):
+the desktop app first, then a container, which differs for the instance's administrator, an owner
+of the organization and a member.
+
+| Runner | Whose API token | Agent runs it takes | Test jobs it takes | Model key of agent runs |
+|---|---|---|---|---|
+| The desktop app | anybody's | its person's, and anybody's marked as shared, in projects it has a clone of | those sent to it by name; the queue's once its person turns that on | none: its person's own sign-in to Claude or Codex |
+| A container with `RUNNER_SHARED=0` and `ANTHROPIC_API_KEY` | anybody's | its person's, and anybody's sent to it by name or marked as shared; Claude Code with Anthropic alone | any not sent to another runner, in projects its person can edit (an owner's: every project), except those on somebody's own sign-in | the container's, for everybody's |
+| The same without `ANTHROPIC_API_KEY` | anybody's | none | the same | |
+| A shared container | an owner of the organization | none (403) | anybody's, as above | |
+| A shared container | the instance's administrator | anybody's whose requester stored the key of the run's provider | anybody's, as above | the requester's (Settings → My keys) |
+
+- An organization on somebody else's instance therefore runs a container of its own with
+  `RUNNER_SHARED=0`. That one never sees a personal key, but its queue is not everybody's: a run of
+  somebody else has to name it or be marked as shared.
+- A service only works on a run that names its repository. What it clones with is under
+  "Git access per runner kind" below.
+- What runs on a runner is not in the organization's monthly cap (Settings → AI agents): the key in
+  a container needs a limit set at Anthropic. An exploration on the organization's own model is
+  (below).
+- No runner is needed for what the server does itself, on the organization's key: refining, breaking
+  down, summarising, triage and turning a description into issues.
 
 ## Being there
 
@@ -114,8 +139,8 @@ is refused (409). Runners that were connected before keep their ids, in the orga
 last worked for, and need no new version. When a person leaves an organization or is removed
 from it, their runners there go with their membership (and their API tokens there with it);
 their runners elsewhere stay. A
-company that wants a cloud runner gets one of its own (`apps/runner/README.md` → One runner
-per organization).
+company that wants a cloud runner gets one of its own (`apps/runner/README.md` → For one
+organization on somebody else's instance).
 
 ```ts
 type Runner = {

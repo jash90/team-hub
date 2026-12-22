@@ -1114,7 +1114,9 @@ mod shared {
 
         let error = bench.desktop.core().status().runner.error.unwrap();
 
-        assert!(error.contains("administrator's API token") && error.contains("RUNNER_SHARED=0"), "{error}");
+        // An organization's owner can have no administrator's token: the way out is named first.
+        assert!(error.contains("For agent runs set RUNNER_SHARED=0 and a model key of its own (ANTHROPIC_API_KEY)"), "{error}");
+        assert!(error.contains("with an organization owner's it takes test jobs alone"), "{error}");
         assert!(hub.state().runners.is_empty());
         assert_eq!(hub.run(run_id)["run"]["state"], "queued", "nothing is claimed by a runner the server did not take");
     }

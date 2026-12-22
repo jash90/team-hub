@@ -499,7 +499,9 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
         {!pinned && runners.data && !takesQueue && (
           <p className="e2e-hold">
             <Icon name="alert" size={14} />
-            {t('No runner that takes jobs from the queue is connected right now. The job waits until one connects.')}
+            <span>
+              {t('No runner that takes jobs from the queue is connected right now. The job waits until one connects.')} <Link href="/runners">{t('How to connect a runner')}</Link>
+            </span>
           </p>
         )}
         {pinned && !pinned.online && (

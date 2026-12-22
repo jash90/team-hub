@@ -24,7 +24,7 @@ sets. `apps/runner/README.md` points here.
 | Variable | Meaning | In the image |
 |---|---|---|
 | `TEAM_HUB_URL` | The server, e.g. `http://team-hub.railway.internal:8080` or the public address. Required | |
-| `TEAM_HUB_TOKEN` | An API token the runner signs in with (Settings → API tokens). For a shared runner: an administrator's, made for the runner alone. The runner works for the token's organization only: one runner per organization (`apps/runner/README.md`). Required | |
+| `TEAM_HUB_TOKEN` | An API token the runner signs in with (Settings → API tokens), made for the runner alone. Whose it has to be: the instance administrator's for a shared runner that takes agent runs, an organization owner's for one that takes test jobs alone, anybody's with `RUNNER_SHARED=0` (`docs/runners.md` → Who can run what). The runner works for the token's organization only (`apps/runner/README.md` → For one organization on somebody else's instance). Required | |
 | `RUNNER_SHARED` | `1` (the default when `ANTHROPIC_API_KEY` is not set): the runner is the team's and works with each person's own model key (`docs/runners.md` → Shared runners). `0`: it is its owner's and uses the key below | |
 | `ANTHROPIC_API_KEY` | Only for a runner that is not shared: the model key for agent runs; without it such a runner takes test jobs only | |
 | `RUNNER_ENGINES` | The agent engines it announces, comma-separated: `claude-code`, `codex`. Default: every engine it can run here (Engines, below). It only narrows that list: a name it does not know is refused at start, with a line in the log saying so, and an engine it cannot run is not announced for being named | |
@@ -55,8 +55,8 @@ from it all the same, and the log says to remove it.
 Missing `TEAM_HUB_URL` or `TEAM_HUB_TOKEN`: the runner says so once a minute and does nothing
 else, so a half-configured service stays up and readable instead of crash-looping. A value
 that cannot be used is replaced by its default and named in the log. A shared runner whose
-token is not an administrator's is refused by the server (403): it says so and asks again
-with each heartbeat.
+token is not the instance administrator's gets no agent runs (403): it says so and asks again
+with each heartbeat. With an organization owner's token it goes on taking test jobs.
 
 The runner's id is made once and kept in `RUNNER_DATA_DIR/state`, so a runner is the same
 one after a restart on the same volume, and two runners with a volume each are two.
