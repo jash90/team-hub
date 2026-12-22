@@ -224,14 +224,11 @@ mod tests {
     /// with `code`, after `sleep` seconds.
     #[cfg(unix)]
     fn fake_ffmpeg(folder: &Path, bytes: usize, code: i32, sleep: u32) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-
         let script = folder.join("ffmpeg");
         let body = format!(
             "#!/bin/sh\nsleep {sleep}\nfor last in \"$@\"; do :; done\nhead -c {bytes} /dev/zero > \"$last\"\nexit {code}\n"
         );
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_program(&script, &body);
 
         script
     }

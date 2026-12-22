@@ -728,19 +728,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_codex_cli_is_asked_its_version() {
-        use std::os::unix::fs::PermissionsExt;
-
         let folder = std::env::temp_dir().join(format!("codex-version-{}", std::process::id()));
         let says = folder.join("codex");
         let fails = folder.join("codex-failing");
 
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(&says, "#!/bin/sh\necho \"codex-cli 0.175.0\"\n").unwrap();
-        std::fs::write(&fails, "#!/bin/sh\nexit 3\n").unwrap();
-
-        for file in [&says, &fails] {
-            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::write_program(&says, "#!/bin/sh\necho \"codex-cli 0.175.0\"\n");
+        crate::write_program(&fails, "#!/bin/sh\nexit 3\n");
 
         assert_eq!(codex_cli_version(&says).as_deref(), Ok("codex-cli 0.175.0\n"));
         assert!(codex_cli_version(&fails).is_err());

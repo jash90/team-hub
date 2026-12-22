@@ -96,17 +96,18 @@ pub struct Repository {
 
 impl Default for Repository {
     /// An open pull request of WEB-1 with a conversation and an approval and a check still
-    /// running, a merged one of "Old work", two branches and a commit.
+    /// running, one of "Old work" merged too long ago for the project's page to list it, two
+    /// branches and a commit.
     fn default() -> Self {
         Self {
             info: json!({ "default_branch": "trunk" }),
             pulls: vec![
                 json!({ "number": 5, "title": "WEB-1 Sync me", "state": "open", "draft": false, "user": { "login": "octocat" },
                         "head": { "ref": "feature/sync", "sha": "s5" }, "base": { "ref": "trunk" }, "html_url": "https://github.com/acme/web/pull/5",
-                        "updated_at": "2026-11-12T08:00:00Z", "created_at": "2026-11-11T08:00:00Z" }),
-                json!({ "number": 4, "title": "Old work", "state": "closed", "merged_at": "2026-11-01T08:00:00Z", "user": { "login": "octocat" },
+                        "updated_at": days_ago(1), "created_at": days_ago(2) }),
+                json!({ "number": 4, "title": "Old work", "state": "closed", "merged_at": days_ago(60), "user": { "login": "octocat" },
                         "head": { "ref": "web-2-old", "sha": "s4" }, "base": { "ref": "trunk" }, "html_url": "https://github.com/acme/web/pull/4",
-                        "updated_at": "2026-11-01T08:00:00Z" }),
+                        "updated_at": days_ago(60) }),
             ],
             branches: vec![branch("trunk", "t"), branch("feature/WEB-1-sync", "s5")],
             protected: Vec::new(),
@@ -140,6 +141,13 @@ impl Default for Repository {
             made_commits: Vec::new(),
         }
     }
+}
+
+/// A moment by today's clock. A pull request is stale a week after its last change, and one no
+/// longer open leaves the project's page after 30 days, so one with a date written down does
+/// both some day.
+pub fn days_ago(days: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// A branch as GitHub lists it.

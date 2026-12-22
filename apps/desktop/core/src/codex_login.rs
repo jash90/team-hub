@@ -1025,8 +1025,7 @@ mod tests {
             sign_in("refresh-new", "2026-12-10T12:00:00Z", "acct-1"),
         );
 
-        std::fs::write(&cli, script).unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_program(&cli, &script);
 
         cli
     }
@@ -1068,8 +1067,7 @@ mod tests {
 
         let failing = folder.0.join("failing");
 
-        std::fs::write(&failing, "#!/bin/sh\necho 'Error logging in: the port 1455 is in use' >&2\nexit 1\n").unwrap();
-        std::fs::set_permissions(&failing, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_program(&failing, "#!/bin/sh\necho 'Error logging in: the port 1455 is in use' >&2\nexit 1\n");
 
         let codex = CodexSignIn::new(&folder.0, Some(failing));
 

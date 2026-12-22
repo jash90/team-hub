@@ -1,0 +1,137 @@
+# What a pull request has to pass: the tests of the server with its modules, of the desktop app's
+# core and of the interface, and the types of both interfaces. `ready-check` is the one result to
+# look at: it is green only when every other job is.
+#
+# The desktop app's window is not here: desktop-check.yml compiles it on every system when it
+# changes. That workflow does not run the tests of the core under it, so they are here.
+#
+# No secret is used, and the jobs run on GitHub's machines, never on the repository's own runner:
+# that one is persistent, and anybody can open a pull request to a public repository.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, development]
+
+permissions:
+  contents: read
+
+# A push to a pull request stops the run of what it replaces. On main and development every
+# push is checked to the end.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The tests of the workspace in three parts, side by side. Together they are every crate of it:
+  # one that is added later is tested with the modules. `types` is the folder of TypeScript types
+  # all of which the tests of that part write; the server's own tests write none.
+  rust:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Server
+            packages: -p hub-server
+          - name: Modules
+            packages: --workspace --exclude hub-server --exclude hub-desktop-core
+            types: web/src/bindings
+          - name: Desktop core
+            packages: -p hub-desktop-core
+            types: apps/desktop/ui/src/bindings
+    env:
+      # Debug information would only make the many test binaries larger and slower to build.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Tests of the desktop core start helpers with `node` and `npx`.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+
+      # Pull requests only read what main and development saved: all caches of the repository
+      # share 10 GB.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.name }}
+          save-if: ${{ github.event_name == 'push' }}
+
+      # The tests never delete a file: without this, the type of something removed from the Rust
+      # source would stay as it was committed, and nothing would show it.
+      - name: The generated types are deleted, for the tests to write them again
+        if: matrix.types
+        run: find ${{ matrix.types }} -name '*.ts' -delete
+
+      - name: Tests
+        run: cargo test ${{ matrix.packages }} --all-features --locked --no-fail-fast
+
+      # The tests write the TypeScript types the interfaces are built with, new ones included. The
+      # comparison is with HEAD, because `git add` takes a missing file out of the index.
+      - name: The generated types are the committed ones
+        run: |
+          git add --intent-to-add web/src/bindings apps/desktop/ui/src/bindings
+          git diff --exit-code HEAD -- web/src/bindings apps/desktop/ui/src/bindings
+
+  web:
+    name: Interfaces
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            apps/desktop/ui/package-lock.json
+
+      # The build checks the module boundaries, the server's messages and the types first.
+      - name: The interface builds
+        run: |
+          npm ci --prefix web
+          npm run build --prefix web
+
+      - name: The interface's tests
+        run: npm test --prefix web
+
+      - name: The desktop interface's types
+        run: |
+          npm ci --prefix apps/desktop/ui
+          npm run typecheck --prefix apps/desktop/ui
+
+  # The name is what waits on a pull request look for.
+  ready-check:
+    needs: [rust, web]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'all(.[]; .result == "success")' <<< "$NEEDS"
