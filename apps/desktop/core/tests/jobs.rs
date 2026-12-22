@@ -11,7 +11,7 @@ use std::time::Duration;
 use hub_desktop_core::jobs::JobUser;
 use serde_json::{json, Value};
 use support::cloud::{github, holds, job_runner, open_headless, GitHost, GITHUB_TOKEN};
-use support::{git, group_alive, write, Bench, FakeHub, TOKEN};
+use support::{git, group_alive, write, write_program, Bench, FakeHub, TOKEN};
 
 const RESULT: &str = "login-signs-in-0123456789abcdef";
 
@@ -1263,9 +1263,8 @@ async fn when_the_models_packages_cannot_be_added_the_suites_own_model_is_used()
 /// "hang" waits. Anywhere else it is the real npm.
 fn fake_npm() {
     let bin = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fake-npm");
-    write(
-        &bin,
-        "npm",
+    write_program(
+        &bin.join("npm"),
         "#!/bin/sh\nhere=\"$(dirname \"$PWD\")\"\n[ -f \"$here/npm-mode\" ] || { PATH=\"${PATH#*:}\" exec npm \"$@\"; }\n\
          echo \"$*\" >> \"$here/npm-calls.txt\"\n\
          case \"$(cat \"$here/npm-mode\")\" in\n\
@@ -1277,12 +1276,6 @@ fn fake_npm() {
            hang) echo $$ > \"$here/npm.pid\"; exec sleep 600 ;;\n\
          esac\n",
     );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        std::fs::set_permissions(bin.join("npm"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
     std::env::set_var("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
 }
 
@@ -1681,15 +1674,8 @@ fn scaffold() -> Value {
 /// project's account, `admin`.
 fn own_suite_ready(bench: &Bench, hub: &FakeHub) -> PathBuf {
     let versions = npm_does(bench, "fill");
-    write(&versions, "tools/e2e.js", FAKE_E2E);
-    write(&versions, "tools/e2e-web.js", FAKE_E2E_WEB);
-
-    #[cfg(unix)]
-    for tool in ["e2e.js", "e2e-web.js"] {
-        use std::os::unix::fs::PermissionsExt;
-
-        std::fs::set_permissions(versions.join("tools").join(tool), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    write_program(&versions.join("tools/e2e.js"), FAKE_E2E);
+    write_program(&versions.join("tools/e2e-web.js"), FAKE_E2E_WEB);
 
     let mut settings = hub.state().e2e.settings.clone();
     settings["secretNames"] = json!(["SUITE_PASSWORD"]);

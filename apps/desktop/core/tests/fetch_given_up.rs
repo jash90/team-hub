@@ -5,12 +5,11 @@
 
 mod support;
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use hub_desktop_core::git;
-use support::TempDir;
+use support::{write_program, TempDir};
 
 /// A git that holds the locks a fetch takes while it updates the clone's refs, and never ends
 /// by itself. `on_term` is what it does on SIGTERM.
@@ -30,8 +29,7 @@ fn fake_git(folder: &Path, clone: &Path, on_term: &str) {
     );
 
     std::fs::create_dir_all(&refs).unwrap();
-    std::fs::write(folder.join("git"), script).unwrap();
-    std::fs::set_permissions(folder.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&folder.join("git"), &script);
 }
 
 fn locks_under(folder: &Path) -> Vec<std::path::PathBuf> {

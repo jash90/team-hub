@@ -7,12 +7,11 @@
 
 mod support;
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use hub_desktop_core::helpers::CODEX_CLI_VERSION;
 use hub_desktop_core::model::{AppEvent, CodexSignInView, CodexUnavailable, SandboxState};
-use support::{fake_agent, open_with, repo, Bench, FakeHub, TempDir};
+use support::{fake_agent, open_with, repo, write_program, Bench, FakeHub, TempDir};
 
 const SIGN_IN: &str = r#"{"tokens":{"id_token":"h.p.s","access_token":"chatgpt-access-0001","refresh_token":"chatgpt-refresh-0001","account_id":"acct-1"},"last_refresh":"2026-12-01T10:00:00Z"}"#;
 
@@ -25,14 +24,12 @@ fn fake_cli(folder: &Path, version: Option<&str>) -> PathBuf {
         None => "exit 3".to_string(),
     };
 
-    std::fs::write(
+    write_program(
         &cli,
-        format!(
+        &format!(
             "#!/bin/sh\nif [ \"$1\" = --version ]; then {answer}; fi\n[ \"$1\" = login ] || exit 2\necho 'https://auth.openai.com/oauth/authorize?x=1'\nprintf '%s' '{SIGN_IN}' > \"$CODEX_HOME/auth.json\"\n"
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     cli
 }

@@ -2069,21 +2069,9 @@ fn a_helper_that_cannot_run_fails_when_every_helper_is_required() {
 /// A stand-in Codex CLI that says `version` and whose sandbox starts.
 #[cfg(unix)]
 fn codex_cli_saying(folder: &Path, version: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
     let cli = folder.join(format!("codex-{version}"));
 
-    std::fs::write(&cli, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo \"codex-cli {version}\"; fi\nexit 0\n")).unwrap();
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    // A program another test starts while the file is still open for writing keeps it open
-    // until it execs, and the file cannot run until then (ETXTBSY, 26).
-    let began = Instant::now();
-
-    while std::process::Command::new(&cli).output().is_err_and(|error| error.raw_os_error() == Some(26)) {
-        assert!(began.elapsed() < Duration::from_secs(10), "{} stayed busy", cli.display());
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    crate::support::write_program(&cli, &format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo \"codex-cli {version}\"; fi\nexit 0\n"));
 
     cli
 }
