@@ -197,7 +197,8 @@ async fn the_administrator_sees_who_an_account_is_only_when_it_owns_an_organizat
     assert!(s.found("mia@other.example").await.get("name").is_none());
 
     // The suspended ones, the last first, on the same terms: an owner by name, a member by the address
-    // they were suspended by.
+    // they were suspended by. Olga's is of an earlier day: two in one test can share a millisecond.
+    exec(&s.app, "UPDATE user SET suspended_at = '2026-12-01T10:00:00.000Z' WHERE email = 'olga@other.example'");
     s.suspend("mia@other.example").await;
     let listed = s.admin.get("/api/admin/accounts/suspended").await;
     let emails: Vec<&str> = listed.as_array().unwrap().iter().map(|account| account["email"].as_str().unwrap()).collect();
