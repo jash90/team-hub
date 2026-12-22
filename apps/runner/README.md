@@ -26,9 +26,10 @@ The ones a deployment usually sets:
 | Variable | Meaning |
 |---|---|
 | `TEAM_HUB_URL` | The server: its private address (`http://team-hub.railway.internal:8080`) or the public one |
-| `TEAM_HUB_TOKEN` | An API token the runner signs in with (team-hub → Settings → API tokens). For a shared runner: an administrator's, made for the runner alone |
+| `TEAM_HUB_TOKEN` | An API token the runner signs in with (team-hub → Settings → API tokens), made for the runner alone. For a shared runner that takes agent runs: the instance administrator's |
 | `RUNNER_NAME` | Shown on runs, jobs and the Runners list; default `Cloud runner` |
 | `RUNNER_ENGINES` | The agent engines it announces, comma-separated (`claude-code`, `codex`); default: every one it can run here (below) |
+| `RUNNER_SHARED` | `1`: the team's runner (below); the default when no model key is set. `0`: somebody's own, the only one that takes agent runs without an administrator's token |
 | `ANTHROPIC_API_KEY` | Only for a runner that is not shared (`RUNNER_SHARED=0`): its own model key |
 
 A runner needs only `TEAM_HUB_URL`, `TEAM_HUB_TOKEN` and a volume at `/data`. It has no GitHub token of its
@@ -62,8 +63,9 @@ runner kind). It uses them for that work only: the model key in the environment 
 helper process, the token for that work's git commands. It writes neither to disk; they are
 dropped when the work is over.
 
-- The server takes a runner as shared only from an **administrator's** token. With another
-  one it answers 403; the runner says so in its log and asks again with each heartbeat.
+- The server gives a shared runner agent runs only with the token of the **instance's
+  administrator**. With another one it answers 403; the runner says so in its log and asks again
+  with each heartbeat. With the token of an owner of the organization it still takes test jobs.
 - Clones are shared between people. Before each use the runner fetches with the token that
   came with the work, and when that token cannot read the repository the work fails with the
   reason; an older clone is not used instead. The thread's working tree is made after one more
@@ -115,17 +117,60 @@ repositories and they have to be connected to their projects (Settings → GitHu
 requests are opened by the server, in the name of the person who requested the run when
 their GitHub account is linked, and through the App otherwise.
 
-### One runner per organization
+## For one organization on somebody else's instance
 
 A runner works for the organization of its token and for no other (`docs/runners.md` → The
-list). Each company on the instance that wants a cloud runner gets a service of its own:
-the steps above once more, with a volume of its own, a `RUNNER_NAME` the company will
-recognize, and `TEAM_HUB_TOKEN` made in that organization by an account made for the runner
-alone. Nothing is shared between two companies' runners: not clones, not keys, not
-threads. For now the operator creates these services by hand; there is no button for it.
+list), and only the instance's administrator can run a shared one that takes agent runs. An
+organization on an instance that somebody else administers therefore runs a container of its own,
+not shared, with its own model key. Nothing of it is shared with another organization's. The
+Runners page shows the same steps, with the server's address filled in.
 
-Anywhere else it is the same container: `docker build -f apps/runner/Dockerfile -t team-hub-runner .`
-from the repository root, a volume at `/data`, the variables. The process ends within ten
+1. **An API token** of an owner of the organization, made for the runner alone (Settings → API
+   tokens). The runner works as that person, so an owner's reaches every project; anybody else's
+   the projects they can edit.
+2. **GitHub.** The token's person links their own GitHub account (Settings → Profile): their own
+   runs and test jobs clone and push with it. Everybody else's use the instance's GitHub App: an
+   owner has it installed on the organization's repositories (Settings → GitHub), and each
+   repository is connected to its project.
+3. **The image.** None is published, so it is built from the public repository (three minutes on
+   ten processor cores of an x86-64 machine; not tried on arm64):
+
+   ```bash
+   docker build -f apps/runner/Dockerfile -t team-hub-runner https://github.com/jash90/team-hub.git
+   ```
+
+   In a clone of the repository, from its root, `.` in place of the address does the same.
+4. **The settings**, in a file `runner.env` that nobody else can read (`chmod 600 runner.env`).
+   Docker takes each value as it is written: no quotes, and no comment after it.
+
+   ```
+   TEAM_HUB_URL=https://hub.example.com
+   TEAM_HUB_TOKEN=th_…
+   RUNNER_SHARED=0
+   ANTHROPIC_API_KEY=sk-ant-…
+   ```
+
+   The file keeps the token and the key out of the shell's history. Whoever may use Docker on
+   that machine can still read them (`docker inspect`).
+5. **Start it**, in the folder with that file:
+
+   ```bash
+   docker run -d --name team-hub-runner --restart unless-stopped --env-file runner.env -v team-hub-runner:/data team-hub-runner
+   ```
+
+It takes every test job of the organization that was not sent to another runner, except those on
+somebody's own Claude or Codex sign-in; its person's agent runs; and other people's agent runs
+that were sent to it by name or let anyone's runner take them. Every agent run there is Claude
+Code with Anthropic on the key in the container, whoever asked for it. TeamHub never sees that
+key and does not count what it costs, so set a limit at Anthropic. Without `ANTHROPIC_API_KEY`
+such a runner takes test jobs only.
+
+To update it: build the image again, `docker rm --force team-hub-runner`, and start it as in
+step 5. The volume keeps its id, its clones and its threads.
+
+## Anywhere else
+
+It is the same container: the image, a volume at `/data`, the variables. The process ends within ten
 seconds of `SIGTERM`; runs it was working on stay its own and continue when it is back (the
 server gives them to another runner if it stays away for ten minutes).
 

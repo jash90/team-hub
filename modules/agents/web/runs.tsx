@@ -1334,7 +1334,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
                   <p className="agents-hold">
                     <Icon name="alert" size={14} />
                     {able.some((runner) => !runner.pinnedOnly) ? t('Only other people’s runners are online. Tick the box above to let one of them take it.') : t('None right now. The run waits in the queue until one connects.')}{' '}
-                    <Link href="/settings/agents">{t('How to connect a runner')}</Link>
+                    <Link href="/runners">{t('How to connect a runner')}</Link>
                   </p>
                 )}
               </>

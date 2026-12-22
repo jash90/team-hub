@@ -150,6 +150,7 @@ export const polish: Record<string, string> = {
   'The first connected runner that tests this project takes the job.': 'Uruchomienie podejmie pierwszy połączony runner, który testuje ten projekt.',
   'No runner that takes jobs from the queue is connected right now. The job waits until one connects.':
     'Żaden runner biorący uruchomienia z kolejki nie jest teraz połączony. Uruchomienie poczeka, aż któryś się połączy.',
+  'How to connect a runner': 'Jak podłączyć runnera',
   '{name} is not connected right now. The job waits for it.': '{name} nie jest teraz połączony. Uruchomienie na niego poczeka.',
   online: 'dostępny',
   offline: 'niedostępny',
