@@ -35,7 +35,7 @@ async fn instance_limits(State(app): State<App>, user: AuthUser) -> Reply<Instan
 }
 
 /// Changes the instance's limits; each holds from the next time it is read (the next agent run
-/// taken, the next comparison, the next round of mail), without a restart.
+/// taken, the next comparison, the next round of mail, the next upload), without a restart.
 async fn set_instance_limits(State(app): State<App>, user: AuthUser, Json(input): Json<limits::InstanceLimitsInput>) -> Reply<InstanceLimits> {
     user.require_operator()?;
     app.run(move |app| {

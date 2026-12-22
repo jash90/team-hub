@@ -30,6 +30,7 @@ export const exact: Record<string, string> = {
   'The most steps of a run': 'Najwięcej kroków na zlecenie',
   'The number of mails a second': 'Liczba maili na sekundę',
   'The number of invitations a day': 'Liczba zaproszeń na dzień',
+  'The default storage quota in bytes': 'Domyślny limit miejsca na pliki w bajtach',
   // ---- Organizations ----
   'This person is already in this organization': 'Ta osoba już jest w tej organizacji',
   'This invitation is for another account': 'To zaproszenie jest dla innego konta',

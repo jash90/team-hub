@@ -2,9 +2,10 @@
 //!
 //! - for the whole instance, numbers kept in `setting` under `limits:…`: how many agent runs the
 //!   server carries out at once, how many comparisons run at once, what one of the server's agent
-//!   runs may use, whether anybody may register, how many mails a second go out and how many
-//!   invitations an organization sends a day. Each is the environment's value (or the built-in one)
-//!   until the administrator sets it, and again once the administrator gives it back its default;
+//!   runs may use, whether anybody may register, how many mails a second go out, how many
+//!   invitations an organization sends a day and what the files of an organization without a quota
+//!   of its own may take (`services::storage`). Each is the environment's value (or the built-in
+//!   one) until the administrator sets it, and again once the administrator gives it back its default;
 //! - for each organization, kept in `org_setting` under `operator:…`, where its owners' own saves
 //!   never reach: its AI turned off, the providers and models it may use, a ceiling on what it may
 //!   spend in a month, and the modules switched off for it alone.
@@ -25,6 +26,7 @@ use crate::config::Config;
 use crate::db::query_one;
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Snapshot, Target};
+use crate::services::storage::LARGEST_QUOTA;
 
 /// The most tokens one of the server's agent runs may use unless the administrator says otherwise.
 pub const DEFAULT_MAX_RUN_TOKENS: i64 = 400_000;
@@ -62,6 +64,8 @@ pub enum Knob {
     MaxSteps,
     MailPerSecond,
     InvitationsPerDay,
+    /// The storage quota of every organization without one of its own, in bytes.
+    OrgQuota,
 }
 
 impl Knob {
@@ -74,6 +78,7 @@ impl Knob {
             Self::MaxSteps => "limits:max_steps",
             Self::MailPerSecond => "limits:mail_per_second",
             Self::InvitationsPerDay => "limits:invitations_per_day",
+            Self::OrgQuota => "limits:org_quota_bytes",
         }
     }
 
@@ -87,11 +92,13 @@ impl Knob {
             Self::MaxSteps => "The most steps of a run",
             Self::MailPerSecond => "The number of mails a second",
             Self::InvitationsPerDay => "The number of invitations a day",
+            Self::OrgQuota => "The default storage quota in bytes",
         }
     }
 
     /// The range the administrator may set. Slots and comparisons stay within what one machine
-    /// carries (a comparison may take 2 GB of memory); a run's tokens within what a model answers.
+    /// carries (a comparison may take 2 GB of memory); a run's tokens within what a model answers;
+    /// the default quota between 100 MB, room for a few attachments, and the largest quota of all.
     fn range(self) -> (i64, i64) {
         match self {
             Self::ServerAgentRuns => (1, 32),
@@ -101,6 +108,7 @@ impl Knob {
             Self::MaxSteps => (1, 30),
             Self::MailPerSecond => (1, 100),
             Self::InvitationsPerDay => (1, 1000),
+            Self::OrgQuota => (100 << 20, LARGEST_QUOTA),
         }
     }
 
@@ -114,6 +122,7 @@ impl Knob {
             Self::MaxSteps => DEFAULT_MAX_STEPS,
             Self::MailPerSecond => i64::from(config.mail_per_second),
             Self::InvitationsPerDay => DEFAULT_INVITATIONS_PER_DAY,
+            Self::OrgQuota => config.org_quota_bytes,
         }
     }
 }
@@ -211,6 +220,7 @@ pub fn instance(connection: &Connection, config: &Config) -> ApiResult<InstanceL
         max_steps: limit(connection, config, Knob::MaxSteps)?,
         mail_per_second: limit(connection, config, Knob::MailPerSecond)?,
         invitations_per_day: limit(connection, config, Knob::InvitationsPerDay)?,
+        org_quota_bytes: limit(connection, config, Knob::OrgQuota)?,
         registration: registration_set.unwrap_or(config.registration),
         registration_default: config.registration,
         registration_custom: registration_set.is_some(),
@@ -238,6 +248,8 @@ pub struct InstanceLimitsInput {
     #[serde(deserialize_with = "hub_core::double_option")]
     pub invitations_per_day: Option<Option<i64>>,
     #[serde(deserialize_with = "hub_core::double_option")]
+    pub org_quota_bytes: Option<Option<i64>>,
+    #[serde(deserialize_with = "hub_core::double_option")]
     pub registration: Option<Option<bool>>,
 }
 
@@ -252,6 +264,7 @@ pub fn set_instance(connection: &Connection, config: &Config, input: &InstanceLi
         (Knob::MaxSteps, input.max_steps),
         (Knob::MailPerSecond, input.mail_per_second),
         (Knob::InvitationsPerDay, input.invitations_per_day),
+        (Knob::OrgQuota, input.org_quota_bytes),
     ];
 
     for (knob, change) in changes {

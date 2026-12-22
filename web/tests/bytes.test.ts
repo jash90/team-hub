@@ -14,6 +14,7 @@ test('a size is written in the largest unit it fills, with one decimal at most',
   assert.equal(formatBytes(5 * GB), '5 GB');
   assert.equal(formatBytes(2.25 * GB), '2.3 GB');
   assert.equal(formatBytes(3 * 1024 * GB), '3 TB');
+  assert.equal(formatBytes(1.25 * GB, 'en-GB', 2), '1.25 GB', 'a limit reads as it was typed');
   assert.equal(formatBytes(-5), '0 B', 'never below nothing');
 });
 
@@ -27,12 +28,21 @@ test('a field of gigabytes reads a number with a dot or a comma', () => {
   assert.equal(gbToBytes('0.5'), 0.5 * GB);
   assert.equal(gbToBytes('0'), 0);
 
-  for (const refused of ['', '-1', 'five', '1.', '1e3', '2 GB']) {
+  for (const refused of ['', '-1', 'five', '1.', '1e3', '2 GB', '1,000', '1.000']) {
     assert.equal(gbToBytes(refused), null, refused);
   }
 
   assert.equal(bytesToGb(5 * GB), '5');
   assert.equal(bytesToGb(1.5 * GB), '1.5');
+});
+
+test('gigabytes are written with the decimals of the language, and read back as the same bytes', () => {
+  for (const [bytes, english, polish] of [[5 * GB, '5', '5'], [1.5 * GB, '1.5', '1,5'], [0.25 * GB, '0.25', '0,25'], [2048 * GB, '2048', '2048']] as const) {
+    assert.deepEqual([bytesToGb(bytes, 'en-GB'), bytesToGb(bytes, 'pl-PL')], [english, polish]);
+    assert.deepEqual([gbToBytes(english), gbToBytes(polish)], [bytes, bytes]);
+  }
+
+  assert.equal(bytesToGb(5_000_000_000, 'pl-PL'), '4,66', 'at most two decimals');
 });
 
 test('a field of megabytes, and a limit left empty for none of its own', () => {

@@ -4,7 +4,7 @@ import { api, errorMessage } from '../api.ts';
 import type { Lobby } from '../bindings/Lobby.ts';
 import type { User } from '../bindings/User.ts';
 import { Button, ErrorNote, Field, useBusy } from '../components/ui.tsx';
-import { currentLanguage, t } from '../i18n/index.ts';
+import { currentLanguage, formatSize, t } from '../i18n/index.ts';
 import { lobbyScreen } from '../signup.ts';
 import { AuthFrame, ForgotLink } from './auth.tsx';
 
@@ -100,9 +100,12 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
       : t('Your account does not belong to any organization yet. Ask to join one with the code or link its owners gave you.'),
   }[screen];
 
+  const start = waiting ? t('You become its owner, and your requests that wait are withdrawn. It starts empty.') : t('You become its owner. It starts empty.');
+  const room = lobby.orgQuotaBytes === undefined ? '' : ` ${t('It has {size} of room for files.', { size: formatSize(lobby.orgQuotaBytes, 2) })}`;
+
   const foundForm = (
     <form className="form" onSubmit={foundOrganization}>
-      <Field label={t('Found an organization')} hint={waiting ? t('You become its owner, and your requests that wait are withdrawn. It starts empty.') : t('You become its owner. It starts empty.')}>
+      <Field label={t('Found an organization')} hint={start + room}>
         <input className="input" required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} placeholder={t('Organization name')} />
       </Field>
       <Button variant="primary" type="submit" disabled={busy || lobby.needsConfirmation}>
