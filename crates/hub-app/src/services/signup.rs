@@ -343,7 +343,7 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
     if mails && !unreachable(&message.to) {
         if let Err(error) = mail::send(app, &message) {
             // The answer stays the same; a new account asks for the link again once signed in.
-            tracing::warn!("a mail about registering did not go out: {}", error.message);
+            tracing::warn!("a mail about registering did not go out: {}", error.for_log());
         }
     }
 

@@ -6,8 +6,8 @@ import type { MailTroubleCause } from "./MailTroubleCause";
  */
 export type MailTrouble = { cause: MailTroubleCause, 
 /**
- * What Resend answered to the last message, or why it could not be asked. It names no
- * recipient and quotes no message.
+ * What Resend or the SMTP server answered to the last message, or why it could not be asked.
+ * It names no recipient and quotes no message.
  */
 said: string, 
 /**

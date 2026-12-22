@@ -168,12 +168,13 @@ The desktop app is built separately, from `apps/desktop`; see
 | `TEAM_HUB_MIGRATION_COPY` | `on` | Before a start migrates the database, the server copies it into `backups/` in the data directory ([Copies of the database](#copies-of-the-database)). That needs free disk of three times the size of the database (the copy, and the room a change of every table takes), and the disk kept for it (`TEAM_HUB_DISK_RESERVE`) counts as free; without it the start stops before anything changes and says how much is missing. `off` migrates without a copy, for when you make one by other means. |
 | `TEAM_HUB_BACKUPS` | `7` | How many daily copies of the database stay in `backups/` in the data directory, from `0` (none is made, for when your hosting makes them) to `30`; the server does not start with anything else. They take only disk that nothing else needs, see [Copies of the database](#copies-of-the-database). |
 | `TEAM_HUB_MAIL_PER_SECOND` | `5` | How many notification mails the queue sends a second. Resend allows a team 10 requests a second by default; raise it if your Resend plan allows more. |
+| `TEAM_HUB_SMTP_CA` | none | A PEM file with your company's own certificate authority, when it issued the certificate of the SMTP server mail goes through ([E-mail](#e-mail)); in a container, `-v ./company-ca.pem:/ca.pem:ro -e TEAM_HUB_SMTP_CA=/ca.pem`. It counts beside the public authorities, for that server alone. A certificate the SMTP server signed itself works here too, unless it is marked as an authority, as those of a plain `openssl req -x509` are (add `-addext basicConstraints=critical,CA:FALSE`). The server does not start when the file cannot be read or has no certificate in it. |
 | `TEAM_HUB_SERVER_AGENT_RUNS` | `2` | How many agent runs the server carries out at once for the organizations' own keys, never two of one organization. Waiting runs are taken in turn: next is the organization served least recently, so one organization's long run holds up nobody else's. Each run waits mostly on its model provider, so raise it when many organizations queue runs at the same time. |
 | `TEAM_HUB_COMPARISONS` | `2` | How many comparisons of a test scenario's downloaded file with its expected file run at once. Each runs in a child process that may take up to 2 GB of memory, so keep this number times 2 GB well within the memory the server may use, next to the server's own. Comparisons past it wait for a free place. |
 | `TEAM_HUB_CLIENT_IP_HEADER` | none | The header the proxy in front writes the caller's address to, such as `X-Real-IP` (Railway). Limits on signing in and on desktop pairing then count per address. Set it only when the server is reachable through that proxy alone and the proxy overwrites the header, or a caller could choose its own address. Without it a public address of the connection counts; a private one (most likely the proxy) counts for nobody in particular. |
 | `TEAM_HUB_ATLASSIAN_AUTH_URL` | `https://auth.atlassian.com` | Where Atlassian asks for consent and hands out tokens. Only a test or a trial against a stand-in changes it. |
 | `TEAM_HUB_ATLASSIAN_API_URL` | `https://api.atlassian.com` | Where Atlassian lists the sites a token reaches and serves the Jira and Confluence APIs. The same. |
-| `TEAM_HUB_ALLOWED_PRIVATE_HOSTS` | none | Hosts and address ranges on the server's own network that the Jira, Confluence, AI provider and GitHub addresses may lead to, separated by commas, e.g. `jira.corp.local,10.20.0.0/16`. Without it the server refuses such an address when it is saved and refuses every request whose host leads to this machine, a private range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`), a link-local address (`169.254.0.0/16`, where clouds serve their metadata, `fe80::/10`), an unspecified, multicast or reserved address, or the IPv4-mapped form of one. The check runs on the addresses the name leads to at the moment of each request, redirects included, so a name that is later pointed inside is refused too. A host named here may lead to any address; an address or range is allowed whatever name leads to it. An entry that is neither stops the server at start. Only this variable allows them: nothing an organization enters does. These requests never go through a proxy from `HTTPS_PROXY`/`HTTP_PROXY`. A trial against stand-ins on the same machine (the e2e suite's model, `fake_jira`, a stand-in for Atlassian) needs `127.0.0.1,::1`. |
+| `TEAM_HUB_ALLOWED_PRIVATE_HOSTS` | none | Hosts and address ranges on the server's own network that the Jira, Confluence, AI provider and GitHub addresses and the SMTP server ([E-mail](#e-mail)) may lead to, separated by commas, e.g. `jira.corp.local,10.20.0.0/16`. Without it the server refuses such an address when it is saved and refuses every request whose host leads to this machine, a private range (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`), a link-local address (`169.254.0.0/16`, where clouds serve their metadata, `fe80::/10`), an unspecified, multicast or reserved address, or the IPv4-mapped form of one. The check runs on the addresses the name leads to at the moment of each request, redirects included, so a name that is later pointed inside is refused too. A host named here may lead to any address; an address or range is allowed whatever name leads to it. An entry that is neither stops the server at start. Only this variable allows them: nothing an organization enters does. These requests never go through a proxy from `HTTPS_PROXY`/`HTTP_PROXY`. A trial against stand-ins on the same machine (the e2e suite's model, `fake_jira`, a stand-in for Atlassian) needs `127.0.0.1,::1`. |
 
 The instance's administrator overrides `TEAM_HUB_REGISTRATION`, `TEAM_HUB_ORG_QUOTA`, `TEAM_HUB_MAIL_PER_SECOND`, `TEAM_HUB_SERVER_AGENT_RUNS` and `TEAM_HUB_COMPARISONS` in Settings → Limits, without a restart: the value above holds until they set one, and again once they give it its default back. `TEAM_HUB_DISK_RESERVE` is only shown there.
 
@@ -198,6 +199,33 @@ connect it to a service, add a volume mounted at `/data`, a public domain, the v
 `TEAM_HUB_BASE_URL=https://${{RAILWAY_PUBLIC_DOMAIN}}`, `TEAM_HUB_SETUP_TOKEN` and
 `TEAM_HUB_CLIENT_IP_HEADER=X-Real-IP`, and set the service's healthcheck path to `/api/bootstrap`.
 
+### E-mail
+
+Invitations, links to set a password and notifications go out through a [Resend](https://resend.com)
+account, set up in Settings → E-mail, or through an SMTP server, which the instance's administrator
+sets up with `PUT /api/admin/mail` and an API token of their own:
+
+```json
+{
+  "transport": "smtp",
+  "from": "TeamHub <teamhub@example.com>",
+  "smtp": { "host": "smtp.example.com", "port": 587, "security": "starttls", "username": "teamhub", "password": "…" }
+}
+```
+
+`security` is `starttls` (usually port 587), `tls` (465) or `none`. Encryption that was chosen is never
+left out: without it, or with a certificate no known authority vouches for (`TEAM_HUB_SMTP_CA` adds your
+company's own), nothing is sent. `none` is for a server that asks for no sign-in, so without `username`
+and `password`. The password is stored encrypted and never shown; leave it out to keep it, as long as
+the server, the port and the user name stay the same. A server on your internal network has to be named
+in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`. `"transport": "resend"` goes back to Resend, whose key stays stored.
+
+`POST /api/admin/mail/test` sends a mail to whoever asks and answers with what the server said when it did
+not take it. While mail stands still, Settings → E-mail says why and since when, and notifications wait. An
+SMTP server reports a mail it could not deliver to the sender's own mailbox, and TeamHub does not learn of
+it. A mail whose answer was lost on the way is tried again, at most eight times in all and always with
+the same `Message-ID`, so it may come more than once; a daily summary is not tried again.
+
 ### A new password
 
 Whoever forgot their password asks for a new one on the sign-in page (`/forgot`,
@@ -214,8 +242,9 @@ and the last link that went out keeps working.
 An administrator cannot type a password for somebody else, nor change their e-mail address:
 whoever could would be able to sign in as them. On the People page they send a link to set a
 new password instead, which goes to the person's own address and works for 7 days. The mail goes
-through the Resend account set up on the E-mail page, so whoever controls that account can read what
-is sent; give it to nobody you would not give the accounts to. When the instance cannot send
+through the Resend account or the SMTP server set up for the instance ([E-mail](#e-mail)), so
+whoever controls that account or server can read what is sent; give it to nobody you would not give
+the accounts to. When the instance cannot send
 mail, or nobody can sign in, whoever runs the server prints such a link, and `/forgot` names the
 command:
 

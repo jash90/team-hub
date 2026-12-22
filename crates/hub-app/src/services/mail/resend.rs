@@ -83,11 +83,14 @@ pub(super) fn deliver(app: &App, message: &Message, idempotency_key: &str) -> Re
 
     // A key that is not even written as one, such as one pasted with its quotes, gets 400, not 401.
     let key_refused = status == StatusCode::UNAUTHORIZED || says("API key is invalid");
+    // A sender that is not written as one gets 400 or 422, as a wrong recipient does, but it is the
+    // same in every mail.
+    let sender_refused = says("Invalid `from`");
 
-    if key_refused || status == StatusCode::FORBIDDEN {
+    if key_refused || sender_refused || status == StatusCode::FORBIDDEN {
         let cause = if key_refused || name.ends_with("_api_key") {
             MailTroubleCause::Key
-        } else if name == "validation_error" {
+        } else if sender_refused || name == "validation_error" {
             // The sender's domain is not verified, or there is none: then Resend writes only to
             // the owner of its account.
             MailTroubleCause::Sender
@@ -100,11 +103,7 @@ pub(super) fn deliver(app: &App, message: &Message, idempotency_key: &str) -> Re
 
     // Another request with the same key is still being handled: Resend says to try later.
     let again = status.is_server_error() || name == "concurrent_idempotent_requests";
-    let trouble = if says("Invalid `from`") {
-        Some(MailTroubleCause::Sender)
-    } else {
-        (!ABOUT_ONE_MAIL.contains(&status.as_u16())).then_some(MailTroubleCause::Other)
-    };
+    let trouble = (!ABOUT_ONE_MAIL.contains(&status.as_u16())).then_some(MailTroubleCause::Other);
 
     Err(Refusal::Failed { said, again, trouble })
 }

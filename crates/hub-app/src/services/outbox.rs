@@ -1,5 +1,5 @@
 //! Mail about issues (TEAM-69): what each person wants mailed, the queue, and the sender that
-//! works through it at the pace Resend allows. A queued mail keeps the news, not words: it is
+//! works through it at the pace the operator set. A queued mail keeps the news, not words: it is
 //! written when it goes out, in the language the person has then, and only if they still want
 //! it and may still read the issue.
 
@@ -48,7 +48,8 @@ const DIGEST: &str = "digest";
 /// After this many failed tries a mail is given up. Each try uses the row's own idempotency
 /// key, which Resend honours for a day: a try whose answer was lost is not sent again by the
 /// next one. Only a mail held back more than a day after such a try (a long pause of the whole
-/// queue, or a server down that long) could go twice.
+/// queue, or a server down that long) could go twice. An SMTP server keeps no such key: there each
+/// try whose answer was lost may bring the mail once more, under the same Message-ID.
 const MAX_ATTEMPTS: i64 = 8;
 const BACKOFF_MINUTES: [i64; 7] = [1, 5, 15, 60, 180, 360, 720];
 /// How long the sender rests with nothing to send, and after sending is found not set up or
@@ -118,7 +119,7 @@ fn receives(connection: &Connection, user_id: Id) -> ApiResult<bool> {
 }
 
 /// Queues a mail about `issue_id` for `user_id`, in the transaction that made the news: a
-/// Resend that is down cannot hold up the change. Nothing is queued while sending is not set
+/// mail server that is down cannot hold up the change. Nothing is queued while sending is not set
 /// up, for news the person made themselves (the agent's excepted: a runner carries the
 /// requester's own token), or for news they do not want mailed at once.
 pub fn queue(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, news: News) -> ApiResult<()> {
@@ -360,8 +361,8 @@ impl Postman {
     }
 
     /// Sends what is due, at most one second's worth, and says how long to wait before the
-    /// next round. Resend asking to slow down, or sending not being set up, pauses the whole
-    /// queue without counting a try against any mail.
+    /// next round. Resend asking to slow down, an SMTP server that takes no mail at all, or sending
+    /// not being set up pauses the whole queue without counting a try against any mail.
     pub fn round(&self) -> ApiResult<Duration> {
         if let Some(pause) = self.digests((self.clock)())? {
             return Ok(pause);
@@ -407,7 +408,8 @@ impl Postman {
                 Ok(()) => self.finish(queued.id, "sent_at", None, &now)?,
                 // Nothing can go until somebody fixes the settings or the Resend account.
                 Err(Refusal::NotSetUp | Refusal::Account { .. } | Refusal::Broken { .. }) => return Ok(NOT_SET_UP),
-                Err(Refusal::Slow { wait, .. }) => return Ok(wait),
+                Err(Refusal::Slow { wait, .. } | Refusal::Server { wait, .. }) => return Ok(wait),
+                Err(Refusal::NotTaken { said, .. }) => self.failed(&queued, &said, true)?,
                 Err(Refusal::Failed { said, again, .. }) => self.failed(&queued, &said, again)?,
             }
         }
@@ -478,7 +480,7 @@ impl Postman {
 
     /// Sends the daily summaries that are due: once the day's summary time has passed, to each
     /// person who chose one for some kind of news and has not had today's yet. A summary with
-    /// nothing in it is not sent. Resend asking to slow down pauses the queue, as for any mail.
+    /// nothing in it is not sent. What pauses the queue for any mail pauses it here too.
     fn digests(&self, now: DateTime<Utc>) -> ApiResult<Option<Duration>> {
         let at = chrono::NaiveTime::from_hms_opt(DIGEST_TIME.0, DIGEST_TIME.1, 0).expect("a time of day");
         // The time of day is that of the person's first organization, in its time zone (TEAM-55).
@@ -551,10 +553,11 @@ impl Postman {
             match mail::deliver(&self.app, &message, &format!("team-hub-digest-{user_id}-{}", iso(mark))) {
                 Ok(()) => record("sent_at", None)?,
                 Err(Refusal::NotSetUp | Refusal::Account { .. } | Refusal::Broken { .. }) => return Ok(Some(NOT_SET_UP)),
-                Err(Refusal::Slow { wait, .. }) => return Ok(Some(wait)),
-                // Refused for good: today's is given up; tomorrow's is another mail.
-                Err(Refusal::Failed { said, again: false, .. }) => record("sent_at", Some(&said))?,
-                Err(Refusal::Failed { said, again: true, .. }) => record("tried_at", Some(&said))?,
+                Err(Refusal::Slow { wait, .. } | Refusal::Server { wait, .. }) => return Ok(Some(wait)),
+                // Refused for good: today's is given up; tomorrow's is another mail. So is one that may
+                // have arrived: nothing counts the tries of a summary, and each could bring it again.
+                Err(Refusal::Failed { said, again: false, .. } | Refusal::NotTaken { said, lost: true, .. }) => record("sent_at", Some(&said))?,
+                Err(Refusal::Failed { said, again: true, .. } | Refusal::NotTaken { said, lost: false, .. }) => record("tried_at", Some(&said))?,
             }
         }
 

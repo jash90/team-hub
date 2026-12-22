@@ -2,6 +2,7 @@ import { useState } from 'react';
 
 import { api } from '../api.ts';
 import type { MailSettings } from '../bindings/MailSettings.ts';
+import type { MailTransport } from '../bindings/MailTransport.ts';
 import type { MailTrouble } from '../bindings/MailTrouble.ts';
 import { Icon } from '../components/icon.tsx';
 import { Button, ErrorNote, Field, SettingsCard, SkeletonForm, useBusy } from '../components/ui.tsx';
@@ -27,8 +28,12 @@ export function MailCard() {
   return <MailForm settings={settings.data} reload={settings.reload} />;
 }
 
-/** What the administrator can do about mail that stands still, when the cause says it. */
-function adviceFor(cause: MailTrouble['cause']): string | null {
+/** What the administrator can do in Resend about mail that stands still, when the cause says it. */
+function adviceFor(cause: MailTrouble['cause'], transport: MailTransport): string | null {
+  if (transport !== 'resend') {
+    return null;
+  }
+
   switch (cause) {
     case 'key':
       return t('Create a new key in Resend → API Keys, paste it below and save.');
@@ -36,14 +41,15 @@ function adviceFor(cause: MailTrouble['cause']): string | null {
       return t('Verify the sender’s domain in Resend → Domains, or change the sender to an address in a domain verified there.');
     case 'connection':
       return t('Check that the server TeamHub runs on is connected to the internet and that no firewall keeps it from reaching Resend.');
+    case 'encryption':
     case 'other':
       return null;
   }
 }
 
 /** Since when mail stands still, why, and what to do about it. */
-export function TroubleNote({ trouble }: { trouble: MailTrouble }) {
-  const advice = adviceFor(trouble.cause);
+export function TroubleNote({ trouble, transport }: { trouble: MailTrouble; transport: MailTransport }) {
+  const advice = adviceFor(trouble.cause, transport);
 
   return (
     <div className="note note-error" role="alert">
@@ -90,7 +96,7 @@ function MailForm({ settings, reload }: { settings: MailSettings; reload: () => 
           void run(save, t('Saved'));
         }}
       >
-        {settings.trouble && <TroubleNote trouble={settings.trouble} />}
+        {settings.trouble && <TroubleNote trouble={settings.trouble} transport={settings.transport} />}
         <Field label={t('Sender')} hint={t('An address in a domain verified in Resend, with or without a name.')}>
           <input className="input" value={form.from} onChange={(event) => setForm({ ...form, from: event.target.value })} placeholder="TeamHub <hello@example.com>" />
         </Field>

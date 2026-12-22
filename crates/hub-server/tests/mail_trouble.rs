@@ -98,11 +98,20 @@ async fn the_queue_says_why_it_stands_still_until_a_mail_gets_through() {
     postman.round().unwrap();
     assert_eq!(trouble(&mut admin).await, Value::Null);
 
-    // The sender is the same in every mail, so a refusal of it is trouble, unlike one of the recipient.
+    // The sender is the same in every mail, so a refusal of it is trouble, unlike one of the
+    // recipient: the queue waits, and the mail goes once the sender is taken.
     assign(&mut admin, "WEB-7", ola_id).await;
-    resend.answer(422, json!({ "name": "validation_error", "message": "Invalid `from` field" }));
+
+    for status in [400, 422] {
+        resend.answer(status, json!({ "name": "validation_error", "message": "Invalid `from` field" }));
+        assert_eq!(postman.round().unwrap(), Duration::from_secs(300));
+        assert_eq!(trouble(&mut admin).await["cause"], "sender");
+    }
+
+    let asked = resend.count();
     postman.round().unwrap();
-    assert_eq!(trouble(&mut admin).await["cause"], "sender");
+    assert!(resend.count() == asked + 1 && resend.last()["subject"].as_str().unwrap().contains("WEB-7"), "{}", resend.last());
+    assert_eq!(trouble(&mut admin).await, Value::Null);
 
     // So is a server that fails, or an address where something else answers.
     for (status, key) in [(500, "WEB-5"), (404, "WEB-6")] {
@@ -246,6 +255,11 @@ async fn what_is_said_names_no_recipient_quotes_no_mail_and_is_cut() {
         format!("{name}&#X40;{domain}"),
         format!("{name}\\u0040{domain}"),
         format!("\"{name}\"@{domain}"),
+        // As mail servers write addresses, with what their directory knows of the person.
+        format!("<{to}>:"),
+        format!("\"{name} of the \\\"house\\\"\"@{domain}"),
+        format!("\"Bartek Admin\" <{to}>"),
+        format!("\"Bartek Admin\"<{name}%40{domain}>"),
     ] {
         resend.answer(401, json!({ "message": format!("No mail to {written} with this key") }));
         admin.refused(Method::POST, "/api/admin/mail/test", Some(json!({}))).await;
