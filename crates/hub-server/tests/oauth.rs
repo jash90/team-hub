@@ -330,7 +330,7 @@ async fn the_token_endpoint_checks_where_the_code_went_and_for_what() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_app_stops_acting_for_a_person_switched_off_or_taken_out() {
+async fn an_app_stops_acting_for_a_person_suspended_or_taken_out() {
     let (app, router, mut admin) = scene().await;
     let client_id = register(&router, "none").await["client_id"].as_str().unwrap().to_string();
     let (mut mia, mia_id) = admin.member("Mia Member", "mia@example.com").await;
@@ -340,12 +340,15 @@ async fn an_app_stops_acting_for_a_person_switched_off_or_taken_out() {
     let access = tokens["access_token"].as_str().unwrap().to_string();
     assert_eq!(mcp_with(&router, &access, "ping", json!({})).await.0, StatusCode::OK);
 
-    app.db.write(|tx| Ok(tx.execute("UPDATE user SET active = 0 WHERE id = ?1", [mia_id])?)).unwrap();
-    assert_eq!(mcp_with(&router, &access, "ping", json!({})).await.0, StatusCode::UNAUTHORIZED, "switched off");
+    // An app that was let in and has not collected its token yet, too.
+    let waiting = code_for(&router, &mut mia, &client_id).await;
+    admin.post("/api/admin/accounts/suspend", json!({ "email": "mia@example.com", "reason": "Spam" })).await;
+    assert_eq!(mcp_with(&router, &access, "ping", json!({})).await.0, StatusCode::UNAUTHORIZED, "suspended");
+    assert_eq!(exchange(&router, &client_id, &waiting, VERIFIER).await.1["error"], "invalid_grant");
     let refresh = tokens["refresh_token"].as_str().unwrap();
     assert_eq!(form(&router, "/oauth/token", &format!("grant_type=refresh_token&refresh_token={refresh}&client_id={client_id}"), None).await.1["error"], "invalid_grant");
-    app.db.write(|tx| Ok(tx.execute("UPDATE user SET active = 1 WHERE id = ?1", [mia_id])?)).unwrap();
-    assert_eq!(mcp_with(&router, &access, "ping", json!({})).await.0, StatusCode::OK, "back on, the grant is still there");
+    admin.post(&format!("/api/admin/accounts/{mia_id}/restore"), json!({})).await;
+    assert_eq!(mcp_with(&router, &access, "ping", json!({})).await.0, StatusCode::OK, "restored, the grant is still there");
 
     admin.delete(&format!("/api/users/{mia_id}/membership")).await;
     assert_eq!(mcp_with(&router, &access, "ping", json!({})).await.0, StatusCode::UNAUTHORIZED, "taken out of the organization");

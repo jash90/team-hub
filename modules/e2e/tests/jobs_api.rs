@@ -411,6 +411,37 @@ async fn a_runner_claims_the_oldest_job_it_may_run() {
     assert_eq!(dev.refused(Method::GET, "/projects/SEC/jobs", None).await.0, StatusCode::NOT_FOUND);
 }
 
+/// A runner is handed the project's secrets with a job, and the organization's model key with an
+/// exploration: none for a job of somebody who may not act in the organization now. It holds up
+/// nobody else's, and is taken once they are back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_of_somebody_suspended_switched_off_or_gone_waits_for_them_and_holds_up_nobody_elses() {
+    let Hub { app, admin, dev, runner, viewer } = hub().await;
+    let set = |sql: &str| app.db.write(|tx| Ok(tx.execute(sql, [dev.user.id])?)).unwrap();
+    let cloud = json!({ "runnerId": "runner-1", "runnerName": "Cloud runner", "interactive": false });
+    assert_eq!(runner.post("/jobs/claim", cloud.clone()).await, Value::Null, "the runner is there, to be sent jobs by name");
+
+    for (out, back) in [
+        ("UPDATE user SET active = 0 WHERE id = ?1", "UPDATE user SET active = 1 WHERE id = ?1"),
+        ("UPDATE org_member SET active = 0 WHERE user_id = ?1", "UPDATE org_member SET active = 1 WHERE user_id = ?1"),
+        ("DELETE FROM org_member WHERE user_id = ?1", "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (1, ?1, 'member', 1, '2026-12-01')"),
+    ] {
+        let theirs = dev.post("/projects/WEB/jobs", json!({})).await;
+        // One sent to the runner by name waits as well.
+        let sent = dev.post("/projects/WEB/jobs", json!({ "onRunner": "runner-1" })).await;
+        set(out);
+        assert_eq!(runner.post("/jobs/claim", cloud.clone()).await, Value::Null, "{out}");
+        assert_eq!(viewer.get(&format!("/jobs/{}", theirs["id"])).await["job"]["state"], "queued", "{out}");
+
+        let other = admin.post("/projects/WEB/jobs", json!({})).await;
+        assert_eq!(runner.post("/jobs/claim", cloud.clone()).await["job"]["id"], other["id"], "{out}");
+
+        set(back);
+        assert_eq!(runner.post("/jobs/claim", cloud.clone()).await["job"]["id"], sent["id"], "{back}");
+        assert_eq!(runner.post("/jobs/claim", cloud.clone()).await["job"]["id"], theirs["id"], "{back}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claimed_job_runs_reports_and_succeeds_and_only_its_runner_writes_to_it() {
     let hub = hub().await;

@@ -711,6 +711,33 @@ async fn a_request_withdrawn_before_its_mail_went_out_does_not_silence_the_next_
     assert_eq!(scene.resend.count(), before + 2, "nobody was mailed about her, so both owners are now");
 }
 
+/// A person whose account the instance's administrator suspends (TEAM-181) is let in nowhere they had
+/// asked: the owners there, to whom they are a stranger, find what a withdrawn request leaves.
+#[tokio::test(flavor = "multi_thread")]
+async fn suspending_an_account_withdraws_its_requests_and_the_owners_are_not_told_why() {
+    let mut scene = scene().await;
+    let postman = Postman::new(&scene.app, Utc::now);
+    let before = scene.resend.count();
+    let last_event = "SELECT count(*) FROM (SELECT * FROM event WHERE org_id = 2 ORDER BY id DESC LIMIT 1) WHERE kind = 'org.join_requests' AND actor_id = ?1 AND actor_label IS NULL";
+    let request = waiting_request(&mut scene).await;
+
+    scene.admin.post("/api/admin/accounts/suspend", json!({ "email": "rita@one.dev", "reason": "Spam" })).await;
+
+    assert_eq!(scene.olga.get("/api/org/join-requests").await, json!([]));
+    assert_eq!(scene.olga.refused(Method::POST, &format!("/api/org/join-requests/{request}/approve"), Some(json!({ "role": "owner" }))).await, StatusCode::NOT_FOUND);
+    assert_eq!(member(&scene.app, 2, scene.rita_id), None);
+    assert!(notifications(&scene.app, scene.olga_id).is_empty() && notifications(&scene.app, scene.otto_id).is_empty());
+    postman.round().unwrap();
+    assert_eq!(scene.resend.count(), before, "no owner is mailed about it any more");
+    assert_eq!(count(&scene.app, last_event, [scene.rita_id]), 1, "said to be hers");
+
+    // Restored, she asks again.
+    scene.admin.post(&format!("/api/admin/accounts/{}/restore", scene.rita_id), json!({})).await;
+    assert_eq!(scene.olga.get("/api/org/join-requests").await, json!([]));
+    scene.rita.post("/api/login", json!({ "email": "rita@one.dev", "password": "long enough" })).await;
+    waiting_request(&mut scene).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_made_a_member_no_longer_reads_who_asked_to_join() {
     let mut scene = scene().await;

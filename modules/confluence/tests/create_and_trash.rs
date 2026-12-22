@@ -830,3 +830,25 @@ async fn a_sync_under_way_sends_no_more_trashes_or_creates_once_the_organization
     assert_eq!((report["createdRemote"].as_i64(), report["pushed"].as_i64(), report["trashed"].as_i64()), (Some(1), Some(1), Some(0)), "{report}");
     assert_eq!(rows_of(&app, "confluence_create", "DOC"), 0);
 }
+
+/// The same once the account of the owner who runs the sync is suspended (TEAM-181): what goes to
+/// Confluence goes in their name. Another owner syncs the rest.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_under_way_sends_nothing_more_once_the_account_of_whoever_runs_it_is_suspended() {
+    let (app, owner, member, fake) = two_way_space(&[("1", "Home", None, "<p>Welcome.</p>")]).await;
+    create(&member, "Setup", None, "Install it.").await;
+    create(&member, "Draft", None, "Later.").await;
+    let active = |active: bool| app.db.write(|tx| Ok(tx.execute("UPDATE user SET active = ?1 WHERE id = ?2", (active, owner.user.id))?)).unwrap();
+
+    let (arrived, go_on) = fake.hold_next_create();
+    let ((status, answer), ()) = tokio::join!(owner.send(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))), async {
+        arrived.await.expect("the create reaches Confluence");
+        active(false);
+        go_on.send(()).expect("the create goes on");
+    });
+    assert_eq!((status, answer["error"]["message"].as_str()), (StatusCode::CONFLICT, Some("The administrator of this instance suspended the account of whoever started this")), "{answer}");
+    assert_eq!((fake.take_creates().len(), rows_of(&app, "confluence_create", "DOC")), (1, 1), "the first page is recorded, the second waits");
+
+    active(true);
+    assert_eq!(sync(&owner).await["createdRemote"], 1);
+}

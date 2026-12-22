@@ -1032,7 +1032,9 @@ struct Queued {
 
 /// The job this runner takes next, in a project its person may edit (and that it names,
 /// when it names any): one sent to it by name before an older one anybody may take, and
-/// never one sent to another runner.
+/// never one sent to another runner. A job of somebody who has left the organization, is switched
+/// off there, or whom the instance's administrator suspended waits: no runner is given the project's
+/// secrets and the organization's model key for work in their name.
 fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id, Id)>> {
     let queued: Vec<Queued> = query_all(
         tx,
@@ -1042,6 +1044,7 @@ fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id
                 j.model_source, j.on_runner IS ?1, j.requested_by
          FROM e2e_job j JOIN project p ON p.id = j.project_id
          WHERE j.state = 'queued' AND (j.on_runner = ?1 OR (j.on_runner IS NULL AND NOT ?2))
+           AND j.requested_by IN (SELECT m.user_id FROM org_member m JOIN user u ON u.id = m.user_id WHERE m.org_id = p.org_id AND m.active = 1 AND u.active = 1)
          ORDER BY j.on_runner IS NULL, j.id",
         (&runner.id, runner.pinned_only),
         |row| {

@@ -19,7 +19,8 @@ export function People() {
   const [adding, setAdding] = useState(false);
   const [inviting, setInviting] = useState<User | null>(null);
   const [resetting, setResetting] = useState<User | null>(null);
-  const access = useRemote(() => api.get<PersonAccess[]>('/api/admin/access'), []);
+  // Again when the instance's administrator suspends or restores somebody here (TEAM-181).
+  const access = useRemote(() => api.get<PersonAccess[]>('/api/admin/access'), [], (event) => event.kind === 'member.suspension');
   // Invitations sent to addresses: what was typed, until the person accepts and joins.
   const pending = useRemote(() => api.get<PendingInvitation[]>('/api/invitations'), []);
   // Whether invitations can go out; the mail settings themselves are the instance's administrator's.
@@ -75,13 +76,15 @@ export function People() {
             // An account that administers the instance is invited by its administrator alone.
             // Switching somebody off or removing them is this organization's, whoever they are.
             const instances = user.role === 'admin' && !operator;
-            const invitable = own !== undefined && user.id !== me.id && !instances && !(user.active && own.hasPassword);
+            // Nobody here lets a suspended person back in: the instance's administrator restores them.
+            const suspended = own?.suspended ?? false;
+            const invitable = own !== undefined && user.id !== me.id && !instances && !suspended && !(user.active && own.hasPassword);
             // Somebody who signs in now gets a link to set a new password, in their own mailbox.
-            const resettable = own !== undefined && user.id !== me.id && user.active && own.hasPassword;
+            const resettable = own !== undefined && user.id !== me.id && !suspended && user.active && own.hasPassword;
             const pending = invitation?.kind === 'password' ? null : invitation;
 
             return (
-              <tr key={user.id} className={user.active || invitation ? undefined : 'row-muted'}>
+              <tr key={user.id} className={user.active || invitation || suspended ? undefined : 'row-muted'}>
                 <td>
                   <span className="with-avatar">
                     <Avatar user={user} size={26} />
@@ -110,7 +113,7 @@ export function People() {
                   )}
                 </td>
                 <td>
-                  {user.active ? <Tag tone="green">{t('active')}</Tag> : !invitation && <Tag>{t('deactivated')}</Tag>}
+                  {suspended ? <SuspendedTag /> : user.active ? <Tag tone="green">{t('active')}</Tag> : !invitation && <Tag>{t('deactivated')}</Tag>}
                   {invitation && <InvitationTag invitation={invitation} />}
                 </td>
                 <td className="cell-actions">
@@ -127,8 +130,8 @@ export function People() {
                         ? [{ label: invitation ? t('Send password link again') : t('Send password link'), disabled: !ready, onSelect: () => setResetting(user) }]
                         : []),
                       ...(invitation ? [{ label: t('Withdraw'), onSelect: () => void withdraw(user) }] : []),
-                      ...(user.id !== me.id && !pending ? [{ label: user.active ? t('Deactivate') : t('Reactivate'), onSelect: () => void change(user, { active: !user.active }) }] : []),
-                      ...(operator && user.id !== me.id
+                      ...(user.id !== me.id && !pending && !suspended ? [{ label: user.active ? t('Deactivate') : t('Reactivate'), onSelect: () => void change(user, { active: !user.active }) }] : []),
+                      ...(operator && user.id !== me.id && !suspended
                         ? [
                             {
                               label: user.role === 'admin' ? t('Remove instance administrator') : t('Make instance administrator'),
@@ -168,6 +171,16 @@ export function People() {
       )}
       {resetting && <PasswordLinkDialog user={resetting} onClose={() => setResetting(null)} onSent={access.reload} />}
     </SettingsCard>
+  );
+}
+
+/** Somebody whose account the instance's administrator suspended (TEAM-181); why is not told here. */
+export function SuspendedTag() {
+  return (
+    <span className="people-invitation">
+      <Tag tone="red">{t('account suspended')}</Tag>
+      <span className="muted">{t('by the administrator of this instance')}</span>
+    </span>
   );
 }
 

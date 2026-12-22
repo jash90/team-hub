@@ -111,8 +111,8 @@ pub fn is_on(connection: &Connection, project_id: Id) -> ApiResult<bool> {
 }
 
 /// Refuses to go on for a project whose organization's data can only be read by now
-/// (`org_deletion::is_frozen`): asked before each thing sent to Jira, and as what was read from Jira is
-/// written here, since Jira takes a while to answer. What Jira took already is written down all the same.
+/// (`org_deletion::is_frozen`): asked before each thing sent to Jira (`push::refuse_if_over`), and as what
+/// was read from Jira is written here, since Jira takes a while to answer. What Jira took already is written down all the same.
 pub fn refuse_if_frozen(connection: &Connection, project_id: Id) -> ApiResult<()> {
     org_deletion::refuse_if_frozen(connection, project_org(connection, project_id)?)
 }

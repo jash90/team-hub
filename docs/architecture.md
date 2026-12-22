@@ -211,7 +211,8 @@ by person; Settings → Audit log); members cannot, and no organization reads an
 switched for the whole instance is in every organization's log; one the administrator is not in
 reads that the administrator of the instance did it, not which account; so does a storage quota the
 administrator changes, and suspending the organization or restoring it, with the reason
-(`org.suspended`, `org.restored`).
+(`org.suspended`, `org.restored`), or the account of one of its people, without it
+(`member.suspended`, `member.restored`).
 
 ### A suspended organization
 
@@ -239,6 +240,46 @@ cleanup of old data and an archive being made go on.
 
 The first organization of the instance is never suspended. A suspension closes no account: its
 founder can delete the organization and, once it is gone, found another while registration is open.
+Stopping abuse usually takes suspending their account too.
+
+### A suspended account
+
+The instance's operator suspends an account by its exact address, with a reason that only the
+operators read, and restores it (Settings → Organizations, `POST /api/admin/accounts/find` `{ email }`,
+`POST /api/admin/accounts/suspend` `{ email, reason }`, `GET /api/admin/accounts/suspended` and
+`POST /api/admin/accounts/{id}/restore`, in the browser alone;
+`crates/hub-app/src/services/accounts.rs`). Suspended is `user.active = 0`, which every way in asks
+for: the sessions are deleted, the live streams end, and API tokens, the access and refresh tokens of
+connected apps, the agents' endpoint and the person's runners answer 401. Links to set a password and
+to confirm the address are deleted, none is made (`team-hub reset-password` says so), and an
+invitation, which stays the organization's, works for nobody until the account is restored. Signing in
+says "Wrong e-mail or password"; asking for a new password is answered as for any address, and the
+mailbox alone is told that the account is suspended. The address cannot be registered again, also for
+an account that nobody has claimed yet.
+
+Nothing is begun in the person's name meanwhile: no runner and no agent of the server takes their
+queued runs, no runner their test jobs, which wait; their scheduled tasks fail and say why. Of what is
+under way, a run of the server's agent goes back to the queue, an import from Jira ends as failed and a
+push to Confluence sends nothing more, each saying why; a run or a test job that somebody else's runner
+already holds goes on to its end, but what the agent proposes waits for a person even where the project
+trusts it, and the pull request of verified tests is opened by the GitHub App, not with the person's
+GitHub account. In a project whose changes go to Jira because the person switched that on, nobody's
+changes are sent there nor Jira's read, until the account is restored or another owner switches sending
+on again; what was not sent waits, and a new issue still gets its key from Jira. A project only read
+from Jira is read in the name of another owner who imported it or connected the organization to
+Atlassian, and not at all while there is none. Its Jira settings say why in either case. A request of the
+person to join an organization is withdrawn. Restored, the person signs in again, their tokens, apps and
+runners work, and what waited goes on. A password changed in the profile leaves the tokens and apps as
+they are; one set through a link ("Forgot your password?", "Send password link",
+`team-hub reset-password`) ends them, which is what an account somebody else got into needs once it is
+restored.
+
+Every organization the person is one of the people of learns that the operator suspended or restored
+them, by the live event `member.suspension`, on People and in its audit log, and never why. The others
+learn nothing: an invitation to the address is answered as for any, and a request to join reads as
+withdrawn by the person. An organization whose only owner is suspended has none who can sign in; the
+operator is shown which ones before suspending. The operator's own account and another operator's are
+refused.
 
 ### An organization's archive
 
@@ -295,7 +336,9 @@ marked failed when it starts again, and one still being made after a day by the 
 - The instance's operator (its administrator) sees of every organization when it was made, how many
   people it has, and the names and e-mail addresses of its owners and of nobody else in it
   (Settings → Organizations, `GET /api/admin/organizations`), so that there is somebody to write
-  to, and suspends it or restores it there (above). The operator also sees the name and storage use of
+  to, and suspends it or restores it there (above). An account they find by its exact address alone,
+  to suspend it, and see its name and organizations only when it owns one; there is no list of
+  accounts, but for the suspended ones. The operator also sees the name and storage use of
   every organization and sets its quota (Settings → Storage), and the key, name, storage use and limits
   of each of its projects, and limits what costs (Settings → Limits, `services::limits`,
   `/api/admin/limits` and `/api/admin/orgs/{id}/…`):

@@ -4,4 +4,9 @@ import type { Invitation } from "./Invitation";
 /**
  * Whether an account can be signed in to, and the invitation to it.
  */
-export type PersonAccess = { userId: number, hasPassword: boolean, invitation: Invitation | null, };
+export type PersonAccess = { userId: number, hasPassword: boolean, invitation: Invitation | null, 
+/**
+ * The instance's administrator suspended the account (TEAM-181): nobody signs in to it, and only
+ * the administrator lifts it. Never why. Absent from the answer of an older server.
+ */
+suspended: boolean, };

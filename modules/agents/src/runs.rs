@@ -1108,8 +1108,9 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         offered.to_string(),
         format!("r.kind IN ({})", placeholders(wanted.kinds.len())),
         // A run of somebody who has left the organization, or is switched off there, waits for
-        // nobody: no runner works on it in their name, and no shared one with their key.
-        "r.requested_by IN (SELECT m.user_id FROM org_member m WHERE m.org_id = p.org_id AND m.active = 1)".to_string(),
+        // nobody: no runner works on it in their name, and no shared one with their key. Nor on one
+        // of somebody the instance's administrator suspended, until they are restored.
+        "r.requested_by IN (SELECT m.user_id FROM org_member m JOIN user u ON u.id = m.user_id WHERE m.org_id = p.org_id AND m.active = 1 AND u.active = 1)".to_string(),
     ];
     params.push(SqlValue::Text(runner.to_string()));
 
@@ -1511,6 +1512,12 @@ pub fn requeue_interrupted(tx: &Tx) -> ApiResult<usize> {
 /// (`org_deletion::is_frozen`) starts over once the organization works again.
 pub fn requeue_frozen(tx: &Tx, id: Id) -> ApiResult<()> {
     requeue(tx, id, "The organization can only be read now; the run is queued again")
+}
+
+/// A run the server was carrying out when whoever asked for it was suspended
+/// (`services::accounts`) starts over once they are restored.
+pub fn requeue_suspended(tx: &Tx, id: Id) -> ApiResult<()> {
+    requeue(tx, id, "The account of whoever asked for this run is suspended; the run is queued again")
 }
 
 /// The caller's own runners, and other people's that are online (those can take shared runs):

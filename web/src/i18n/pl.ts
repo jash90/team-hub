@@ -724,6 +724,8 @@ export const pl: Record<string, string> = {
   deactivated: 'dezaktywowane',
   Deactivate: 'Dezaktywuj',
   Reactivate: 'Aktywuj ponownie',
+  'account suspended': 'konto zawieszone',
+  'by the administrator of this instance': 'przez administratora tej instancji',
   'Account created': 'Konto utworzone',
   '{email} is invited and joins once they accept': 'Zaproszono {email}; dołączy po przyjęciu zaproszenia',
   'No e-mail goes out, so give {email} this link yourself. Through it they set a password and join; it works once, for 7 days.':
@@ -758,8 +760,8 @@ export const pl: Record<string, string> = {
   Organizations: 'Organizacje',
   'Every organization on this instance, with its owners. In a suspended organization data can only be read: its agents, tests, scheduled tasks, imports and syncs stop, and nobody joins it. Its owners can still download an archive of its data and delete it.':
     'Wszystkie organizacje na tej instancji i ich właściciele. W zawieszonej organizacji dane można tylko przeglądać: jej agenci, testy, zadania z harmonogramu, importy i synchronizacje są zatrzymane i nikt do niej nie dołącza. Właściciele mogą nadal pobrać archiwum jej danych i ją usunąć.',
-  'A founder can delete a suspended organization and, once it is gone, found another one while registration is open. Stopping abuse usually takes suspending their account too, which this version does not do.':
-    'Założyciel może usunąć zawieszoną organizację, a gdy już jej nie będzie, założyć następną, jeśli rejestracja jest otwarta. Żeby powstrzymać nadużycia, zwykle trzeba zawiesić także jego konto, czego ta wersja nie umożliwia.',
+  'A founder can delete a suspended organization and, once it is gone, found another one while registration is open. Stopping abuse usually takes suspending their account too, under Accounts below.':
+    'Założyciel może usunąć zawieszoną organizację, a gdy już jej nie będzie, założyć następną, jeśli rejestracja jest otwarta. Żeby powstrzymać nadużycia, zwykle trzeba zawiesić także jego konto, niżej w sekcji Konta.',
   Owners: 'Właściciele',
   'Suspended since {date}': 'Zawieszona od {date}',
   'founded {date}': 'założona {date}',
@@ -778,6 +780,38 @@ export const pl: Record<string, string> = {
   'The suspension ends, but an owner asked to delete the organization: its data can still only be read, and after {date} it is deleted, unless one of its owners keeps it.':
     'Zawieszenie się skończy, ale jeden z właścicieli poprosił o usunięcie tej organizacji: jej dane nadal będzie można tylko przeglądać, a po {date} zostanie ona usunięta, chyba że któryś z właścicieli ją zachowa.',
   'Organization restored': 'Organizacja została przywrócona',
+  // accounts on the same tab (TEAM-181)
+  Accounts: 'Konta',
+  'Nobody signs in to a suspended account: its sessions end, its API tokens, connected apps and runners stop, and what it asked for waits, until you restore it. What it did in its organizations stays.':
+    'Na zawieszone konto nikt się nie zaloguje: jego sesje się kończą, jego tokeny API, połączone aplikacje i runnery przestają działać, a to, co zleciło, czeka, aż je przywrócisz. To, co zrobiło w swoich organizacjach, zostaje.',
+  'An account is found by its exact address. You see whose it is only when it owns an organization.':
+    'Konto można znaleźć tylko po dokładnym adresie. Czyje jest, widać tylko wtedy, gdy jest właścicielem jakiejś organizacji.',
+  'E-mail address': 'Adres e-mail',
+  Find: 'Znajdź',
+  'No account has this address.': 'Żadne konto nie ma tego adresu.',
+  'Suspended accounts': 'Zawieszone konta',
+  'No account is suspended.': 'Żadne konto nie jest zawieszone.',
+  'Account suspended since {date}': 'Zawieszone od {date}',
+  'account since {date}': 'konto od {date}',
+  'Owns: {names}': 'Właściciel organizacji: {names}',
+  'It administers this instance, so it cannot be suspended. Take that role away under People first.':
+    'To konto administruje tą instancją, więc nie można go zawiesić. Najpierw odbierz mu tę rolę w sekcji Osoby.',
+  'Suspend the account?': 'Zawiesić konto?',
+  'The person is signed out everywhere at once and cannot sign in, and no link sets a password for them. Their API tokens, connected apps and runners stop, their queued runs and test jobs wait, and scheduled tasks that run as them fail. You can restore the account at any time.':
+    'Ta osoba zostanie od razu wszędzie wylogowana i nie będzie mogła się zalogować, a żaden link nie ustawi jej hasła. Jej tokeny API, połączone aplikacje i runnery przestaną działać, jej zlecenia i testy z kolejki będą czekać, a zadania z harmonogramu, które działają w jej imieniu, będą kończyć się błędem. Konto można przywrócić w dowolnej chwili.',
+  'Organizations left without an owner who can sign in: {names}. Their members keep working, but nobody manages them until you restore the account.':
+    'Organizacje, w których nie zostanie żaden właściciel mogący się zalogować: {names}. Ich członkowie pracują dalej, ale do przywrócenia konta nikt nimi nie zarządza.',
+  'If this owner switched on sending a project’s changes to Jira, the project stops exchanging changes with it until you restore the account or another owner switches it on again.':
+    'Jeśli ten właściciel włączył w jakimś projekcie wysyłanie zmian do Jiry, projekt przestanie wymieniać z nią zmiany, dopóki nie przywrócisz konta albo inny właściciel nie włączy wysyłania ponownie.',
+  'Only the administrators of this instance read it. The person’s organizations see that the account is suspended, not why, and so does the person when they ask for a new password.':
+    'Czytają go tylko administratorzy tej instancji. Organizacje tej osoby widzą, że konto jest zawieszone, ale nie dlaczego; tak samo ona sama, gdy poprosi o nowe hasło.',
+  'Account suspended': 'Konto zostało zawieszone',
+  'Restore the account?': 'Przywrócić konto?',
+  'The person can sign in again with the password they had. Their API tokens, connected apps and runners work again, and what waited goes on by itself.':
+    'Ta osoba znów może się zalogować dotychczasowym hasłem. Jej tokeny API, połączone aplikacje i runnery znów działają, a to, co czekało, rusza samo.',
+  'If somebody else got into the account, have the person set a new password right away with “Forgot your password?” on the sign-in page: that revokes the tokens and disconnects the apps. Changing the password in the profile does not.':
+    'Jeśli na konto dostał się ktoś obcy, poproś tę osobę, żeby od razu ustawiła nowe hasło przez „Nie pamiętasz hasła?” na stronie logowania: to unieważnia tokeny i odłącza aplikacje. Zmiana hasła w profilu tego nie robi.',
+  'Account restored': 'Konto zostało przywrócone',
   'Free on disk: unknown. Kept for the database: {reserve}. Default quota: {quota}.':
     'Wolne na dysku: nieznane. Zarezerwowane dla bazy danych: {reserve}. Domyślny limit: {quota}.',
   'Free on disk: {free}. Kept for the database: {reserve}. Default quota: {quota}.':
@@ -847,6 +881,8 @@ export const pl: Record<string, string> = {
   'Switched a person on: {target}': 'Włączono osobę: {target}',
   'Removed from the organization: {target}': 'Usunięto z organizacji: {target}',
   'Left the organization': 'Opuszczono organizację',
+  'Suspended the account: {target}': 'Zawieszono konto: {target}',
+  'Restored the account: {target}': 'Przywrócono konto: {target}',
   'Sent a link to set a new password: {target}': 'Wysłano link do ustawienia nowego hasła: {target}',
   'Withdrew a link to set a new password: {target}': 'Wycofano link do ustawienia nowego hasła: {target}',
   'Sent an invitation: {target}': 'Wysłano zaproszenie: {target}',
@@ -1313,4 +1349,5 @@ export const plPlurals: Record<string, [string, string, string]> = {
   day: ['dzień', 'dni', 'dni'],
   task: ['czynność', 'czynności', 'czynności'],
   person: ['osoba', 'osoby', 'osób'],
+  organization: ['organizacja', 'organizacje', 'organizacji'],
 };

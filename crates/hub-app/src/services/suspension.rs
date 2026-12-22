@@ -41,14 +41,22 @@ pub fn of(connection: &Connection, org_id: Id) -> ApiResult<Option<OrgSuspension
     })
 }
 
-/// Suspends `org_id` for `reason`, 1 to `LONGEST_REASON` characters for its people to read. The
-/// administrator's alone (the caller checks), `actor` being their account.
-pub fn suspend(app: &App, actor: &Actor, org_id: Id, reason: &str) -> ApiResult<()> {
+/// The reason of a suspension, an organization's or an account's (`services::accounts`), as typed:
+/// trimmed, 1 to `LONGEST_REASON` characters.
+pub(super) fn clean_reason(reason: &str) -> ApiResult<&str> {
     let reason = reason.trim();
 
     if reason.is_empty() || reason.chars().count() > LONGEST_REASON {
         return Err(ApiError::bad_request("A suspension needs a reason of 1 to 500 characters"));
     }
+
+    Ok(reason)
+}
+
+/// Suspends `org_id` for `reason`, 1 to `LONGEST_REASON` characters for its people to read. The
+/// administrator's alone (the caller checks), `actor` being their account.
+pub fn suspend(app: &App, actor: &Actor, org_id: Id, reason: &str) -> ApiResult<()> {
+    let reason = clean_reason(reason)?;
 
     if org_id == FIRST_ORG {
         return Err(ApiError::conflict("The first organization of this instance cannot be suspended"));

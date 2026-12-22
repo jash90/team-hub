@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
+import type { InstanceAccount } from '../bindings/InstanceAccount.ts';
 import type { InstanceOrganization } from '../bindings/InstanceOrganization.ts';
 import { FIRST_ORG } from '../components/org-deletion.tsx';
 import { Button, Dialog, ErrorNote, Field, SettingsCard, SkeletonRows, Tag, useBusy } from '../components/ui.tsx';
@@ -26,7 +27,7 @@ export function InstanceOrganizationsTab() {
       lead={t('Every organization on this instance, with its owners. In a suspended organization data can only be read: its agents, tests, scheduled tasks, imports and syncs stop, and nobody joins it. Its owners can still download an archive of its data and delete it.')}
     >
       <p className="muted settings-lead">
-        {t('A founder can delete a suspended organization and, once it is gone, found another one while registration is open. Stopping abuse usually takes suspending their account too, which this version does not do.')}
+        {t('A founder can delete a suspended organization and, once it is gone, found another one while registration is open. Stopping abuse usually takes suspending their account too, under Accounts below.')}
       </p>
       {remote.error && !organizations && <ErrorNote message={remote.error} />}
       {!organizations && !remote.error && <SkeletonRows rows={3} />}
@@ -166,6 +167,222 @@ function RestoreDialog({ organization, onClose, onDone }: { organization: Instan
       <div className="form">
         <strong>{organization.name}</strong>
         <WhatRestoringDoes deleteAfter={organization.deleteAfter} />
+      </div>
+    </Dialog>
+  );
+}
+
+/**
+ * Suspending an account and restoring it (TEAM-181), under the organizations. An account is found by
+ * its exact address, since nobody is shown a list of everybody, and whose it is shows only when it
+ * owns an organization, as in the list above.
+ */
+export function InstanceAccountsCard() {
+  const suspended = useRemote(() => api.get<InstanceAccount[]>('/api/admin/accounts/suspended'), []);
+  const [email, setEmail] = useState('');
+  // `null` when nobody has the address; nothing until it is looked for.
+  const [found, setFound] = useState<InstanceAccount | null | undefined>(undefined);
+  const [asked, setAsked] = useState<InstanceAccount | null>(null);
+  const [busy, run] = useBusy();
+
+  function find(event: FormEvent): void {
+    event.preventDefault();
+
+    void run(async () => setFound(await api.post<InstanceAccount | null>('/api/admin/accounts/find', { email })));
+  }
+
+  function done(): void {
+    setFound(undefined);
+    void suspended.reload();
+  }
+
+  return (
+    <SettingsCard
+      title={t('Accounts')}
+      lead={t('Nobody signs in to a suspended account: its sessions end, its API tokens, connected apps and runners stop, and what it asked for waits, until you restore it. What it did in its organizations stays.')}
+    >
+      <p className="muted settings-lead">{t('An account is found by its exact address. You see whose it is only when it owns an organization.')}</p>
+      <form className="inline-form" onSubmit={find}>
+        <input
+          className="input"
+          type="email"
+          required
+          aria-label={t('E-mail address')}
+          placeholder={t('E-mail address')}
+          value={email}
+          onChange={(event) => {
+            setEmail(event.target.value);
+            setFound(undefined);
+          }}
+        />
+        <Button type="submit" disabled={busy || email.trim() === ''}>
+          {t('Find')}
+        </Button>
+      </form>
+      <div role="status">
+        {found === null && <p className="muted">{t('No account has this address.')}</p>}
+        {found && <AccountsTable accounts={[found]} onAsk={setAsked} />}
+      </div>
+      <h3 className="settings-subhead">{t('Suspended accounts')}</h3>
+      {suspended.error && !suspended.data && <ErrorNote message={suspended.error} />}
+      {!suspended.data && !suspended.error && <SkeletonRows rows={2} />}
+      {suspended.data?.length === 0 && <p className="muted">{t('No account is suspended.')}</p>}
+      {suspended.data && suspended.data.length > 0 && <AccountsTable accounts={suspended.data} onAsk={setAsked} />}
+      {asked && (asked.suspension ? <RestoreAccountDialog account={asked} onClose={() => setAsked(null)} onDone={done} /> : <SuspendAccountDialog account={asked} onClose={() => setAsked(null)} onDone={done} />)}
+    </SettingsCard>
+  );
+}
+
+function AccountsTable({ accounts, onAsk }: { accounts: InstanceAccount[]; onAsk: (account: InstanceAccount) => void }) {
+  return (
+    <table className="table table-plain people-table">
+      <tbody>
+        {accounts.map((account) => (
+          <AccountRow key={account.id} account={account} onAsk={() => onAsk(account)} />
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** One account of the card, with the button that asks to suspend it, or to restore it. */
+export function AccountRow({ account, onAsk }: { account: InstanceAccount; onAsk: () => void }) {
+  const { suspension, owned } = account;
+
+  return (
+    <tr>
+      <td>
+        <strong>{account.email}</strong> {suspension && <Tag tone="red">{t('Account suspended since {date}', { date: formatDate(suspension.suspendedAt) })}</Tag>}
+        <br />
+        <span className="muted">
+          {account.name && <>{account.name} · </>}
+          {t('account since {date}', { date: formatDate(account.createdAt) })} · {countOf(account.organizations, 'organization', 'organizations')}
+        </span>
+        {owned.length > 0 && (
+          <>
+            <br />
+            <span className="muted">{t('Owns: {names}', { names: namesOf(owned) })}</span>
+          </>
+        )}
+        {suspension && (
+          <>
+            <br />
+            <span className="muted">{t('Reason: {reason}', { reason: suspension.reason })}</span>
+          </>
+        )}
+        {account.operator && (
+          <>
+            <br />
+            <span className="muted">{t('It administers this instance, so it cannot be suspended. Take that role away under People first.')}</span>
+          </>
+        )}
+      </td>
+      <td className="cell-actions">
+        {!account.operator && (
+          <Button size="sm" variant={suspension ? 'default' : 'danger'} onClick={onAsk}>
+            {suspension ? t('Restore') : t('Suspend')}
+          </Button>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+const namesOf = (owned: InstanceAccount['owned']): string => owned.map((organization) => organization.name).join(', ');
+
+/** Whose account a dialog is about. */
+function AccountName({ account }: { account: InstanceAccount }) {
+  return (
+    <strong>
+      {account.email}
+      {account.name && ` (${account.name})`}
+    </strong>
+  );
+}
+
+/** What suspending an account leaves behind: the organizations nobody else who can sign in owns. */
+export function LeftWithoutOwner({ owned }: Pick<InstanceAccount, 'owned'>) {
+  const left = owned.filter((organization) => organization.soleOwner);
+
+  if (left.length === 0) {
+    return null;
+  }
+
+  return (
+    <p className="note">
+      <span>{t('Organizations left without an owner who can sign in: {names}. Their members keep working, but nobody manages them until you restore the account.', { names: namesOf(left) })}</span>
+    </p>
+  );
+}
+
+function SuspendAccountDialog({ account, onClose, onDone }: { account: InstanceAccount; onClose: () => void; onDone: () => void }) {
+  const [reason, setReason] = useState('');
+  const [busy, run] = useBusy();
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+
+    void run(async () => {
+      await api.post('/api/admin/accounts/suspend', { email: account.email, reason: reason.trim() });
+      onClose();
+      onDone();
+    }, t('Account suspended'));
+  }
+
+  return (
+    <Dialog
+      title={t('Suspend the account?')}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t('Cancel')}</Button>
+          <Button variant="danger" type="submit" form="suspend-account" disabled={busy || reason.trim() === ''}>
+            {t('Suspend')}
+          </Button>
+        </>
+      }
+    >
+      <form id="suspend-account" className="form" onSubmit={submit}>
+        <AccountName account={account} />
+        <p>{t('The person is signed out everywhere at once and cannot sign in, and no link sets a password for them. Their API tokens, connected apps and runners stop, their queued runs and test jobs wait, and scheduled tasks that run as them fail. You can restore the account at any time.')}</p>
+        {account.owned.length > 0 && <p>{t('If this owner switched on sending a project’s changes to Jira, the project stops exchanging changes with it until you restore the account or another owner switches it on again.')}</p>}
+        <LeftWithoutOwner owned={account.owned} />
+        <Field label={t('Reason')} hint={t('Only the administrators of this instance read it. The person’s organizations see that the account is suspended, not why, and so does the person when they ask for a new password.')}>
+          <textarea className="input" rows={4} required maxLength={LONGEST_REASON} autoFocus value={reason} onChange={(event) => setReason(event.target.value)} />
+        </Field>
+      </form>
+    </Dialog>
+  );
+}
+
+function RestoreAccountDialog({ account, onClose, onDone }: { account: InstanceAccount; onClose: () => void; onDone: () => void }) {
+  const [busy, run] = useBusy();
+
+  function restore(): void {
+    void run(async () => {
+      await api.post(`/api/admin/accounts/${account.id}/restore`);
+      onClose();
+      onDone();
+    }, t('Account restored'));
+  }
+
+  return (
+    <Dialog
+      title={t('Restore the account?')}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t('Cancel')}</Button>
+          <Button variant="primary" disabled={busy} onClick={restore}>
+            {t('Restore')}
+          </Button>
+        </>
+      }
+    >
+      <div className="form">
+        <AccountName account={account} />
+        <p>{t('The person can sign in again with the password they had. Their API tokens, connected apps and runners work again, and what waited goes on by itself.')}</p>
+        <p>{t('If somebody else got into the account, have the person set a new password right away with “Forgot your password?” on the sign-in page: that revokes the tokens and disconnects the apps. Changing the password in the profile does not.')}</p>
       </div>
     </Dialog>
   );

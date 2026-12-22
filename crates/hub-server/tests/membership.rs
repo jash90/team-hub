@@ -396,9 +396,10 @@ async fn an_owner_shares_a_test_runner_but_only_the_instances_administrator_an_a
 
 /// A queued agent run of somebody switched off in the organization, or taken out of it, waits for
 /// nobody: no shared runner takes it, and so none is handed their model key for the organization's
-/// work. Switched on again, theirs is offered as before.
+/// work. Nor does one take a suspended person's. Switched on again, or restored, theirs is offered as
+/// before.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_former_or_switched_off_members_queued_run_is_offered_to_no_runner() {
+async fn a_former_switched_off_or_suspended_members_queued_run_is_offered_to_no_runner() {
     let Scene { app, mut admin, mut bart, bart_id, .. } = scene().await;
     admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Checkout fails" })).await;
     bart.put("/api/me/keys/anthropic_api_key", json!({ "value": "sk-ant-bart-0001" })).await;
@@ -417,8 +418,14 @@ async fn a_former_or_switched_off_members_queued_run_is_offered_to_no_runner() {
     assert_eq!(cloud.post("/api/m/agents/runs/claim", claim.clone()).await, Value::Null);
     assert_eq!(count(&app, queued, bart_id), 2);
 
-    // Switched on, his run is taken (and, naming no repository, ends at once: it left the queue).
+    // Active again, and the account suspended by the instance's administrator (TEAM-181): the same.
     admin.patch(&path, json!({ "active": true })).await;
+    admin.post("/api/admin/accounts/suspend", json!({ "email": "bart@example.com", "reason": "Spam" })).await;
+    assert_eq!(cloud.post("/api/m/agents/runs/claim", claim.clone()).await, Value::Null);
+    assert_eq!(count(&app, queued, bart_id), 2);
+
+    // Restored, his run is taken (and, naming no repository, ends at once: it left the queue).
+    admin.post(&format!("/api/admin/accounts/{bart_id}/restore"), json!({})).await;
     cloud.send(Method::POST, "/api/m/agents/runs/claim", Some(claim.clone())).await;
     assert_eq!(count(&app, queued, bart_id), 1);
 

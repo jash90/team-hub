@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use hub_app::db::{query_all, query_one};
-use hub_app::services::org_deletion;
+use hub_app::services::{accounts, org_deletion};
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::text::truncate;
 use hub_core::Id;
@@ -571,11 +571,19 @@ fn trash_one(client: &Client, source_id: &str) -> Result<(), String> {
     }
 }
 
-/// Nothing more goes to Confluence for an organization that became frozen meanwhile (TEAM-63):
+/// Nothing more goes to Confluence for an organization that became frozen meanwhile (TEAM-63), nor
+/// in the name of `user_id`, who started the push, once their account is suspended (TEAM-181):
 /// checked before each page is sent, created or moved to the trash, so that what Confluence took
 /// already is recorded, as Confluence has it now, and nothing else is sent.
-async fn refuse_if_frozen(app: &App, org_id: Id) -> ApiResult<()> {
-    app.run(move |app| app.read(|connection| org_deletion::refuse_if_frozen(connection, org_id))).await
+async fn refuse_if_over(app: &App, org_id: Id, user_id: Id) -> ApiResult<()> {
+    app.run(move |app| {
+        app.read(|connection| {
+            org_deletion::refuse_if_frozen(connection, org_id)?;
+
+            accounts::refuse_work(connection, user_id)
+        })
+    })
+    .await
 }
 
 /// What a push has to do in one space.
@@ -640,6 +648,7 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
     let client = Arc::new(client);
     let fallback = user.name.clone();
     let actor = user.actor();
+    let user_id = user.id;
     let app = app.clone();
     let excluded = import::excluder(&config);
     let left_out: Arc<LeftOut> = Arc::new(move |page: &RemotePage| kept_out.contains(&page.id) || excluded(page));
@@ -653,7 +662,7 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
 
         // The trash first: a page made here may take the title of one deleted here.
         for request in trashes {
-            refuse_if_frozen(&app, org_id).await?;
+            refuse_if_over(&app, org_id, user_id).await?;
 
             let client = client.clone();
             let source_id = request.source_id.clone();
@@ -691,7 +700,7 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
                 Parent::Under(id) => Some(id),
             };
 
-            refuse_if_frozen(&app, org_id).await?;
+            refuse_if_over(&app, org_id, user_id).await?;
 
             let message = version_message(&page.editors, &fallback);
             let client = client.clone();
@@ -717,7 +726,7 @@ pub async fn push(app: &App, user: &AuthUser, wiki_space_key: &str) -> ApiResult
         }
 
         for (page, locked) in edits {
-            refuse_if_frozen(&app, org_id).await?;
+            refuse_if_over(&app, org_id, user_id).await?;
 
             let message = version_message(&page.editors, &fallback);
             let client = client.clone();

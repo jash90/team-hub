@@ -721,11 +721,17 @@ async fn the_end_of_an_import_with_a_mode_is_refused_once_its_requester_no_longe
     let setup = imported().await;
     let (app, admin) = (&setup.app, setup.admin.user.id);
     let before = ties(app);
+    let no_owner = "Whoever started the import no longer owns the organization";
 
-    for (lost, given_back) in [
-        ("UPDATE org_member SET role = 'member' WHERE user_id = ?1", "UPDATE org_member SET role = 'owner' WHERE user_id = ?1"),
-        ("UPDATE org_member SET active = 0 WHERE user_id = ?1", "UPDATE org_member SET active = 1 WHERE user_id = ?1"),
-        ("UPDATE user SET active = 0 WHERE id = ?1", "UPDATE user SET active = 1 WHERE id = ?1"),
+    for (lost, given_back, said) in [
+        ("UPDATE org_member SET role = 'member' WHERE user_id = ?1", "UPDATE org_member SET role = 'owner' WHERE user_id = ?1", no_owner),
+        ("UPDATE org_member SET active = 0 WHERE user_id = ?1", "UPDATE org_member SET active = 1 WHERE user_id = ?1", no_owner),
+        // The account suspended (TEAM-181): refused before that is looked at, as each page of it is.
+        (
+            "UPDATE user SET active = 0 WHERE id = ?1",
+            "UPDATE user SET active = 1 WHERE id = ?1",
+            "The administrator of this instance suspended the account of whoever started this",
+        ),
     ] {
         sql(&setup, lost, admin);
 
@@ -733,7 +739,7 @@ async fn the_end_of_an_import_with_a_mode_is_refused_once_its_requester_no_longe
             let job = read_through(&setup);
             let jobs = count(app, "SELECT count(*) FROM jira_job");
 
-            assert_eq!(finish(&setup, job, mode).await, Err("Whoever started the import no longer owns the organization".to_string()), "{lost} {mode:?}");
+            assert_eq!(finish(&setup, job, mode).await, Err(said.to_string()), "{lost} {mode:?}");
             assert_eq!(ties(app), before, "{lost} {mode:?}");
             assert_eq!(count(app, "SELECT write_back FROM jira_project"), 0, "{lost} {mode:?}");
             assert_eq!(count(app, "SELECT count(*) FROM jira_job"), jobs, "{lost} {mode:?}");

@@ -11,7 +11,7 @@ use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, change, Target};
 use crate::services::invitations;
-use crate::services::{joining, membership, orgs, signup};
+use crate::services::{accounts, joining, membership, orgs, signup};
 
 const COLUMNS: &str = "id, name, email, role, active, color, github_login";
 /// The same, of a member of an organization, with their role in it; active means active in it too.
@@ -174,8 +174,9 @@ pub(crate) fn create_account(connection: &Connection, name: &str, email: &str) -
 /// never got a password, is in no organization and never was, has no work and no link, and that
 /// no invitation still waiting is for (`?2`, now). The invitation that made it is the only reason
 /// it exists; once that is withdrawn or has expired, the account would only keep the address from
-/// registering or being added afresh.
-pub(crate) const UNCLAIMED: &str = "u.password_hash IS NULL AND u.role = 'member'
+/// registering or being added afresh. A suspended one (`accounts`) keeps it: the suspension would go
+/// with the account, and the address come back without it.
+pub(crate) const UNCLAIMED: &str = "u.password_hash IS NULL AND u.role = 'member' AND u.active = 1
     AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id)
     AND NOT EXISTS (SELECT 1 FROM org_former_member f WHERE f.user_id = u.id)
     AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id)
@@ -278,6 +279,12 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
     // they kept: theirs to give back is the instance administrator's, as an invitation is (`invite`).
     if patch.active == Some(true) && !current.active && current.role == Role::Admin && !caller.is_operator() {
         return Err(ApiError::forbidden("Only the administrator of this instance can do that"));
+    }
+
+    // Only the instance's administrator lifts a suspension, and a suspended account is not made an
+    // administrator of the instance either: none of those is suspended.
+    if patch.active == Some(true) || (changes_role && patch.role == Some(Role::Admin)) {
+        accounts::refuse_if_suspended(tx, id)?;
     }
 
     let demoted = patch.org_role.is_some_and(|role| role != OrgRole::Owner);

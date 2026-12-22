@@ -24,6 +24,8 @@ export const AUDIT_KINDS: Record<AuditKind, string> = {
   'member.activated': 'Switched a person on: {target}',
   'member.removed': 'Removed from the organization: {target}',
   'member.left': 'Left the organization',
+  'member.suspended': 'Suspended the account: {target}',
+  'member.restored': 'Restored the account: {target}',
   'member.password_link_sent': 'Sent a link to set a new password: {target}',
   'member.password_link_withdrawn': 'Withdrew a link to set a new password: {target}',
   'invitation.sent': 'Sent an invitation: {target}',

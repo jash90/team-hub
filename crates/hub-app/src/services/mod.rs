@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod atlassian;
 pub mod audit;
 pub mod backups;

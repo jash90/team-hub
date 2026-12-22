@@ -882,7 +882,13 @@ async fn a_task_never_runs_as_somebody_who_is_gone() {
         failed["lastError"],
         "Ola Lis has been deactivated, and the task runs with their permissions; save the task again to run it as yourself"
     );
-    assert_eq!(scene.probe.names(), Vec::<String>::new(), "the module was not asked either time");
+
+    // The instance's administrator suspended her account (TEAM-181): the same once more.
+    scene.admin.patch(&format!("/api/users/{ola_id}"), json!({ "active": true })).await;
+    scene.admin.post("/api/admin/accounts/suspend", json!({ "email": "ola@example.com", "reason": "Spam" })).await;
+    assert_eq!(run(&mut scene, id).await, "failed");
+    assert!(task(&mut scene.admin, "SEC", id).await["lastError"].as_str().unwrap().starts_with("Ola Lis has been deactivated"));
+    assert_eq!(scene.probe.names(), Vec::<String>::new(), "the module was not asked any of the times");
 
     // Changing its name does not change whose it is; saving its settings does.
     let me = scene.admin.get("/api/bootstrap").await["user"]["id"].clone();

@@ -50,7 +50,16 @@ export const exact: Record<string, string> = {
   'A suspension needs a reason of 1 to 500 characters': 'Zawieszenie wymaga podania powodu, od 1 do 500 znaków',
   'The organization is suspended already': 'Ta organizacja jest już zawieszona',
   'The organization is not suspended': 'Ta organizacja nie jest zawieszona',
-  'Organizations are listed, suspended and restored in the browser, not with an API token': 'Listę organizacji otwiera się w przeglądarce, nie tokenem API; tam też się je zawiesza i przywraca',
+  'Organizations and accounts are looked up, suspended and restored in the browser, not with an API token':
+    'Organizacje i konta przegląda się, zawiesza i przywraca w przeglądarce, nie tokenem API',
+  'The administrator of this instance suspended this account': 'Administrator tej instancji zawiesił to konto',
+  'The administrator of this instance suspended the account of whoever started this': 'Administrator tej instancji zawiesił konto osoby, która to uruchomiła',
+  'You cannot suspend your own account': 'Nie możesz zawiesić własnego konta',
+  'An administrator of this instance is not suspended; take that role away first': 'Administratora tej instancji nie można zawiesić; najpierw odbierz mu tę rolę',
+  'The account is suspended already': 'To konto jest już zawieszone',
+  'The account is not suspended': 'To konto nie jest zawieszone',
+  'This account is suspended: an administrator restores it in Settings → Organizations first':
+    'To konto jest zawieszone: najpierw administrator musi je przywrócić w Ustawienia → Organizacje',
   'The first organization of this instance cannot be deleted': 'Pierwszej organizacji tej instancji nie można usunąć',
   "Type the organization's name to delete it": 'Wpisz nazwę organizacji, aby ją usunąć',
   'The organization is to be deleted already': 'Ta organizacja już ma zostać usunięta',
@@ -169,6 +178,7 @@ export const exact: Record<string, string> = {
   User: 'użytkownik',
   Invitation: 'zaproszenie',
   Organization: 'organizacja',
+  Account: 'konto',
   'Join request': 'prośba o dołączenie',
   Token: 'token',
   Version: 'wersja',
@@ -441,6 +451,7 @@ export const exact: Record<string, string> = {
   'The runner stopped answering; the run is queued again': 'Runner przestał odpowiadać; zlecenie wróciło do kolejki',
   'The server restarted; the run is queued again': 'Serwer został uruchomiony ponownie; zlecenie wróciło do kolejki',
   'The organization can only be read now; the run is queued again': 'Dane organizacji można teraz tylko przeglądać; zlecenie wróciło do kolejki',
+  'The account of whoever asked for this run is suspended; the run is queued again': 'Konto osoby, która zleciła tę pracę, jest zawieszone; zlecenie wróciło do kolejki',
   'a comment': 'komentarz',
   'a change of status': 'zmiana statusu',
   "changes to the issue's fields": 'zmiany w polach zadania',
@@ -557,6 +568,10 @@ export const exact: Record<string, string> = {
     'Ten projekt jest właśnie importowany z Jiry; poczekaj na koniec importu albo go anuluj',
   'Whoever switched on sending changes to Jira no longer owns the organization; switch it on again':
     'Osoba, która włączyła wysyłanie zmian do Jiry, nie jest już właścicielem organizacji; włącz je ponownie',
+  'The account of whoever switched on sending changes to Jira is suspended; it goes on once the account is restored, or another owner switches it on again':
+    'Konto osoby, która włączyła wysyłanie zmian do Jiry, jest zawieszone; wysyłanie ruszy dalej, gdy konto zostanie przywrócone albo inny właściciel włączy je ponownie',
+  'The account of the owner this project is read from Jira for is suspended; it is read again once the account is restored, or another owner imports it':
+    'Konto właściciela, w którego imieniu ten projekt jest odczytywany z Jiry, jest zawieszone; projekt będzie znów odczytywany, gdy konto zostanie przywrócone albo zaimportuje go inny właściciel',
   'Nobody who imported this project from Jira or connected the organization to Atlassian owns it any more; import it again':
     'Nikt, kto zaimportował ten projekt z Jiry albo połączył organizację z Atlassianem, nie jest już jej właścicielem; zaimportuj go ponownie',
   'This project came from a file, so it is not read from Jira': 'Ten projekt pochodzi z pliku, więc nie jest odczytywany z Jiry',
