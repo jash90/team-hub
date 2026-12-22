@@ -288,6 +288,62 @@ async fn opening_and_closing_registration_shows_and_hides_the_page_without_a_res
     }
 }
 
+/// The page as somebody signed out gets it, in English and in Polish, on an instance that shows it
+/// always, with registration open and then closed in Settings, without a restart (TEAM-174).
+async fn pages_open_and_closed(config: Config) -> [[String; 2]; 2] {
+    let router = start(config);
+    let mut owner = Client::new(router.clone());
+    let visitor = Client::new(router);
+    set_up(&mut owner).await;
+    owner.put("/api/admin/limits", json!({ "registration": true })).await;
+    let open = fronts(&visitor).await;
+    owner.put("/api/admin/limits", json!({ "registration": false })).await;
+
+    [open, fronts(&visitor).await]
+}
+
+#[tokio::test]
+async fn the_page_offers_an_account_only_while_one_can_be_made() {
+    for (html, open, closed) in [
+        // Every part between the marks, and nothing around it.
+        (
+            "a <!-- if registration --><a href=\"/register\">Załóż konto</a><!-- end registration --> b\n<!-- if registration -->c<!-- end registration --> d",
+            "a <a href=\"/register\">Załóż konto</a> b\nc d",
+            "a  b\n d",
+        ),
+        // A mark without its pair changes nothing, whichever comes first and whatever follows it.
+        ("a <!-- if registration --> b", "a <!-- if registration --> b", "a <!-- if registration --> b"),
+        ("a <!-- end registration --> b", "a <!-- end registration --> b", "a <!-- end registration --> b"),
+        ("<!-- if registration -->a<!-- end registration --> <!-- if registration --> b", "a <!-- if registration --> b", " <!-- if registration --> b"),
+        ("<!-- if registration -->a <!-- if registration -->b<!-- end registration --> c", "<!-- if registration -->a b c", "<!-- if registration -->a  c"),
+        ("a <!-- end registration --> <!-- if registration -->b<!-- end registration --> c", "a <!-- end registration --> b c", "a <!-- end registration -->  c"),
+    ] {
+        let (config, root) = config(LandingPage::Always, false);
+        std::fs::write(root.join("landing").join("index.html"), html).unwrap();
+        std::fs::write(root.join("landing").join("pl").join("index.html"), html).unwrap();
+
+        // `fronts` checks that the Polish page is kept for a while by anybody in either state, and `/` by nobody.
+        assert_eq!(pages_open_and_closed(config).await, [[open, open], [closed, closed]], "{html}");
+    }
+}
+
+/// The pages of the repository themselves: in the header and among the first actions, an account of
+/// the instance that shows them, in both languages.
+#[tokio::test]
+async fn the_repositorys_own_pages_offer_an_account_in_two_places() {
+    let (mut config, _) = config(LandingPage::Always, false);
+    config.landing_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../landing");
+
+    for (pages, offers) in pages_open_and_closed(config).await.into_iter().zip([2, 0]) {
+        for page in pages {
+            assert!(page.trim_end().ends_with("</html>"));
+            assert_eq!(page.matches("href=\"/register\"").count(), offers);
+            assert_eq!(page.matches("registration -->").count(), 0, "a mark is left in the page");
+            assert_eq!(page.matches("href=\"/login\"").count(), 2, "signing in is always there");
+        }
+    }
+}
+
 /// One program for both ways of running it (TEAM-170), with nothing said of the page: an instance
 /// open to strangers, and a company's own.
 #[tokio::test(flavor = "multi_thread")]

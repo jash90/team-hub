@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>TeamHub — a self-hosted issue tracker tied to the code</title>
+    <title>TeamHub — an issue tracker tied to the code, hosted or on your own server</title>
     <meta
       name="description"
-      content="TeamHub is a self-hosted issue tracker for software teams: the core of Jira, tied to the code and to the knowledge base. It shows where an issue's status and its code disagree."
+      content="TeamHub is an issue tracker for software teams, tied to the code and the knowledge base. Use it at teamhub.pl or run it on your own server. It shows where an issue's status and its code disagree."
     />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)" />
@@ -27,10 +27,10 @@
     <meta property="og:title" content="The issue says Done. The pull request is still open." />
     <meta
       property="og:description"
-      content="TeamHub is a self-hosted issue tracker for software teams: the core of Jira, tied to the code and to the knowledge base."
+      content="TeamHub is an issue tracker for software teams, tied to the code and the knowledge base. Use it at teamhub.pl or run it on your own server."
     />
     <meta property="og:url" content="https://www.teamhub.pl/" />
-    <meta property="og:image" content="https://www.teamhub.pl/landing-assets/og-en.png" />
+    <meta property="og:image" content="https://www.teamhub.pl/landing-assets/og-en-2.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta
@@ -41,9 +41,9 @@
     <meta name="twitter:title" content="The issue says Done. The pull request is still open." />
     <meta
       name="twitter:description"
-      content="TeamHub is a self-hosted issue tracker for software teams: the core of Jira, tied to the code and to the knowledge base."
+      content="TeamHub is an issue tracker for software teams, tied to the code and the knowledge base. Use it at teamhub.pl or run it on your own server."
     />
-    <meta name="twitter:image" content="https://www.teamhub.pl/landing-assets/og-en.png" />
+    <meta name="twitter:image" content="https://www.teamhub.pl/landing-assets/og-en-2.png" />
 
     <link rel="icon" href="landing-assets/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="landing-assets/favicon-32.png" sizes="32x32" type="image/png" />
@@ -56,7 +56,7 @@
       type="font/woff2"
       crossorigin
     />
-    <link rel="stylesheet" href="landing-assets/site.css?v=3" />
+    <link rel="stylesheet" href="landing-assets/site.css?v=4" />
     <script src="landing-assets/site.js?v=2" defer></script>
   </head>
   <body>
@@ -69,11 +69,11 @@
           TeamHub
         </a>
         <nav class="site-nav" aria-label="Sections">
+          <a href="#two-ways">Two ways</a>
           <a href="#code">Code</a>
           <a href="#agents">Agents</a>
-          <a href="#runners">Runners</a>
           <a href="#desktop">Desktop app</a>
-          <a href="#run">Run it</a>
+          <a href="#run">Run your own</a>
           <a href="#not-yet">Not yet</a>
         </nav>
         <div class="site-tools">
@@ -83,6 +83,9 @@
             ><a href="pl/" hreflang="pl" lang="pl" aria-label="Polski">PL</a>
           </p>
           <a class="ext" href="https://github.com/jash90/team-hub">GitHub</a>
+          <!-- if registration -->
+          <a class="signup" href="/register">Create an account</a>
+          <!-- end registration -->
           <a class="signin" href="/login">Sign in</a>
         </div>
       </div>
@@ -91,7 +94,7 @@
     <main id="main">
       <section class="hero">
         <div class="wrap">
-          <p class="kicker">Self-hosted issue tracker</p>
+          <p class="kicker">Issue tracker, hosted at teamhub.pl or on your own server</p>
           <h1>
             <span class="claim">The issue says Done.</span>
             <span>The pull request is still open.</span>
@@ -100,31 +103,38 @@
           <div class="pair hero-top">
             <div>
               <p class="lede">
-                TeamHub is a self-hosted issue tracker for software teams: the core of Jira, tied
-                to the code and to the knowledge base instead of bolted onto them. Where an issue’s
-                status and its code disagree, it says so.
+                TeamHub is an issue tracker for software teams: the core of Jira, tied to the code
+                and to the knowledge base instead of bolted onto them. Where an issue’s status and
+                its code disagree, it says so.
               </p>
               <p class="lede">
-                For developers and team leads who would rather run their own tracker than rent one.
+                Use it at teamhub.pl, where your team has an organization of its own, or run the
+                same program on your own server. The source is open, under the MIT licence.
               </p>
               <div class="actions">
-                <a class="button primary" href="/login"
-                  >Sign in <span class="arrow" aria-hidden="true">→</span></a
+                <!-- if registration -->
+                <a class="button primary" href="/register"
+                  >Create an account <span class="arrow" aria-hidden="true">→</span></a
                 >
-                <a class="button" href="#desktop">Get the desktop app</a>
-                <a class="button" href="#run"
-                  >Self-host it <span class="arrow" aria-hidden="true">↓</span></a
+                <!-- end registration -->
+                <a class="button primary" href="#run"
+                  >Run your own <span class="arrow" aria-hidden="true">↓</span></a
                 >
               </div>
+              <p class="already">
+                Already have an account? <a href="/login">Sign in</a>
+                <span aria-hidden="true">·</span>
+                <a href="#desktop">Get the desktop app</a>
+              </p>
             </div>
             <dl class="facts">
               <div>
-                <dt>Runs as</dt>
-                <dd>one server binary; SQLite in one file</dd>
+                <dt>Where it runs</dt>
+                <dd>at teamhub.pl, or as one container on your server</dd>
               </div>
               <div>
                 <dt>Work in code</dt>
-                <dd>on runners: the desktop app, or a cloud runner the team shares</dd>
+                <dd>on runners: the desktop app, or a container</dd>
               </div>
               <div>
                 <dt>Interface</dt>
@@ -187,10 +197,210 @@
             <p class="lede">
               Projects, issue types, epics and subtasks, configurable workflows, scrum and kanban
               boards with drag and drop, a backlog with sprint planning, releases with release
-              notes, comments with mentions, attachments, links, time tracking, watchers and
-              notifications, a query language, saved filters, bulk changes, an activity feed, and
-              live updates in every open browser.
+              notes, comments with mentions, attachments, links, time tracking, watchers,
+              notifications in the app and by e-mail, a query language, saved filters, bulk changes,
+              an activity feed, and live updates in every open browser.
             </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="chapter" id="two-ways" aria-labelledby="two-ways-title">
+        <div class="wrap">
+          <div class="chapter-head">
+            <p class="kicker"><span class="num">01</span>Two ways to use it</p>
+            <h2 id="two-ways-title">Hosted at teamhub.pl, or on your own server.</h2>
+            <p class="intro">
+              It is the same program either way, built from the same source. What differs is who runs
+              the server, where the data is and what you bring.
+            </p>
+          </div>
+
+          <!-- The same rows in the same order in both columns: nine, which site.css counts. -->
+          <div class="ways">
+            <div class="way">
+              <h3>Hosted at teamhub.pl</h3>
+              <dl class="spec">
+                <div>
+                  <dt>What you get</dt>
+                  <dd>
+                    An organization of your own, separate from everybody else’s: tracker, code,
+                    knowledge base, tests and agents, in the browser and in the desktop app.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Who runs it</dt>
+                  <dd>
+                    We do, the people who make TeamHub: the server, its updates, its backups and its
+                    mail.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Where the data is</dt>
+                  <dd>
+                    In the EU, on a server in the Netherlands (Railway, europe-west4), in one database
+                    with other organizations; each sees only its own. The database and the files are
+                    copied every day, and a daily copy is kept for 6 days. Our administration screens
+                    show an organization’s name, its projects’ names, its storage, limits and use of AI,
+                    and the addresses our mail does not reach, but not its issues or pages. Whoever runs
+                    a server can still reach its disk: if your data rules that out, run your own.
+                    <a href="https://www.teamhub.pl/privacy">Privacy policy</a>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Limits</dt>
+                  <dd>
+                    There are limits on files, invitations and AI, and we set them. An owner of the
+                    organization sees the room for files in Settings → Organization, and a limit on AI,
+                    where there is one, in Settings → AI agents.
+                  </dd>
+                </div>
+                <div>
+                  <dt>What you bring</dt>
+                  <dd>
+                    Only what you want to connect: a model provider’s key for AI, your GitHub
+                    repositories, on which an owner installs our GitHub App, and for Jira or Confluence
+                    an address and an API token.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Runners</dt>
+                  <dd>
+                    We run none for you. Work in code and test runs go to your people’s computers, with
+                    the desktop app, or to a container of your own, which takes the organization’s test
+                    jobs and the agent runs sent to it, on the Anthropic key you give it.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Updates</dt>
+                  <dd>We install them. TeamHub restarts then and can be away for a short while.</dd>
+                </div>
+                <div>
+                  <dt>Cost</dt>
+                  <dd>
+                    Free for now; you pay your model provider yourself. We announce a change of the
+                    terms or the limits by e-mail 30 days ahead.
+                    <a href="https://www.teamhub.pl/terms">Terms</a>
+                  </dd>
+                </div>
+                <div>
+                  <dt>First step</dt>
+                  <dd>
+                    Create an account, confirm your e-mail address and name your organization.
+                  </dd>
+                </div>
+              </dl>
+              <p>
+                <a class="button primary" href="https://www.teamhub.pl/register"
+                  >Create an account on teamhub.pl <span class="arrow" aria-hidden="true">→</span></a
+                >
+              </p>
+            </div>
+            <div class="way">
+              <h3>On your own server</h3>
+              <dl class="spec">
+                <div>
+                  <dt>What you get</dt>
+                  <dd>
+                    The same, for your own organization. Further organizations can be founded on the
+                    server while registration is open.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Who runs it</dt>
+                  <dd>You do: the server, its updates, its backups and its mail.</dd>
+                </div>
+                <div>
+                  <dt>Where the data is</dt>
+                  <dd>
+                    In one directory on your server (the database, the attachments and the key that
+                    encrypts secrets), and in the copies you make of it. Who can reach that disk is up to
+                    you. The server connects to the services you set up: GitHub, Atlassian, a model
+                    provider, Resend for mail.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Limits</dt>
+                  <dd>
+                    You set them, in Settings: the room for files, the AI providers, models and monthly
+                    spending, the invitations a day, and whether anybody may register, which is off until
+                    you turn it on.
+                  </dd>
+                </div>
+                <div>
+                  <dt>What you bring</dt>
+                  <dd>
+                    A machine with Docker and, to reach it from outside, an address with TLS. For mail, a
+                    Resend account; for code, a GitHub App of your own, which you register from Settings;
+                    for Jira or Confluence, an address and an API token, or an Atlassian app of your own;
+                    for AI, a model provider’s key.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Runners</dt>
+                  <dd>
+                    The same two kinds, and one more: a shared runner for the whole organization, which takes
+                    everybody’s agent runs and works on each with the model key of the person who started
+                    it.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Updates</dt>
+                  <dd>
+                    You build the new version and start it on the same data. The database moves to the new
+                    version by itself and not back, so copy the data directory first.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Cost</dt>
+                  <dd>
+                    No licence fee: the source is open, under
+                    <a href="https://github.com/jash90/team-hub/blob/main/LICENSE">MIT</a>. You pay for
+                    your server and your model provider.
+                  </dd>
+                </div>
+                <div>
+                  <dt>First step</dt>
+                  <dd>
+                    Build the image, start it, open the server’s address and create the
+                    administrator’s account.
+                  </dd>
+                </div>
+              </dl>
+              <p>
+                <a class="button primary" href="#run"
+                  >See the commands <span class="arrow" aria-hidden="true">↓</span></a
+                >
+              </p>
+            </div>
+          </div>
+
+          <div class="pair entry" id="organizations">
+            <div class="text">
+              <h3>The same either way</h3>
+            </div>
+            <div class="text">
+              <p>
+                An organization has its own projects, people, keys, repositories and knowledge base,
+                and sees nothing of any other. A person can be in several and switch between them.
+              </p>
+              <p>
+                Owners invite people by their e-mail address or share a join code. The code only asks:
+                an owner lets the person in and picks their role. Changes to people, settings and keys
+                go to an audit log.
+              </p>
+              <p>
+                A new project starts empty, from a template (web application, mobile app, support,
+                marketing) or from Jira.
+              </p>
+              <p>
+                An owner can download an archive of the organization’s data and attachments, without the
+                files of test runs, and can delete the organization. For seven days it can then only be
+                read, and an owner can still keep it; after that it is gone. Backup copies can hold it
+                longer: up to 30 days at teamhub.pl, and on your own server for as long as you keep them.
+                The first organization of a server cannot be deleted.
+              </p>
+            </div>
           </div>
         </div>
       </section>
@@ -198,7 +408,7 @@
       <section class="chapter" id="code" aria-labelledby="code-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">01</span>Code</p>
+            <p class="kicker"><span class="num">02</span>Code</p>
             <h2 id="code-title">Status and code cannot silently disagree.</h2>
             <p class="intro">
               Connect a GitHub repository and the tracker reads what happens there. An issue key in
@@ -244,6 +454,11 @@
                 Branches, commits and pull requests appear on the issue they mention, with the
                 state of the review and of the checks. The command that creates the issue’s branch
                 is one click to copy.
+              </p>
+              <p>
+                A pull request opens in TeamHub too: its description, files, checks and
+                conversation. Comment on it and review it there from your own GitHub account, and
+                merge it.
               </p>
             </div>
             <figure class="shot">
@@ -312,7 +527,7 @@
       <section class="chapter" id="knowledge" aria-labelledby="knowledge-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">02</span>Knowledge and tests</p>
+            <p class="kicker"><span class="num">03</span>Knowledge and tests</p>
             <h2 id="knowledge-title">
               What the team wrote down and what the tests say, on the same issue.
             </h2>
@@ -424,13 +639,34 @@
               </figcaption>
             </figure>
           </div>
+
+          <div class="pair entry" id="explorations">
+            <div class="text">
+              <h3>An agent explores the app</h3>
+            </div>
+            <div class="text">
+              <p>
+                Give an agent a goal, and it works through your app in a browser on a runner. It reports
+                what it found, with the steps that reproduce each finding and a recording. Findings can
+                be made into issues from the report.
+              </p>
+              <p>
+                The steps that worked and the findings can become e2e tests. A runner tries each of them
+                once, and only those that hold go to the repository, as a pull request.
+              </p>
+              <p>
+                Steps can also be kept in the project’s library and put together into scenarios, which
+                run from TeamHub and leave the repository as it is.
+              </p>
+            </div>
+          </div>
         </div>
       </section>
 
       <section class="chapter" id="agents" aria-labelledby="agents-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">03</span>AI agents</p>
+            <p class="kicker"><span class="num">04</span>AI agents</p>
             <h2 id="agents-title">An agent proposes, a person decides.</h2>
           </div>
 
@@ -498,12 +734,14 @@
       <section class="chapter" id="runners" aria-labelledby="runners-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">04</span>Runners and schedule</p>
+            <p class="kicker"><span class="num">05</span>Runners and schedule</p>
             <h2 id="runners-title">Where the work runs, and when.</h2>
             <p class="intro">
               Agent runs in code and test jobs need a repository on disk. The server never does
               either. A runner does: the desktop app on somebody’s computer, using that computer,
-              or the cloud runner, a container next to the server that the whole team shares.
+              or the cloud runner, a container. On your own server one container can work for the
+              whole organization; an organization at teamhub.pl runs
+              <a href="#two-ways">a container of its own</a>.
             </p>
           </div>
 
@@ -576,7 +814,8 @@
                 encrypted at rest, and Settings shows only its last four characters. It leaves the
                 server in one place only: the answer to a shared runner that claims that person’s
                 work. Access to the repository comes with each piece of work, through the GitHub
-                App.
+                App. The container an organization at teamhub.pl runs for itself is not a shared one:
+                it works on the Anthropic key it was started with.
               </p>
               <p class="honest">
                 A runner that takes everybody’s agent runs signs in with an API token of the
@@ -635,7 +874,7 @@
       <section class="band" id="desktop" aria-labelledby="desktop-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">05</span>Desktop app</p>
+            <p class="kicker"><span class="num">06</span>Desktop app</p>
             <h2 id="desktop-title">No push and no pull request without your click.</h2>
             <p class="intro">
               A developer’s cockpit for macOS, Windows and Linux. The issues assigned to you become
@@ -908,7 +1147,7 @@
       <section class="chapter" id="everyday" aria-labelledby="everyday-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">06</span>Search, reports, plans</p>
+            <p class="kicker"><span class="num">07</span>Search, reports, plans</p>
             <h2 id="everyday-title">A query language, reports and a timeline over the same data.</h2>
           </div>
 
@@ -1027,7 +1266,7 @@ drift is not empty                        <span class="c">-- status and code dis
       <section class="chapter" id="modules" aria-labelledby="modules-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">07</span>Modules and import</p>
+            <p class="kicker"><span class="num">08</span>Modules and import</p>
             <h2 id="modules-title">Take what you need. Bring what you have.</h2>
           </div>
 
@@ -1109,7 +1348,7 @@ drift is not empty                        <span class="c">-- status and code dis
       <section class="chapter" id="built" aria-labelledby="built-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">08</span>How it is built</p>
+            <p class="kicker"><span class="num">09</span>How it is built</p>
             <h2 id="built-title">One binary, one data directory.</h2>
           </div>
 
@@ -1189,20 +1428,26 @@ drift is not empty                        <span class="c">-- status and code dis
       <section class="chapter" id="run" aria-labelledby="run-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">09</span>Run it</p>
-            <h2 id="run-title">Three commands, or one container.</h2>
+            <p class="kicker"><span class="num">10</span>Run your own</p>
+            <h2 id="run-title">One container, or three commands.</h2>
           </div>
 
           <div class="pair entry">
             <div class="text">
               <p>
-                Building from source needs Rust (stable) and Node 22; the container needs only
-                Docker.
+                The container needs only Docker; building from source needs Rust (stable) and
+                Node 22. No image is published yet, so you build it from the repository.
               </p>
               <p>
                 Open <code>http://localhost:8080</code>. The first visit creates the administrator
                 account, optionally with example projects, a team and a few weeks of history to
                 look around in.
+              </p>
+              <p>
+                Nobody else can register until you allow it in Settings → Limits, and a visitor gets
+                the sign-in instead of this page. You can invite people by e-mail once sending it is
+                set up in Settings → E-mail, which takes a Resend account. Until then you add each
+                person with an initial password and give it to them yourself.
               </p>
               <p>
                 The server binds to <code>127.0.0.1</code> by default; put a TLS-terminating proxy
@@ -1237,16 +1482,7 @@ drift is not empty                        <span class="c">-- status and code dis
             </div>
             <div>
               <div class="code">
-                <h3 class="code-title">From source, in a clone of the repository</h3>
-                <pre
-                  tabindex="0"
-                  aria-label="Commands to build and run from source"
-                ><code><span class="p">$ </span>cargo build --release
-<span class="p">$ </span>(cd web &amp;&amp; npm install &amp;&amp; npm run build)
-<span class="p">$ </span>./target/release/team-hub</code></pre>
-              </div>
-              <div class="code">
-                <h3 class="code-title">In a container</h3>
+                <h3 class="code-title">In a container, in a clone of the repository</h3>
                 <pre
                   tabindex="0"
                   aria-label="Commands to build and run the container"
@@ -1258,6 +1494,15 @@ drift is not empty                        <span class="c">-- status and code dis
                 The image holds the server and the built interface, listens on all interfaces, and
                 keeps its data in <code>/data</code>. Back up that directory.
               </p>
+              <div class="code">
+                <h3 class="code-title">From source, in a clone of the repository</h3>
+                <pre
+                  tabindex="0"
+                  aria-label="Commands to build and run from source"
+                ><code><span class="p">$ </span>cargo build --release
+<span class="p">$ </span>(cd web &amp;&amp; npm install &amp;&amp; npm run build)
+<span class="p">$ </span>./target/release/team-hub</code></pre>
+              </div>
             </div>
           </div>
         </div>
@@ -1266,15 +1511,16 @@ drift is not empty                        <span class="c">-- status and code dis
       <section class="chapter" id="not-yet" aria-labelledby="not-yet-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">10</span>Not yet</p>
+            <p class="kicker"><span class="num">11</span>Not yet</p>
             <h2 id="not-yet-title">What it does not do yet.</h2>
           </div>
 
           <div class="pair entry">
             <div class="text">
               <p>
-                This list is the README’s, not a roadmap with dates. It is here so that you find
-                out now rather than after you have set it up.
+                This list is the README’s, not a roadmap with dates, and it is the same at
+                teamhub.pl and on your own server. It is here so that you find out now rather than
+                after you have started.
               </p>
             </div>
             <div class="notyet">
