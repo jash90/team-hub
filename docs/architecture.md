@@ -112,6 +112,12 @@ removed), and an organization's archive 7 days after it was ready. A thread of i
 batches of 500 rows, each in a transaction of its own, so it never holds the writing connection
 for long. It logs what it removed. Mail in the outbox goes 30 days after it was sent or given up.
 
+A start that has migrations to run first copies the database into `backups/` under the data
+directory (`crates/hub-app/src/services/backups.rs`; the README's "Copies of the database"). At
+most three copies stay, and the same thread removes each 30 days after it was made. A copy belongs
+to no organization and holds the rows of all, so what was deleted in any of these ways, or with its
+organization, may be in one for up to 30 days more.
+
 ### How much an organization may store
 
 The files people upload count against their organization's storage quota

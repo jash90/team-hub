@@ -28,6 +28,10 @@
 //! the next round, because the organization's row is still there. Files go after the rows naming
 //! them, through a journal written in the same transaction (`org_deletion_file`), so a file is
 //! never left behind for good.
+//!
+//! The copies of the database made before a start migrated it (`services::backups`) are not touched:
+//! one made while the organization was there holds its rows until the copy goes, at most
+//! `backups::KEPT_DAYS` days after it was made.
 
 use std::path::{Component, Path};
 

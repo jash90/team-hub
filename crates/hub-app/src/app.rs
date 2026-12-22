@@ -18,6 +18,7 @@ use crate::db::{now_iso, query_one, Db};
 use crate::error::{ApiError, ApiResult};
 use crate::module::{IssueDraft, IssueTicket, KeySource, Module};
 use crate::schema;
+use crate::services::backups;
 
 /// Who is doing something: a signed-in person, or a system acting under a label.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -228,6 +229,11 @@ fn module_setting(id: &str) -> String {
 impl App {
     pub fn new(config: Config, modules: Vec<Arc<dyn Module>>) -> ApiResult<Self> {
         let db = Db::open(&config.database_path())?;
+        let mut known = vec![("core", schema::MIGRATIONS.len())];
+        known.extend(modules.iter().map(|module| (module.meta().id, module.migrations().len())));
+
+        // Before the first migration of the core and of every module: they are one upgrade.
+        backups::before_migrating(&config, &db, &known)?;
         db.migrate("core", schema::MIGRATIONS)?;
 
         let mut enabled = HashMap::new();
@@ -239,6 +245,8 @@ impl App {
             let stored = db.read(|connection| get_setting::<bool>(connection, &module_setting(meta.id)))?;
             enabled.insert(meta.id.to_string(), stored.unwrap_or(meta.default_enabled));
         }
+
+        backups::migrated(&config);
 
         let (stream, _) = broadcast::channel(256);
 

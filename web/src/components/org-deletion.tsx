@@ -79,7 +79,7 @@ export function DeleteOrganizationCard() {
   return (
     <SettingsCard
       title={t('Delete the organization')}
-      lead={t('Deletes the organization with all its projects, issues, pages, files and settings. For a week its data can only be read and any owner can keep it; then it goes for good. Accounts stay: whoever belongs to no other organization can found or join one.')}
+      lead={t('Deletes the organization with all its projects, issues, pages, files and settings. For a week its data can only be read and any owner can keep it; then it goes for good, and within 30 more days from the copies of the database the server makes before an update. Accounts stay: whoever belongs to no other organization can found or join one.')}
     >
       <Button variant="danger" onClick={() => setAsking(true)}>
         {t('Delete organization')}
@@ -95,7 +95,7 @@ function PendingDeletion({ deletion }: { deletion: OrgDeletion }) {
   return (
     <SettingsCard title={t('Delete the organization')}>
       <p>
-        {t('{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good.', {
+        {t('{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good, and within 30 more days from the copies of the database the server makes before an update.', {
           name: deletion.requestedBy ?? '—',
           date: formatDateTime(deletion.deleteAfter),
         })}
