@@ -57,7 +57,8 @@
         <li>hasło, ale tylko jako skrót, z którego nie da się go odczytać;</li>
         <li>to, czy adres jest potwierdzony i jakie e-maile chcesz dostawać;</li>
         <li>organizacje, do których należysz, Twoje zaproszenia i prośby o dołączenie;</li>
-        <li>login i numer konta na GitHubie, jeśli je połączysz.</li>
+        <li>login i numer konta na GitHubie, jeśli je połączysz;</li>
+        <li>jeśli zawiesimy Twoje konto: kiedy i dlaczego.</li>
       </ul>
 
       <h3>Logowanie i dostęp</h3>
@@ -217,7 +218,7 @@
         <tbody>
           <tr>
             <th scope="row">Konto</th>
-            <td>dopóki nie poprosisz o usunięcie</td>
+            <td>dopóki go nie usuniesz; co wtedy zostaje, opisuje <a href="#deleted">osobny punkt</a></td>
           </tr>
           <tr>
             <th scope="row">Sesja po zalogowaniu</th>
@@ -305,6 +306,35 @@
         co do niej należy. Konta jej członków zostają, także te przeniesione z Jiry.
       </p>
 
+      <h3 id="deleted">Co zostaje po usuniętym koncie</h3>
+      <p>
+        Konto znika od razu, razem z tym, co było tylko Twoje: hasłem, sesjami, tokenami, kluczami, połączonymi aplikacjami i runnerami.
+        Twoje zadania, komentarze i pliki zostają w organizacjach z podpisem „Usunięte konto”. Organizacja, do której nikt inny nie może
+        się zalogować, znika z kontem: dostęp do niej kończy się od razu, a jej dane usuwamy po 7 dniach.
+      </p>
+      <p>Twoja nazwa i adres e-mail zostają jeszcze przez jakiś czas:</p>
+      <ul>
+        <li>w dziennikach zmian Twoich organizacji: do roku;</li>
+        <li>w zapisie kolejnych kroków agentów AI: 90 dni od końca ich pracy;</li>
+        <li>w archiwach organizacji do pobrania: 7 dni;</li>
+        <li>w <a href="#backups">kopiach zapasowych</a>: najwyżej 30 dni;</li>
+        <li>w e-mailach, które już wysłaliśmy.</li>
+      </ul>
+      <p>Na stałe zostają:</p>
+      <ul>
+        <li>to, co ludzie i agenci napisali w treści, na przykład Twoje imię w komentarzu, oraz to, co przyszło z Jiry, Confluence i GitHuba;</li>
+        <li>nazwy Twoich runnerów (często to nazwa komputera) przy pracy, którą wykonały;</li>
+        <li>
+          Twoja wcześniejsza nazwa, jeśli kiedyś była inna, w kilku miejscach, w których nic nie wiąże jej z kontem: w propozycjach
+          agentów, w historii strony z Confluence i w raporcie z importu z Jiry;
+        </li>
+        <li>Twój adres na liście tych, na które nie idą e-maile z powiadomieniami, jeśli poczta z niego wracała albo oznaczono ją jako spam;</li>
+        <li>
+          jeśli konto było zawieszone, skrót jego adresu. Nie da się z niego odczytać adresu, a służy tylko temu, żeby nikt nie założył z tym
+          adresem nowego konta.
+        </li>
+      </ul>
+
       <h3 id="backups">Kopie zapasowe</h3>
       <p>
         Codziennie powstaje kopia dysku serwera i trzymamy ją 6 dni. Przed zmianą budowy bazy robimy dodatkową kopię i trzymamy ją najwyżej
@@ -331,6 +361,11 @@
           bez kluczy. Widzi też listę adresów, na które nie idą e-maile z powiadomieniami. Panel nie pokazuje zadań, stron ani komentarzy.
         </li>
         <li>
+          <strong>Raccoon Software, gdy szuka konta,</strong> musi wpisać jego dokładny adres e-mail. Widzi wtedy, od kiedy konto istnieje
+          i w ilu organizacjach jest, a jego nazwę i nazwy organizacji tylko wtedy, gdy konto jest właścicielem którejś z nich. Listę ma tylko
+          kont zawieszonych.
+        </li>
+        <li>
           <strong>Raccoon Software na serwerze</strong> może technicznie dostać się do dysku, czyli do całej bazy i plików. Sięgamy tam
           tylko wtedy, gdy trzeba naprawić błąd, przywrócić kopię, zatrzymać nadużycie albo spełnić Twoją prośbę. Jeśli zasady Twojej
           firmy na to nie pozwalają, uruchom TeamHub na własnym serwerze.
@@ -355,15 +390,19 @@
       <ul>
         <li>
           <strong>Od razu, w Ustawieniach:</strong> zmienisz nazwę, adres i hasło, wyłączysz e-maile o zadaniach, usuniesz swoje klucze
-          i tokeny, odłączysz GitHuba i aplikacje, wyjdziesz z organizacji.
+          i tokeny, odłączysz GitHuba i aplikacje, wyjdziesz z organizacji, usuniesz konto.
         </li>
         <li>
           <strong>Pisząc do nas:</strong> dostaniesz kopię swoich danych, poprawisz je, ograniczysz ich użycie albo je usuniesz.
         </li>
         <li>
-          <strong>Usunięcie konta.</strong> Nie ma jeszcze na to przycisku, więc napisz do nas z adresu, na który masz konto. Ostatni
-          właściciel organizacji musi najpierw przekazać tę rolę albo usunąć organizację.
-          <mark>[[UZUPEŁNIĆ: w ile dni usuwamy konto i co po nim zostaje w organizacjach]]</mark>
+          <strong>Usunięcie konta.</strong> Zrobisz to w Ustawieniach, na dole strony Profil. Konto znika od razu i nikt go nie przywróci.
+          Ostatni właściciel organizacji, w której są inni ludzie, musi najpierw przekazać tę rolę albo usunąć organizację.
+          <a href="#deleted">Co zostaje po koncie</a>.
+        </li>
+        <li>
+          <strong>Nie możesz się zalogować,</strong> bo konto jest zawieszone albo nie należy już do żadnej organizacji? Napisz do nas z jego
+          adresu, a usuniemy je za Ciebie. <mark>[[UZUPEŁNIĆ: w ile dni usuwamy konto na taką prośbę]]</mark>
         </li>
       </ul>
       <p><mark>[[UZUPEŁNIĆ: pełna lista praw, termin odpowiedzi i organ, do którego można złożyć skargę; decyduje prawnik]]</mark></p>

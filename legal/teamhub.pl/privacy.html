@@ -57,7 +57,8 @@
         <li>your password, but only as a digest it cannot be read back from;</li>
         <li>whether the address is confirmed, and which e-mails you want;</li>
         <li>the organizations you belong to, your invitations and requests to join;</li>
-        <li>your GitHub login and account number, if you link it.</li>
+        <li>your GitHub login and account number, if you link it;</li>
+        <li>if we suspend your account: when and why.</li>
       </ul>
 
       <h3>Signing in and access</h3>
@@ -219,7 +220,7 @@
         <tbody>
           <tr>
             <th scope="row">Account</th>
-            <td>until you ask us to delete it</td>
+            <td>until you delete it; what stays then has <a href="#deleted">a part of its own</a></td>
           </tr>
           <tr>
             <th scope="row">Session after signing in</th>
@@ -307,6 +308,35 @@
         everything that belongs to it. Its members’ accounts stay, those brought from Jira too.
       </p>
 
+      <h3 id="deleted">What stays of a deleted account</h3>
+      <p>
+        The account goes at once, with what was yours alone: the password, sessions, tokens, keys, connected apps and runners. Your issues,
+        comments and files stay in the organizations, signed “Deleted account”. An organization nobody else can sign in to goes with
+        the account: access to it ends at once, and we delete its data after 7 days.
+      </p>
+      <p>Your name and e-mail address stay for some time:</p>
+      <ul>
+        <li>in the audit logs of your organizations: up to a year;</li>
+        <li>in the record of the steps AI agents took: 90 days after their work ends;</li>
+        <li>in the archives of organizations made for download: 7 days;</li>
+        <li>in <a href="#backups">backups</a>: 30 days at most;</li>
+        <li>in e-mails we have already sent.</li>
+      </ul>
+      <p>For good stay:</p>
+      <ul>
+        <li>what people and agents wrote, such as your first name in a comment, and what came from Jira, Confluence and GitHub;</li>
+        <li>the names of your runners (often the name of the computer) on the work they did;</li>
+        <li>
+          the name you had before, if you changed it, in a few places where nothing ties it to the account: in agents’ proposals, in the
+          history of a page from Confluence and in the report of an import from Jira;
+        </li>
+        <li>your address on the list of those that get no notification mail, if mail to it came back or was marked as spam;</li>
+        <li>
+          if the account was suspended, a digest of its address. The address cannot be read back from it, and it only keeps anybody from making
+          a new account with that address.
+        </li>
+      </ul>
+
       <h3 id="backups">Backup copies</h3>
       <p>
         A copy of the server’s disk is made every day and kept for 6 days. Before a change to the structure of the database we make an extra
@@ -335,6 +365,11 @@
           Those pages show no issues, wiki pages or comments.
         </li>
         <li>
+          <strong>Raccoon Software, looking for an account,</strong> has to type its exact e-mail address. It then sees since when the account
+          exists and in how many organizations it is, and its name and the names of organizations only when the account owns one of them. The only
+          list it has is of suspended accounts.
+        </li>
+        <li>
           <strong>Raccoon Software, on the server,</strong> can technically reach the disk, which means the whole database and the files. We go there
           only when we have to fix an error, restore a copy, stop abuse or do what you asked for. If your company’s rules do not allow that,
           run TeamHub on a server of your own.
@@ -361,15 +396,19 @@
       <ul>
         <li>
           <strong>Right away, in Settings:</strong> change your name, address and password, switch off e-mails about issues, delete
-          your keys and tokens, disconnect GitHub and apps, leave an organization.
+          your keys and tokens, disconnect GitHub and apps, leave an organization, delete your account.
         </li>
         <li>
           <strong>By writing to us:</strong> get a copy of your data, have it corrected, have its use limited, or have it deleted.
         </li>
         <li>
-          <strong>Deleting your account.</strong> There is no button for it yet, so write to us from the address your account has. If you are
-          the last owner of an organization, first hand that role over or delete the organization.
-          <mark>[[TO FILL IN: within how many days we delete an account, and what stays of it in organizations]]</mark>
+          <strong>Deleting your account.</strong> You do it in Settings, at the end of the Profile page. The account goes at once and nobody
+          can bring it back. If you are the last owner of an organization with other people in it, first hand that role over or delete the
+          organization. <a href="#deleted">What stays of the account</a>.
+        </li>
+        <li>
+          <strong>You cannot sign in,</strong> because the account is suspended or is in no organization any more? Write to us from its address,
+          and we delete it for you. <mark>[[TO FILL IN: within how many days we delete an account when asked this way]]</mark>
         </li>
       </ul>
       <p><mark>[[TO FILL IN: the full list of rights, the time to answer, and the authority a complaint can be made to; for a lawyer]]</mark></p>
