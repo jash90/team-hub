@@ -1,6 +1,7 @@
 // Signing up (TEAM-64): what the sign-up page, the page of a link to join, the lobby of an account
 // in no organization and the form that adds people show and send in each state (`src/signup.ts`,
-// `src/views/auth.tsx`, `src/views/lobby.tsx`).
+// `src/views/auth.tsx`, `src/views/lobby.tsx`); and the way to a new password from the pages that
+// sign somebody in.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -17,8 +18,8 @@ Object.assign((globalThis as unknown as { window: object }).window, {
 });
 
 const { addPersonMode, joinCode, lobbyScreen, registration, signedOutJoin, signUpStep } = await import('../src/signup.ts');
-const { JoinView, RegisterView } = await import('../src/views/auth.tsx');
-const { ConfirmedNote, LobbyView } = await import('../src/views/lobby.tsx');
+const { ForgotView, JoinView, LoginView, RegisterView } = await import('../src/views/auth.tsx');
+const { ConfirmedNote, ConfirmView, LobbyView } = await import('../src/views/lobby.tsx');
 const { pl } = await import('../src/i18n/pl.ts');
 
 type Lobby = Parameters<typeof lobbyScreen>[0];
@@ -154,6 +155,31 @@ test('a confirmed address tells whether the request to join it registered with w
   assert.match(asked, /If the code you signed up with is right/, 'a typed code as well as one out of a link');
   assert.doesNotMatch(asked, /link you opened/);
   assert.match(render(h(ConfirmedNote, { asked: false })), /found an organization or ask to join one now/);
+});
+
+test('every page that signs somebody in leads to a new password', () => {
+  const pages = [
+    h(LoginView, { onDone: nothing }),
+    h(LoginView, { onDone: nothing, registrationOpen: true }),
+    h(JoinView, { signedIn: null, registrationOpen: false, onSignedIn: nothing }),
+    h(ConfirmView, { signedIn: null, onSignedIn: nothing }),
+  ];
+
+  for (const page of pages) {
+    assert.match(render(page), /Forgot your password\?/);
+  }
+});
+
+test('the page of a forgotten password asks for the address, or names the command where no mail goes', () => {
+  const asks = render(h(ForgotView, { mailReady: true }));
+  assert.match(asks, /type="email"/);
+  assert.match(asks, /Mail me the link/);
+  assert.doesNotMatch(asks, /reset-password/);
+
+  const without = render(h(ForgotView, { mailReady: false }));
+  assert.match(without, /sends no e-mail/);
+  assert.match(without, /team-hub reset-password &lt;e-mail&gt;/);
+  assert.doesNotMatch(without, /<form/, 'nothing to send');
 });
 
 test('every phrase of the sign-up screens has its Polish', () => {

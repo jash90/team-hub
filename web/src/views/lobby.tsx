@@ -6,7 +6,7 @@ import type { User } from '../bindings/User.ts';
 import { Button, ErrorNote, Field, useBusy } from '../components/ui.tsx';
 import { currentLanguage, t } from '../i18n/index.ts';
 import { lobbyScreen } from '../signup.ts';
-import { AuthFrame } from './auth.tsx';
+import { AuthFrame, ForgotLink } from './auth.tsx';
 
 /** How often a page waiting on a request to join asks whether an owner has answered. */
 const WAITING_POLL_MS = 30_000;
@@ -272,6 +272,7 @@ export function ConfirmView({ signedIn, onSignedIn }: { signedIn: User | null; o
             {t('Sign in')}
           </Button>
         </form>
+        <ForgotLink />
       </AuthFrame>
     );
   }

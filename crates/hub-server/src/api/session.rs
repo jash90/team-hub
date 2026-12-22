@@ -1,5 +1,5 @@
-//! Signing in and out, the first-run setup, registration and confirming an address, and the
-//! caller's API tokens.
+//! Signing in and out, the first-run setup, registration and confirming an address, asking for a
+//! new password, and the caller's API tokens.
 
 use axum::extract::{Path, State};
 use axum::http::header::SET_COOKIE;
@@ -12,7 +12,7 @@ use hub_app::client::ClientIp;
 use hub_app::services::orgs::{self, OrgRole, FIRST_ORG};
 use hub_app::services::signup::{self, Registered, Registration};
 use hub_app::services::users::NewUser;
-use hub_app::services::{joining, limits, notifications, projects, users};
+use hub_app::services::{invitations, joining, limits, mail, notifications, projects, users};
 use hub_app::{seed, ApiError, ApiResult, App, AuthUser};
 use hub_core::{ApiToken, Bootstrap, DemoLanguage, Id, Legal, Lobby, Role, User};
 use serde::Deserialize;
@@ -27,6 +27,7 @@ pub fn routes() -> Router<App> {
         .route("/register", post(register))
         .route("/confirm-address", post(confirm_address))
         .route("/me/confirm-address", post(request_confirmation))
+        .route("/password-reset", post(request_password_reset))
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/me/tokens", get(list_tokens).post(create_token))
@@ -62,6 +63,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 setup_required,
                 setup_token_required: setup_required && app.config.setup_token.is_some(),
                 registration_open: limits::registration(connection, &app.config)? && !setup_required,
+                mail_ready: mail::ready(connection)?,
                 legal: Legal {
                     terms: app.config.legal.terms.is_some(),
                     privacy: app.config.legal.privacy.is_some(),
@@ -246,6 +248,42 @@ async fn request_confirmation(State(app): State<App>, caller: Account, client: C
     let sent = app.run(move |app| signup::request_confirmation(app, caller.id(), &request.language, &client)).await?;
 
     Ok(Json(json!({ "sent": sent })))
+}
+
+#[derive(Deserialize)]
+struct PasswordResetRequest {
+    email: String,
+    /// The language of the mail: "pl", or English.
+    #[serde(default)]
+    language: String,
+}
+
+/// Somebody who forgot their password asks for a way back in, with the address of their account
+/// (`invitations::forgotten_password`). The answer is the same whoever the address belongs to, or
+/// nobody, and it does not wait for the lookup or the mail, so its time tells nothing either. A
+/// session is not asked for, nor in the way when the browser still holds one that has ended.
+///
+/// Without mail nothing could reach the person: refused, and whoever runs the server prints them a
+/// link (`team-hub reset-password`).
+async fn request_password_reset(State(app): State<App>, client: ClientIp, Json(request): Json<PasswordResetRequest>) -> Reply<Value> {
+    if !app.read(mail::ready)? {
+        return Err(ApiError::new(
+            axum::http::StatusCode::CONFLICT,
+            "no_mail",
+            "This instance sends no e-mail; ask whoever runs the server for a link to set a new password",
+        ));
+    }
+
+    let email = users::clean_email(&request.email)?;
+    app.signup_limits.count_password_reset(&client)?;
+
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = invitations::forgotten_password(&app, &email, &request.language) {
+            tracing::warn!("a mail about a new password did not go out: {}", error.message);
+        }
+    });
+
+    Ok(OK)
 }
 
 #[derive(Deserialize)]

@@ -72,6 +72,15 @@ const CONFIRMATIONS_SHARED: u32 = 60;
 /// Mails registering sends one recipient per hour, whoever registers with their address and from
 /// wherever: more are not sent, and the answer stays the same.
 const REGISTRATION_MAILS_PER_RECIPIENT: u32 = 3;
+/// Links to set a new password asked for on the sign-in page from one address that is the caller's
+/// own, per hour, whichever addresses they are for.
+const PASSWORD_RESETS_PER_ADDRESS: u32 = 10;
+/// The same per hour from callers without an address of their own, together.
+const PASSWORD_RESETS_SHARED: u32 = 60;
+/// Mails asking for a new password sends one recipient per hour, whoever asks. Counted apart from
+/// the mails of registering (`REGISTRATION_MAILS_PER_RECIPIENT`): those bring a member no link, so
+/// a stranger who uses them up would otherwise keep the person from getting one.
+const PASSWORD_RESET_MAILS_PER_RECIPIENT: u32 = 3;
 /// Changes of one account's own address, per hour: each answer tells whether another account has
 /// the address typed, as an answer to registering does not.
 const ADDRESS_CHANGES_PER_ACCOUNT: u32 = 10;
@@ -94,6 +103,9 @@ pub struct SignupLimits {
     confirmations_from_address: Limiter,
     confirmations_shared: Limiter,
     registration_mails: Limiter,
+    password_resets: Limiter,
+    password_resets_shared: Limiter,
+    password_reset_mails: Limiter,
     address_changes: Limiter,
     address_changes_from_address: Limiter,
     address_changes_shared: Limiter,
@@ -110,6 +122,9 @@ impl Default for SignupLimits {
             confirmations_from_address: Limiter::new(CONFIRMATIONS_PER_ADDRESS, HOUR, LIMITED_KEYS),
             confirmations_shared: Limiter::new(CONFIRMATIONS_SHARED, HOUR, 1),
             registration_mails: Limiter::new(REGISTRATION_MAILS_PER_RECIPIENT, HOUR, LIMITED_KEYS),
+            password_resets: Limiter::new(PASSWORD_RESETS_PER_ADDRESS, HOUR, LIMITED_KEYS),
+            password_resets_shared: Limiter::new(PASSWORD_RESETS_SHARED, HOUR, 1),
+            password_reset_mails: Limiter::new(PASSWORD_RESET_MAILS_PER_RECIPIENT, HOUR, LIMITED_KEYS),
             address_changes: Limiter::new(ADDRESS_CHANGES_PER_ACCOUNT, HOUR, LIMITED_KEYS),
             address_changes_from_address: Limiter::new(ADDRESS_CHANGES_PER_ADDRESS, HOUR, LIMITED_KEYS),
             address_changes_shared: Limiter::new(ADDRESS_CHANGES_SHARED, HOUR, 1),
@@ -186,7 +201,22 @@ impl SignupLimits {
             };
 
         if !allowed {
-            return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_links", "Too many links were sent; try again in an hour"));
+            return Err(too_many_links());
+        }
+
+        Ok(())
+    }
+
+    /// Counts a link to set a new password asked for from `client`, before anybody looks whether
+    /// the address it is for has an account: the refusal is the same for every address.
+    pub fn count_password_reset(&self, client: &ClientIp) -> ApiResult<()> {
+        let allowed = match client.own() {
+            Some(address) => self.password_resets.hit(&address.to_string()),
+            None => self.password_resets_shared.hit(""),
+        };
+
+        if !allowed {
+            return Err(too_many_links());
         }
 
         Ok(())
@@ -197,6 +227,16 @@ impl SignupLimits {
     fn may_mail_on_registration(&self, email: &str) -> bool {
         self.registration_mails.hit(&email.to_lowercase())
     }
+
+    /// Counts a mail about to go to `email` because a new password was asked for with it; false
+    /// once that address has had its share within the hour, and the mail is not sent.
+    pub(crate) fn may_mail_password_reset(&self, email: &str) -> bool {
+        self.password_reset_mails.hit(&email.to_lowercase())
+    }
+}
+
+fn too_many_links() -> ApiError {
+    ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too_many_links", "Too many links were sent; try again in an hour")
 }
 
 /// Refuses an account to somebody who has not accepted the terms of whoever runs the instance
@@ -276,7 +316,9 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
             let id: Id = tx.query_row("SELECT id FROM user WHERE email = ?1", [&email], |row| row.get(0))?;
 
             if mails && membership::is_newcomer(tx, id)? {
-                return Ok(Made::Newcomer(invitations::newcomer_password_link(app, tx, id, &email)?));
+                let inviter = invitations::mailed_invitation(tx, &email, Some(id))?;
+
+                return Ok(Made::Newcomer(invitations::newcomer_password_link(app, tx, id, &email)?, inviter));
             }
 
             return Ok(Made::Taken);
@@ -291,11 +333,11 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
         Ok(Made::New(user, link, expires))
     })?;
     let polish = input.language == "pl";
-    let login = format!("{}/login", app.config.base_url.trim_end_matches('/'));
+    let forgot = format!("{}/forgot", app.config.base_url.trim_end_matches('/'));
     let message = match made {
         Made::New(user, link, expires) => confirmation_message(&user.name, &user.email, &link, &expires, polish),
-        Made::Newcomer((link, expires)) => exists_message(&email, &login, Some((&link, &expires)), polish),
-        Made::Taken => exists_message(&email, &login, None, polish),
+        Made::Newcomer((link, expires), inviter) => exists_message(&email, &forgot, Some((&link, &expires)), inviter.as_deref(), polish),
+        Made::Taken => exists_message(&email, &forgot, None, None, polish),
     };
 
     if mails && !unreachable(&message.to) {
@@ -309,11 +351,11 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
 }
 
 /// What registering with mail found: a new account with the link that confirms its address, an
-/// address in use by a newcomer, with a link to set a new password and when it stops working, or
-/// one in use by anybody else.
+/// address in use by a newcomer, with a link to set a new password and when it stops working, and
+/// the organization whose invitation waits for them, or one in use by anybody else.
 enum Made {
     New(User, String, String),
-    Newcomer((String, String)),
+    Newcomer((String, String), Option<String>),
     Taken,
 }
 
@@ -622,17 +664,25 @@ fn confirmation_message(name: &str, email: &str, link: &str, expires: &str, poli
 }
 
 /// The mail to an address in use. A newcomer's account comes with a link to set a new password
-/// (`reset`, with when it stops working): no owner of an organization can send them one.
-fn exists_message(email: &str, login: &str, reset: Option<(&str, &str)>, polish: bool) -> Message {
+/// (`reset`, with when it stops working): no owner of an organization can send them one. It names
+/// the organization whose invitation waits for them (`inviter`). Anybody else is led to the page that
+/// mails one to who can sign in, and tells the others what lets them in (`forgot`,
+/// `invitations::forgotten_password`).
+fn exists_message(email: &str, forgot: &str, reset: Option<(&str, &str)>, inviter: Option<&str>, polish: bool) -> Message {
+    let invitation = inviter.map(|organization| invitations::invitation_line(organization, polish));
+
     match (reset, polish) {
         (Some((link, expires)), true) => compose(
             email,
             "Masz już konto w TeamHub".to_string(),
             "Cześć!".to_string(),
-            vec![
+            [
                 "Ktoś, zapewne Ty, próbował założyć konto w TeamHub z tym adresem. Masz już konto z tym adresem: zaloguj się nim.".to_string(),
                 "Jeśli nie pamiętasz hasła, ustaw nowe przyciskiem poniżej.".to_string(),
-            ],
+            ]
+            .into_iter()
+            .chain(invitation)
+            .collect(),
             "Ustaw nowe hasło",
             format!("Link działa do {expires} (UTC) i tylko raz. Jeśli to nie Ty, nic nie rób: nikt nie założył nowego konta, a hasło zostaje, jakie było."),
             link,
@@ -641,10 +691,13 @@ fn exists_message(email: &str, login: &str, reset: Option<(&str, &str)>, polish:
             email,
             "You already have a TeamHub account".to_string(),
             "Hello,".to_string(),
-            vec![
+            [
                 "Somebody, probably you, tried to create a TeamHub account with this address. You already have an account with it: sign in with that one.".to_string(),
                 "If you do not remember the password, set a new one with the button below.".to_string(),
-            ],
+            ]
+            .into_iter()
+            .chain(invitation)
+            .collect(),
             "Set a new password",
             format!("The link works until {expires} (UTC), and once. If it was not you, do nothing: no new account was made, and the password stays as it was."),
             link,
@@ -655,11 +708,11 @@ fn exists_message(email: &str, login: &str, reset: Option<(&str, &str)>, polish:
             "Cześć!".to_string(),
             vec![
                 "Ktoś, zapewne Ty, próbował założyć konto w TeamHub z tym adresem. Konto z tym adresem już istnieje, więc nowe nie powstało.".to_string(),
-                "Zaloguj się nim, jeśli możesz. Jeśli nie, poproś osobę, która Cię zaprosiła, albo administratora tego TeamHub o link do ustawienia hasła.".to_string(),
+                "Zaloguj się nim, jeśli możesz. Jeśli nie pamiętasz hasła, poproś o nowe przyciskiem poniżej.".to_string(),
             ],
-            "Zaloguj się",
+            "Poproś o nowe hasło",
             "Jeśli to nie Ty, nic nie rób: nikt nie założył nowego konta.".to_string(),
-            login,
+            forgot,
         ),
         (None, false) => compose(
             email,
@@ -667,11 +720,11 @@ fn exists_message(email: &str, login: &str, reset: Option<(&str, &str)>, polish:
             "Hello,".to_string(),
             vec![
                 "Somebody, probably you, tried to create a TeamHub account with this address. An account with it exists already, so no new one was made.".to_string(),
-                "Sign in with it if you can. If you cannot, ask whoever invited you, or whoever runs this TeamHub, for a link to set a password.".to_string(),
+                "Sign in with it if you can. If you do not remember the password, ask for a new one with the button below.".to_string(),
             ],
-            "Sign in",
+            "Ask for a new password",
             "If it was not you, do nothing: no new account was made.".to_string(),
-            login,
+            forgot,
         ),
     }
 }
@@ -752,5 +805,29 @@ mod tests {
         assert!((0..REGISTRATION_MAILS_PER_RECIPIENT).all(|_| limits.may_mail_on_registration("anna@corp.dev")));
         assert!(!limits.may_mail_on_registration("ANNA@corp.dev"), "counted whatever the case");
         assert!(limits.may_mail_on_registration("ben@corp.dev"));
+    }
+
+    #[test]
+    fn one_address_asks_for_ten_new_passwords_an_hour() {
+        let limits = SignupLimits::default();
+        let address = from("203.0.113.45");
+
+        assert!((0..PASSWORD_RESETS_PER_ADDRESS).all(|_| limits.count_password_reset(&address).is_ok()));
+        assert_eq!(limits.count_password_reset(&address).unwrap_err().code, "too_many_links");
+        assert!(limits.count_password_reset(&from("198.51.100.45")).is_ok(), "another address is counted on its own");
+
+        let shared = ClientIp::default();
+        assert!((0..PASSWORD_RESETS_SHARED).all(|_| limits.count_password_reset(&shared).is_ok()));
+        assert!(limits.count_password_reset(&shared).is_err(), "callers without an address of their own share one count");
+    }
+
+    #[test]
+    fn the_mails_of_registering_use_up_none_of_the_mails_with_a_new_password() {
+        let limits = SignupLimits::default();
+
+        assert!((0..10).filter(|_| limits.may_mail_on_registration("anna@corp.dev")).count() == REGISTRATION_MAILS_PER_RECIPIENT as usize);
+        assert!((0..PASSWORD_RESET_MAILS_PER_RECIPIENT).all(|_| limits.may_mail_password_reset("anna@corp.dev")));
+        assert!(!limits.may_mail_password_reset("ANNA@corp.dev"), "counted whatever the case");
+        assert!(limits.may_mail_password_reset("ben@corp.dev"));
     }
 }

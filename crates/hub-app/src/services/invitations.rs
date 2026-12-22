@@ -21,7 +21,8 @@
 //! hands over themselves (`handed_over`) proves nothing.
 //!
 //! A link to set a new password is about the account and belongs to no organization: it has a
-//! table of its own (`password_link`), one link for each account.
+//! table of its own (`password_link`), one link for each account. An owner sends it, the operator
+//! prints it, and whoever forgot their password asks for one themselves (`forgotten_password`).
 //!
 //! Every message an owner sends from here, an invitation, one sent again or a link to set a new
 //! password, is counted (`InvitationLimits`): the instance's mail quota is everybody's, and no
@@ -41,11 +42,14 @@ use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
 use crate::services::mail::{self, escape, Message};
-use crate::services::membership::{CAN_SIGN_IN, NEWCOMER};
+use crate::services::membership::{self, CAN_SIGN_IN, NEWCOMER};
 use crate::services::{joining, limits, oauth, orgs, outbox, signup};
 use crate::services::users::{self, clean_email, get_user};
 
 const DAYS: i64 = 7;
+/// How long a link somebody asked for themselves works: anybody who knows an address asks for one
+/// (`forgotten_password`), and its reader has just been waiting for it.
+const FORGOTTEN_DAYS: i64 = 1;
 /// Such messages per day from one address that is the caller's own, whichever organizations
 /// they are sent for.
 const MESSAGES_PER_ADDRESS: u32 = 100;
@@ -396,32 +400,99 @@ fn message(letter: &Letter, link: &str, expires: &str) -> Message {
     }
 }
 
-fn password_message(sender: &str, name: &str, email: &str, link: &str, expires: &str, polish: bool) -> Message {
+/// The letter with a link to set a new password: from the owner who sends it (`sender`), or, without
+/// one, to whoever asked for it on the sign-in page. `inviter` is named to a newcomer (`invitation_line`).
+fn password_message(sender: Option<&str>, name: &str, email: &str, inviter: Option<&str>, link: &str, expires: &str, polish: bool) -> Message {
+    let invitation = inviter.map(|organization| invitation_line(organization, polish));
+
     if polish {
+        let first = match sender {
+            Some(sender) => format!("{sender} wysyła Ci link do ustawienia nowego hasła do TeamHub."),
+            None => "Ktoś, zapewne Ty, poprosił o nowe hasło do konta w TeamHub z tym adresem.".to_string(),
+        };
+
         compose(
             email,
             "Ustaw nowe hasło do TeamHub".to_string(),
             format!("Cześć, {name}!"),
-            vec![
-                format!("{sender} wysyła Ci link do ustawienia nowego hasła do TeamHub."),
+            [
+                first,
                 "Po ustawieniu hasła wylogujesz się na wszystkich urządzeniach, a tokeny API przestaną działać: runnery i aplikację desktopową trzeba będzie połączyć na nowo.".to_string(),
-            ],
+            ]
+            .into_iter()
+            .chain(invitation)
+            .collect(),
             "Ustaw nowe hasło",
             format!("Link działa do {expires} (UTC) i tylko raz. Jeśli nikt z Twojej strony nie prosił o nowe hasło, nic nie rób: dotychczasowe dalej działa."),
             link,
         )
     } else {
+        let first = match sender {
+            Some(sender) => format!("{sender} sends you a link to set a new password for TeamHub."),
+            None => "Somebody, probably you, asked for a new password for the TeamHub account with this address.".to_string(),
+        };
+
         compose(
             email,
             "Set a new password for TeamHub".to_string(),
             format!("Hello {name},"),
-            vec![
-                format!("{sender} sends you a link to set a new password for TeamHub."),
+            [
+                first,
                 "Once it is set you are signed out everywhere and your API tokens stop working: runners and the desktop app will need connecting again.".to_string(),
-            ],
+            ]
+            .into_iter()
+            .chain(invitation)
+            .collect(),
             "Set a new password",
             format!("The link works until {expires} (UTC), and once. If you did not ask for a new password, do nothing: the one you have keeps working."),
             link,
+        )
+    }
+}
+
+/// The line that names the organization whose invitation waits (`mailed_invitation`) in a letter with
+/// a link to set a new password, which does not accept it for a newcomer (`accept`).
+pub(crate) fn invitation_line(organization: &str, polish: bool) -> String {
+    if polish {
+        format!("Czeka na Ciebie zaproszenie do organizacji „{organization}”. Aby je przyjąć, po zalogowaniu otwórz link z wiadomości z zaproszeniem. Jeśli jej nie znajdujesz, poproś osobę, która Cię zaprosiła, o ponowne wysłanie zaproszenia.")
+    } else {
+        format!("An invitation to the organization \u{201c}{organization}\u{201d} is waiting for you. To accept it, open the link in the message with it once you are signed in. If you cannot find it, ask whoever invited you to send it again.")
+    }
+}
+
+/// The letter to somebody who asked for a new password with an address nobody signs in with now: a
+/// password would not let them in, and what would is in it. `inviter` is the organization whose
+/// invitation waits at the address, if one does; `login` shows which TeamHub the letter is about.
+fn no_password_message(email: &str, inviter: Option<&str>, login: &str, polish: bool) -> Message {
+    if polish {
+        let way_in = match inviter {
+            Some(organization) => format!("Czeka natomiast na Ciebie zaproszenie do organizacji „{organization}”: otwórz link z wiadomości z zaproszeniem i ustaw tam hasło. Jeśli jej nie znajdujesz, poproś osobę, która Cię zaprosiła, o ponowne wysłanie zaproszenia."),
+            None => "Aby uzyskać dostęp, poproś o zaproszenie właściciela swojej organizacji albo napisz do administratora tego TeamHub.".to_string(),
+        };
+
+        compose(
+            email,
+            "Twoje hasło do TeamHub".to_string(),
+            "Cześć!".to_string(),
+            vec!["Ktoś, zapewne Ty, poprosił o nowe hasło do TeamHub dla tego adresu. Na konto z tym adresem nie można się teraz zalogować, więc nowe hasło nic by nie dało.".to_string(), way_in],
+            "Przejdź do TeamHub",
+            "Jeśli to nie Ty, nic nie rób: nic się nie zmieniło.".to_string(),
+            login,
+        )
+    } else {
+        let way_in = match inviter {
+            Some(organization) => format!("An invitation to the organization \u{201c}{organization}\u{201d} is waiting for you, though: open the link in the message with it and set a password there. If you cannot find it, ask whoever invited you to send it again."),
+            None => "To get in, ask an owner of your organization for an invitation, or write to whoever runs this TeamHub.".to_string(),
+        };
+
+        compose(
+            email,
+            "Your TeamHub password".to_string(),
+            "Hello,".to_string(),
+            vec!["Somebody, probably you, asked for a new TeamHub password for this address. Nobody can sign in to an account with it now, so a new password would not help.".to_string(), way_in],
+            "Go to TeamHub",
+            "If it was not you, do nothing: nothing has changed.".to_string(),
+            login,
         )
     }
 }
@@ -493,7 +564,7 @@ pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput
     })?;
     let letter =
         Letter { inviter: &caller.name, organization: &organization, name: &person.name, email: &email, has_work: work, joins, polish: input.language == "pl" };
-    let (token, link, invitation) = new_link(app, &email, InvitationKind::Invite)?;
+    let (token, link, invitation) = new_link(app, &email, InvitationKind::Invite, DAYS)?;
 
     app.invitation_limits.count(org_id, client, limits::invitations_per_day(app))?;
     mail::send(app, &message(&letter, &link, &shown(&invitation)))?;
@@ -561,7 +632,7 @@ pub fn invite_address(
         Ok(((joins, work), organization_name(connection, org_id)?, mail::ready(connection)?))
     })?;
     let (joins, work) = existing;
-    let (token, link, invitation) = new_link(app, &email, InvitationKind::Invite)?;
+    let (token, link, invitation) = new_link(app, &email, InvitationKind::Invite, DAYS)?;
     // The person's own name is theirs to see in the letter, which goes to them alone.
     let greeting = if joins { String::new() } else { name.clone() };
     let letter = Letter { inviter: &caller.name, organization: &organization, name: &greeting, email: &email, has_work: work, joins, polish: input.language == "pl" };
@@ -667,10 +738,10 @@ pub fn password_link(app: &App, caller: &AuthUser, user_id: Id, language: &str, 
         return Err(ApiError::bad_request("No message can reach this person's address; they can change their password themselves"));
     }
 
-    let (token, link, invitation) = new_link(app, &person.email, InvitationKind::Password)?;
+    let (token, link, invitation) = new_link(app, &person.email, InvitationKind::Password, DAYS)?;
 
     app.invitation_limits.count(org_id, client, limits::invitations_per_day(app))?;
-    mail::send(app, &password_message(&caller.name, &person.name, &person.email, &link, &shown(&invitation), language == "pl"))?;
+    mail::send(app, &password_message(Some(&caller.name), &person.name, &person.email, None, &link, &shown(&invitation), language == "pl"))?;
 
     app.db.write(|tx| {
         may_reset(tx, org_id, user_id)?;
@@ -689,7 +760,7 @@ pub fn password_link_for_operator(app: &App, email: &str) -> ApiResult<String> {
             query_one(connection, "SELECT id, email FROM user WHERE email = ?1", [email.trim()], |row| Ok((row.get(0)?, row.get(1)?)))
         })?
         .ok_or_else(|| ApiError::not_found("User"))?;
-    let (token, link, invitation) = new_link(app, &stored, InvitationKind::Password)?;
+    let (token, link, invitation) = new_link(app, &stored, InvitationKind::Password, DAYS)?;
 
     app.db.write(|tx| store_password_link(tx, user_id, &token, &invitation, None, None))?;
 
@@ -700,16 +771,85 @@ pub fn password_link_for_operator(app: &App, email: &str) -> ApiResult<String> {
 /// address, which registering with it again mails them (`signup::register`): no owner can send
 /// them one. With when it stops working, as the mail shows it.
 pub(crate) fn newcomer_password_link(app: &App, tx: &Connection, user_id: Id, email: &str) -> ApiResult<(String, String)> {
-    let (token, link, invitation) = new_link(app, email, InvitationKind::Password)?;
+    let (token, link, invitation) = new_link(app, email, InvitationKind::Password, DAYS)?;
     store_password_link(tx, user_id, &token, &invitation, None, None)?;
 
     Ok((link, shown(&invitation)))
 }
 
-fn new_link(app: &App, email: &str, kind: InvitationKind) -> ApiResult<(String, String, Invitation)> {
+/// The organization whose invitation went out by mail to `email` and waits there, the last one sent,
+/// for a letter to that address to name. It is looked for by the address, since an import's account
+/// may still have another one; once an account has the address (`user_id`), only its own invitations
+/// can be answered there.
+pub(crate) fn mailed_invitation(connection: &Connection, email: &str, user_id: Option<Id>) -> ApiResult<Option<String>> {
+    query_one(
+        connection,
+        "SELECT o.name FROM invitation i JOIN organization o ON o.id = i.org_id
+         WHERE i.email = ?1 AND i.mailed = 1 AND i.expires_at > ?2 AND (?3 IS NULL OR i.user_id = ?3) ORDER BY i.sent_at DESC LIMIT 1",
+        (email, now_iso(), user_id),
+        |row| row.get(0),
+    )
+}
+
+/// Mails whoever reads `email` a way back in, after somebody asked for a new password with it on the
+/// sign-in page (TEAM-171). Whoever asked hears nothing of what happens here, nor how long it takes:
+/// the answer has gone out before (`POST /api/password-reset`), and the mailbox alone learns whether
+/// the address has an account.
+///
+/// - Somebody who can sign in, a newcomer in no organization included, gets a link to set a new
+///   password, in place of any link the account had. A newcomer reads which organization's
+///   invitation waits for them, when one was mailed; a member finds it in their profile.
+/// - An account nobody signs in to gets no link: it would let its mailbox into an organization that
+///   has not asked it in (somebody an import or an owner made an account for), or into none (somebody
+///   who left their only one). The letter says so, and names the organization whose invitation waits
+///   at the address, when one was mailed there: its own link sets the password.
+/// - An address nothing is known about gets nothing: anybody could have mail sent to it otherwise.
+pub fn forgotten_password(app: &App, email: &str, language: &str) -> ApiResult<()> {
+    // Counted before the address is looked up, so that over the limit the last link that went out
+    // keeps working instead of being replaced by one that never does.
+    if unreachable(email) || !app.signup_limits.may_mail_password_reset(email) {
+        return Ok(());
+    }
+
+    let polish = language == "pl";
+    let (account, inviter) = app.read(|connection| {
+        let sql = format!("SELECT u.id, u.email, u.name, {NEWCOMER}, ({CAN_SIGN_IN}) OR ({NEWCOMER}) FROM user u WHERE u.email = ?1");
+        let account: Option<(Id, String, String, bool, bool)> =
+            query_one(connection, &sql, [email], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))?;
+        let inviter = mailed_invitation(connection, email, account.as_ref().map(|account| account.0))?;
+
+        Ok((account, inviter))
+    })?;
+
+    if let Some((user_id, stored, name, newcomer, true)) = account {
+        let inviter = inviter.as_deref().filter(|_| newcomer);
+        let (token, link, invitation) = new_link(app, &stored, InvitationKind::Password, FORGOTTEN_DAYS)?;
+        // Kept once it has gone out: a mail that fails leaves the link sent before.
+        mail::send(app, &password_message(None, &name, &stored, inviter, &link, &shown(&invitation), polish))?;
+
+        return app.db.write(|tx| {
+            // They may have been switched off or removed while the mail was on its way.
+            if can_sign_in(tx, user_id)? == Some(true) {
+                store_password_link(tx, user_id, &token, &invitation, None, None)?;
+            }
+
+            Ok(())
+        });
+    }
+
+    if account.is_some() || inviter.is_some() {
+        let login = format!("{}/login", app.config.base_url.trim_end_matches('/'));
+        mail::send(app, &no_password_message(email, inviter.as_deref(), &login, polish))?;
+    }
+
+    Ok(())
+}
+
+/// A link that works for `days` from now, with its token.
+fn new_link(app: &App, email: &str, kind: InvitationKind, days: i64) -> ApiResult<(String, String, Invitation)> {
     let token = auth::random_token()?;
     let now = Utc::now();
-    let expires = now + Duration::days(DAYS);
+    let expires = now + Duration::days(days);
     // After the `#` it stays in the browser: no server and no proxy writes it to a log.
     let link = format!("{}/invite#{token}", app.config.base_url.trim_end_matches('/'));
     let invitation = Invitation {
@@ -879,6 +1019,11 @@ pub fn accept(
 ) -> ApiResult<Accepted> {
     match find(tx, token)? {
         Link::Password { user_id, email, .. } => {
+            // While mail goes out, a newcomer says yes to an invitation with the link in its letter,
+            // and a new password alone does not say it for them; one that went out by no letter they
+            // can answer no other way. Asked before the password is set: an account that has none yet
+            // is no newcomer's.
+            let answers_letters = membership::is_newcomer(tx, user_id)? && mail::ready(tx)?;
             set_password(tx, None, user_id, &email, password, true)?;
 
             // Somebody active in no organization (they left their only one) signs in nowhere, so
@@ -886,7 +1031,7 @@ pub fn accept(
             // organization, which the link has just proven they read: without mail, the operator's
             // link is how they answer it. The others then wait in their profile.
             if orgs::home_org(tx, user_id)?.is_none() {
-                if let Some((org_id, role)) = waiting(tx, user_id, None)? {
+                if let Some((org_id, role)) = waiting(tx, user_id, None, answers_letters)? {
                     join(tx, org_id, user_id, role)?;
 
                     return Ok(Accepted::SignedIn(user_id, auth::create_session_in(tx, user_id, org_id)?));
@@ -1047,14 +1192,15 @@ pub fn received(connection: &Connection, user_id: Id) -> ApiResult<Vec<ReceivedI
 }
 
 /// The oldest invitation `user_id` answers without its link (`ANSWERABLE`), into `org_id` when it
-/// is given: the organization and the role they join as.
-fn waiting(connection: &Connection, user_id: Id, org_id: Option<Id>) -> ApiResult<Option<(Id, OrgRole)>> {
+/// is given, and only among those no letter carried when `unmailed` is: the organization and the
+/// role they join as.
+fn waiting(connection: &Connection, user_id: Id, org_id: Option<Id>, unmailed: bool) -> ApiResult<Option<(Id, OrgRole)>> {
     let sql = format!(
         "SELECT i.org_id, i.role FROM invitation i JOIN user u ON u.id = i.user_id
-         WHERE i.user_id = ?1 AND {ANSWERABLE} AND (?3 IS NULL OR i.org_id = ?3) ORDER BY i.sent_at LIMIT 1"
+         WHERE i.user_id = ?1 AND {ANSWERABLE} AND (?3 IS NULL OR i.org_id = ?3) AND (NOT ?4 OR i.mailed = 0) ORDER BY i.sent_at LIMIT 1"
     );
 
-    query_one(connection, &sql, (user_id, now_iso(), org_id), |row| {
+    query_one(connection, &sql, (user_id, now_iso(), org_id, unmailed), |row| {
         let role: String = row.get(1)?;
 
         Ok((row.get(0)?, OrgRole::parse(&role).unwrap_or(OrgRole::Member)))
@@ -1075,7 +1221,7 @@ fn in_person(via_token: bool) -> ApiResult<()> {
 /// account that has proven its address does (`ANSWERABLE`); see `accept`.
 pub fn accept_received(tx: &Tx, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
     in_person(caller.via_token)?;
-    let (org_id, role) = waiting(tx, caller.id, Some(org_id))?.ok_or_else(no_invitation)?;
+    let (org_id, role) = waiting(tx, caller.id, Some(org_id), false)?.ok_or_else(no_invitation)?;
 
     join(tx, org_id, caller.id, role)?;
 
@@ -1087,7 +1233,7 @@ pub fn accept_received(tx: &Tx, caller: &AuthUser, org_id: Id, session_token: Op
 /// that went to its real owner.
 pub fn decline_received(connection: &Connection, caller: &AuthUser, org_id: Id) -> ApiResult<()> {
     in_person(caller.via_token)?;
-    let (org_id, _) = waiting(connection, caller.id, Some(org_id))?.ok_or_else(no_invitation)?;
+    let (org_id, _) = waiting(connection, caller.id, Some(org_id), false)?.ok_or_else(no_invitation)?;
     let sent = sent_to(connection, org_id, caller.id)?;
     connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, caller.id))?;
 

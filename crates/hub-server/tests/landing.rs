@@ -146,7 +146,8 @@ async fn a_visitor_sees_the_page_and_somebody_signed_in_sees_the_application() {
     assert_eq!(open(&owner, "/").await.body, "the page in English");
 
     // The sign-in the page links to, and every other address, is the application's.
-    assert_eq!(open(&Client::new(router), "/login").await.body, "the application");
+    assert_eq!(open(&Client::new(router.clone()), "/login").await.body, "the application");
+    assert_eq!(open(&Client::new(router), "/forgot").await.body, "the application", "linked from mail");
 }
 
 #[tokio::test]

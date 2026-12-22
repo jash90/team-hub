@@ -99,7 +99,8 @@ pub fn setup_required(connection: &Connection) -> ApiResult<bool> {
     Ok(count == 0)
 }
 
-pub(crate) fn clean_email(email: &str) -> ApiResult<String> {
+/// An address as accounts keep it, in lower case; an error for text that is no address.
+pub fn clean_email(email: &str) -> ApiResult<String> {
     let email = email.trim().to_lowercase();
     let valid =
         email.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.') && !email.contains(char::is_whitespace));
