@@ -10,6 +10,9 @@
 //! opens on its sign-in. While it does not show, both addresses are the application's. The page's
 //! files and `robots.txt` stay where they are then: they say nothing of the instance, and whoever
 //! opened the page before registration was closed still needs them.
+//!
+//! It offers an account of this instance only while one can be made: the links to `/register` stand
+//! between marks in the HTML, and the server leaves them out while registration is closed (TEAM-174).
 
 use std::path::{Path, PathBuf};
 
@@ -51,18 +54,53 @@ pub fn directory(app: &App) -> Option<PathBuf> {
     }
 }
 
-async fn page(path: &Path, cache: &'static str, policy: Option<&'static str>) -> Response {
-    let Ok(html) = tokio::fs::read(path).await else {
+/// What the pages have around everything that offers an account of this instance.
+const SIGN_UP: [&str; 2] = ["<!-- if registration -->", "<!-- end registration -->"];
+
+/// `html` with what is between the marks of [`SIGN_UP`] while `registration` is open, and without it
+/// while it is closed. A file as it lies is the page of an open instance, so that it is whole when it
+/// is opened on its own; a mark without its end changes nothing, not even when another part follows.
+fn offering_accounts(html: &str, registration: bool) -> String {
+    let [start, end] = SIGN_UP;
+    let mut sent = String::with_capacity(html.len());
+    let mut rest = html;
+
+    while let Some((marked, after)) = rest.split_once(end) {
+        // An end closes the nearest mark before it: one further back has no end of its own.
+        match marked.rsplit_once(start) {
+            Some((before, offer)) => {
+                sent.push_str(before);
+
+                if registration {
+                    sent.push_str(offer);
+                }
+            }
+            None => sent.extend([marked, end]),
+        }
+
+        rest = after;
+    }
+
+    sent + rest
+}
+
+/// The page in the file at `path`. `registration` is given for a page about team-hub: whether it
+/// offers an account. The application's page has none, and no policy of its own.
+async fn page(path: &Path, cache: &'static str, registration: Option<bool>) -> Response {
+    let Ok(html) = tokio::fs::read_to_string(path).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let mut response = html.into_response();
+    let mut response = match registration {
+        Some(open) => offering_accounts(&html, open).into_response(),
+        None => html.into_response(),
+    };
     let headers = response.headers_mut();
 
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     headers.insert(CACHE_CONTROL, HeaderValue::from_static(cache));
 
-    if let Some(policy) = policy {
-        headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(policy));
+    if registration.is_some() {
+        headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(POLICY));
     }
 
     response
@@ -73,23 +111,25 @@ async fn application(app: &App, cache: &'static str) -> Response {
     page(&app.config.web_dir.join("index.html"), cache, None).await
 }
 
-/// Whether the instance shows the page about team-hub now, whoever asks. Looked up for every
-/// request, since the administrator opens and closes registration without a restart.
-async fn shown(app: &App) -> bool {
+/// Whether registration is open, while the instance shows the page about team-hub; `None` while it
+/// does not. The same whoever asks, and looked up for every request, since the administrator opens and
+/// closes registration without a restart.
+async fn shown(app: &App) -> Option<bool> {
     let shown = app.run(|app| {
         app.read(|connection| {
+            let registration = limits::registration(connection, &app.config)?;
             let wanted = match app.config.landing {
                 LandingPage::Always => true,
-                LandingPage::WhileRegistrationOpen => limits::registration(connection, &app.config)?,
+                LandingPage::WhileRegistrationOpen => registration,
                 LandingPage::Never => false,
             };
 
-            Ok(wanted && !users::setup_required(connection)?)
+            Ok((wanted && !users::setup_required(connection)?).then_some(registration))
         })
     });
 
     // When that cannot be told, the application says what is wrong better than this page.
-    shown.await.unwrap_or(false)
+    shown.await.unwrap_or(None)
 }
 
 pub fn routes(directory: PathBuf) -> Router<App> {
@@ -102,10 +142,10 @@ pub fn routes(directory: PathBuf) -> Router<App> {
     let front = move |State(app): State<App>, caller: Result<MaybeUser, ApiError>| async move {
         // A newcomer in no organization yet is signed in too: the application shows them the way in.
         let signed_in = caller.is_ok_and(|caller| caller.user.is_some() || caller.newcomer.is_some());
-        let mut response = if !signed_in && shown(&app).await {
-            page(&english, "no-store", Some(POLICY)).await
-        } else {
-            application(&app, "no-store").await
+        let registration = if signed_in { None } else { shown(&app).await };
+        let mut response = match registration {
+            Some(_) => page(&english, "no-store", registration).await,
+            None => application(&app, "no-store").await,
         };
 
         response.headers_mut().insert(VARY, HeaderValue::from_static("cookie"));
@@ -113,13 +153,13 @@ pub fn routes(directory: PathBuf) -> Router<App> {
     };
 
     // Anybody between the server and the browser may keep the page for a while, so it depends on the
-    // instance alone, never on who asks. In its place the application is checked again on each load,
-    // as at every other address of its own.
+    // instance alone, never on who asks. A copy that still offers an account a few minutes after
+    // registration was closed leads to `/register`, which says so. In its place the application is
+    // checked again on each load, as at every other address of its own.
     let front_in_polish = move |State(app): State<App>| async move {
-        if shown(&app).await {
-            page(&polish, "public, max-age=300, must-revalidate", Some(POLICY)).await
-        } else {
-            application(&app, "no-cache").await
+        match shown(&app).await {
+            registration @ Some(_) => page(&polish, "public, max-age=300, must-revalidate", registration).await,
+            None => application(&app, "no-cache").await,
         }
     };
 

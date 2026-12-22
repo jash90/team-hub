@@ -1,8 +1,9 @@
 # team-hub landing page
 
-The first page a visitor of an open team-hub instance sees: what team-hub is, what makes it
-different, how to run it, where to get the desktop app, and what it does not do yet, with
-the way to the sign-in. English at `/`, Polish at `/pl/`.
+The first page a visitor of an open team-hub instance sees: what team-hub is, the two ways to
+use it (hosted at teamhub.pl, or on one's own server) and how to start each, what makes it
+different, where to get the desktop app, and what it does not do yet, with the way to the
+sign-in. English at `/`, Polish at `/pl/`.
 
 It is not a site of its own. The server serves this folder (`crates/hub-server/src/landing.rs`):
 
@@ -14,8 +15,13 @@ It is not a site of its own. The server serves this folder (`crates/hub-server/s
   who is.
 - `/pl/` is the Polish page, for anyone, signed in or not. While the page does not show, it is an
   address of the application like any other.
-- **Sign in** leads to `/login`, which is the application's sign-in form; **Get the desktop
-  app** leads to the download chapter and from there to the releases on GitHub.
+- **Create an account**, in the header and among the first actions, leads to `/register` of the
+  instance that shows the page, and is there only while anybody may register. The button under
+  "Hosted at teamhub.pl" is always there and leads to `https://www.teamhub.pl/register`, since
+  that column is about teamhub.pl on whichever instance it is read.
+- **Run your own** leads to the chapter with the commands. **Sign in** leads to `/login`, which
+  is the application's sign-in form; **Get the desktop app** leads to the desktop chapter, its
+  download part, and from there to the releases on GitHub.
 - `TEAM_HUB_LANDING_DIR` says where this folder is (`landing`, and `/app/landing` in the image).
 
 Hand-written HTML, one stylesheet and one small script. There is no build step, no
@@ -32,7 +38,7 @@ landing-assets/site.js      the lightbox for screenshots and the copy buttons; a
 landing-assets/img/         screenshots: WebP, most in a 1600 px and an 800 px width; en-* for
                             the English page, pl-* for the Polish one
 landing-assets/fonts/       Newsreader (headings), two subsets, with its licence (OFL.txt)
-landing-assets/og-*.png     link-preview images, 1200 x 630
+landing-assets/og-*-2.png   link-preview images, 1200 x 630
 landing-assets/favicon.*    the tracker's own mark
 tools/                      two optional scripts, see "Checking it"; nothing here is served
 ```
@@ -48,8 +54,9 @@ The pages alone, without a server:
 python3 -m http.server 8198
 ```
 
-in this folder, then <http://localhost:8198/> and <http://localhost:8198/pl/>. The sign-in
-link leads nowhere there, and the response headers are not the server's.
+in this folder, then <http://localhost:8198/> and <http://localhost:8198/pl/>. That is the page
+of an instance with registration open; the sign-in and sign-up links lead nowhere there, and the
+response headers are not the server's.
 
 As it is served: start team-hub from the top of the repository (`TEAM_HUB_LANDING=on cargo run -p
 hub-server`, with the interface built), set it up and open it signed out.
@@ -59,6 +66,13 @@ hub-server`, with the interface built), set it up and open it signed out.
 By the team-hub server, from this folder; the image copies the two pages, `robots.txt`
 and `landing-assets/` to `/app/landing`. What the server does:
 
+- while registration is closed, it leaves out every part of a page between
+  `<!-- if registration -->` and `<!-- end registration -->`, the marks included; while it is
+  open, only the marks. It looks that up for each request, so the switch in Settings → Limits
+  works at once (a kept copy of `/pl/` follows within five minutes, and an old link to
+  `/register` leads to a page that says registration is closed). The server only takes parts
+  out, so a file as it lies is whole: write the page so that it reads well without them too. A
+  mark without its end changes nothing, not even when another part follows;
 - a Content-Security-Policy on both pages that allows only this origin (`default-src
   'none'`, then `'self'` for images, style, script and fonts);
 - `Cache-Control`: `no-store` for `/`, because what is there depends on who asks; five
@@ -98,8 +112,9 @@ not about the instance that shows it, and a copy names the original:
 2. the three `<link rel="alternate" hreflang>` lines in both pages;
 3. `og:url`, `og:image` and `twitter:image` in both pages.
 
-A visitor's browser loads nothing from there. When the address changes, change `SITE` in
-`tools/verify.js` too.
+The links of the hosted column (`#two-ways`: `/register`, `/terms` and `/privacy`, in Polish
+`/pl/terms` and `/pl/privacy`) name that address as well. A visitor's browser loads nothing from
+there. When the address changes, change `SITE` in `tools/verify.js` too.
 
 ## Where the copy lives
 
@@ -112,6 +127,13 @@ The source of every claim is the repository's own documentation: `README.md` at 
 `docs/schedule.md` and the modules' READMEs. The page says nothing they do not say. When
 those change, this page should follow, in particular:
 
+- **"Two ways to use it"** (`#two-ways`) has the same rows in the same order in both columns; a
+  row added to one is added to the other, and its number changes in `site.css` (`.way`) and
+  `tools/verify.js`. The column of one's own server follows "Running it" in the top README, the
+  runners' rows `docs/runners.md`, "Who can run what". What the hosted column says of the place
+  of the data, the daily copies, the notice before a change and the price is a promise of
+  whoever runs teamhub.pl and stands in no code: ask them before changing it. It names no limit
+  in figures, since the administrator changes those in Settings.
 - **"Not yet"** (`#not-yet`) mirrors "What it does not do yet" and "Known gaps" in the
   top README. The same admissions are repeated next to the feature they concern (the
   indented notes with a rule on their left): keep the two in step.
@@ -139,7 +161,7 @@ scheduled task, `czynność`, because `zadanie` is taken by issues). Single-lett
 `u`) are followed by `&nbsp;` so that they never end a line; keep that when editing.
 
 The headline and the kicker also appear in the link-preview images; after changing them,
-run `tools/og-image.js`.
+raise the number in the images' names and run `tools/og-image.js`.
 
 ## Adding a screenshot
 
@@ -215,22 +237,25 @@ or a window") and has its own language switch.
 errors, no failed request, no request that leaves the host, no CSP violation, no inline
 style or script, `lang`, the addresses of teamhub.pl in the head (canonical, `hreflang`,
 previews; the files they name are asked for at the address under test), every internal link,
-anchor, image and `srcset` file, image dimensions and alt text, heading order, the ten
-chapters and their numbers, a caption on every figure, the figures each chapter is expected
-to have, the download block (the release's files, all of one version; `/releases/latest`;
-what the first start needs), the licence, the lightbox from the keyboard (opens, arrows,
-Escape, focus returns), tab order, 360 / 768 / 1280 / 1600 px in light and dark for
-horizontal overflow and for pictures whose declared size does not match the file shown, the
-page with JavaScript off, the way to the sign-in, that both languages have the same
-chapters, figures and anchors, and that each page references only screenshots of its own
-language.
+anchor, image and `srcset` file, image dimensions and alt text, heading order, the eleven
+chapters and their numbers, the two columns of "Two ways to use it" (the same rows, level with
+each other, and a button of the same weight), a caption on every figure, the figures each chapter
+is expected to have, the download block (the release's files, all of one version;
+`/releases/latest`; what the first start needs), the licence, the lightbox from the keyboard
+(opens, arrows, Escape, focus returns), tab order, 360 / 500 / 768 / 1024 / 1280 / 1600 px in
+light and dark for horizontal overflow, for sections of the header on more than one line and for
+pictures whose declared size does not match the file shown, the page with JavaScript off, the way
+to the sign-in, the first two actions (one while registration is closed, which it asks the
+server), that both languages have the same chapters, figures and anchors, and that each page
+references only screenshots of its own language.
 
 ```bash
 node tools/verify.js http://127.0.0.1:8080/
 ```
 
-against a team-hub server that has been set up and shows the page (registration open, or
-`TEAM_HUB_LANDING=on`), opened signed out: that is the page as it is served, policy included.
+against a team-hub server that has been set up and shows the page, opened signed out: that is the
+page as it is served, policy included. Run it twice: with registration open, and with it closed
+and `TEAM_HUB_LANDING=on`.
 
 `tools/og-image.js` renders the two link-preview images from the page's own stylesheet
 (serve the folder with `python3 -m http.server 8198` for it, not with the team-hub server,
@@ -245,7 +270,12 @@ One idea carried through: the page is set like a specification sheet. Claims sit
 narrow left column and the evidence (a real screenshot, a command, a table) sits to the
 right of it. Headings are in Newsreader, text in the system's own sans-serif, labels and
 code in its monospace. One accent colour, the application's indigo, for links and the
-primary action only. Light and dark follow `prefers-color-scheme`; there is no switch.
+primary actions only. Light and dark follow `prefers-color-scheme`; there is no switch.
+
+Two filled buttons stand side by side in the first screen, against the usual rule of one primary
+action, and so do the two columns of the first chapter: hosted and self-hosted are offered as
+equals. Neither gets a heavier button, a mark such as "recommended" or a larger share of the
+width; what is common to both (signing in, the desktop app) stands below them, lighter.
 
 Colours are the custom properties at the top of `site.css`. Text colours were checked
 against their backgrounds for WCAG AA (4.5 : 1 or better, in both schemes); check again

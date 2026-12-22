@@ -1,7 +1,9 @@
-// Renders the two link-preview images, landing-assets/og-en.png and landing-assets/og-pl.png
+// Renders the two link-preview images, landing-assets/og-en-2.png and landing-assets/og-pl-2.png
 // (1200 x 630), from a small HTML card that uses the page's own stylesheet,
 // font and hero screenshot. Not part of serving the page; run it by hand when
-// the headline or the hero screenshot changes. Each card uses the board capture of its own language.
+// the headline, the kicker or the hero screenshot changes. Each card uses the board capture of its own
+// language. Whoever showed a link before may keep its picture by address, so raise the number in the
+// names then, here, in both pages and in tools/verify.js.
 //
 //   python3 -m http.server 8198          (in landing/; not the team-hub server:
 //                                          its policy forbids the card's inline style)
@@ -16,8 +18,8 @@ const out = path.join(__dirname, '..', 'landing-assets');
 
 // Keep these in step with the <h1> and the kicker of the two pages.
 const cards = {
-  en: ['Self-hosted issue tracker', 'The issue says Done.', 'The pull request is still open.'],
-  pl: ['Tracker zadań na własnym serwerze', 'Zadanie ma status Done.', 'Pull request wciąż jest otwarty.'],
+  en: ['Issue tracker, hosted at teamhub.pl or on your own server', 'The issue says Done.', 'The pull request is still open.'],
+  pl: ['Tracker zadań: na teamhub.pl albo na własnym serwerze', 'Zadanie ma status Done.', 'Pull request wciąż jest otwarty.'],
 };
 
 const card = (lang, [kicker, claim, fact]) => `<!doctype html>
@@ -59,9 +61,9 @@ const card = (lang, [kicker, claim, fact]) => `<!doctype html>
     await page.goto(base + 'robots.txt');
     await page.setContent(card(lang, words), { waitUntil: 'networkidle' });
     await page.evaluate(() => document.fonts.ready);
-    await page.screenshot({ path: path.join(out, `og-${lang}.png`) });
+    await page.screenshot({ path: path.join(out, `og-${lang}-2.png`) });
     await page.close();
-    console.log(`landing-assets/og-${lang}.png`);
+    console.log(`landing-assets/og-${lang}-2.png`);
   }
   await browser.close();
 })();

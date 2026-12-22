@@ -1,21 +1,24 @@
 # team-hub
 
-A self-hosted issue tracker for software teams: the core of Jira, tied to the code and to
-the knowledge base instead of bolted onto them.
+An issue tracker for software teams: the core of Jira, tied to the code and to the knowledge
+base instead of bolted onto them. Use it at [teamhub.pl](https://www.teamhub.pl), or run the
+same program on your own server.
 
 - **The tracker**: projects, issue types, epics and subtasks, configurable workflows, scrum
   and kanban boards with drag and drop, a backlog with sprint planning, releases with
-  release notes, comments with mentions, attachments, links, time tracking, watchers and
-  notifications, a query language (`project = WEB AND status = "In Review" AND pr = open`),
-  saved filters, bulk changes, an activity feed, and live updates in every open browser.
+  release notes, comments with mentions, attachments, links, time tracking, watchers,
+  notifications in the app and by e-mail, a query language
+  (`project = WEB AND status = "In Review" AND pr = open`), saved filters, bulk changes, an
+  activity feed, and live updates in every open browser.
 - **The schedule**: recurring work of a project, run every morning, every afternoon or on
   demand (an agent that triages yesterday's new issues, say). It catches up after downtime
   instead of losing a run, and a failed attempt keeps the last good result on show. What
   can be scheduled comes from the modules; see [docs/schedule.md](docs/schedule.md).
 - **Code** (module `github`): branches, commits and pull requests appear on the issue they
   mention; a branch starts the issue, a pull request puts it in review, the last merge
-  finishes it; commit messages can comment, log time and move issues; and *drift* shows
-  where an issue's status and its code disagree ("Done, but a pull request is still open").
+  finishes it; commit messages can comment, log time and move issues; a pull request can be
+  read, commented on, reviewed and merged from team-hub; and *drift* shows where an issue's
+  status and its code disagree ("Done, but a pull request is still open").
 - **Knowledge** (modules `wiki`, `confluence`): a Markdown knowledge base with page trees,
   history and diff, pages and issues linked both ways, issues created from a page's task
   list, and Confluence spaces copied in once or kept in sync both ways.
@@ -30,7 +33,9 @@ the knowledge base instead of bolted onto them.
   everything back ([docs/e2e-jobs.md](docs/e2e-jobs.md)). A run opens as a session a person
   can watch: the recording with each step tied to its moment, the screenshots, the error,
   the trace. Each test is linked to the issues it verifies, so an issue shows whether what
-  it describes actually works.
+  it describes actually works. An agent can also explore the app toward a goal and report what
+  it finds; its steps and findings become issues, tests in a pull request, and scenarios run
+  from team-hub.
 - **Runners** ([docs/runners.md](docs/runners.md)): agent runs in code and test jobs need a
   repository on disk, and a runner has one: the desktop app on somebody's computer, using
   that computer, or the [cloud runner](docs/cloud-runner.md), a container next to the
@@ -68,6 +73,10 @@ or for one project, or left out of the build, and new ones plug in the same way:
 [docs/modules.md](docs/modules.md).
 
 ## Running it
+
+At [teamhub.pl](https://www.teamhub.pl) it is running already: create an account there and found
+your organization. What follows is for a server of your own, built from source or
+[in a container](#in-a-container).
 
 Requirements: Rust (stable) and Node 22.
 
@@ -147,7 +156,7 @@ The desktop app is built separately, from `apps/desktop`; see
 | `TEAM_HUB_BASE_URL` | `http://localhost:<port>` | The address people use; appears in webhook URLs and makes the session cookie `Secure` when it is `https://` |
 | `TEAM_HUB_DATA_DIR` | `data` | Database, attachments, and the generated instance key |
 | `TEAM_HUB_WEB_DIR` | `web/dist` | The built interface |
-| `TEAM_HUB_LANDING` | follows registration | When a visitor who is not signed in sees the page about team-hub at `/`, with the way to the sign-in and to the desktop app, and anybody its Polish version at `/pl/` ([`landing/`](landing/README.md)). Unset, that is only while anybody may register (`TEAM_HUB_REGISTRATION`, or the switch in Settings → Limits, without a restart); a private instance opens on its sign-in. `on` (or `true`, `1`, `yes`): always. `off` (or `false`, `0`, `no`): never. The server does not start with any other word. |
+| `TEAM_HUB_LANDING` | follows registration | When a visitor who is not signed in sees the page about team-hub at `/`, with the way to the sign-in, to the desktop app and, while anybody may register, to an account, and anybody its Polish version at `/pl/` ([`landing/`](landing/README.md)). Unset, that is only while anybody may register (`TEAM_HUB_REGISTRATION`, or the switch in Settings → Limits, without a restart); a private instance opens on its sign-in. `on` (or `true`, `1`, `yes`): always. `off` (or `false`, `0`, `no`): never. The server does not start with any other word. |
 | `TEAM_HUB_LANDING_DIR` | `landing` | Where that page is |
 | `TEAM_HUB_LEGAL_DIR` | none | A folder with your own `terms.html` and `privacy.html`, and `pl/terms.html` and `pl/privacy.html` in Polish; in a container, `-v ./legal:/legal:ro -e TEAM_HUB_LEGAL_DIR=/legal`. Each may be missing: a text in one language is shown in both, and one that is not there has no address and no link. They are served at `/terms`, `/privacy`, `/pl/terms` and `/pl/privacy`, linked from the signed-out screens and from Settings, and whoever makes an account accepts the terms (see [Signing up](#signing-up)). They are whole pages of HTML in UTF-8, served as they are under a policy that lets a browser run no inline script, use no inline style and load nothing from another address. The folder may bring one stylesheet, `style.css`: link it as `/legal-assets/style.css`, and write pages that read well without it. The server reads the folder once, when it starts: restart it to show a changed text. It does not start when the folder is missing or has none of the texts, or when one of them cannot be read, such as a symbolic link that leads out of the mounted folder. |
 | `TEAM_HUB_CONTACT` | none | Where people write to you: an e-mail address, or the `https://` address of a page; the server does not start with anything else. It is linked beside those texts, and shown to an organization's owners beside their storage quota. Everybody who opens the address of the instance can read it. |

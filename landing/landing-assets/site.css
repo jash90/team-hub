@@ -4,10 +4,11 @@
  * One idea carried through: the page is set like a specification sheet.
  * Claims sit in a narrow left column, the evidence (a real screenshot, a
  * command, a table) sits to the right of it. One accent colour, the app's
- * own indigo, for links and the primary action only.
+ * own indigo, for links and the primary actions only.
  *
  * Order: fonts, tokens, base, layout, header, hero, chapters, figures,
- * code, tables and lists, footer, lightbox, small screens, print.
+ * code, tables and lists, footer, lightbox, header widths, small screens,
+ * print.
  */
 
 /* ---------- Fonts ---------- */
@@ -298,6 +299,10 @@ strong {
   white-space: nowrap;
 }
 
+.site-tools .signup {
+  white-space: nowrap;
+}
+
 .site-tools .signin:hover {
   border-color: var(--ink);
   text-decoration: none;
@@ -381,6 +386,13 @@ h1 .claim {
   flex-wrap: wrap;
   gap: 0.75rem;
   margin-top: 2rem;
+}
+
+/* The ways on for somebody who is past choosing: under the two buttons, and lighter than either. */
+.already {
+  margin-top: 1rem;
+  font-size: 0.9375rem;
+  color: var(--ink-2);
 }
 
 .button {
@@ -630,6 +642,52 @@ h3 {
   max-width: 34em;
 }
 
+/* The two ways to use it, neither before the other: two columns alike, each row level with the same
+   row of the other column. A column is its title, nine rows and its button. */
+.ways {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--gap);
+  margin-top: clamp(2.5rem, 5vw, 4rem);
+}
+
+.way {
+  display: grid;
+  grid-row: span 11;
+  grid-template-rows: subgrid;
+}
+
+.way h3 {
+  padding-bottom: 1.25rem;
+  font-family: var(--serif);
+  font-size: clamp(1.5rem, 1.2rem + 1vw, 2rem);
+  font-weight: 500;
+  letter-spacing: -0.018em;
+}
+
+.way .spec {
+  display: grid;
+  grid-row: span 9;
+  grid-template-rows: subgrid;
+}
+
+.way .spec > div {
+  grid-template-columns: 8.5rem minmax(0, 1fr);
+  column-gap: 1.25rem;
+}
+
+.way .spec dt {
+  text-wrap: balance;
+}
+
+.way .spec dd {
+  font-size: 1rem;
+}
+
+.way > p {
+  padding-top: 1.5rem;
+}
+
 /* Two figures for one claim, one under the other. */
 .stack > * + * {
   margin-top: clamp(1.75rem, 3vw, 2.5rem);
@@ -766,6 +824,11 @@ main {
 .code + p,
 p + .code {
   margin-top: 1rem;
+}
+
+/* The next set of commands, after a word about the one before it. */
+.code + p + .code {
+  margin-top: 2rem;
 }
 
 .code h3 + pre,
@@ -1058,12 +1121,50 @@ pre .c {
   }
 }
 
+/* ---------- The header between a phone and a wide screen ---------- */
+/* The sections stay on one line: beside the rest while the source link makes room for them (it is in
+   the first screen and in the footer too), and under it below that. */
+@media (min-width: 75.01em) and (max-width: 87em) {
+  .site-nav {
+    column-gap: 1.1rem;
+  }
+
+  .site-tools .ext {
+    display: none;
+  }
+}
+
+@media (min-width: 56.26em) and (max-width: 75em) {
+  .site-header .wrap {
+    flex-wrap: wrap;
+    row-gap: 0.75rem;
+    padding-block: 0.8rem;
+  }
+
+  .site-nav {
+    order: 1;
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .site-tools {
+    margin-left: auto;
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+
 /* ---------- Small screens ---------- */
 @media (max-width: 56.25em) {
   .pair,
   .hero-top,
-  .notes {
+  .notes,
+  .ways {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .way + .way {
+    margin-top: 3.5rem;
   }
 
   .site-nav {
@@ -1085,6 +1186,13 @@ pre .c {
   }
 }
 
+@media (max-width: 35em) {
+  /* Room for the name, the language and the sign-in; the first screen has the way to an account. */
+  .site-tools .signup {
+    display: none;
+  }
+}
+
 @media (max-width: 30em) {
   body {
     font-size: 1rem;
@@ -1103,6 +1211,15 @@ pre .c {
   .actions .button {
     flex: 1 1 100%;
     justify-content: center;
+  }
+
+  .way .button {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .way .spec > div {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .facts > div {
