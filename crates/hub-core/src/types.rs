@@ -893,6 +893,11 @@ pub struct Lobby {
     /// The account may found an organization: the instance takes new ones, and it has founded
     /// none yet.
     pub can_found: bool,
+    /// What the files of the organization it founds may take together, in bytes: the instance's
+    /// default quota. Absent when it may found none, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub org_quota_bytes: Option<i64>,
     /// Its requests to join that still wait for an owner's answer.
     pub join_requests: Vec<OwnJoinRequest>,
     /// Its requests an owner declined lately: it has no notifications to hear of them in.

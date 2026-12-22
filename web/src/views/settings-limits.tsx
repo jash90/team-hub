@@ -7,15 +7,34 @@ import type { InstanceStorage } from '../bindings/InstanceStorage.ts';
 import type { OrgAiLimits } from '../bindings/OrgAiLimits.ts';
 import type { OrgAiView } from '../bindings/OrgAiView.ts';
 import type { OrgLimits } from '../bindings/OrgLimits.ts';
+import { gbToBytes } from '../bytes.ts';
 import { Button, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, Tag, useBusy } from '../components/ui.tsx';
-import { formatSize, t } from '../i18n/index.ts';
+import { formatGb, formatSize, t } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
 import { useRemote } from '../session.tsx';
 
-type Knob = 'serverAgentRuns' | 'comparisonsAtOnce' | 'maxRunTokens' | 'maxOutputTokens' | 'maxSteps' | 'mailPerSecond' | 'invitationsPerDay';
+type Knob = 'serverAgentRuns' | 'comparisonsAtOnce' | 'maxRunTokens' | 'maxOutputTokens' | 'maxSteps' | 'mailPerSecond' | 'invitationsPerDay' | 'orgQuotaBytes';
+
+/** How a limit is written into its field, read back from it (`null` when it says none), and shown beside it. */
+interface Unit {
+  inputMode: 'numeric' | 'decimal';
+  write: (value: number) => string;
+  read: (text: string) => number | null;
+  show: (value: number) => string;
+}
+
+const COUNT: Unit = {
+  inputMode: 'numeric',
+  write: String,
+  read: (text) => (text.trim() !== '' && Number.isInteger(Number(text)) ? Number(text) : null),
+  show: String,
+};
+
+/** A size: the server counts bytes, the field gigabytes. */
+export const GIGABYTES: Unit = { inputMode: 'decimal', write: formatGb, read: gbToBytes, show: (bytes) => formatSize(bytes, 2) };
 
 /** The numbers of the whole instance, each with what it is called and what it does. */
-const KNOBS: { key: Knob; label: () => string; hint: () => string }[] = [
+const KNOBS: { key: Knob; label: () => string; hint: () => string; unit?: Unit }[] = [
   { key: 'serverAgentRuns', label: () => t('Agent runs at once'), hint: () => t('How many runs the server’s own agent carries out at the same time, for every organization together.') },
   { key: 'comparisonsAtOnce', label: () => t('Comparisons at once'), hint: () => t('Comparisons of a downloaded file with its expected file; each may take 2 GB of memory.') },
   { key: 'maxRunTokens', label: () => t('Most tokens of a run'), hint: () => t('A run of the server’s agent that uses more is stopped.') },
@@ -23,6 +42,12 @@ const KNOBS: { key: Knob; label: () => string; hint: () => string }[] = [
   { key: 'maxSteps', label: () => t('Most steps of a run'), hint: () => t('How many times a run asks the model; a run that turns a description into issues keeps its own 8.') },
   { key: 'mailPerSecond', label: () => t('Mails a second'), hint: () => t('How fast the queue of mail about issues is sent.') },
   { key: 'invitationsPerDay', label: () => t('Invitations a day for each organization'), hint: () => t('Invitations and links to set a new password the owners of one organization send.') },
+  {
+    key: 'orgQuotaBytes',
+    label: () => t('Default storage quota of an organization (GB)'),
+    hint: () => t('Holds for every organization without a quota of its own. One that already uses more loses nothing: only its new files are refused.'),
+    unit: GIGABYTES,
+  },
 ];
 
 /** The operator's limits on what costs: the instance's, and each organization's. */
@@ -49,7 +74,7 @@ function InstanceLimitsCard() {
       {data && (
         <div className="form">
           {KNOBS.map((knob) => (
-            <KnobRow key={knob.key} name={knob.key} label={knob.label()} hint={knob.hint()} limit={data[knob.key]} onSaved={limits.set} />
+            <KnobRow key={knob.key} name={knob.key} label={knob.label()} hint={knob.hint()} unit={knob.unit} limit={data[knob.key]} onSaved={limits.set} />
           ))}
           <RegistrationRow limits={data} onSaved={limits.set} />
           <p className="muted">{t('Kept free on the disk for the database: {size}. Only the server’s environment sets it (TEAM_HUB_DISK_RESERVE).', { size: formatSize(data.diskReserveBytes) })}</p>
@@ -59,13 +84,25 @@ function InstanceLimitsCard() {
   );
 }
 
-function KnobRow({ name, label, hint, limit, onSaved }: { name: Knob; label: string; hint: string; limit: InstanceLimit; onSaved: (limits: InstanceLimits) => void }) {
-  const [text, setText] = useState(String(limit.value));
-  const [busy, run] = useBusy();
-  const value = Number(text.trim());
-  const valid = text.trim() !== '' && Number.isInteger(value) && value >= limit.min && value <= limit.max;
+interface KnobRowProps {
+  name: Knob;
+  label: string;
+  hint: string;
+  unit?: Unit;
+  limit: InstanceLimit;
+  onSaved: (limits: InstanceLimits) => void;
+}
 
-  useEffect(() => setText(String(limit.value)), [limit.value]);
+export function KnobRow({ name, label, hint, unit = COUNT, limit, onSaved }: KnobRowProps) {
+  const [text, setText] = useState(unit.write(limit.value));
+  const [busy, run] = useBusy();
+  const value = unit.read(text);
+  const valid = value !== null && value >= limit.min && value <= limit.max;
+  // The field rounds a size to two decimals, so it may read back as slightly more or less than the
+  // limit: left as it came, it changes nothing.
+  const changed = value !== unit.read(unit.write(limit.value));
+
+  useEffect(() => setText(unit.write(limit.value)), [unit, limit.value]);
 
   function save(change: number | null): void {
     void run(async () => onSaved(await api.put<InstanceLimits>('/api/admin/limits', { [name]: change })), t('Saved'));
@@ -81,10 +118,10 @@ function KnobRow({ name, label, hint, limit, onSaved }: { name: Knob; label: str
 
   return (
     <form className="inline-form" onSubmit={submit}>
-      <Field label={label} hint={`${hint} ${t('Default {value}; from {min} to {max}.', { value: limit.default, min: limit.min, max: limit.max })}`}>
-        <input className="input input-number" inputMode="numeric" value={text} onChange={(event) => setText(event.target.value)} />
+      <Field label={label} hint={`${hint} ${t('Default {value}; from {min} to {max}.', { value: unit.show(limit.default), min: unit.show(limit.min), max: unit.show(limit.max) })}`}>
+        <input className="input input-number" inputMode={unit.inputMode} value={text} onChange={(event) => setText(event.target.value)} />
       </Field>
-      <Button type="submit" disabled={busy || !valid || value === limit.value}>
+      <Button type="submit" disabled={busy || !valid || !changed}>
         {t('Save')}
       </Button>
       {limit.custom && (

@@ -125,11 +125,13 @@ The files people upload count against their organization's storage quota
 Files a Jira import brings (TEAM-87, `modules/jira/src/import.rs`) are attachments like any
 other: at most 25 MB each and within the quota. One that is larger, or finds no room, stays in
 Jira, linked from the issue's description on the Jira site and named in the import's report. The
-quota is 5 GB unless the instance sets another default (`TEAM_HUB_ORG_QUOTA`); the instance's
+quota is 5 GB unless the instance sets another default (`TEAM_HUB_ORG_QUOTA`, or its operator in
+Settings → Limits, which holds at once for every organization without a quota of its own); the
 operator raises or lowers it per organization (Settings → Storage, `PUT /api/admin/orgs/{id}/quota`),
-and owners see their usage on the organization's page (`GET /api/org/storage`). An upload that would
-go past the quota is refused with 413 before its bytes are kept, and nothing is ever deleted to make
-room. A lower quota deletes nothing either. What an organization uses is the sum of running
+owners see their usage on the organization's page (`GET /api/org/storage`), and whoever founds an
+organization sees the default on the founding form. An upload that would go past the quota is
+refused with 413 before its bytes are kept, and nothing is ever deleted to make room. A lower quota
+deletes nothing either, nor does a lower default. What an organization uses is the sum of running
 totals kept by triggers on the rows that name files: `org_storage.attachment_bytes` for
 attachments, and one table per module that keeps files (`e2e_storage`: the files of test runs and
 the test files of projects). Each row keeps its
@@ -263,7 +265,8 @@ marked failed when it starts again, and one still being made after a day by the 
   `/api/admin/limits` and `/api/admin/orgs/{id}/…`):
   - for the whole instance, without a restart: agent runs the server carries out at once,
     comparisons at once, the most tokens of a run and of one answer and the most steps of a run,
-    whether anybody may register, mails a second and invitations a day for each organization.
+    whether anybody may register, mails a second, invitations a day for each organization and
+    the storage quota of an organization without one of its own.
     Each is the environment's value until the operator sets it (`setting`, `limits:…`); the free
     disk kept for the database stays the environment's alone and is only shown;
   - for each organization, overriding what its owners chose: its AI turned off (no runs, no

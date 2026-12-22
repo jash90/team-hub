@@ -12,6 +12,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use axum::http::{Method, StatusCode};
 use common::{join_org, other_org, test_app, Client};
+use hub_app::config::DEFAULT_ORG_QUOTA_BYTES;
 use hub_app::db::query_all;
 use hub_app::services::limits;
 use hub_app::{ApiResult, App, AuthUser, Module, ModuleMeta};
@@ -481,4 +482,52 @@ async fn the_instances_limits_hold_without_a_restart() {
     assert_eq!((limits::server_agent_runs(&app), hub_mod_e2e::result_check::gate(&app).size()), (2, 2));
     assert_eq!(visitor.get("/api/bootstrap").await["registrationOpen"], false);
     assert_eq!(limits::run_limits(&app).max_steps, 3, "what was not given back stays");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_default_quota_is_the_environments_until_the_administrator_sets_it_within_its_range() {
+    let Scene { mut admin, mut olga, .. } = scene().await;
+    let (least, most) = (100_i64 << 20, 1_i64 << 50);
+    let untouched = json!({ "value": DEFAULT_ORG_QUOTA_BYTES, "default": DEFAULT_ORG_QUOTA_BYTES, "custom": false, "min": least, "max": most });
+    assert_eq!(admin.get("/api/admin/limits").await["orgQuotaBytes"], untouched);
+
+    // The administrator's alone, not an owner's, and within its range.
+    assert_eq!(olga.refused(Method::PUT, "/api/admin/limits", Some(json!({ "orgQuotaBytes": least }))).await, StatusCode::FORBIDDEN);
+    for bytes in [0, least - 1, most + 1] {
+        let (status, answer) = admin.send(Method::PUT, "/api/admin/limits", Some(json!({ "orgQuotaBytes": bytes }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes}: {answer}");
+        assert_eq!(message(&answer), format!("The default storage quota in bytes is a whole number from {least} to {most}"));
+    }
+    assert_eq!(admin.get("/api/admin/limits").await["orgQuotaBytes"], untouched);
+
+    for bytes in [least, most] {
+        let saved = admin.put("/api/admin/limits", json!({ "orgQuotaBytes": bytes })).await;
+        assert_eq!((saved["orgQuotaBytes"]["value"].clone(), saved["orgQuotaBytes"]["custom"].clone()), (json!(bytes), json!(true)));
+        assert_eq!(admin.get("/api/admin/orgs").await["defaultQuotaBytes"], bytes, "the list of organizations says the same");
+    }
+
+    let reset = admin.put("/api/admin/limits", json!({ "orgQuotaBytes": null })).await;
+    assert_eq!(reset["orgQuotaBytes"], untouched);
+    assert_eq!(olga.get("/api/org/storage").await["quotaBytes"], DEFAULT_ORG_QUOTA_BYTES);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_who_founds_an_organization_sees_the_quota_it_then_gets() {
+    let Scene { mut admin, .. } = scene().await;
+    admin.put("/api/admin/limits", json!({ "registration": true })).await;
+    let mut nina = Client::new(admin.router.clone());
+    nina.post("/api/register", json!({ "name": "Nina Newcomer", "email": "nina@newco.example", "password": "long enough", "language": "en" })).await;
+    assert_eq!(nina.get("/api/bootstrap").await["lobby"]["orgQuotaBytes"], DEFAULT_ORG_QUOTA_BYTES);
+
+    // The administrator's number shows at once, and nothing while there is nothing to found.
+    let quota = 3_i64 << 29;
+    admin.put("/api/admin/limits", json!({ "orgQuotaBytes": quota, "registration": false })).await;
+    let lobby = nina.get("/api/bootstrap").await["lobby"].clone();
+    assert_eq!((lobby["canFound"].clone(), lobby.get("orgQuotaBytes")), (json!(false), None), "{lobby}");
+    admin.put("/api/admin/limits", json!({ "registration": true })).await;
+    assert_eq!(nina.get("/api/bootstrap").await["lobby"]["orgQuotaBytes"], quota);
+
+    nina.post("/api/orgs", json!({ "name": "NewCo" })).await;
+    let storage = nina.get("/api/org/storage").await;
+    assert_eq!((storage["quotaBytes"].clone(), storage["customQuota"].clone()), (json!(quota), json!(false)), "{storage}");
 }

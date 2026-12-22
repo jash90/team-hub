@@ -6,12 +6,13 @@ import type { E2eProjectsStorage } from '../bindings/E2eProjectsStorage.ts';
 import type { E2eStorageDefaults } from '../bindings/E2eStorageDefaults.ts';
 import type { InstanceStorage } from '../bindings/InstanceStorage.ts';
 import type { OrgStorage } from '../bindings/OrgStorage.ts';
-import { bytesToGb, bytesToMb, changesQuota, gbToBytes, mbToBytes, optionalBytes, share } from '../bytes.ts';
+import { bytesToMb, changesQuota, gbToBytes, mbToBytes, optionalBytes, share } from '../bytes.ts';
 import { ContactLink } from '../components/legal.tsx';
 import { Button, ErrorNote, ProgressBar, SettingsCard, SkeletonRows, TableScroll, Tag, useBusy } from '../components/ui.tsx';
-import { formatDateTime, formatSize, t } from '../i18n/index.ts';
+import { formatDateTime, formatGb, formatSize, t } from '../i18n/index.ts';
 import { legal } from '../legal.ts';
 import { useInstanceModules, type StorageColumn } from '../modules.ts';
+import { Link } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
 
 /** "1.2 GB of 5 GB", with the bar that shows it. */
@@ -149,12 +150,13 @@ export function InstanceStorageCard({ columns = [] }: { columns?: StorageColumn[
         <>
           <p className="muted">
             {data.freeBytes === null
-              ? t('Free on disk: unknown. Kept for the database: {reserve}. Default quota: {quota}.', { reserve: formatSize(data.diskReserveBytes), quota: formatSize(data.defaultQuotaBytes) })
+              ? t('Free on disk: unknown. Kept for the database: {reserve}. Default quota: {quota}.', { reserve: formatSize(data.diskReserveBytes), quota: formatSize(data.defaultQuotaBytes, 2) })
               : t('Free on disk: {free}. Kept for the database: {reserve}. Default quota: {quota}.', {
                   free: formatSize(data.freeBytes),
                   reserve: formatSize(data.diskReserveBytes),
-                  quota: formatSize(data.defaultQuotaBytes),
-                })}
+                  quota: formatSize(data.defaultQuotaBytes, 2),
+                })}{' '}
+            <Link href="/settings/limits">{t('Change the default quota in Settings → Limits')}</Link>
           </p>
           {data.freeBytes !== null && data.freeBytes < data.diskReserveBytes && <p className="storage-full">{t('The disk has less free than the room kept for the database: no uploads are taken.')}</p>}
           {projects && <StorageDefaultsForm />}
@@ -182,12 +184,12 @@ export function InstanceStorageCard({ columns = [] }: { columns?: StorageColumn[
 }
 
 function QuotaRow({ storage, projects, columns, onSaved }: { storage: OrgStorage; projects: boolean; columns: StorageColumn[]; onSaved: () => void }) {
-  const [text, setText] = useState(bytesToGb(storage.quotaBytes));
+  const [text, setText] = useState(formatGb(storage.quotaBytes));
   const [open, setOpen] = useState(false);
   const [busy, run] = useBusy();
   const bytes = gbToBytes(text);
 
-  useEffect(() => setText(bytesToGb(storage.quotaBytes)), [storage.quotaBytes]);
+  useEffect(() => setText(formatGb(storage.quotaBytes)), [storage.quotaBytes]);
 
   function save(quotaBytes: number | null): void {
     void run(async () => {
@@ -349,7 +351,7 @@ function OrgProjectsStorage({ orgId }: { orgId: number }) {
 
 function ProjectLimitsRow({ orgId, project, defaults, onSaved }: { orgId: number; project: E2eProjectStorage; defaults: E2eStorageDefaults; onSaved: () => void }) {
   const shown = (bytes: number | null, toText: (bytes: number) => string) => (bytes === null ? '' : toText(bytes));
-  const [quota, setQuota] = useState(shown(project.quotaBytes, bytesToGb));
+  const [quota, setQuota] = useState(shown(project.quotaBytes, formatGb));
   const [file, setFile] = useState(shown(project.maxFileBytes, bytesToMb));
   const [perRun, setPerRun] = useState(shown(project.maxRunBytes, bytesToMb));
   const [busy, run] = useBusy();
@@ -358,7 +360,7 @@ function ProjectLimitsRow({ orgId, project, defaults, onSaved }: { orgId: number
   const changed = wanted.quotaBytes !== project.quotaBytes || wanted.maxFileBytes !== project.maxFileBytes || wanted.maxRunBytes !== project.maxRunBytes;
 
   useEffect(() => {
-    setQuota(shown(project.quotaBytes, bytesToGb));
+    setQuota(shown(project.quotaBytes, formatGb));
     setFile(shown(project.maxFileBytes, bytesToMb));
     setPerRun(shown(project.maxRunBytes, bytesToMb));
   }, [project.quotaBytes, project.maxFileBytes, project.maxRunBytes]);

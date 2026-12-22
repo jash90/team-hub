@@ -268,7 +268,7 @@ pub struct Config {
     /// Off by default: a signed-in member sees every open project and everybody's address.
     pub registration: bool,
     /// What an organization's files may take together (`TEAM_HUB_ORG_QUOTA`), unless the operator
-    /// gives it a quota of its own.
+    /// sets another default (`limits::Knob::OrgQuota`) or gives it a quota of its own.
     pub org_quota_bytes: i64,
     /// The free disk kept for the database (`TEAM_HUB_DISK_RESERVE`): once less is free on the
     /// data directory's disk, no upload is taken.

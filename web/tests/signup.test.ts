@@ -149,6 +149,16 @@ test('a lobby that may not found an organization offers joining alone', () => {
   assert.match(render(h(LobbyView, { lobby: base, onChange: nothing })), /Organization name/);
 });
 
+test('founding an organization says how much room for files it gets, as the server says', () => {
+  const room = /You become its owner\. It starts empty\. It has 1\.25\u00a0GB of room for files\./;
+  const lobby = { ...base, orgQuotaBytes: 1.25 * 1024 ** 3 };
+
+  assert.match(render(h(LobbyView, { lobby, onChange: nothing })), room);
+  assert.doesNotMatch(render(h(LobbyView, { lobby: base, onChange: nothing })), /room for files/, 'a server that does not say');
+  assert.doesNotMatch(render(h(LobbyView, { lobby: { ...lobby, canFound: false }, onChange: nothing })), /room for files/, 'nothing to found');
+  assert.ok('It has {size} of room for files.' in pl);
+});
+
 test('a confirmed address tells whether the request to join it registered with went out with it', () => {
   const asked = render(h(ConfirmedNote, { asked: true }));
   assert.match(asked, /now have your request to join/);

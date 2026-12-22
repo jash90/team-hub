@@ -12,7 +12,7 @@ use hub_app::client::ClientIp;
 use hub_app::services::orgs::{self, OrgRole, FIRST_ORG};
 use hub_app::services::signup::{self, Registered, Registration};
 use hub_app::services::users::NewUser;
-use hub_app::services::{invitations, joining, limits, mail, notifications, projects, users};
+use hub_app::services::{invitations, joining, limits, mail, notifications, projects, storage, users};
 use hub_app::{seed, ApiError, ApiResult, App, AuthUser};
 use hub_core::{ApiToken, Bootstrap, DemoLanguage, Id, Legal, Lobby, Role, User};
 use serde::Deserialize;
@@ -48,11 +48,14 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 .newcomer
                 .as_ref()
                 .map(|newcomer| -> ApiResult<Lobby> {
+                    let can_found = signup::can_found(app, connection, newcomer.id)?;
+
                     Ok(Lobby {
                         user: users::get_user(connection, newcomer.id)?,
                         needs_confirmation: signup::needs_confirmation(connection, newcomer.id)?,
                         pending_join: signup::has_pending_join(connection, newcomer.id)?,
-                        can_found: signup::can_found(app, connection, newcomer.id)?,
+                        can_found,
+                        org_quota_bytes: can_found.then(|| storage::default_quota(connection, &app.config)).transpose()?,
                         join_requests: joining::own(connection, newcomer.id)?,
                         declined_requests: joining::declined(connection, newcomer.id)?,
                     })

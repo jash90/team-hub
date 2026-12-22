@@ -750,6 +750,7 @@ export const pl: Record<string, string> = {
     'Wolne na dysku: nieznane. Zarezerwowane dla bazy danych: {reserve}. Domyślny limit: {quota}.',
   'Free on disk: {free}. Kept for the database: {reserve}. Default quota: {quota}.':
     'Wolne na dysku: {free}. Zarezerwowane dla bazy danych: {reserve}. Domyślny limit: {quota}.',
+  'Change the default quota in Settings → Limits': 'Zmień domyślny limit w Ustawienia → Limity',
   'The disk has less free than the room kept for the database: no uploads are taken.':
     'Na dysku jest mniej wolnego miejsca, niż zarezerwowano dla bazy danych: żadne pliki nie są przyjmowane.',
   Used: 'Zajęte',
@@ -846,6 +847,9 @@ export const pl: Record<string, string> = {
   'How fast the queue of mail about issues is sent.': 'Jak szybko wysyłana jest kolejka maili o zadaniach.',
   'Invitations a day for each organization': 'Zaproszenia na dzień dla każdej organizacji',
   'Invitations and links to set a new password the owners of one organization send.': 'Zaproszenia i linki do ustawienia nowego hasła, które wysyłają właściciele jednej organizacji.',
+  'Default storage quota of an organization (GB)': 'Domyślny limit miejsca na pliki organizacji (GB)',
+  'Holds for every organization without a quota of its own. One that already uses more loses nothing: only its new files are refused.':
+    'Obowiązuje każdą organizację bez własnego limitu. Ta, która zajmuje już więcej, niczego nie traci: odrzucane są tylko jej nowe pliki.',
   'Limits of the instance': 'Limity instancji',
   'Each holds at once, without a restart. Until you set one, the value from the server’s environment holds; Default gives it back.':
     'Każdy obowiązuje od razu, bez restartu. Dopóki go nie ustawisz, obowiązuje wartość ze środowiska serwera; Domyślne ją przywraca.',
@@ -943,6 +947,7 @@ export const pl: Record<string, string> = {
   'Mail me the link': 'Wyślij mi link',
   'Found an organization': 'Załóż organizację',
   'You become its owner. It starts empty.': 'Zostaniesz jej właścicielem. Na początku jest pusta.',
+  'It has {size} of room for files.': 'Ma {size} miejsca na pliki.',
   'Organization name': 'Nazwa organizacji',
   'Join with a code or link': 'Dołącz kodem albo linkiem',
   // signing up: founding an organization or joining one (TEAM-64)

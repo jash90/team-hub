@@ -44,6 +44,9 @@ pub struct InstanceLimits {
     pub mail_per_second: InstanceLimit,
     /// How many invitations and links to set a new password one organization sends a day.
     pub invitations_per_day: InstanceLimit,
+    /// What the files of an organization without a quota of its own may take together, in bytes
+    /// (`TEAM_HUB_ORG_QUOTA`).
+    pub org_quota_bytes: InstanceLimit,
     /// Whether anybody may register (`TEAM_HUB_REGISTRATION`), what it is without the
     /// administrator, and whether the administrator set it.
     pub registration: bool,

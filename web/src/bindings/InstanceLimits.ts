@@ -36,6 +36,11 @@ mailPerSecond: InstanceLimit,
  */
 invitationsPerDay: InstanceLimit, 
 /**
+ * What the files of an organization without a quota of its own may take together, in bytes
+ * (`TEAM_HUB_ORG_QUOTA`).
+ */
+orgQuotaBytes: InstanceLimit, 
+/**
  * Whether anybody may register (`TEAM_HUB_REGISTRATION`), what it is without the
  * administrator, and whether the administrator set it.
  */
