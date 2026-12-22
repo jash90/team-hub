@@ -4937,6 +4937,11 @@ td > .picker-field {
     flex-direction: column;
   }
 
+  .schedule .view-head > :first-child {
+    flex: none;
+    max-width: 100%;
+  }
+
   .schedule .view-head-side {
     flex-wrap: wrap;
     justify-content: flex-start;
@@ -5306,6 +5311,12 @@ td > .picker-field {
   .view-head {
     flex-direction: column;
     gap: 10px;
+  }
+
+  /* In a column the title's basis would be its height. */
+  .view-head > :first-child {
+    flex: none;
+    max-width: 100%;
   }
 
   .view-head .view-head-side {
