@@ -112,6 +112,18 @@ Write `REFERENCES <table>` with the table's own name in the new table (not `<tab
 copy the columns by name, and keep the columns in their order. The core's version 17 (`project`
 and `issue`) and the wiki's version 4 (`wiki_space`) are examples.
 
+A module does nothing for the way back. A start that has any migration to run, of the core or of a
+module, of this kind or not, first copies the whole database (`services::backups`, TEAM-175): one copy
+for all of them, made before the first and outside any transaction. It takes free disk of three
+times the size of the database: once for the copy, and twice for a migration that rebuilds its
+tables, which writes them to the write-ahead log and from there to the database, next to the old
+ones. Without that, or when SQLite finds a fault in the copy, the start stops before any migration
+runs; `TEAM_HUB_MIGRATION_COPY=off` leaves the copy out.
+
+An older version still starts on a database a newer one has migrated, and says so in its log. A
+migration therefore says in a comment what the version before it does with the new tables
+("Rolling back: …", as in `crates/hub-app/src/schema.rs`).
+
 ### Work on a schedule
 
 The core owns the schedule ([schedule.md](schedule.md)): tasks, the two daily slots, the

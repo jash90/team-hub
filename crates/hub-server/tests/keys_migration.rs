@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use hub_app::db::{Db, FOREIGN_KEYS_OFF};
 use hub_app::schema::MIGRATIONS;
+use hub_app::services::backups;
 use hub_app::services::issues::ISSUE_ID_BY_KEY;
 use hub_app::{App, Config, Module, ModuleMeta};
 use hub_server::modules;
@@ -482,6 +483,13 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     };
 
     App::new(config.clone(), modules()).expect("the new version starts on the old database");
+
+    // The copy from before the first of them (TEAM-175) is the old database, of every module.
+    let copies: Vec<PathBuf> = std::fs::read_dir(backups::folder(&config)).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    let copy = Connection::open(&copies[0]).unwrap();
+    assert!(dump(&copy) == before, "every row of every table is in the copy as it was");
+    assert_eq!((attached(&copy), migrations(&copy), definitions(&copy)), (attached_before.clone(), migrations_before.clone(), definitions_before.clone()));
 
     let connection = Connection::open(config.database_path()).unwrap();
     let run: Vec<String> = migrations(&connection).into_iter().filter(|migration| !migrations_before.contains(migration)).collect();

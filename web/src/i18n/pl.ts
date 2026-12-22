@@ -1240,11 +1240,11 @@ export const pl: Record<string, string> = {
   '{name} (to be deleted)': '{name} (do usunięcia)',
   'The organization stays': 'Organizacja zostaje',
   'Delete the organization': 'Usuwanie organizacji',
-  'Deletes the organization with all its projects, issues, pages, files and settings. For a week its data can only be read and any owner can keep it; then it goes for good. Accounts stay: whoever belongs to no other organization can found or join one.':
-    'Usuwa organizację ze wszystkimi projektami, zadaniami, stronami, plikami i ustawieniami. Przez tydzień jej dane można tylko przeglądać, a każdy właściciel może ją zachować; potem znika na dobre. Konta zostają: kto nie należy do innej organizacji, może założyć nową albo do jakiejś dołączyć.',
+  'Deletes the organization with all its projects, issues, pages, files and settings. For a week its data can only be read and any owner can keep it; then it goes for good, and within 30 more days from the copies of the database the server makes before an update. Accounts stay: whoever belongs to no other organization can found or join one.':
+    'Usuwa organizację ze wszystkimi projektami, zadaniami, stronami, plikami i ustawieniami. Przez tydzień jej dane można tylko przeglądać, a każdy właściciel może ją zachować; potem znika na dobre, a w ciągu kolejnych 30 dni także z kopii bazy danych, które serwer robi przed aktualizacją. Konta zostają: kto nie należy do innej organizacji, może założyć nową albo do jakiejś dołączyć.',
   'Delete organization': 'Usuń organizację',
-  '{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good.':
-    '{name} zażądał(a) usunięcia organizacji. Do {date} jej dane można tylko przeglądać; potem zostanie usunięta na dobre.',
+  '{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good, and within 30 more days from the copies of the database the server makes before an update.':
+    '{name} zażądał(a) usunięcia organizacji. Do {date} jej dane można tylko przeglądać; potem zostanie usunięta na dobre, a w ciągu kolejnych 30 dni także z kopii bazy danych, które serwer robi przed aktualizacją.',
   'Every project, issue, page, test and agent run, file, setting and key of the organization goes, and its connections to GitHub and Atlassian are forgotten here. Nothing is deleted in GitHub, Jira or Confluence. For a week everybody can still read it, and any owner can keep it.':
     'Znikną wszystkie projekty, zadania, strony, przebiegi testów i agentów, pliki, ustawienia i klucze organizacji, a jej połączenia z GitHubem i Atlassianem zostaną tu zapomniane. W GitHubie, Jirze ani Confluence nic nie zostanie usunięte. Przez tydzień wszyscy mogą ją jeszcze przeglądać, a każdy właściciel może ją zachować.',
 };

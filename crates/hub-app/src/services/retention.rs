@@ -14,6 +14,10 @@
 //! - an archive of the organization's data that an owner asked for, 7 days after it was ready,
 //!   from disk too, and a failed one 7 days after it was asked for (`services::exports`).
 //!
+//! What belongs to no organization: the copies of the database made before a start migrated it, after
+//! 30 days (`services::backups`). Each holds everything that was in the database, so data that went
+//! in any of these ways, or with its organization, may still be in a copy for up to 30 days more.
+//!
 //! Files removed here stop counting against the organization's storage quota (`services::storage`);
 //! each round ends by counting every organization's usage again.
 //!
@@ -131,6 +135,10 @@ pub fn clean(app: &App, now: DateTime<Utc>) -> ApiResult<Vec<(Option<Id>, Vec<Re
                 tracing::warn!("retention: organization {}: {}", label(org_id), error.message);
             }
         }
+    }
+
+    if let Err(error) = super::backups::clean_up(&app.config, now) {
+        tracing::warn!("retention: copies of the database: {}", error.message);
     }
 
     // What went no longer counts against the quotas: the triggers took it off as the rows went.

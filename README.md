@@ -156,6 +156,7 @@ The desktop app is built separately, from `apps/desktop`; see
 | `TEAM_HUB_REGISTRATION` | `off` | `on` lets anybody who has the address create an account of their own from `/register` (at most 5 an hour from one address), and found an organization of their own (one per account, at most 3 a day from one address). A new account belongs to no organization: it founds one, as its owner, or asks to join one with its code, and sees nothing of any organization until it is in one. See [Signing up](#signing-up). |
 | `TEAM_HUB_ORG_QUOTA` | `5G` | What the files of one organization (attachments, test run files) may take together, in bytes or with `K`, `M`, `G` or `T` after the number (powers of 1024). Past it, new uploads are refused; nothing is deleted. The instance's administrator gives an organization a quota of its own in Settings → Storage. |
 | `TEAM_HUB_DISK_RESERVE` | `2G` | Free disk kept for the database on the disk of the data directory (`TEAM_HUB_DATA_DIR`): once an upload would leave less free, every upload is refused until there is room again. Written like `TEAM_HUB_ORG_QUOTA`. |
+| `TEAM_HUB_MIGRATION_COPY` | `on` | Before a start migrates the database, the server copies it into `backups/` in the data directory ([Copies of the database](#copies-of-the-database)). That needs free disk of three times the size of the database (the copy, and the room a change of every table takes), and the disk kept for it (`TEAM_HUB_DISK_RESERVE`) counts as free; without it the start stops before anything changes and says how much is missing. `off` migrates without a copy, for when you make one by other means. |
 | `TEAM_HUB_MAIL_PER_SECOND` | `5` | How many notification mails the queue sends a second. Resend allows a team 10 requests a second by default; raise it if your Resend plan allows more. |
 | `TEAM_HUB_SERVER_AGENT_RUNS` | `2` | How many agent runs the server carries out at once for the organizations' own keys, never two of one organization. Waiting runs are taken in turn: next is the organization served least recently, so one organization's long run holds up nobody else's. Each run waits mostly on its model provider, so raise it when many organizations queue runs at the same time. |
 | `TEAM_HUB_COMPARISONS` | `2` | How many comparisons of a test scenario's downloaded file with its expected file run at once. Each runs in a child process that may take up to 2 GB of memory, so keep this number times 2 GB well within the memory the server may use, next to the server's own. Comparisons past it wait for a free place. |
@@ -445,6 +446,26 @@ Back up the data directory: it holds the database (`team-hub.db`), the attachmen
 of test runs and the instance key. Without that key the stored integration tokens cannot be
 read and have to be entered again. Test recordings moved to a storage node (Settings →
 Storage) are on that server, which needs a backup of its own.
+
+### Copies of the database
+
+A new version of the server may change the database when it starts. Before it does, it copies the
+database to `backups/<time>-before-migrating.db` in the data directory. At most three copies stay,
+none longer than 30 days. When the change fails, the copy from before it stays through every later
+try. A try more than an hour later makes another one beside it, with what was written meanwhile and
+the part of the change that did work. The copies are for an update that went wrong. They hold the
+database alone, without the files, and lie on the same disk, so they do not replace a backup of the
+data directory kept elsewhere. Whatever is deleted meanwhile, a whole organization too, stays in a
+copy made before that until the copy goes: up to 30 days.
+
+To go back to a copy, stop the server, remove `team-hub.db-wal` and `team-hub.db-shm`, put the copy
+in the place of `team-hub.db`, and start the version from before the update. What was written since
+the copy is lost, and what was deleted or revoked since (accounts, organizations, sessions, API
+tokens) is back.
+
+An older version starts on the database of a newer one too, as it does after a rollback on Railway,
+but it may not understand everything there. Its log then says what is newer and which copy to go
+back to.
 
 ## Development
 

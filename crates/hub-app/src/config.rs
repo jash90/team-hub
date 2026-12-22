@@ -100,6 +100,9 @@ pub fn parse_size(text: &str) -> Option<i64> {
     (bytes.is_finite() && bytes >= 0.0 && bytes < i64::MAX as f64).then_some(bytes.round() as i64)
 }
 
+/// Whether a start that migrates the database copies it first.
+pub const MIGRATION_COPY_VAR: &str = "TEAM_HUB_MIGRATION_COPY";
+
 /// When the page about team-hub shows.
 pub const LANDING_VAR: &str = "TEAM_HUB_LANDING";
 
@@ -272,6 +275,9 @@ pub struct Config {
     pub disk_reserve_bytes: i64,
     /// Tells how much disk is free.
     pub free_space: FreeSpace,
+    /// A start that migrates the database copies it first (`services::backups`). `TEAM_HUB_MIGRATION_COPY=off`
+    /// is for those who copy it by other means; any other word leaves the copy on.
+    pub migration_copy: bool,
     /// Where requests to the addresses organizations set (Jira, Confluence, the AI provider,
     /// GitHub) may go: nowhere on the server's own network, except the hosts and ranges the
     /// operator lists in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`.
@@ -353,6 +359,8 @@ impl Config {
             org_quota_bytes: env("TEAM_HUB_ORG_QUOTA").and_then(|value| parse_size(&value)).filter(|bytes| *bytes > 0).unwrap_or(DEFAULT_ORG_QUOTA_BYTES),
             disk_reserve_bytes: env("TEAM_HUB_DISK_RESERVE").and_then(|value| parse_size(&value)).unwrap_or(DEFAULT_DISK_RESERVE_BYTES),
             free_space: FreeSpace::of_disk(),
+            migration_copy: !env(MIGRATION_COPY_VAR)
+                .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no")),
             outbound: Outbound::parse(&env(ALLOWED_PRIVATE_HOSTS_VAR).unwrap_or_default()).map_err(ApiError::internal)?,
         })
     }
@@ -384,6 +392,7 @@ impl Config {
             disk_reserve_bytes: DEFAULT_DISK_RESERVE_BYTES,
             // The machine the tests run on decides nothing: a test that needs a full disk says so.
             free_space: FreeSpace::unknown(),
+            migration_copy: true,
             // The stand-ins tests run for Jira, GitHub and the model listen on this machine.
             outbound: Outbound::for_tests(),
         }

@@ -208,6 +208,47 @@ pub const FOREIGN_KEYS_OFF: &str = "-- foreign_keys: off";
 /// at the end.
 pub const RESTORE_HERE: &str = "-- indexes and triggers come back here";
 
+/// The migrations a database has had, against the ones this build knows.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Standing {
+    /// It has had none: it was just made.
+    pub fresh: bool,
+    /// How many of this build it has not had.
+    pub pending: usize,
+    /// The namespaces where it has had more than this build knows: a newer version migrated it.
+    pub ahead: Vec<Ahead>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ahead {
+    pub namespace: String,
+    /// The last migration the database has had.
+    pub version: i64,
+    /// The last one this build knows.
+    pub known: i64,
+}
+
+/// How the database behind `connection` stands against `known`: how many migrations each namespace of
+/// this build has. A namespace that is not of this build says nothing: a build may leave a module out.
+pub fn standing(connection: &Connection, known: &[(&str, usize)]) -> ApiResult<Standing> {
+    let had: Vec<(String, i64)> = query_all(connection, "SELECT namespace, version FROM migration", [], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let mut standing = Standing { fresh: had.is_empty(), pending: 0, ahead: Vec::new() };
+
+    for (namespace, count) in known {
+        let versions: Vec<i64> = had.iter().filter(|(of, _)| of == namespace).map(|(_, version)| *version).collect();
+        let known = *count as i64;
+
+        // Counted one by one, as `migrate` runs them: the last one says nothing of a gap before it.
+        standing.pending += count - versions.iter().filter(|version| **version <= known).count();
+
+        if let Some(version) = versions.into_iter().max().filter(|version| *version > known) {
+            standing.ahead.push(Ahead { namespace: namespace.to_string(), version, known });
+        }
+    }
+
+    Ok(standing)
+}
+
 fn applied(connection: &Connection, namespace: &str, version: i64) -> ApiResult<bool> {
     let applied: Option<i64> =
         connection.query_row("SELECT 1 FROM migration WHERE namespace = ?1 AND version = ?2", (namespace, version), |row| row.get(0)).optional()?;
