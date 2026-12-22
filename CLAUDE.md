@@ -1,5 +1,15 @@
 # team-hub
 
+## Branches
+- Pull requests target `development`, not `main`: start a branch from `origin/development` and open it with
+  `gh pr create --base development`. Squash them, as before.
+- A push to `development` builds an image (`.github/workflows/development-image.yml`) that the development
+  instance takes on its own within a few minutes. That is where a change is tried.
+- `main` is production: a push there deploys. It gets `development` through a pull request of its own, with a
+  merge commit and never a squash (a squash would leave the two branches with different histories), and only
+  once the owner has tried it and said so.
+- A fix that cannot wait goes to `main` directly; merge `main` back into `development` right after.
+
 ## Waiting on pull requests
 - This repo has no "CI" workflow: a PR gets only the Pullfrog review (CodeRabbit is skipped).
 - Wait on a PR with `~/.local/bin/pr-wait-team-hub <PR>`, run in the background after the push has landed.
