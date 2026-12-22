@@ -470,6 +470,7 @@ async fn bootstrap(State(state): Shared, headers: HeaderMap) -> Response {
         setup_required: false,
         setup_token_required: false,
         registration_open: false,
+        mail_ready: false,
         legal: Legal::default(),
         user: signed_in.then(user),
         csrf: None,

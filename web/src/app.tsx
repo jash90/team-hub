@@ -18,7 +18,7 @@ import { loadModules, useModules, type NavEntry, type WebModule } from './module
 import { Link, matchRoute, navigate, setParam, usePath, useSearchParams, type Params } from './router.tsx';
 import { ProjectProvider, SessionProvider, loadBootstrap, startLive, stopLive, switchOrg, useLive, useProjectData, useRemote, useSession, useStored } from './session.tsx';
 import { useClaimedProject } from './shell.ts';
-import { InviteView, JoinView, LoginView, RegisterView, SetupView } from './views/auth.tsx';
+import { ForgotView, InviteView, JoinView, LoginView, RegisterView, SetupView } from './views/auth.tsx';
 import { ConfirmView, LobbyView } from './views/lobby.tsx';
 import { AppFrameSkeleton } from './views/placeholders.tsx';
 import {
@@ -141,6 +141,16 @@ export function App() {
     return (
       <>
         <JoinView signedIn={boot.user ?? boot.lobby?.user ?? null} registrationOpen={boot.registrationOpen} onSignedIn={refresh} />
+        <Toaster />
+      </>
+    );
+  }
+
+  // Asking for a new password: linked from the sign-in page and from mail, whoever is signed in.
+  if (path === '/forgot') {
+    return (
+      <>
+        <ForgotView mailReady={boot.mailReady} />
         <Toaster />
       </>
     );

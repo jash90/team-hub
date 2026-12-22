@@ -74,6 +74,87 @@ export function SetupView({ onDone, tokenRequired }: { onDone: () => Promise<voi
   );
 }
 
+/** Under each form that signs somebody in: the way to a new password. */
+export function ForgotLink() {
+  return (
+    <p className="auth-switch muted">
+      <button type="button" className="link-button" onClick={() => navigate('/forgot')}>
+        {t('Forgot your password?')}
+      </button>
+    </p>
+  );
+}
+
+/**
+ * Whoever cannot sign in asks for a new password with the address of their account (TEAM-171). The
+ * page says the same whether the address has an account or not; what holds for it is in the mail.
+ * Where the instance sends no mail, the page names the command that prints a link for whoever runs
+ * the server. It opens for anybody: somebody signed in may not remember their password either.
+ */
+export function ForgotView({ mailReady }: { mailReady: boolean }) {
+  const [email, setEmail] = useState('');
+  const [mailedTo, setMailedTo] = useState<string | null>(null);
+  const [busy, run] = useBusy();
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+    void run(async () => {
+      await api.post('/api/password-reset', { email, language: currentLanguage() });
+      setMailedTo(email.trim());
+    });
+  }
+
+  // Loads the page anew: whoever is signed in goes on to the start page from there.
+  const signIn = (
+    <p className="auth-switch">
+      <a className="link-button" href="/login">
+        {t('Sign in')}
+      </a>
+    </p>
+  );
+
+  if (!mailReady) {
+    return (
+      <AuthFrame title={t('Set a new password')} lead={t('This TeamHub sends no e-mail, so it cannot mail you a link.')}>
+        <p>{t('Ask whoever runs the server to run this command with the address of your account. It prints a link that sets a new password, works for 7 days and once:')}</p>
+        <code className="code-block">team-hub reset-password &lt;e-mail&gt;</code>
+        {signIn}
+      </AuthFrame>
+    );
+  }
+
+  if (mailedTo) {
+    return (
+      <AuthFrame
+        title={t('Check your mail')}
+        lead={t('If there is an account with the address {email}, a message is on its way to it. The link that sets a new password works for 24 hours and once.', { email: mailedTo })}
+      >
+        <p className="note">
+          {t('Nothing came? Look in the spam folder and check the address. One address gets only a few of these messages an hour; the link in the last one keeps working.')}
+        </p>
+        <button type="button" className="link-button" onClick={() => setMailedTo(null)}>
+          {t('Ask again')}
+        </button>
+        {signIn}
+      </AuthFrame>
+    );
+  }
+
+  return (
+    <AuthFrame title={t('Set a new password')} lead={t('Type the e-mail address of your account. We mail you a link that sets a new password.')}>
+      <form className="form" onSubmit={submit}>
+        <Field label={t('E-mail')}>
+          <input className="input" type="email" autoFocus required value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="username" />
+        </Field>
+        <Button variant="primary" type="submit" disabled={busy}>
+          {t('Mail me the link')}
+        </Button>
+      </form>
+      {signIn}
+    </AuthFrame>
+  );
+}
+
 export function LoginView({ onDone, registrationOpen = false }: { onDone: () => Promise<void>; registrationOpen?: boolean }) {
   const [form, setForm] = useState({ email: '', password: '' });
   const [busy, run] = useBusy();
@@ -99,6 +180,7 @@ export function LoginView({ onDone, registrationOpen = false }: { onDone: () => 
           {t('Sign in')}
         </Button>
       </form>
+      <ForgotLink />
       {registrationOpen && (
         <p className="auth-switch muted">
           {t('No account yet?')}{' '}
@@ -306,6 +388,13 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
     return (
       <AuthFrame title={t('Invitation')} lead={t('It cannot be used.')}>
         <ErrorNote message={failure} />
+        {/* Nothing tells what a link was once it is gone: used, expired, or replaced by a later one. */}
+        <p>
+          {t('Was it a link to set a new password?')}{' '}
+          <button type="button" className="link-button" onClick={() => navigate('/forgot')}>
+            {t('Ask for a new one')}
+          </button>
+        </p>
         <a href="/">{t('Go to TeamHub')}</a>
       </AuthFrame>
     );
@@ -367,6 +456,7 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
                 </Button>
               </form>
             )}
+            {!signedIn && <ForgotLink />}
           </>
         )}
       </AuthFrame>
@@ -529,6 +619,7 @@ export function JoinView({
             {t('Sign in')}
           </Button>
         </form>
+        <ForgotLink />
         {registrationOpen && (
           <p className="auth-switch muted">
             {t('No account yet?')}{' '}

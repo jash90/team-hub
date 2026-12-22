@@ -638,8 +638,8 @@ async fn with_mail_registering_answers_an_address_in_use_as_a_new_one_and_its_ow
     let mail = scene.resend.last();
     assert_eq!(mail["to"], json!(["marta@newco.dev"]));
     assert!(!mail["text"].as_str().unwrap().contains("/confirm#"), "no link that confirms anything: {mail}");
-    assert!(!mail["text"].as_str().unwrap().contains("/invite#"), "nor one that sets a password: her owners send that: {mail}");
-    assert!(mail["text"].as_str().unwrap().contains("https://hub.example/login"), "{mail}");
+    assert!(!mail["text"].as_str().unwrap().contains("/invite#"), "nor one that sets a password: she asks for that herself: {mail}");
+    assert!(mail["text"].as_str().unwrap().contains("https://hub.example/forgot\n"), "{mail}");
     assert_eq!(scene.resend.count(), 2, "one mail to each address");
 
     // Nothing of the account changed, and no second one was made.

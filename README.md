@@ -184,12 +184,24 @@ connect it to a service, add a volume mounted at `/data`, a public domain, the v
 
 ### A new password
 
+Whoever forgot their password asks for a new one on the sign-in page (`/forgot`,
+`POST /api/password-reset`): a link goes to the address of their account and works for 24 hours,
+once. The page and the answer say the same whether the address has an account or not, and the
+answer does not wait for the mail; only the mailbox learns more. An account that cannot be signed
+in to (nobody has set its password yet, or the person is in no organization any more) gets a mail
+that says so, and names the organization whose invitation waits for the address, instead of a link.
+Asking again replaces the link sent before. One caller asks at most 10 times an hour, counted per
+address when the server knows it (`TEAM_HUB_CLIENT_IP_HEADER`) and 60 times for everybody together
+otherwise; one mailbox gets at most 3 such mails an hour, counted apart from what registering sends,
+and the last link that went out keeps working.
+
 An administrator cannot type a password for somebody else, nor change their e-mail address:
 whoever could would be able to sign in as them. On the People page they send a link to set a
-new password instead, which goes to the person's own address. The mail goes through the
-Resend account set up on the E-mail page, so whoever controls that account can read what is
-sent; give it to nobody you would not give the accounts to. When the instance cannot send
-mail, or nobody can sign in, whoever runs the server prints such a link:
+new password instead, which goes to the person's own address and works for 7 days. The mail goes
+through the Resend account set up on the E-mail page, so whoever controls that account can read what
+is sent; give it to nobody you would not give the accounts to. When the instance cannot send
+mail, or nobody can sign in, whoever runs the server prints such a link, and `/forgot` names the
+command:
 
 ```bash
 team-hub reset-password anna@example.com
@@ -238,11 +250,14 @@ which withdraws what waits.
 While the instance sends e-mail, the address must be confirmed through the link mailed to it
 (`/confirm#…`, opened signed in to that account) before the account founds or joins anything.
 The answer to registering is then the same whether the address had an account or not, nobody is
-signed in, and an address that has an account gets a mail saying so instead of a link; signing in
-afterwards with the password typed still tells whether a new account was made. When that account
+signed in, and an address that has an account gets a mail saying so, which leads to `/forgot`, instead of
+a link; signing in afterwards with the password typed still tells whether a new account was made. When that account
 is in no organization yet, the mail carries a link to set a new password, which no owner could
 send it: whoever reads the address gets the account back, from a forgotten password or from
-somebody who registered with an address that is not theirs. Without
+somebody who registered with an address that is not theirs. A new password does not accept an
+invitation mailed to a newcomer: the mail with the link names the organization, and the invitation
+waits for their answer through its own link. One that went out by no mail (the instance sent none
+yet, or it failed) has no link to answer through, so the new password lets them in. Without
 e-mail nothing is confirmed, the new account is signed in at once, and an address in use is
 refused as before.
 

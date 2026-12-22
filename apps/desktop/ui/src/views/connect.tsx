@@ -178,6 +178,10 @@ export function ConnectView({ status, onConnected }: { status: ConnectionStatus;
             {busy ? t('Connecting…') : t('Sign in')}
           </Button>
         </form>
+        {/* The server's own page, in the browser. */}
+        <button type="button" className="link-button" disabled={!/^https?:\/\/./.test(url.trim())} onClick={() => void openExternal(`${url.trim().replace(/\/+$/, '')}/forgot`)}>
+          {t('Forgot your password?')}
+        </button>
         <details className="desk-advanced">
           <summary>{t('Other ways to connect')}</summary>
           <div className="form">

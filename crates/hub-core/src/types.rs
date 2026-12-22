@@ -829,6 +829,10 @@ pub struct Bootstrap {
     /// Anybody may create an account (`/register`). Absent from the answer of an older server.
     #[serde(default)]
     pub registration_open: bool,
+    /// The instance sends mail: whoever forgot their password is mailed a link (`/forgot`), and is
+    /// told to ask whoever runs the server otherwise. Absent from the answer of an older server.
+    #[serde(default)]
+    pub mail_ready: bool,
     /// The texts and the contact of whoever runs the instance (TEAM-169). Nothing of them from an
     /// older server.
     #[serde(default)]

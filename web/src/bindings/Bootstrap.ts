@@ -18,6 +18,11 @@ setupTokenRequired: boolean,
  */
 registrationOpen: boolean, 
 /**
+ * The instance sends mail: whoever forgot their password is mailed a link (`/forgot`), and is
+ * told to ask whoever runs the server otherwise. Absent from the answer of an older server.
+ */
+mailReady: boolean, 
+/**
  * The texts and the contact of whoever runs the instance (TEAM-169). Nothing of them from an
  * older server.
  */

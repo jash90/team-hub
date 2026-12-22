@@ -102,6 +102,19 @@ export const pl: Record<string, string> = {
   'Use the e-mail address and password of your account.': 'Podaj adres e-mail i hasło swojego konta.',
   'No account yet?': 'Nie masz jeszcze konta?',
   'Create one': 'Załóż je',
+  'Forgot your password?': 'Nie pamiętasz hasła?',
+  'Type the e-mail address of your account. We mail you a link that sets a new password.':
+    'Podaj adres e-mail swojego konta. Wyślemy Ci link do ustawienia nowego hasła.',
+  'If there is an account with the address {email}, a message is on its way to it. The link that sets a new password works for 24 hours and once.':
+    'Jeśli istnieje konto z adresem {email}, wiadomość jest już w drodze. Link do ustawienia nowego hasła działa przez 24 godziny i tylko raz.',
+  'Nothing came? Look in the spam folder and check the address. One address gets only a few of these messages an hour; the link in the last one keeps working.':
+    'Nic nie przyszło? Zajrzyj do spamu i sprawdź adres. Na jeden adres wysyłamy tylko kilka takich wiadomości na godzinę; link z ostatniej nadal działa.',
+  'Ask again': 'Poproś jeszcze raz',
+  'This TeamHub sends no e-mail, so it cannot mail you a link.': 'Ten TeamHub nie wysyła e-maili, więc nie może przysłać Ci linku.',
+  'Ask whoever runs the server to run this command with the address of your account. It prints a link that sets a new password, works for 7 days and once:':
+    'Poproś osobę, która zarządza serwerem, o uruchomienie tego polecenia z adresem Twojego konta. Wypisze ono link do ustawienia nowego hasła, który działa 7 dni i tylko raz:',
+  'Was it a link to set a new password?': 'Czy był to link do ustawienia nowego hasła?',
+  'Ask for a new one': 'Poproś o nowy',
   'Create an account': 'Załóż konto',
   'From then on you sign in with this e-mail address and password.': 'Od tej pory logujesz się tym adresem e-mail i hasłem.',
   'Creating the account…': 'Zakładam konto…',
