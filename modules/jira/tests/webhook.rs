@@ -344,17 +344,27 @@ async fn a_project_that_is_not_tied_or_not_known_is_left_alone() {
 }
 
 #[tokio::test]
-async fn a_delivery_to_an_organization_that_is_to_be_deleted_is_acknowledged_and_changes_nothing() {
-    let app = sites();
-    // Organization 2 is to be deleted (TEAM-63): nothing changes it, from Jira either.
-    app.db.write(|tx| Ok(tx.execute("UPDATE organization SET delete_after = '2099-01-01T00:00:00.000Z' WHERE id = 2", [])?)).unwrap();
+async fn a_delivery_to_an_organization_that_is_to_be_deleted_or_suspended_is_acknowledged_and_changes_nothing() {
+    // Organization 2 is to be deleted (TEAM-63), or suspended (TEAM-178): nothing changes it, from
+    // Jira either.
+    for column in ["delete_after", "suspended_at"] {
+        let app = sites();
+        let mark = |value: &str| app.db.write(|tx| Ok(tx.execute(&format!("UPDATE organization SET {column} = {value} WHERE id = 2"), [])?)).unwrap();
+        mark("'2099-01-01T00:00:00.000Z'");
 
-    assert_eq!(deliver(&app, Some(&signed(OTHER_CLOUD)), &issue_updated("WEB-2")).await, StatusCode::NO_CONTENT);
-    nothing_marked(&app);
+        assert_eq!(deliver(&app, Some(&signed(OTHER_CLOUD)), &issue_updated("WEB-2")).await, StatusCode::NO_CONTENT, "{column}");
+        nothing_marked(&app);
 
-    // Organization 1's projects are marked as before.
-    assert_eq!(deliver(&app, Some(&signed(CLOUD_ID)), &issue_updated("WEB-2")).await, StatusCode::NO_CONTENT);
-    assert_eq!(marked(&app), (strings(&["WEB"]), strings(&["WEB"])));
+        // Organization 1's projects are marked as before.
+        assert_eq!(deliver(&app, Some(&signed(CLOUD_ID)), &issue_updated("WEB-2")).await, StatusCode::NO_CONTENT);
+        assert_eq!(marked(&app), (strings(&["WEB"]), strings(&["WEB"])));
+        forget_marks(&app);
+
+        // Taken back, or restored, so are organization 2's.
+        mark("NULL");
+        assert_eq!(deliver(&app, Some(&signed(OTHER_CLOUD)), &issue_updated("WEB-2")).await, StatusCode::NO_CONTENT);
+        assert_eq!(marked(&app).0, strings(&["THEIRS"]), "{column}");
+    }
 }
 
 #[tokio::test]

@@ -31,7 +31,8 @@
 //! (`org_deletion::FROZEN`), and its deletion is not asked for while one is being made; the ready
 //! one can still be downloaded until the deletion starts. The deletion takes the archives' rows
 //! with it and then their files; one whose making it stopped finds no row to finish, and what it
-//! wrote goes (`finish`, `build`).
+//! wrote goes (`finish`, `build`). In a suspended organization (`services::suspension`) its owners
+//! ask for archives as before: they change nothing of its data.
 
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, Write};
@@ -198,8 +199,9 @@ pub fn request(app: &App, user: &AuthUser) -> ApiResult<OrgExport> {
     let file = format!("{}/{}.zip", user.org, hex::encode(token));
 
     let id = app.write(user.actor(), |tx| {
-        // The route refuses it already (`AuthUser`); whoever else calls this, too.
-        org_deletion::refuse_if_frozen(tx, user.org)?;
+        // A suspended organization's owners keep their right to its data (TEAM-178), so the route
+        // lets a frozen one through and only a pending deletion refuses it.
+        org_deletion::refuse_if_to_be_deleted(tx, user.org)?;
         let running: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM org_export WHERE org_id = ?1 AND state = 'running')", [user.org], |row| row.get(0))?;
 
         if running {

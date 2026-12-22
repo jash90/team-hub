@@ -189,10 +189,10 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         assert_eq!(row.pop().as_deref(), Some("0"), "e2e_result: no result of the filler is a setup: {row:?}");
     }
 
-    // Deleting an organization (TEAM-63): none is to be deleted.
+    // Deleting an organization (TEAM-63), four columns, and suspending one (TEAM-178), two: none is.
     for row in dump.get_mut("organization").into_iter().flatten() {
-        for _ in 0..4 {
-            assert_eq!(row.pop().as_deref(), Some("NULL"), "organization: nothing is to be deleted: {row:?}");
+        for _ in 0..6 {
+            assert_eq!(row.pop().as_deref(), Some("NULL"), "organization: nothing is to be deleted or suspended: {row:?}");
         }
     }
 

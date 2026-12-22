@@ -375,8 +375,8 @@ fn rejected(id: Value, error: &RpcError) -> Response {
     (StatusCode::BAD_REQUEST, Json(rpc::failure(id, error))).into_response()
 }
 
-/// While the organization is to be deleted (TEAM-63) its tools that only read still answer; the
-/// others are refused (`catalog::call`).
+/// While the organization is to be deleted (TEAM-63) or suspended (TEAM-178) its tools that only read
+/// still answer; the others are refused (`catalog::call`).
 async fn mcp(State(app): State<App>, OAuthOrMember(user): OAuthOrMember, headers: HeaderMap, body: Bytes) -> Response {
     let Ok(message) = serde_json::from_slice::<Value>(&body) else {
         return rejected(Value::Null, &RpcError::new(rpc::PARSE_ERROR, "Parse error: the request body is not JSON"));

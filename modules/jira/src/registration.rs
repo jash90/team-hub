@@ -38,7 +38,8 @@
 //!   ([`status`]): they keep sending. They count as failed once they run out, or once Jira no
 //!   longer lists them all (`expires_at` is cleared then, before anything else is asked).
 //! - An organization waiting to be deleted (TEAM-63) is left as it is: nothing is registered,
-//!   refreshed or deleted for it, and its row goes with it (`services::org_deletion`).
+//!   refreshed or deleted for it, and its row goes with it (`services::org_deletion`). So is a
+//!   suspended one (TEAM-178): restored, what ran out meanwhile is registered again.
 //!
 //! [`reconcile`] does all of it for one organization from what is stored, so the worker only
 //! calls it for each, once a minute.
@@ -526,8 +527,8 @@ fn turn(app: &App, org_id: Id) -> Turn {
 /// Call it from a thread that may block, outside any transaction.
 pub fn reconcile(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<()> {
     let _turn = turn(app, org_id);
-    // An organization waiting to be deleted is not changed (TEAM-63): nothing is registered,
-    // refreshed or removed for it, and its row goes with it.
+    // An organization waiting to be deleted (TEAM-63) or suspended (TEAM-178) is not changed:
+    // nothing is registered, refreshed or removed for it.
     let Some((plan, row)) = app.read(|connection| {
         if org_deletion::is_frozen(connection, org_id)? {
             return Ok(None);

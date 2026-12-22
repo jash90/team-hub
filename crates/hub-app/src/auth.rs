@@ -520,7 +520,7 @@ impl FromRequestParts<App> for MaybeUser {
 }
 
 /// The member a request acts as, in an organization, before the freeze of an organization that is
-/// to be deleted is looked at.
+/// to be deleted or suspended is looked at.
 fn member(app: &App, parts: &Parts) -> ApiResult<AuthUser> {
     let caller = authenticate(app, parts)?;
     let user = match (caller.user, caller.newcomer) {
@@ -548,10 +548,11 @@ fn in_module(app: &App, parts: &Parts, user: AuthUser) -> ApiResult<AuthUser> {
     Ok(user.through(module_id))
 }
 
-/// A member, for a request that only reads, or that changes an organization which is not to be
-/// deleted: while it is (TEAM-63, `org_deletion`), every other request is refused with
-/// `org_deletion::FROZEN`, in the core's routes and the modules' alike, for a browser session and
-/// an API token alike. What a frozen organization still takes asks for [`EvenFrozen`] instead.
+/// A member, for a request that only reads, or that changes an organization which is neither to be
+/// deleted nor suspended: while it is (TEAM-63, `org_deletion`; TEAM-178, `suspension`), every other
+/// request is refused with `org_deletion::FROZEN`, in the core's routes and the modules' alike, for a
+/// browser session and an API token alike. What a frozen organization still takes asks for
+/// [`EvenFrozen`] instead.
 impl FromRequestParts<App> for AuthUser {
     type Rejection = ApiError;
 
@@ -567,10 +568,14 @@ impl FromRequestParts<App> for AuthUser {
     }
 }
 
-/// A member whose request goes through while their organization is to be deleted (TEAM-63): taking
-/// the deletion back, switching the browser session to another organization, revoking an API
-/// token, answering an invitation into another organization, stopping an agent run, and the
-/// agents' endpoint, whose tools refuse each write themselves.
+/// A member whose request goes through while their organization is to be deleted (TEAM-63) or is
+/// suspended (TEAM-178): taking the deletion back, switching the browser session to another
+/// organization, revoking an API token, answering an invitation into another organization, stopping
+/// an agent run, and the agents' endpoint, whose tools refuse each write themselves.
+///
+/// Of a suspended organization also what its owners keep, an archive of its data and asking for its
+/// deletion (each refuses itself what a pending deletion does not allow); and, for the instance's
+/// administrator whose session acts in the very organization, suspending and restoring one.
 ///
 /// And what is the person's own rather than the organization's: setting and removing their
 /// personal keys, their mail preferences, marking their notifications read, declining a desktop

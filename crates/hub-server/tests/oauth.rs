@@ -354,6 +354,36 @@ async fn an_app_stops_acting_for_a_person_switched_off_or_taken_out() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_app_connected_to_a_suspended_organization_reads_and_refreshes_and_writes_once_it_is_restored() {
+    let (app, router, mut admin) = scene().await;
+    let client_id = register(&router, "none").await["client_id"].as_str().unwrap().to_string();
+    let code = code_for(&router, &mut admin, &client_id).await;
+    let tokens = exchange(&router, &client_id, &code, VERIFIER).await.1;
+    let suspended_at = |value: &str| app.db.write(|tx| Ok(tx.execute(&format!("UPDATE organization SET suspended_at = {value} WHERE id = 1"), [])?)).unwrap();
+    let create = || json!({ "name": "create_issue", "arguments": { "projectKey": "WEB", "summary": "Made from ChatGPT" } });
+    suspended_at("'2026-12-22T10:00:00.000Z'");
+
+    // It goes on reading, also with a token renewed meanwhile.
+    let renewal = format!("grant_type=refresh_token&refresh_token={}&client_id={client_id}", tokens["refresh_token"].as_str().unwrap());
+    let (status, renewed) = form(&router, "/oauth/token", &renewal, None).await;
+    assert_eq!(status, StatusCode::OK, "{renewed}");
+    let access = renewed["access_token"].as_str().unwrap().to_string();
+    let (_, _, found) = mcp_with(&router, &access, "tools/call", json!({ "name": "search_issues", "arguments": { "query": "project = WEB" } })).await;
+    assert_eq!(found["result"]["isError"], false, "{found}");
+    let (_, _, refused) = mcp_with(&router, &access, "tools/call", create()).await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert!(refused.to_string().contains("suspended this organization"), "{refused}");
+    // No other app is let in.
+    let (_, location) = Client::new(router.clone()).visit(&authorize_path(&client_id, "")).await;
+    let request = param(&location.unwrap(), "request").unwrap();
+    assert_eq!(admin.refused(Method::POST, &format!("/api/oauth/requests/{request}/approve"), Some(json!({}))).await, StatusCode::LOCKED);
+
+    suspended_at("NULL");
+    let (_, _, created) = mcp_with(&router, &access, "tools/call", create()).await;
+    assert_eq!(created["result"]["isError"], false, "{created}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn one_app_cannot_fill_the_waiting_requests_for_every_other() {
     let (_app, router, _admin) = scene().await;
     let greedy = register(&router, "none").await["client_id"].as_str().unwrap().to_string();

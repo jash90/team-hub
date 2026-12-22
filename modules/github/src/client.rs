@@ -10,6 +10,7 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, TimeZone, Utc}
 use hub_app::app::get_setting;
 use hub_app::db::now_iso;
 use hub_app::outbound::{self, Outbound};
+use hub_app::services::org_deletion::{self, FROZEN};
 use hub_app::services::orgs::project_org;
 use hub_app::{Actor, ApiError, ApiResult, App};
 use hub_core::dev::CheckState;
@@ -694,7 +695,11 @@ impl GithubClient {
         let commits = commits.as_array().cloned().unwrap_or_default();
 
         app.write(Actor::system("GitHub"), |tx| {
-            let projects = project_keys(tx, crate::ingest::repo_org(tx, repo.id)?)?;
+            let org_id = crate::ingest::repo_org(tx, repo.id)?;
+            // A sync takes a while: its organization may have been suspended, or asked to be deleted,
+            // since it began, and then nothing it read is stored.
+            org_deletion::refuse_if_frozen(tx, org_id)?;
+            let projects = project_keys(tx, org_id)?;
             let mut report = GithubSyncReport::default();
             let mut touched: Vec<i64> = Vec::new();
 
@@ -791,11 +796,13 @@ fn page_reaches(batch: &[Value], stop: DateTime<Utc>) -> bool {
         .is_some_and(|at| at.with_timezone(&Utc) < stop)
 }
 
-/// Syncs one repository and records a failure on it instead of losing it.
+/// Syncs one repository and records a failure on it instead of losing it. An organization that can
+/// only be read now is none: nothing is recorded, and the poll syncs the repository once the
+/// organization works again.
 pub fn sync_and_record(app: &App, repo: &GithubRepo) -> ApiResult<GithubSyncReport> {
     let outcome = GithubClient::for_repo(app, repo).and_then(|client| client.sync_repo(app, repo));
 
-    if let Err(error) = &outcome {
+    if let Some(error) = outcome.as_ref().err().filter(|error| error.code != FROZEN) {
         let _ = app.db.write(|tx| Ok(tx.execute("UPDATE gh_repo SET sync_error = ?1 WHERE id = ?2", (&error.message, repo.id))?));
     }
 

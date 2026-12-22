@@ -3317,6 +3317,11 @@ td > .picker-field {
 /* A person's role, state and buttons go under the name when the card is too narrow for one line,
    whatever the window's width (the card is narrower beside the sidebar). */
 @container settings-card (max-width: 600px) {
+  /* The cells no longer stand in columns for a head to name. */
+  .people-table thead {
+    display: none;
+  }
+
   .people-table tr {
     display: flex;
     flex-wrap: wrap;
@@ -5332,6 +5337,14 @@ td > .picker-field {
 /* An organization its owners asked to delete (TEAM-63): read-only until the date. */
 .org-deletion {
   background: var(--amber-soft);
+}
+
+/* One the instance's administrator suspended (TEAM-178). It lasts, and the reason may be long: it
+   stays at the top of the page and scrolls away, so that a phone keeps its screen for the data. */
+.org-suspension {
+  position: static;
+  background: var(--red-soft);
+  overflow-wrap: anywhere;
 }
 
 /* ---------- phones ----------

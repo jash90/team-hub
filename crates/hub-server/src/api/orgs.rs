@@ -94,8 +94,9 @@ async fn audit_log(State(app): State<App>, user: AuthUser, Query(query): Query<A
 }
 
 /// Its owners ask for an archive of the organization's data and files (TEAM-63). It is made in the
-/// background; the answer is the archive as it starts. Refused (409) while one is being made.
-async fn start_export(State(app): State<App>, user: AuthUser) -> Reply<OrgExport> {
+/// background; the answer is the archive as it starts. Refused (409) while one is being made, and
+/// (423) while the organization is to be deleted, but not while it is suspended (TEAM-178).
+async fn start_export(State(app): State<App>, EvenFrozen(user): EvenFrozen) -> Reply<OrgExport> {
     app.run(move |app| {
         let export = exports::request(app, &user)?;
         exports::spawn(app, export.id);
@@ -141,8 +142,9 @@ struct DeletionRequest {
 }
 
 /// An owner asks to delete the organization with everything in it (`org_deletion::request`): it is
-/// frozen for a week, during which any owner can take the request back, and then deleted.
-async fn request_deletion(State(app): State<App>, user: AuthUser, Json(request): Json<DeletionRequest>) -> Reply<OrgDeletion> {
+/// frozen for a week, during which any owner can take the request back, and then deleted. The owners
+/// of a suspended organization may ask too (TEAM-178).
+async fn request_deletion(State(app): State<App>, EvenFrozen(user): EvenFrozen, Json(request): Json<DeletionRequest>) -> Reply<OrgDeletion> {
     user.require_owner()?;
     app.run(move |app| app.write(user.actor(), |tx| org_deletion::request(tx, &user, &request.confirm, chrono::Utc::now()))).await.map(Json)
 }

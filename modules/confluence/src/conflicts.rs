@@ -17,9 +17,10 @@
 //! the organization's audit log (TEAM-63) under the name of the owner who resolved it. Neither is
 //! done while the space is being imported or synced, and none of those starts while a conflict in
 //! it is being resolved (`running.rs`): a sync holds the pages it read when it began, and would
-//! hold the page again over the resolution. An organization that is to be deleted resolves nothing
-//! (423, by the request's extractor and again where the resolution is written). Letting go of the
-//! space is refused anyway while a page of it is held (`link.rs`), and takes the conflicts with it.
+//! hold the page again over the resolution. An organization that is to be deleted or suspended
+//! resolves nothing (423, by the request's extractor and again where the resolution is written).
+//! Letting go of the space is refused anyway while a page of it is held (`link.rs`), and takes the
+//! conflicts with it.
 
 use hub_app::db::{query_all, query_one};
 use hub_app::services::audit::{self, Target};

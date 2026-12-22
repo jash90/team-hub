@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use chrono::Utc;
 use hub_app::db::query_all;
-use hub_app::services::{limits, search};
+use hub_app::services::org_deletion::{self, WORKING_ORGS};
+use hub_app::services::{limits, orgs, search};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::text::truncate;
 use hub_core::Id;
@@ -108,8 +109,8 @@ impl Dispatcher {
     /// and cap, and each kind of run may have a provider of its own (TEAM-12), so a kind whose
     /// provider has no key, an organization with its cap spent, or one whose settings cannot be
     /// read, waits without holding up the others; one with a run in progress waits for it to end.
-    /// The runs of an organization that is to be deleted (TEAM-63) wait: it can only be read. The
-    /// server runs no engine: a run that asked for one, or for a provider (`RunRow::asks_default_engine`),
+    /// The runs of an organization that is to be deleted (TEAM-63) or suspended (TEAM-178) wait: it can
+    /// only be read. The server runs no engine: a run that asked for one, or for a provider (`RunRow::asks_default_engine`),
     /// waits for a runner that announces it (TEAM-33).
     /// Choosing and claiming happen under one lock, so two slots never take runs of one organization.
     fn take(&self) -> ApiResult<Option<(RunRow, ServerSetup, Slot<'_>)>> {
@@ -132,7 +133,7 @@ impl Dispatcher {
                 &format!(
                     "SELECT DISTINCT p.org_id FROM agent_run r JOIN project p ON p.id = r.project_id
                      WHERE r.state = 'queued' AND r.repo IS NULL AND r.engine = 'claude-code' AND r.engine_provider IS NULL
-                       AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL) AND {}",
+                       AND p.org_id IN {WORKING_ORGS} AND {}",
                     hub_app::services::project_modules::on_in_org(crate::catalog::OWN_MODULE, "p.org_id")
                 ),
                 [],
@@ -279,13 +280,26 @@ impl Dispatcher {
     }
 }
 
-/// A person asked for the run to stop: nothing more is asked of the model or proposed.
-fn stop_if_cancelled(app: &App, id: Id) -> ApiResult<bool> {
-    if !app.read(|connection| runs::load(connection, id))?.run.cancel_requested {
+/// Whether the run stops here: nothing more is asked of the model or proposed. A person asked for
+/// it, or its organization can only be read now (to be deleted, or suspended while the run was under
+/// way), and then the run goes back to the queue, where `take` leaves it until the organization works
+/// again.
+fn stopped(app: &App, id: Id) -> ApiResult<bool> {
+    let (cancelled, frozen) = app.read(|connection| {
+        let row = runs::load(connection, id)?;
+
+        Ok((row.run.cancel_requested, org_deletion::is_frozen(connection, orgs::project_org(connection, row.project_id)?)?))
+    })?;
+
+    if !cancelled && !frozen {
         return Ok(false);
     }
 
     app.write(actor(), |tx| {
+        if !cancelled {
+            return runs::requeue_frozen(tx, id);
+        }
+
         runs::add_event(tx, id, AgentEventKind::Status, "Cancelled", None, None)?;
         runs::finish(tx, id, AgentRunState::Cancelled)?;
 
@@ -492,7 +506,7 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
     for step in 1..=max_steps {
         let last_step = step == max_steps;
 
-        if stop_if_cancelled(app, id)? {
+        if stopped(app, id)? {
             return Ok(());
         }
 
@@ -529,7 +543,7 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
             return Err(ApiError::upstream("OpenRouter did not say what the model's answer cost and its prices could not be had, so the run stopped"));
         }
 
-        if stop_if_cancelled(app, id)? {
+        if stopped(app, id)? {
             return Ok(());
         }
 
@@ -637,7 +651,7 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
         break;
     }
 
-    if stop_if_cancelled(app, id)? {
+    if stopped(app, id)? {
         return Ok(());
     }
 

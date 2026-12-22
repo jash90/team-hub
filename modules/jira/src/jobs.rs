@@ -2,6 +2,7 @@
 //! survives the page that started it.
 
 use hub_app::db::{now_iso, query_all, query_one};
+use hub_app::services::org_deletion;
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -154,7 +155,12 @@ pub fn finish_in(tx: &Tx, id: Id, state: JiraJobState, error: Option<&str>) -> A
     announce(tx, &get(tx, id)?)
 }
 
-pub fn cancel_requested(connection: &Connection, id: Id) -> ApiResult<bool> {
+/// Whether job `id` of organization `org_id` was asked to stop. An error once the organization's data
+/// can only be read (`org_deletion::is_frozen`: suspended while the job ran, say), which ends the job
+/// as failed and says why; a read without a job (`NO_JOB`), which nobody can cancel, stops so too.
+pub fn cancel_requested(connection: &Connection, org_id: Id, id: Id) -> ApiResult<bool> {
+    org_deletion::refuse_if_frozen(connection, org_id)?;
+
     if id == NO_JOB {
         return Ok(false);
     }

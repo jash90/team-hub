@@ -278,6 +278,7 @@ export const polish: Record<string, string> = {
   'Asked to stop': 'Poproszono o zatrzymanie',
   'The runner stopped answering; the run is queued again': 'Runner przestał odpowiadać; zlecenie wróciło do kolejki',
   'The server restarted; the run is queued again': 'Serwer został uruchomiony ponownie; zlecenie wróciło do kolejki',
+  'The organization can only be read now; the run is queued again': 'Dane organizacji można teraz tylko przeglądać; zlecenie wróciło do kolejki',
   'Push the branch': 'Wypchnij gałąź',
   'Open a pull request': 'Otwórz pull request',
   'Done in the desktop app: {what}': 'Wykonano w aplikacji desktopowej: {what}',

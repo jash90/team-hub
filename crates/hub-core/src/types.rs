@@ -709,6 +709,23 @@ pub struct Organization {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deletion: Option<OrgDeletion>,
+    /// Set while the instance's administrator has the organization suspended (TEAM-178): its data
+    /// can then only be read, as while it is to be deleted, and only the administrator lifts it.
+    /// Both may hold at once. Absent otherwise, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub suspension: Option<OrgSuspension>,
+}
+
+/// The suspension of an organization by the instance's administrator (TEAM-178). It names no
+/// account: the organization's people read it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OrgSuspension {
+    pub suspended_at: String,
+    /// Why, in the administrator's words, which the organization's people see.
+    pub reason: String,
 }
 
 /// An owner's request to delete an organization with everything in it (TEAM-63). Until
@@ -739,6 +756,10 @@ pub struct MyOrganization {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub delete_after: Option<String>,
+    /// Whether the instance's administrator has the organization suspended (TEAM-178). False from an
+    /// older server.
+    #[serde(default)]
+    pub suspended: bool,
 }
 
 /// What an organization's files take on the server (attachments, test run files) against what
@@ -796,6 +817,40 @@ pub struct InstanceStorage {
     pub takes_files: bool,
     pub copies: DatabaseCopies,
     pub organizations: Vec<OrgStorage>,
+}
+
+/// An organization as the instance's administrator sees it on the Organizations tab (TEAM-178): how
+/// many people it has, but who only of its owners, so that there is somebody to write to; and
+/// nothing of its projects, issues or pages. Never what its own people are answered, which is
+/// `Organization` and `OrgStorage`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InstanceOrganization {
+    pub id: Id,
+    pub name: String,
+    pub created_at: String,
+    /// Its active members, the owners among them.
+    pub people: i64,
+    pub owners: Vec<InstanceOrgOwner>,
+    /// What its files take on the server; its quota is on the Storage tab.
+    pub used_bytes: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delete_after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub suspension: Option<OrgSuspension>,
+}
+
+/// An active owner of an organization, for the instance's administrator to write to (TEAM-178).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InstanceOrgOwner {
+    pub id: Id,
+    pub name: String,
+    pub email: String,
 }
 
 string_enum!(
@@ -1068,6 +1123,9 @@ string_enum!(
         OrgExported => "org.exported",
         OrgDeletionRequested => "org.deletion_requested",
         OrgDeletionCancelled => "org.deletion_cancelled",
+        /// The instance's administrator suspended the organization, or lifted it (TEAM-178).
+        OrgSuspended => "org.suspended",
+        OrgRestored => "org.restored",
         MemberAdded => "member.added",
         MemberRoleChanged => "member.role_changed",
         MemberInstanceRoleChanged => "member.instance_role_changed",

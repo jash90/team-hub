@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::audit::{self, Target};
+use hub_app::services::org_deletion::{self, WORKING_ORGS};
+use hub_app::services::orgs::project_org;
 use hub_app::{ApiError, ApiResult, App, AuthUser, Event, Tx};
 use hub_core::{AuditKind, Id};
 use rusqlite::Connection;
@@ -108,18 +110,26 @@ pub fn is_on(connection: &Connection, project_id: Id) -> ApiResult<bool> {
     Ok(on.unwrap_or(false))
 }
 
+/// Refuses to go on for a project whose organization's data can only be read by now
+/// (`org_deletion::is_frozen`): asked before each thing sent to Jira, and as what was read from Jira is
+/// written here, since Jira takes a while to answer. What Jira took already is written down all the same.
+pub fn refuse_if_frozen(connection: &Connection, project_id: Id) -> ApiResult<()> {
+    org_deletion::refuse_if_frozen(connection, project_org(connection, project_id)?)
+}
+
 /// Refuses to let organization `org_id` be deleted while one of its imports waits or runs, or to
 /// let it be asked for while the changes of one of its projects go to Jira (TEAM-63). Sending that
 /// is left on where the module is switched off, for the instance or the project, sends nothing, and
-/// its owners cannot reach it to switch it off; the deletion switches it off itself
+/// its owners cannot reach it to switch it off; nor can the owners of an organization the instance's
+/// administrator suspended (TEAM-178), which sends nothing either. The deletion switches it off itself
 /// (`org_deleting`), so once asked for it does not wait for that either.
 pub fn org_let_go(app: &App, connection: &Connection, org_id: Id) -> ApiResult<()> {
     let sending: Option<i64> = if app.module_enabled("jira") {
         query_one(
             connection,
             &format!(
-                "SELECT 1 FROM jira_project j JOIN project p ON p.id = j.project_id JOIN organization o ON o.id = p.org_id
-                 WHERE j.write_back = 1 AND p.org_id = ?1 AND o.delete_after IS NULL AND {} LIMIT 1",
+                "SELECT 1 FROM jira_project j JOIN project p ON p.id = j.project_id
+                 WHERE j.write_back = 1 AND p.org_id = ?1 AND p.org_id IN {WORKING_ORGS} AND {} LIMIT 1",
                 hub_app::services::project_modules::on_in_project("jira", "p.id")
             ),
             [org_id],
@@ -170,12 +180,12 @@ pub fn let_go(tx: &Tx, project_id: Id) -> ApiResult<()> {
 
 /// Of `jira_project j` joined to `project p`: the projects tied to Jira that are kept in step with
 /// it, those that have not switched the module off. Not those of an organization that is to be
-/// deleted (TEAM-63), which nothing changes, from Jira either: neither the worker nor a delivery
-/// of Jira's webhooks touches them. A project let go of (`link::release`) has no row at all.
+/// deleted (TEAM-63) or suspended (TEAM-178), which nothing changes, from Jira either: neither the
+/// worker nor a delivery of Jira's webhooks touches them. A project let go of (`link::release`) has no row at all.
 /// The module switched off for the project's whole organization by the instance's administrator
 /// counts too (`project_modules::on_in_project`).
 fn tied() -> String {
-    format!("{} AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL)", hub_app::services::project_modules::on_in_project("jira", "p.id"))
+    format!("{} AND p.org_id IN {WORKING_ORGS}", hub_app::services::project_modules::on_in_project("jira", "p.id"))
 }
 
 /// The projects whose changes go to Jira: id, key here, and the same in Jira.

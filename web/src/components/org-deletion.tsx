@@ -3,12 +3,13 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api, onOrgFrozen } from '../api.ts';
 import type { OrgDeletion } from '../bindings/OrgDeletion.ts';
 import type { Organization } from '../bindings/Organization.ts';
-import { formatDateTime, t } from '../i18n/index.ts';
+import { formatDate, formatDateTime, t } from '../i18n/index.ts';
+import { Link } from '../router.tsx';
 import { useSession } from '../session.tsx';
 import { Button, Dialog, Field, SettingsCard, useBusy } from './ui.tsx';
 
-/** The first organization of the instance, which is never deleted. */
-const FIRST_ORG = 1;
+/** The first organization of the instance, which is never deleted nor suspended. */
+export const FIRST_ORG = 1;
 
 /** Takes the request to delete the organization back, and loads the organization again. */
 function useKeep(): [boolean, () => void] {
@@ -28,13 +29,17 @@ function useKeep(): [boolean, () => void] {
 /**
  * Shown to everybody in an organization an owner asked to delete (TEAM-63): until the date its data
  * can only be read, while each person can still change their own account and leave it, and an
- * owner can keep it. A write refused because of it loads the organization again, so a tab opened
- * before the request learns of it too.
+ * owner can keep it. And in one the instance's administrator suspended (TEAM-178), with the reason
+ * and, for its owners, what they can still do, unless its deletion has been asked for. Both show when
+ * both hold. A write refused because of either loads the organization again, so a tab opened before
+ * it learns of it too.
  */
-export function OrgDeletionNotice() {
+export function OrgFrozenNotice() {
   const { boot, user, refresh } = useSession();
   const [busy, keep] = useKeep();
   const deletion = boot.org?.deletion;
+  const suspension = boot.org?.suspension;
+  const owner = user.orgRole === 'owner';
 
   useEffect(() => {
     onOrgFrozen(() => void refresh().catch(() => undefined));
@@ -42,19 +47,34 @@ export function OrgDeletionNotice() {
     return () => onOrgFrozen(null);
   }, [refresh]);
 
-  if (!deletion) {
-    return null;
-  }
-
   return (
-    <div className="org-changed org-deletion" role="status">
-      <span>{t('This organization will be deleted with everything in it after {date}. Until then its data can only be read; each person can still change their own account and leave the organization.', { date: formatDateTime(deletion.deleteAfter) })}</span>
-      {user.orgRole === 'owner' && (
-        <Button variant="primary" disabled={busy} onClick={keep}>
-          {t('Keep the organization')}
-        </Button>
+    <>
+      {suspension && (
+        <div className="org-changed org-suspension" role="status">
+          <span>
+            {t('The administrator of this instance suspended this organization on {date}. Its data can only be read; each person can still change their own account and leave the organization.', { date: formatDate(suspension.suspendedAt) })}
+            <br />
+            {t('Reason: {reason}', { reason: suspension.reason })}
+            {owner && !deletion && (
+              <>
+                <br />
+                <Link href="/settings/organization">{t('Download its data or delete it')}</Link>
+              </>
+            )}
+          </span>
+        </div>
       )}
-    </div>
+      {deletion && (
+        <div className="org-changed org-deletion" role="status">
+          <span>{t('This organization will be deleted with everything in it after {date}. Until then its data can only be read; each person can still change their own account and leave the organization.', { date: formatDateTime(deletion.deleteAfter) })}</span>
+          {owner && (
+            <Button variant="primary" disabled={busy} onClick={keep}>
+              {t('Keep the organization')}
+            </Button>
+          )}
+        </div>
+      )}
+    </>
   );
 }
 

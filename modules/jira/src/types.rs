@@ -482,8 +482,8 @@ pub struct JiraWriteBack {
     /// it: a person's import, the worker, or a delivery of Jira's webhooks.
     pub clashes: Vec<JiraClash>,
     /// How it is kept in step with Jira; a project that only reads Jira is read all the same.
-    /// None while the module is switched off for it, or its organization is to be deleted: it is
-    /// not read at all.
+    /// None while the module is switched off for it, or its organization is to be deleted or
+    /// suspended: it is not read at all.
     pub freshness: Option<JiraFreshness>,
 }
 

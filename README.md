@@ -352,6 +352,15 @@ request, and a tab of the same browser still showing the old one gets `409 org_c
 again. Requests without the header (API tokens, MCP, scripts) act where their session or token
 is.
 
+The instance's administrator sees every organization under Settings → Organizations: its name, when
+it was made, how many people it has, what its files take, and the names and e-mail addresses of its
+owners, but no other person in it, nor its issues and pages. There they suspend an organization, with
+a reason its people read, and restore it. While it is suspended its data can only be read: nothing
+runs for it, its runners and syncs stop, and nobody joins it; each person still changes their own
+account and leaves, and its owners still download an archive of its data and may delete it. That does
+not close anybody's account: a founder can delete the suspended organization and, once it is gone,
+found another while registration is open. The first organization of the instance is never suspended.
+
 Issue keys are unique only within an organization, so links that leave the application (mail,
 an agent's answer, a copied link) name the organization: `/issue/WEB-12?org=2`. Opened by an
 active member of that organization, the page switches to it first; opened by anybody else, the
@@ -446,9 +455,9 @@ deleted before this version was installed may still come back). Jira Server and 
 Cloud with an API token, and webhooks that failed or fell silent keep the 5 minutes; a project whose
 last read failed is tried again after a minute. A project that only reads Jira and came from a file,
 or from another site than the organization's Jira, is not read. Projects let go of, switched off
-for Jira, or of an organization that is to be deleted are not read at all. The Jira settings say,
-for the organization and for each project, which of these applies. Confluence Cloud has no such
-webhooks for an OAuth 2.0 app: its webhooks are declared in a Connect app's descriptor (or are
+for Jira, or of an organization that is to be deleted or suspended are not read at all. The Jira
+settings say, for the organization and for each project, which of these applies. Confluence Cloud
+has no such webhooks for an OAuth 2.0 app: its webhooks are declared in a Connect app's descriptor (or are
 Forge triggers), with nothing like Jira's `/rest/api/3/webhook` to register them, and its spaces
 are synced when an owner asks, so nothing here changes for Confluence.
 
@@ -561,6 +570,10 @@ after the start:
   since is not there.
 - **Deleted organizations** are back, without their files unless you put those back too. One whose week
   was running goes again as soon as it is over, which may be a minute after the start.
+- **Suspensions** are as they were then: an organization suspended since works again, and one restored
+  since is suspended. So write down which organizations are suspended, and why (Settings →
+  Organizations), before going back, and suspend them again afterwards. A version from before
+  organizations could be suspended lets all of them work until it is updated.
 - **Mail** that was waiting at the time of the copy goes out within seconds of the start, again if it
   has gone out since.
 - Files added since stay on the disk and nothing names them; files deleted since are missing.

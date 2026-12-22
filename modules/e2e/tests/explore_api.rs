@@ -94,15 +94,12 @@ fn audited(app: &App) -> Vec<(String, String, Option<String>, Value)> {
     .expect("the audit log")
 }
 
-/// Marks organization 1 as one that is to be deleted (TEAM-63), or takes that back.
-fn freeze(app: &App, frozen: bool) {
-    let sql = if frozen {
-        "UPDATE organization SET deletion_requested_at = '2026-01-01T00:00:00.000Z', delete_after = '2026-01-08T00:00:00.000Z' WHERE id = 1"
-    } else {
-        "UPDATE organization SET deletion_requested_at = NULL, delete_after = NULL WHERE id = 1"
-    };
+/// Marks organization 1 by `column` as one that is to be deleted (TEAM-63) or suspended (TEAM-178), or
+/// takes that back.
+fn freeze(app: &App, column: &str, frozen: bool) {
+    let value = if frozen { "'2026-01-08T00:00:00.000Z'" } else { "NULL" };
 
-    app.db.write(|tx| Ok(tx.execute(sql, [])?)).unwrap();
+    app.db.write(|tx| Ok(tx.execute(&format!("UPDATE organization SET {column} = {value} WHERE id = 1"), [])?)).unwrap();
 }
 
 fn assert_frozen((status, answer): (StatusCode, Value), what: &str) {
@@ -880,20 +877,23 @@ async fn another_organization_neither_sees_starts_nor_claims_an_exploration() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_organization_that_is_to_be_deleted_starts_no_exploration_and_its_runners_take_none() {
-    let Hub { app, admin, dev, runner, viewer } = hub().await;
-    let job = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
-    freeze(&app, true);
+async fn an_organization_that_can_only_be_read_starts_no_exploration_and_its_runners_take_none() {
+    for column in ["delete_after", "suspended_at"] {
+        let Hub { app, admin, dev, runner, viewer } = hub().await;
+        let job = dev.post("/projects/WEB/jobs", json!({ "kind": "explore", "goal": GOAL })).await;
+        freeze(&app, column, true);
 
-    assert_frozen(dev.send(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": GOAL }))).await, "starting one");
-    assert_frozen(runner.send(Method::POST, "/jobs/claim", Some(claim("explorer", &["run", "explore"]))).await, "claiming one");
-    assert_frozen(admin.send(Method::PUT, "/projects/WEB/settings", Some(json!({ "appUrl": "https://other.example.com" }))).await, "changing the app");
-    assert_frozen(post_report(&runner, "/projects/WEB/runs", &explore_report(GOAL)).await, "posting a report");
+        assert_frozen(dev.send(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": GOAL }))).await, "starting one");
+        assert_frozen(runner.send(Method::POST, "/jobs/claim", Some(claim("explorer", &["run", "explore"]))).await, "claiming one");
+        assert_frozen(admin.send(Method::PUT, "/projects/WEB/settings", Some(json!({ "appUrl": "https://other.example.com" }))).await, "changing the app");
+        assert_frozen(post_report(&runner, "/projects/WEB/runs", &explore_report(GOAL)).await, "posting a report");
 
-    // Its people still read it, and nothing changed.
-    assert_eq!(viewer.get(&format!("/jobs/{}", job["id"])).await["job"]["state"], "queued");
-    assert_eq!(viewer.get("/projects/WEB/settings").await["appUrl"], APP_URL);
+        // Its people still read it, and nothing changed.
+        assert_eq!(viewer.get(&format!("/jobs/{}", job["id"])).await["job"]["state"], "queued");
+        assert_eq!(viewer.get("/projects/WEB/settings").await["appUrl"], APP_URL);
 
-    freeze(&app, false);
-    assert_eq!(runner.post("/jobs/claim", claim("explorer", &["run", "explore"])).await["job"]["id"], job["id"]);
+        // Taken back, or restored, its runners take what waited.
+        freeze(&app, column, false);
+        assert_eq!(runner.post("/jobs/claim", claim("explorer", &["run", "explore"])).await["job"]["id"], job["id"], "{column}");
+    }
 }

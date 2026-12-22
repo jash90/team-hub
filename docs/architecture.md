@@ -210,7 +210,35 @@ administrator of the instance acting in it read it (`GET /api/org/audit`, newest
 by person; Settings → Audit log); members cannot, and no organization reads another's. A module
 switched for the whole instance is in every organization's log; one the administrator is not in
 reads that the administrator of the instance did it, not which account; so does a storage quota the
-administrator changes.
+administrator changes, and suspending the organization or restoring it, with the reason
+(`org.suspended`, `org.restored`).
+
+### A suspended organization
+
+The instance's operator suspends an organization, with a reason, and restores it (Settings →
+Organizations, `POST /api/admin/organizations/{id}/suspend` `{ reason }` and
+`POST /api/admin/organizations/{id}/restore`, in the browser alone;
+`crates/hub-app/src/services/suspension.rs`). Suspended, it is frozen as one that is to be deleted
+is (`services::org_deletion::is_frozen` knows both causes, and work in the background picks from
+`WORKING_ORGS`): its people read everything and see the reason at the top of every page, every
+write answers 423 `org_frozen` (the browser, API tokens and the tools of the agents' endpoint
+alike), its runners are given nothing, its schedule and its syncs with Jira, GitHub and Confluence
+stop, webhooks are acknowledged and ignored, and nobody joins it. Each person still changes their
+own account and leaves, and its owners still download an archive of its data and ask for its
+deletion; a deletion asked for before goes on, and is touched neither by the suspension nor by
+restoring.
+
+What is under way stops at its next step: an import from Jira ends as failed and says why, with what
+it had stored; a read or a push of the worker, and a synchronisation with GitHub, store and send
+nothing more and note no error (a read from Jira that stops still links the issues it had stored to
+each other); a run of the server's agent goes back to the queue. A run or a test job on somebody's
+runner is not reached: what it reports is refused, and once it has been silent for its usual time the
+run is queued again and the test job ends as failed. Restored, the organization works again by itself,
+but for an import, which an owner starts again, and a test job that ended so. Mail queued before, the
+cleanup of old data and an archive being made go on.
+
+The first organization of the instance is never suspended. A suspension closes no account: its
+founder can delete the organization and, once it is gone, found another while registration is open.
 
 ### An organization's archive
 
@@ -264,8 +292,11 @@ marked failed when it starts again, and one still being made after a day by the 
   organization here has claimed stays its own until it disconnects it. A new key cannot be
   pasted in yet: removing the app here and registering it again makes a new app, which every
   account then installs again.
-- The instance's operator (its administrator) sees the name and storage use of every
-  organization and sets its quota (Settings → Storage), and the key, name, storage use and limits
+- The instance's operator (its administrator) sees of every organization when it was made, how many
+  people it has, and the names and e-mail addresses of its owners and of nobody else in it
+  (Settings → Organizations, `GET /api/admin/organizations`), so that there is somebody to write
+  to, and suspends it or restores it there (above). The operator also sees the name and storage use of
+  every organization and sets its quota (Settings → Storage), and the key, name, storage use and limits
   of each of its projects, and limits what costs (Settings → Limits, `services::limits`,
   `/api/admin/limits` and `/api/admin/orgs/{id}/…`):
   - for the whole instance, without a restart: agent runs the server carries out at once,

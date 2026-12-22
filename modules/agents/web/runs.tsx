@@ -164,6 +164,7 @@ function statusText(text: string): string {
     [/^Sent to (.+)$/, (found) => t('Sent to {name}', { name: found[1] })],
     [/^The runner stopped answering; the run is queued again$/, () => t('The runner stopped answering; the run is queued again')],
     [/^The server restarted; the run is queued again$/, () => t('The server restarted; the run is queued again')],
+    [/^The organization can only be read now; the run is queued again$/, () => t('The organization can only be read now; the run is queued again')],
   ];
 
   for (const [pattern, put] of patterns) {

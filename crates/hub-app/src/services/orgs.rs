@@ -39,27 +39,37 @@ pub fn issue_url(base: &str, key: &str, org_id: Id) -> String {
 }
 
 /// The organization `org_id`, as its people see it, with the deletion its owners asked for while
-/// it waits (TEAM-63).
+/// it waits (TEAM-63) and its suspension while it lasts (TEAM-178).
 pub fn organization(connection: &Connection, org_id: Id) -> ApiResult<Organization> {
     let organization = query_one(connection, "SELECT id, name FROM organization WHERE id = ?1", [org_id], |row| {
-        Ok(Organization { id: row.get(0)?, name: row.get(1)?, deletion: None })
+        Ok(Organization { id: row.get(0)?, name: row.get(1)?, deletion: None, suspension: None })
     })?
     .ok_or_else(|| ApiError::not_found("Organization"))?;
 
-    Ok(Organization { deletion: crate::services::org_deletion::pending(connection, org_id)?, ..organization })
+    Ok(Organization {
+        deletion: crate::services::org_deletion::pending(connection, org_id)?,
+        suspension: crate::services::suspension::of(connection, org_id)?,
+        ..organization
+    })
 }
 
 /// The organizations `user_id` is an active member of, with their role in each, by name.
 pub fn memberships(connection: &Connection, user_id: Id) -> ApiResult<Vec<MyOrganization>> {
     query_all(
         connection,
-        "SELECT o.id, o.name, m.role, o.delete_after FROM org_member m JOIN organization o ON o.id = m.org_id
+        "SELECT o.id, o.name, m.role, o.delete_after, o.suspended_at IS NOT NULL FROM org_member m JOIN organization o ON o.id = m.org_id
          WHERE m.user_id = ?1 AND m.active = 1 ORDER BY o.name COLLATE NOCASE, o.id",
         [user_id],
         |row| {
             let role: String = row.get(2)?;
 
-            Ok(MyOrganization { id: row.get(0)?, name: row.get(1)?, role: OrgRole::parse(&role).unwrap_or(OrgRole::Member), delete_after: row.get(3)? })
+            Ok(MyOrganization {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                role: OrgRole::parse(&role).unwrap_or(OrgRole::Member),
+                delete_after: row.get(3)?,
+                suspended: row.get(4)?,
+            })
         },
     )
 }

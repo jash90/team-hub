@@ -15,6 +15,8 @@ export const AUDIT_KINDS: Record<AuditKind, string> = {
   'org.exported': 'Asked for an archive of the organization’s data',
   'org.deletion_requested': 'Asked to delete the organization: {target}',
   'org.deletion_cancelled': 'Kept the organization instead of deleting it: {target}',
+  'org.suspended': 'Suspended the organization: {target}',
+  'org.restored': 'Restored the organization: {target}',
   'member.added': 'Added a person: {target}',
   'member.role_changed': 'Changed the role in the organization: {target}',
   'member.instance_role_changed': 'Changed the role on the instance: {target}',
@@ -166,6 +168,8 @@ export function auditDetails(entry: AuditEntry): string[] {
       lines.push(`${key === 'maxFile' ? t('Limit per file') : t('Limit per run')}: ${quota(value.from)} → ${quota(value.to)}`);
     } else if (key === 'deleteAfter' && typeof value === 'string') {
       lines.push(`${t('To be deleted after')}: ${formatDateTime(value)}`);
+    } else if (key === 'reason' && entry.kind === 'org.suspended' && typeof value === 'string') {
+      lines.push(t('Reason: {reason}', { reason: value }));
     } else if (key === 'enabled' && typeof value === 'boolean') {
       lines.push(value ? t('switched on') : t('switched off'));
     } else if (isChange(value)) {

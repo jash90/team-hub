@@ -17,6 +17,7 @@ use super::settings::settings;
 use crate::app::{Actor, App, Tx};
 use crate::db::query_all;
 use crate::error::ApiResult;
+use crate::services::org_deletion::{is_frozen, WORKING_ORGS};
 
 const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 /// The slots that run by themselves, in the order of the clock: a server that comes back in
@@ -56,13 +57,16 @@ impl Schedules {
     }
 }
 
-/// Every project that is not archived, of an organization that is not to be deleted (TEAM-63: it
-/// can only be read until then), with its organization and the day `slot` last ran for in it.
+/// Every project that is not archived, of an organization that is neither to be deleted (TEAM-63) nor
+/// suspended (TEAM-178), whose data can only be read, with its organization and the day `slot` last
+/// ran for in it.
 fn last_runs(connection: &Connection, slot: TaskSlot) -> ApiResult<Vec<(Id, String, Id, Option<NaiveDate>)>> {
     query_all(
         connection,
-        "SELECT p.id, p.key, p.org_id, r.ran_for FROM project p LEFT JOIN schedule_slot_run r ON r.project_id = p.id AND r.slot = ?1
-         WHERE p.archived = 0 AND p.org_id IN (SELECT id FROM organization WHERE delete_after IS NULL) ORDER BY p.id",
+        &format!(
+            "SELECT p.id, p.key, p.org_id, r.ran_for FROM project p LEFT JOIN schedule_slot_run r ON r.project_id = p.id AND r.slot = ?1
+             WHERE p.archived = 0 AND p.org_id IN {WORKING_ORGS} ORDER BY p.id"
+        ),
         [slot.as_str()],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get::<_, Option<String>>(3)?.and_then(|day| day.parse().ok()))),
     )
@@ -103,6 +107,12 @@ impl Ticker {
             for (project_id, key, org_id, last) in self.app.read(|connection| last_runs(connection, slot))? {
                 let settings = self.app.read(|connection| in_force.of(connection, org_id))?;
                 let Some(day) = due_for(&settings, slot, now, last) else { continue };
+
+                // Suspended, or asked to be deleted, while the tasks of other projects ran: its slot
+                // is left due, for when it works again.
+                if self.app.read(|connection| is_frozen(connection, org_id))? {
+                    continue;
+                }
 
                 match self.run(project_id, slot, day, now) {
                     Ok(()) => ran.push((key, slot)),

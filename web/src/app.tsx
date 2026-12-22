@@ -7,7 +7,7 @@ import type { ProjectSummary } from './bindings/ProjectSummary.ts';
 import type { QuickHit } from './bindings/QuickHit.ts';
 import { Icon, type IconName } from './components/icon.tsx';
 import { NoSuchProject, useCurrentProjects } from './components/no-projects.tsx';
-import { OrgDeletionNotice } from './components/org-deletion.tsx';
+import { OrgFrozenNotice } from './components/org-deletion.tsx';
 import { ProjectExamples } from './components/project-examples.tsx';
 import { Avatar, Button, Drawer, Empty, ErrorNote, Menu, Popover, SkeletonPage, SkeletonRows, Toaster, attempt, toast } from './components/ui.tsx';
 import { useEscape } from './components/ui/use-escape.ts';
@@ -74,11 +74,12 @@ export function App() {
 
   // The bootstrap lists the projects and what is switched off in each, and names the
   // organization. When somebody else changes a project, renames the organization or asks to delete
-  // it (or takes that back), this browser asks again instead of waiting for its next reload.
+  // it (or takes that back), or the administrator suspends or restores it, this browser asks again
+  // instead of waiting for its next reload.
   const again = useRef<number | undefined>(undefined);
 
   useLive((event) => {
-    if (event.kind.startsWith('project.') || event.kind === 'instance.modules' || event.kind === 'org.renamed' || event.kind === 'org.deletion') {
+    if (event.kind.startsWith('project.') || event.kind === 'instance.modules' || event.kind === 'org.renamed' || event.kind === 'org.deletion' || event.kind === 'org.suspension') {
       window.clearTimeout(again.current);
       again.current = window.setTimeout(() => void refresh().catch(() => undefined), 300);
     }
@@ -189,7 +190,7 @@ export function App() {
   return (
     <SessionProvider boot={boot} refresh={refresh}>
       <OrgChangedNotice />
-      <OrgDeletionNotice />
+      <OrgFrozenNotice />
       <Shell />
       <Toaster />
     </SessionProvider>
@@ -650,7 +651,7 @@ function OrgSwitcher() {
       >
         {boot.orgs.map((org) => (
           <option key={org.id} value={org.id}>
-            {org.deleteAfter ? t('{name} (to be deleted)', { name: org.name }) : org.name}
+            {org.deleteAfter ? t('{name} (to be deleted)', { name: org.name }) : org.suspended ? t('{name} (suspended)', { name: org.name }) : org.name}
           </option>
         ))}
       </select>

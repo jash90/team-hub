@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use hub_app::db::{query_all, query_one};
+use hub_app::services::{org_deletion, suspension};
 use hub_app::{ApiError, ApiResult, Tx};
 use hub_core::keys::{extract_issue_keys, extract_issue_keys_many, KeyCase};
 use hub_core::smart_commits::{closing_keys, parse_smart_commits, partial_keys, SmartCommand};
@@ -420,9 +421,11 @@ fn announce(tx: &Tx, issue_id: Id, action: &str, repo_name: &str, pr: &Value) ->
 /// through, or of the person whose action it repeats. Everything it stores is idempotent, so a
 /// redelivery changes nothing.
 pub fn ingest(tx: &Tx, org_id: Id, event: &str, payload: &Value) -> ApiResult<Ingested> {
-    // An organization that is to be deleted can only be read until then (TEAM-63).
-    if hub_app::services::org_deletion::is_frozen(tx, org_id)? {
-        return Ok(Ingested::ignored("the organization is to be deleted"));
+    // An organization that is to be deleted (TEAM-63) or suspended (TEAM-178) can only be read.
+    if org_deletion::is_frozen(tx, org_id)? {
+        let suspended = suspension::of(tx, org_id)?.is_some();
+
+        return Ok(Ingested::ignored(if suspended { "the organization is suspended" } else { "the organization is to be deleted" }));
     }
 
     if event == "ping" {

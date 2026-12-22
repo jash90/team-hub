@@ -71,7 +71,7 @@ pub fn listing(app: &App) -> Vec<Value> {
 
 /// Runs a tool as `user`; none when nothing has a tool of that name.
 pub fn call(app: &App, user: &AuthUser, name: &str, arguments: &Value) -> Option<ApiResult<Value>> {
-    // In an organization that is to be deleted only what reads goes on (TEAM-63).
+    // In an organization that is to be deleted (TEAM-63) or suspended (TEAM-178) only what reads goes on.
     let writes = tools(app).iter().any(|(spec, _)| spec.name == name && !spec.read_only);
 
     if writes {

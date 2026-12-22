@@ -13,6 +13,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_app::access::{project_access_by_id, ProjectAccess};
 use hub_app::db::{query_all, query_one};
+use hub_app::services::org_deletion::WORKING_ORGS;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, FilesPullRequest, Tx};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -1359,14 +1360,17 @@ fn can_open_again(state: Option<&str>, error: Option<&str>) -> bool {
 /// that succeeded without `deliver` starting (the server stopped between the two) is opened now;
 /// one the server stopped in the middle of opening is marked failed rather than opened again, since
 /// it may exist already. One this process is still opening (`OPENING`), such as one opened again
-/// long after its job ended, is left alone.
+/// long after its job ended, is left alone; and one of an organization that can only be read now (to
+/// be deleted, or suspended) is opened once the organization works again.
 pub fn recover_deliveries(app: &App) -> ApiResult<()> {
     let (opening_since, undelivered_since) = (jobs::minutes_ago(OPENING_MINUTES), jobs::minutes_ago(UNDELIVERED_MINUTES));
     let ended = "kind = 'scenarios' AND state = 'succeeded' AND coalesce(finished_at, created_at) < ?1";
     let (cut_short, undelivered) = app.read(|connection| {
         let cut_short: Vec<(Id, Id)> =
             query_all(connection, &format!("SELECT id, project_id FROM e2e_job WHERE {ended} AND pull_request_state = 'opening'"), [&opening_since], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        let undelivered: Vec<Id> = query_all(connection, &format!("SELECT id FROM e2e_job WHERE {ended} AND pull_request_state IS NULL"), [&undelivered_since], |row| row.get(0))?;
+        let working = format!("project_id IN (SELECT id FROM project WHERE org_id IN {WORKING_ORGS})");
+        let undelivered: Vec<Id> =
+            query_all(connection, &format!("SELECT id FROM e2e_job WHERE {ended} AND pull_request_state IS NULL AND {working}"), [&undelivered_since], |row| row.get(0))?;
 
         Ok((cut_short, undelivered))
     })?;

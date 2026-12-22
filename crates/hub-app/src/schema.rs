@@ -1092,4 +1092,16 @@ DROP TABLE mail_outbox;
 ALTER TABLE mail_outbox_next RENAME TO mail_outbox;
 CREATE INDEX mail_outbox_due ON mail_outbox (next_attempt_at) WHERE sent_at IS NULL AND given_up_at IS NULL;
 "#,
+    r#"
+-- The administrator of the instance suspends an organization (TEAM-178): since `suspended_at` its data
+-- can only be read, for the reason its people are shown, until the administrator restores it. Both are
+-- set together and emptied together (`services::suspension`).
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and knows
+-- neither column, so a suspended organization works there as any other: its people write, its schedule
+-- and its syncs run, and nobody is told. The columns stay as they are, so once this version is back
+-- the same organizations are suspended again. Nothing needs undoing; lifting a suspension before a
+-- rollback keeps the two versions in agreement.
+ALTER TABLE organization ADD COLUMN suspended_at TEXT;
+ALTER TABLE organization ADD COLUMN suspension_reason TEXT;
+"#,
 ];

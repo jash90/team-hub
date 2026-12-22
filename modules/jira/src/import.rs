@@ -24,6 +24,7 @@ use chrono_tz::Tz;
 use hub_app::access::ProjectAccess;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::services::history::FieldChange;
+use hub_app::services::org_deletion;
 use hub_app::services::orgs::{members_of, OrgRole};
 use hub_app::services::issues::{
     import_change, import_comment, import_issue, import_worklog, reindex_issue, store_attachment, ImportedIssue, MAX_ATTACHMENT_BYTES,
@@ -445,7 +446,7 @@ fn run_api(app: &App, request: &Request, connected: Option<&Client>) -> ApiResul
         let mut cursor = SearchCursor::default();
 
         while !cursor.done {
-            if app.read(|connection| jobs::cancel_requested(connection, request.job_id))? {
+            if app.read(|connection| jobs::cancel_requested(connection, request.admin.org, request.job_id))? {
                 return Ok(End::Cancelled);
             }
 
@@ -499,7 +500,7 @@ fn run_csv(app: &App, request: &Request, parsed: Parsed) -> ApiResult<End> {
 
     let pages = (|| {
         for page in parsed.issues.chunks(PAGE_SIZE) {
-            if app.read(|connection| jobs::cancel_requested(connection, request.job_id))? {
+            if app.read(|connection| jobs::cancel_requested(connection, request.admin.org, request.job_id))? {
                 return Ok(End::Cancelled);
             }
 
@@ -1095,7 +1096,12 @@ impl Importer {
             names: HashMap::new(),
         };
 
-        app.write(Actor::user_via(request.admin.id, LABEL), |tx| importer.structure(tx, request, structure, &mapping))?;
+        app.write(Actor::user_via(request.admin.id, LABEL), |tx| {
+            // Asking Jira took a while: nothing is made in an organization that can only be read by now.
+            org_deletion::refuse_if_frozen(tx, request.admin.org)?;
+
+            importer.structure(tx, request, structure, &mapping)
+        })?;
         importer.start_files();
 
         Ok(importer)
@@ -1239,7 +1245,7 @@ impl Importer {
 
         // A cancel is looked for before each, not after a page of them: each may take long.
         for (key, position) in waiting.iter().zip(0..) {
-            if app.read(|connection| jobs::cancel_requested(connection, request.job_id))? {
+            if app.read(|connection| jobs::cancel_requested(connection, request.admin.org, request.job_id))? {
                 // What was read to here is kept.
                 self.store_fetching(app, client, &issues)?;
 
@@ -2077,6 +2083,9 @@ impl Importer {
         let converted: Vec<Converted> = issues.par_iter().map(Converted::of).collect();
 
         let written = app.write(Actor::system(LABEL), |tx| {
+            // The page took a while to read, its files longer: its organization may have been
+            // suspended, or asked to be deleted, meanwhile, and then none of it is stored.
+            org_deletion::refuse_if_frozen(tx, self.admin.org)?;
             self.keep(tx)?;
 
             for (issue, converted) in issues.iter().zip(&converted) {
@@ -2132,6 +2141,9 @@ impl Importer {
             self.waiting.remove(&issue.number);
 
             let brought = app.write(Actor::system(LABEL), |tx| {
+                // As with a page: these took a while to download, after the issue was stored.
+                org_deletion::refuse_if_frozen(tx, self.admin.org)?;
+
                 let brought = self.bring_files(app, tx, issue)?;
 
                 if brought {
@@ -2258,7 +2270,7 @@ impl Importer {
 
             for file in files {
                 // Once Jira stops answering, it is not asked for the rest: each would wait as long.
-                if self.unanswered.is_none() && app.read(|connection| jobs::cancel_requested(connection, self.job_id))? {
+                if self.unanswered.is_none() && app.read(|connection| jobs::cancel_requested(connection, self.admin.org, self.job_id))? {
                     self.unanswered = Some(CANCELLED.to_string());
                 }
 

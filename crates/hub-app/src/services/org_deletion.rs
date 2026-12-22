@@ -5,6 +5,8 @@
 //! write with `FROZEN`, but for what [`EvenFrozen`](crate::auth::EvenFrozen) lets through: what
 //! is each person's own, and leaving it), and any owner can take the request back (`cancel`). The
 //! administrator of the instance sees the pending deletions with each organization's storage. The
+//! freeze has a second cause, the administrator's suspension of an organization
+//! (`services::suspension`), whose owners may still ask for its deletion. The
 //! first organization of the instance is never deleted. The request and its withdrawal are written
 //! to the organization's audit log, which goes with it.
 //!
@@ -52,8 +54,12 @@ use crate::services::{exports, membership, projects};
 
 /// How long an organization waits, frozen, between an owner's request and its deletion.
 pub const GRACE_DAYS: i64 = 7;
-/// The code of the refusal of a write to an organization that is to be deleted.
+/// The code of the refusal of a write to an organization whose data can only be read: one that is
+/// to be deleted, or that the instance's administrator suspended (`services::suspension`).
 pub const FROZEN: &str = "org_frozen";
+/// The organizations that go on working, for a query of background work to choose from: neither to
+/// be deleted nor suspended, as `is_frozen` asks of one.
+pub const WORKING_ORGS: &str = "(SELECT id FROM organization WHERE delete_after IS NULL AND suspended_at IS NULL)";
 /// The event that tells an organization's people that a deletion was requested or taken back:
 /// the pages load the organization again.
 pub const CHANGED: &str = "org.deletion";
@@ -78,6 +84,12 @@ pub fn frozen() -> ApiError {
     )
 }
 
+/// The refusal of a write to an organization the instance's administrator suspended. It does not say
+/// why: somebody invited into the organization reads it too, and the reason is for its people.
+pub fn suspended() -> ApiError {
+    ApiError::new(StatusCode::LOCKED, FROZEN, "The administrator of this instance suspended this organization: its data can only be read")
+}
+
 /// The deletion an owner of `org_id` asked for, while it waits; none otherwise.
 pub fn pending(connection: &Connection, org_id: Id) -> ApiResult<Option<OrgDeletion>> {
     query_one(
@@ -89,19 +101,41 @@ pub fn pending(connection: &Connection, org_id: Id) -> ApiResult<Option<OrgDelet
     )
 }
 
-/// Whether `org_id` is to be deleted, and so its data can only be read.
+/// Whether the data of `org_id` can only be read: it is to be deleted, or suspended by the
+/// instance's administrator. Whatever works for an organization in the background asks this again
+/// before each step that writes for it, since either may come while it is at work.
 pub fn is_frozen(connection: &Connection, org_id: Id) -> ApiResult<bool> {
-    let found: Option<i64> = query_one(connection, "SELECT 1 FROM organization WHERE id = ?1 AND delete_after IS NOT NULL", [org_id], |row| row.get(0))?;
-
-    Ok(found.is_some())
+    Ok(causes(connection, org_id)? != (false, false))
 }
 
-/// Refuses a write to `org_id` while it is to be deleted.
+/// The two causes of the freeze of `org_id`: whether it is suspended, and whether it is to be deleted.
+fn causes(connection: &Connection, org_id: Id) -> ApiResult<(bool, bool)> {
+    let found: Option<(bool, bool)> = query_one(
+        connection,
+        "SELECT suspended_at IS NOT NULL, delete_after IS NOT NULL FROM organization WHERE id = ?1",
+        [org_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+
+    Ok(found.unwrap_or_default())
+}
+
+/// Refuses a write to `org_id` while its data can only be read. Of an organization that is both to
+/// be deleted and suspended it says the suspension, which no owner can lift.
 pub fn refuse_if_frozen(connection: &Connection, org_id: Id) -> ApiResult<()> {
-    if is_frozen(connection, org_id)? {
-        Err(frozen())
-    } else {
-        Ok(())
+    match causes(connection, org_id)? {
+        (true, _) => Err(suspended()),
+        (false, true) => Err(frozen()),
+        (false, false) => Ok(()),
+    }
+}
+
+/// Refuses what an organization still does while it is suspended, but not while it is to be deleted:
+/// starting an archive of its data.
+pub fn refuse_if_to_be_deleted(connection: &Connection, org_id: Id) -> ApiResult<()> {
+    match causes(connection, org_id)? {
+        (_, true) => Err(frozen()),
+        (_, false) => Ok(()),
     }
 }
 

@@ -658,15 +658,12 @@ async fn letting_go_waits_for_the_database_without_holding_up_imports_and_syncs_
     assert_eq!(owner.refused(Method::POST, "/confluence/imports/DOC/sync", Some(json!({}))).await.0, StatusCode::NOT_FOUND);
 }
 
-/// Marks the organization as one that is to be deleted (TEAM-63), or takes that back.
-fn freeze(app: &App, frozen: bool) {
-    let sql = if frozen {
-        "UPDATE organization SET deletion_requested_at = '2026-01-01T00:00:00.000Z', delete_after = '2026-01-08T00:00:00.000Z' WHERE id = ?1"
-    } else {
-        "UPDATE organization SET deletion_requested_at = NULL, delete_after = NULL WHERE id = ?1"
-    };
+/// Marks the organization by `column` as one that is to be deleted (TEAM-63, `delete_after`) or
+/// suspended (TEAM-178, `suspended_at`), or takes that back.
+fn freeze(app: &App, column: &str, frozen: bool) {
+    let value = if frozen { "'2026-01-08T00:00:00.000Z'" } else { "NULL" };
 
-    app.db.write(|tx| Ok(tx.execute(sql, [FIRST_ORG])?)).unwrap();
+    app.db.write(|tx| Ok(tx.execute(&format!("UPDATE organization SET {column} = {value} WHERE id = ?1"), [FIRST_ORG])?)).unwrap();
 }
 
 fn space_exists(app: &App, key: &str) -> bool {
@@ -691,7 +688,7 @@ async fn an_organization_that_is_to_be_deleted_refuses_imports_with_a_mode_syncs
     import(&owner, "DOC", None).await;
     let before = ties(&app, "DOC");
     fake.take_requests();
-    freeze(&app, true);
+    freeze(&app, "delete_after", true);
 
     let requests = [
         ("/confluence/imports/DOC/release", None),
@@ -714,29 +711,30 @@ async fn an_organization_that_is_to_be_deleted_refuses_imports_with_a_mode_syncs
     // It can still be read.
     assert_eq!(owner.get("/confluence/imports").await[0]["wikiSpaceKey"], "DOC");
 
-    freeze(&app, false);
+    freeze(&app, "delete_after", false);
     assert_eq!(owner.post("/confluence/imports/DOC/release", json!({})).await, json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_import_under_way_when_the_organization_is_to_be_deleted_stores_nothing_and_lets_go_of_nothing() {
+async fn an_import_under_way_when_the_organization_can_only_be_read_by_now_stores_nothing_and_lets_go_of_nothing() {
     let Setup { app, owner, fake, .. } = setup().await;
     import(&owner, "DOC", None).await;
     fake.edit("2", "<p>Read me again.</p>");
     let before = ties(&app, "DOC");
     let guide = body_of(&app, "DOC", "Guide");
 
-    for body in [
-        json!({ "spaceKey": "DOC", "targetSpaceKey": "NEW", "mode": "copy" }),
-        json!({ "spaceKey": "DOC", "targetSpaceKey": "NEW", "mode": "sync" }),
-        json!({ "spaceKey": "DOC", "targetSpaceKey": "DOC" }),
+    for (column, body) in [
+        ("delete_after", json!({ "spaceKey": "DOC", "targetSpaceKey": "NEW", "mode": "copy" })),
+        ("suspended_at", json!({ "spaceKey": "DOC", "targetSpaceKey": "NEW", "mode": "sync" })),
+        ("suspended_at", json!({ "spaceKey": "DOC", "targetSpaceKey": "DOC" })),
+        ("delete_after", json!({ "spaceKey": "DOC", "targetSpaceKey": "DOC" })),
     ] {
         let started = import_held_up(&owner, &fake, body.clone()).await;
-        freeze(&app, true);
+        freeze(&app, column, true);
 
         let (status, answer) = started.await.unwrap();
         assert_frozen(status, &answer, &body.to_string());
-        freeze(&app, false);
+        freeze(&app, column, false);
 
         assert!(!space_exists(&app, "NEW"), "{body}: no space is created");
         assert_eq!(ties(&app, "DOC"), before, "{body}");

@@ -1507,6 +1507,12 @@ pub fn requeue_interrupted(tx: &Tx) -> ApiResult<usize> {
     Ok(interrupted.len())
 }
 
+/// A run the server was carrying out when its organization became one that can only be read
+/// (`org_deletion::is_frozen`) starts over once the organization works again.
+pub fn requeue_frozen(tx: &Tx, id: Id) -> ApiResult<()> {
+    requeue(tx, id, "The organization can only be read now; the run is queued again")
+}
+
 /// The caller's own runners, and other people's that are online (those can take shared runs):
 /// those working for the caller's organization.
 pub fn runners(connection: &Connection, user: &AuthUser, now: DateTime<Utc>) -> ApiResult<Vec<AgentRunner>> {
