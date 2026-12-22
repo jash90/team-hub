@@ -13,7 +13,7 @@ use hub_desktop_core::codex_login::AUTH_FILE;
 use hub_desktop_core::helpers::Helper;
 use hub_desktop_core::model::{EventKind, ThreadState};
 use serde_json::json;
-use support::{fake_agent, open_with, repo, Bench, FakeHub, TempDir};
+use support::{fake_agent, open_with, repo, write_program, Bench, FakeHub, TempDir};
 
 const SIGN_IN: &str = r#"{"tokens":{"id_token":"h.p.s","access_token":"chatgpt-access-0001","refresh_token":"chatgpt-refresh-0001","account_id":"acct-1"},"last_refresh":"2026-12-01T10:00:00Z"}"#;
 
@@ -21,8 +21,7 @@ const SIGN_IN: &str = r#"{"tokens":{"id_token":"h.p.s","access_token":"chatgpt-a
 fn fake_cli(folder: &Path) -> PathBuf {
     let cli = folder.join("codex");
 
-    std::fs::write(&cli, format!("#!/bin/sh\n[ \"$1\" = login ] || exit 2\necho 'https://auth.openai.com/oauth/authorize?x=1'\nprintf '%s' '{SIGN_IN}' > \"$CODEX_HOME/auth.json\"\n")).unwrap();
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&cli, &format!("#!/bin/sh\n[ \"$1\" = login ] || exit 2\necho 'https://auth.openai.com/oauth/authorize?x=1'\nprintf '%s' '{SIGN_IN}' > \"$CODEX_HOME/auth.json\"\n"));
 
     cli
 }
@@ -322,8 +321,7 @@ async fn a_turn_on_the_sign_in_whose_clone_is_still_fetched_keeps_the_next_one_w
     // Every fetch of the clone takes three seconds, and a turn gets its copy of the sign-in only
     // once its clone is fetched (TEAM-126): until then nothing is lent, and still nothing else
     // on the sign-in may start.
-    std::fs::write(&script, "#!/bin/sh\nsleep 3\nexec git-upload-pack \"$@\"\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_program(&script, "#!/bin/sh\nsleep 3\nexec git-upload-pack \"$@\"\n");
     support::git(&repo.clone, &["config", "remote.origin.uploadpack", script.to_str().unwrap()]);
 
     let (_, first) = delegated_on(&bench, &hub, "WEB-1", "[fake:slow]").await;

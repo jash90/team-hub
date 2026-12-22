@@ -80,6 +80,19 @@ pub fn write(folder: &Path, name: &str, content: &str) {
     std::fs::write(file, content).unwrap();
 }
 
+/// Writes a program for a test to start, and the folder it is in. A shell writes it, not this process:
+/// a file open for writing here is also open in a process another test has just forked, until that one
+/// executes its own program, and nobody can start the file before ("Text file busy").
+pub fn write_program(file: &Path, content: &str) {
+    let write = "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\"";
+
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+
+    let written = Command::new("sh").args(["-c", write]).arg(file).arg(content).status().unwrap();
+
+    assert!(written.success(), "{}", file.display());
+}
+
 /// A clone with one commit on `main`, whose origin is a bare repository beside it.
 pub struct Repo {
     pub root: TempDir,

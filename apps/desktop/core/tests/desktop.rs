@@ -1369,13 +1369,10 @@ async fn a_thread_resumed_in_its_tree_whose_branch_has_diverged_from_origin_goes
 /// which each fetch leaves a line when it begins.
 #[cfg(unix)]
 fn slow_fetches(repo: &support::Repo, seconds: u32) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
     let begun = repo.root.path().join("fetches-begun");
     let script = repo.root.path().join("slow-upload-pack");
 
-    std::fs::write(&script, format!("#!/bin/sh\necho fetch >> '{}'\nsleep {seconds}\nexec git-upload-pack \"$@\"\n", begun.display())).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    support::write_program(&script, &format!("#!/bin/sh\necho fetch >> '{}'\nsleep {seconds}\nexec git-upload-pack \"$@\"\n", begun.display()));
     git(&repo.clone, &["config", "remote.origin.uploadpack", script.to_str().unwrap()]);
 
     begun
