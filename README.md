@@ -793,6 +793,7 @@ in `web/src/bindings/` from the Rust ones.
 | `apps/desktop` | The desktop app: `core` (no window; also the `hub` command line), `src-tauri` (the window), `ui`, `sidecar` (runs the agent). |
 | `integrations/e2e-reporter` | Reporter that sends e2e test runs to team-hub. |
 | `e2e` | End-to-end tests of team-hub itself, written with the e2e framework. |
+| `legal/teamhub.pl` | The terms and the privacy policy of teamhub.pl. They are in the image, but show only where `TEAM_HUB_LEGAL_DIR=/app/legal/teamhub.pl` says so: an instance of your own brings its own texts. |
 
 How a version of the server is released is in [docs/server-releases.md](docs/server-releases.md).
 How the pieces fit, where work runs (requests on blocking threads, Rayon for parallel reads
