@@ -354,15 +354,13 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
   const missing = missingSecrets(draft, library, secretNames);
   const written = secretsInScenarioText(draft);
 
-  // What the draft began from, and whether it is being saved from here.
+  // What the draft began from: what the server held, or what was last sent to it from here.
   const began = useRef(saved);
-  const saving = useRef(false);
   // Saved elsewhere while somebody edits it here: their draft stays, and they are told (TEAM-195).
   const [newer, setNewer] = useState(false);
 
   function startAgain(): void {
     began.current = saved;
-    saving.current = false;
     setDraft(saved);
     setDownloadLost(false);
     setNewer(false);
@@ -372,7 +370,7 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
   // of somebody's in it. A run or another scenario's change reads the list again, and leaves the draft as it is.
   const savedAt = `${scenario.id}:${scenario.updatedAt}`;
   useEffect(() => {
-    if (saving.current || !isChanged(draft, began.current)) {
+    if (!isChanged(draft, began.current)) {
       startAgain();
     } else if (isChanged(saved, began.current)) {
       setNewer(true);
@@ -394,12 +392,13 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
     event.preventDefault();
 
     void run(async () => {
-      saving.current = true;
+      const before = began.current;
+      began.current = draft;
 
       try {
         await api.put<E2eLibraryScenario>(`${BASE}/library/scenarios/${scenario.id}`, inputOf(draft));
       } catch (error) {
-        saving.current = false;
+        began.current = before;
         throw error;
       }
     }, t('Scenario saved'));
@@ -628,6 +627,14 @@ export function LibraryScenariosView({ project }: { project: Project }) {
   const library = useRemote(() => api.get<E2eLibrary>(stepsPath(project.key)), [project.key], live);
   const [picked, setPicked] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
+  // The first of the list is open until another is picked, and stays so when a newer one comes before it.
+  const first = scenarios.data?.scenarios[0]?.id;
+
+  useEffect(() => {
+    if (picked === null && first !== undefined) {
+      setPicked(first);
+    }
+  }, [picked, first]);
 
   if (!scenarios.data || !library.data) {
     const error = scenarios.error ?? library.error;
@@ -668,7 +675,7 @@ export function LibraryScenariosView({ project }: { project: Project }) {
           </ul>
         )}
       </section>
-      {current && <ScenarioEditor key={current.id} project={project} scenario={current} data={data} library={library.data.steps} onDeleted={() => setPicked(null)} />}
+      {current && <ScenarioEditor key={current.id} project={project} scenario={current} data={data} library={library.data.steps} onDeleted={() => setPicked(data.scenarios.find((other) => other.id !== current.id)?.id ?? null)} />}
       {creating && (
         <NewScenarioDialog
           project={project}

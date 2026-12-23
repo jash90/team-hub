@@ -1577,15 +1577,24 @@ td > .picker-field {
   gap: 8px;
 }
 
-/* What stays until it is closed (TEAM-195), across from the passing ones: there it covers neither the
-   comment being written in an issue open at the side nor its buttons. */
-.toaster-standing {
-  right: auto;
-  left: 16px;
+/* What stays until it is closed (TEAM-195) is above what passes. */
+.toaster-standing,
+.toaster-passing {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
 }
 
-.toaster-standing .toast {
-  max-width: min(420px, calc(100vw - 32px));
+/* With an issue open at the side it moves across, away from the comment being written there and its
+   buttons; the backdrop covers the navigation under it. */
+@media (min-width: 761px) {
+  body:has(.drawer) .toaster-standing {
+    position: fixed;
+    bottom: 16px;
+    left: 16px;
+    align-items: flex-start;
+  }
 }
 
 .toast-close {
@@ -5624,13 +5633,12 @@ td > .picker-field {
     left: 12px;
   }
 
-  /* Above the passing ones, which take the whole width too. */
-  .toaster-standing {
-    bottom: calc(76px + env(safe-area-inset-bottom));
+  .toaster-standing,
+  .toaster-passing {
+    align-items: stretch;
   }
 
-  .toast,
-  .toaster-standing .toast {
+  .toast {
     max-width: none;
   }
 }

@@ -232,7 +232,7 @@ async fn a_listener_that_fell_behind_hears_that_it_lost_something() {
 
     let mut behind = Listener::open(&admin).await;
     app.write(Actor::system("test"), |tx| (0..300).try_for_each(|_| tx.emit_in(2, "instance.note", None, json!({})))).expect("the events are recorded");
-    assert_eq!(behind.names().await, ["gap"], "nothing of the other organization, only that some went by");
+    assert_eq!(behind.names().await, ["alive", "gap"], "nothing of the other organization, only that some went by");
 
     app.write(Actor::system("test"), |tx| tx.emit_in(1, "instance.note", None, json!({}))).expect("an event");
     assert_eq!(behind.heard().await, ["instance.note"], "and the stream goes on");
@@ -263,16 +263,16 @@ async fn every_company_hears_the_administrator_ask_to_reload_and_nobody_else_may
         .body(Body::from("{}"))
         .unwrap();
     assert_eq!(admin.router.clone().oneshot(by_token).await.unwrap().status(), StatusCode::FORBIDDEN, "the administrator's token");
-    assert_eq!(first.names().await, Vec::<String>::new());
+    assert_eq!(first.names().await, ["alive"], "nobody was asked");
 
     admin.post("/api/admin/reload", json!({})).await;
     assert_eq!(first.names().await, ["reload"]);
-    assert_eq!(second.names().await, ["reload"]);
+    assert_eq!(second.names().await, ["alive", "reload"]);
 
-    let named: i64 = app
-        .read(|connection| Ok(connection.query_row("SELECT count(*) FROM event WHERE kind = 'instance.reload' AND actor_id IS NOT NULL", [], |row| row.get(0))?))
+    let written: (i64, i64) = app
+        .read(|connection| Ok(connection.query_row("SELECT count(*), count(actor_id) FROM event WHERE kind = 'instance.reload'", [], |row| Ok((row.get(0)?, row.get(1)?)))?))
         .unwrap();
-    assert_eq!(named, 0);
+    assert_eq!(written, (1, 0), "one event for all, which names nobody");
 }
 
 /// News of requests to join reaches the owners of the organization asked to join, and nobody

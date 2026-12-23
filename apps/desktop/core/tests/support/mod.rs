@@ -494,6 +494,7 @@ async fn bootstrap(State(state): Shared, headers: HeaderMap) -> Response {
         projects: if signed_in { vec![state.project.summary.clone()] } else { Vec::new() },
         modules: Vec::new(),
         version: "0.1.0".into(),
+        web_build: None,
         unread_notifications: 0,
         org: None,
         orgs: Vec::new(),

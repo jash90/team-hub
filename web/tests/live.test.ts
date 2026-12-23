@@ -49,6 +49,8 @@ function tab(standing: Standing | (() => Promise<Standing>) = 'in', chance = 0) 
     },
     settle: () => new Promise((done) => setImmediate(done)),
     timers: () => timers.length,
+    /** The computer sleeps: time passes, and nothing runs. */
+    sleep: (ms: number) => (now += ms),
   };
   const live = createLive(
     {
@@ -191,8 +193,100 @@ test('a connection that died in silence is noticed, at once when the tab is look
   page.live.wake();
   assert.deepEqual([page.asked, page.streams.length], [0, 1], 'one that says it is alive is left alone');
 
-  await page.pass(2 * SILENCE_MS);
-  assert.deepEqual([page.asked > 0, page.open()], [true, 1]);
+  page.sleep(SILENCE_MS);
+  page.live.wake();
+  await page.settle();
+  assert.deepEqual([page.asked, page.streams.length, page.open()], [1, 2, 1]);
+  page.last().say('open');
+  await page.pass(SECOND);
+  assert.deepEqual(page.told, ['missed']);
+});
+
+test('nobody has to look for that: it is noticed after a while all the same', async () => {
+  const page = tab();
+  page.live.start();
+  page.last().say('open');
+  page.last().say('alive', '-');
+  await page.pass(SILENCE_MS + 5 * SECOND);
+
+  assert.deepEqual([page.asked, page.streams.length], [1, 2]);
+});
+
+test('pauses start short again only after a connection that lasted', async () => {
+  const page = tab();
+  page.live.start();
+
+  // It breaks at once, again and again.
+  for (let at = 0; at < 6; at++) {
+    page.last().say('open');
+    page.last().say('error');
+    await page.pass(40 * SECOND);
+  }
+
+  const opened = page.streams.length;
+  page.last().say('open');
+  page.last().say('error');
+  await page.pass(10 * SECOND);
+  assert.equal(page.streams.length, opened, 'still a long pause');
+  await page.pass(30 * SECOND);
+
+  page.last().say('open');
+  await page.pass(61 * SECOND);
+  page.last().say('error');
+  await page.pass(3 * SECOND);
+  assert.equal(page.streams.length, opened + 2, 'a short one');
+});
+
+test('what an old stream still says does not count', async () => {
+  const page = tab();
+  page.live.start();
+  page.last().say('open');
+  page.last().say('error');
+  await page.pass(3 * SECOND);
+  page.last().say('open');
+  await page.pass(SECOND);
+  page.streams[0].say('change', 'late');
+  page.streams[0].say('error');
+
+  assert.deepEqual([page.told, page.streams.length, page.open()], [['missed'], 2, 1]);
+});
+
+test('a tab that stops loads nothing again', async () => {
+  const page = tab();
+  page.live.start();
+  page.last().say('open');
+  page.last().say('gap', '-');
+  page.live.stop();
+  assert.equal(page.timers(), 0);
+  await page.pass(60 * SECOND);
+  assert.deepEqual(page.told, []);
+});
+
+test('a refused request makes it ask how the session stands, and signing in again brings it back', async () => {
+  const page = tab('out');
+  page.live.start();
+  page.last().say('open');
+  page.live.doubt();
+  await page.settle();
+  assert.deepEqual([page.open(), page.told], [0, ['refused out']]);
+
+  page.standing = 'in';
+  page.live.wake();
+  await page.settle();
+  assert.equal(page.open(), 1);
+});
+
+test('a clock that is set back does not put off what was missed', async () => {
+  const page = tab();
+  page.live.start();
+  page.last().say('open');
+  page.last().say('gap', '-');
+  await page.pass(5 * SECOND);
+  page.sleep(-3_600 * SECOND);
+  page.last().say('gap', '-');
+  await page.pass(SPACING_MS + SECOND);
+
+  assert.deepEqual(page.told, ['missed', 'missed']);
 });
 
 test('the silence of a server that never says it is alive means nothing', async () => {

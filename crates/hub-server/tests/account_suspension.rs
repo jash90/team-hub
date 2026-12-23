@@ -252,7 +252,8 @@ async fn suspending_ends_everything_at_once_and_restoring_brings_back_all_but_th
     s.suspend("kai@both.example").await;
 
     // His live stream ends by itself, before it tells him anything; the others in it hear of it.
-    assert_eq!(rest_of(his).await, (true, String::new()));
+    let (ended, heard) = rest_of(his).await;
+    assert!(ended && !heard.contains("event: change"), "{heard}");
     let (ended, heard) = rest_of(olgas).await;
     assert!(!ended && heard.contains("member.suspension"), "{heard}");
 

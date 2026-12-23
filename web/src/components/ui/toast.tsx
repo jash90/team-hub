@@ -69,17 +69,16 @@ export function Toaster() {
   const standing = items.filter((item) => item.onClose);
 
   return (
-    <>
-      <div className="toaster" role="status" aria-live="polite">
-        {items.map((item) => !item.onClose && <ToastBox key={item.id} item={item} />)}
-      </div>
-      {/* Across from the passing ones, where an issue open at the side has nothing to press. */}
-      <div className="toaster toaster-standing" role="status" aria-live="polite">
+    <div className="toaster">
+      <div className="toaster-standing" role="status" aria-live="polite">
         {standing.map((item) => (
           <ToastBox key={item.id} item={item} />
         ))}
       </div>
-    </>
+      <div className="toaster-passing" role="status" aria-live="polite">
+        {items.map((item) => !item.onClose && <ToastBox key={item.id} item={item} />)}
+      </div>
+    </div>
   );
 }
 

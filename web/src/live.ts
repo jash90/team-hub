@@ -50,6 +50,8 @@ export type Live = {
    * false when it has failed too often, or nothing will come.
    */
   again: () => boolean;
+  /** The server took a request for nobody's: asks it how the session stands, while the stream still runs. */
+  doubt: () => void;
 };
 
 /** The server says something at least every 15 seconds; three times that in silence is a dead connection. */
@@ -124,7 +126,8 @@ export function createLive(around: Surroundings, tell: Told): Live {
         loadedAt = around.now();
         tell.missed();
       },
-      Math.max(wait, loadedAt + SPACING_MS - around.now()),
+      // A clock that was set back does not put it off by as much.
+      Math.max(wait, Math.min(SPACING_MS, loadedAt + SPACING_MS - around.now())),
     );
   }
 
@@ -222,6 +225,11 @@ export function createLive(around: Surroundings, tell: Told): Live {
     },
     wake() {
       if (phase === 'waiting' || phase === 'refused' || (phase === 'open' && silent())) {
+        void ask();
+      }
+    },
+    doubt() {
+      if (phase === 'open') {
         void ask();
       }
     },

@@ -8,12 +8,13 @@ type Held<T> = { id: number; value: T };
  * What to show once `latest` is there: the version held, or the latest when holding on serves nobody.
  * That is when another document is open now, when the text is the same (what else is known of it may
  * have changed), when there was nothing to read, and when the new text was `written` on this page.
+ * To somebody `editing`, also an empty text is one they began from.
  */
-export function heldOr<T>(held: Held<T>, id: number, latest: T, textOf: (value: T) => string, written: string | null): Held<T> {
+export function heldOr<T>(held: Held<T>, id: number, latest: T, textOf: (value: T) => string, written: string | null, editing = false): Held<T> {
   const shown = textOf(held.value);
   const text = textOf(latest);
 
-  return held.id !== id || shown === text || shown.trim() === '' || text === written ? { id, value: latest } : held;
+  return held.id !== id || shown === text || (shown.trim() === '' && !editing) || text === written ? { id, value: latest } : held;
 }
 
 export type HeldText<T> = {
@@ -21,6 +22,7 @@ export type HeldText<T> = {
   shown: T;
   /** Whether to say that there is a newer one: until it is shown, or that was closed. */
   newer: boolean;
+  /** Shows the latest there is when the page is next drawn, which may have been loaded since. */
   show: () => void;
   /** Closes the notification; the next version brings it back. */
   close: () => void;
@@ -29,13 +31,14 @@ export type HeldText<T> = {
 };
 
 /** Holds on to the version of the document `id` that is on screen while newer ones arrive as `latest`. */
-export function useHeld<T>(id: number, latest: T, textOf: (value: T) => string): HeldText<T> {
-  const [held, setHeld] = useState<Held<T>>({ id, value: latest });
+export function useHeld<T>(id: number, latest: T, textOf: (value: T) => string, editing = false): HeldText<T> {
+  // Nothing, before the latest is taken.
+  const [held, setHeld] = useState<Held<T> | null>(null);
   const [written, setWritten] = useState<string | null>(null);
   const [closed, setClosed] = useState<string | null>(null);
-  const next = heldOr(held, id, latest, textOf, written);
+  const next = held ? heldOr(held, id, latest, textOf, written, editing) : { id, value: latest };
 
-  if (next.id !== held.id || next.value !== held.value) {
+  if (next.id !== held?.id || next.value !== held.value) {
     setHeld(next);
   }
 
@@ -44,7 +47,7 @@ export function useHeld<T>(id: number, latest: T, textOf: (value: T) => string):
   return {
     shown: next.value,
     newer: textOf(next.value) !== text && closed !== text,
-    show: () => setHeld({ id, value: latest }),
+    show: () => setHeld(null),
     close: () => setClosed(text),
     writing: setWritten,
   };

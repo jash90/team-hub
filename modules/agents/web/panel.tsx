@@ -31,7 +31,7 @@ function presets(): StartPreset[] {
 }
 
 /** The "AI agent" section of the issue page: hand work to an agent, and follow what it does. */
-export function IssuePanel({ issue, reload }: { issue: Issue; reload: () => void }) {
+export function IssuePanel({ issue, reload, reloadText }: { issue: Issue; reload: () => void; reloadText: () => void }) {
   const { boot } = useSession();
   const settings = useAgentSettings();
   const [preset, setPreset] = useState<StartPreset | null>(null);
@@ -41,9 +41,14 @@ export function IssuePanel({ issue, reload }: { issue: Issue; reload: () => void
   const repo = (issue.panels.github as GithubIssuePanel | undefined)?.repos[0]?.fullName ?? '';
 
   // An approved proposal changes the issue itself, so the page around the panel is read again.
-  function changed(): void {
+  function changed(decided = false): void {
     void runs.reload();
-    reload();
+
+    if (decided) {
+      reloadText();
+    } else {
+      reload();
+    }
   }
 
   return (
@@ -71,7 +76,7 @@ export function IssuePanel({ issue, reload }: { issue: Issue; reload: () => void
       {listed.map((run, index) => (
         <RunCard key={run.id} run={run} canDecide={editable} settings={settings.data} open={index === 0 && listed.length === 1} onChange={changed} />
       ))}
-      {preset && <StartDialog issueKey={issue.key} projectKey={issue.projectKey} preset={preset} repo={repo} onClose={() => setPreset(null)} onStarted={changed} />}
+      {preset && <StartDialog issueKey={issue.key} projectKey={issue.projectKey} preset={preset} repo={repo} onClose={() => setPreset(null)} onStarted={() => changed()} />}
     </section>
   );
 }

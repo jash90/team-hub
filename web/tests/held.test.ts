@@ -19,6 +19,13 @@ test('what is known of the same text is brought up to date', () => {
   assert.deepEqual(heldOr(first, 7, { body: 'The plan', version: 2 }, text, null).value.version, 2);
 });
 
+test('somebody writing the first text is told that another one came meanwhile', () => {
+  const empty = { id: 7, value: { body: '', version: 1 } };
+
+  assert.equal(heldOr(empty, 7, next, text, null, true), empty);
+  assert.equal(heldOr(empty, 7, next, text, 'Another plan', true).value, next, 'their own, once it is saved');
+});
+
 test('nothing is held for nobody: an empty text, another document, or what was written on this page', () => {
   assert.equal(heldOr({ id: 7, value: { body: ' \n', version: 1 } }, 7, next, text, null).value, next);
   assert.equal(heldOr(first, 8, next, text, null).value, next);

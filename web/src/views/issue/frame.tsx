@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { api } from '../../api.ts';
 import type { Issue } from '../../bindings/Issue.ts';
 import type { Project } from '../../bindings/Project.ts';
+import { GoneNotice } from '../../components/gone-notice.tsx';
 import { Icon } from '../../components/icon.tsx';
 import { IssueKey, IssueLine, TypeIcon, canEdit } from '../../components/issue-bits.tsx';
 import { Markdown, MarkdownEditor } from '../../components/markdown.tsx';
@@ -46,20 +47,13 @@ export function IssueView({ issueKey, mode }: { issueKey: string; mode: 'page' |
 
   return (
     <>
-      <GoneNotice issueKey={issueKey} error={issue.error} />
-      <IssueBody issue={issue.data} project={project.data} mode={mode} reload={() => void issue.reload()} />
+      <GoneNotice name={issueKey} error={issue.error} />
+      <IssueBody issue={issue.data} project={project.data} mode={mode} reload={issue.reload} />
     </>
   );
 }
 
-/** The issue on screen can no longer be loaded: deleted, or closed to this person. What they read stays. */
-function GoneNotice({ issueKey, error }: { issueKey: string; error: string | null }) {
-  const [closed, setClosed] = useState<string | null>(null);
-
-  return error !== null && error !== closed ? <StandingToast text={t('{key} could not be loaded again: {reason}', { key: issueKey, reason: error })} onClose={() => setClosed(error)} /> : null;
-}
-
-function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Project; mode: 'page' | 'drawer'; reload: () => void }) {
+function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Project; mode: 'page' | 'drawer'; reload: () => Promise<void> }) {
   const { boot, user, userById } = useSession();
   const modules = useModules(project.key);
   const editable = canEdit(project);
@@ -68,14 +62,14 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
   const [dialog, setDialog] = useState<'link' | 'work' | 'delete' | 'child' | null>(null);
   const [editingDescription, setEditingDescription] = useState(false);
   // What somebody reads stays as it is when it changes elsewhere, until they ask for the new version.
-  const held = useHeld(issue.id, issue.description, (text) => text);
+  const held = useHeld(issue.id, issue.description, (text) => text, editingDescription);
   const [description, setDescription] = useState(issue.description);
   const fileInput = useRef<HTMLInputElement>(null);
 
   /** Whether the server took it. */
   async function update(patch: Patch): Promise<boolean> {
     const saved = await attempt(() => api.patch(`/api/issues/${issue.key}`, patch));
-    reload();
+    void reload();
 
     return saved !== undefined;
   }
@@ -94,7 +88,7 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
       await attempt(() => api.upload(`/api/issues/${issue.key}/attachments`, file));
     }
 
-    reload();
+    void reload();
   }
 
   const childLevel = type?.level === 'epic' ? 'standard' : 'subtask';
@@ -162,7 +156,14 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
               <>
                 <MarkdownEditor value={description} onChange={setDescription} rows={10} autoFocus onSubmit={() => void saveDescription()} />
                 <div className="row-end">
-                  <Button onClick={() => setEditingDescription(false)}>{t('Cancel')}</Button>
+                  <Button
+                    onClick={() => {
+                      held.show();
+                      setEditingDescription(false);
+                    }}
+                  >
+                    {t('Cancel')}
+                  </Button>
                   <Button variant="primary" onClick={() => void saveDescription()}>
                     {t('Save')}
                   </Button>
@@ -245,7 +246,7 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
           {modules.map((module) => {
             const Panel = module.issuePanel;
 
-            return Panel && issue.panels[module.id] !== undefined ? <Panel key={module.id} issue={issue} reload={reload} /> : null;
+            return Panel && issue.panels[module.id] !== undefined ? <Panel key={module.id} issue={issue} reload={() => void reload()} reloadText={() => void reload().then(held.show)} /> : null;
           })}
 
           <Activity issue={issue} editable={editable} reload={reload} />

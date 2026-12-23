@@ -119,6 +119,10 @@ export async function loadBootstrap(stay = false): Promise<Bootstrap | null> {
 
   if (stay && loadedUser !== null) {
     if (boot.user?.id !== loadedUser) {
+      if (!boot.user) {
+        live.doubt();
+      }
+
       tellSessionEnded();
 
       return null;
@@ -215,6 +219,8 @@ export function stopLive(): void {
  */
 export function failsQuietly(error: unknown): boolean {
   if (error instanceof ApiError && error.code === 'unauthorized') {
+    // The connection finds that out as well, and comes back once they have signed in again.
+    live.doubt();
     tellSessionEnded();
 
     return true;

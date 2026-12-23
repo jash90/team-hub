@@ -93,7 +93,7 @@ screen. A person only receives events of projects they may see.
 A tab left open keeps up by itself (TEAM-195, `web/src/live.ts`). Beside `change` the stream has three
 messages for the page, with no JSON in them, so that desktop apps and runners skip them:
 
-- `alive`, every 15 seconds while nothing changes. A page that has heard one and then nothing for 45
+- `alive`, at first and every 15 seconds while nothing changes. A page that has heard one and then nothing for 45
   seconds takes the connection for dead.
 - `gap`, when the listener could not keep up and lost events. The stream keeps 256 for whoever is
   behind, those of all organizations together, so a large change of one can cost another its own.

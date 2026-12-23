@@ -11,7 +11,8 @@ use hub_app::access::project_access_by_id;
 use hub_app::{auth, App, AuthUser};
 use tokio_stream::wrappers::BroadcastStream;
 
-/// The event with which the instance's administrator asks everybody to load the page again (TEAM-195).
+/// The event with which the instance's administrator asks everybody to load the page again (TEAM-195):
+/// the only one every organization hears, whichever it was written in.
 pub const RELOAD: &str = "instance.reload";
 
 pub fn routes() -> Router<App> {
@@ -30,7 +31,7 @@ fn signal(name: &str) -> SseEvent {
 /// taken out of it (the page then asks how its session stands before it connects again).
 ///
 /// Beside the changes (`change`) the stream says `gap` when it could not keep up and has lost some,
-/// so that the page loads again what it shows; `alive` while there is nothing to tell, by which a page
+/// so that the page loads again what it shows; `alive` at first and while there is nothing to tell, by which a page
 /// knows a quiet stream from a dead one (a comment would not reach it); and `reload` for [`RELOAD`].
 async fn stream(State(app): State<App>, user: AuthUser) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
     let events = BroadcastStream::new(app.subscribe())
@@ -41,7 +42,7 @@ async fn stream(State(app): State<App>, user: AuthUser) -> Sse<impl Stream<Item 
             async move {
                 let Ok(event) = event else { return Some(Some(signal("gap"))) };
 
-                if event.org_id != user.org {
+                if event.org_id != user.org && event.kind != RELOAD {
                     return None;
                 }
 
@@ -65,5 +66,7 @@ async fn stream(State(app): State<App>, user: AuthUser) -> Sse<impl Stream<Item 
         .take_while(|event| std::future::ready(event.is_some()))
         .filter_map(|event| std::future::ready(event.map(Ok)));
 
-    Sse::new(events).keep_alive(KeepAlive::new().event(signal("alive")))
+    let hello = futures_util::stream::once(std::future::ready(Ok(signal("alive"))));
+
+    Sse::new(hello.chain(events)).keep_alive(KeepAlive::new().event(signal("alive")))
 }

@@ -4,6 +4,7 @@ import { api } from '@/api.ts';
 import type { WikiPageDetail } from '@/bindings/WikiPageDetail.ts';
 import type { WikiSpace } from '@/bindings/WikiSpace.ts';
 import type { WikiTreeNode } from '@/bindings/WikiTreeNode.ts';
+import { GoneNotice } from '@/components/gone-notice.tsx';
 import { Icon } from '@/components/icon.tsx';
 import { IssueLine } from '@/components/issue-bits.tsx';
 import { Button, ConfirmDialog, ErrorNote, Menu, StandingToast, Tag, attempt, copyText, type MenuItem } from '@/components/ui.tsx';
@@ -42,6 +43,8 @@ export function PageArea({ space, pageId, mode, nodes, titles, spaceKeys, onAdd,
     [pageId],
     (event) =>
       (event.kind.startsWith('page.') && event.payload.spaceKey === space.key) ||
+      // A sync with Confluence names the space, not the pages it brought.
+      (event.kind.startsWith('confluence.') && event.payload.wikiSpaceKey === space.key) ||
       (event.kind.startsWith('issue.') && (page.data?.issues.some((entry) => entry.issue.id === event.issueId) ?? false)),
   );
   const data = page.data;
@@ -68,15 +71,18 @@ export function PageArea({ space, pageId, mode, nodes, titles, spaceKeys, onAdd,
     return <ArticleSkeleton />;
   }
 
-  if (mode === 'edit') {
-    return <Editor page={data} titles={titles} spaceKeys={spaceKeys} reload={page.reload} onSaved={page.set} />;
-  }
-
-  if (mode === 'history') {
-    return <HistoryView page={data} titles={titles} spaceKeys={spaceKeys} onRestored={page.set} />;
-  }
-
-  return <PageView page={data} nodes={nodes} titles={titles} spaceKeys={spaceKeys} onAdd={onAdd} onChanged={page.set} reload={page.reload} reloadTree={reloadTree} />;
+  return (
+    <>
+      <GoneNotice name={data.title} error={page.error} />
+      {mode === 'edit' ? (
+        <Editor page={data} titles={titles} spaceKeys={spaceKeys} reload={page.reload} onSaved={page.set} />
+      ) : mode === 'history' ? (
+        <HistoryView page={data} titles={titles} spaceKeys={spaceKeys} onRestored={page.set} />
+      ) : (
+        <PageView page={data} nodes={nodes} titles={titles} spaceKeys={spaceKeys} onAdd={onAdd} onChanged={page.set} reload={page.reload} reloadTree={reloadTree} />
+      )}
+    </>
+  );
 }
 
 type Heading = { id: number; level: number; text: string; element: HTMLElement };
@@ -149,7 +155,7 @@ type ViewProps = {
   reloadTree: () => void;
 };
 
-function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged: changed, reload, reloadTree }: ViewProps) {
+function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, reloadTree }: ViewProps) {
   const { boot } = useSession();
   const authorName = useAuthorName();
   const [dialog, setDialog] = useState<'move' | 'tasks' | 'link' | 'delete' | 'detach' | null>(null);
@@ -175,12 +181,6 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged: changed, r
     [page.body, boot.projects],
   );
   const top = Math.min(...headings.map((heading) => heading.level));
-
-  /** The page as something done here left it, which may have changed its text. */
-  function onChanged(updated: WikiPageDetail): void {
-    held.writing(updated.body);
-    changed(updated);
-  }
 
   async function shift(by: number): Promise<void> {
     await attempt(() => api.post(`${BASE}/pages/${page.id}/move`, { parentId: page.parentId, position: place + by }));
@@ -377,7 +377,17 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged: changed, r
       )}
 
       {dialog === 'move' && node && <MoveDialog page={node} nodes={nodes} onClose={() => setDialog(null)} onMoved={reloadTree} />}
-      {dialog === 'tasks' && <TasksDialog page={page} onClose={() => setDialog(null)} onDone={onChanged} />}
+      {dialog === 'tasks' && (
+        <TasksDialog
+          page={page}
+          onClose={() => setDialog(null)}
+          onDone={(updated) => {
+            // The keys of the new issues are written into the text.
+            held.writing(updated.body);
+            onChanged(updated);
+          }}
+        />
+      )}
       {dialog === 'link' && <LinkIssueDialog page={page} onClose={() => setDialog(null)} onDone={onChanged} />}
       {dialog === 'detach' && (
         <ConfirmDialog
