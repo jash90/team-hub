@@ -14,6 +14,12 @@ export type Bootstrap = { setupRequired: boolean,
  */
 setupTokenRequired: boolean, 
 /**
+ * Whether a visitor sees the page about team-hub at `/` once the instance is set up, for the
+ * setup form to say. Absent where that follows registration, on an instance that is set up,
+ * and from an older server.
+ */
+landingShown?: boolean, 
+/**
  * Anybody may create an account (`/register`). Absent from the answer of an older server.
  */
 registrationOpen: boolean, 

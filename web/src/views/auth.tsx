@@ -32,8 +32,51 @@ export function AuthFrame({ title, lead, children }: { title: string; lead: stri
   );
 }
 
-export function SetupView({ onDone, tokenRequired }: { onDone: () => Promise<void>; tokenRequired: boolean }) {
-  const [form, setForm] = useState({ name: '', email: '', password: '', demo: true, setupToken: '' });
+/** What whoever runs the server sees to before strangers come in. */
+const OPEN_INSTANCE_GUIDE = 'https://github.com/jash90/team-hub/blob/main/docs/self-hosting.md#an-instance-open-to-strangers';
+
+/**
+ * Whom the instance is for, asked once with nothing chosen beforehand (TEAM-187). The server keeps the
+ * answer as the registration of Settings → Limits, and as nothing else. What a visitor sees follows
+ * registration too, unless `landingShown` says that the server's environment has decided it.
+ */
+export function Audience({ open, landingShown, onChange }: { open: boolean | null; landingShown?: boolean; onChange: (open: boolean) => void }) {
+  const answers = [
+    { value: false, name: t('For my company'), people: t('People come in by invitation.') },
+    { value: true, name: t('Open to others'), people: t('Anybody may register and found an organization of their own.') },
+  ];
+
+  return (
+    <div className="template-choices" role="radiogroup" aria-labelledby="audience">
+      <span id="audience" className="field-label">
+        {t('Who is this instance for?')}
+      </span>
+      {answers.map(({ value, name, people }) => (
+        <label key={name} className="template-choice">
+          <input type="radio" name="audience" required checked={open === value} onChange={() => onChange(value)} />
+          <span>
+            <strong>{name}</strong>
+            <span className="muted">
+              {people} {(landingShown ?? value) ? t('A visitor sees the page about TeamHub.') : t('A visitor sees the sign-in page.')}
+            </span>
+          </span>
+        </label>
+      ))}
+      <span className="field-hint">{t('You can change this later in Settings → Limits.')}</span>
+      {open && (
+        <p>
+          {t('Registration opens as soon as you finish here. Before you share this address, set up mail in Settings → E-mail, so that people confirm their e-mail addresses, and have your terms, privacy policy and contact in place.')}{' '}
+          <a href={OPEN_INSTANCE_GUIDE} target="_blank" rel="noreferrer">
+            {t('What an open instance needs')}
+          </a>
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function SetupView({ onDone, tokenRequired, landingShown }: { onDone: () => Promise<void>; tokenRequired: boolean; landingShown?: boolean }) {
+  const [form, setForm] = useState({ name: '', email: '', password: '', organization: '', openToOthers: null as boolean | null, demo: true, setupToken: '' });
   const [busy, run] = useBusy();
 
   function submit(event: FormEvent): void {
@@ -62,6 +105,10 @@ export function SetupView({ onDone, tokenRequired }: { onDone: () => Promise<voi
             <input className="input" type="password" required value={form.setupToken} onChange={(event) => setForm({ ...form, setupToken: event.target.value })} autoComplete="off" />
           </Field>
         )}
+        <Field label={t('Organization name')} hint={t('Your company or team. You can change it later in Settings → Organization.')}>
+          <input className="input" required maxLength={80} value={form.organization} onChange={(event) => setForm({ ...form, organization: event.target.value })} autoComplete="organization" />
+        </Field>
+        <Audience open={form.openToOthers} landingShown={landingShown} onChange={(openToOthers) => setForm({ ...form, openToOthers })} />
         <label className="check">
           <input type="checkbox" checked={form.demo} onChange={(event) => setForm({ ...form, demo: event.target.checked })} />
           <span>{t('Start with example projects, a team and a few weeks of history')}</span>

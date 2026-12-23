@@ -177,6 +177,17 @@ pub fn registration(connection: &Connection, config: &Config) -> ApiResult<bool>
     Ok(get_setting::<bool>(connection, REGISTRATION_SETTING)?.unwrap_or(config.registration))
 }
 
+/// The answer of whoever sets the instance up, whether anybody may register: kept as the
+/// administrator's own choice only where it is not what holds already. An instance set up as its
+/// environment has it goes on following the environment.
+pub fn answer_registration(connection: &Connection, config: &Config, open: bool) -> ApiResult<()> {
+    if registration(connection, config)? != open {
+        crate::app::set_setting(connection, REGISTRATION_SETTING, &open)?;
+    }
+
+    Ok(())
+}
+
 /// What one of the server's agent runs may use (an intake run, which turns a description into a
 /// whole tree of issues, keeps its own larger room for steps and answers: `agents::model`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -791,6 +791,34 @@ async fn an_instance_with_a_setup_token_gives_its_first_account_only_to_whoever_
     assert_eq!(bootstrap["user"]["role"], "admin");
 }
 
+/// The name goes with everything else in the request: one that will not do keeps nothing of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_setup_names_the_first_organization() {
+    let app = test_app(Vec::new());
+    let mut client = Client::new(build_router(app.clone()));
+    let request = |organization: &str| {
+        let mut request = json!({ "name": "Bartek Admin", "email": "admin@example.com", "password": "correct horse", "demo": true });
+        request["organization"] = json!(organization);
+        request["openToOthers"] = json!(true);
+
+        request
+    };
+    let count = |sql: &str| app.read(|connection| Ok(connection.query_row(sql, [], |row| row.get::<_, i64>(0))?)).unwrap();
+
+    for refused in ["", "   ", &"x".repeat(81)] {
+        assert_eq!(client.refused(Method::POST, "/api/setup", Some(request(refused))).await, StatusCode::BAD_REQUEST, "{refused:?}");
+        assert_eq!(client.get("/api/bootstrap").await["setupRequired"], true);
+    }
+    assert_eq!(count("SELECT count(*) FROM setting WHERE key = 'limits:registration'"), 0);
+
+    client.post("/api/setup", request("  Pracownia Łąkowa  ")).await;
+
+    let bootstrap = client.get("/api/bootstrap").await;
+    assert_eq!(bootstrap["org"], json!({ "id": 1, "name": "Pracownia Łąkowa" }));
+    assert!(!bootstrap["projects"].as_array().unwrap().is_empty(), "the example data is in it");
+    assert_eq!(count("SELECT count(*) FROM org_audit WHERE kind = 'org.renamed'"), 0, "its first name is no change of name");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn selected_issues_change_labels_and_components_together_and_move_or_go_each_on_their_own() {
     let mut client = fresh().await;
