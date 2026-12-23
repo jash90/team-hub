@@ -154,6 +154,7 @@ function useCatalog(project: Project, target: Target | null, onRunner: string | 
     // A new target, another runner, or "find again", asks afresh.
     [key],
     (event) => (event.kind === 'e2e.job' || event.kind === 'e2e.job.log' || event.kind === 'e2e.catalog') && event.payload.jobId === job.current,
+    undefined,
     // Only a job at work has news; without one, loading again would ask for the list anew.
     () => job.current !== null && job.current > 0,
   );

@@ -87,7 +87,9 @@ async function send<T>(method: string, path: string, body?: BodyInit, headers: R
     headers['x-org'] = String(shownOrg);
   }
 
-  const response = await fetch(path, { method, headers, body, credentials: 'same-origin' });
+  // Chromium answers equal requests that may be cached one after another, those of all tabs together: while
+  // changes keep coming, several tabs ask faster than that, and a new one waits behind them, blank.
+  const response = await fetch(path, { method, headers, body, credentials: 'same-origin', cache: 'no-store' });
   const text = await response.text();
   const data = text ? parse(text) : null;
 

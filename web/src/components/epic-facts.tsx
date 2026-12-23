@@ -6,7 +6,7 @@ import type { IssueRow } from '../bindings/IssueRow.ts';
 import type { Project } from '../bindings/Project.ts';
 import { countOf, t } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
-import { changesIssues, useRemote, type Remote } from '../session.tsx';
+import { ISSUES_PACE, changesIssues, useRemote, type Remote } from '../session.tsx';
 
 /** As many issues as one search answers with; an epic with more is counted from these only. */
 const LIMIT = 500;
@@ -19,6 +19,7 @@ export function useEpicIssues(project: Project, epicKey: string): Remote<EpicIss
     () => api.get<EpicIssues>(`/api/search?limit=${LIMIT}&q=${encodeURIComponent(`parent = ${epicKey} ORDER BY status, rank`)}`),
     [epicKey],
     (event) => event.projectId === project.id && changesIssues(event),
+    ISSUES_PACE,
   );
 }
 

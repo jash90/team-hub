@@ -8,6 +8,7 @@ import { currentLanguage, t } from './i18n/index.ts';
 import { setLegal } from './legal.ts';
 import { onSite } from './links.ts';
 import { createLive } from './live.ts';
+import { paced, type Pace } from './pace.ts';
 
 export type LiveEvent = {
   id: number;
@@ -261,6 +262,31 @@ export function useReloadRequest(handler: () => void): void {
   useListener(reloadListeners, handler);
 }
 
+/** How often a list of issues is loaded again at most, in ms, while changes keep coming: a bulk edit, or Jira taking one. */
+export const ISSUES_PACE = 3000;
+/** The same after what the person did themselves, on this page or in another tab: they look for it. */
+const OWN_PACE = 1000;
+
+/**
+ * Calls `run` for the changes `accepts` takes, at most once in `every` ms, and sooner for one's own;
+ * see `paced`. One change alone is not held up.
+ */
+export function useLivePace(accepts: (event: LiveEvent) => boolean, run: () => void, every: number): Pace {
+  const latest = useRef(run);
+  latest.current = run;
+  const [pace] = useState(() => paced(() => latest.current(), every));
+
+  useLive((event) => {
+    if (accepts(event)) {
+      pace.ask(event.actorId === loadedUser ? Math.min(OWN_PACE, every) : every);
+    }
+  });
+
+  useEffect(() => pace.cancel, [pace]);
+
+  return pace;
+}
+
 /**
  * True for a change that can alter what an issue looks like in a list: its own fields, its
  * sprint or version, or anything a module attached to it. Modules announce such changes with the issue
@@ -282,14 +308,14 @@ export type Remote<T> = {
 };
 
 /**
- * Loads data and keeps it while it reloads. With `live`, it reloads (debounced) when the
- * server announces a change the predicate accepts, and when changes may have been missed, unless
- * `catchesUp` says that this data needs none of that now.
+ * Loads data and keeps it while it reloads. With `live`, it reloads when the server announces a
+ * change the predicate accepts, at most once in `every` ms, and when changes may have been missed,
+ * unless `catchesUp` says that this data needs none of that now.
  *
  * What loads again by itself and fails in passing (the server restarts) leaves the data on screen as
  * it is, without an error, for as long as it will be asked for again.
  */
-export function useRemote<T>(load: () => Promise<T>, deps: DependencyList, live?: (event: LiveEvent) => boolean, catchesUp?: () => boolean): Remote<T> {
+export function useRemote<T>(load: () => Promise<T>, deps: DependencyList, live?: (event: LiveEvent) => boolean, every = 1000, catchesUp?: () => boolean): Remote<T> {
   const [data, setData] = useState<T | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -301,6 +327,7 @@ export function useRemote<T>(load: () => Promise<T>, deps: DependencyList, live?
   const there = useRef(false);
   const loader = useRef(load);
   loader.current = load;
+  const pace = useLivePace((event) => live?.(event) ?? false, () => void run(true), every);
 
   const run = useCallback(async (byItself: boolean) => {
     const mine = ++started.current;
@@ -327,7 +354,11 @@ export function useRemote<T>(load: () => Promise<T>, deps: DependencyList, live?
       }
     }
   }, []);
-  const reload = useCallback(() => run(false), [run]);
+  const reload = useCallback(() => {
+    pace.ran();
+
+    return run(false);
+  }, [pace, run]);
 
   useEffect(() => {
     // Whatever is still on its way was asked for something else.
@@ -340,35 +371,17 @@ export function useRemote<T>(load: () => Promise<T>, deps: DependencyList, live?
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
 
-  const timer = useRef<number | undefined>(undefined);
-  const accepts = useRef(live);
-  accepts.current = live;
-
-  const soon = useCallback(() => {
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void run(true), 200);
-  }, [run]);
-
-  useLive(
-    (event) => {
-      if (accepts.current?.(event)) {
-        soon();
-      }
-    },
-    () => {
-      if (accepts.current && (catchesUp?.() ?? true)) {
-        soon();
-      }
-    },
-  );
-
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useListener(missedListeners, () => {
+    if (live && (catchesUp?.() ?? true)) {
+      pace.ask();
+    }
+  });
 
   const set = useCallback(
     (next: T) => {
       // An answer still on its way is older than this; what it would have brought is asked for anew.
       if (running.current) {
-        soon();
+        pace.ask(OWN_PACE);
       }
 
       settled.current = started.current;
@@ -377,7 +390,7 @@ export function useRemote<T>(load: () => Promise<T>, deps: DependencyList, live?
       setData(next);
       setLoading(false);
     },
-    [soon],
+    [pace],
   );
 
   return { data, error, loading, reload, set };

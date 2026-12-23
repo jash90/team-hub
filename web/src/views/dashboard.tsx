@@ -11,7 +11,7 @@ import { Avatar, ErrorNote, ProgressBar, SkeletonRows } from '../components/ui.t
 import { countOf, formatDate, t, timeAgo } from '../i18n/index.ts';
 import { useModules } from '../modules.ts';
 import { Link } from '../router.tsx';
-import { changesIssues, useRemote, useSession } from '../session.tsx';
+import { ISSUES_PACE, changesIssues, useRemote, useSession } from '../session.tsx';
 import { DashboardPlaceholder } from './placeholders.tsx';
 
 /** The configurations of the projects whose issues are on screen. */
@@ -119,6 +119,7 @@ export function DashboardView() {
     () => api.get<Dashboard>('/api/dashboard'),
     [],
     changesIssues,
+    ISSUES_PACE,
   );
   const activity = useRemote(
     () => api.get<ActivityItem[]>('/api/activity?limit=40'),

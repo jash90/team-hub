@@ -11,7 +11,7 @@ import { Button, Empty, ErrorNote, Menu, SkeletonTable } from '../../components/
 import { countOf, t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
 import { navigate, setParam, usePath, useSearchParams } from '../../router.tsx';
-import { changesIssues, useRemote, useSession } from '../../session.tsx';
+import { ISSUES_PACE, changesIssues, useRemote, useSession } from '../../session.tsx';
 import { BulkDialog, SaveFilterDialog } from './dialogs.tsx';
 import { QueryBar } from './query-bar.tsx';
 import { chipsQuery, type Chips } from './query.ts';
@@ -36,7 +36,7 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
   const [saving, setSaving] = useState(false);
   const [bulk, setBulk] = useState(false);
 
-  const result = useRemote(() => api.get<SearchResult>(`/api/search${toQuery({ q: ran, limit })}`), [ran, limit], changesIssues);
+  const result = useRemote(() => api.get<SearchResult>(`/api/search${toQuery({ q: ran, limit })}`), [ran, limit], changesIssues, ISSUES_PACE);
   const fields = useRemote(() => api.get<QueryFieldInfo[]>('/api/search/fields'), []);
   const filters = useRemote(() => api.get<SavedFilter[]>('/api/filters'), []);
   const issues = result.data?.issues ?? [];

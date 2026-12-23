@@ -107,6 +107,11 @@ signed in or that the session acts in another organization. Back again, or after
 screen that follows changes is loaded again with ordinary requests. Events are never sent again from the
 `event` table: it does not say which were for owners only, and the requests check access themselves.
 
+While changes keep coming (a bulk edit, Jira taking one), what is on screen is not asked for after each:
+the first change shows after 200 ms, the next ones at most once a second, lists of issues once in three
+seconds, and once more after the last (`web/src/pace.ts`). What a person did themselves in another place
+shows within a second.
+
 What refreshes by itself is what one takes in at a glance: statuses, people, titles, lists. A long text
 (an issue's description, a wiki page) stays as it is while somebody reads it, and a notification offers
 the newer version (`web/src/held.ts`). What somebody types is never replaced, and the page never loads
