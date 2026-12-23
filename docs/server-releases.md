@@ -72,6 +72,9 @@ records it, and its builds use `--locked`.
 5. After the first release only: the package is private until its owner opens it, so nobody else can
    pull it. On GitHub: the package `team-hub` → Package settings → Change visibility → Public.
 
+6. Once the image can be pulled, raise the number after `version=` in `landing/index.html` and
+   `landing/pl/index.html`: the page tells people to install a published version, not the open one.
+
 The image gets the tags `1.1.0`, `1.1` and `latest`. The last two move only to a version that is the
 newest of its line, and of all: publishing an older version moves neither back. `1.1.0-amd64` and
 `1.1.0-arm64` are the two images the others point to.

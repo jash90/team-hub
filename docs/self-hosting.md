@@ -207,7 +207,8 @@ counted under.
 
 1. Read *Before you upgrade* in the [changelog](../CHANGELOG.md), for every version after yours.
 2. [Back up](#back-up), and take the copy off the machine. The server also copies its database by itself
-   before a new version changes it.
+   before a new version changes it. Do it with the script you run every night, if it has the line about
+   [deleted accounts](#what-to-do-again): the log it reads goes with the container in step 4.
 3. When the changelog says that `compose.yml` or `Caddyfile` changed, download them. Your `.env` stays, and the
    new `Caddyfile` gets another name, because yours may have lines of your own:
 
@@ -230,7 +231,7 @@ counted under.
    ```
 
    People see an error page for the seconds the server takes to start again. `pull` brings Caddy's fixes
-   too, so run these commands from time to time without a new number as well.
+   too, so run these commands, after step 2, from time to time without a new number as well.
 5. Settings says at the bottom which version runs.
 
 ## Go back to the older version
@@ -274,9 +275,16 @@ company's certificate too. It leaves out `runner.env`: the token of [a runner](#
 administrator's, and quickly made again.
 
 Put these lines into a script that starts with `set -e` and a `cd` to this folder, have `cron` run it every
-night, and send the folder `backup` to another machine with the tool you use for that. With so many files that
-a new archive every night is too much, have the tool copy them from the volume's own folder instead
-(`docker volume inspect team-hub-data` says where it is).
+night, and send the folder `backup` to another machine with the tool you use for that. After the line that
+starts with `copy=` the script needs one more. Without it a night that fails halfway, on a full disk say,
+leaves its copy of the database in the volume, where nothing removes it:
+
+```bash
+trap 'docker compose exec -T team-hub rm -f $copy' EXIT
+```
+
+With so many files that a new archive every night is too much, have the tool copy them from the volume's own
+folder instead (`docker volume inspect team-hub-data` says where it is).
 
 The instance key never changes, so copy it once, and keep it **apart from the rest**, in a password manager
 say. Whoever has both can read the stored keys and tokens of every organization; without it a restored

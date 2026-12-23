@@ -119,7 +119,7 @@ const CHAPTERS = [
   'run',
   'not-yet',
 ];
-const FIGURES = { 'two-ways': 0, code: 3, knowledge: 3, agents: 1, runners: 3, desktop: 2, everyday: 3, modules: 1 };
+const FIGURES = { 'two-ways': 1, code: 4, knowledge: 4, agents: 1, runners: 3, desktop: 2, everyday: 3, modules: 1 };
 const shapes = {};
 
 (async () => {
@@ -550,7 +550,7 @@ const shapes = {};
             hero: document.querySelector('.hero-shot img').currentSrc.split('/').pop(),
           };
         });
-        const expectHero = scheme === 'dark' ? /-board(-phone)?-dark/ : /-board(-phone|-\d+)\.webp$/;
+        const expectHero = scheme === 'dark' ? /-board-2(-phone)?-dark/ : /-board-2(-phone|-\d+)\.webp$/;
         ok(
           r.sw <= r.vw &&
             r.wide.length === 0 &&
@@ -627,7 +627,7 @@ const shapes = {};
     await page.locator('.shot a.frame').first().click();
     await page.waitForSelector('dialog.lightbox[open]');
     ok(
-      /board-dark-1600/.test(await page.getAttribute('dialog.lightbox img', 'src')),
+      /board-2-dark-1600/.test(await page.getAttribute('dialog.lightbox img', 'src')),
       '[en dark] lightbox shows the dark variant',
     );
     await ctx.close();
