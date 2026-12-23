@@ -13,8 +13,9 @@ team-hub instance, the two kinds of work that need code on disk.
 
 It is the desktop app's core (`apps/desktop/core`) run headless, packaged by
 `apps/runner/Dockerfile`. It connects outwards only: to the team-hub server, to GitHub, to
-the model provider, and to the npm registry (a suite's install, and once the AI SDK packages an
-exploration with the organization's model needs, kept in `RUNNER_DATA_DIR/model-packages`).
+the model provider, to the npm registry (a suite's install, and once the AI SDK packages an
+exploration with the organization's model needs, kept in `RUNNER_DATA_DIR/model-packages`), to where
+Playwright downloads its browsers from, and to whatever a suite's own tests open.
 
 ## Configuration (environment)
 
@@ -136,8 +137,8 @@ and sends the same lighter copy of each, compressed harder when one is still too
 
 A run or a job names its repository as `owner/name`. The runner keeps one clone per
 repository under `RUNNER_DATA_DIR/repos/<owner>/<name>` (cloned on first use, fetched before
-each use) and maps it to the project by itself. It clones `<address>/owner/name.git`: on a
-the address that came with the work (`gitBase`), and without one `RUNNER_GIT_BASE`. The token is
+each use) and maps it to the project by itself. It clones `<address>/owner/name.git`, where the
+address is the one that came with the work (`gitBase`), and without one `RUNNER_GIT_BASE`. The token is
 the one that came with the claimed work: on a shared runner, and for anybody else's work on a
 runner of somebody's own, a token the server makes for that one repository through the GitHub
 App; for the owner's own work on their runner, the owner's own token from their linked GitHub

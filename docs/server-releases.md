@@ -9,14 +9,18 @@ release is a tag, `server-v1.0.0`, on a commit of `main`. The tag makes
 ## Between two releases
 
 The first change after a release that whoever runs a server should know of opens the next version: its
-pull request raises the number in `crates/hub-server/Cargo.toml` and in the `hub-server` entry of the
-root `Cargo.lock`, and puts a heading with that number alone at the top of
+pull request raises the number in `crates/hub-server/Cargo.toml`, in the `hub-server` entry of the
+root `Cargo.lock` and where [deploy/compose.yml](../deploy/compose.yml) names the version it starts, and
+puts a heading with that number alone at the top of
 [CHANGELOG.md](../CHANGELOG.md). Every such change after it adds its lines there, in its own pull
-request. CI refuses a number and a heading that differ, but does not notice a change that nobody wrote
+request. CI refuses numbers and a heading that differ, but does not notice a change that nobody wrote
 down.
 
 So a server built from `main` or `development` after that says the number of the next release, and the
 changelog in its Settings, which it was built with, says what it already has of it.
+
+`deploy/compose.yml` names that release too, before its image is there. Nobody who follows
+[docs/self-hosting.md](self-hosting.md) meets that: it has people download the file from the tag of a release.
 
 ## The number
 
@@ -38,8 +42,9 @@ records it, and its builds use `--locked`.
    release and merged after it left its lines under the old number: `git diff server-v1.0.0 -- CHANGELOG.md`
    shows them, and they belong under the open one. The changelog is for whoever runs a server:
    what is new, and under *Before you upgrade* whether the database changes, which variables are new or
-   read differently, whether runners have to be rebuilt, and what going back takes. Links there are whole
-   addresses, because the text is also read in Settings.
+   read differently, whether runners have to be rebuilt, whether `compose.yml` or `Caddyfile` in `deploy/`
+   changed, and what going back takes. Links there are whole addresses, because the text is also read in
+   Settings.
 
    ```bash
    node scripts/check-server-version.mjs server-v1.1.0
@@ -73,6 +78,8 @@ newest of its line, and of all: publishing an older version moves neither back. 
 
 ## Rules
 
+- **One tag at a time.** Push the next `server-v…` tag once the run of the one before has ended. Releases wait
+  for each other, but GitHub keeps only one of them waiting: a third tag cancels the run of the second.
 - **No GitHub Release for the server.** The desktop app updates itself from the release marked Latest, and
   the landing page's download button opens it. A server release there would stop every desktop app from
   updating.

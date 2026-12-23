@@ -17,6 +17,11 @@ is told from a server built from source in the middle of December 2026.
 - **A ready image.** `ghcr.io/jash90/team-hub:1.0.0`, for amd64 and arm64, so you no longer have to
   build it yourself. In it, `team-hub` followed by a command works by that short name:
   `docker exec <container> team-hub backup`.
+- **A guide for running your own server**, with a compose file that puts HTTPS in front of it: installing,
+  upgrading, going back, backing up and restoring, and what an instance open to strangers needs. A server
+  you started with `docker run` as the README had it moves there with its data, once you have copied
+  the options you gave it.
+  [The guide](https://github.com/jash90/team-hub/blob/main/docs/self-hosting.md).
 - **The server says its version**: at the bottom of Settings, with this page beside it, in the log when
   it starts, and as `team-hub --version`.
 - **Copies of the database.** The server makes one every day and one before an upgrade changes the
