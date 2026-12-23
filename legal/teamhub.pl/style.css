@@ -118,6 +118,25 @@ footer {
   color: var(--ink-2);
 }
 
+/* The list of sections under the title: in two columns where there is room for them. */
+.contents {
+  display: block;
+  margin: 1.5rem 0;
+  font-size: 0.9375rem;
+}
+
+.contents ul {
+  margin: 0;
+  padding: 0;
+  columns: 2 17rem;
+  list-style: none;
+}
+
+.contents li {
+  margin-bottom: 0.35rem;
+  break-inside: avoid;
+}
+
 code {
   font: 0.9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
@@ -146,6 +165,22 @@ td {
 th {
   width: 50%;
   font-weight: 600;
+}
+
+/* What one row is about, beside a longer text. */
+.about th {
+  width: 28%;
+}
+
+.about th + th {
+  width: auto;
+}
+
+/* What has to stand apart from the text around it: the right to object (GDPR, article 21(4)). */
+.notice {
+  padding: 0.9rem 1.1rem;
+  border: 1px solid var(--accent);
+  border-radius: 0.5rem;
 }
 
 footer {
