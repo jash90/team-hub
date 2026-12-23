@@ -83,6 +83,7 @@ export const exact: Record<string, string> = {
   'An archive of this organization is being made; wait until it is ready': 'Archiwum tej organizacji właśnie powstaje; poczekaj, aż będzie gotowe',
   'the organization is to be deleted': 'organizacja ma zostać usunięta',
   'the organization is suspended': 'organizacja jest zawieszona',
+  'Everybody is asked to reload the page from the browser, not with an API token': 'O odświeżenie strony prosi się wszystkich w przeglądarce, nie tokenem API',
   'Only the administrator of this instance can do that': 'To może zrobić tylko administrator tej instancji',
   'Only an owner of the organization can change roles': 'Role może zmieniać tylko właściciel organizacji',
   'This is the last owner of the organization': 'To ostatni właściciel organizacji',

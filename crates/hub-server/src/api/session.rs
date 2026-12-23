@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::shared::{Reply, OK};
-use crate::landing;
+use crate::{landing, web_build};
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -81,6 +81,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 projects: signed_in.map(|user| projects::list_projects(connection, user)).transpose()?.unwrap_or_default(),
                 modules: signed_in.map(|user| app.module_infos_in(connection, user.org)).transpose()?.unwrap_or_default(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
+                web_build: web_build::served(&app.config.web_dir),
                 unread_notifications: signed_in.map(|user| notifications::unread_count(connection, user)).transpose()?.unwrap_or(0),
                 org: signed_in.map(|user| orgs::organization(connection, user.org)).transpose()?,
                 orgs: signed_in.map(|user| orgs::memberships(connection, user.id)).transpose()?.unwrap_or_default(),

@@ -18,8 +18,8 @@ const { ServerVersion } = await import('../src/components/server-version.tsx');
 const { SessionProvider } = await import('../src/session.tsx');
 const { setLanguage } = await import('../src/i18n/index.ts');
 
-function shown(language: 'en' | 'pl'): string {
-  const boot = { version: '1.2.3', user: { id: 7 }, users: [], modules: [] } as never;
+function shown(language: 'en' | 'pl', role = 'member'): string {
+  const boot = { version: '1.2.3', user: { id: 7, role }, users: [], modules: [] } as never;
   setLanguage(language);
   const html = render(h(SessionProvider, { boot, refresh: async () => undefined }, h(ServerVersion)));
   setLanguage('en');
@@ -30,6 +30,12 @@ function shown(language: 'en' | 'pl'): string {
 test('Settings say which version the server runs, and lead to its changelog', () => {
   assert.match(shown('en'), /TeamHub 1\.2\.3<.*<button[^>]*>Changelog<\/button>/);
   assert.match(shown('pl'), /TeamHub 1\.2\.3<.*<button[^>]*>Co nowego<\/button>/);
+});
+
+test('only the administrator of the instance can ask everybody to reload', () => {
+  assert.doesNotMatch(shown('en'), /Ask everybody/);
+  assert.match(shown('en', 'admin'), /<button[^>]*>Ask everybody to reload<\/button>/);
+  assert.match(shown('pl', 'admin'), /Poproś wszystkich/);
 });
 
 test('every link of the changelog is a whole address: it is read inside the application, not beside the repository’s files', () => {

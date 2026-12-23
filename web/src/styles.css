@@ -1577,6 +1577,27 @@ td > .picker-field {
   gap: 8px;
 }
 
+/* What stays until it is closed (TEAM-195), across from the passing ones: there it covers neither the
+   comment being written in an issue open at the side nor its buttons. */
+.toaster-standing {
+  right: auto;
+  left: 16px;
+}
+
+.toaster-standing .toast {
+  max-width: min(420px, calc(100vw - 32px));
+}
+
+.toast-close {
+  display: flex;
+  flex: none;
+  padding: 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
 .toast {
   display: flex;
   align-items: center;
@@ -4042,8 +4063,9 @@ td > .picker-field {
 /* The server's version, under everything else in Settings. */
 .server-version {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
-  gap: 12px;
+  gap: 4px 12px;
   color: var(--muted);
   font-size: 13px;
 }
@@ -5602,7 +5624,13 @@ td > .picker-field {
     left: 12px;
   }
 
-  .toast {
+  /* Above the passing ones, which take the whole width too. */
+  .toaster-standing {
+    bottom: calc(76px + env(safe-area-inset-bottom));
+  }
+
+  .toast,
+  .toaster-standing .toast {
     max-width: none;
   }
 }

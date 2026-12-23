@@ -6,7 +6,8 @@ import type { Project } from '../../bindings/Project.ts';
 import { Icon } from '../../components/icon.tsx';
 import { IssueKey, IssueLine, TypeIcon, canEdit } from '../../components/issue-bits.tsx';
 import { Markdown, MarkdownEditor } from '../../components/markdown.tsx';
-import { Button, ConfirmDialog, Empty, ErrorNote, InlineEdit, Menu, ProgressBar, attempt, copyText } from '../../components/ui.tsx';
+import { Button, ConfirmDialog, Empty, ErrorNote, InlineEdit, Menu, ProgressBar, StandingToast, attempt, copyText } from '../../components/ui.tsx';
+import { useHeld } from '../../held.ts';
 import { t } from '../../i18n/index.ts';
 import { withOrg } from '../../links.ts';
 import { useModules } from '../../modules.ts';
@@ -15,6 +16,7 @@ import { useProjectData, useRemote, useSession, type Remote } from '../../sessio
 import { CreateIssueDialog } from '../lazy.ts';
 import { Activity } from './activity.tsx';
 import { AttachmentGrid } from './attachments.tsx';
+import { touchesIssue } from './changes.ts';
 import { LinkDialog, WorkDialog } from './dialogs.tsx';
 import type { Patch } from './patch.ts';
 import { IssueSide } from './side.tsx';
@@ -26,7 +28,7 @@ export function IssueView({ issueKey, mode }: { issueKey: string; mode: 'page' |
   const issue: Remote<Issue> = useRemote(
     () => api.get<Issue>(`/api/issues/${issueKey}`),
     [issueKey],
-    (event) => issue.data !== undefined && (event.issueId === issue.data.id || (event.kind === 'issue.deleted' && event.payload.key === issueKey)),
+    (event) => issue.data !== undefined && touchesIssue(event, issue.data),
   );
 
   if ((issue.error && !issue.data) || (project.error && !project.data)) {
@@ -42,7 +44,19 @@ export function IssueView({ issueKey, mode }: { issueKey: string; mode: 'page' |
     return <IssuePlaceholder />;
   }
 
-  return <IssueBody issue={issue.data} project={project.data} mode={mode} reload={() => void issue.reload()} />;
+  return (
+    <>
+      <GoneNotice issueKey={issueKey} error={issue.error} />
+      <IssueBody issue={issue.data} project={project.data} mode={mode} reload={() => void issue.reload()} />
+    </>
+  );
+}
+
+/** The issue on screen can no longer be loaded: deleted, or closed to this person. What they read stays. */
+function GoneNotice({ issueKey, error }: { issueKey: string; error: string | null }) {
+  const [closed, setClosed] = useState<string | null>(null);
+
+  return error !== null && error !== closed ? <StandingToast text={t('{key} could not be loaded again: {reason}', { key: issueKey, reason: error })} onClose={() => setClosed(error)} /> : null;
 }
 
 function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Project; mode: 'page' | 'drawer'; reload: () => void }) {
@@ -53,12 +67,26 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
   const watching = issue.watchers.includes(user.id);
   const [dialog, setDialog] = useState<'link' | 'work' | 'delete' | 'child' | null>(null);
   const [editingDescription, setEditingDescription] = useState(false);
+  // What somebody reads stays as it is when it changes elsewhere, until they ask for the new version.
+  const held = useHeld(issue.id, issue.description, (text) => text);
   const [description, setDescription] = useState(issue.description);
   const fileInput = useRef<HTMLInputElement>(null);
 
-  async function update(patch: Patch): Promise<void> {
-    await attempt(() => api.patch(`/api/issues/${issue.key}`, patch));
+  /** Whether the server took it. */
+  async function update(patch: Patch): Promise<boolean> {
+    const saved = await attempt(() => api.patch(`/api/issues/${issue.key}`, patch));
     reload();
+
+    return saved !== undefined;
+  }
+
+  /** A description the server refuses stays in the editor, for another try. */
+  async function saveDescription(): Promise<void> {
+    held.writing(description);
+
+    if (await update({ description })) {
+      setEditingDescription(false);
+    }
   }
 
   async function upload(files: FileList | null): Promise<void> {
@@ -121,6 +149,7 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
                   variant="ghost"
                   icon="edit"
                   onClick={() => {
+                    held.show();
                     setDescription(issue.description);
                     setEditingDescription(true);
                   }}
@@ -131,18 +160,25 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
             </div>
             {editingDescription ? (
               <>
-                <MarkdownEditor value={description} onChange={setDescription} rows={10} autoFocus onSubmit={() => void update({ description }).then(() => setEditingDescription(false))} />
+                <MarkdownEditor value={description} onChange={setDescription} rows={10} autoFocus onSubmit={() => void saveDescription()} />
                 <div className="row-end">
                   <Button onClick={() => setEditingDescription(false)}>{t('Cancel')}</Button>
-                  <Button variant="primary" onClick={() => void update({ description }).then(() => setEditingDescription(false))}>
+                  <Button variant="primary" onClick={() => void saveDescription()}>
                     {t('Save')}
                   </Button>
                 </div>
               </>
-            ) : issue.description.trim() ? (
-              <Markdown text={issue.description} />
+            ) : held.shown.trim() ? (
+              <Markdown text={held.shown} />
             ) : (
               <p className="muted">{t('No description yet.')}</p>
+            )}
+            {held.newer && (
+              <StandingToast
+                text={editingDescription ? t('{key}: the description was changed elsewhere while you are editing it.', { key: issue.key }) : t('{key}: the description has a newer version.', { key: issue.key })}
+                action={editingDescription ? undefined : { label: t('Show'), run: held.show }}
+                onClose={held.close}
+              />
             )}
           </section>
 

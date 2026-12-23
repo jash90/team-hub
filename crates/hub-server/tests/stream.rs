@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{header, Method, Request, StatusCode};
 use common::{other_org, test_app, Client};
 use http_body_util::BodyExt;
 use hub_app::{Actor, Module, ModuleMeta};
@@ -48,6 +48,18 @@ impl Listener {
         }
 
         kinds
+    }
+
+    /// The names of all messages until the stream falls quiet, what is said to the page itself too.
+    async fn names(&mut self) -> Vec<String> {
+        let mut names = Vec::new();
+
+        while let Ok(Some(Ok(frame))) = tokio::time::timeout(Duration::from_millis(300), self.body.frame()).await {
+            let Some(data) = frame.data_ref() else { continue };
+            names.extend(String::from_utf8_lossy(data).lines().filter_map(|line| line.strip_prefix("event:")).map(|name| name.trim().to_string()));
+        }
+
+        names
     }
 
     /// Whether the server has closed the stream: it ends, rather than only falling quiet.
@@ -207,6 +219,60 @@ async fn every_company_hears_that_a_module_of_the_instance_was_switched() {
 
     assert_eq!(first.heard().await, ["instance.modules"]);
     assert_eq!(second.heard().await, ["instance.modules"], "the switch is the instance's, so the other company's screens change too");
+}
+
+/// The stream keeps 256 events for whoever is behind, those of every organization together: a large
+/// change of one makes the others lose theirs, and each is told to load again what it shows (TEAM-195).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listener_that_fell_behind_hears_that_it_lost_something() {
+    let app = test_app(Vec::new());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+
+    let mut behind = Listener::open(&admin).await;
+    app.write(Actor::system("test"), |tx| (0..300).try_for_each(|_| tx.emit_in(2, "instance.note", None, json!({})))).expect("the events are recorded");
+    assert_eq!(behind.names().await, ["gap"], "nothing of the other organization, only that some went by");
+
+    app.write(Actor::system("test"), |tx| tx.emit_in(1, "instance.note", None, json!({}))).expect("an event");
+    assert_eq!(behind.heard().await, ["instance.note"], "and the stream goes on");
+}
+
+/// The administrator asks everybody to load the page again (TEAM-195): every organization hears it, as
+/// something said to the page, which a desktop app or a runner does not take for work, and none
+/// learns whose account asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_company_hears_the_administrator_ask_to_reload_and_nobody_else_may_ask() {
+    let app = test_app(Vec::new());
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    let (mut olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    let (mut kate, _) = admin.member("Kate Member", "kate@example.com").await;
+    let token = admin.post("/api/me/tokens", json!({ "name": "script" })).await["token"].as_str().unwrap().to_string();
+
+    let mut first = Listener::open(&admin).await;
+    let mut second = Listener::open(&olga).await;
+
+    assert_eq!(olga.refused(Method::POST, "/api/admin/reload", Some(json!({}))).await, StatusCode::FORBIDDEN, "an owner");
+    assert_eq!(kate.refused(Method::POST, "/api/admin/reload", Some(json!({}))).await, StatusCode::FORBIDDEN, "a member");
+    let by_token = Request::builder()
+        .method(Method::POST)
+        .uri("/api/admin/reload")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    assert_eq!(admin.router.clone().oneshot(by_token).await.unwrap().status(), StatusCode::FORBIDDEN, "the administrator's token");
+    assert_eq!(first.names().await, Vec::<String>::new());
+
+    admin.post("/api/admin/reload", json!({})).await;
+    assert_eq!(first.names().await, ["reload"]);
+    assert_eq!(second.names().await, ["reload"]);
+
+    let named: i64 = app
+        .read(|connection| Ok(connection.query_row("SELECT count(*) FROM event WHERE kind = 'instance.reload' AND actor_id IS NOT NULL", [], |row| row.get(0))?))
+        .unwrap();
+    assert_eq!(named, 0);
 }
 
 /// News of requests to join reaches the owners of the organization asked to join, and nobody

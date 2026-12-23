@@ -705,6 +705,8 @@ export const polish: Record<string, string> = {
   'A scenario needs a name': 'Scenariusz potrzebuje nazwy',
   'Scenario created': 'Utworzono scenariusz',
   'Scenario saved': 'Zapisano scenariusz',
+  '“{name}” was saved elsewhere while you are editing it.': 'Ktoś zapisał scenariusz „{name}”, który właśnie edytujesz.',
+  'Discard mine, show it': 'Odrzuć moje, pokaż tamten',
   'No step yet: add steps from the library below.': 'Nie ma jeszcze kroków: dodaj kroki z biblioteki poniżej.',
   'A step no longer in the library': 'Krok, którego nie ma już w bibliotece',
   'Step {n} is no longer in the library': 'Kroku {n} nie ma już w bibliotece',

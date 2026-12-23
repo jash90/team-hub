@@ -194,6 +194,7 @@ export const polish: Record<string, string> = {
   'Save mine as version {version}': 'Zapisz moją jako wersję {version}',
   'Discard mine, take version {version}': 'Porzuć moją, weź wersję {version}',
   '− lines only in version {version} (theirs) · + lines only in your text': '− wiersze tylko w wersji {version} (tamtej) · + wiersze tylko w Twoim tekście',
+  '“{title}” has a newer version.': '„{title}” ma nowszą wersję.',
   'Decide above what to do with the newer version first': 'Najpierw zdecyduj powyżej, co zrobić z nowszą wersją',
 
   // history

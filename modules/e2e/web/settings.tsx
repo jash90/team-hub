@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ApiError, api } from '@/api.ts';
 import type { E2eAccount } from '@/bindings/E2eAccount.ts';
@@ -306,15 +306,26 @@ export function TestSettings({ project }: { project: Project }) {
   const [refused, setRefused] = useState<string | null>(null);
   const [busy, run] = useBusy();
   const loaded = settings.data;
+  // The form as the server last filled it: one that still says this has nothing typed in it.
+  const filled = useRef<string | null>(null);
 
-  // What the server holds fills the form: at first, and again after each save.
+  function fill(from: E2eSettings): void {
+    const form = { plain: plainOf(from), env: Object.entries(from.env).map(([name, value]) => ({ name, value })), secrets: {}, accounts: accountRows(from.accounts) };
+
+    filled.current = JSON.stringify(form);
+    setPlain(form.plain);
+    setEnv(form.env);
+    setSecrets(form.secrets);
+    setAccounts(form.accounts);
+  }
+
+  // What the server holds fills the form: at first, again after each save, and whenever it is loaded
+  // again while nobody has typed anything (TEAM-195).
   useEffect(() => {
-    if (loaded) {
-      setPlain(plainOf(loaded));
-      setEnv(Object.entries(loaded.env).map(([name, value]) => ({ name, value })));
-      setSecrets({});
-      setAccounts(accountRows(loaded.accounts));
+    if (loaded && (filled.current === null || filled.current === JSON.stringify({ plain, env, secrets, accounts }))) {
+      fill(loaded);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded]);
 
   if (!loaded || !plain) {
@@ -356,6 +367,7 @@ export function TestSettings({ project }: { project: Project }) {
       }
 
       setRefused(null);
+      fill(saved);
       settings.set(saved);
       toast(t('Test settings saved'));
     });

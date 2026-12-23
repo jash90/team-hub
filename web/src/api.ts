@@ -1,4 +1,5 @@
 import { translateServer } from './i18n/server.ts';
+import type { Standing } from './live.ts';
 
 /** A refusal from the server. `message` is in the language of the interface: the server's English is translated on arrival. */
 export class ApiError extends Error {
@@ -41,6 +42,17 @@ let orgChanged: (() => void) | null = null;
  */
 export function onOrgChanged(listener: (() => void) | null): void {
   orgChanged = listener;
+}
+
+let sessionEnded: (() => void) | null = null;
+
+/** Who is told that this tab's session is over, or somebody else's now (TEAM-195): signed out, or in again as another person, in another tab. */
+export function onSessionEnded(listener: (() => void) | null): void {
+  sessionEnded = listener;
+}
+
+export function tellSessionEnded(): void {
+  sessionEnded?.();
 }
 
 /** The refusal of a write to an organization that is to be deleted (TEAM-63) or suspended (TEAM-178). */
@@ -106,6 +118,36 @@ async function send<T>(method: string, path: string, body?: BodyInit, headers: R
   return data as T;
 }
 
+/** How long the server gets to say whether the session is good. */
+const STANDING_MS = 10_000;
+
+/**
+ * What the server says of this tab's session, in the organization it shows. Asked by the live
+ * connection while it is away, so nothing here loads the page again or counts as a refused request. Only
+ * the server's own words end a session: a 403 can also be a proxy's.
+ */
+export async function standing(): Promise<Standing> {
+  try {
+    const headers: Record<string, string> = shownOrg === null ? {} : { 'x-org': String(shownOrg) };
+    const response = await fetch('/api/org', { headers, credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(STANDING_MS) });
+
+    if (response.ok) {
+      return 'in';
+    }
+
+    const code = (parse(await response.text()) as ErrorBody | null)?.error?.code;
+
+    return code === ORG_CHANGED ? 'moved' : code === 'unauthorized' || code === 'no_organization' ? 'out' : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/** Tells whoever listens that the session acts in another organization now. */
+export function tellOrgChanged(): void {
+  orgChanged?.();
+}
+
 function json<T>(method: string, path: string, body: unknown): Promise<T> {
   return send<T>(method, path, JSON.stringify(body), { 'content-type': 'application/json' });
 }
@@ -134,6 +176,11 @@ export function query(params: Record<string, string | number | boolean | null | 
   const text = search.toString();
 
   return text ? `?${text}` : '';
+}
+
+/** Whether asking again may well succeed: the server could not be reached, or is not itself for a moment. */
+export function passing(error: unknown): boolean {
+  return !(error instanceof ApiError) || error.status >= 500 || error.status === 429;
 }
 
 export function errorMessage(error: unknown): string {

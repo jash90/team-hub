@@ -6,7 +6,8 @@ import type { WikiSpace } from '@/bindings/WikiSpace.ts';
 import type { WikiTreeNode } from '@/bindings/WikiTreeNode.ts';
 import { Icon } from '@/components/icon.tsx';
 import { IssueLine } from '@/components/issue-bits.tsx';
-import { Button, ConfirmDialog, ErrorNote, Menu, Tag, attempt, copyText, type MenuItem } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, Menu, StandingToast, Tag, attempt, copyText, type MenuItem } from '@/components/ui.tsx';
+import { useHeld } from '@/held.ts';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { withOrg } from '@/links.ts';
@@ -148,11 +149,15 @@ type ViewProps = {
   reloadTree: () => void;
 };
 
-function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, reloadTree }: ViewProps) {
+function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged: changed, reload, reloadTree }: ViewProps) {
   const { boot } = useSession();
   const authorName = useAuthorName();
   const [dialog, setDialog] = useState<'move' | 'tasks' | 'link' | 'delete' | 'detach' | null>(null);
-  const [container, headings] = useHeadings(page.body);
+  // The version somebody reads stays on screen when the page is saved elsewhere, until they ask for the
+  // new one. What they do to the page (issues from its tasks, say) starts from the latest: `page`.
+  const held = useHeld(page.id, page, (version) => version.body);
+  const read = held.shown;
+  const [container, headings] = useHeadings(read.body);
   const projects = useProjects(page.issues.map((entry) => entry.issue.projectKey));
   const node = nodes.find((candidate) => candidate.id === page.id);
   const siblings = nodes.filter((candidate) => candidate.parentId === page.parentId);
@@ -170,6 +175,12 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, re
     [page.body, boot.projects],
   );
   const top = Math.min(...headings.map((heading) => heading.level));
+
+  /** The page as something done here left it, which may have changed its text. */
+  function onChanged(updated: WikiPageDetail): void {
+    held.writing(updated.body);
+    changed(updated);
+  }
 
   async function shift(by: number): Promise<void> {
     await attempt(() => api.post(`${BASE}/pages/${page.id}/move`, { parentId: page.parentId, position: place + by }));
@@ -217,11 +228,11 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, re
       </header>
 
       <p className="muted wiki-meta">
-        {t('Last edited by {name}', { name: authorName(page.updatedBy, page.sourceId !== null ? 'Confluence' : null) })}
+        {t('Last edited by {name}', { name: authorName(read.updatedBy, read.sourceId !== null ? 'Confluence' : null) })}
         {' · '}
-        <span title={formatDateTime(page.updatedAt)}>{timeAgo(page.updatedAt)}</span>
+        <span title={formatDateTime(read.updatedAt)}>{timeAgo(read.updatedAt)}</span>
         {' · '}
-        <Link href={pagePath(page.spaceKey, page.id, 'history')}>{t('version {version}', { version: page.version })}</Link>
+        <Link href={pagePath(page.spaceKey, page.id, 'history')}>{t('version {version}', { version: read.version })}</Link>
       </p>
 
       {(page.locked || page.lockedReason !== null) && (
@@ -248,7 +259,8 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, re
           titles={titles}
           spaceKeys={spaceKeys}
           onResolved={() => {
-            void reload();
+            // The version chosen here is shown at once.
+            void reload().then(held.show);
             reloadTree();
           }}
         />
@@ -256,7 +268,7 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, re
 
       <div className={headings.length >= 3 ? 'wiki-content wiki-content-toc' : 'wiki-content'}>
         <div className="wiki-body" ref={container}>
-          <PageBody body={page.body} spaceKey={page.spaceKey} titles={titles} spaceKeys={spaceKeys} />
+          <PageBody body={read.body} spaceKey={page.spaceKey} titles={titles} spaceKeys={spaceKeys} />
         </div>
         {headings.length >= 3 && (
           <nav className="wiki-toc" aria-label={t('On this page')}>
@@ -269,6 +281,8 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, re
           </nav>
         )}
       </div>
+
+      {held.newer && <StandingToast text={t('“{title}” has a newer version.', { title: page.title })} action={{ label: t('Show'), run: held.show }} onClose={held.close} />}
 
       {writable && tasks.length > 0 && (
         <div className="wiki-tasks-bar">
