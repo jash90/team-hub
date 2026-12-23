@@ -165,6 +165,11 @@ impl Account {
         matches!(self, Self::Member(user) if user.via_token)
     }
 
+    /// The administrator of the instance (`AuthUser::is_operator`); no newcomer is.
+    pub fn is_operator(&self) -> bool {
+        matches!(self, Self::Member(user) if user.is_operator())
+    }
+
     /// The organization the request acts in; `None` for a newcomer.
     pub fn org(&self) -> Option<Id> {
         match self {

@@ -48,7 +48,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 .newcomer
                 .as_ref()
                 .map(|newcomer| -> ApiResult<Lobby> {
-                    let can_found = signup::can_found(app, connection, newcomer.id)?;
+                    let can_found = signup::can_found(app, connection, newcomer.id, false)?;
 
                     Ok(Lobby {
                         user: users::get_user(connection, newcomer.id)?,
@@ -61,6 +61,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                     })
                 })
                 .transpose()?;
+            let member_founds = signed_in.map(|user| signup::can_found(app, connection, user.id, user.is_operator())).transpose()?.unwrap_or(false);
 
             Ok(Bootstrap {
                 setup_required,
@@ -82,6 +83,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 org: signed_in.map(|user| orgs::organization(connection, user.org)).transpose()?,
                 orgs: signed_in.map(|user| orgs::memberships(connection, user.id)).transpose()?.unwrap_or_default(),
                 lobby,
+                new_org_quota_bytes: member_founds.then(|| storage::default_quota(connection, &app.config)).transpose()?,
                 user,
             })
         })

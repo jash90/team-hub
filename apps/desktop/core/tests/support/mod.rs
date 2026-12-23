@@ -497,6 +497,7 @@ async fn bootstrap(State(state): Shared, headers: HeaderMap) -> Response {
         org: None,
         orgs: Vec::new(),
         lobby: None,
+        new_org_quota_bytes: None,
     })
     .into_response()
 }

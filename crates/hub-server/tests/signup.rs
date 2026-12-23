@@ -411,12 +411,14 @@ async fn an_account_founds_one_organization_at_most() {
 }
 
 #[tokio::test]
-async fn nobody_founds_an_organization_while_the_instance_takes_no_new_accounts() {
+async fn a_member_founds_nothing_while_the_instance_takes_no_new_accounts() {
     let mut scene = scene(false, false, false).await;
+    let (mut anna, _) = scene.admin.member("Anna", "anna@example.com").await;
 
-    let (status, answer) = found(&mut scene.admin, "Shadow company").await;
+    let (status, answer) = found(&mut anna, "Shadow company").await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
     assert_eq!(answer["error"]["code"], "founding_closed");
+    assert!(anna.get("/api/bootstrap").await.get("newOrgQuotaBytes").is_none(), "her profile offers none");
     assert_eq!(count(&scene.app, "SELECT count(*) FROM organization", []), 1);
 }
 

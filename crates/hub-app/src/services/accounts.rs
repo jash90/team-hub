@@ -4,7 +4,8 @@
 //! the apps it connected and its runners are refused, since every way in asks for an active account
 //! (`auth`, `membership::CAN_SIGN_IN`). No link lets it back in: the ones to set a password and to
 //! confirm its address go with the suspension, and an invitation, which stays the organization's that
-//! sent it, works for nobody meanwhile (`invitations::find`). What was asked for in its name waits: no
+//! sent it, works for nobody meanwhile (`invitations::find`). Nor does one it sent itself and was handed
+//! the link of, on an instance without mail. What was asked for in its name waits: no
 //! runner and no agent of the server takes its queued runs and test jobs, its scheduled tasks fail and
 //! say so, an import from Jira or a push to Confluence it started stops (`refuse_work`), and nothing
 //! is done with the GitHub account it linked (`App::user_token`). Its requests to join an organization

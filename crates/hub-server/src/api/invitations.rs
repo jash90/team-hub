@@ -2,6 +2,8 @@
 //! the invited accept, links to set a new password, and the settings of e-mail, which are the
 //! instance's and its administrator's.
 
+use std::time::Duration;
+
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -20,6 +22,10 @@ use serde_json::{json, Value};
 
 use super::session::signed_in;
 use super::shared::{Reply, OK};
+
+/// The least time inviting an address takes. Making an account for a new address takes a little longer
+/// than finding the one an address has, and an owner could time it.
+const INVITING_TAKES: Duration = Duration::from_millis(50);
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -130,10 +136,26 @@ async fn list_pending(State(app): State<App>, user: AuthUser) -> Reply<Vec<Pendi
 
 /// An owner invites an address into their organization; the answer is the same whoever the
 /// address belongs to (`invitations::invite_address`). Sent again, the link sent before stops working.
-async fn invite_address(State(app): State<App>, user: AuthUser, client: ClientIp, Json(input): Json<AddressInput>) -> Reply<PendingInvitation> {
+/// While the instance sends no mail, the answer carries the link for the owner to hand over. It comes
+/// after the same time for every address too (`INVITING_TAKES`).
+async fn invite_address(State(app): State<App>, user: AuthUser, client: ClientIp, Json(input): Json<AddressInput>) -> Reply<Value> {
     user.require_owner()?;
-    // A letter goes out, so there is no link to hand over.
-    app.run(move |app| invitations::invite_address(app, &user, &input, Delivery::Mail, &client)).await.map(|(pending, _)| Json(pending))
+    let earliest = tokio::time::Instant::now() + INVITING_TAKES;
+    let answer = app.run(move |app| invited(invitations::invite_address(app, &user, &input, Delivery::Mail, &client)?)).await;
+    tokio::time::sleep_until(earliest).await;
+
+    answer.map(Json)
+}
+
+/// The invitation an owner made, with its `link` when no letter carried it (`invitations::invite_address`).
+pub(super) fn invited((pending, link): (PendingInvitation, Option<String>)) -> ApiResult<Value> {
+    let mut answer = serde_json::to_value(pending)?;
+
+    if let (Some(link), Some(fields)) = (link, answer.as_object_mut()) {
+        fields.insert("link".to_string(), Value::String(link));
+    }
+
+    Ok(answer)
 }
 
 async fn withdraw_pending(State(app): State<App>, user: AuthUser, Path(email): Path<String>) -> Reply<Value> {

@@ -588,8 +588,8 @@ async fn an_account_only_invitations_made_goes_with_the_last_of_them() {
 
 /// Without mail, an owner adding somebody whose account is blank (they left without ever signing
 /// in) is shown the link of the invitation to hand over. Through it the person sets a password and
-/// comes back, though the address stays unproven: nobody mailed it. An account that is not blank,
-/// because it signs in or is another organization's, comes with no link.
+/// comes back, though the address stays unproven: nobody mailed it. The link of an account that is not
+/// blank, because it signs in or is another organization's, sets no password.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_mail_the_owner_hands_over_the_link_of_a_blank_account() {
     let (app, mut admin, mut olga) = scene_without_mail().await;
@@ -609,9 +609,182 @@ async fn without_mail_the_owner_hands_over_the_link_of_a_blank_account() {
     let pat_id = olga.post("/api/users", json!({ "name": "Pat Paperless", "email": "pat@other.dev" })).await["id"].as_i64().unwrap();
     for email in ["bart@other.dev", "pat@other.dev"] {
         let added = admin.post("/api/users", json!({ "name": "Somebody", "email": email, "password": "typed by the owner" })).await;
-        assert!(added.get("link").is_none() && added["email"] == email, "{added}");
+        let taken = json!({ "token": handed(&added), "password": "the owner's choice" });
+        let (status, answer) = Client::new(admin.router.clone()).send(Method::POST, "/api/invitations/accept", Some(taken)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{email}");
+        assert!(answer["error"]["message"].as_str().unwrap().contains("if you cannot, ask whoever runs the server for a link"), "{email}: {answer}");
     }
     assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", pat_id), 1);
+    assert_eq!(count(&app, "SELECT count(*) FROM user WHERE id = ?1 AND password_hash IS NULL", pat_id), 1, "still theirs to set");
+
+    // Pat has no password to sign in with: the link the operator prints sets it, as the answer says.
+    let link = invitations::password_link_for_operator(&app, "pat@other.dev").unwrap();
+    let mut pat = Client::new(admin.router.clone());
+    pat.post("/api/invitations/accept", json!({ "token": link.split('#').nth(1).unwrap(), "password": "pat's own one" })).await;
+    assert_eq!(pat.get("/api/me/invitations").await[0]["orgId"], 1, "and the invitation waits in the profile");
+    pat.post("/api/me/invitations/1/accept", json!({})).await;
+    assert_eq!(pat.get("/api/bootstrap").await["orgs"].as_array().unwrap().len(), 2);
+}
+
+/// Without mail two organizations invite one new person, and each hands over its link. Whichever is
+/// opened first sets the password, and the other is then answered with it. An invitation a letter
+/// carried is not passed by: whoever reads the letter sets the password through it.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_mail_either_link_of_two_organizations_sets_the_password_of_a_new_address() {
+    let (app, mut admin, mut olga) = scene_without_mail().await;
+
+    for (email, first) in [("nina@new.dev", 1), ("nora@new.dev", 2), ("mila@new.dev", 1)] {
+        let mut links = vec![(1, "owner", handed(&admin.post("/api/invitations", json!({ "name": "New", "email": email, "orgRole": "owner" })).await))];
+        links.push((2, "member", handed(&olga.post("/api/invitations", json!({ "name": "New", "email": email, "orgRole": "member" })).await)));
+        links.sort_by_key(|(org_id, ..)| *org_id != first);
+        let id = user_id(&app, email).expect("the account the invitation made");
+        let mut guest = Client::new(admin.router.clone());
+
+        if email == "mila@new.dev" {
+            set(&app, "UPDATE invitation SET mailed = 1 WHERE org_id = 2 AND user_id = ?1", id);
+            let body = json!({ "token": links[0].2, "password": "not mila's" });
+            assert_eq!(guest.refused(Method::POST, "/api/invitations/accept", Some(body)).await, StatusCode::UNAUTHORIZED);
+            guest.post("/api/invitations/accept", json!({ "token": links[1].2, "password": "mila's own one" })).await;
+            continue;
+        }
+
+        guest.post("/api/invitations/accept", json!({ "token": links[0].2, "password": "their own one" })).await;
+        assert_eq!(guest.get("/api/bootstrap").await["orgs"].as_array().unwrap().len(), 1, "{email}: the other organization still waits");
+        assert_eq!(guest.get("/api/me/invitations").await, json!([]), "{email}: neither link proves the address");
+        let body = json!({ "token": links[1].2, "password": "somebody else's" });
+        assert_eq!(Client::new(admin.router.clone()).refused(Method::POST, "/api/invitations/accept", Some(body)).await, StatusCode::UNAUTHORIZED);
+
+        let mut signed_in = Client::new(admin.router.clone());
+        signed_in.post("/api/login", json!({ "email": email, "password": "their own one" })).await;
+        signed_in.post("/api/invitations/accept", json!({ "token": links[1].2 })).await;
+        for (org_id, role, _) in links {
+            let sql = format!("SELECT count(*) FROM org_member WHERE org_id = {org_id} AND user_id = ?1 AND role = '{role}' AND active = 1");
+            assert_eq!(count(&app, &sql, id), 1, "{email} in organization {org_id}");
+        }
+    }
+}
+
+/// The token of the link an owner is handed with an invitation no letter carried.
+fn handed(answer: &Value) -> String {
+    let link = answer["link"].as_str().unwrap_or_else(|| panic!("a link to hand over: {answer}"));
+
+    link.strip_prefix("https://hub.example/invite#").unwrap_or_else(|| panic!("{link}")).to_string()
+}
+
+/// Without mail an owner invites an address all the same and is handed the link, and learns no more
+/// than with mail: what they are answered, what the link says when they open it, and what it asks
+/// for before it does anything are the same for an address nobody has, one that signs in elsewhere,
+/// one another organization holds without a password, one that left, and a suspended one.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_mail_an_invitation_hands_over_a_link_that_does_not_tell_who_has_an_account() {
+    let (app, mut admin, mut olga) = scene_without_mail().await;
+    let (_, bart_id) = person(&mut olga, "Bart Other", "bart@other.dev").await;
+    olga.post("/api/users", json!({ "name": "Pat Paperless", "email": "pat@other.dev" })).await;
+    let (_, kate_id) = person(&mut admin, "Kate Former", "kate@hub.dev").await;
+    admin.delete(&format!("/api/users/{kate_id}/membership")).await;
+    person(&mut olga, "Sue Suspended", "sue@other.dev").await;
+    admin.post("/api/admin/accounts/suspend", json!({ "email": "sue@other.dev", "reason": "spam" })).await;
+
+    let taken = ["bart@other.dev", "pat@other.dev", "kate@hub.dev", "sue@other.dev"];
+    let mut links = Vec::new();
+    let mut seen = Vec::new();
+    for email in ["nina@new.dev"].iter().chain(&taken) {
+        let asked = std::time::Instant::now();
+        let (status, answer) = admin.send(Method::POST, "/api/invitations", Some(json!({ "name": "Somebody", "email": email, "orgRole": "owner" }))).await;
+        assert_eq!(status, StatusCode::OK, "{email}: {answer}");
+        assert!(asked.elapsed() >= std::time::Duration::from_millis(50), "{email}: no answer comes sooner than an account can be made");
+        let token = handed(&answer);
+        let mut answer = shape(&answer);
+        answer["link"] = json!("…");
+
+        // The owner opens the link themselves, signed in and signed out, and tries it with nothing.
+        let mut told = vec![answer];
+        for holder in [&mut admin, &mut Client::new(olga.router.clone())] {
+            let mut offer = holder.post("/api/invitations/offer", json!({ "token": token })).await;
+            assert_eq!((offer["name"].as_str(), offer["handedOver"].as_bool()), (Some("Somebody"), Some(true)), "what the owner typed: {offer}");
+            offer["email"] = json!("…");
+            told.push(offer);
+            let (status, answer) = holder.send(Method::POST, "/api/invitations/accept", Some(json!({ "token": token, "password": "short" }))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{email}: {answer}");
+            told.push(answer);
+        }
+        seen.push(told);
+        links.push(token);
+    }
+    for told in &seen[1..] {
+        assert_eq!(told, &seen[0]);
+    }
+    let pending = admin.get("/api/invitations").await;
+    assert!(pending.as_array().unwrap().iter().all(|one| shape(one) == shape(&pending[0])), "{pending}");
+
+    // Whoever holds the link sets the password of the new account alone.
+    for (token, email) in links[1..].iter().zip(taken) {
+        let (status, answer) = Client::new(admin.router.clone()).send(Method::POST, "/api/invitations/accept", Some(json!({ "token": token, "password": "taken over" }))).await;
+        assert_eq!((status, &answer["error"]["code"]), (StatusCode::UNAUTHORIZED, &json!("sign_in_to_accept")), "{email}: {answer}");
+        assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1", user_id(&app, email).unwrap()), 0);
+    }
+    let mut bart = Client::new(admin.router.clone());
+    bart.post("/api/login", json!({ "email": "bart@other.dev", "password": "long enough" })).await;
+    assert_eq!(bart.get("/api/bootstrap").await["user"]["id"], bart_id, "his password is still his");
+
+    let mut nina = Client::new(admin.router.clone());
+    let accepted = nina.post("/api/invitations/accept", json!({ "token": links[0], "password": "nina's own one" })).await;
+    assert_eq!(accepted["user"]["name"], "Somebody");
+    assert_eq!(nina.get("/api/bootstrap").await["user"]["orgRole"], "owner");
+}
+
+/// While the organization can only be read, a link its owner handed over does nothing for anybody,
+/// and says so alike whether the address has an account.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handed_over_link_into_a_frozen_organization_tells_nothing_either() {
+    let (_app, mut admin, mut olga) = scene_without_mail().await;
+    person(&mut admin, "Bart One", "bart@hub.dev").await;
+    let mut links = Vec::new();
+    for email in ["bart@hub.dev", "nina@new.dev"] {
+        links.push(handed(&olga.post("/api/invitations", json!({ "name": "Somebody", "email": email })).await));
+    }
+    admin.post("/api/admin/organizations/2/suspend", json!({ "reason": "unpaid" })).await;
+
+    let mut answers = Vec::new();
+    for token in links {
+        answers.push(Client::new(admin.router.clone()).send(Method::POST, "/api/invitations/accept", Some(json!({ "token": token, "password": "long enough" }))).await);
+    }
+    assert_eq!(answers[0].0, StatusCode::LOCKED, "{answers:?}");
+    assert_eq!(answers[0], answers[1]);
+}
+
+/// Somebody who has an account answers a handed-over link with it: with their own session alone, and
+/// what they have elsewhere stays as it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handed_over_link_takes_the_session_of_the_account_it_is_for() {
+    let (app, mut admin, mut olga) = scene_without_mail().await;
+    let (mut bart, bart_id) = person(&mut admin, "Bart One", "bart@hub.dev").await;
+    let (mut carl, carl_id) = person(&mut admin, "Carl One", "carl@hub.dev").await;
+    let secret = bart.post("/api/me/tokens", json!({ "name": "script" })).await["token"].as_str().unwrap().to_string();
+    let token = handed(&olga.post("/api/invitations", json!({ "name": "Bartek", "email": "bart@hub.dev", "orgRole": "owner" })).await);
+
+    // Carl opens it signed in: it is not his, and he is told no more than anybody.
+    assert_eq!(carl.post("/api/invitations/offer", json!({ "token": token })).await["yours"], false);
+    let body = json!({ "token": token, "password": "long enough" });
+    assert_eq!(carl.refused(Method::POST, "/api/invitations/accept", Some(body)).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 2 AND user_id = ?1", carl_id), 0);
+
+    let mut script = Client::new(admin.router.clone());
+    script.bearer = Some(secret);
+    assert_eq!(script.refused(Method::POST, "/api/invitations/accept", Some(json!({ "token": token }))).await, StatusCode::FORBIDDEN);
+
+    let offer = bart.post("/api/invitations/offer", json!({ "token": token })).await;
+    assert_eq!((&offer["yours"], &offer["needsPassword"], &offer["handedOver"]), (&json!(true), &json!(false), &json!(false)), "{offer}");
+    bart.post("/api/invitations/accept", json!({ "token": token })).await;
+
+    let boot = bart.get("/api/bootstrap").await;
+    assert_eq!((&boot["org"]["id"], &boot["user"]["orgRole"], &boot["user"]["name"]), (&json!(2), &json!("owner"), &json!("Bart One")), "{boot}");
+    assert_eq!(boot["orgs"].as_array().unwrap().len(), 2, "and organization 1 is still his");
+    assert_eq!(count(&app, "SELECT count(*) FROM user WHERE id = ?1 AND email_proven = 0", bart_id), 1, "a link nobody mailed proves no address");
+    script.get("/api/projects").await;
+    Client::new(admin.router.clone()).post("/api/login", json!({ "email": "bart@hub.dev", "password": "long enough" })).await;
+    let used = json!({ "token": token, "password": "long enough" });
+    assert_eq!(Client::new(admin.router.clone()).refused(Method::POST, "/api/invitations/accept", Some(used)).await, StatusCode::NOT_FOUND, "it works once");
 }
 
 /// A link the owner was handed for a blank account, because the letter did not go out, stops
@@ -634,9 +807,8 @@ async fn a_handed_over_link_stops_working_once_the_account_is_claimed_elsewhere(
     zed.post("/api/org/leave", json!({})).await;
 
     let mut holder = Client::new(admin.router.clone());
-    assert_eq!(holder.refused(Method::POST, "/api/invitations/offer", Some(json!({ "token": kept }))).await, StatusCode::NOT_FOUND);
     let taken = json!({ "token": kept, "password": "the owner's choice" });
-    assert_eq!(holder.refused(Method::POST, "/api/invitations/accept", Some(taken)).await, StatusCode::NOT_FOUND);
+    assert_eq!(holder.refused(Method::POST, "/api/invitations/accept", Some(taken)).await, StatusCode::UNAUTHORIZED);
     assert_eq!(count(&app, "SELECT count(*) FROM user WHERE id = ?1 AND email_proven = 1", zed_id), 1, "the password Zed set stays");
     assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1 AND active = 1", zed_id), 0);
 }
@@ -689,13 +861,11 @@ async fn scene_without_mail() -> (App, Client, Client) {
 async fn adding_a_taken_address_is_an_invitation_whether_a_letter_can_go_or_not() {
     let (app, mut admin, mut olga) = scene_without_mail().await;
     let (mut bart, bart_id) = person(&mut olga, "Bart Other", "bart@other.dev").await;
-    let (status, refused) = admin.send(Method::POST, "/api/invitations", Some(json!({ "name": "N", "email": "n@new.dev" }))).await;
-    assert_ne!(status, StatusCode::OK, "an invitation by address needs mail: {refused}");
 
     let (status, added) = admin.send(Method::POST, "/api/users", Some(json!({ "name": "Bartek", "email": "bart@other.dev", "password": "typed by the owner" }))).await;
     assert_eq!(status, StatusCode::OK, "{added}");
     let keys = |answer: &Value| answer.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-    assert_eq!(keys(&added), ["email", "expiresAt", "name", "orgRole", "sentAt"], "{added}");
+    assert_eq!(keys(&added), ["email", "expiresAt", "link", "name", "orgRole", "sentAt"], "{added}");
     assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", bart_id), 1);
     assert_eq!(bart.get("/api/me/invitations").await, json!([]));
     assert_eq!(bart.refused(Method::POST, "/api/me/invitations/1/accept", Some(json!({}))).await, StatusCode::NOT_FOUND);
@@ -705,13 +875,13 @@ async fn adding_a_taken_address_is_an_invitation_whether_a_letter_can_go_or_not(
     let letters = resend.sent.lock().unwrap().len();
     let (status, added) = admin.send(Method::POST, "/api/users", Some(json!({ "name": "Ex", "email": "taken@example.com", "password": "typed by the owner" }))).await;
     assert_eq!(status, StatusCode::OK, "{added}");
-    assert_eq!(keys(&added), ["email", "expiresAt", "name", "orgRole", "sentAt"], "{added}");
+    assert_eq!(keys(&added), ["email", "expiresAt", "link", "name", "orgRole", "sentAt"], "{added}");
     assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", ex_id), 1);
     assert_eq!(resend.sent.lock().unwrap().len(), letters, "no letter to an address nobody reads");
 }
 
-/// Without mail, somebody who left their only organization signs in nowhere and no letter reaches
-/// them. The link the operator prints (`team-hub reset-password`) proves the address, and they
+/// Without mail, somebody who left their only organization signs in nowhere, so the link the owner
+/// is handed does nothing for them, and no letter reaches them. The link the operator prints (`team-hub reset-password`) proves the address, and they
 /// come back into the organization whose invitation waits there, with the role it gave.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_mail_a_former_member_comes_back_through_the_operators_link() {
@@ -720,7 +890,8 @@ async fn without_mail_a_former_member_comes_back_through_the_operators_link() {
     kate.post("/api/org/leave", json!({})).await;
     let added = admin.post("/api/users", json!({ "name": "Kate", "email": "kate@hub.dev", "password": "chosen by the owner", "orgRole": "owner" })).await;
     assert!(added["id"].is_null(), "an invitation: {added}");
-    assert!(added.get("link").is_none(), "Kate has a password, so the owner is handed no link: {added}");
+    let body = json!({ "token": handed(&added), "password": "the owner's choice" });
+    assert_eq!(Client::new(admin.router.clone()).refused(Method::POST, "/api/invitations/accept", Some(body)).await, StatusCode::UNAUTHORIZED, "Kate has a password");
     let login = json!({ "email": "kate@hub.dev", "password": "long enough" });
     assert_eq!(Client::new(admin.router.clone()).refused(Method::POST, "/api/login", Some(login)).await, StatusCode::UNAUTHORIZED);
 

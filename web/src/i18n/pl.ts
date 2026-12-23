@@ -677,10 +677,10 @@ export const pl: Record<string, string> = {
   'That is the mail server’s own answer: whoever runs it can say what it means.': 'To odpowiedź samego serwera poczty: co oznacza, powie osoba, która nim zarządza.',
   'What works differently without mail': 'Co działa inaczej bez poczty',
   'Mail is not set up. TeamHub works without it, with these differences:': 'Poczta nie jest skonfigurowana. TeamHub działa bez niej, z takimi różnicami:',
-  'Nobody can be invited by mail, not even people an import brought. Owners add new people with a password they type and hand over themselves.':
-    'Nikogo nie da się zaprosić mailem, nawet osób z importu. Właściciele dodają nowe osoby z hasłem, które sami wpisują i przekazują.',
-  'Somebody who has an account already finds an invitation in their profile, if their address was confirmed before. For others the owner gets a link to hand over, or whoever runs the server prints one with the command below.':
-    'Kto ma już konto, znajdzie zaproszenie w swoim profilu, jeśli jego adres był wcześniej potwierdzony. Dla pozostałych właściciel dostaje link do przekazania albo osoba zarządzająca serwerem wypisuje go poniższym poleceniem.',
+  'Nobody can be invited by mail, not even people an import brought. An owner who adds somebody gets a link to hand over, or types a password for them instead.':
+    'Nikogo nie da się zaprosić mailem, nawet osób z importu. Właściciel, który dodaje osobę, dostaje link do przekazania albo sam wpisuje dla niej hasło.',
+  'Somebody who has an account already accepts through that link with the account they have. If their address was confirmed before, the invitation is in their profile as well. Whoever cannot sign in needs a link that whoever runs the server prints with the command below.':
+    'Kto ma już konto, przyjmuje zaproszenie przez ten link na swoim koncie. Jeśli jego adres był wcześniej potwierdzony, zaproszenie jest też w jego profilu. Kto nie może się zalogować, potrzebuje linku, który osoba zarządzająca serwerem wypisuje poniższym poleceniem.',
   'Nobody can be sent a link to set a new password. Whoever runs the server prints one with this command, which the page for a forgotten password names too:':
     'Nikomu nie da się wysłać linku do ustawienia nowego hasła. Osoba zarządzająca serwerem wypisuje go tym poleceniem, które podaje też strona dla tych, którzy zapomnieli hasła:',
   'Addresses are not confirmed. While anybody may register, somebody can take an address that is not theirs, and can find out whether an address has an account.':
@@ -735,8 +735,8 @@ export const pl: Record<string, string> = {
   'Secret removed': 'Usunięto sekret',
   'Everyone in this organization. Owners run it: its people, settings and every project. Somebody an import brought gets in through an invitation: they set a password and find their issues and comments on the account.':
     'Wszyscy w tej organizacji. Właściciele nią zarządzają: ludźmi, ustawieniami i wszystkimi projektami. Osoba z importu wchodzi przez zaproszenie: ustawia hasło i ma na koncie swoje zadania i komentarze.',
-  'To invite people, first set up sending e-mail.': 'Aby zapraszać, skonfiguruj najpierw wysyłanie e-maili.',
-  'To invite people, the administrator of this instance first sets up sending e-mail.': 'Aby zapraszać, administrator tej instancji musi najpierw skonfigurować wysyłanie e-maili.',
+  'This instance sends no e-mail. When you invite somebody new, you get a link and hand it over yourself. People on this list are invited, and get links to set a password, once e-mail is set up.':
+    'Ta instancja nie wysyła e-maili. Gdy zapraszasz kogoś nowego, dostajesz link i przekazujesz go samodzielnie. Osoby z tej listy zaprosisz, a link do ustawienia hasła wyślesz im, dopiero gdy wysyłanie e-maili będzie skonfigurowane.',
   'instance administrator': 'administrator instancji',
   '{name} (former member)': '{name} (były członek organizacji)',
   'Remove from organization': 'Usuń z organizacji',
@@ -753,7 +753,7 @@ export const pl: Record<string, string> = {
   Invite: 'Zaproś',
   'Invite again': 'Zaproś ponownie',
   Withdraw: 'Wycofaj',
-  invited: 'zaproszenie wysłane',
+  invited: 'zaproszono',
   'invitation expired': 'zaproszenie wygasło',
   'until {date}': 'do {date}',
   'Invitation sent to {email}': 'Wysłano zaproszenie do {email}',
@@ -797,14 +797,22 @@ export const pl: Record<string, string> = {
   'by the administrator of this instance': 'przez administratora tej instancji',
   'Account created': 'Konto utworzone',
   '{email} is invited and joins once they accept': 'Zaproszono {email}; dołączy po przyjęciu zaproszenia',
-  'No e-mail goes out, so give {email} this link yourself. Through it they set a password and join; it works once, for 7 days.':
-    'E-mail nie wychodzi, więc przekaż ten link osobiście ({email}). Przez niego ta osoba ustawi hasło i dołączy; działa raz, przez 7 dni.',
+  'No e-mail goes out, so give {email} this link yourself. Through it they join with the account they have, or set a password for a new one; it works once, for 7 days, and only while you own this organization.':
+    'E-mail nie wychodzi, więc przekaż ten link samodzielnie ({email}). Przez niego ta osoba dołączy z kontem, które już ma, albo ustawi hasło do nowego; działa raz, przez 7 dni i tylko dopóki jesteś właścicielem tej organizacji.',
+  'Get an invitation link': 'Utwórz link z zaproszeniem',
+  'Leave blank to get an invitation link, which you hand over yourself. Or type a password and give it to them directly; they can change it in their profile.':
+    'Zostaw puste, aby dostać link z zaproszeniem, który przekażesz samodzielnie. Możesz też wpisać hasło i przekazać je osobiście; można je potem zmienić w profilu.',
   'Invitation link': 'Link z zaproszeniem',
   'Leave blank to send an invitation instead; they join once they accept it.': 'Zostaw puste, aby zamiast tego wysłać zaproszenie; ta osoba dołączy po jego przyjęciu.',
   Invited: 'Zaproszeni',
   'They join once they accept. Until then you see what you typed.': 'Dołączą po przyjęciu zaproszenia. Do tego czasu widać to, co wpisano.',
   '{organization} invites you to join it on TeamHub.': '{organization} zaprasza Cię do siebie w TeamHub.',
   'Join {organization}': 'Dołącz do: {organization}',
+  'Sign in with {email}, then join.': 'Zaloguj się adresem {email}, a potem dołącz.',
+  'I have no account yet': 'Nie mam jeszcze konta',
+  'Set a password for {email} and join.': 'Ustaw hasło dla {email} i dołącz.',
+  'You are signed in as {name}. This invitation is for {email}. If that address has an account, sign out and open the link again; setting a password here makes a new one and signs you in to it.':
+    'Jesteś teraz na koncie: {name}. To zaproszenie jest dla adresu {email}. Jeśli ten adres ma już konto, wyloguj się i otwórz link ponownie; ustawienie hasła tutaj zakłada nowe konto i przełącza Cię na nie.',
   'You are signed in as {name}. This invitation is for the account with {email}: sign in with it to accept.':
     'Jesteś zalogowany jako {name}. To zaproszenie jest dla konta z adresem {email}: zaloguj się na nie, aby je przyjąć.',
   'Sign in with {email} to accept. Your password stays as it is.': 'Zaloguj się adresem {email}, aby przyjąć zaproszenie. Hasło zostaje bez zmian.',
@@ -831,6 +839,12 @@ export const pl: Record<string, string> = {
     'Wszystkie organizacje na tej instancji i ich właściciele. W zawieszonej organizacji dane można tylko przeglądać: jej agenci, testy, zadania z harmonogramu, importy i synchronizacje są zatrzymane i nikt do niej nie dołącza. Właściciele mogą nadal pobrać archiwum jej danych i ją usunąć.',
   'A founder can delete a suspended organization and, once it is gone, found another one while registration is open. Stopping abuse usually takes suspending their account too, under Accounts below.':
     'Założyciel może usunąć zawieszoną organizację, a gdy już jej nie będzie, założyć następną, jeśli rejestracja jest otwarta. Żeby powstrzymać nadużycia, zwykle trzeba zawiesić także jego konto, niżej w sekcji Konta.',
+  // founding an organization from inside another one (TEAM-186)
+  'For a department, or another company on this instance. You found it and become its owner. Then invite the person who will run it, as an owner, and once they are in, leave it in your profile.':
+    'Dla działu albo innej firmy na tej instancji. Zakładasz ją i zostajesz jej właścicielem. Potem zaproś jako właściciela osobę, która ją poprowadzi, a gdy dołączy, opuść organizację w swoim profilu.',
+  'It starts empty, with the default limits of this instance and {size} of room for files; both can be changed for it under Limits and Storage. You can found one also while registration is closed.':
+    'Na początku jest pusta, z domyślnymi limitami tej instancji i {size} miejsca na pliki; jedno i drugie zmienisz dla niej w zakładkach Limity i Miejsce na pliki. Organizację założysz także przy zamkniętej rejestracji.',
+  'An account founds one; the organizations you are in stay as they are.': 'Jedno konto zakłada jedną; organizacje, do których należysz, zostają bez zmian.',
   Owners: 'Właściciele',
   'Suspended since {date}': 'Zawieszona od {date}',
   'founded {date}': 'założona {date}',
@@ -897,10 +911,10 @@ export const pl: Record<string, string> = {
   'It stays, with the issues, comments and files written there, signed “Deleted account”.': 'Zostaje razem z zapisanymi w niej zadaniami, komentarzami i plikami, z podpisem „Usunięte konto”.',
   'It is to be deleted after {date} already. Without this account, only another of its owners can take that back.':
     'Ma już zostać usunięta po {date}. Bez tego konta może to cofnąć tylko inny z jej właścicieli.',
-  'It reaches Jira and Confluence with this person’s access to Atlassian: that stops until an owner connects it again.':
-    'Łączy się z Jirą i Confluence, korzystając z dostępu tej osoby do Atlassiana: połączenie przestanie działać do czasu, aż któryś z właścicieli połączy ją ponownie.',
-  'An organization that is not shown here reaches Jira or Confluence with this person’s access to Atlassian: that stops until one of its owners connects it again.':
-    'Organizacja, której tu nie widać, łączy się z Jirą lub Confluence, korzystając z dostępu tej osoby do Atlassiana: połączenie przestanie działać do czasu, aż któryś z jej właścicieli połączy ją ponownie.',
+  'It reaches Jira and Confluence with this account’s access to Atlassian: that stops until an owner connects it again.':
+    'Łączy się z Jirą i Confluence, korzystając z dostępu tego konta do Atlassiana: połączenie przestanie działać do czasu, aż któryś z właścicieli połączy ją ponownie.',
+  'An organization that is not shown here reaches Jira or Confluence with this account’s access to Atlassian: that stops until one of its owners connects it again.':
+    'Organizacja, której tu nie widać, łączy się z Jirą lub Confluence, korzystając z dostępu tego konta do Atlassiana: połączenie przestanie działać do czasu, aż któryś z jej właścicieli połączy ją ponownie.',
   'Open its settings': 'Otwórz jej ustawienia',
   'What is only yours goes at once: your password, sessions, API tokens, connected apps, runners and keys, the GitHub account you linked, your mail settings, notifications and the filters nobody else sees. What you asked an agent or a test runner for and is not done yet is called off.':
     'To, co jest tylko Twoje, zniknie od razu: hasło, sesje, tokeny API, połączone aplikacje, runnery i klucze, połączone konto GitHub, ustawienia maili, powiadomienia i filtry, których nikt inny nie widzi. Niedokończone zlecenia dla agentów i runnerów testów zostaną anulowane.',
@@ -1126,6 +1140,8 @@ export const pl: Record<string, string> = {
   'A new link is on its way to {email}': 'Nowy link jest w drodze na {email}',
   'Confirm your e-mail address before you ask to join: open the link we mail to {email}, then ask again.':
     'Zanim poprosisz o dołączenie, potwierdź adres e-mail: otwórz link, który wyślemy na {email}, i poproś ponownie.',
+  'Confirm your e-mail address before you found an organization: open the link we mail to {email}, then try again.':
+    'Zanim założysz organizację, potwierdź adres e-mail: otwórz link, który wyślemy na {email}, i spróbuj ponownie.',
   'Mail me the link': 'Wyślij mi link',
   'Found an organization': 'Załóż organizację',
   'You become its owner. It starts empty.': 'Zostaniesz jej właścicielem. Na początku jest pusta.',
@@ -1196,7 +1212,6 @@ export const pl: Record<string, string> = {
   Accept: 'Przyjmij',
   Decline: 'Odrzuć',
   'Initial password': 'Hasło początkowe',
-  'Give it to them directly; they can change it in their profile.': 'Przekaż je osobiście; można je zmienić w profilu.',
   Role: 'Rola',
   '{name} switched off': 'Wyłączono: {name}',
   '{name} switched on': 'Włączono: {name}',

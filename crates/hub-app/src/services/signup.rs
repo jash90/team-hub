@@ -32,7 +32,8 @@
 //! sent only while the account is still a newcomer.
 //!
 //! One account founds one organization at most (`organization.founded_by`). How many accounts and
-//! organizations one address makes is limited as well (`SignupLimits`).
+//! organizations one address makes is limited as well (`SignupLimits`). The instance's administrator
+//! founds as many as they are asked to, also while nobody may register (`found`).
 
 use std::time::Duration;
 
@@ -501,8 +502,9 @@ pub fn needs_confirmation(connection: &Connection, user_id: Id) -> ApiResult<boo
 }
 
 /// Whether an owner of `org_id` who is not the instance's administrator adds new people without
-/// typing a password for them: the organization was founded through the application, by somebody
-/// who registered, and the instance sends mail. A typed password would give its owner an account
+/// typing a password for them: somebody founded the organization with their own account
+/// (`founded_by`), and the instance sends mail. The first organization, and those the administrator
+/// founds, have owners the administrator chose. A typed password would give its owner an account
 /// they sign in to under an address nobody has shown they read, which the address's holder could
 /// not take back by registering (`register`); the invitation mailed instead proves the address.
 /// Without mail anybody makes such an account by registering, and an owner gives the password.
@@ -577,9 +579,9 @@ pub fn has_founded(connection: &Connection, user_id: Id) -> ApiResult<bool> {
 
 /// Whether `user_id` may found an organization now: the instance takes new ones (the same switch
 /// as new accounts, `TEAM_HUB_REGISTRATION` or the instance's administrator's, `limits::registration`)
-/// and they have founded none.
-pub fn can_found(app: &App, connection: &Connection, user_id: Id) -> ApiResult<bool> {
-    Ok(crate::services::limits::registration(connection, &app.config)? && !has_founded(connection, user_id)?)
+/// and they have founded none. The instance's administrator (`operator`) always may.
+pub fn can_found(app: &App, connection: &Connection, user_id: Id, operator: bool) -> ApiResult<bool> {
+    Ok(operator || (crate::services::limits::registration(connection, &app.config)? && !has_founded(connection, user_id)?))
 }
 
 /// A new organization, and the browser session that founded it acts in it from now on.
@@ -594,10 +596,17 @@ pub struct Founded {
 /// starts empty: no example data. Only where the instance takes new accounts, in the browser,
 /// once the address is confirmed (`require_confirmed`), and once for each account.
 ///
+/// The instance's administrator founds one for somebody else to run: they invite its real owner as
+/// any owner does, and leave. None of that but the browser is asked of them: they run the instance,
+/// and the first account of one never confirmed its address. It is not the one organization their
+/// account may found, so it names no founder (`founded_by`), and it is not counted.
+///
 /// With `withdraw_requests` the person founds their own instead of waiting: their requests to join
 /// that still wait are withdrawn with the founding, or not at all when it fails.
 pub fn found(app: &App, caller: &Account, name: &str, client: &ClientIp, session_token: Option<&str>, withdraw_requests: bool) -> ApiResult<Founded> {
-    if !app.read(|connection| crate::services::limits::registration(connection, &app.config))? {
+    let operator = caller.is_operator();
+
+    if !operator && !app.read(|connection| crate::services::limits::registration(connection, &app.config))? {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "founding_closed",
@@ -613,24 +622,26 @@ pub fn found(app: &App, caller: &Account, name: &str, client: &ClientIp, session
     let user_id = caller.id();
     let founded = || ApiError::conflict("You have founded an organization already; an account founds one");
 
-    app.read(|connection| {
-        require_confirmed(connection, user_id)?;
+    if !operator {
+        app.read(|connection| {
+            require_confirmed(connection, user_id)?;
 
-        if has_founded(connection, user_id)? {
-            return Err(founded());
-        }
+            if has_founded(connection, user_id)? {
+                return Err(founded());
+            }
 
-        Ok(())
-    })?;
-    // Counted once the founding can go ahead, so a typo in the name costs nothing.
-    app.signup_limits.count_founding(client)?;
+            Ok(())
+        })?;
+        // Counted once the founding can go ahead, so a typo in the name costs nothing.
+        app.signup_limits.count_founding(client)?;
+    }
 
     app.write(caller.actor(), |tx| {
         // The account may have been suspended or deleted since the request came in: the organization
         // would have an owner nobody signs in as.
         accounts::refuse_work(tx, user_id)?;
 
-        if has_founded(tx, user_id)? {
+        if !operator && has_founded(tx, user_id)? {
             return Err(founded());
         }
 
@@ -639,7 +650,7 @@ pub fn found(app: &App, caller: &Account, name: &str, client: &ClientIp, session
         let org_id = super::org_deletion::next_org_id(tx)?;
         tx.execute(
             "INSERT INTO organization (id, name, join_code, created_at, founded_by) VALUES (?1, ?2, ?3, ?4, ?5)",
-            (org_id, &name, &code, &tx.now, user_id),
+            (org_id, &name, &code, &tx.now, (!operator).then_some(user_id)),
         )?;
 
         orgs::add_member(tx, org_id, user_id, OrgRole::Owner)?;

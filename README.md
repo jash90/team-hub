@@ -348,8 +348,8 @@ is in no organization yet, the mail carries a link to set a new password, which 
 send it: whoever reads the address gets the account back, from a forgotten password or from
 somebody who registered with an address that is not theirs. A new password does not accept an
 invitation mailed to a newcomer: the mail with the link names the organization, and the invitation
-waits for their answer through its own link. One that went out by no mail (the instance sent none
-yet, or it failed) has no link to answer through, so the new password lets them in. Without
+waits for their answer through its own link. Of one that went out by no mail (the instance sent none
+yet, or it failed) they may have no link, so the new password lets them in. Without
 e-mail nothing is confirmed, the new account is signed in at once, and an address in use is
 refused as before.
 
@@ -383,20 +383,31 @@ only invitations sent to an address their account has proven: by setting its pas
 link sent there, or by accepting an invitation mailed there. An account made with a typed
 password, or whose address was typed into its profile, answers through the link alone.
 
-Adding somebody with a password typed for them (the form when e-mail is not set up) makes no
-account for an address that has one already: that becomes an invitation too, and the typed
-password is not used. That form does tell the owner whether the address has an account: a new
-address becomes one of the organization's people at once, a taken one an invitation. Without
-e-mail, nobody gets a letter, so:
+Without e-mail nobody gets a letter, so the owner is shown the link with the answer and hands it
+over themselves. They get one whoever the address belongs to, and neither the answer nor the page
+the link opens says whether it has an account: the person says so there. An account that signs in
+accepts with its own session and nobody else's. For an address without an account the link sets the
+password of the new one, and so it does for an account that is blank (no password, and nothing of it
+in another organization), such as somebody who left without ever signing in. When two organizations
+have each handed the person a link, either sets the password, and they sign in with it to answer the
+other. Any other account refuses a password set through the link, which whoever tries it is told. Such
+a link proves no address, and Invite again makes a new one in its place. It works only while whoever
+handed it over owns the organization: once they leave, are removed, deactivated or made a member, the
+invitation is withdrawn, as the audit log says, and another owner invites the person again. While
+their account is suspended the link lets nobody in. An account that has proven its address finds the
+invitation in its profile as well.
 
-- an account that has proven its address finds the invitation in its profile;
-- an account that is blank (no password, and nothing of it in another organization), such as
-  somebody who left without ever signing in, gets a link the owner is shown and hands over
-  themselves; it sets a password but proves no address;
-- anybody else answers through the link whoever runs the server prints with
-  `team-hub reset-password <e-mail>`. The operator vouches for whom they give it to, so it
-  proves the address; somebody who signs in to no organization joins, through it, the one whose
-  invitation has waited longest, and finds the others in their profile.
+Somebody who has a password but is in no organization any more cannot sign in to accept, nor can
+somebody whose account in another organization has no password yet (an import made it, say). Without
+e-mail they come in through the link whoever runs the server prints with
+`team-hub reset-password <e-mail>`. The operator vouches for whom they give it to, so it proves the
+address. Through it somebody active in no organization joins the one whose invitation has waited
+longest; the other invitations are in their profile.
+
+An owner may also type a password for the person instead. That makes no account for an address that
+has one already: it becomes an invitation too, and the typed password is not used. This does tell the
+owner whether the address has an account: a new address becomes one of the organization's people at
+once, a taken one an invitation.
 
 ### Joining with a code
 
@@ -486,6 +497,32 @@ Issue keys are unique only within an organization, so links that leave the appli
 an agent's answer, a copied link) name the organization: `/issue/WEB-12?org=2`. Opened by an
 active member of that organization, the page switches to it first; opened by anybody else, the
 page is not found, whatever the key would mean in their own organization.
+
+### More than one organization on your own instance
+
+A company's own instance holds more than one organization too, for a department or a company of the
+same group, without letting strangers register:
+
+1. The administrator founds it under Settings → Organizations and becomes its owner.
+2. It opens on its people, where they invite the person who will run it, as an owner. While the
+   instance sends no e-mail, they hand the link over themselves; a colleague from another
+   organization joins with the account they have.
+3. Once that person is in, the administrator leaves it under Settings → Profile. Until then leaving
+   is refused, so an organization always has an owner. An invitation link the administrator handed over
+   there and nobody has used stops working when they leave: the new owner invites that person again.
+
+The administrator founds as many as they need, and none of them is the one organization their account
+may found. Each starts empty, with the instance's default limits and storage quota, and its audit log
+begins with who founded it. Like the first organization, and unlike those people found for themselves,
+its owners may type a password for somebody they add, also while the instance sends e-mail.
+
+Once they have left, the administrator sees of it what they see of every other organization, and comes
+back only if one of its owners lets them in. A runner that takes everybody's agent runs needs the
+administrator's token, made in that organization ([docs/runners.md](docs/runners.md)): stay a member
+where there is to be one.
+
+While registration is open, a member founds an organization of their own as well, under Settings →
+Profile, once.
 
 ### Atlassian Cloud
 

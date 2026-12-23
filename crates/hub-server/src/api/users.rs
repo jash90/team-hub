@@ -21,6 +21,7 @@ use hub_core::{AccountDeletion, AuditKind, Id, OrgRole, Role, User};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::invitations::invited;
 use super::shared::{Reply, OK};
 
 pub fn routes() -> Router<App> {
@@ -60,9 +61,8 @@ struct NewPerson {
 /// The answer is then the pending invitation, what the owner typed and nothing of the account;
 /// it is not the account a new address gets, so this form does tell the owner that the address
 /// has one (a new address becomes one of the organization's people at once, which no answer could
-/// hide). The message goes out when e-mail is set up. Without it the person answers once signed in
-/// if their account has proven its address; the answer carries the link for the owner to hand
-/// over when the account is blank; anybody else answers through a link the operator prints
+/// hide); inviting it instead (`POST /invitations`) does not. The message goes out when e-mail is set
+/// up. When none goes out, the answer carries the link for the owner to hand over
 /// (`invitations::Delivery::WhenPossible`). In an organization whose owners type no password
 /// (`signup::types_no_password`) the message must go out (`Delivery::Mail`): when it cannot, the
 /// request fails and nothing is kept, so no link is ever handed to the owner there. An address of
@@ -96,14 +96,8 @@ async fn create_user(State(app): State<App>, user: AuthUser, client: ClientIp, J
             // There the message must go out: without it the owner would get the link to hand over,
             // and with it the password of an address they need not read.
             let delivery = if invites_only { Delivery::Mail } else { Delivery::WhenPossible };
-            let (pending, link) = invitations::invite_address(app, &user, &input, delivery, &client)?;
-            let mut answer = serde_json::to_value(pending)?;
 
-            if let (Some(link), Some(fields)) = (link, answer.as_object_mut()) {
-                fields.insert("link".to_string(), Value::String(link));
-            }
-
-            return Ok(answer);
+            return invited(invitations::invite_address(app, &user, &input, delivery, &client)?);
         }
 
         let created = app.write(user.actor(), |tx| {

@@ -382,12 +382,12 @@ async fn a_suspended_address_is_not_registered_again_nor_given_up_with_its_invit
     let mut guest = Client::new(admin.router.clone());
     assert_eq!(guest.refused(Method::POST, "/api/register", Some(register("gus@corp.dev"))).await, StatusCode::CONFLICT, "as for any address in use");
     assert_eq!(count(&app, account), 1);
-    // Invited by an owner, who is answered as for any blank account: with the link to hand over, since
-    // no letter goes out. It lets nobody in and does not say why, and withdrawn it takes nothing along.
+    // Invited by an owner, who is answered as for any address: with the link to hand over, since no
+    // letter goes out. It lets nobody in and does not say why, and withdrawn it takes nothing along.
     let answer = admin.post("/api/users", invite).await;
     assert_eq!(fields(&answer), ["email", "expiresAt", "link", "name", "orgRole", "sentAt"], "{answer}");
     let handed = token_of(answer["link"].as_str().unwrap());
-    assert_eq!((offered(&admin, &handed).await, accepted(&admin, &handed).await.1["error"]["code"].as_str()), (StatusCode::NOT_FOUND, Some("no_invitation")));
+    assert_eq!((offered(&admin, &handed).await, accepted(&admin, &handed).await.1["error"]["code"].as_str()), (StatusCode::OK, Some("sign_in_to_accept")));
     admin.delete("/api/invitations/pending/gus@corp.dev").await;
     assert_eq!(count(&app, account), 1);
 
@@ -457,7 +457,9 @@ async fn the_persons_organizations_are_told_and_not_why_and_a_stranger_learns_no
     for email in ["zoe@other.example", "yan@other.example"] {
         for path in ["/api/users", "/api/invitations"] {
             let (status, mut answer) = s.admin.send(Method::POST, path, Some(json!({ "name": "Somebody", "email": email }))).await;
-            for field in ["sentAt", "expiresAt", "email"] {
+            // Nor has the link she is handed, since no letter goes out.
+            assert_eq!(offered(&s.admin, &token_of(answer["link"].as_str().unwrap())).await, StatusCode::OK, "{path}: {email}");
+            for field in ["sentAt", "expiresAt", "email", "link"] {
                 answer.as_object_mut().unwrap().remove(field);
             }
             answers.push((status, answer));

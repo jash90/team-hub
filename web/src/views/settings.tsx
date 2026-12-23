@@ -20,6 +20,7 @@ import { ConnectedAppsCard } from './settings-apps.tsx';
 import { AtlassianSettings } from './settings-atlassian.tsx';
 import { AuditLog } from './settings-audit.tsx';
 import { MailCard } from './settings-mail.tsx';
+import { FoundForOthersCard, FoundOwnCard } from './settings-founding.tsx';
 import { NotificationsCard } from './settings-notifications.tsx';
 import { JoinAnotherCard } from './settings-joining.tsx';
 import { OrganizationSettings } from './settings-organization.tsx';
@@ -85,6 +86,7 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'organizations' && operator && (
           <>
             <InstanceOrganizationsTab />
+            <FoundForOthersCard />
             <InstanceAccountsCard />
           </>
         )}
@@ -102,7 +104,7 @@ export function SettingsView({ tab }: { tab?: string }) {
 }
 
 function Profile() {
-  const { user, refresh } = useSession();
+  const { boot, user, refresh } = useSession();
   const modules = useModules();
   const [form, setForm] = useState({ name: user.name, email: user.email });
   const [password, setPassword] = useState('');
@@ -182,6 +184,8 @@ function Profile() {
         />
       </SettingsCard>
       <JoinAnotherCard />
+      {/* The administrator founds one on the Organizations tab, for others too. */}
+      {boot.newOrgQuotaBytes !== undefined && user.role !== 'admin' && <FoundOwnCard />}
       <SettingsCard
         title={t('Leave the organization')}
         lead={t('You stop being one of its people: its projects, tokens and runners are no longer yours. Your account stays, and the issues you worked on keep your name. Without another organization you cannot sign in until one takes you in.')}
