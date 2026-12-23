@@ -17,7 +17,7 @@ import { translateServer } from './i18n/server.ts';
 import { whenIdle } from './lazy.tsx';
 import { loadModules, useModules, type NavEntry, type WebModule } from './modules.ts';
 import { Link, matchRoute, navigate, setParam, usePath, useSearchParams, type Params } from './router.tsx';
-import { ProjectProvider, SessionProvider, loadBootstrap, loadsAgain, startLive, stopLive, switchOrg, useLive, useProjectData, useRemote, useSession, useStored } from './session.tsx';
+import { ProjectProvider, SessionProvider, failsQuietly, loadBootstrap, startLive, stopLive, switchOrg, useLive, useProjectData, useRemote, useSession, useStored } from './session.tsx';
 import { useClaimedProject } from './shell.ts';
 import { ForgotView, InviteView, JoinView, LoginView, RegisterView, SetupView } from './views/auth.tsx';
 import { ConfirmView, LobbyView } from './views/lobby.tsx';
@@ -102,7 +102,7 @@ export function App() {
   // it (or takes that back), or the administrator suspends or restores it or one of its people, this
   // browser asks again instead of waiting for its next reload.
   const again = useRef<number | undefined>(undefined);
-  const refreshByItself = () => void refresh().catch(loadsAgain);
+  const refreshByItself = () => void refresh().catch(failsQuietly);
 
   useLive((event) => {
     if (event.kind.startsWith('project.') || event.kind === 'instance.modules' || event.kind === 'org.renamed' || event.kind === 'org.deletion' || event.kind === 'org.suspension' || event.kind === 'member.suspension') {

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type DependencyList, type ReactNode } from 'react';
 
-import { api, errorMessage, passing, setCsrf, setShownOrg, standing, tellOrgChanged, tellSessionEnded } from './api.ts';
+import { ApiError, ORG_CHANGED, api, errorMessage, passing, setCsrf, setShownOrg, standing, tellOrgChanged, tellSessionEnded } from './api.ts';
 import type { Bootstrap } from './bindings/Bootstrap.ts';
 import type { Project } from './bindings/Project.ts';
 import type { User } from './bindings/User.ts';
@@ -208,8 +208,20 @@ export function stopLive(): void {
   WAKING.forEach((name) => window.removeEventListener(name, live.wake));
 }
 
-/** Loading data again in the background failed: whether it will be asked for once more by itself. */
-export const loadsAgain = (error: unknown): boolean => passing(error) && live.again();
+/**
+ * Loading data again in the background failed: whether what is on screen can stay without a word of it.
+ * That is so while it will be asked for once more by itself, and when the page as a whole says
+ * what is wrong: the session is over, or acts in another organization.
+ */
+export function failsQuietly(error: unknown): boolean {
+  if (error instanceof ApiError && error.code === 'unauthorized') {
+    tellSessionEnded();
+
+    return true;
+  }
+
+  return (error instanceof ApiError && error.code === ORG_CHANGED) || (passing(error) && live.again());
+}
 
 /** Adds a listener that always calls the newest `handler`, while the component is mounted. */
 function useListener<A extends unknown[]>(listeners: Set<(...args: A) => void>, handler: (...args: A) => void): void {
@@ -299,7 +311,7 @@ export function useRemote<T>(load: () => Promise<T>, deps: DependencyList, live?
         setError(null);
       }
     } catch (caught) {
-      if (mine > settled.current && !(byItself && loadsAgain(caught) && there.current)) {
+      if (mine > settled.current && !(byItself && failsQuietly(caught) && there.current)) {
         setError(errorMessage(caught));
       }
     } finally {

@@ -66,6 +66,14 @@ is told from a server built from source in the middle of December 2026.
   what works differently without it.
 - **A guide to runners.** The Runners page tells you, an organization's owner and a member each which
   runner they can use, and gives the commands to start it.
+- **An open tab keeps up by itself.** After the server was restarted, or the network was gone, whatever
+  is on screen catches up without a reload; until now such a tab could go quiet for good. An issue's page
+  also follows its subtasks, linked issues and changes made to many issues at once. A description or a wiki
+  page somebody is reading is not replaced: a notification offers the newer version. What somebody is
+  typing stays, also when a save is refused.
+- **After an upgrade, open tabs offer to load the new version.** The page never reloads by itself. At the
+  bottom of Settings you can also ask everybody who has TeamHub open to reload. Tabs opened before this
+  version need one reload by hand.
 - **Explorations over MCP.** An AI agent connected to TeamHub over MCP reads the history of a project's
   explorations, with their findings, scenarios and files.
 
