@@ -131,9 +131,9 @@ the panel on the issue page. Polish in `web/pl.ts`, styles in `web/styles.css`.
   estimated", "due date estimated"). A span with only one end fades out towards the other
   and says which is missing. No dates at all: a quiet "Set dates" button in the row.
 - **Editing**, for people who may edit: drag a bar to move it, drag an end to change one
-  date (with a mouse or a pen: a finger scrolls the chart; snapping to days; the dates show
+  date (with a mouse: a finger or a pen scrolls the chart; snapping to days; the dates show
   while dragging). The new dates show at once; a refusal takes them back and says why. By
-  touch or keyboard: the row's menu has "Set dates…" (two date fields, "Clear") and "Clear dates";
+  touch, pen or keyboard: the row's menu has "Set dates…" (two date fields, "Clear") and "Clear dates";
   children have the same menu. In the dialog an estimate is a hint under the field, not its
   value, so saving does not turn an estimate into a plan; dragging an estimated bar does.
 - **Live**: the page reloads on `timeline.updated` and on the tracker's events that change
