@@ -19,6 +19,11 @@ is told from a server built from source in the middle of December 2026.
   `docker exec <container> team-hub backup`.
 - **The server says its version**: at the bottom of Settings, with this page beside it, in the log when
   it starts, and as `team-hub --version`.
+- **The first visit asks who the instance is for**: for your company, where people come in by invitation,
+  or open to others, where anybody may register. It also asks what your organization is called; until now
+  it started as "team-hub". You change both later in Settings. An instance that is set up already is not
+  asked, and scripts that call `POST /api/setup` work as before.
+  [What the form asks](https://github.com/jash90/team-hub#running-it).
 - **Copies of the database.** The server makes one every day and one before an upgrade changes the
   database, into `backups/` in the data directory. `team-hub backup` makes one whenever you want, also
   while the server runs, and lists what else a whole backup needs. Settings → Storage shows the newest

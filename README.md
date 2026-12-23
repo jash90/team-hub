@@ -95,8 +95,22 @@ cargo build --release
 Open <http://localhost:8080>. The first visit creates the administrator account, optionally
 with example projects, a team and a few weeks of history to look around in. The example data
 comes in English and in Polish: it is written in the language the setup form is shown in
-(the form follows the browser and has a switch). Over the API, `POST /api/setup` takes
-`"demo": true` and `"demoLanguage": "en"` or `"pl"`; without a language the data is Polish.
+(the form follows the browser and has a switch).
+
+The form also asks what your organization is called and who the instance is for: **for my company**
+(people come in by invitation, and a visitor sees the sign-in) or **open to others** (anybody may
+register and found an organization, and a visitor sees the page about team-hub). The answer is
+registration and nothing else: it is kept as the switch in Settings → Limits, where you change it
+later, and only when `TEAM_HUB_REGISTRATION` says otherwise. What a visitor sees follows it unless
+you set `TEAM_HUB_LANDING`. The name is changed in Settings → Organization.
+
+Over the API, `POST /api/setup` takes `"name"`, `"email"` and `"password"`, and optionally:
+
+- `"organization"`: the name of the organization, 1 to 80 characters; without it, `team-hub`;
+- `"openToOthers"`: `true` or `false`; without it, registration is what `TEAM_HUB_REGISTRATION` says;
+- `"demo": true`, for the example data, with `"demoLanguage": "en"` or `"pl"`; without a language the
+  data is Polish;
+- `"setupToken"`, when the server has a `TEAM_HUB_SETUP_TOKEN`.
 
 A new project starts empty or from a built-in template: a web application or a mobile app
 (Scrum), support and maintenance or marketing campaigns (Kanban). A template brings its issue
@@ -306,8 +320,9 @@ the password signs the person out everywhere and revokes their API tokens.
 
 ### Signing up
 
-Where the operator has switched registration on (`TEAM_HUB_REGISTRATION=on`), anybody creates an
-account at `/register`. The account belongs to no organization, not even the first one: its
+Where registration is open (the switch in Settings → Limits is on, or `TEAM_HUB_REGISTRATION=on` and
+nobody has changed that, there or at the setup), anybody creates an account at `/register`. The
+account belongs to no organization, not even the first one: its
 session reaches the start screen, its own profile, its requests to join and signing out, and every
 other request answers `403 no_organization`. From there the person either founds an organization
 (`POST /api/orgs`), becomes its owner and finds it empty, with no example data, or asks to join one

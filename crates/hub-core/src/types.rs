@@ -1094,6 +1094,12 @@ pub struct Bootstrap {
     /// of a server from before there was such a token.
     #[serde(default)]
     pub setup_token_required: bool,
+    /// Whether a visitor sees the page about team-hub at `/` once the instance is set up, for the
+    /// setup form to say. Absent where that follows registration, on an instance that is set up,
+    /// and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub landing_shown: Option<bool>,
     /// Anybody may create an account (`/register`). Absent from the answer of an older server.
     #[serde(default)]
     pub registration_open: bool,

@@ -26,7 +26,7 @@ use axum::Router;
 use hub_app::auth::MaybeUser;
 use hub_app::config::LandingPage;
 use hub_app::services::{limits, users};
-use hub_app::{ApiError, App};
+use hub_app::{ApiError, App, Config};
 use tower_http::services::ServeDir;
 
 /// The folder the pages' pictures, fonts, stylesheet and script are in, and the address
@@ -46,11 +46,25 @@ pub fn directory(app: &App) -> Option<PathBuf> {
 
     let directory = app.config.landing_dir.clone();
 
-    if directory.join("index.html").is_file() {
+    if is_there(&app.config) {
         Some(directory)
     } else {
         tracing::info!("no landing page in {}: visitors get the sign-in right away", directory.display());
         None
+    }
+}
+
+/// The image always has the page; a server started from another folder may not.
+fn is_there(config: &Config) -> bool {
+    config.landing_dir.join("index.html").is_file()
+}
+
+/// Whether a visitor sees the page, where registration has no say in it: the operator said always or
+/// never, or the page is not there. `None` where it shows while registration is open.
+pub fn whatever_registration(config: &Config) -> Option<bool> {
+    match config.landing {
+        LandingPage::WhileRegistrationOpen if is_there(config) => None,
+        landing => Some(landing == LandingPage::Always && is_there(config)),
     }
 }
 

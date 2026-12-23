@@ -1,5 +1,6 @@
-// Signing up (TEAM-64): what the sign-up page, the page of a link to join, the lobby of an account
-// in no organization and the form that adds people show and send in each state (`src/signup.ts`,
+// The first setup of an instance: what it is called and whom it is for (TEAM-187). Signing up
+// (TEAM-64): what the sign-up page, the page of a link to join, the lobby of an account in no
+// organization and the form that adds people show and send in each state (`src/signup.ts`,
 // `src/views/auth.tsx`, `src/views/lobby.tsx`); and the way to a new password from the pages that
 // sign somebody in.
 import assert from 'node:assert/strict';
@@ -18,7 +19,7 @@ Object.assign((globalThis as unknown as { window: object }).window, {
 });
 
 const { addPersonMode, invitationStep, joinCode, lobbyScreen, registration, signedOutJoin, signUpStep } = await import('../src/signup.ts');
-const { ForgotView, JoinView, LoginView, RegisterView } = await import('../src/views/auth.tsx');
+const { Audience, ForgotView, JoinView, LoginView, RegisterView, SetupView } = await import('../src/views/auth.tsx');
 const { ConfirmedNote, ConfirmView, LobbyView } = await import('../src/views/lobby.tsx');
 const { pl } = await import('../src/i18n/pl.ts');
 
@@ -82,6 +83,37 @@ test('a link an owner handed over asks whether the person has an account, and an
   assert.equal(invitationStep({ needsPassword: true, handedOver: false }, false, null), 'password');
   assert.equal(invitationStep({ needsPassword: false, handedOver: false }, false, null), 'sign-in');
   assert.equal(invitationStep({ needsPassword: false, handedOver: false }, true, null), 'sign-in', 'the account it is for joins');
+});
+
+test('the setup page needs a name for the organization and an answer to whom the instance is for, and chooses none', () => {
+  const html = render(h(SetupView, { onDone: nothing, tokenRequired: false }));
+
+  assert.match(html, /<input[^>]*required=""[^>]*autoComplete="organization"/);
+  assert.equal((html.match(/type="radio"[^>]*required=""/g) ?? []).length, 2);
+  assert.doesNotMatch(html, /type="radio"[^>]*checked/);
+  assert.doesNotMatch(html, /Setup token/);
+  assert.match(html, /Settings → Organization/);
+  assert.match(html, /Settings → Limits/);
+  assert.match(render(h(SetupView, { onDone: nothing, tokenRequired: true })), /Setup token/);
+});
+
+test('each answer says what a visitor sees, also where the server has decided that whatever the answer', () => {
+  const company = /For my company.*A visitor sees (the [^.]+)\..*Open to others.*A visitor sees (the [^.]+)\./;
+  const seen = (landingShown?: boolean) => company.exec(render(h(Audience, { open: null, landingShown, onChange: () => undefined })))?.slice(1);
+
+  assert.deepEqual(seen(), ['the sign-in page', 'the page about TeamHub'], 'the page follows registration');
+  assert.deepEqual(seen(true), ['the page about TeamHub', 'the page about TeamHub'], 'TEAM_HUB_LANDING=on');
+  assert.deepEqual(seen(false), ['the sign-in page', 'the sign-in page'], 'TEAM_HUB_LANDING=off, or no page there');
+});
+
+test('only opening the instance to others tells what it needs first', () => {
+  const chosen = (open: boolean | null) => render(h(Audience, { open, onChange: () => undefined }));
+
+  assert.match(chosen(true), /Registration opens as soon as you finish here/);
+  assert.match(chosen(true), /href="https:\/\/github\.com\/jash90\/team-hub\/blob\/main\/docs\/self-hosting\.md#/);
+  for (const open of [null, false]) {
+    assert.doesNotMatch(chosen(open), /Registration opens|self-hosting/);
+  }
 });
 
 test('the sign-up page offers founding an organization or joining one', () => {

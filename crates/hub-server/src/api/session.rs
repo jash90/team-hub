@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::shared::{Reply, OK};
+use crate::landing;
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -66,6 +67,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
             Ok(Bootstrap {
                 setup_required,
                 setup_token_required: setup_required && app.config.setup_token.is_some(),
+                landing_shown: if setup_required { landing::whatever_registration(&app.config) } else { None },
                 registration_open: limits::registration(connection, &app.config)? && !setup_required,
                 mail_ready: mail::ready(connection)?,
                 legal: Legal {
@@ -110,6 +112,13 @@ struct SetupRequest {
     demo_language: Option<String>,
     #[serde(default, rename = "setupToken")]
     setup_token: String,
+    /// The name of the first organization; without it, the one every instance starts with stays.
+    #[serde(default)]
+    organization: Option<String>,
+    /// Whom the instance is for: others too, who may register, or only the people somebody lets in.
+    /// Without it, registration is what the environment says.
+    #[serde(default, rename = "openToOthers")]
+    open_to_others: Option<bool>,
 }
 
 /// The language the example data is written in. A request that does not say gets Polish,
@@ -122,7 +131,9 @@ fn demo_language(code: Option<&str>) -> ApiResult<DemoLanguage> {
 }
 
 /// Creates the first account: the administrator of the instance, and the owner of its first
-/// organization. Works exactly once.
+/// organization, which it may name. It may also say whether the instance is open to others, which
+/// is kept as the registration of Settings → Limits (`limits::answer_registration`). Works exactly
+/// once, and a refusal keeps nothing of the request.
 async fn setup(State(app): State<App>, Json(request): Json<SetupRequest>) -> ApiResult<Response> {
     let language = demo_language(request.demo_language.as_deref())?;
     let (user, session) = app
@@ -135,6 +146,14 @@ async fn setup(State(app): State<App>, Json(request): Json<SetupRequest>) -> Api
                 // Compared by digest, so that the time it takes says nothing about the token.
                 if app.config.setup_token.as_deref().is_some_and(|wanted| auth::digest(wanted) != auth::digest(request.setup_token.trim())) {
                     return Err(ApiError::forbidden("The setup token is not right"));
+                }
+
+                if let Some(name) = &request.organization {
+                    orgs::name_first(tx, name)?;
+                }
+
+                if let Some(open) = request.open_to_others {
+                    limits::answer_registration(tx, &app.config, open)?;
                 }
 
                 let new = NewUser {

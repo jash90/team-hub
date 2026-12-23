@@ -90,6 +90,15 @@ pub fn rename(tx: &Tx, org_id: Id, name: &str) -> ApiResult<Organization> {
     organization(tx, org_id)
 }
 
+/// The name whoever sets the instance up gives its first organization, in the place of the one every
+/// instance starts with: nobody was there to hear of another, so no event and no entry in the audit
+/// log tells of it, unlike [`rename`].
+pub fn name_first(connection: &Connection, name: &str) -> ApiResult<()> {
+    connection.execute("UPDATE organization SET name = ?1 WHERE id = ?2", (clean_name(name)?, FIRST_ORG))?;
+
+    Ok(())
+}
+
 /// An organization's name as typed: trimmed, 1 to `LONGEST_NAME` characters.
 pub fn clean_name(name: &str) -> ApiResult<&str> {
     let name = name.trim();

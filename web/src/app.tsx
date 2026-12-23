@@ -121,7 +121,7 @@ export function App() {
   if (boot.setupRequired) {
     return (
       <>
-        <SetupView onDone={refresh} tokenRequired={boot.setupTokenRequired} />
+        <SetupView onDone={refresh} tokenRequired={boot.setupTokenRequired} landingShown={boot.landingShown} />
         <Toaster />
       </>
     );

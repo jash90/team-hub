@@ -180,19 +180,17 @@ async fn the_polish_page_its_files_and_robots_are_for_anyone() {
 
 #[tokio::test]
 async fn an_instance_without_the_page_shows_the_sign_in_right_away() {
-    for (router, root) in [instance(false), {
-        // Switched on, but the folder is not there: the same as switched off.
-        let (_, root) = instance(true);
+    // Switched on, or following registration, but the folder is not there: the same as switched off.
+    let without_folder = |landing| {
+        let (config, root) = config(landing, true);
         std::fs::remove_dir_all(root.join("landing")).unwrap();
 
-        let mut config = Config::for_tests(root.join("data2"));
-        config.web_dir = root.join("web");
-        config.landing = LandingPage::Always;
-        config.landing_dir = root.join("landing");
-
         (start(config), root)
-    }] {
+    };
+
+    for (router, root) in [instance(false), without_folder(LandingPage::Always), without_folder(LandingPage::WhileRegistrationOpen)] {
         let mut owner = Client::new(router.clone());
+        assert_eq!(owner.get("/api/bootstrap").await["landingShown"], false, "the setup form promises no page");
         set_up(&mut owner).await;
 
         let visitor = Client::new(router);
@@ -238,12 +236,15 @@ async fn the_page_shows_while_anybody_may_register_unless_the_operator_says_alwa
         (Some("off"), false, APPLICATION),
     ] {
         let (router, _) = instance_with(landing_page(word).unwrap(), registration);
-        let visitor = Client::new(router.clone());
+        let mut visitor = Client::new(router.clone());
 
         // Nobody has set the instance up: its setup form is at both addresses, whatever the operator says.
+        // The form says what a visitor will see, so it is told where registration has no say in that.
         assert_eq!([open(&visitor, "/").await.body, open(&visitor, "/pl/").await.body], APPLICATION, "{word:?}, registration: {registration}");
+        assert_eq!(visitor.get("/api/bootstrap").await["landingShown"], json!(word.map(|word| word == "on")), "{word:?}");
 
         set_up(&mut Client::new(router)).await;
+        assert!(visitor.get("/api/bootstrap").await["landingShown"].is_null(), "only the setup form asks");
 
         assert_eq!([open(&visitor, "/").await.body, open(&visitor, "/pl/").await.body], expected, "{word:?}, registration: {registration}");
     }
@@ -344,13 +345,17 @@ async fn the_repositorys_own_pages_offer_an_account_in_two_places() {
     }
 }
 
-/// One program for both ways of running it (TEAM-170), with nothing said of the page: an instance
-/// open to strangers, and a company's own.
+/// One program for both ways of running it (TEAM-170), told apart by one answer at the first setup
+/// (TEAM-187): an instance open to strangers, and a company's own. Nothing is said of the page, and
+/// each environment says the opposite of the answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_open_instance_welcomes_strangers_and_a_companys_own_opens_on_its_sign_in() {
-    let (open_config, _) = config(LandingPage::WhileRegistrationOpen, true);
+    let answers = |organization: &str, open: bool| {
+        json!({ "name": "Ada", "email": "ada@example.com", "password": "correct horse battery", "organization": organization, "openToOthers": open })
+    };
+    let (open_config, _) = config(LandingPage::WhileRegistrationOpen, false);
     let open_to_all = start(open_config);
-    set_up(&mut Client::new(open_to_all.clone())).await;
+    Client::new(open_to_all.clone()).post("/api/setup", answers("Ada and friends", true)).await;
 
     let mut stranger = Client::new(open_to_all);
     assert_eq!(fronts(&stranger).await, PAGE);
@@ -362,12 +367,12 @@ async fn an_open_instance_welcomes_strangers_and_a_companys_own_opens_on_its_sig
     assert_eq!(open(&stranger, "/").await.body, "the application");
 
     let (resend, url) = Resend::start();
-    let (mut company_config, _) = config(LandingPage::WhileRegistrationOpen, false);
+    let (mut company_config, _) = config(LandingPage::WhileRegistrationOpen, true);
     company_config.resend_url = url;
     company_config.base_url = "https://hub.example/".to_string();
     let company = start(company_config);
     let mut owner = Client::new(company.clone());
-    set_up(&mut owner).await;
+    owner.post("/api/setup", answers("The company", false)).await;
 
     let mut guest = Client::new(company);
     assert_eq!(fronts(&guest).await, APPLICATION);
@@ -382,8 +387,15 @@ async fn an_open_instance_welcomes_strangers_and_a_companys_own_opens_on_its_sig
     let token = mail.split("https://hub.example/invite#").nth(1).unwrap().lines().next().unwrap();
     assert_eq!(open(&guest, "/invite").await.body, "the application");
     guest.post("/api/invitations/accept", json!({ "token": token, "password": "long enough" })).await;
-    assert_eq!(guest.get("/api/bootstrap").await["user"]["name"], "Anna");
+    let bootstrap = guest.get("/api/bootstrap").await;
+    assert_eq!((&bootstrap["org"]["name"], &bootstrap["user"]["name"]), (&json!("The company"), &json!("Anna")), "{bootstrap}");
     assert_eq!(open(&guest, "/").await.body, "the application");
+
+    // Another organization is founded by the administrator alone.
+    let another = json!({ "name": "Marketing" });
+    assert_eq!(guest.refused(Method::POST, "/api/orgs", Some(another.clone())).await, StatusCode::FORBIDDEN);
+    owner.post("/api/orgs", another).await;
+    assert_eq!(owner.get("/api/bootstrap").await["orgs"].as_array().unwrap().len(), 2);
 }
 
 /// The application's page is checked with the server on every load, so that a browser never shows
