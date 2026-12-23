@@ -303,8 +303,8 @@ fn a_gap_is_found_however_it_is_written() {
     );
 }
 
-/// The texts of teamhub.pl are a draft while this fails, which it is meant to: each gap waits for
-/// something only the owner knows or a lawyer decides. It passes once nothing is left to fill in.
+/// The texts of teamhub.pl are published as they are, so a change to them may leave no gap and no
+/// highlight behind: a failure here is a mistake to correct, not something to wait out.
 #[test]
 fn the_texts_of_teamhub_pl_have_nothing_left_to_fill_in() {
     let mut missing = Vec::new();
@@ -314,12 +314,11 @@ fn the_texts_of_teamhub_pl_have_nothing_left_to_fill_in() {
         missing.extend(gaps(&text).into_iter().map(|gap| format!("{name}: {gap}")));
     }
 
-    assert!(missing.is_empty(), "legal/teamhub.pl is a draft, not to be published: {} gaps to fill in\n{}", missing.len(), missing.join("\n"));
+    assert!(missing.is_empty(), "legal/teamhub.pl is not to be published like this: {} gaps to fill in\n{}", missing.len(), missing.join("\n"));
 }
 
-/// Apart from what is still to be filled in, the texts of teamhub.pl are ready to be served: whole
-/// pages that need nothing the policy forbids, link only to what is there, and say in each language
-/// which one is binding.
+/// The texts of teamhub.pl are ready to be served: whole pages that need nothing the policy forbids,
+/// link only to what is there, and say in each language which one is binding.
 #[tokio::test]
 async fn the_texts_of_teamhub_pl_show_as_they_are_under_the_policy() {
     let (_, router) = start(config(LegalTexts::read(Path::new(TEAMHUB_PL)).unwrap()));
