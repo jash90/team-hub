@@ -275,7 +275,10 @@ every page waits for: keep a heavy part that only one page needs behind `lazyVie
   resolves from a module folder, so no extra packages: charts are hand-drawn SVG.
   - `@/api.ts`: `api.get/post/patch/put/del/upload`, `query()`, `errorMessage()`.
   - `@/session.tsx`: `useSession()` (user, people, `moduleEnabled`), `useRemote(load, deps, live?)`
-    (data that reloads when the server announces a change the predicate accepts),
+    (data that reloads when the server announces a change the predicate accepts, and when changes
+    may have been missed; give `live` to whatever should not go stale in an open tab). Such a reload
+    comes at any time: a form filled from the data keeps what somebody typed, and a long text is
+    held with `useHeld` from `@/held.ts` until they ask for the newer version,
     `useProject()` inside project pages, `useStored()` for per-browser interface state.
   - `@/shell.ts`: `useShellProject(key)`, for a page outside `/p/:key/…` that belongs to a
     project all the same (a knowledge-base space bound to one): the shell then shows that

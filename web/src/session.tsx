@@ -1,12 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type DependencyList, type ReactNode } from 'react';
 
-import { api, errorMessage, setCsrf, setShownOrg } from './api.ts';
+import { ApiError, ORG_CHANGED, api, errorMessage, passing, setCsrf, setShownOrg, standing, tellOrgChanged, tellSessionEnded } from './api.ts';
 import type { Bootstrap } from './bindings/Bootstrap.ts';
 import type { Project } from './bindings/Project.ts';
 import type { User } from './bindings/User.ts';
 import { currentLanguage, t } from './i18n/index.ts';
 import { setLegal } from './legal.ts';
 import { onSite } from './links.ts';
+import { createLive } from './live.ts';
 
 export type LiveEvent = {
   id: number;
@@ -103,20 +104,38 @@ export function SessionProvider({ boot, refresh, children }: { boot: Bootstrap; 
   return <SessionContext.Provider value={session}>{children}</SessionContext.Provider>;
 }
 
-/** The CSRF token of the session the page was loaded for. */
+/** The CSRF token of the session the page was loaded for, and whose session it is. */
 let loadedCsrf: string | null = null;
+let loadedUser: number | null = null;
 
-export async function loadBootstrap(): Promise<Bootstrap> {
+/**
+ * What the page starts from. With `stay` it is loaded again behind a page somebody works in, who may
+ * have typed something: then nothing takes them off it (TEAM-195). When the session is over or
+ * another person's, they are told, and the answer is `null`: the page keeps what it has. When they
+ * have only signed in again, the page goes on with the new session's token.
+ */
+export async function loadBootstrap(stay = false): Promise<Bootstrap | null> {
   const boot = await api.get<Bootstrap>('/api/bootstrap');
 
-  // The session got another token: it was moved to another organization, whose projects may
-  // have the same keys as the one this page shows. The whole page, its live stream too, starts
-  // again there.
-  if (loadedCsrf !== null && boot.csrf !== null && boot.csrf !== loadedCsrf) {
+  if (stay && loadedUser !== null) {
+    if (boot.user?.id !== loadedUser) {
+      if (!boot.user) {
+        live.doubt();
+      }
+
+      tellSessionEnded();
+
+      return null;
+    }
+  } else if (loadedCsrf !== null && boot.csrf !== null && boot.csrf !== loadedCsrf) {
+    // The session got another token: it was moved to another organization, whose projects may
+    // have the same keys as the one this page shows. The whole page, its live stream too, starts
+    // again there.
     window.location.assign('/');
   }
 
   loadedCsrf = boot.csrf;
+  loadedUser = boot.user?.id ?? null;
   setCsrf(boot.csrf);
   setShownOrg(boot.org?.id ?? null);
   setLegal(boot.legal);
@@ -139,45 +158,107 @@ export async function switchOrg(orgId: number, to = '/'): Promise<void> {
 // ---------- live changes ----------
 
 const liveListeners = new Set<(event: LiveEvent) => void>();
-let source: EventSource | null = null;
+const missedListeners = new Set<() => void>();
+const reloadListeners = new Set<() => void>();
+
+const live = createLive(
+  {
+    open: () => new EventSource('/api/stream'),
+    standing,
+    now: () => Date.now(),
+    random: Math.random,
+    later: (work, ms) => {
+      const timer = window.setTimeout(work, ms);
+
+      return () => window.clearTimeout(timer);
+    },
+  },
+  {
+    change: (data) => {
+      try {
+        const event = JSON.parse(data) as LiveEvent;
+
+        for (const listener of liveListeners) {
+          listener(event);
+        }
+      } catch {
+        // A malformed event is skipped; the next one is independent of it.
+      }
+    },
+    missed: () => missedListeners.forEach((listener) => listener()),
+    reload: () => reloadListeners.forEach((listener) => listener()),
+    refused: (why) => (why === 'moved' ? tellOrgChanged() : tellSessionEnded()),
+  },
+);
+
+/** What tells that a tab, or the window the desktop app keeps the tracker in, may have slept. */
+const WAKING = ['pageshow', 'online', 'focus'] as const;
+
+function shownAgain(): void {
+  if (document.visibilityState === 'visible') {
+    live.wake();
+  }
+}
 
 export function startLive(): void {
-  if (source) {
-    return;
-  }
-
-  source = new EventSource('/api/stream');
-  source.addEventListener('change', (message) => {
-    try {
-      const event = JSON.parse((message as MessageEvent<string>).data) as LiveEvent;
-
-      for (const listener of liveListeners) {
-        listener(event);
-      }
-    } catch {
-      // A malformed event is skipped; the next one is independent of it.
-    }
-  });
+  live.start();
+  document.addEventListener('visibilitychange', shownAgain);
+  WAKING.forEach((name) => window.addEventListener(name, live.wake));
 }
 
 export function stopLive(): void {
-  source?.close();
-  source = null;
+  live.stop();
+  document.removeEventListener('visibilitychange', shownAgain);
+  WAKING.forEach((name) => window.removeEventListener(name, live.wake));
 }
 
-/** Calls `handler` for every change announced by the server while the component is mounted. */
-export function useLive(handler: (event: LiveEvent) => void): void {
+/**
+ * Loading data again in the background failed: whether what is on screen can stay without a word of it.
+ * That is so while it will be asked for once more by itself, and when the page as a whole says
+ * what is wrong: the session is over, or acts in another organization.
+ */
+export function failsQuietly(error: unknown): boolean {
+  if (error instanceof ApiError && error.code === 'unauthorized') {
+    // The connection finds that out as well, and comes back once they have signed in again.
+    live.doubt();
+    tellSessionEnded();
+
+    return true;
+  }
+
+  return (error instanceof ApiError && error.code === ORG_CHANGED) || (passing(error) && live.again());
+}
+
+/** Adds a listener that always calls the newest `handler`, while the component is mounted. */
+function useListener<A extends unknown[]>(listeners: Set<(...args: A) => void>, handler: (...args: A) => void): void {
   const latest = useRef(handler);
   latest.current = handler;
 
   useEffect(() => {
-    const listener = (event: LiveEvent) => latest.current(event);
-    liveListeners.add(listener);
+    const listener = (...args: A) => latest.current(...args);
+    listeners.add(listener);
 
     return () => {
-      liveListeners.delete(listener);
+      listeners.delete(listener);
     };
-  }, []);
+  }, [listeners]);
+}
+
+const nothing = () => undefined;
+
+/**
+ * Calls `handler` for every change announced by the server while the component is mounted, and
+ * `missed` when changes may have gone by unheard: the connection was away, or could not keep up. Data
+ * loaded with `useRemote` and a predicate needs no `missed` of its own.
+ */
+export function useLive(handler: (event: LiveEvent) => void, missed: () => void = nothing): void {
+  useListener(liveListeners, handler);
+  useListener(missedListeners, missed);
+}
+
+/** Calls `handler` when the administrator of the instance asks everybody to load the page again. */
+export function useReloadRequest(handler: () => void): void {
+  useListener(reloadListeners, handler);
 }
 
 /**
@@ -202,39 +283,56 @@ export type Remote<T> = {
 
 /**
  * Loads data and keeps it while it reloads. With `live`, it reloads (debounced) when the
- * server announces a change the predicate accepts.
+ * server announces a change the predicate accepts, and when changes may have been missed, unless
+ * `catchesUp` says that this data needs none of that now.
+ *
+ * What loads again by itself and fails in passing (the server restarts) leaves the data on screen as
+ * it is, without an error, for as long as it will be asked for again.
  */
-export function useRemote<T>(load: () => Promise<T>, deps: DependencyList, live?: (event: LiveEvent) => boolean): Remote<T> {
+export function useRemote<T>(load: () => Promise<T>, deps: DependencyList, live?: (event: LiveEvent) => boolean, catchesUp?: () => boolean): Remote<T> {
   const [data, setData] = useState<T | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const generation = useRef(0);
+  // Loads are numbered as they start. An answer counts unless one of a later load is on screen
+  // already, so that a load that fails does not take an earlier one's good answer with it.
+  const started = useRef(0);
+  const settled = useRef(0);
+  const running = useRef(false);
+  const there = useRef(false);
   const loader = useRef(load);
   loader.current = load;
 
-  const reload = useCallback(async () => {
-    const mine = ++generation.current;
+  const run = useCallback(async (byItself: boolean) => {
+    const mine = ++started.current;
+    running.current = true;
     setLoading(true);
 
     try {
       const loaded = await loader.current();
 
-      if (mine === generation.current) {
+      if (mine > settled.current) {
+        settled.current = mine;
+        there.current = true;
         setData(loaded);
         setError(null);
       }
     } catch (caught) {
-      if (mine === generation.current) {
+      if (mine > settled.current && !(byItself && failsQuietly(caught) && there.current)) {
         setError(errorMessage(caught));
       }
     } finally {
-      if (mine === generation.current) {
+      if (mine === started.current) {
+        running.current = false;
         setLoading(false);
       }
     }
   }, []);
+  const reload = useCallback(() => run(false), [run]);
 
   useEffect(() => {
+    // Whatever is still on its way was asked for something else.
+    settled.current = started.current;
+    there.current = false;
     setData(undefined);
     setError(null);
     void reload();
@@ -246,18 +344,43 @@ export function useRemote<T>(load: () => Promise<T>, deps: DependencyList, live?
   const accepts = useRef(live);
   accepts.current = live;
 
-  useLive((event) => {
-    if (!accepts.current?.(event)) {
-      return;
-    }
-
+  const soon = useCallback(() => {
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void reload(), 200);
-  });
+    timer.current = window.setTimeout(() => void run(true), 200);
+  }, [run]);
+
+  useLive(
+    (event) => {
+      if (accepts.current?.(event)) {
+        soon();
+      }
+    },
+    () => {
+      if (accepts.current && (catchesUp?.() ?? true)) {
+        soon();
+      }
+    },
+  );
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
-  return { data, error, loading, reload, set: setData };
+  const set = useCallback(
+    (next: T) => {
+      // An answer still on its way is older than this; what it would have brought is asked for anew.
+      if (running.current) {
+        soon();
+      }
+
+      settled.current = started.current;
+      running.current = false;
+      there.current = true;
+      setData(next);
+      setLoading(false);
+    },
+    [soon],
+  );
+
+  return { data, error, loading, reload, set };
 }
 
 // ---------- the current project ----------

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type DragEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 
 import { api } from '@/api.ts';
 import type { WikiSpace } from '@/bindings/WikiSpace.ts';
@@ -234,6 +234,14 @@ export function SpaceView({ spaceKey, pageId, mode }: { spaceKey: string; pageId
   const titles = useMemo(() => titleIndex(tree.data ?? []), [tree.data]);
   const spaceKeys = useMemo(() => new Set((spaces.data ?? []).map((candidate) => candidate.key)), [spaces.data]);
 
+  // An address without a page shows the first one of the tree. It goes on showing it while the page is
+  // there, though another may come first meanwhile: somebody reads it (TEAM-195).
+  const first = useRef<{ key: string; id: number } | null>(null);
+
+  if (first.current?.key !== key || !nodes.some((node) => node.id === first.current?.id)) {
+    first.current = nodes[0] ? { key, id: nodes[0].id } : null;
+  }
+
   // A space bound to a project is part of it: the shell shows that project's navigation.
   useShellProject(space.data?.projectKey);
 
@@ -252,7 +260,7 @@ export function SpaceView({ spaceKey, pageId, mode }: { spaceKey: string; pageId
     return <SpaceSkeleton treeHidden={treeHidden} />;
   }
 
-  const current = pageId ?? nodes[0]?.id ?? null;
+  const current = pageId ?? first.current?.id ?? null;
   const data = space.data;
 
   return (

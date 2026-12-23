@@ -15,7 +15,7 @@ use http_body_util::BodyExt;
 use hub_app::config::{landing_page, LandingPage};
 use hub_app::{App, Config};
 use hub_server::build_router;
-use serde_json::json;
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -444,6 +444,40 @@ async fn the_applications_page_is_revalidated_every_time_and_its_built_files_are
     let mut owner = Client::new(router);
     set_up(&mut owner).await;
     assert_eq!(open(&owner, "/").await.cache, "no-store");
+}
+
+/// A browser that kept the page with its date would be told `304` by a server gone back to an older
+/// version, whose file is older, and would keep the newer page however often it is loaded (TEAM-195).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_applications_page_is_sent_without_a_date_and_its_built_files_with_one() {
+    let (router, root) = instance(false);
+    std::fs::write(root.join("web").join("assets").join("index-AbC123.js"), "console.log(1)").unwrap();
+
+    for (path, dated) in [("/issue/WEB-1", false), ("/index.html", false), ("/", false), ("/assets/index-AbC123.js", true)] {
+        let request = Request::builder().uri(path).body(Body::empty()).unwrap();
+        let response = router.clone().oneshot(request).await.expect("the router answers");
+        assert_eq!((response.status(), response.headers().contains_key(header::LAST_MODIFIED)), (StatusCode::OK, dated), "{path}");
+    }
+}
+
+/// The bootstrap names the build its page names, read anew each time, so that a tab loaded from
+/// another one can say so (TEAM-195).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bootstrap_says_which_build_of_the_interface_is_served() {
+    let (router, root) = instance(false);
+    let page = root.join("web").join("index.html");
+    let mut client = Client::new(router);
+    let build = |answer: Value| answer.get("webBuild").cloned();
+
+    assert_eq!(build(client.get("/api/bootstrap").await), None, "a page that names none");
+
+    for id in ["0a1b2c", "3d4e5f"] {
+        std::fs::write(&page, format!(r#"<!doctype html><head><title>TeamHub</title><meta name="team-hub-build" content="{id}"></head>"#)).unwrap();
+        assert_eq!(build(client.get("/api/bootstrap").await), Some(json!(id)));
+    }
+
+    std::fs::remove_file(page).unwrap();
+    assert_eq!(build(client.get("/api/bootstrap").await), None, "a server without the built interface");
 }
 
 /// The status and `Cache-Control` of `path` asked for with `If-Modified-Since` a day from now, as

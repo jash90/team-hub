@@ -1122,6 +1122,12 @@ pub struct Bootstrap {
     pub projects: Vec<ProjectSummary>,
     pub modules: Vec<ModuleInfo>,
     pub version: String,
+    /// The build of the web interface the server serves, as its page names itself (TEAM-195): a tab
+    /// loaded from another one offers to load again. Absent where the page names none, and from an
+    /// older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub web_build: Option<String>,
     pub unread_notifications: i64,
     /// The organization the session acts in. Absent when signed out, and from an older server.
     #[serde(default)]

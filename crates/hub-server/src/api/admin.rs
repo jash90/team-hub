@@ -3,7 +3,8 @@
 //! (`services::limits`): the instance's own, and for each organization its AI and the modules
 //! switched off for it; and suspending an organization (`services::suspension`, TEAM-178) or an
 //! account (`services::accounts`, TEAM-181) and restoring it, and deleting the account of somebody who
-//! cannot sign in to do it (`services::account_deletion`, TEAM-184). The administrator limits an
+//! cannot sign in to do it (`services::account_deletion`, TEAM-184); and asking everybody to load the
+//! page again (TEAM-195). The administrator limits an
 //! organization from here, never from inside it: these routes show its AI without any key, the names
 //! and addresses of its owners and how many people it has, and nothing of its projects, issues or
 //! pages.
@@ -19,13 +20,14 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use hub_app::auth::EvenFrozen;
 use hub_app::db::query_all;
-use hub_app::services::{account_deletion, accounts, limits, storage, suspension};
-use hub_app::{ApiError, ApiResult, App, AuthUser};
+use hub_app::services::{account_deletion, accounts, audit, limits, storage, suspension};
+use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::{Id, InstanceAccount, InstanceLimits, InstanceOrganization, InstanceStorage, OrgAiLimits, OrgLimits, OrgStorage};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::shared::Reply;
+use super::stream::RELOAD;
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -38,6 +40,7 @@ pub fn routes() -> Router<App> {
         .route("/admin/organizations", get(organizations))
         .route("/admin/organizations/{id}/suspend", post(suspend))
         .route("/admin/organizations/{id}/restore", post(restore))
+        .route("/admin/reload", post(ask_to_reload))
         .route("/admin/orgs", get(instance_storage))
         .route("/admin/orgs/{id}/quota", put(set_quota))
         .route("/admin/limits", get(instance_limits).put(set_instance_limits))
@@ -253,4 +256,20 @@ async fn set_module(State(app): State<App>, user: AuthUser, Path(id): Path<Strin
     .await?;
 
     Ok(Json(json!({ "modules": app.module_infos() })))
+}
+
+/// Asks everybody who has the web interface open, in every organization, to load the page again
+/// (TEAM-195). Said once: a tab that is not connected at that moment does not hear it. It is one event,
+/// which the live stream passes to all of them: one for each would push the first out of the stream on an
+/// instance with many. Written as the instance, for nobody is told which account asked.
+async fn ask_to_reload(State(app): State<App>, EvenFrozen(user): EvenFrozen) -> Reply<Value> {
+    user.require_operator()?;
+
+    if user.via_token {
+        return Err(ApiError::forbidden("Everybody is asked to reload the page from the browser, not with an API token"));
+    }
+
+    app.run(move |app| app.write(Actor::system(audit::INSTANCE), |tx| tx.emit_in(user.org, RELOAD, None, json!({})))).await?;
+
+    Ok(Json(json!({ "ok": true })))
 }

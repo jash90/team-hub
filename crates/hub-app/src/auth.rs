@@ -580,7 +580,8 @@ impl FromRequestParts<App> for AuthUser {
 ///
 /// Of a suspended organization also what its owners keep, an archive of its data and asking for its
 /// deletion (each refuses itself what a pending deletion does not allow); and, for the instance's
-/// administrator whose session acts in the very organization, suspending and restoring one.
+/// administrator whose session acts in the very organization, suspending and restoring one, and
+/// asking everybody to load the page again, which is nothing of any organization's.
 ///
 /// And what is the person's own rather than the organization's: setting and removing their
 /// personal keys, their mail preferences, marking their notifications read, declining a desktop

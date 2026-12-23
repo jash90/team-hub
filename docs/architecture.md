@@ -90,6 +90,29 @@ commit the events go to the enabled modules (`on_event`) and to the live stream
 (`GET /api/stream`, server-sent events), which the interface uses to refresh what is on
 screen. A person only receives events of projects they may see.
 
+A tab left open keeps up by itself (TEAM-195, `web/src/live.ts`). Beside `change` the stream has three
+messages for the page, with no JSON in them, so that desktop apps and runners skip them:
+
+- `alive`, at first and every 15 seconds while nothing changes. A page that has heard one and then nothing for 45
+  seconds takes the connection for dead.
+- `gap`, when the listener could not keep up and lost events. The stream keeps 256 for whoever is
+  behind, those of all organizations together, so a large change of one can cost another its own.
+- `reload`, when the administrator asks everybody to load the page again (`POST /api/admin/reload`, the
+  button beside the version in Settings). Said once: a tab that is away does not hear it.
+
+After an error the page closes the stream and comes back in growing, partly random pauses of up to
+30 seconds. First it asks `GET /api/org` how its session stands, because an `EventSource` does not say
+why it was refused: it goes on through a proxy's 502 and stops when the server says that nobody is
+signed in or that the session acts in another organization. Back again, or after a `gap`, everything on
+screen that follows changes is loaded again with ordinary requests. Events are never sent again from the
+`event` table: it does not say which were for owners only, and the requests check access themselves.
+
+What refreshes by itself is what one takes in at a glance: statuses, people, titles, lists. A long text
+(an issue's description, a wiki page) stays as it is while somebody reads it, and a notification offers
+the newer version (`web/src/held.ts`). What somebody types is never replaced, and the page never loads
+again by itself. `vite build` writes the name of the build into `index.html`; `/api/bootstrap` says which
+one the server serves (`webBuild`), and a tab loaded from another one offers to load again.
+
 ## Data
 
 SQLite in one file under the data directory, with FTS5 for text search (text is folded, so

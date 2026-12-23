@@ -33,8 +33,12 @@ export type WebModule = {
   routes?: { pattern: string; render: (params: Params) => ReactNode }[];
   /** Small marks on an issue's card or row (it is given the module's `ext` entry). */
   badges?: (props: { issue: IssueRow }) => ReactNode;
-  /** A panel on the issue page, given `issue.panels[id]`. */
-  issuePanel?: (props: { issue: Issue; reload: () => void }) => ReactNode;
+  /**
+   * A panel on the issue page, given `issue.panels[id]`. `reload` loads the issue again. `reloadText`
+   * does so after the person had its description changed here, and shows the new one: a description
+   * changed elsewhere is only announced to whoever reads the old one.
+   */
+  issuePanel?: (props: { issue: Issue; reload: () => void; reloadText: () => void }) => ReactNode;
   /** Other ways to create issues, offered as tabs beside the form in the "Create issue" dialog. */
   createModes?: { id: string; label: () => string; render: (props: { projectKey: string | null; onClose: () => void }) => ReactNode }[];
   /** A section of "My work", given `dashboard.ext[id]`. */

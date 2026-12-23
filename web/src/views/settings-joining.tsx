@@ -5,7 +5,7 @@ import type { JoinRequest } from '../bindings/JoinRequest.ts';
 import type { OwnJoinRequest } from '../bindings/OwnJoinRequest.ts';
 import { Button, Picker, SettingsCard, copyText, useBusy } from '../components/ui.tsx';
 import { t, timeAgo } from '../i18n/index.ts';
-import { useLive, useRemote, useSession } from '../session.tsx';
+import { useRemote, useSession } from '../session.tsx';
 import { ConfirmAddressNote, addressUnconfirmed } from './auth.tsx';
 
 /** The link that asks to join with `code`; the code travels after the `#`, so it reaches no log. */
@@ -65,18 +65,16 @@ type JoinRole = 'member' | 'owner';
 /** Requests to join this organization, which any owner accepts, with the role they choose, or declines. */
 export function JoinRequestsCard() {
   const { refresh } = useSession();
-  const requests = useRemote(() => api.get<JoinRequest[]>('/api/org/join-requests'), []);
+  // Another owner may answer, or somebody ask or withdraw, while the page is open.
+  const requests = useRemote(
+    () => api.get<JoinRequest[]>('/api/org/join-requests'),
+    [],
+    (event) => event.kind === 'org.join_requests',
+  );
   // The role each request is accepted with: a member unless the owner chooses otherwise. Never the
   // link's: whoever has the code only asks.
   const [roles, setRoles] = useState<Record<number, JoinRole>>({});
   const [busy, run] = useBusy();
-
-  // Another owner may answer, or somebody ask or withdraw, while the page is open.
-  useLive((event) => {
-    if (event.kind === 'org.join_requests') {
-      void requests.reload();
-    }
-  });
 
   function answer(request: JoinRequest, approve: boolean): void {
     void run(

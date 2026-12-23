@@ -4,9 +4,11 @@ import { api } from '@/api.ts';
 import type { WikiPageDetail } from '@/bindings/WikiPageDetail.ts';
 import type { WikiSpace } from '@/bindings/WikiSpace.ts';
 import type { WikiTreeNode } from '@/bindings/WikiTreeNode.ts';
+import { GoneNotice } from '@/components/gone-notice.tsx';
 import { Icon } from '@/components/icon.tsx';
 import { IssueLine } from '@/components/issue-bits.tsx';
-import { Button, ConfirmDialog, ErrorNote, Menu, Tag, attempt, copyText, type MenuItem } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, Menu, StandingToast, Tag, attempt, copyText, type MenuItem } from '@/components/ui.tsx';
+import { useHeld } from '@/held.ts';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { withOrg } from '@/links.ts';
@@ -41,6 +43,8 @@ export function PageArea({ space, pageId, mode, nodes, titles, spaceKeys, onAdd,
     [pageId],
     (event) =>
       (event.kind.startsWith('page.') && event.payload.spaceKey === space.key) ||
+      // A sync with Confluence names the space, not the pages it brought.
+      (event.kind.startsWith('confluence.') && event.payload.wikiSpaceKey === space.key) ||
       (event.kind.startsWith('issue.') && (page.data?.issues.some((entry) => entry.issue.id === event.issueId) ?? false)),
   );
   const data = page.data;
@@ -67,15 +71,18 @@ export function PageArea({ space, pageId, mode, nodes, titles, spaceKeys, onAdd,
     return <ArticleSkeleton />;
   }
 
-  if (mode === 'edit') {
-    return <Editor page={data} titles={titles} spaceKeys={spaceKeys} reload={page.reload} onSaved={page.set} />;
-  }
-
-  if (mode === 'history') {
-    return <HistoryView page={data} titles={titles} spaceKeys={spaceKeys} onRestored={page.set} />;
-  }
-
-  return <PageView page={data} nodes={nodes} titles={titles} spaceKeys={spaceKeys} onAdd={onAdd} onChanged={page.set} reload={page.reload} reloadTree={reloadTree} />;
+  return (
+    <>
+      <GoneNotice name={data.title} error={page.error} />
+      {mode === 'edit' ? (
+        <Editor page={data} titles={titles} spaceKeys={spaceKeys} reload={page.reload} onSaved={page.set} />
+      ) : mode === 'history' ? (
+        <HistoryView page={data} titles={titles} spaceKeys={spaceKeys} onRestored={page.set} />
+      ) : (
+        <PageView page={data} nodes={nodes} titles={titles} spaceKeys={spaceKeys} onAdd={onAdd} onChanged={page.set} reload={page.reload} reloadTree={reloadTree} />
+      )}
+    </>
+  );
 }
 
 type Heading = { id: number; level: number; text: string; element: HTMLElement };
@@ -152,7 +159,11 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, re
   const { boot } = useSession();
   const authorName = useAuthorName();
   const [dialog, setDialog] = useState<'move' | 'tasks' | 'link' | 'delete' | 'detach' | null>(null);
-  const [container, headings] = useHeadings(page.body);
+  // The version somebody reads stays on screen when the page is saved elsewhere, until they ask for the
+  // new one. What they do to the page (issues from its tasks, say) starts from the latest: `page`.
+  const held = useHeld(page.id, page, (version) => version.body);
+  const read = held.shown;
+  const [container, headings] = useHeadings(read.body);
   const projects = useProjects(page.issues.map((entry) => entry.issue.projectKey));
   const node = nodes.find((candidate) => candidate.id === page.id);
   const siblings = nodes.filter((candidate) => candidate.parentId === page.parentId);
@@ -217,11 +228,11 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, re
       </header>
 
       <p className="muted wiki-meta">
-        {t('Last edited by {name}', { name: authorName(page.updatedBy, page.sourceId !== null ? 'Confluence' : null) })}
+        {t('Last edited by {name}', { name: authorName(read.updatedBy, read.sourceId !== null ? 'Confluence' : null) })}
         {' · '}
-        <span title={formatDateTime(page.updatedAt)}>{timeAgo(page.updatedAt)}</span>
+        <span title={formatDateTime(read.updatedAt)}>{timeAgo(read.updatedAt)}</span>
         {' · '}
-        <Link href={pagePath(page.spaceKey, page.id, 'history')}>{t('version {version}', { version: page.version })}</Link>
+        <Link href={pagePath(page.spaceKey, page.id, 'history')}>{t('version {version}', { version: read.version })}</Link>
       </p>
 
       {(page.locked || page.lockedReason !== null) && (
@@ -248,7 +259,8 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, re
           titles={titles}
           spaceKeys={spaceKeys}
           onResolved={() => {
-            void reload();
+            // The version chosen here is shown at once.
+            void reload().then(held.show);
             reloadTree();
           }}
         />
@@ -256,7 +268,7 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, re
 
       <div className={headings.length >= 3 ? 'wiki-content wiki-content-toc' : 'wiki-content'}>
         <div className="wiki-body" ref={container}>
-          <PageBody body={page.body} spaceKey={page.spaceKey} titles={titles} spaceKeys={spaceKeys} />
+          <PageBody body={read.body} spaceKey={page.spaceKey} titles={titles} spaceKeys={spaceKeys} />
         </div>
         {headings.length >= 3 && (
           <nav className="wiki-toc" aria-label={t('On this page')}>
@@ -269,6 +281,8 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, re
           </nav>
         )}
       </div>
+
+      {held.newer && <StandingToast text={t('“{title}” has a newer version.', { title: page.title })} action={{ label: t('Show'), run: held.show }} onClose={held.close} />}
 
       {writable && tasks.length > 0 && (
         <div className="wiki-tasks-bar">
@@ -363,7 +377,17 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, re
       )}
 
       {dialog === 'move' && node && <MoveDialog page={node} nodes={nodes} onClose={() => setDialog(null)} onMoved={reloadTree} />}
-      {dialog === 'tasks' && <TasksDialog page={page} onClose={() => setDialog(null)} onDone={onChanged} />}
+      {dialog === 'tasks' && (
+        <TasksDialog
+          page={page}
+          onClose={() => setDialog(null)}
+          onDone={(updated) => {
+            // The keys of the new issues are written into the text.
+            held.writing(updated.body);
+            onChanged(updated);
+          }}
+        />
+      )}
       {dialog === 'link' && <LinkIssueDialog page={page} onClose={() => setDialog(null)} onDone={onChanged} />}
       {dialog === 'detach' && (
         <ConfirmDialog

@@ -100,8 +100,12 @@ export function Activity({ issue, editable, reload }: { issue: Issue; editable: 
                     <Button
                       variant="primary"
                       onClick={() =>
-                        void attempt(() => api.patch(`/api/comments/${comment.id}`, { body: editing.body })).then(() => {
-                          setEditing(null);
+                        void attempt(() => api.patch(`/api/comments/${comment.id}`, { body: editing.body })).then((saved) => {
+                          // One the server refuses stays in the editor, for another try.
+                          if (saved !== undefined) {
+                            setEditing(null);
+                          }
+
                           reload();
                         })
                       }

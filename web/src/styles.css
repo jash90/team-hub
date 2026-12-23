@@ -1577,6 +1577,36 @@ td > .picker-field {
   gap: 8px;
 }
 
+/* What stays until it is closed (TEAM-195) is above what passes. */
+.toaster-standing,
+.toaster-passing {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+/* With an issue open at the side it moves across, away from the comment being written there and its
+   buttons; the backdrop covers the navigation under it. */
+@media (min-width: 761px) {
+  body:has(.drawer) .toaster-standing {
+    position: fixed;
+    bottom: 16px;
+    left: 16px;
+    align-items: flex-start;
+  }
+}
+
+.toast-close {
+  display: flex;
+  flex: none;
+  padding: 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
 .toast {
   display: flex;
   align-items: center;
@@ -4042,8 +4072,9 @@ td > .picker-field {
 /* The server's version, under everything else in Settings. */
 .server-version {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
-  gap: 12px;
+  gap: 4px 12px;
   color: var(--muted);
   font-size: 13px;
 }
@@ -5600,6 +5631,11 @@ td > .picker-field {
     right: 12px;
     bottom: calc(12px + env(safe-area-inset-bottom));
     left: 12px;
+  }
+
+  .toaster-standing,
+  .toaster-passing {
+    align-items: stretch;
   }
 
   .toast {

@@ -4,11 +4,12 @@ pub mod api;
 mod landing;
 mod legal;
 pub mod oauth;
+mod web_build;
 
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::header::{HeaderName, HeaderValue, CACHE_CONTROL};
+use axum::http::header::{HeaderName, HeaderValue, CACHE_CONTROL, LAST_MODIFIED};
 use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -73,9 +74,11 @@ fn guarded(app: &App, id: &'static str, api: bool, routes: Router<App>) -> Route
 }
 
 /// How long a browser may keep what the built web interface serves (TEAM-112). Its page, for
-/// every address of the application, is checked with the server on each load (`no-cache`: a
-/// `304` when it did not change), so that a browser never runs the version from before a deploy;
-/// without a `Cache-Control` a browser keeps it for a while by its own reckoning. The files Vite
+/// every address of the application, is asked for on each load (`no-cache`), so that a browser never
+/// runs the version from before a deploy; without a `Cache-Control` a browser keeps it for a while
+/// by its own reckoning. It is sent without its date: a browser that came back with one would be told
+/// that nothing changed (`304`) by a server gone back to an older version, whose file is older than
+/// what the browser has, and loading the page again would never bring that version (TEAM-195). The files Vite
 /// builds under `/assets/` are named by their content, so they are kept for good; they are served
 /// on their own, so that what is found there, a `304` included, is always such a file.
 async fn web_cache(request: Request, next: Next) -> Response {
@@ -87,6 +90,10 @@ async fn web_cache(request: Request, next: Next) -> Response {
         let cache = if built { "public, max-age=31536000, immutable" } else { "no-cache" };
 
         response.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static(cache));
+
+        if !built {
+            response.headers_mut().remove(LAST_MODIFIED);
+        }
     }
 
     response

@@ -1447,6 +1447,22 @@ export const pl: Record<string, string> = {
   'removed from the schedule:': 'usunął(-ęła) z harmonogramu:',
   'This tab shows another organization than the one you work in now. Copy anything you have not saved, then reload.': 'Ta karta pokazuje inną organizację niż ta, w której teraz pracujesz. Skopiuj to, czego nie zapisano, i wczytaj stronę ponownie.',
   Reload: 'Odśwież',
+  'You are signed out here, or somebody else signed in. Copy anything you have not saved, then reload.':
+    'Sesja w tej karcie wygasła albo zalogował się ktoś inny. Skopiuj to, czego nie zapisano, i wczytaj stronę ponownie.',
+  // an open tab that keeps up by itself (TEAM-195)
+  'There is a newer version of TeamHub. Reload the page when it suits you; save what you are writing first.':
+    'Jest nowsza wersja TeamHub. Odśwież stronę w dogodnej chwili; najpierw zapisz to, co piszesz.',
+  'The administrator of this TeamHub asks everybody to reload the page. Save what you are writing first.':
+    'Administrator tego TeamHub prosi wszystkich o odświeżenie strony. Najpierw zapisz to, co piszesz.',
+  '{key}: the description has a newer version.': '{key}: opis ma nowszą wersję.',
+  '{key}: the description was changed elsewhere while you are editing it.': '{key}: ktoś zmienił opis, który właśnie edytujesz.',
+  '{key} could not be loaded again: {reason}': 'Nie udało się ponownie wczytać {key}: {reason}',
+  Show: 'Pokaż',
+  'Ask everybody to reload': 'Poproś wszystkich o odświeżenie',
+  'Ask everybody to reload the page?': 'Poprosić wszystkich o odświeżenie strony?',
+  'Everybody who has TeamHub open now, in every organization, sees a notification with a button that reloads the page. Nothing reloads by itself. Whoever is not connected at this moment does not see it.':
+    'Każdy, kto ma teraz otwarty TeamHub, w każdej organizacji, zobaczy powiadomienie z przyciskiem odświeżającym stronę. Nic nie odświeży się samo. Kto w tej chwili nie ma połączenia, nie zobaczy powiadomienia.',
+  'Everybody was asked to reload the page': 'Wszyscy dostali prośbę o odświeżenie strony',
   // deleting an organization (TEAM-63)
   'This organization will be deleted with everything in it after {date}. Until then its data can only be read; each person can still change their own account and leave the organization.':
     'Ta organizacja zostanie usunięta razem ze wszystkim, co zawiera, po {date}. Do tego czasu jej dane można tylko przeglądać; każdy może nadal zmieniać własne konto i odejść z organizacji.',

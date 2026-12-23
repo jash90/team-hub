@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
 import type { Organization } from '../bindings/Organization.ts';
@@ -47,8 +47,15 @@ function OrganizationName() {
   const [name, setName] = useState(current);
   const [busy, run] = useBusy();
 
-  // A rename in another tab, or by another owner, arrives with the bootstrap.
-  useEffect(() => setName(current), [current]);
+  // A rename in another tab, or by another owner, arrives with the bootstrap. It does not take the place
+  // of a name being typed.
+  const before = useRef(current);
+  useEffect(() => {
+    const was = before.current;
+
+    before.current = current;
+    setName((typed) => (typed === was ? current : typed));
+  }, [current]);
 
   function save(event: FormEvent): void {
     event.preventDefault();

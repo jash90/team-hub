@@ -38,7 +38,13 @@ legal: Legal, user: User | null, csrf: string | null, users: Array<User>,
  * and colour alone: what the pages show of them wherever its work names them, marked as
  * former members. Nobody picks them for anything. Absent from the answer of an older server.
  */
-formerUsers: Array<User>, projects: Array<ProjectSummary>, modules: Array<ModuleInfo>, version: string, unreadNotifications: number, 
+formerUsers: Array<User>, projects: Array<ProjectSummary>, modules: Array<ModuleInfo>, version: string, 
+/**
+ * The build of the web interface the server serves, as its page names itself (TEAM-195): a tab
+ * loaded from another one offers to load again. Absent where the page names none, and from an
+ * older server.
+ */
+webBuild?: string, unreadNotifications: number, 
 /**
  * The organization the session acts in. Absent when signed out, and from an older server.
  */

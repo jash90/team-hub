@@ -1009,7 +1009,8 @@ type RunCardProps = {
   open?: boolean;
   /** Shown before the kind, where runs of several issues are listed together. */
   showIssue?: boolean;
-  onChange?: () => void;
+  /** Something was done to the run; `decided` when that was a decision on what it proposes. */
+  onChange?: (decided?: boolean) => void;
   /** Where an intake run that made nothing is done again: its text, changed first, goes back to a form. */
   onRedo?: (start: { instructions: string; parentKey: string | null }) => void;
 };
@@ -1033,7 +1034,7 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
 
   function changed(next: AgentRunDetail): void {
     detail.set(next);
-    onChange?.();
+    onChange?.(true);
   }
 
   async function act(path: string, body: unknown): Promise<void> {
@@ -1049,7 +1050,7 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
     }
 
     await detail.reload();
-    onChange?.();
+    onChange?.(true);
   }
 
   return (

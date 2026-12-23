@@ -777,7 +777,7 @@ impl HubClient {
     // ---------- the live stream ----------
 
     /// Reads `GET /api/stream` until the connection ends or `stop` is set, calling `on_event`
-    /// for every change. The server's keep-alive comments wake the loop to look at `stop`.
+    /// for every change. What the server sends while nothing changes wakes the loop to look at `stop`.
     pub fn stream(&self, stop: &AtomicBool, mut on_event: impl FnMut(LiveEvent)) -> CoreResult<()> {
         let response = self
             .stream_agent
