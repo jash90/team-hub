@@ -830,6 +830,9 @@ Known gaps in what is there:
 - A runner that takes everybody's agent runs signs in with an API token of the instance's
   administrator (for test jobs alone, an organization owner's is enough): it has no identity
   of its own with narrower rights.
+- The cloud runner has no published image: you build it from the repository.
+- The server connects to other systems directly: it uses no outgoing proxy, and a certificate
+  authority of your company's own counts for the SMTP server alone.
 - The server writes English. The interface puts its errors, notifications and status lines
   into Polish as they arrive, from a dictionary the build checks against the server's
   sources. The descriptions of agent tools, which the agent itself reads, stay English.

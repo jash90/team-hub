@@ -49,7 +49,7 @@ const card = (lang, [kicker, claim, fact]) => `<!doctype html>
   </div>
   <h1><span class="claim">${claim}</span><span>${fact}</span></h1>
 </div>
-<div class="shot"><img src="${assets}img/${lang}-board-1600.webp" alt=""></div>
+<div class="shot"><img src="${assets}img/${lang}-board-2-1600.webp" alt=""></div>
 </body>
 </html>`;
 

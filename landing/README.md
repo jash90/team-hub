@@ -123,20 +123,24 @@ and figure for figure, so a change in one is easy to find in the other. Change b
 
 The source of every claim is the repository's own documentation: `README.md` at the top,
 `apps/desktop/README.md` and `apps/desktop/RELEASE_NOTES.md`, `docs/architecture.md`,
-`docs/agent-runs.md`, `docs/runners.md`, `docs/cloud-runner.md`, `docs/e2e-jobs.md`,
-`docs/schedule.md` and the modules' READMEs. The page says nothing they do not say. When
+`docs/self-hosting.md`, `docs/agent-runs.md`, `docs/runners.md`, `docs/cloud-runner.md`,
+`docs/e2e-jobs.md`, `docs/schedule.md` and the modules' READMEs. The page says nothing they do not say. When
 those change, this page should follow, in particular:
 
 - **"Two ways to use it"** (`#two-ways`) has the same rows in the same order in both columns; a
   row added to one is added to the other, and its number changes in `site.css` (`.way`) and
-  `tools/verify.js`. The column of one's own server follows "Running it" in the top README, the
-  runners' rows `docs/runners.md`, "Who can run what". What the hosted column says of the place
+  `tools/verify.js`. The column of one's own server follows "Running it" in the top README and
+  `docs/self-hosting.md`, the runners' rows `docs/runners.md`, "Who can run what". What the hosted column says of the place
   of the data, the daily copies, the notice before a change and the price is a promise of
   whoever runs teamhub.pl and stands in no code: ask them before changing it. It names no limit
   in figures, since the administrator changes those in Settings.
 - **"Not yet"** (`#not-yet`) mirrors "What it does not do yet" and "Known gaps" in the
   top README. The same admissions are repeated next to the feature they concern (the
   indented notes with a rule on their left): keep the two in step.
+- **"Run your own"** (`#run`) has the commands of "In a container" in the top README and of
+  "Install" in `docs/self-hosting.md`, word for word: change them together. The number after
+  `version=` is a published version of the server; raise it with a release. An older one still
+  works, since its files stay under its tag.
 - **"Download"** (`#download`) follows `apps/desktop/RELEASE_NOTES.md`: what the first
   start downloads and how big it is, Node.js and npm, unsigned builds, and the table of the
   release's files. The file names carry the version, so the table, its caption and the
@@ -150,8 +154,9 @@ those change, this page should follow, in particular:
   built" and in the footer.
 - **Captures that are not the real thing say so in their caption**: in the desktop thread
   and its push preview a scripted stand-in for the model wrote the agent's lines and the
-  commit (the app's core and the server are real); the test session was posted by a script
-  that plays the runner, with a recording put together from screenshots.
+  commit (the app's core and the server are real); the test session and the exploration were
+  posted by a script that plays the runner, and the shop explored is a page made for it; a small
+  server stands in for GitHub behind the pull request.
 
 Polish: the words are the interface's own (`zadanie`, `tablica`, `backlog`, `baza wiedzy`,
 `wydanie`, `oś czasu`, `przebieg` for a test run, `uruchomienie testów` for a test job,
@@ -185,19 +190,26 @@ default Europe/Warsaw first (`PUT /api/admin/schedule`). The desktop app's inter
 in a browser against its real core (`apps/desktop/README.md`, "Checking it without a model
 or a window") and has its own language switch.
 
+The example data has no runners, runs or explorations: a script posts them with an API token, as
+a runner would (`docs/agent-runs.md`, `docs/e2e-jobs.md`). The page of a pull request and the
+jobs of a shared runner ask GitHub: `crates/hub-server/tests/common/github.rs` shows what a
+stand-in answers, and `TEAM_HUB_ALLOWED_PRIVATE_HOSTS=127.0.0.1` lets the server reach it.
+
 1. Capture at 2x. Crop to the panel you are showing (a full window is illegible once it
    is scaled to the column), then write two widths:
 
    ```bash
-   ffmpeg -i shot.png -vf "crop=2364:648:490:486,scale=1600:-1" -quality 82 landing-assets/img/en-name-1600.webp
+   cwebp -q 82 -crop 490 486 2364 648 -resize 1600 0 shot.png -o landing-assets/img/en-name-1600.webp
    ```
 
    ```bash
-   ffmpeg -i shot.png -vf "crop=2364:648:490:486,scale=800:-1" -quality 82 landing-assets/img/en-name-800.webp
+   cwebp -q 82 -crop 490 486 2364 648 -resize 800 0 shot.png -o landing-assets/img/en-name-800.webp
    ```
 
-   (`crop=width:height:x:y`, in pixels of the capture. A capture narrower than 1600 px
-   keeps its own width in the larger file.)
+   (`-crop x y width height`, in pixels of the capture. A capture narrower than 1600 px
+   keeps its own width in the larger file.) A picture that replaces another takes its name with
+   the next number (`en-issue-2-1600.webp`), and the old files go. The hero's name also stands in
+   `tools/verify.js` and `tools/og-image.js`.
 
 2. Copy a `<figure class="shot">` block from the page and change the file names, `width`
    and `height` (of the larger file; they prevent layout shift), `sizes` (copy from a
@@ -211,7 +223,7 @@ or a window") and has its own language switch.
    example). When only a light capture exists, give the `<img>` `class="light-only"`: the
    stylesheet dims it a little on a dark page. The hero has two more sources, for
    phones: one column of the board instead of the whole of it, which would be too small
-   to read (`en-board-phone.webp`, `en-board-phone-dark.webp`). When the files of one `<picture>` differ in shape, each
+   to read (`en-board-2-phone.webp`, `en-board-2-phone-dark.webp`). When the files of one `<picture>` differ in shape, each
    `<source>` carries its own `width` and `height`.
 
    Two more classes: `shot small` for a dialog captured at twice its size, so that it is

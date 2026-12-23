@@ -130,7 +130,7 @@
             <dl class="facts">
               <div>
                 <dt>Where it runs</dt>
-                <dd>at teamhub.pl, or as one container on your server</dd>
+                <dd>at teamhub.pl, or in a container on your server</dd>
               </div>
               <div>
                 <dt>Work in code</dt>
@@ -150,34 +150,34 @@
           </div>
 
           <figure class="shot hero-shot">
-            <a class="frame" href="landing-assets/img/en-board-1600.webp" data-dark="landing-assets/img/en-board-dark-1600.webp">
+            <a class="frame" href="landing-assets/img/en-board-2-1600.webp" data-dark="landing-assets/img/en-board-2-dark-1600.webp">
               <picture>
                 <!-- On a phone the whole board is too small to read: show one column. -->
                 <source
                   media="(max-width: 40em) and (prefers-color-scheme: dark)"
-                  srcset="landing-assets/img/en-board-phone-dark.webp"
-                  width="596"
-                  height="670"
+                  srcset="landing-assets/img/en-board-2-phone-dark.webp"
+                  width="598"
+                  height="686"
                 />
                 <source
                   media="(max-width: 40em)"
-                  srcset="landing-assets/img/en-board-phone.webp"
-                  width="596"
-                  height="670"
+                  srcset="landing-assets/img/en-board-2-phone.webp"
+                  width="598"
+                  height="686"
                 />
                 <source
                   media="(prefers-color-scheme: dark)"
-                  srcset="landing-assets/img/en-board-dark-800.webp 800w, landing-assets/img/en-board-dark-1600.webp 1600w"
+                  srcset="landing-assets/img/en-board-2-dark-800.webp 800w, landing-assets/img/en-board-2-dark-1600.webp 1600w"
                   sizes="(min-width: 87em) 1280px, 92vw"
                   width="1600"
-                  height="958"
+                  height="1000"
                 />
                 <img
-                  src="landing-assets/img/en-board-1600.webp"
-                  srcset="landing-assets/img/en-board-800.webp 800w, landing-assets/img/en-board-1600.webp 1600w"
+                  src="landing-assets/img/en-board-2-1600.webp"
+                  srcset="landing-assets/img/en-board-2-800.webp 800w, landing-assets/img/en-board-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 1280px, 92vw"
                   width="1600"
-                  height="958"
+                  height="1000"
                   alt="The sprint board of a demo online store project: four columns, To Do, In Progress, In Review and Done, with twelve issue cards. On several cards, next to the issue key, sit a pull request number with a tick or a cross, a count of passing tests and an orange warning triangle. A narrow screen shows the In Review column only."
                   fetchpriority="high"
                   decoding="async"
@@ -241,10 +241,10 @@
                     In the EU, on a server in the Netherlands (Railway, europe-west4), in one database
                     with other organizations; each sees only its own. The database and the files are
                     copied every day, and a daily copy is kept for 6 days. Our administration screens
-                    show an organization’s name, the names and e-mail addresses of its owners, its
-                    projects’ names, its storage, limits and use of AI, and the addresses our mail does
-                    not reach, but not its issues or pages. Whoever runs a server can still reach its
-                    disk: if your data rules that out, run your own.
+                    show an organization’s name, the names and e-mail addresses of its owners, how
+                    many people it has, its projects’ names, its storage, limits and use of AI, and the
+                    addresses our mail does not reach, but not its issues or pages. Whoever runs a server
+                    can still reach its disk: if your data rules that out, run your own.
                     <a href="https://www.teamhub.pl/privacy">Privacy policy</a>
                   </dd>
                 </div>
@@ -280,7 +280,7 @@
                   <dt>Cost</dt>
                   <dd>
                     Free for now; you pay your model provider yourself. We announce a change of the
-                    terms or the limits by e-mail 30 days ahead.
+                    terms or the limits at least 14 days ahead, on the page with the terms.
                     <a href="https://www.teamhub.pl/terms">Terms</a>
                   </dd>
                 </div>
@@ -303,8 +303,8 @@
                 <div>
                   <dt>What you get</dt>
                   <dd>
-                    The same, for your own organization. Further organizations can be founded on the
-                    server while registration is open.
+                    The same, for one organization or for several. The administrator founds the next
+                    one, for a department or another company, without opening registration.
                   </dd>
                 </div>
                 <div>
@@ -314,27 +314,30 @@
                 <div>
                   <dt>Where the data is</dt>
                   <dd>
-                    In one directory on your server (the database, the attachments and the key that
-                    encrypts secrets), and in the copies you make of it. Who can reach that disk is up to
-                    you. The server connects to the services you set up: GitHub, Atlassian, a model
-                    provider, Resend for mail.
+                    In one directory on your server: the database, the files and the key that
+                    encrypts secrets. The server copies the database there by itself, every day and
+                    before a new version changes it. The files, the key and a copy on another
+                    machine are up to you, and so is who can reach that disk. The server connects to
+                    the services you set up: GitHub, Atlassian, a model provider, and your SMTP
+                    server or Resend for mail.
                   </dd>
                 </div>
                 <div>
                   <dt>Limits</dt>
                   <dd>
-                    You set them, in Settings: the room for files, the AI providers, models and monthly
-                    spending, the invitations a day, and whether anybody may register, which is off until
-                    you turn it on.
+                    You set them, in Settings: the room for files, the AI providers, models and
+                    monthly spending, the invitations a day, and whether anybody may register, which
+                    the first visit asks you.
                   </dd>
                 </div>
                 <div>
                   <dt>What you bring</dt>
                   <dd>
-                    A machine with Docker and, to reach it from outside, an address with TLS. For mail, a
-                    Resend account; for code, a GitHub App of your own, which you register from Settings;
-                    for Jira or Confluence, an address and an API token, or an Atlassian app of your own;
-                    for AI, a model provider’s key.
+                    A machine with Docker and, to reach it from outside, a name in DNS; HTTPS comes
+                    with the compose file. Then what you want to connect: an SMTP server or a Resend
+                    account for mail, a GitHub App of your own, registered from Settings, an address
+                    and an API token or an Atlassian app of your own for Jira or Confluence, and a
+                    model provider’s key for AI.
                   </dd>
                 </div>
                 <div>
@@ -348,8 +351,10 @@
                 <div>
                   <dt>Updates</dt>
                   <dd>
-                    You build the new version and start it on the same data. The database moves to the new
-                    version by itself and not back, so copy the data directory first.
+                    You pull the image of the new version and start it on the same data; the
+                    <a href="https://github.com/jash90/team-hub/blob/main/CHANGELOG.md">changelog</a>
+                    says what to know first. If need be, you go back to the copy of the database
+                    from just before, without what was written since.
                   </dd>
                 </div>
                 <div>
@@ -363,8 +368,8 @@
                 <div>
                   <dt>First step</dt>
                   <dd>
-                    Build the image, start it, open the server’s address and create the
-                    administrator’s account.
+                    Start the image, open the server’s address, create the administrator’s account
+                    and say who the server is for.
                   </dd>
                 </div>
               </dl>
@@ -379,29 +384,60 @@
           <div class="pair entry" id="organizations">
             <div class="text">
               <h3>The same either way</h3>
-            </div>
-            <div class="text">
               <p>
                 An organization has its own projects, people, keys, repositories and knowledge base,
                 and sees nothing of any other. A person can be in several and switch between them.
               </p>
               <p>
-                Owners invite people by their e-mail address or share a join code. The code only asks:
-                an owner lets the person in and picks their role. Changes to people, settings and keys
-                go to an audit log.
+                Owners invite people by their e-mail address; where the server sends no mail, they
+                hand the link over themselves. They can also share a join code. The code only asks:
+                an owner lets the person in and picks their role. Changes to people, settings and
+                keys go to an audit log.
               </p>
               <p>
                 A new project starts empty, from a template (web application, mobile app, support,
                 marketing) or from Jira.
               </p>
               <p>
-                An owner can download an archive of the organization’s data and attachments, without the
-                files of test runs, and can delete the organization. For seven days it can then only be
-                read, and an owner can still keep it; after that it is gone. Backup copies can hold it
-                longer: up to 30 days at teamhub.pl, and on your own server for as long as you keep them.
-                The first organization of a server cannot be deleted.
+                A person deletes their own account in Settings; the last owner of an organization
+                with other people hands it over first. A forgotten password is replaced through a
+                link by mail, or with a command where the server sends none.
+              </p>
+              <p>
+                An owner can download an archive of the organization’s data and attachments, without
+                the files of test runs, and can delete the organization. For seven days it can then
+                only be read, and an owner can still keep it; after that it is gone. The first
+                organization of a server cannot be deleted.
+              </p>
+              <p>
+                What was deleted can stay in backup copies: up to 30 days at teamhub.pl and in those
+                a server makes by itself, and in yours for as long as you keep them.
+              </p>
+              <p>
+                Whoever runs the server can suspend an organization, whose data can then only be read
+                and downloaded, or an account: the person is signed out at once and cannot sign in.
+                Settings says at the bottom which version runs and what is new in it.
               </p>
             </div>
+            <figure class="shot">
+              <a class="frame" href="landing-assets/img/en-organization-1600.webp">
+                <img
+                  class="light-only"
+                  src="landing-assets/img/en-organization-1600.webp"
+                  srcset="landing-assets/img/en-organization-800.webp 800w, landing-assets/img/en-organization-1600.webp 1600w"
+                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
+                  width="1600"
+                  height="1772"
+                  alt="The page of an organization in Settings. People: its owner, who also administers the instance, and four members, each with a role to choose. Under Invited, one address with the buttons Invite again and Withdraw. Under Requests to join, one person with a role to choose and the buttons Accept and Decline. Under Join code, the link to copy, the code and a button that makes a new one."
+                  loading="lazy"
+                  decoding="async"
+                />
+              </a>
+              <figcaption>
+                Settings → Organization: the people and their roles, an invitation that waits for an
+                answer, somebody who asks to join, and the code they asked with.
+              </figcaption>
+            </figure>
           </div>
         </div>
       </section>
@@ -419,14 +455,14 @@
           </div>
 
           <figure class="shot plate">
-            <a class="frame" href="landing-assets/img/en-drift-1600.webp">
+            <a class="frame" href="landing-assets/img/en-drift-2-1600.webp">
               <img
                 class="light-only"
-                src="landing-assets/img/en-drift-1600.webp"
-                srcset="landing-assets/img/en-drift-800.webp 800w, landing-assets/img/en-drift-1600.webp 1600w"
+                src="landing-assets/img/en-drift-2-1600.webp"
+                srcset="landing-assets/img/en-drift-2-800.webp 800w, landing-assets/img/en-drift-2-1600.webp 1600w"
                 sizes="(min-width: 87em) 1280px, 92vw"
                 width="1600"
-                height="442"
+                height="453"
                 alt="A panel headed “Status and code disagree” listing four issues. Under each one an orange line gives the reason: changes were requested in review; code exists, but the issue has not been started; checks are failing; in progress for days with no branch or commit."
                 loading="lazy"
                 decoding="async"
@@ -453,8 +489,8 @@
               <h3>The code is on the issue</h3>
               <p>
                 Branches, commits and pull requests appear on the issue they mention, with the
-                state of the review and of the checks. The command that creates the issue’s branch
-                is one click to copy.
+                state of the review and of the checks. The issue’s branch can be created there too,
+                or with a command to copy.
               </p>
               <p>
                 A pull request opens in TeamHub too: its description, files, checks and
@@ -462,26 +498,48 @@
                 merge it.
               </p>
             </div>
-            <figure class="shot">
-              <a class="frame" href="landing-assets/img/en-issue-1600.webp">
-                <img
-                  class="light-only"
-                  src="landing-assets/img/en-issue-1600.webp"
-                  srcset="landing-assets/img/en-issue-800.webp 800w, landing-assets/img/en-issue-1600.webp 1600w"
-                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                  width="1600"
-                  height="1411"
-                  alt="An issue, “Card payment through the gateway”, in status In Review: description with acceptance criteria, three subtasks, two linked issues, a Development section with the warning “Changes were requested in review”, an open pull request marked “changes requested” and “checks pass”, its branch and three commits, and a Knowledge base section with four pages that mention the issue."
-                  loading="lazy"
-                  decoding="async"
-                />
-              </a>
-              <figcaption>
-                The page of an issue: subtasks, linked issues, under Development its pull request,
-                branch and three commits with the drift warning above them, and the knowledge-base
-                pages that mention it.
-              </figcaption>
-            </figure>
+            <div class="stack">
+              <figure class="shot">
+                <a class="frame" href="landing-assets/img/en-issue-2-1600.webp">
+                  <img
+                    class="light-only"
+                    src="landing-assets/img/en-issue-2-1600.webp"
+                    srcset="landing-assets/img/en-issue-2-800.webp 800w, landing-assets/img/en-issue-2-1600.webp 1600w"
+                    sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
+                    width="1600"
+                    height="1434"
+                    alt="An issue, “Card payment through the gateway”, in status In Review: description with acceptance criteria, three subtasks, two linked issues, a Development section with the warning “Changes were requested in review”, an open pull request marked “changes requested” and “checks pass”, its branch and three commits, and a Knowledge base section with four pages that mention the issue."
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </a>
+                <figcaption>
+                  The page of an issue: subtasks, linked issues, under Development its pull request,
+                  branch and three commits with the drift warning above them, and the knowledge-base
+                  pages that mention it.
+                </figcaption>
+              </figure>
+              <figure class="shot">
+                <a class="frame" href="landing-assets/img/en-pull-1600.webp">
+                  <img
+                    class="light-only"
+                    src="landing-assets/img/en-pull-1600.webp"
+                    srcset="landing-assets/img/en-pull-800.webp 800w, landing-assets/img/en-pull-1600.webp 1600w"
+                    sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
+                    width="1600"
+                    height="953"
+                    alt="A pull request on its own page in TeamHub, “WEB-9 Card payment through the gateway”: open, changes requested, checks pass, with the buttons Merge, Close and Open on GitHub. Below, its description and a conversation: a reviewer asks for a change, the author answers that it is done, and an empty comment field waits with the buttons Comment, Request changes and Approve."
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </a>
+                <figcaption>
+                  The pull request of that issue, opened in TeamHub: a review that asks for a
+                  change, the author’s answer, and room for yours. In this picture a program with
+                  example data stands in for GitHub.
+                </figcaption>
+              </figure>
+            </div>
           </div>
 
           <div class="pair entry">
@@ -548,14 +606,14 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="landing-assets/img/en-wiki-1600.webp">
+              <a class="frame" href="landing-assets/img/en-wiki-2-1600.webp">
                 <img
                   class="light-only"
-                  src="landing-assets/img/en-wiki-1600.webp"
-                  srcset="landing-assets/img/en-wiki-800.webp 800w, landing-assets/img/en-wiki-1600.webp 1600w"
+                  src="landing-assets/img/en-wiki-2-1600.webp"
+                  srcset="landing-assets/img/en-wiki-2-800.webp 800w, landing-assets/img/en-wiki-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="1438"
+                  height="1396"
                   alt="A knowledge base page, “Pay by bank — notification channel”. On the left the page tree of the space: architecture, payments, decisions, meetings. The text links to issue WEB-10 and to a decision record, and has a table of contents on the right. Below the text: the issue the page mentions, and two pages that link here."
                   loading="lazy"
                   decoding="async"
@@ -580,22 +638,22 @@
               <p>A failing test on an issue that is marked Done is shown for what it is.</p>
             </div>
             <figure class="shot">
-              <a class="frame" href="landing-assets/img/en-tests-1600.webp">
+              <a class="frame" href="landing-assets/img/en-tests-2-1600.webp">
                 <img
                   class="light-only"
-                  src="landing-assets/img/en-tests-1600.webp"
-                  srcset="landing-assets/img/en-tests-800.webp 800w, landing-assets/img/en-tests-1600.webp 1600w"
+                  src="landing-assets/img/en-tests-2-1600.webp"
+                  srcset="landing-assets/img/en-tests-2-800.webp 800w, landing-assets/img/en-tests-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="946"
-                  alt="The Tests page of a project. The latest run failed: three tests passed, one failed. Below, a table of eighteen tests, each with the issue it verifies and bars for its recent runs; the first failing test verifies WEB-14, which is marked Done."
+                  height="1103"
+                  alt="The Tests page of a project. The latest run failed: three tests passed, one failed. Tabs lead to the runs, the explorations, the library of steps and the scenarios. Below, the tests by file, each with the issue it verifies and bars for its recent runs; the first failing test verifies WEB-14, which is marked Done."
                   loading="lazy"
                   decoding="async"
                 />
               </a>
               <figcaption>
-                Project → Tests: the latest run, then each test with the issue it verifies and its
-                recent history. Here a failing test points at an issue marked Done.
+                Project → Tests: the latest run, then the tests by file, each with the issue it
+                verifies and its recent history. Here a failing test points at an issue marked Done.
               </figcaption>
             </figure>
           </div>
@@ -611,22 +669,22 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="landing-assets/img/en-session-1600.webp" data-dark="landing-assets/img/en-session-dark-1600.webp">
+              <a class="frame" href="landing-assets/img/en-session-2-1600.webp" data-dark="landing-assets/img/en-session-2-dark-1600.webp">
                 <picture>
                   <source
                     media="(prefers-color-scheme: dark)"
-                    srcset="landing-assets/img/en-session-dark-800.webp 800w, landing-assets/img/en-session-dark-1600.webp 1600w"
+                    srcset="landing-assets/img/en-session-2-dark-800.webp 800w, landing-assets/img/en-session-2-dark-1600.webp 1600w"
                     sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                     width="1600"
-                    height="1338"
+                    height="1384"
                   />
                   <img
-                    src="landing-assets/img/en-session-1600.webp"
-                    srcset="landing-assets/img/en-session-800.webp 800w, landing-assets/img/en-session-1600.webp 1600w"
+                    src="landing-assets/img/en-session-2-1600.webp"
+                    srcset="landing-assets/img/en-session-2-800.webp 800w, landing-assets/img/en-session-2-1600.webp 1600w"
                     sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                     width="1600"
-                    height="1338"
-                    alt="The session of a failed test, “the board offers to complete the running sprint”. At the top the assertion error: expected the text “Finish the sprint now”, received “Complete sprint”. Below it a player with the recording stopped on the sprint board, a time line with a mark for each step, the list of six steps with their times, the last one failed, and a strip of pictures from the recording."
+                    height="1384"
+                    alt="The session of a failed test, “the board offers to complete the running sprint”. At the top the assertion error: expected the text “Finish the sprint now”, received “Complete sprint”. Below it, step by step: a player with the recording stopped on the sprint board, a time line with a mark for each step, the list of six steps with their times, the last one failed, and a strip of pictures from the recording."
                     loading="lazy"
                     decoding="async"
                   />
@@ -634,9 +692,8 @@
               </a>
               <figcaption>
                 A failed test as a session: the error, the recording stopped at one of the steps,
-                the steps with their times, and pictures from the recording. The run was posted by a
-                script that plays the runner; its recording was put together from screenshots of the
-                tracker.
+                the steps with their times, and pictures from the recording, which is of the tracker
+                itself. A script played the runner and posted the run.
               </figcaption>
             </figure>
           </div>
@@ -644,8 +701,6 @@
           <div class="pair entry" id="explorations">
             <div class="text">
               <h3>An agent explores the app</h3>
-            </div>
-            <div class="text">
               <p>
                 Give an agent a goal, and it works through your app in a browser on a runner. It reports
                 what it found, with the steps that reproduce each finding and a recording. Findings can
@@ -660,6 +715,26 @@
                 run from TeamHub and leave the repository as it is.
               </p>
             </div>
+            <figure class="shot">
+              <a class="frame" href="landing-assets/img/en-exploration-1600.webp">
+                <img
+                  class="light-only"
+                  src="landing-assets/img/en-exploration-1600.webp"
+                  srcset="landing-assets/img/en-exploration-800.webp 800w, landing-assets/img/en-exploration-1600.webp 1600w"
+                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
+                  width="1600"
+                  height="1795"
+                  alt="The report of an exploration with the goal “Buy a pair of shoes as a first-time customer and stop before paying”: two issues and one warning, a two-sentence summary, four of eight steps taken. Below it the recording, stopped on a shop’s cart where the discount code WELCOME10 has been typed in, and the first three steps with what each did and saw; the third, the discount code, failed."
+                  loading="lazy"
+                  decoding="async"
+                />
+              </a>
+              <figcaption>
+                What an exploration reports: the goal, what came of it, and each step, tied to its
+                moment in the recording. A script played the runner and its agent; the shop is an
+                example.
+              </figcaption>
+            </figure>
           </div>
         </div>
       </section>
@@ -686,15 +761,15 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="landing-assets/img/en-proposals-1600.webp">
+              <a class="frame" href="landing-assets/img/en-proposals-2-1600.webp">
                 <img
                   class="light-only"
-                  src="landing-assets/img/en-proposals-1600.webp"
-                  srcset="landing-assets/img/en-proposals-800.webp 800w, landing-assets/img/en-proposals-1600.webp 1600w"
+                  src="landing-assets/img/en-proposals-2-1600.webp"
+                  srcset="landing-assets/img/en-proposals-2-800.webp 800w, landing-assets/img/en-proposals-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="1600"
-                  alt="The AI agent section of an issue. Buttons to refine the description, write acceptance criteria, break the issue down, summarise, triage, delegate the implementation or give a custom task. Below them a run, “Implement in code”, marked “needs you” and taken by a computer called Alex’s MacBook: what the agent said, and two proposals to decide, a comment that describes the change and a status change from In Progress to In Review, each with a note field and the buttons Approve and Reject. The last line shows the branch, the model, the tokens and the cost."
+                  height="1700"
+                  alt="The AI agent section of an issue. Buttons to refine the description, write acceptance criteria, break the issue down, summarise, triage, delegate the implementation or give a custom task. Below them a run, “Implement in code”, marked “needs you”, carried out with Claude Code by a computer called Alex’s MacBook: what the agent said, and two proposals to decide, a comment that describes the change and a status change from In Progress to In Review, each with a note field and the buttons Approve and Reject. The last line shows the branch, the model, the tokens and the cost."
                   loading="lazy"
                   decoding="async"
                 />
@@ -755,15 +830,15 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="landing-assets/img/en-runners-1600.webp">
+              <a class="frame" href="landing-assets/img/en-runners-2-1600.webp">
                 <img
                   class="light-only"
-                  src="landing-assets/img/en-runners-1600.webp"
-                  srcset="landing-assets/img/en-runners-800.webp 800w, landing-assets/img/en-runners-1600.webp 1600w"
+                  src="landing-assets/img/en-runners-2-1600.webp"
+                  srcset="landing-assets/img/en-runners-2-800.webp 800w, landing-assets/img/en-runners-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="1186"
-                  alt="The Runners page in two groups. The team’s: two cloud runners, each marked “service” and “shared”, connected, taking test suites and agent runs for any project; one of them is carrying out a test job. Yours: one computer, connected, which takes agent runs for any project and test suites only when they are sent to it by name."
+                  height="1141"
+                  alt="The Runners page in two groups. The team’s: two cloud runners, each marked “service” and “shared”, connected, taking test suites and agent runs for any project, with the engines and model providers each has; one of them is carrying out a test job. Yours: one computer, connected, which takes agent runs for any project and test suites only when they are sent to it by name."
                   loading="lazy"
                   decoding="async"
                 />
@@ -786,20 +861,20 @@
               </p>
             </div>
             <figure class="shot small">
-              <a class="frame" href="landing-assets/img/en-where-1600.webp">
+              <a class="frame" href="landing-assets/img/en-where-2-1600.webp">
                 <img
                   class="light-only"
-                  src="landing-assets/img/en-where-1600.webp"
+                  src="landing-assets/img/en-where-2-1600.webp"
                   width="960"
-                  height="1444"
-                  alt="The dialog that delegates the implementation of an issue: extra instructions, the repository, and “Where it is carried out” with four choices: any runner that fits, a computer marked “computer”, which is selected, and two cloud runners marked “shared service”. Below them the buttons Cancel and Start."
+                  height="1570"
+                  alt="Part of the dialog that delegates the implementation of an issue. “Where it is carried out” has four choices: any runner that fits, a computer marked “computer”, which is selected, and two cloud runners marked “shared service”. Below, “Engine and model”: Claude Code is chosen over Codex, with Anthropic as the model provider; the two providers this computer does not offer are greyed out."
                   loading="lazy"
                   decoding="async"
                 />
               </a>
               <figcaption>
                 Delegating an implementation on the web: any runner that fits, your own computer, or
-                one of the cloud runners.
+                one of the cloud runners, and what the agent runs on.
               </figcaption>
             </figure>
           </div>
@@ -841,22 +916,22 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="landing-assets/img/en-schedule-1600.webp" data-dark="landing-assets/img/en-schedule-dark-1600.webp">
+              <a class="frame" href="landing-assets/img/en-schedule-2-1600.webp" data-dark="landing-assets/img/en-schedule-2-dark-1600.webp">
                 <picture>
                   <source
                     media="(prefers-color-scheme: dark)"
-                    srcset="landing-assets/img/en-schedule-dark-800.webp 800w, landing-assets/img/en-schedule-dark-1600.webp 1600w"
+                    srcset="landing-assets/img/en-schedule-2-dark-800.webp 800w, landing-assets/img/en-schedule-2-dark-1600.webp 1600w"
                     sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                     width="1600"
-                    height="1186"
+                    height="1339"
                   />
                   <img
-                    src="landing-assets/img/en-schedule-1600.webp"
-                    srcset="landing-assets/img/en-schedule-800.webp 800w, landing-assets/img/en-schedule-1600.webp 1600w"
+                    src="landing-assets/img/en-schedule-2-1600.webp"
+                    srcset="landing-assets/img/en-schedule-2-800.webp 800w, landing-assets/img/en-schedule-2-1600.webp 1600w"
                     sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                     width="1600"
-                    height="1186"
-                    alt="The Schedule page of a project in three groups: Morning with one task, After work with two, On demand with one, each group with its own Run this group now button. A task is a card with a switch, what it runs, its last result and a Run now button. Three tasks run an agent on the issues a query finds. One runs the test suite and carries an orange note: the result from 12:41 is shown, because the attempt at 12:51 failed when the runner stopped answering."
+                    height="1339"
+                    alt="The Schedule page of a project in three groups: Morning with one task, After work with two, On demand with one, each group with its own Run this group now button. A task is a card with a switch, what it runs, its last result and a Run now button. Three tasks run an agent on the issues a query finds. One runs the test suite and carries an orange note: the result from 23:47 is shown, because the attempt at 23:58 failed when the runner stopped answering."
                     loading="lazy"
                     decoding="async"
                   />
@@ -925,15 +1000,15 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="landing-assets/img/en-desk-thread-1600.webp">
+              <a class="frame" href="landing-assets/img/en-desk-thread-2-1600.webp">
                 <img
                   class="light-only"
-                  src="landing-assets/img/en-desk-thread-1600.webp"
-                  srcset="landing-assets/img/en-desk-thread-800.webp 800w, landing-assets/img/en-desk-thread-1600.webp 1600w"
+                  src="landing-assets/img/en-desk-thread-2-1600.webp"
+                  srcset="landing-assets/img/en-desk-thread-2-800.webp 800w, landing-assets/img/en-desk-thread-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="1840"
-                  alt="The desktop app. On the left, three things to decide and one agent thread. In the middle, the thread on the issue “OpenAPI documentation for orders”: its branch, model and cost, then three proposals to decide, a comment with Approve and Reject, a push with “Review and push” and a pull request with “Review and open”, and below them the conversation, in which the agent asks whether to document both versions of the API and the person answers “Only v2.”"
+                  height="1699"
+                  alt="The desktop app on its Threads tab, between Tracker and Repositories. The thread on the issue “OpenAPI documentation for orders”: its branch, engine, model and cost, then three proposals to decide, a comment with Approve and Reject, a push with “Review and push” and a pull request with “Review and open”, and below them the conversation, in which the agent asks whether to document both versions of the API and the person answers “Only v2.” A column on the right lists the same three decisions, so that they are at hand in every tab."
                   loading="lazy"
                   decoding="async"
                 />
@@ -960,14 +1035,14 @@
               </p>
             </div>
             <figure class="shot narrow">
-              <a class="frame" href="landing-assets/img/en-desk-push-1600.webp">
+              <a class="frame" href="landing-assets/img/en-desk-push-2-1600.webp">
                 <img
                   class="light-only"
-                  src="landing-assets/img/en-desk-push-1600.webp"
-                  srcset="landing-assets/img/en-desk-push-800.webp 800w, landing-assets/img/en-desk-push-1600.webp 1456w"
+                  src="landing-assets/img/en-desk-push-2-1600.webp"
+                  srcset="landing-assets/img/en-desk-push-2-800.webp 800w, landing-assets/img/en-desk-push-2-1600.webp 1440w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                  width="1456"
-                  height="1466"
+                  width="1440"
+                  height="1410"
                   alt="A dialog, “Push the branch”: the branch and the remote it goes to, the sentence “Exactly this commit is pushed. Anything the thread commits after you looked stays here”, one commit, the diff of one added file of seventeen lines, and the buttons Cancel and “Push 1 commit”."
                   loading="lazy"
                   decoding="async"
@@ -1040,7 +1115,6 @@
                 used it there. From 0.7.1 on the app updates itself, when you click, from the newest
                 published release; a copy installed from the <code>.deb</code> or <code>.rpm</code>
                 only says that there is a new version.
-                The pictures above were taken before 0.2.0 put the tracker into the app’s window.
               </p>
             </div>
             <div>
@@ -1176,14 +1250,14 @@ drift is not empty                        <span class="c">-- status and code dis
           </div>
 
           <figure class="shot plate">
-            <a class="frame" href="landing-assets/img/en-query-1600.webp">
+            <a class="frame" href="landing-assets/img/en-query-2-1600.webp">
               <img
                 class="light-only"
-                src="landing-assets/img/en-query-1600.webp"
-                srcset="landing-assets/img/en-query-800.webp 800w, landing-assets/img/en-query-1600.webp 1600w"
+                src="landing-assets/img/en-query-2-1600.webp"
+                srcset="landing-assets/img/en-query-2-800.webp 800w, landing-assets/img/en-query-2-1600.webp 1600w"
                 sizes="(min-width: 87em) 1280px, 92vw"
                 width="1600"
-                height="509"
+                height="500"
                 alt="The Search page with the query “project = WEB AND drift is not empty ORDER BY priority DESC” and four results in a table: key, title, status, assignee, priority, points and when the issue changed. Buttons above offer to save the filter and to export CSV."
                 loading="lazy"
                 decoding="async"
@@ -1365,9 +1439,10 @@ drift is not empty                        <span class="c">-- status and code dis
               <dt>Data</dt>
               <dd>
                 <strong>SQLite in one file</strong> under the data directory, with FTS5 for text
-                search. Attachments and the instance key sit next to it; that directory is what you
-                back up. Test recordings can be moved to a storage node, another server, which then
-                needs a backup of its own.
+                search. Attachments and the instance key sit next to it; <code>team-hub
+                backup</code> copies the database while the server runs and lists what else a whole
+                backup needs. Test recordings can be moved to a storage node, another server, which
+                then needs a backup of its own.
               </dd>
             </div>
             <div>
@@ -1430,70 +1505,93 @@ drift is not empty                        <span class="c">-- status and code dis
         <div class="wrap">
           <div class="chapter-head">
             <p class="kicker"><span class="num">10</span>Run your own</p>
-            <h2 id="run-title">One container, or three commands.</h2>
+            <h2 id="run-title">A ready image, or three commands.</h2>
           </div>
 
           <div class="pair entry">
             <div class="text">
               <p>
-                The container needs only Docker; building from source needs Rust (stable) and
-                Node 22. No image is published yet, so you build it from the repository.
+                The published image, <code>ghcr.io/jash90/team-hub</code>, is for amd64 and arm64
+                and needs only Docker. One command is enough to look around on your own computer;
+                for a server that others reach, a compose file puts HTTPS in front of it. Building
+                from source needs Rust (stable) and Node 22.
               </p>
               <p>
-                Open <code>http://localhost:8080</code>. The first visit creates the administrator
-                account, optionally with example projects, a team and a few weeks of history to
-                look around in.
+                The first visit creates the administrator’s account, names your organization and
+                asks who the server is for: your company, where people come in by invitation, or
+                others too, where anybody may register. It can add example projects, a team and a
+                few weeks of history to look around in.
               </p>
               <p>
-                Nobody else can register until you allow it in Settings → Limits, and a visitor gets
-                the sign-in instead of this page. You can invite people by e-mail once sending it is
-                set up in Settings → E-mail, which takes a Resend account. Until then you add each
-                person with an initial password and give it to them yourself.
+                While nobody can register, a visitor gets the sign-in instead of this page.
+                Invitations go out by mail once Settings → E-mail has your SMTP server or a Resend
+                account; until then you hand the link over yourself.
               </p>
               <p>
-                The server binds to <code>127.0.0.1</code> by default; put a TLS-terminating proxy
-                in front before exposing it. Wherever the address is reachable by others before
-                you have set the instance up, set <code>TEAM_HUB_SETUP_TOKEN</code>: creating the
-                first account then asks for it.
+                A whole backup is the database, the files and the instance key, on another machine:
+                the guide has the commands to make one and to restore it.
               </p>
               <p>
-                Behind the proxy, set <code>TEAM_HUB_BASE_URL</code> to the <code>https://</code>
-                address people use: links in mail and webhook addresses are made from it, and the
-                session cookie is then sent over HTTPS only.
+                Your own terms, privacy policy and contact address can be linked from the sign-in.
+                Whoever makes an account then accepts the terms.
               </p>
               <p>
                 Agent runs in code and test jobs also need a <a href="#runners">runner</a>: the
-                desktop app on somebody’s computer, or the cloud runner as a second container
-                (<a class="ext" href="https://github.com/jash90/team-hub/blob/main/docs/cloud-runner.md">docs/cloud-runner.md</a
-                >).
+                desktop app on somebody’s computer, or the cloud runner as another container, whose
+                image you build
+                (<a class="ext" href="https://github.com/jash90/team-hub/blob/main/docs/cloud-runner.md">docs/cloud-runner.md</a>).
               </p>
               <p>
-                On Railway the repository deploys as it is: a volume at <code>/data</code>, a
-                public domain and three variables, <code>TEAM_HUB_BASE_URL</code>,
+                On Railway the repository deploys as it is: a volume at <code>/data</code>, a public
+                domain and three variables, <code>TEAM_HUB_BASE_URL</code>,
                 <code>TEAM_HUB_SETUP_TOKEN</code> and <code>TEAM_HUB_CLIENT_IP_HEADER</code>.
               </p>
               <p class="links">
+                <a class="ext" href="https://github.com/jash90/team-hub/blob/main/docs/self-hosting.md"
+                  >The guide: install, upgrade, back up, restore</a
+                >
                 <a class="ext" href="https://github.com/jash90/team-hub#running-it"
                   >README: Running it</a
-                >
-                <a class="ext" href="https://github.com/jash90/team-hub#in-a-container"
-                  >README: In a container</a
                 >
               </p>
             </div>
             <div>
               <div class="code">
-                <h3 class="code-title">In a container, in a clone of the repository</h3>
+                <h3 class="code-title">On your own computer, to look around</h3>
                 <pre
                   tabindex="0"
-                  aria-label="Commands to build and run the container"
-                ><code><span class="p">$ </span>docker build -t team-hub .
-<span class="p">$ </span>docker run -p 8080:8080 -v team-hub-data:/data \
-    -e TEAM_HUB_SETUP_TOKEN=choose-one team-hub</code></pre>
+                  aria-label="Command to run the published image"
+                ><code><span class="p">$ </span>docker run --name team-hub -p 8080:8080 -v team-hub-data:/data \
+    -e TEAM_HUB_SETUP_TOKEN=choose-one ghcr.io/jash90/team-hub</code></pre>
               </div>
               <p>
-                The image holds the server and the built interface, listens on all interfaces, and
-                keeps its data in <code>/data</code>. Back up that directory.
+                Open <code>http://localhost:8080</code>; the first visit asks for the token. The
+                data is in <code>/data</code>, here the volume <code>team-hub-data</code>.
+              </p>
+              <div class="code">
+                <h3 class="code-title">On a server that others reach, with HTTPS</h3>
+                <pre
+                  tabindex="0"
+                  aria-label="Commands to download the compose file"
+                ><code><span class="p">$ </span>mkdir team-hub &amp;&amp; cd team-hub
+<span class="p">$ </span>version=1.0.0
+<span class="p">$ </span>files=https://raw.githubusercontent.com/jash90/team-hub/server-v$version/deploy
+<span class="p">$ </span>curl -fsSL $files/compose.yml -o compose.yml
+<span class="p">$ </span>curl -fsSL $files/Caddyfile -o Caddyfile
+<span class="p">$ </span>curl -fsSL $files/.env.example -o .env &amp;&amp; chmod 600 .env</code></pre>
+              </div>
+              <p>
+                Write the server’s name and a setup token of your own into <code>.env</code>, then:
+              </p>
+              <div class="code">
+                <pre
+                  tabindex="0"
+                  aria-label="Command to start the server with HTTPS"
+                ><code><span class="p">$ </span>docker compose up -d</code></pre>
+              </div>
+              <p>
+                Then open the server’s address. The certificate comes by itself, once the DNS record
+                of the name leads to the machine and ports 80 and 443 are open.
               </p>
               <div class="code">
                 <h3 class="code-title">From source, in a clone of the repository</h3>
@@ -1504,6 +1602,11 @@ drift is not empty                        <span class="c">-- status and code dis
 <span class="p">$ </span>(cd web &amp;&amp; npm install &amp;&amp; npm run build)
 <span class="p">$ </span>./target/release/team-hub</code></pre>
               </div>
+              <p>
+                Built this way the server listens on <code>127.0.0.1</code> only. Before others
+                reach it, put a proxy with TLS in front, and set <code>TEAM_HUB_BASE_URL</code> to
+                the <code>https://</code> address and <code>TEAM_HUB_SETUP_TOKEN</code>.
+              </p>
             </div>
           </div>
         </div>
@@ -1551,6 +1654,13 @@ drift is not empty                        <span class="c">-- status and code dis
                   A runner that takes everybody’s agent runs signs in with an API token of the
                   instance’s administrator <span>(for test jobs alone, an organization owner’s is
                   enough)</span>: it has no identity of its own with narrower rights.
+                </li>
+                <li>
+                  The cloud runner has no published image: you build it from the repository.
+                </li>
+                <li>
+                  The server connects to other systems directly: it uses no outgoing proxy, and a
+                  certificate authority of your company’s own counts for the SMTP server alone.
                 </li>
                 <li>
                   The server writes English. The interface puts its errors, notifications and

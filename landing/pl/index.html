@@ -131,7 +131,7 @@
             <dl class="facts">
               <div>
                 <dt>Gdzie działa</dt>
-                <dd>na teamhub.pl albo jako jeden kontener na Twoim serwerze</dd>
+                <dd>na teamhub.pl albo w&nbsp;kontenerze na Twoim serwerze</dd>
               </div>
               <div>
                 <dt>Praca w&nbsp;kodzie</dt>
@@ -151,34 +151,34 @@
           </div>
 
           <figure class="shot hero-shot">
-            <a class="frame" href="../landing-assets/img/pl-board-1600.webp" data-dark="../landing-assets/img/pl-board-dark-1600.webp">
+            <a class="frame" href="../landing-assets/img/pl-board-2-1600.webp" data-dark="../landing-assets/img/pl-board-2-dark-1600.webp">
               <picture>
                 <!-- On a phone the whole board is too small to read: show one column. -->
                 <source
                   media="(max-width: 40em) and (prefers-color-scheme: dark)"
-                  srcset="../landing-assets/img/pl-board-phone-dark.webp"
-                  width="596"
-                  height="670"
+                  srcset="../landing-assets/img/pl-board-2-phone-dark.webp"
+                  width="598"
+                  height="686"
                 />
                 <source
                   media="(max-width: 40em)"
-                  srcset="../landing-assets/img/pl-board-phone.webp"
-                  width="596"
-                  height="670"
+                  srcset="../landing-assets/img/pl-board-2-phone.webp"
+                  width="598"
+                  height="686"
                 />
                 <source
                   media="(prefers-color-scheme: dark)"
-                  srcset="../landing-assets/img/pl-board-dark-800.webp 800w, ../landing-assets/img/pl-board-dark-1600.webp 1600w"
+                  srcset="../landing-assets/img/pl-board-2-dark-800.webp 800w, ../landing-assets/img/pl-board-2-dark-1600.webp 1600w"
                   sizes="(min-width: 87em) 1280px, 92vw"
                   width="1600"
-                  height="931"
+                  height="974"
                 />
                 <img
-                  src="../landing-assets/img/pl-board-1600.webp"
-                  srcset="../landing-assets/img/pl-board-800.webp 800w, ../landing-assets/img/pl-board-1600.webp 1600w"
+                  src="../landing-assets/img/pl-board-2-1600.webp"
+                  srcset="../landing-assets/img/pl-board-2-800.webp 800w, ../landing-assets/img/pl-board-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 1280px, 92vw"
                   width="1600"
-                  height="931"
+                  height="974"
                   alt="Tablica sprintu w&nbsp;przykładowym projekcie sklepu internetowego: cztery kolumny, To Do, In Progress, In Review i&nbsp;Done, a&nbsp;w&nbsp;nich dwanaście kart zadań. Na części kart obok klucza zadania widać numer pull requesta z&nbsp;ptaszkiem albo krzyżykiem, liczbę zaliczonych testów i&nbsp;pomarańczowy trójkąt ostrzegawczy. Na wąskim ekranie widać tylko kolumnę In Review."
                   fetchpriority="high"
                   decoding="async"
@@ -242,10 +242,10 @@
                     z&nbsp;innymi organizacjami; każda widzi tylko swoje dane. Baza i&nbsp;pliki są kopiowane
                     codziennie, a&nbsp;każdą dzienną kopię trzymamy przez 6&nbsp;dni. Nasze ekrany
                     administracyjne pokazują nazwę organizacji, imiona, nazwiska i&nbsp;adresy e-mail jej
-                    właścicieli, nazwy jej projektów, zajęte miejsce, limity i&nbsp;użycie AI oraz adresy,
-                    na które nie dochodzą nasze maile, ale nie zadania ani strony. Kto prowadzi serwer, ma
-                    jednak dostęp do jego dysku: jeśli Twoje dane to wykluczają, uruchom TeamHub
-                    u&nbsp;siebie.
+                    właścicieli, liczbę należących do niej osób, nazwy jej projektów, zajęte miejsce, limity
+                    i&nbsp;użycie AI oraz adresy, na które nie dochodzą nasze maile, ale nie zadania ani
+                    strony. Kto prowadzi serwer, ma jednak dostęp do jego dysku: jeśli Twoje dane to
+                    wykluczają, uruchom TeamHub u&nbsp;siebie.
                     <a href="https://www.teamhub.pl/pl/privacy">Polityka prywatności</a>
                   </dd>
                 </div>
@@ -285,7 +285,7 @@
                   <dt>Koszt</dt>
                   <dd>
                     Na razie za darmo; dostawcy modelu płacisz bezpośrednio. Zmianę regulaminu albo
-                    limitów zapowiadamy e-mailem 30 dni wcześniej.
+                    limitów zapowiadamy co najmniej 14 dni wcześniej, na stronie regulaminu.
                     <a href="https://www.teamhub.pl/pl/terms">Regulamin</a>
                   </dd>
                 </div>
@@ -306,8 +306,8 @@
                 <div>
                   <dt>Co dostajesz</dt>
                   <dd>
-                    To samo, dla własnej organizacji. Kolejne organizacje można zakładać na serwerze,
-                    dopóki rejestracja jest otwarta.
+                    To samo, dla jednej organizacji albo dla kilku. Kolejną, dla działu albo innej
+                    firmy, zakłada administrator, bez otwierania rejestracji.
                   </dd>
                 </div>
                 <div>
@@ -317,27 +317,30 @@
                 <div>
                   <dt>Gdzie są dane</dt>
                   <dd>
-                    W&nbsp;jednym katalogu na Twoim serwerze (baza, załączniki i&nbsp;klucz, którym szyfrowane są
-                    sekrety) oraz w&nbsp;kopiach, które zrobisz. Kto ma dostęp do tego dysku, zależy od Ciebie.
-                    Serwer łączy się z&nbsp;usługami, które podłączysz: GitHubem, Atlassianem, dostawcą
-                    modelu i&nbsp;Resend do wysyłki poczty.
+                    W&nbsp;jednym katalogu na Twoim serwerze: baza, pliki i&nbsp;klucz, którym
+                    szyfrowane są sekrety. Serwer sam robi tam kopię bazy, codziennie i&nbsp;zanim
+                    zmieni ją nowa wersja. O&nbsp;pliki, klucz i&nbsp;kopię na innym komputerze
+                    dbasz Ty; od Ciebie zależy też, kto ma dostęp do tego dysku. Serwer łączy się
+                    z&nbsp;usługami, które podłączysz: GitHubem, Atlassianem, dostawcą modelu oraz
+                    Twoim serwerem SMTP albo Resend.
                   </dd>
                 </div>
                 <div>
                   <dt>Limity</dt>
                   <dd>
-                    Ustalasz je Ty, w&nbsp;Ustawieniach: miejsce na pliki, dostawców AI, modele i&nbsp;miesięczne
-                    wydatki, liczbę zaproszeń dziennie oraz to, czy każdy może założyć konto (domyślnie
-                    nie może).
+                    Ustalasz je Ty, w&nbsp;Ustawieniach: miejsce na pliki, dostawców AI, modele
+                    i&nbsp;miesięczne wydatki, liczbę zaproszeń dziennie oraz to, czy każdy może
+                    założyć konto, o&nbsp;co serwer pyta już przy pierwszej wizycie.
                   </dd>
                 </div>
                 <div>
                   <dt>Co zapewniasz</dt>
                   <dd>
-                    Komputer z&nbsp;Dockerem, a&nbsp;do dostępu z&nbsp;zewnątrz adres z&nbsp;TLS. Do poczty konto w&nbsp;Resend;
-                    do kodu własną aplikację GitHub, którą rejestrujesz z&nbsp;Ustawień; do Jiry albo
-                    Confluence adres i&nbsp;token API lub własną aplikację w&nbsp;Atlassianie; do AI klucz do
-                    dostawcy modelu.
+                    Komputer z&nbsp;Dockerem, a&nbsp;do dostępu z&nbsp;zewnątrz nazwę w&nbsp;DNS;
+                    o&nbsp;HTTPS dba plik compose. Poza tym to, co chcesz podłączyć: do poczty
+                    serwer SMTP albo konto w&nbsp;Resend, własną aplikację GitHub, którą
+                    rejestrujesz z&nbsp;Ustawień, do Jiry albo Confluence adres i&nbsp;token API lub
+                    własną aplikację w&nbsp;Atlassianie, a&nbsp;do AI klucz do dostawcy modelu.
                   </dd>
                 </div>
                 <div>
@@ -351,8 +354,11 @@
                 <div>
                   <dt>Aktualizacje</dt>
                   <dd>
-                    Budujesz nową wersję i&nbsp;uruchamiasz ją na tych samych danych. Baza sama przechodzi na
-                    nową wersję, ale do starej nie wraca, więc najpierw zrób kopię katalogu danych.
+                    Pobierasz obraz nowej wersji i&nbsp;uruchamiasz go na tych samych danych; co
+                    trzeba wiedzieć wcześniej, mówi
+                    <a href="https://github.com/jash90/team-hub/blob/main/CHANGELOG.md">lista
+                    zmian</a>. W&nbsp;razie potrzeby wracasz do kopii bazy sprzed aktualizacji, bez
+                    tego, co zapisano później.
                   </dd>
                 </div>
                 <div>
@@ -366,7 +372,8 @@
                 <div>
                   <dt>Pierwszy krok</dt>
                   <dd>
-                    Zbuduj obraz, uruchom go, otwórz adres serwera i&nbsp;załóż konto administratora.
+                    Uruchom obraz, otwórz adres serwera, załóż konto administratora i&nbsp;powiedz,
+                    dla kogo jest serwer.
                   </dd>
                 </div>
               </dl>
@@ -381,30 +388,63 @@
           <div class="pair entry" id="organizations">
             <div class="text">
               <h3>Tak samo w&nbsp;obu przypadkach</h3>
-            </div>
-            <div class="text">
               <p>
-                Organizacja ma własne projekty, ludzi, klucze, repozytoria i&nbsp;bazę wiedzy i&nbsp;nie widzi
-                niczego z&nbsp;innych organizacji. Jedna osoba może należeć do kilku i&nbsp;przełączać się między
-                nimi.
+                Organizacja ma własne projekty, ludzi, klucze, repozytoria i&nbsp;bazę wiedzy
+                i&nbsp;nie widzi niczego z&nbsp;innych organizacji. Jedna osoba może należeć do
+                kilku i&nbsp;przełączać się między nimi.
               </p>
               <p>
-                Właściciele zapraszają ludzi na ich adres e-mail albo udostępniają kod dołączenia. Kod
-                pozwala tylko poprosić: to właściciel wpuszcza osobę i&nbsp;wybiera jej rolę. Zmiany dotyczące
+                Właściciele zapraszają ludzi na ich adres e-mail, a&nbsp;gdy serwer nie wysyła
+                poczty, sami przekazują link. Mogą też udostępnić kod dołączenia. Kod pozwala tylko
+                poprosić: to właściciel wpuszcza osobę i&nbsp;wybiera jej rolę. Zmiany dotyczące
                 ludzi, ustawień i&nbsp;kluczy trafiają do dziennika zmian.
               </p>
               <p>
-                Nowy projekt jest na początku pusty albo powstaje z&nbsp;szablonu (aplikacja webowa, aplikacja
-                mobilna, wsparcie, marketing) lub z&nbsp;Jiry.
+                Nowy projekt jest na początku pusty albo powstaje z&nbsp;szablonu (aplikacja webowa,
+                aplikacja mobilna, wsparcie, marketing) lub z&nbsp;Jiry.
+              </p>
+              <p>
+                Swoje konto każdy usuwa sam, w&nbsp;Ustawieniach; ostatni właściciel organizacji,
+                w&nbsp;której są inni ludzie, najpierw ją komuś przekazuje. Zapomniane hasło zmienia
+                się przez link wysłany mailem, a&nbsp;tam, gdzie serwer nie wysyła poczty,
+                poleceniem.
               </p>
               <p>
                 Właściciel może pobrać archiwum danych i&nbsp;załączników organizacji, bez plików
-                z&nbsp;przebiegów testów, a&nbsp;także usunąć organizację. Przez siedem dni można ją wtedy tylko
-                czytać i&nbsp;właściciel może się jeszcze rozmyślić; potem organizacja znika. W&nbsp;kopiach
-                zapasowych może zostać dłużej: na teamhub.pl do 30&nbsp;dni, a&nbsp;na własnym serwerze
-                tak długo, jak je trzymasz. Pierwszej organizacji na serwerze nie da się usunąć.
+                z&nbsp;przebiegów testów, a&nbsp;także usunąć organizację. Przez siedem dni można ją
+                wtedy tylko czytać i&nbsp;właściciel może się jeszcze rozmyślić; potem organizacja
+                znika. Pierwszej organizacji na serwerze nie da się usunąć.
+              </p>
+              <p>
+                To, co usunięto, może zostać w&nbsp;kopiach zapasowych: na teamhub.pl
+                i&nbsp;w&nbsp;tych, które serwer robi sam, do 30&nbsp;dni, a&nbsp;w&nbsp;Twoich tak
+                długo, jak je trzymasz.
+              </p>
+              <p>
+                Kto prowadzi serwer, może zawiesić organizację, której dane można wtedy tylko czytać
+                i&nbsp;pobrać, albo konto: ta osoba zostaje od razu wylogowana i&nbsp;nie może się
+                zalogować. Na dole Ustawień widać, która wersja działa i&nbsp;co w&nbsp;niej nowego.
               </p>
             </div>
+            <figure class="shot">
+              <a class="frame" href="../landing-assets/img/pl-organization-1600.webp">
+                <img
+                  class="light-only"
+                  src="../landing-assets/img/pl-organization-1600.webp"
+                  srcset="../landing-assets/img/pl-organization-800.webp 800w, ../landing-assets/img/pl-organization-1600.webp 1600w"
+                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
+                  width="1600"
+                  height="1772"
+                  alt="Strona organizacji w&nbsp;Ustawieniach. Osoby: właściciel, który jest też administratorem instancji, i&nbsp;czterech członków, każdy z&nbsp;rolą do wyboru. W&nbsp;części Zaproszeni jeden adres z&nbsp;przyciskami „Zaproś ponownie” i&nbsp;Wycofaj. W&nbsp;części „Prośby o&nbsp;dołączenie” jedna osoba z&nbsp;rolą do wyboru i&nbsp;przyciskami Przyjmij i&nbsp;Odrzuć. W&nbsp;części „Kod dołączenia” link do skopiowania, kod i&nbsp;przycisk, który tworzy nowy."
+                  loading="lazy"
+                  decoding="async"
+                />
+              </a>
+              <figcaption>
+                Ustawienia → Organizacja: ludzie i&nbsp;ich role, zaproszenie, które czeka na
+                odpowiedź, osoba, która prosi o&nbsp;dołączenie, i&nbsp;kod, którego użyła.
+              </figcaption>
+            </figure>
           </div>
         </div>
       </section>
@@ -422,14 +462,14 @@
           </div>
 
           <figure class="shot plate">
-            <a class="frame" href="../landing-assets/img/pl-drift-1600.webp">
+            <a class="frame" href="../landing-assets/img/pl-drift-2-1600.webp">
               <img
                 class="light-only"
-                src="../landing-assets/img/pl-drift-1600.webp"
-                srcset="../landing-assets/img/pl-drift-800.webp 800w, ../landing-assets/img/pl-drift-1600.webp 1600w"
+                src="../landing-assets/img/pl-drift-2-1600.webp"
+                srcset="../landing-assets/img/pl-drift-2-800.webp 800w, ../landing-assets/img/pl-drift-2-1600.webp 1600w"
                 sizes="(min-width: 87em) 1280px, 92vw"
                 width="1600"
-                height="442"
+                height="453"
                 alt="Panel „Status nie zgadza się z&nbsp;kodem” z&nbsp;czterema zadaniami. Pod każdym pomarańczowy wiersz z&nbsp;powodem: w&nbsp;review poproszono o&nbsp;poprawki; kod już jest, a&nbsp;zadanie nie zostało rozpoczęte; testy nie przechodzą; od kilku dni w&nbsp;toku, bez gałęzi i&nbsp;commitów."
                 loading="lazy"
                 decoding="async"
@@ -457,34 +497,56 @@
               <h3>Kod widać w&nbsp;zadaniu</h3>
               <p>
                 Gałęzie, commity i&nbsp;pull requesty pojawiają się w&nbsp;zadaniu, o&nbsp;którym wspominają,
-                razem ze stanem review i&nbsp;testów. Polecenie, które tworzy gałąź zadania, kopiujesz
-                jednym kliknięciem.
+                razem ze stanem review i&nbsp;testów. Gałąź zadania też utworzysz stamtąd albo
+                poleceniem do skopiowania.
               </p>
               <p>
                 Pull request też otworzysz w&nbsp;TeamHubie: z&nbsp;opisem, plikami, wynikami testów i&nbsp;rozmową.
                 Możesz go tam skomentować, zrobić review ze swojego konta na GitHubie i&nbsp;zmergować.
               </p>
             </div>
-            <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-issue-1600.webp">
-                <img
-                  class="light-only"
-                  src="../landing-assets/img/pl-issue-1600.webp"
-                  srcset="../landing-assets/img/pl-issue-800.webp 800w, ../landing-assets/img/pl-issue-1600.webp 1600w"
-                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                  width="1600"
-                  height="1411"
-                  alt="Zadanie „Płatność kartą przez bramkę” w&nbsp;statusie In Review: opis z&nbsp;kryteriami akceptacji, trzy podzadania, dwa powiązane zadania, sekcja Kod z&nbsp;ostrzeżeniem „W&nbsp;review poproszono o&nbsp;poprawki”, otwartym pull requestem z&nbsp;oznaczeniami „do poprawy” i&nbsp;„testy przechodzą”, jego gałęzią i&nbsp;trzema commitami oraz sekcja Baza wiedzy z&nbsp;czterema stronami, które wspominają o&nbsp;zadaniu."
-                  loading="lazy"
-                  decoding="async"
-                />
-              </a>
-              <figcaption>
-                Strona zadania: podzadania, powiązane zadania, w&nbsp;sekcji Kod pull request, gałąź
-                i&nbsp;trzy commity, nad nimi ostrzeżenie o&nbsp;rozjeździe, a&nbsp;niżej strony
-                bazy wiedzy, które o&nbsp;zadaniu wspominają.
-              </figcaption>
-            </figure>
+            <div class="stack">
+              <figure class="shot">
+                <a class="frame" href="../landing-assets/img/pl-issue-2-1600.webp">
+                  <img
+                    class="light-only"
+                    src="../landing-assets/img/pl-issue-2-1600.webp"
+                    srcset="../landing-assets/img/pl-issue-2-800.webp 800w, ../landing-assets/img/pl-issue-2-1600.webp 1600w"
+                    sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
+                    width="1600"
+                    height="1434"
+                    alt="Zadanie „Płatność kartą przez bramkę” w&nbsp;statusie In Review: opis z&nbsp;kryteriami akceptacji, trzy podzadania, dwa powiązane zadania, sekcja Kod z&nbsp;ostrzeżeniem „W&nbsp;review poproszono o&nbsp;poprawki”, otwartym pull requestem z&nbsp;oznaczeniami „do poprawy” i&nbsp;„testy przechodzą”, jego gałęzią i&nbsp;trzema commitami oraz sekcja Baza wiedzy z&nbsp;czterema stronami, które wspominają o&nbsp;zadaniu."
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </a>
+                <figcaption>
+                  Strona zadania: podzadania, powiązane zadania, w&nbsp;sekcji Kod pull request, gałąź
+                  i&nbsp;trzy commity, nad nimi ostrzeżenie o&nbsp;rozjeździe, a&nbsp;niżej strony
+                  bazy wiedzy, które o&nbsp;zadaniu wspominają.
+                </figcaption>
+              </figure>
+              <figure class="shot">
+                <a class="frame" href="../landing-assets/img/pl-pull-1600.webp">
+                  <img
+                    class="light-only"
+                    src="../landing-assets/img/pl-pull-1600.webp"
+                    srcset="../landing-assets/img/pl-pull-800.webp 800w, ../landing-assets/img/pl-pull-1600.webp 1600w"
+                    sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
+                    width="1600"
+                    height="953"
+                    alt="Pull request na własnej stronie w&nbsp;TeamHubie, „WEB-9 Płatność kartą przez bramkę”: otwarty, do poprawy, testy przechodzą, z&nbsp;przyciskami Scal, Zamknij i&nbsp;„Otwórz na GitHubie”. Niżej jego opis i&nbsp;dyskusja: recenzent prosi o&nbsp;poprawkę, autor odpowiada, że już jest, a&nbsp;pod nimi czeka puste pole komentarza i&nbsp;przyciski Skomentuj, „Poproś o&nbsp;zmiany” i&nbsp;Zatwierdź."
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </a>
+                <figcaption>
+                  Pull request tego zadania otwarty w&nbsp;TeamHubie: review z&nbsp;prośbą
+                  o&nbsp;poprawkę, odpowiedź autora i&nbsp;miejsce na Twoją. Na tym zrzucie GitHuba
+                  zastępuje program z&nbsp;przykładowymi danymi.
+                </figcaption>
+              </figure>
+            </div>
           </div>
 
           <div class="pair entry">
@@ -551,14 +613,14 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-wiki-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-wiki-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-wiki-1600.webp"
-                  srcset="../landing-assets/img/pl-wiki-800.webp 800w, ../landing-assets/img/pl-wiki-1600.webp 1600w"
+                  src="../landing-assets/img/pl-wiki-2-1600.webp"
+                  srcset="../landing-assets/img/pl-wiki-2-800.webp 800w, ../landing-assets/img/pl-wiki-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="1438"
+                  height="1396"
                   alt="Strona bazy wiedzy „BLIK — kanał powiadomień”. Po lewej drzewo stron przestrzeni: architektura, płatności, decyzje, spotkania. W&nbsp;tekście linki do zadania WEB-10 i&nbsp;do zapisu decyzji architektonicznej, po prawej spis treści. Pod tekstem zadanie, o&nbsp;którym strona wspomina, i&nbsp;dwie strony, które do niej linkują."
                   loading="lazy"
                   decoding="async"
@@ -584,23 +646,23 @@
               <p>Niezaliczony test przy zadaniu oznaczonym jako Done też widać.</p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-tests-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-tests-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-tests-1600.webp"
-                  srcset="../landing-assets/img/pl-tests-800.webp 800w, ../landing-assets/img/pl-tests-1600.webp 1600w"
+                  src="../landing-assets/img/pl-tests-2-1600.webp"
+                  srcset="../landing-assets/img/pl-tests-2-800.webp 800w, ../landing-assets/img/pl-tests-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="946"
-                  alt="Strona Testy w&nbsp;projekcie. Ostatni przebieg jest niezaliczony: trzy testy zaliczone, jeden niezaliczony. Niżej tabela osiemnastu testów, każdy z&nbsp;zadaniem, które sprawdza, i&nbsp;paskami ostatnich przebiegów; pierwszy niezaliczony test sprawdza zadanie WEB-14 oznaczone jako Done."
+                  height="1076"
+                  alt="Strona Testy w&nbsp;projekcie. Ostatni przebieg jest niezaliczony: trzy testy zaliczone, jeden niezaliczony. Karty prowadzą do przebiegów, eksploracji, biblioteki kroków i&nbsp;scenariuszy. Niżej testy ułożone według plików, każdy z&nbsp;zadaniem, które sprawdza, i&nbsp;paskami ostatnich przebiegów; pierwszy niezaliczony test sprawdza zadanie WEB-14 oznaczone jako Done."
                   loading="lazy"
                   decoding="async"
                 />
               </a>
               <figcaption>
-                Projekt → Testy: ostatni przebieg, a&nbsp;pod nim każdy test z&nbsp;zadaniem, które
-                sprawdza, i&nbsp;z&nbsp;wynikami ostatnich przebiegów. Tutaj niezaliczony test
-                wskazuje na zadanie oznaczone jako Done.
+                Projekt → Testy: ostatni przebieg, a&nbsp;pod nim testy ułożone według plików, każdy
+                z&nbsp;zadaniem, które sprawdza, i&nbsp;z&nbsp;wynikami ostatnich przebiegów. Tutaj
+                niezaliczony test wskazuje na zadanie oznaczone jako Done.
               </figcaption>
             </figure>
           </div>
@@ -617,22 +679,22 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-session-1600.webp" data-dark="../landing-assets/img/pl-session-dark-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-session-2-1600.webp" data-dark="../landing-assets/img/pl-session-2-dark-1600.webp">
                 <picture>
                   <source
                     media="(prefers-color-scheme: dark)"
-                    srcset="../landing-assets/img/pl-session-dark-800.webp 800w, ../landing-assets/img/pl-session-dark-1600.webp 1600w"
+                    srcset="../landing-assets/img/pl-session-2-dark-800.webp 800w, ../landing-assets/img/pl-session-2-dark-1600.webp 1600w"
                     sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                     width="1600"
-                    height="1338"
+                    height="1384"
                   />
                   <img
-                    src="../landing-assets/img/pl-session-1600.webp"
-                    srcset="../landing-assets/img/pl-session-800.webp 800w, ../landing-assets/img/pl-session-1600.webp 1600w"
+                    src="../landing-assets/img/pl-session-2-1600.webp"
+                    srcset="../landing-assets/img/pl-session-2-800.webp 800w, ../landing-assets/img/pl-session-2-1600.webp 1600w"
                     sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                     width="1600"
-                    height="1338"
-                    alt="Sesja niezaliczonego testu „tablica pozwala zakończyć trwający sprint”. U&nbsp;góry błąd asercji: oczekiwano tekstu „Zakończ sprint teraz”, otrzymano „Zakończ sprint”. Niżej odtwarzacz z&nbsp;nagraniem zatrzymanym na tablicy sprintu, oś czasu ze znacznikiem każdego kroku, lista sześciu kroków z&nbsp;czasami, z&nbsp;których ostatni jest niezaliczony, oraz pasek obrazów z&nbsp;nagrania."
+                    height="1384"
+                    alt="Sesja niezaliczonego testu „tablica pozwala zakończyć trwający sprint”. U&nbsp;góry błąd asercji: oczekiwano tekstu „Zakończ sprint teraz”, otrzymano „Zakończ sprint”. Niżej, krok po kroku: odtwarzacz z&nbsp;nagraniem zatrzymanym na tablicy sprintu, oś czasu ze znacznikiem każdego kroku, lista sześciu kroków z&nbsp;czasami, z&nbsp;których ostatni jest niezaliczony, oraz pasek obrazów z&nbsp;nagrania."
                     loading="lazy"
                     decoding="async"
                   />
@@ -640,9 +702,8 @@
               </a>
               <figcaption>
                 Niezaliczony test jako sesja: błąd, nagranie zatrzymane na jednym z&nbsp;kroków,
-                kroki z&nbsp;czasami i&nbsp;obrazy z&nbsp;nagrania krok po kroku. Przebieg wysłał
-                skrypt, który gra rolę runnera, a&nbsp;nagranie zostało złożone ze zrzutów ekranu
-                trackera.
+                kroki z&nbsp;czasami i&nbsp;obrazy z&nbsp;nagrania, na którym widać sam tracker.
+                Przebieg wysłał skrypt, który gra rolę runnera.
               </figcaption>
             </figure>
           </div>
@@ -650,8 +711,6 @@
           <div class="pair entry" id="explorations">
             <div class="text">
               <h3>Agent eksploruje aplikację</h3>
-            </div>
-            <div class="text">
               <p>
                 Podajesz cel, a&nbsp;agent przechodzi przez Twoją aplikację w&nbsp;przeglądarce na runnerze.
                 Zgłasza, co znalazł, z&nbsp;krokami do odtworzenia każdego znaleziska i&nbsp;z&nbsp;nagraniem. Ze
@@ -666,6 +725,26 @@
                 uruchamia się z&nbsp;TeamHuba, a&nbsp;repozytorium zostaje bez zmian.
               </p>
             </div>
+            <figure class="shot">
+              <a class="frame" href="../landing-assets/img/pl-exploration-1600.webp">
+                <img
+                  class="light-only"
+                  src="../landing-assets/img/pl-exploration-1600.webp"
+                  srcset="../landing-assets/img/pl-exploration-800.webp 800w, ../landing-assets/img/pl-exploration-1600.webp 1600w"
+                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
+                  width="1600"
+                  height="1795"
+                  alt="Raport z&nbsp;eksploracji, której celem było „Kup parę butów jako nowy klient i&nbsp;zatrzymaj się przed płatnością”: dwa błędy i&nbsp;jedna uwaga, podsumowanie w&nbsp;dwóch zdaniach, cztery z&nbsp;ośmiu kroków. Niżej nagranie zatrzymane na koszyku sklepu, w&nbsp;którym wpisano kod rabatowy WITAJ10, i&nbsp;trzy pierwsze kroki z&nbsp;tym, co agent zrobił i&nbsp;zobaczył; trzeci, kod rabatowy, jest niezaliczony."
+                  loading="lazy"
+                  decoding="async"
+                />
+              </a>
+              <figcaption>
+                Co zostaje po eksploracji: cel, wynik i&nbsp;kolejne kroki, każdy przypięty do
+                swojej chwili w&nbsp;nagraniu. Raport wysłał skrypt, który gra rolę runnera
+                i&nbsp;jego agenta, a&nbsp;sklep jest przykładowy.
+              </figcaption>
+            </figure>
           </div>
         </div>
       </section>
@@ -692,15 +771,15 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-proposals-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-proposals-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-proposals-1600.webp"
-                  srcset="../landing-assets/img/pl-proposals-800.webp 800w, ../landing-assets/img/pl-proposals-1600.webp 1600w"
+                  src="../landing-assets/img/pl-proposals-2-1600.webp"
+                  srcset="../landing-assets/img/pl-proposals-2-800.webp 800w, ../landing-assets/img/pl-proposals-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="1641"
-                  alt="Sekcja „Agent AI” w&nbsp;zadaniu. Przyciski: dopracuj opis, kryteria akceptacji, rozbij na podzadania, podsumuj, wstępna ocena, zleć implementację, własne polecenie. Niżej zlecenie „Implementacja w&nbsp;kodzie” z&nbsp;oznaczeniem „czeka na Ciebie”, podjęte przez komputer „MacBook Bartka”: wypowiedź agenta i&nbsp;dwie propozycje do decyzji, komentarz opisujący zmianę oraz zmiana statusu z&nbsp;In Progress na In Review, każda z&nbsp;polem na uwagę i&nbsp;przyciskami Zatwierdź oraz Odrzuć. Ostatni wiersz podaje gałąź, model, liczbę tokenów i&nbsp;koszt."
+                  height="1700"
+                  alt="Sekcja „Agent AI” w&nbsp;zadaniu. Przyciski: dopracuj opis, kryteria akceptacji, rozbij na podzadania, podsumuj, wstępna ocena, zleć implementację, własne polecenie. Niżej zlecenie „Implementacja w&nbsp;kodzie” z&nbsp;oznaczeniem „czeka na Ciebie”, wykonane przez Claude Code na komputerze „MacBook Bartka”: wypowiedź agenta i&nbsp;dwie propozycje do decyzji, komentarz opisujący zmianę oraz zmiana statusu z&nbsp;In Progress na In Review, każda z&nbsp;polem na uwagę i&nbsp;przyciskami Zatwierdź oraz Odrzuć. Ostatni wiersz podaje gałąź, model, liczbę tokenów i&nbsp;koszt."
                   loading="lazy"
                   decoding="async"
                 />
@@ -762,15 +841,15 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-runners-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-runners-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-runners-1600.webp"
-                  srcset="../landing-assets/img/pl-runners-800.webp 800w, ../landing-assets/img/pl-runners-1600.webp 1600w"
+                  src="../landing-assets/img/pl-runners-2-1600.webp"
+                  srcset="../landing-assets/img/pl-runners-2-800.webp 800w, ../landing-assets/img/pl-runners-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="1186"
-                  alt="Strona Runnery w&nbsp;dwóch grupach. Zespołu: dwa runnery w&nbsp;chmurze, każdy z&nbsp;oznaczeniami „usługa” i&nbsp;„wspólny”, połączone, przyjmują testy i&nbsp;zlecenia dla agentów w&nbsp;dowolnym projekcie; jeden z&nbsp;nich właśnie wykonuje uruchomienie testów. Twoje: jeden komputer, połączony, który zlecenia dla agentów przyjmuje w&nbsp;dowolnym projekcie, a&nbsp;testy tylko wtedy, gdy wysłano je do niego imiennie."
+                  height="1265"
+                  alt="Strona Runnery w&nbsp;dwóch grupach. Zespołu: dwa runnery w&nbsp;chmurze, każdy z&nbsp;oznaczeniami „usługa” i&nbsp;„wspólny”, połączone, przyjmują testy i&nbsp;zlecenia dla agentów w&nbsp;dowolnym projekcie; przy każdym widać silniki i&nbsp;dostawców modeli, które ma, a&nbsp;jeden z&nbsp;nich właśnie wykonuje uruchomienie testów. Twoje: jeden komputer, połączony, który zlecenia dla agentów przyjmuje w&nbsp;dowolnym projekcie, a&nbsp;testy tylko wtedy, gdy wysłano je do niego imiennie."
                   loading="lazy"
                   decoding="async"
                 />
@@ -793,20 +872,21 @@
               </p>
             </div>
             <figure class="shot small">
-              <a class="frame" href="../landing-assets/img/pl-where-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-where-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-where-1600.webp"
+                  src="../landing-assets/img/pl-where-2-1600.webp"
                   width="960"
-                  height="1642"
-                  alt="Okno zlecania implementacji zadania: dodatkowe wskazówki, repozytorium i&nbsp;część „Gdzie ma być wykonane” z&nbsp;czterema możliwościami: dowolny pasujący runner, komputer z&nbsp;oznaczeniem „komputer”, który jest wybrany, oraz dwa runnery w&nbsp;chmurze z&nbsp;oznaczeniem „wspólna usługa”. Pod nimi przyciski Anuluj i&nbsp;Rozpocznij."
+                  height="1774"
+                  alt="Część okna zlecania implementacji zadania. „Gdzie ma być wykonane” ma cztery możliwości: dowolny pasujący runner, komputer z&nbsp;oznaczeniem „komputer”, który jest wybrany, oraz dwa runnery w&nbsp;chmurze z&nbsp;oznaczeniem „wspólna usługa”. Niżej „Silnik i&nbsp;model”: wybrany jest Claude Code, a&nbsp;nie Codex, z&nbsp;dostawcą modelu Anthropic; dwaj dostawcy, których ten komputer nie oferuje, są wyszarzeni."
                   loading="lazy"
                   decoding="async"
                 />
               </a>
               <figcaption>
                 Zlecanie implementacji w&nbsp;przeglądarce: dowolny pasujący runner, własny komputer
-                albo jeden z&nbsp;runnerów w&nbsp;chmurze.
+                albo jeden z&nbsp;runnerów w&nbsp;chmurze, a&nbsp;do tego silnik i&nbsp;dostawca
+                modelu.
               </figcaption>
             </figure>
           </div>
@@ -851,22 +931,22 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-schedule-1600.webp" data-dark="../landing-assets/img/pl-schedule-dark-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-schedule-2-1600.webp" data-dark="../landing-assets/img/pl-schedule-2-dark-1600.webp">
                 <picture>
                   <source
                     media="(prefers-color-scheme: dark)"
-                    srcset="../landing-assets/img/pl-schedule-dark-800.webp 800w, ../landing-assets/img/pl-schedule-dark-1600.webp 1600w"
+                    srcset="../landing-assets/img/pl-schedule-2-dark-800.webp 800w, ../landing-assets/img/pl-schedule-2-dark-1600.webp 1600w"
                     sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                     width="1600"
-                    height="1186"
+                    height="1339"
                   />
                   <img
-                    src="../landing-assets/img/pl-schedule-1600.webp"
-                    srcset="../landing-assets/img/pl-schedule-800.webp 800w, ../landing-assets/img/pl-schedule-1600.webp 1600w"
+                    src="../landing-assets/img/pl-schedule-2-1600.webp"
+                    srcset="../landing-assets/img/pl-schedule-2-800.webp 800w, ../landing-assets/img/pl-schedule-2-1600.webp 1600w"
                     sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                     width="1600"
-                    height="1186"
-                    alt="Strona Harmonogram w&nbsp;projekcie, w&nbsp;trzech grupach: Rano z&nbsp;jedną czynnością, Po pracy z&nbsp;dwiema, Na żądanie z&nbsp;jedną; każda grupa ma przycisk „Uruchom tę grupę teraz”. Czynność to karta z&nbsp;przełącznikiem, opisem tego, co uruchamia, ostatnim wynikiem i&nbsp;przyciskiem „Uruchom teraz”. Trzy czynności uruchamiają agenta na zadaniach, które znajdzie zapytanie. Jedna uruchamia testy i&nbsp;ma pomarańczową notatkę: widać wynik z&nbsp;13:41, bo próba o&nbsp;13:51 nie powiodła się, gdy runner przestał odpowiadać."
+                    height="1339"
+                    alt="Strona Harmonogram w&nbsp;projekcie, w&nbsp;trzech grupach: Rano z&nbsp;jedną czynnością, Po pracy z&nbsp;dwiema, Na żądanie z&nbsp;jedną; każda grupa ma przycisk „Uruchom tę grupę teraz”. Czynność to karta z&nbsp;przełącznikiem, opisem tego, co uruchamia, ostatnim wynikiem i&nbsp;przyciskiem „Uruchom teraz”. Trzy czynności uruchamiają agenta na zadaniach, które znajdzie zapytanie. Jedna uruchamia testy i&nbsp;ma pomarańczową notatkę: widać wynik z&nbsp;00:47, bo próba o&nbsp;00:58 nie powiodła się, gdy runner przestał odpowiadać."
                     loading="lazy"
                     decoding="async"
                   />
@@ -936,15 +1016,15 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-desk-thread-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-desk-thread-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-desk-thread-1600.webp"
-                  srcset="../landing-assets/img/pl-desk-thread-800.webp 800w, ../landing-assets/img/pl-desk-thread-1600.webp 1600w"
+                  src="../landing-assets/img/pl-desk-thread-2-1600.webp"
+                  srcset="../landing-assets/img/pl-desk-thread-2-800.webp 800w, ../landing-assets/img/pl-desk-thread-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="1840"
-                  alt="Aplikacja desktopowa. Po lewej trzy rzeczy do decyzji i&nbsp;jeden wątek agenta. Pośrodku wątek zadania „Dokumentacja OpenAPI dla zamówień”: gałąź, model i&nbsp;koszt, potem trzy propozycje do decyzji, komentarz z&nbsp;przyciskami Zatwierdź i&nbsp;Odrzuć, wypchnięcie gałęzi z&nbsp;przyciskiem „Przejrzyj i&nbsp;wypchnij” oraz pull request z&nbsp;przyciskiem „Przejrzyj i&nbsp;otwórz”, a&nbsp;pod nimi rozmowa, w&nbsp;której agent pyta, czy opisać obie wersje API, a&nbsp;człowiek odpowiada „Tylko v2.”"
+                  height="1665"
+                  alt="Aplikacja desktopowa na karcie Wątki, między kartami Tracker i&nbsp;Repozytoria. Wątek zadania „Dokumentacja OpenAPI dla zamówień”: gałąź, silnik, model i&nbsp;koszt, potem trzy propozycje do decyzji, komentarz z&nbsp;przyciskami Zatwierdź i&nbsp;Odrzuć, wypchnięcie gałęzi z&nbsp;przyciskiem „Przejrzyj i&nbsp;wypchnij” oraz pull request z&nbsp;przyciskiem „Przejrzyj i&nbsp;otwórz”, a&nbsp;pod nimi rozmowa, w&nbsp;której agent pyta, czy opisać obie wersje API, a&nbsp;człowiek odpowiada „Tylko v2.” Kolumna po prawej pokazuje te same trzy decyzje, żeby były pod ręką na każdej karcie."
                   loading="lazy"
                   decoding="async"
                 />
@@ -974,14 +1054,14 @@
               </p>
             </div>
             <figure class="shot narrow">
-              <a class="frame" href="../landing-assets/img/pl-desk-push-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-desk-push-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-desk-push-1600.webp"
-                  srcset="../landing-assets/img/pl-desk-push-800.webp 800w, ../landing-assets/img/pl-desk-push-1600.webp 1456w"
+                  src="../landing-assets/img/pl-desk-push-2-1600.webp"
+                  srcset="../landing-assets/img/pl-desk-push-2-800.webp 800w, ../landing-assets/img/pl-desk-push-2-1600.webp 1440w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                  width="1456"
-                  height="1466"
+                  width="1440"
+                  height="1450"
                   alt="Okno „Wypchnij gałąź”: gałąź i&nbsp;adres repozytorium, do którego trafi, zdanie „Wypchnięty zostanie dokładnie ten commit. To, co wątek zacommituje po Twoim obejrzeniu, zostaje tutaj”, jeden commit, diff jednego dodanego pliku z&nbsp;siedemnastoma wierszami oraz przyciski Anuluj i&nbsp;„Wypchnij 1 commit”."
                   loading="lazy"
                   decoding="async"
@@ -1051,8 +1131,7 @@
               <p class="honest">
                 Traktuj 0.7.9 jako wersję poglądową. Aplikacja powstała i&nbsp;była uruchamiana na
                 Linuksie; podpisaną wersję dla Maców z&nbsp;Apple silicon zainstalowano na Macu
-                i&nbsp;użyto jako runnera. Zrzuty ekranu powyżej powstały, zanim wersja 0.2.0
-                umieściła tracker w&nbsp;oknie aplikacji. Pozostałych instalatorów nikt nie
+                i&nbsp;użyto jako runnera. Pozostałych instalatorów nikt nie
                 wypróbował przed wydaniem. Na Windows automatyczny test wydania instaluje aplikację
                 i&nbsp;uruchamia jej program pomocniczy, ale nie otwiera okna; nikt jej tam jeszcze
                 nie używał. Od 0.7.1 aplikacja po Twoim kliknięciu sama aktualizuje się do
@@ -1195,14 +1274,14 @@ drift is not empty                        <span class="c">-- status nie zgadza s
           </div>
 
           <figure class="shot plate">
-            <a class="frame" href="../landing-assets/img/pl-query-1600.webp">
+            <a class="frame" href="../landing-assets/img/pl-query-2-1600.webp">
               <img
                 class="light-only"
-                src="../landing-assets/img/pl-query-1600.webp"
-                srcset="../landing-assets/img/pl-query-800.webp 800w, ../landing-assets/img/pl-query-1600.webp 1600w"
+                src="../landing-assets/img/pl-query-2-1600.webp"
+                srcset="../landing-assets/img/pl-query-2-800.webp 800w, ../landing-assets/img/pl-query-2-1600.webp 1600w"
                 sizes="(min-width: 87em) 1280px, 92vw"
                 width="1600"
-                height="532"
+                height="523"
                 alt="Strona Szukaj z&nbsp;zapytaniem „project = WEB AND drift is not empty ORDER BY priority DESC” i&nbsp;czterema wynikami w&nbsp;tabeli: klucz, tytuł, status, wykonawca, priorytet, punkty i&nbsp;czas ostatniej zmiany. Nad tabelą przyciski „Zapisz filtr” i&nbsp;„CSV”."
                 loading="lazy"
                 decoding="async"
@@ -1386,10 +1465,12 @@ drift is not empty                        <span class="c">-- status nie zgadza s
             <div>
               <dt>Dane</dt>
               <dd>
-                <strong>SQLite w&nbsp;jednym pliku</strong> w&nbsp;katalogu danych, z&nbsp;wyszukiwaniem
-                pełnotekstowym FTS5. Obok leżą załączniki i&nbsp;klucz instancji; kopię zapasową robi
-                się z&nbsp;tego katalogu. Nagrania testów można przenieść na węzeł przechowywania, czyli
-                inny serwer, który wymaga wtedy własnej kopii zapasowej.
+                <strong>SQLite w&nbsp;jednym pliku</strong> w&nbsp;katalogu danych,
+                z&nbsp;wyszukiwaniem pełnotekstowym FTS5. Obok leżą załączniki i&nbsp;klucz
+                instancji; <code>team-hub backup</code> kopiuje bazę, gdy serwer działa,
+                i&nbsp;wymienia, co jeszcze składa się na pełną kopię zapasową. Nagrania testów
+                można przenieść na węzeł przechowywania, czyli inny serwer, który wymaga wtedy
+                własnej kopii zapasowej.
               </dd>
             </div>
             <div>
@@ -1459,45 +1540,43 @@ drift is not empty                        <span class="c">-- status nie zgadza s
         <div class="wrap">
           <div class="chapter-head">
             <p class="kicker"><span class="num">10</span>Uruchom u&nbsp;siebie</p>
-            <h2 id="run-title">Jeden kontener albo trzy polecenia.</h2>
+            <h2 id="run-title">Gotowy obraz albo trzy polecenia.</h2>
           </div>
 
           <div class="pair entry">
             <div class="text">
               <p>
-                Kontener wymaga tylko Dockera; budowanie ze źródeł wymaga Rusta (stable) i&nbsp;Node 22.
-                Gotowego obrazu jeszcze nie publikujemy, więc budujesz go z&nbsp;repozytorium.
+                Gotowy obraz, <code>ghcr.io/jash90/team-hub</code>, jest dla amd64 i&nbsp;arm64
+                i&nbsp;wymaga tylko Dockera. Jedno polecenie wystarczy, żeby rozejrzeć się na
+                własnym komputerze; na serwerze, na który wchodzą inni, o&nbsp;HTTPS dba plik
+                compose. Budowanie ze źródeł wymaga Rusta (stable) i&nbsp;Node 22.
               </p>
               <p>
-                Otwórz <code>http://localhost:8080</code>. Pierwsza wizyta tworzy konto
-                administratora, a&nbsp;jeśli chcesz, także przykładowe projekty, zespół i&nbsp;kilka tygodni
-                historii, żeby było po czym się rozejrzeć.
+                Przy pierwszej wizycie zakładasz konto administratora, nazywasz swoją organizację
+                i&nbsp;odpowiadasz, dla kogo jest serwer: dla Twojej firmy, do której ludzie
+                dołączają na zaproszenie, czy także dla innych, a&nbsp;wtedy konto może założyć
+                każdy. Możesz też dodać przykładowe projekty, zespół i&nbsp;kilka tygodni historii,
+                żeby było po czym się rozejrzeć.
               </p>
               <p>
-                Nikt inny nie założy konta, dopóki nie pozwolisz na to w&nbsp;Ustawienia → Limity,
-                a&nbsp;odwiedzający zamiast tej strony widzi logowanie. Zaproszenia wyślesz mailem, gdy
-                w&nbsp;Ustawienia → E-mail skonfigurujesz wysyłkę poczty przez konto w&nbsp;Resend. Bez
-                tego dodajesz każdą osobę z&nbsp;hasłem początkowym i&nbsp;przekazujesz jej to hasło
-                osobiście.
+                Dopóki nikt z&nbsp;zewnątrz nie może założyć konta, odwiedzający zamiast tej strony
+                widzi logowanie. Zaproszenia wychodzą mailem, gdy w&nbsp;Ustawienia → E-mail podasz
+                swój serwer SMTP albo konto w&nbsp;Resend; wcześniej link do zaproszenia
+                przekazujesz osobiście.
               </p>
               <p>
-                Serwer domyślnie nasłuchuje na <code>127.0.0.1</code>; zanim wystawisz go na
-                świat, postaw przed nim proxy z&nbsp;TLS. Jeśli adres jest dostępny dla innych, zanim
-                skonfigurujesz instancję, ustaw <code>TEAM_HUB_SETUP_TOKEN</code>: założenie
-                pierwszego konta będzie wtedy wymagało jego podania.
+                Pełna kopia zapasowa to baza, pliki i&nbsp;klucz instancji, na innym komputerze;
+                polecenia do jej zrobienia i&nbsp;odtworzenia są w&nbsp;przewodniku.
               </p>
               <p>
-                Gdy serwer stoi za proxy, ustaw <code>TEAM_HUB_BASE_URL</code> na adres
-                <code>https://</code>, którego używają ludzie: powstają z&nbsp;niego linki
-                w&nbsp;mailach i&nbsp;adresy webhooków, a&nbsp;ciasteczko sesji jest wtedy wysyłane
-                tylko przez HTTPS.
+                Pod logowaniem mogą być linki do Twojego regulaminu, polityki prywatności
+                i&nbsp;kontaktu. Kto zakłada konto, akceptuje wtedy regulamin.
               </p>
               <p>
                 Zlecenia dla agentów w&nbsp;kodzie i&nbsp;uruchomienia testów potrzebują jeszcze
                 <a href="#runners">runnera</a>: aplikacji desktopowej na czyimś komputerze albo
-                runnera w&nbsp;chmurze jako drugiego kontenera
-                (<a class="ext" href="https://github.com/jash90/team-hub/blob/main/docs/cloud-runner.md">docs/cloud-runner.md</a
-                >).
+                runnera w&nbsp;chmurze jako kolejnego kontenera, którego obraz budujesz
+                (<a class="ext" href="https://github.com/jash90/team-hub/blob/main/docs/cloud-runner.md">docs/cloud-runner.md</a>).
               </p>
               <p>
                 Na Railway repozytorium wdraża się tak, jak jest: wolumen pod <code>/data</code>,
@@ -1505,27 +1584,52 @@ drift is not empty                        <span class="c">-- status nie zgadza s
                 <code>TEAM_HUB_SETUP_TOKEN</code> i&nbsp;<code>TEAM_HUB_CLIENT_IP_HEADER</code>.
               </p>
               <p class="links">
+                <a class="ext" href="https://github.com/jash90/team-hub/blob/main/docs/self-hosting.md"
+                  >Przewodnik po angielsku: instalacja, aktualizacja, kopie, odtwarzanie</a
+                >
                 <a class="ext" href="https://github.com/jash90/team-hub#running-it"
                   >README: Running it</a
-                >
-                <a class="ext" href="https://github.com/jash90/team-hub#in-a-container"
-                  >README: In a&nbsp;container</a
                 >
               </p>
             </div>
             <div>
               <div class="code">
-                <h3 class="code-title">W&nbsp;kontenerze, w&nbsp;klonie repozytorium</h3>
+                <h3 class="code-title">Na własnym komputerze, żeby się rozejrzeć</h3>
                 <pre
                   tabindex="0"
-                  aria-label="Polecenia budujące i uruchamiające kontener"
-                ><code><span class="p">$ </span>docker build -t team-hub .
-<span class="p">$ </span>docker run -p 8080:8080 -v team-hub-data:/data \
-    -e TEAM_HUB_SETUP_TOKEN=choose-one team-hub</code></pre>
+                  aria-label="Polecenie uruchamiające gotowy obraz"
+                ><code><span class="p">$ </span>docker run --name team-hub -p 8080:8080 -v team-hub-data:/data \
+    -e TEAM_HUB_SETUP_TOKEN=choose-one ghcr.io/jash90/team-hub</code></pre>
               </div>
               <p>
-                Obraz zawiera serwer i&nbsp;zbudowany interfejs, nasłuchuje na wszystkich interfejsach
-                i&nbsp;trzyma dane w&nbsp;<code>/data</code>. Rób kopie zapasowe tego katalogu.
+                Otwórz <code>http://localhost:8080</code>; pierwsza wizyta pyta o&nbsp;token. Dane
+                są w&nbsp;<code>/data</code>, tutaj w&nbsp;wolumenie <code>team-hub-data</code>.
+              </p>
+              <div class="code">
+                <h3 class="code-title">Na serwerze, na który wchodzą inni, z&nbsp;HTTPS</h3>
+                <pre
+                  tabindex="0"
+                  aria-label="Polecenia pobierające plik compose"
+                ><code><span class="p">$ </span>mkdir team-hub &amp;&amp; cd team-hub
+<span class="p">$ </span>version=1.0.0
+<span class="p">$ </span>files=https://raw.githubusercontent.com/jash90/team-hub/server-v$version/deploy
+<span class="p">$ </span>curl -fsSL $files/compose.yml -o compose.yml
+<span class="p">$ </span>curl -fsSL $files/Caddyfile -o Caddyfile
+<span class="p">$ </span>curl -fsSL $files/.env.example -o .env &amp;&amp; chmod 600 .env</code></pre>
+              </div>
+              <p>
+                Wpisz do <code>.env</code> nazwę serwera i&nbsp;wymyślony przez siebie token
+                instalacyjny, a&nbsp;potem:
+              </p>
+              <div class="code">
+                <pre
+                  tabindex="0"
+                  aria-label="Polecenie uruchamiające serwer z HTTPS"
+                ><code><span class="p">$ </span>docker compose up -d</code></pre>
+              </div>
+              <p>
+                Teraz otwórz adres serwera. Certyfikat pojawia się sam, gdy rekord DNS tej nazwy
+                prowadzi do komputera, a&nbsp;porty 80 i&nbsp;443 są otwarte.
               </p>
               <div class="code">
                 <h3 class="code-title">Ze źródeł, w&nbsp;klonie repozytorium</h3>
@@ -1536,6 +1640,12 @@ drift is not empty                        <span class="c">-- status nie zgadza s
 <span class="p">$ </span>(cd web &amp;&amp; npm install &amp;&amp; npm run build)
 <span class="p">$ </span>./target/release/team-hub</code></pre>
               </div>
+              <p>
+                Tak zbudowany serwer nasłuchuje tylko na <code>127.0.0.1</code>. Zanim wejdą na
+                niego inni, postaw przed nim proxy z&nbsp;TLS i&nbsp;ustaw
+                <code>TEAM_HUB_BASE_URL</code> na adres <code>https://</code> oraz
+                <code>TEAM_HUB_SETUP_TOKEN</code>.
+              </p>
             </div>
           </div>
         </div>
@@ -1583,6 +1693,14 @@ drift is not empty                        <span class="c">-- status nie zgadza s
                   Runner, który przyjmuje zlecenia dla agentów od wszystkich, loguje się tokenem API
                   administratora instancji <span>(do samych testów wystarczy token właściciela
                   organizacji)</span>: nie ma własnej tożsamości z&nbsp;węższymi uprawnieniami.
+                </li>
+                <li>
+                  Runner w&nbsp;chmurze nie ma gotowego obrazu: budujesz go z&nbsp;repozytorium.
+                </li>
+                <li>
+                  Serwer łączy się z&nbsp;innymi systemami bezpośrednio: nie korzysta z&nbsp;proxy
+                  dla połączeń wychodzących, a&nbsp;własny urząd certyfikacji firmy uznaje tylko dla
+                  serwera SMTP.
                 </li>
                 <li>
                   Serwer pisze po angielsku. Interfejs na bieżąco tłumaczy na polski jego błędy,
