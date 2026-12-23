@@ -75,10 +75,12 @@ or for one project, or left out of the build, and new ones plug in the same way:
 ## Running it
 
 At [teamhub.pl](https://www.teamhub.pl) it is running already: create an account there and found
-your organization. What follows is for a server of your own, built from source or
-[in a container](#in-a-container).
+your organization. For a server of your own there is a ready image, `ghcr.io/jash90/team-hub`, for
+amd64 and arm64. [docs/self-hosting.md](docs/self-hosting.md) takes a Linux machine with Docker from
+nothing to an address with HTTPS, and then through upgrades, backups and restoring one. To look around
+on your own computer, the image [in a container](#in-a-container) is enough.
 
-Requirements: Rust (stable) and Node 22.
+To build it from source instead you need Rust (stable) and Node 22:
 
 ```bash
 cargo build --release
@@ -185,15 +187,16 @@ The instance's administrator overrides `TEAM_HUB_REGISTRATION`, `TEAM_HUB_ORG_QU
 ### In a container
 
 ```bash
-docker build -t team-hub .
+docker run --name team-hub -p 8080:8080 -v team-hub-data:/data -e TEAM_HUB_SETUP_TOKEN=choose-one ghcr.io/jash90/team-hub
 ```
 
-```bash
-docker run --name team-hub -p 8080:8080 -v team-hub-data:/data -e TEAM_HUB_SETUP_TOKEN=choose-one team-hub
-```
+Open <http://localhost:8080>. The image holds the server, the built interface and the landing page, listens
+on all interfaces, and keeps its data in `/data`. For a server that others reach,
+[docs/self-hosting.md](docs/self-hosting.md) puts HTTPS in front of it and names a version instead of the
+newest. An image of your own source is built with `docker build -t team-hub .`, and `team-hub` then stands
+in place of `ghcr.io/jash90/team-hub`.
 
-The image holds the server, the built interface and the landing page, listens on all interfaces, and keeps
-its data in `/data`. On [Railway](https://railway.com) the repository deploys as it is:
+On [Railway](https://railway.com) the repository deploys as it is:
 connect it to a service, add a volume mounted at `/data`, a public domain, the variables
 `TEAM_HUB_BASE_URL=https://${{RAILWAY_PUBLIC_DOMAIN}}`, `TEAM_HUB_SETUP_TOKEN` and
 `TEAM_HUB_CLIENT_IP_HEADER=X-Real-IP`, and set the service's healthcheck path to `/api/bootstrap`.

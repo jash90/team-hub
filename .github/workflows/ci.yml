@@ -109,10 +109,25 @@ jobs:
             apps/desktop/ui/package-lock.json
 
       # What the release of the server would refuse, while the version is still easy to change.
-      - name: The server's version is the changelog's, and the scripts of its release work
+      - name: The server's version is the same everywhere, and the scripts of its release work
         run: |
           node scripts/check-server-version.mjs
           node --test scripts/server-release.test.mjs
+
+      # With what docs/self-hosting.md has people write: .env from the example, and a setup token, without
+      # which nothing may start.
+      - name: The compose file for a server of one's own is whole
+        working-directory: deploy
+        run: |
+          cp .env.example .env
+          if docker compose config --quiet; then
+            echo "::error::deploy/compose.yml starts a server without a setup token"
+            exit 1
+          fi
+
+          echo 'TEAM_HUB_SETUP_TOKEN=chosen' >> .env
+          echo 'TEAM_HUB_TOKEN=th_chosen' > runner.env
+          docker compose --profile runner config --quiet
 
       # The build checks the module boundaries, the server's messages and the types first.
       - name: The interface builds

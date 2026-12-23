@@ -15,11 +15,15 @@ const read = (file) => readFileSync(fileURLToPath(new URL(`../${file}`, import.m
 const manifest = read('crates/hub-server/Cargo.toml').split(/^\[/m).find((part) => part.startsWith('package]'));
 const locked = read('Cargo.lock').split('[[package]]').find((part) => /^name = "hub-server"$/m.test(part));
 
+/** What starts when .env names no version: the server's image, and the runner built from the source of it. */
+const started = new Set(Array.from(read('deploy/compose.yml').matchAll(/\$\{TEAM_HUB_VERSION:-([^}]*)\}/g), (found) => found[1]));
+
 const stated = [
   ['crates/hub-server/Cargo.toml', manifest?.match(/^version = "([^"]+)"/m)?.[1]],
   ['Cargo.lock (hub-server)', locked?.match(/^version = "([^"]+)"/m)?.[1]],
   // The newest version comes first, so a release cannot go out with the changes of the one before.
   ['CHANGELOG.md (its first version)', read('CHANGELOG.md').match(/^## (.+)$/m)?.[1]],
+  ['deploy/compose.yml', [...started].join(' and ') || undefined],
 ];
 
 const tag = process.argv[2];

@@ -1,9 +1,9 @@
 # Runners: where the work is carried out
 
-Two kinds of work need a repository on disk: **agent runs** (`docs/agent-runs.md`) and
-**test jobs** (`docs/e2e-jobs.md`). The server never does either. A **runner** does: a
-machine that has signed in with somebody's API token, holds the repositories, and asks the
-server for work.
+Two kinds of work need a repository on disk: **agent runs** that work in code
+(`docs/agent-runs.md`) and **test jobs** (`docs/e2e-jobs.md`). The server never does either.
+A **runner** does: a machine that has signed in with somebody's API token, holds the
+repositories, and asks the server for work.
 
 | Runner | What it is | `interactive` | Whose resources |
 |---|---|---|---|

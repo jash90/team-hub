@@ -1,0 +1,83 @@
+# TeamHub on a server of your own: the server, and Caddy in front of it for HTTPS.
+# How to install it, upgrade it and copy its data: docs/self-hosting.md in the repository.
+#
+# What you choose goes into .env beside this file, so that the file of a newer version can replace
+# this one. What .env cannot say, such as another folder to mount, goes into compose.override.yml.
+name: team-hub
+
+services:
+  team-hub:
+    image: ghcr.io/jash90/team-hub:${TEAM_HUB_VERSION:-1.0.0}
+    # This name and the volume's are the ones the commands in the README use.
+    container_name: team-hub
+    restart: unless-stopped
+    # Asked to stop, the server ends what it is doing within ten seconds.
+    stop_grace_period: 15s
+    # The server reads every TEAM_HUB_… variable of the README from there, but for the three below.
+    env_file: .env
+    environment:
+      TEAM_HUB_BASE_URL: https://${TEAM_HUB_HOST:?has to be in .env, the address people will open}
+      # Without it the first account, the administrator's, goes to whoever finds the address first.
+      TEAM_HUB_SETUP_TOKEN: ${TEAM_HUB_SETUP_TOKEN:?has to be in .env, a long random text}
+      # Caddy puts the caller's address there, whatever the caller sent. That holds as long as nobody
+      # reaches the server past Caddy, so no port of it is published and the runner goes through Caddy too.
+      TEAM_HUB_CLIENT_IP_HEADER: X-Forwarded-For
+    volumes:
+      - data:/data
+    cap_drop: [ALL]
+    # For files of another account, such as a database put back from a copy: DAC_OVERRIDE lets the server open
+    # them, and CHOWN lets `team-hub backup` give what it makes beside them to the same account.
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    security_opt: ["no-new-privileges:true"]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [team-hub]
+    environment:
+      TEAM_HUB_HOST: ${TEAM_HUB_HOST}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # The certificates.
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [default, runner]
+
+  # Carries out agent runs and tests, on a machine you trust with them. It starts only with
+  # COMPOSE_PROFILES=runner in .env, and is built here: its image is not published.
+  runner:
+    profiles: [runner]
+    build:
+      context: https://github.com/jash90/team-hub.git#server-v${TEAM_HUB_VERSION:-1.0.0}
+      dockerfile: apps/runner/Dockerfile
+    # With the version in its name, an upgrade builds it again. No registry has it, so none is asked.
+    image: team-hub-runner:${TEAM_HUB_VERSION:-1.0.0}
+    pull_policy: never
+    restart: unless-stopped
+    stop_grace_period: 15s
+    depends_on: [caddy]
+    # The runner's API token, which the server has no use for.
+    env_file: runner.env
+    environment:
+      TEAM_HUB_URL: http://caddy:8080
+    volumes:
+      - runner-data:/data
+    networks: [runner]
+
+networks:
+  default:
+    # Otherwise everybody who comes over IPv6 has Docker's own address, and the limits on signing in
+    # count them as one caller. Needs Docker 27.
+    enable_ipv6: true
+  runner:
+
+volumes:
+  data:
+    name: team-hub-data
+  caddy-data:
+  caddy-config:
+  runner-data:

@@ -15,6 +15,7 @@ const consistent = {
   'crates/hub-server/Cargo.toml': '[package]\nname = "hub-server"\n# Its own.\nversion = "1.2.3"\n\n[dependencies]\ntower = { version = "0.5" }\n',
   'Cargo.lock': 'version = 4\n\n[[package]]\nname = "hub-core"\nversion = "0.1.0"\n\n[[package]]\nname = "hub-server"\nversion = "1.2.3"\ndependencies = [\n "axum",\n]\n',
   'CHANGELOG.md': '# TeamHub server\n\nAn introduction.\n\n## 1.2.3\n\n### New\n\n- A thing.\n\n## 1.2.2\n',
+  'deploy/compose.yml': 'services:\n  team-hub:\n    image: hub:${TEAM_HUB_VERSION:-1.2.3}\n  runner:\n    image: runner:${TEAM_HUB_VERSION:-1.2.3}\n',
 };
 
 /** What the check says of these files, some of them replaced, when it is asked for `tag`. */
@@ -60,6 +61,7 @@ test('a file that says another version, or none, is named', () => {
     'crates/hub-server/Cargo.toml': '[package]\nname = "hub-server"\nversion.workspace = true\n\n[dependencies]\ntower = { version = "0.5" }\n',
     'Cargo.lock': consistent['Cargo.lock'].replace('version = "1.2.3"', 'version = "1.2.2"'),
     'CHANGELOG.md': consistent['CHANGELOG.md'].replace('## 1.2.3\n\n### New\n\n- A thing.\n\n', ''),
+    'deploy/compose.yml': consistent['deploy/compose.yml'].replace('runner:${TEAM_HUB_VERSION:-1.2.3}', 'runner:${TEAM_HUB_VERSION:-1.2.2}'),
   };
 
   for (const [file, text] of Object.entries(others)) {
@@ -69,6 +71,8 @@ test('a file that says another version, or none, is named', () => {
     assert.equal(result.stderr.trimEnd().split('\n').length, 1, result.stderr);
     assert.ok(result.stderr.includes(`${file}`), result.stderr);
   }
+
+  assert.match(check(undefined, { 'deploy/compose.yml': 'services: {}\n' }).stderr, /deploy\/compose\.yml says undefined, not 1\.2\.3/);
 });
 
 /** The tags of the image of `version`, when the repository has these tags of the server. */
