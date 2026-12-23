@@ -269,6 +269,91 @@ fn a_link_to_a_text_that_is_there_is_read_like_the_text() {
     assert_eq!(texts.privacy.unwrap().polish, "the privacy policy in English");
 }
 
+/// The texts of teamhub.pl, which the image carries (TEAM-173).
+const TEAMHUB_PL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../legal/teamhub.pl");
+
+/// What is still to be filled in in `text`: `<mark>[[UZUPEŁNIĆ: …]]</mark>` in Polish,
+/// `<mark>[[TO FILL IN: …]]</mark>` in English. Whatever is highlighted or starts with `[[` counts, so
+/// that a mistyped one is not taken for finished text, nor a finished one left highlighted.
+fn gaps(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = text;
+
+    while let Some((at, end)) = [("<mark", "</mark>"), ("[[", "]]")].into_iter().filter_map(|(start, end)| Some((rest.find(start)?, end))).min() {
+        let line = rest[at..].lines().next().unwrap_or_default();
+        let gap = line.split_inclusive(end).next().unwrap_or_default();
+
+        found.push(gap);
+        rest = &rest[at + gap.len()..];
+    }
+
+    found
+}
+
+#[test]
+fn a_gap_is_found_however_it_is_written() {
+    assert_eq!(gaps("<p>Finished, with [one] bracket and a list[0].</p>"), Vec::<&str>::new());
+    assert_eq!(
+        gaps("<mark>[[UZUPEŁNIĆ: adres]]</mark> and [[TO FILL IN: date]].\n[[to fil in never closed\nnext line"),
+        ["<mark>[[UZUPEŁNIĆ: adres]]</mark>", "[[TO FILL IN: date]]", "[[to fil in never closed"]
+    );
+    assert_eq!(
+        gaps("<mark>[UZUPEŁNIĆ: adres]]</mark>, <mark class=\"new\">ul. Prosta 1</mark>\n<mark>never closed\nnext line"),
+        ["<mark>[UZUPEŁNIĆ: adres]]</mark>", "<mark class=\"new\">ul. Prosta 1</mark>", "<mark>never closed"]
+    );
+}
+
+/// The texts of teamhub.pl are published as they are, so a change to them may leave no gap and no
+/// highlight behind: a failure here is a mistake to correct, not something to wait out.
+#[test]
+fn the_texts_of_teamhub_pl_have_nothing_left_to_fill_in() {
+    let mut missing = Vec::new();
+
+    for (name, _) in ALL {
+        let text = std::fs::read_to_string(Path::new(TEAMHUB_PL).join(name)).unwrap();
+        missing.extend(gaps(&text).into_iter().map(|gap| format!("{name}: {gap}")));
+    }
+
+    assert!(missing.is_empty(), "legal/teamhub.pl is not to be published like this: {} gaps to fill in\n{}", missing.len(), missing.join("\n"));
+}
+
+/// The texts of teamhub.pl are ready to be served: whole pages that need nothing the policy forbids,
+/// link only to what is there, and say in each language which one is binding.
+#[tokio::test]
+async fn the_texts_of_teamhub_pl_show_as_they_are_under_the_policy() {
+    let (_, router) = start(config(LegalTexts::read(Path::new(TEAMHUB_PL)).unwrap()));
+    let binding = [("lang=\"en\"", "The Polish version is binding."), ("lang=\"pl\"", "Wiążąca jest wersja polska.")];
+
+    for (name, address) in [("terms", "/terms"), ("privacy", "/privacy")] {
+        let english = open(&router, address).await;
+        let polish = open(&router, &format!("/pl{address}")).await;
+
+        for (page, (language, says)) in [&english, &polish].into_iter().zip(binding) {
+            let text = page.text();
+            assert!(text.starts_with(&format!("<!doctype html>\n<html {language}>")) && text.contains(says), "{name}, {language}");
+            assert!(text.contains("<link rel=\"stylesheet\" href=\"/legal-assets/style.css\" />"), "{name}, {language}");
+
+            for forbidden in ["<style", " style=", "<script", " src=", "javascript:"] {
+                assert!(!text.contains(forbidden), "{name}, {language}: {forbidden}");
+            }
+
+            let handler = text.split(" on").skip(1).any(|rest| rest.trim_start_matches(|letter: char| letter.is_ascii_lowercase()).starts_with('='));
+            assert!(!handler, "{name}, {language}: an inline handler");
+
+            for link in text.split("href=\"/").skip(1).filter_map(|rest| rest.split('"').next()) {
+                let (path, part) = link.split_once('#').unwrap_or((link, ""));
+                let there = ["", "pl/"].contains(&path) || ADDRESSES.contains(&format!("/{path}").as_str());
+                assert!(there, "{name}, {language}: /{link}");
+                assert!(part.is_empty() || open(&router, &format!("/{path}")).await.text().contains(&format!("id=\"{part}\"")), "{name}, {language}: /{link}");
+            }
+        }
+
+        assert_eq!(gaps(english.text()).len(), gaps(polish.text()).len(), "{name}: a gap filled in in one language only");
+    }
+
+    assert!(!open(&router, "/legal-assets/style.css").await.text().contains("url("), "the folder serves nothing a stylesheet could load");
+}
+
 /// What the server says when it is started with these variables. It never stays up: the address it
 /// is told to listen on is nobody's on this machine.
 fn started(variables: &[(&str, &Path)]) -> String {

@@ -1,0 +1,203 @@
+/*
+ * The terms and the privacy policy of teamhub.pl, served at /legal-assets/style.css. Nothing else of
+ * this folder is served besides the four pages, so there are no fonts or pictures here. The colours
+ * are those of the page about TeamHub (landing/landing-assets/site.css).
+ */
+:root {
+  color-scheme: light dark;
+
+  --paper: #fbfaf7;
+  --ink: #17181c;
+  --ink-2: #454954;
+  --rule: #e3e0d8;
+  --accent: #4338ca;
+  --gap: #ffe58a;
+  --gap-ink: #17181c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0e1014;
+    --ink: #ecedf0;
+    --ink-2: #b6bac4;
+    --rule: #262a33;
+    --accent: #a9aeff;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0 auto;
+  padding: 1.5rem clamp(1.25rem, 5vw, 2.5rem) 4rem;
+  max-width: 48rem;
+  background: var(--paper);
+  color: var(--ink);
+  font: 1.0625rem/1.65 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  overflow-wrap: break-word;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+header,
+nav,
+footer p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1.25rem;
+}
+
+header {
+  align-items: baseline;
+  justify-content: space-between;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--rule);
+  font-size: 0.9375rem;
+}
+
+a {
+  color: var(--accent);
+  text-underline-offset: 0.15em;
+}
+
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.brand {
+  color: var(--ink);
+  font-weight: 650;
+  text-decoration: none;
+}
+
+[aria-current="page"] {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+h1,
+h2,
+h3 {
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+h1 {
+  margin: 2.5rem 0 1rem;
+  font-size: clamp(1.75rem, 5vw, 2.25rem);
+}
+
+h2 {
+  margin: 2.75rem 0 0.75rem;
+  font-size: 1.375rem;
+}
+
+h3 {
+  margin: 1.75rem 0 0.5rem;
+  font-size: 1.0625rem;
+}
+
+p,
+ul {
+  margin: 0 0 1rem;
+}
+
+ul {
+  padding-left: 1.25rem;
+}
+
+li {
+  margin-bottom: 0.5rem;
+}
+
+.version,
+footer {
+  color: var(--ink-2);
+}
+
+/* The list of sections under the title: in two columns where there is room for them. */
+.contents {
+  display: block;
+  margin: 1.5rem 0;
+  font-size: 0.9375rem;
+}
+
+.contents ul {
+  margin: 0;
+  padding: 0;
+  columns: 2 17rem;
+  list-style: none;
+}
+
+.contents li {
+  margin-bottom: 0.35rem;
+  break-inside: avoid;
+}
+
+code {
+  font: 0.9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* What still has to be filled in: nobody may take it for finished text. */
+mark {
+  padding: 0.1em 0.3em;
+  background: var(--gap);
+  color: var(--gap-ink);
+}
+
+table {
+  width: 100%;
+  margin-bottom: 1rem;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.6rem 0.75rem 0.6rem 0;
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+th {
+  width: 50%;
+  font-weight: 600;
+}
+
+/* What one row is about, beside a longer text. */
+.about th {
+  width: 28%;
+}
+
+.about th + th {
+  width: auto;
+}
+
+/* What has to stand apart from the text around it: the right to object (GDPR, article 21(4)). */
+.notice {
+  padding: 0.9rem 1.1rem;
+  border: 1px solid var(--accent);
+  border-radius: 0.5rem;
+}
+
+footer {
+  margin-top: 3rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--rule);
+  font-size: 0.9375rem;
+}
+
+@media print {
+  header,
+  footer {
+    display: none;
+  }
+
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+}

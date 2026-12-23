@@ -39,6 +39,9 @@ COPY --from=web /src/web/dist /app/web
 COPY landing/index.html landing/robots.txt /app/landing/
 COPY landing/pl /app/landing/pl
 COPY landing/landing-assets /app/landing/landing-assets
+# The terms and the privacy policy of teamhub.pl. Nobody sees them unless TEAM_HUB_LEGAL_DIR names
+# their folder: any other instance brings texts of its own.
+COPY legal /app/legal
 # Listens on $PORT when the platform sets one, else on 8080.
 ENV TEAM_HUB_BIND=0.0.0.0 \
     TEAM_HUB_DATA_DIR=/data \
