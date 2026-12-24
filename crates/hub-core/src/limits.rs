@@ -11,7 +11,8 @@ use crate::types::{Id, ModuleInfo};
 
 /// One number the administrator may set for the whole instance: what it is now, what it is when
 /// the administrator has set nothing (the environment's value, or the built-in one), whether the
-/// administrator set it, and the range it may take.
+/// administrator set it, and the range it may take. The same for one organization alone, whose
+/// default is the instance's number.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -44,6 +45,10 @@ pub struct InstanceLimits {
     pub mail_per_second: InstanceLimit,
     /// How many invitations and links to set a new password one organization sends a day.
     pub invitations_per_day: InstanceLimit,
+    /// How many people and how many projects an organization without limits of its own may have; 0
+    /// for no limit.
+    pub org_people: InstanceLimit,
+    pub org_projects: InstanceLimit,
     /// What the files of an organization without a quota of its own may take together, in bytes
     /// (`TEAM_HUB_ORG_QUOTA`).
     pub org_quota_bytes: InstanceLimit,
@@ -164,6 +169,9 @@ pub struct OrgAiView {
 pub struct OrgLimits {
     pub org_id: Id,
     pub name: String,
+    /// How many people and how many projects it may have; 0 for no limit.
+    pub people: InstanceLimit,
+    pub projects: InstanceLimit,
     pub ai: OrgAiLimits,
     /// None when no module of this build keeps the AI, or it is switched off for the instance.
     pub ai_view: Option<OrgAiView>,

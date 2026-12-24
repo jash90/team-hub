@@ -70,6 +70,7 @@ fn operator_routes() -> Vec<(Method, &'static str, Option<Value>)> {
         (Method::GET, "/api/admin/limits", None),
         (Method::PUT, "/api/admin/limits", Some(json!({}))),
         (Method::GET, "/api/admin/orgs/2/limits", None),
+        (Method::PUT, "/api/admin/orgs/2/limits", Some(json!({}))),
         (Method::PUT, "/api/admin/orgs/2/ai", Some(json!({}))),
         (Method::PUT, "/api/admin/orgs/2/modules/timeline", Some(json!({ "enabled": true }))),
     ]

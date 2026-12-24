@@ -10,6 +10,7 @@ use crate::auth::{self, AuthUser};
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{change, Target};
+use crate::services::limits;
 
 /// The organization everything belonged to before there were organizations. Code that does not
 /// know a better one yet names it, so that the later steps of TEAM-52 can find every such place.
@@ -165,8 +166,10 @@ pub fn switch(connection: &Connection, caller: &AuthUser, org_id: Id, session_to
     Ok(csrf)
 }
 
-/// Makes `user_id` a member of `org_id`; one who already is keeps their role.
+/// Makes `user_id` a member of `org_id`; one who already is keeps their role. Refused while the
+/// organization has as many people as it may.
 pub fn add_member(connection: &Connection, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
+    limits::refuse_if_people_full(connection, org_id, Some(user_id))?;
     connection.execute(
         "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT (org_id, user_id) DO NOTHING",
         (org_id, user_id, role.as_str(), now_iso()),

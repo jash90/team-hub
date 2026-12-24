@@ -15,7 +15,7 @@ use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
 use crate::services::history::{record_change, FieldChange};
-use crate::services::{orgs, sprints, templates, versions};
+use crate::services::{limits, orgs, sprints, templates, versions};
 
 fn map_summary(row: &rusqlite::Row) -> rusqlite::Result<ProjectSummary> {
     let mode: String = row.get(5)?;
@@ -224,6 +224,8 @@ pub fn create_project(tx: &Tx, user: &AuthUser, new: &NewProject) -> ApiResult<P
     if taken.is_some() {
         return Err(ApiError::conflict(format!("The key {key} is already taken")));
     }
+
+    limits::refuse_if_projects_full(tx, user.org)?;
 
     let template = new.template.as_deref().filter(|id| !id.trim().is_empty()).map(templates::template_by_id).transpose()?;
     let language = templates::template_language(tx, user.id, new.language.as_deref())?;

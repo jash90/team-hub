@@ -24,6 +24,7 @@ use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::secrets::{clear_org_secret, org_secret_hint, set_org_secret};
 use hub_app::services::audit;
 use hub_app::services::backups;
+use hub_app::services::limits;
 use hub_app::services::orgs::project_org;
 use hub_app::services::storage;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
@@ -323,6 +324,7 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
                     return Err(ApiError::conflict("Changes in this project go to Jira; switch that off first"));
                 }
 
+                refuse_without_room(tx, user.org, &key)?;
                 jobs::create(tx, "api", &key, &user)
             })
         })
@@ -336,6 +338,18 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
     import::spawn_then(&app, Request { job_id: job.id, admin, project_key, options, mapping: request.mapping }, Source::Api, mode)?;
 
     Ok(Json(job))
+}
+
+/// Refuses an import that would make the project `key` in an organization that has as many as it may,
+/// before anything of it is written. `create_project` holds the limit itself, for a place taken since.
+fn refuse_without_room(connection: &Connection, org_id: Id, key: &str) -> ApiResult<()> {
+    let here: Option<Id> = query_one(connection, "SELECT id FROM project WHERE key = ?1 AND org_id = ?2", (key, org_id), |row| row.get(0))?;
+
+    if here.is_none() {
+        limits::refuse_if_projects_full(connection, org_id)?;
+    }
+
+    Ok(())
 }
 
 /// Whether an import of Jira's project `key` into `org_id` would write into a project whose changes
@@ -554,7 +568,10 @@ async fn import_csv(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
                 return Err(ApiError::bad_request(format!("The file has no issues of {}", preview.project_key)));
             }
 
-            let job = app.write(user.actor(), |tx| jobs::create(tx, "csv", &preview.project_key, &user))?;
+            let job = app.write(user.actor(), |tx| {
+                refuse_without_room(tx, user.org, &preview.project_key)?;
+                jobs::create(tx, "csv", &preview.project_key, &user)
+            })?;
 
             Ok((job, parsed, request.mapping))
         })

@@ -66,6 +66,10 @@ is told from a server built from source in the middle of December 2026.
   types an address and picks a role: whoever accepts the invitation joins the organization and the project.
   Somebody who is in the organization already is added at once, which any administrator of the project can do.
 - **The storage an organization gets by default** is set in Settings → Limits, without a restart.
+- **A limit of people and of projects.** In Settings → Limits the administrator of the instance sets how many
+  people and projects an organization may have: a default for every organization, and another number for
+  a chosen one. There is no limit until you set one. An organization that already has more keeps them all; only
+  adding is refused, and the message says why and whom to ask.
 - **Mail through an SMTP server**, your company's or your mail provider's, or through a Resend account
   as before. You choose in Settings → E-mail and send yourself a test; the settings of the other one stay
   stored. [How to set it up](https://github.com/jash90/team-hub#e-mail).

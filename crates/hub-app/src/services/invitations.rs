@@ -662,6 +662,7 @@ pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput
     let (person, role, work, joins, organization) = app.read(|connection| {
         may_be_invited(connection, org_id, user_id)?;
         keeps_address(connection, None, user_id, &email)?;
+        limits::refuse_if_people_full(connection, org_id, Some(user_id))?;
         let role: String = connection.query_row("SELECT role FROM org_member WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id), |row| row.get(0))?;
 
         Ok((
@@ -735,7 +736,13 @@ pub fn invite_address(
         return Err(ApiError::bad_request("No message can reach that address; type the one this person reads"));
     }
 
-    let (existing, organization) = app.read(|connection| Ok((account_of(connection, org_id, &email)?, organization_name(connection, org_id)?)))?;
+    let (existing, organization) = app.read(|connection| {
+        let existing = account_of(connection, org_id, &email)?;
+        // The same for every address that is not one of its people: it says nothing of an account.
+        limits::refuse_if_people_full(connection, org_id, None)?;
+
+        Ok((existing, organization_name(connection, org_id)?))
+    })?;
     let (token, link, invitation) = new_link(app, &email, InvitationKind::Invite, DAYS)?;
     let mailed = ready && reachable && {
         // Only a letter says what the account has, to the person alone. Where none goes out nobody
@@ -1282,9 +1289,13 @@ pub fn accept(
             // link is how they answer it. The others then wait in their profile.
             if orgs::home_org(tx, user_id)?.is_none() {
                 if let Some((org_id, role)) = waiting(tx, user_id, None, answers_letters)? {
-                    join(tx, org_id, user_id, role)?;
+                    // A newcomer signs in without it, so a full organization does not cost them the new
+                    // password: its invitation waits.
+                    if limits::people_full(tx, org_id, Some(user_id))?.is_none() || !membership::is_newcomer(tx, user_id)? {
+                        join(tx, org_id, user_id, role)?;
 
-                    return Ok(Accepted::SignedIn(user_id, auth::create_session_in(tx, user_id, org_id)?));
+                        return Ok(Accepted::SignedIn(user_id, auth::create_session_in(tx, user_id, org_id)?));
+                    }
                 }
             }
 
@@ -1295,6 +1306,8 @@ pub fn accept(
                 signup::check_terms(tx.app(), accepts_terms)?;
                 auth::check_password(password)?;
                 super::org_deletion::refuse_if_frozen(tx, org_id)?;
+                // Before the account is looked at, so that the refusal says nothing of it.
+                limits::refuse_if_people_full(tx, org_id, Some(user_id))?;
 
                 if !is_blank(tx, org_id, user_id)? {
                     return Err(sign_in_or_ask());
@@ -1387,6 +1400,7 @@ fn set_password(tx: &Tx, org_id: Option<Id>, user_id: Id, email: &str, password:
 fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
     // An organization that is to be deleted takes nobody in (TEAM-63).
     super::org_deletion::refuse_if_frozen(tx, org_id)?;
+    limits::refuse_if_people_full(tx, org_id, Some(user_id))?;
     tx.execute(
         "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT (org_id, user_id) DO UPDATE SET active = 1",
         (org_id, user_id, role.as_str(), now_iso()),

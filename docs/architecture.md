@@ -416,8 +416,8 @@ marked failed when it starts again, and one still being made after a day by the 
   `/api/admin/limits` and `/api/admin/orgs/{id}/…`):
   - for the whole instance, without a restart: agent runs the server carries out at once,
     comparisons at once, the most tokens of a run and of one answer and the most steps of a run,
-    whether anybody may register, mails a second, invitations a day for each organization and
-    the storage quota of an organization without one of its own.
+    whether anybody may register, mails a second, invitations a day for each organization, and
+    the storage quota and the most people and projects of an organization without ones of its own.
     Each is the environment's value until the operator sets it (`setting`, `limits:…`); the free
     disk kept for the database stays the environment's alone and is only shown;
   - for each organization, overriding what its owners chose: its AI turned off (no runs, no
@@ -427,7 +427,16 @@ marked failed when it starts again, and one still being made after a day by the 
     The owners' own settings are never rewritten: what points outside the limits stays and is
     refused, with the reason, when a run would use it. Every such change is written to that
     organization's audit log, by "the administrator of this instance" unless the operator is one
-    of its people.
+    of its people;
+  - for each organization as well, how many people and projects it may have, 0 (out of the box) for
+    no limit. People are its active members (`org_member.active`), the number the operator sees;
+    projects are all of its own, archived ones included. The two checks
+    (`limits::refuse_if_people_full`, `limits::refuse_if_projects_full`) stand where people and
+    projects come in (`orgs::add_member`, `membership::set_active`, `invitations::join`,
+    `projects::create_project`), inside the transaction that adds, so a limit lowered below what
+    there is takes nothing away. An invitation is refused before it goes out, and an import from Jira
+    before it starts, when there is no room for its project. The accounts such an import makes are
+    switched off from the start and take no place.
 
   The operator sees an organization's AI settings without any key (whether each provider has
   one, yes or no, never the key or its last characters), and nothing of its content: an

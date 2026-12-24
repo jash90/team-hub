@@ -27,7 +27,7 @@ use hub_app::services::account_deletion::{is_deleted, DELETED_NAME, THEIR_ORGS};
 use hub_app::services::accounts;
 use hub_app::services::history::FieldChange;
 use hub_app::services::org_deletion;
-use hub_app::services::orgs::{members_of, OrgRole};
+use hub_app::services::orgs::members_of;
 use hub_app::services::issues::{
     import_change, import_comment, import_issue, import_worklog, reindex_issue, store_attachment, ImportedIssue, MAX_ATTACHMENT_BYTES,
 };
@@ -37,12 +37,12 @@ use hub_app::services::projects::{
 };
 use hub_app::services::sprints::{create_sprint, SprintInput};
 use hub_app::services::storage;
-use hub_app::services::users::{create_user, update_user, NewUser, UserPatch};
+use hub_app::services::users::create_switched_off;
 use hub_app::services::versions::{create_version, VersionInput};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::keys::{is_project_key, parse_issue_key};
 use hub_core::text::{slugify, truncate};
-use hub_core::{Id, LinkType, ProjectRole, Role, StatusCategory, TypeLevel, User, DEFAULT_PRIORITY};
+use hub_core::{Id, LinkType, ProjectRole, StatusCategory, TypeLevel, User, DEFAULT_PRIORITY};
 use rayon::prelude::*;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -1655,7 +1655,6 @@ impl Importer {
     fn create_account(&mut self, tx: &Tx, person: &RemoteUser) -> ApiResult<Id> {
         let name: String = person.name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
         let name = if name.is_empty() { person.account.chars().take(80).collect() } else { name };
-        let new = |email: String| NewUser { name: name.clone(), email, password: None, role: Some(Role::Member) };
         let slug = slugify(&person.account, 48);
         let slug = if slug.is_empty() { hex::encode(&Sha256::digest(person.account.as_bytes())[..8]) } else { slug };
         // Jira Cloud rarely tells e-mail addresses; an address that cannot exist stands in. The
@@ -1673,7 +1672,7 @@ impl Importer {
                 continue;
             }
 
-            created = create_user(tx, self.admin.org, OrgRole::Member, &new(email));
+            created = create_switched_off(tx, self.admin.org, &name, &email);
 
             if created.is_ok() {
                 break;
@@ -1681,8 +1680,6 @@ impl Importer {
         }
 
         let user = created?;
-
-        update_user(tx, &self.admin, user.id, &UserPatch { active: Some(false), ..Default::default() })?;
         self.report.users_created.push(user.name);
 
         Ok(user.id)
