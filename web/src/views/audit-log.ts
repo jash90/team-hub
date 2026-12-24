@@ -52,7 +52,7 @@ export const AUDIT_KINDS: Record<AuditKind, string> = {
   'github.uninstalled': 'A GitHub installation was removed on GitHub: {target}',
   'module.switched': 'Switched a module for the whole instance: {target}',
   'org.module_switched': 'Switched a module for this organization: {target}',
-  'org.limits_changed': 'Changed what the organization’s AI may do: {target}',
+  'org.limits_changed': 'Changed the limits of the organization: {target}',
   'project.created': 'Created a project: {target}',
   'project.updated': 'Changed the settings of a project: {target}',
   'project.deleted': 'Deleted a project: {target}',

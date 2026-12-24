@@ -1043,7 +1043,7 @@ export const pl: Record<string, string> = {
   'A GitHub installation was removed on GitHub: {target}': 'Instalację usunięto w GitHubie: {target}',
   'Switched a module for the whole instance: {target}': 'Przełączono moduł w całej instancji: {target}',
   'Switched a module for this organization: {target}': 'Przełączono moduł dla tej organizacji: {target}',
-  'Changed what the organization’s AI may do: {target}': 'Zmieniono, co może AI organizacji: {target}',
+  'Changed the limits of the organization: {target}': 'Zmieniono limity organizacji: {target}',
   // limits set by the instance's operator
   'Agent runs at once': 'Zlecenia agentów naraz',
   'How many runs the server’s own agent carries out at the same time, for every organization together.':
@@ -1061,6 +1061,12 @@ export const pl: Record<string, string> = {
   'How fast the queue of mail about issues is sent.': 'Jak szybko wysyłana jest kolejka maili o zadaniach.',
   'Invitations a day for each organization': 'Zaproszenia na dzień dla każdej organizacji',
   'Invitations and links to set a new password the owners of one organization send.': 'Zaproszenia i linki do ustawienia nowego hasła, które wysyłają właściciele jednej organizacji.',
+  'Default limit of people in an organization': 'Domyślny limit osób w organizacji',
+  '0 means no limit. Holds for every organization without a limit of its own. One that already has more keeps everybody: only adding is refused.':
+    '0 oznacza brak limitu. Obowiązuje każdą organizację bez własnego limitu. Ta, która ma już więcej osób, nikogo nie traci: zablokowane jest tylko dodawanie.',
+  'Default limit of projects in an organization': 'Domyślny limit projektów w organizacji',
+  '0 means no limit. Archived projects count too. Holds for every organization without a limit of its own. One that already has more keeps them all: only adding is refused.':
+    '0 oznacza brak limitu. Liczą się też projekty zarchiwizowane. Obowiązuje każdą organizację bez własnego limitu. Ta, która ma już więcej projektów, zachowuje wszystkie: zablokowane jest tylko dodawanie.',
   'Default storage quota of an organization (GB)': 'Domyślny limit miejsca na pliki organizacji (GB)',
   'Holds for every organization without a quota of its own. One that already uses more loses nothing: only its new files are refused.':
     'Obowiązuje każdą organizację bez własnego limitu. Ta, która zajmuje już więcej, niczego nie traci: odrzucane są tylko jej nowe pliki.',
@@ -1072,8 +1078,14 @@ export const pl: Record<string, string> = {
   'Default {value}; from {min} to {max}.': 'Domyślnie {value}; od {min} do {max}.',
   'Anybody may register an account and found an organization': 'Każdy może założyć konto i organizację',
   'Limits of an organization': 'Limity organizacji',
-  'What an organization’s AI may do and which modules it has. You see its AI settings without any key, and nothing of its projects, issues or pages. Every change is written to its audit log.':
-    'Co może AI organizacji i jakie ma moduły. Widzisz jej ustawienia AI bez żadnego klucza i nic z jej projektów, zadań ani stron. Każda zmiana trafia do jej dziennika zdarzeń.',
+  'Limit of people': 'Limit osób',
+  '0 means no limit. Deactivated people do not count. Nobody is taken away when there are more: only adding is refused.':
+    '0 oznacza brak limitu. Osoby dezaktywowane się nie liczą. Gdy osób jest więcej, nikt nie znika: zablokowane jest tylko dodawanie.',
+  'Limit of projects': 'Limit projektów',
+  '0 means no limit. Archived projects count too. Nothing is deleted when there are more: only adding is refused.':
+    '0 oznacza brak limitu. Liczą się też projekty zarchiwizowane. Gdy projektów jest więcej, żaden nie znika: zablokowane jest tylko dodawanie.',
+  'How many people and projects an organization may have, what its AI may do and which modules it has. You see its AI settings without any key, and nothing of its projects, issues or pages. Every change is written to its audit log.':
+    'Ile osób i projektów może mieć organizacja, co może jej AI i jakie ma moduły. Widzisz jej ustawienia AI bez żadnego klucza i nic z jej projektów, zadań ani stron. Każda zmiana trafia do jej dziennika zdarzeń.',
   'Turn AI off for this organization: no runs, no explorations, no key to any runner': 'Wyłącz AI w tej organizacji: żadnych zleceń, żadnych eksploracji, żadnego klucza dla runnerów',
   'Providers it may use': 'Dostawcy, z których może korzystać',
   'Every provider': 'Każdy dostawca',

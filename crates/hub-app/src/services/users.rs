@@ -147,6 +147,18 @@ pub fn create_user(connection: &Connection, org_id: Id, org_role: OrgRole, new: 
     get_member(connection, org_id, id)
 }
 
+/// The account an import makes for somebody known only where it reads from: no password, and switched
+/// off in `org_id` from the start, so it takes no place there (`limits::people_full`).
+pub fn create_switched_off(connection: &Connection, org_id: Id, name: &str, email: &str) -> ApiResult<User> {
+    let id = insert_account(connection, &clean_name(name)?, &clean_email(email)?, None, Role::Member)?;
+    connection.execute(
+        "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, ?3, 0, ?4)",
+        (org_id, id, OrgRole::Member.as_str(), now_iso()),
+    )?;
+
+    get_member(connection, org_id, id)
+}
+
 /// An account somebody registers for themselves (TEAM-64): a member of the instance, in no
 /// organization until it founds one or an owner lets it in (`membership::NEWCOMER`).
 pub(crate) fn create_newcomer(connection: &Connection, name: &str, email: &str, password: &str) -> ApiResult<User> {
@@ -424,8 +436,8 @@ pub fn change_newcomer(tx: &Tx, id: Id, patch: &UserPatch) -> ApiResult<User> {
 /// The audit log's entries for what an owner, or the instance's administrator, changed of a
 /// person in the caller's organization, `before` and `after` being the person as `get_member`
 /// reads them: their role in it, whether they are active in it, their role on the instance. Only
-/// what differs: the form sends what it shows. The route writes them, not `update_user`, which a
-/// Jira import also uses on the accounts it makes.
+/// what differs: the form sends what it shows. Written by the two routes that call `update_user`, with
+/// what they read before it.
 pub fn audit_changes(tx: &Tx, caller: &AuthUser, before: &User, after: &User) -> ApiResult<()> {
     let target = || Target::new("user", Some(after.id), after.name.clone());
 

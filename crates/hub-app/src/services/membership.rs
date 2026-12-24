@@ -17,7 +17,7 @@ use crate::app::Tx;
 use crate::db::query_one;
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
-use crate::services::{invitations, oauth, orgs};
+use crate::services::{invitations, limits, oauth, orgs};
 
 /// Whether the person `u` can sign in: an active account with a password, and an active
 /// membership in some organization for a session to act in.
@@ -125,9 +125,12 @@ pub fn move_sessions(connection: &Connection, org_id: Id, user_id: Id) -> ApiRes
 }
 
 /// Switches `user_id` off or on in `org_id`. Off, they stay one of its people, to be found and
-/// switched on again, but sign in to it no longer; what they hold elsewhere stays.
+/// switched on again, but sign in to it no longer; what they hold elsewhere stays. Nobody is switched
+/// on in an organization that has as many people as it may.
 pub fn set_active(tx: &Tx, org_id: Id, user_id: Id, active: bool) -> ApiResult<()> {
-    if !active {
+    if active {
+        limits::refuse_if_people_full(tx, org_id, Some(user_id))?;
+    } else {
         may_depart(tx, org_id, user_id)?;
     }
 

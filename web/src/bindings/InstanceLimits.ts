@@ -36,6 +36,11 @@ mailPerSecond: InstanceLimit,
  */
 invitationsPerDay: InstanceLimit, 
 /**
+ * How many people and how many projects an organization without limits of its own may have; 0
+ * for no limit.
+ */
+orgPeople: InstanceLimit, orgProjects: InstanceLimit, 
+/**
  * What the files of an organization without a quota of its own may take together, in bytes
  * (`TEAM_HUB_ORG_QUOTA`).
  */

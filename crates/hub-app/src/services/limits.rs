@@ -3,12 +3,14 @@
 //! - for the whole instance, numbers kept in `setting` under `limits:…`: how many agent runs the
 //!   server carries out at once, how many comparisons run at once, what one of the server's agent
 //!   runs may use, whether anybody may register, how many mails a second go out, how many
-//!   invitations an organization sends a day and what the files of an organization without a quota
-//!   of its own may take (`services::storage`). Each is the environment's value (or the built-in
-//!   one) until the administrator sets it, and again once the administrator gives it back its default;
+//!   invitations an organization sends a day, how many people and projects an organization without
+//!   limits of its own may have, and what the files of one without a quota of its own may take
+//!   (`services::storage`). Each is the environment's value (or the built-in one) until the
+//!   administrator sets it, and again once the administrator gives it back its default;
 //! - for each organization, kept in `org_setting` under `operator:…`, where its owners' own saves
-//!   never reach: its AI turned off, the providers and models it may use, a ceiling on what it may
-//!   spend in a month, and the modules switched off for it alone.
+//!   never reach: how many people and projects it may have, its AI turned off, the providers and
+//!   models it may use, a ceiling on what it may spend in a month, and the modules switched off for
+//!   it alone.
 //!
 //! The administrator limits; they see no organization's content. Every change of an organization's
 //! limits is written to that organization's audit log, naming the administrator as `as_operator`
@@ -44,6 +46,8 @@ pub const AI_OFF: &str = "The administrator of this instance has turned AI off f
 /// The area of an organization's settings that is the administrator's: its owners' saves of
 /// `agents:…` and the rest never touch it, and the audit log compares it whole.
 pub const ORG_AREA: &str = "operator";
+const PEOPLE_SETTING: &str = "operator:people";
+const PROJECTS_SETTING: &str = "operator:projects";
 const AI_OFF_SETTING: &str = "operator:ai_off";
 const ALLOWED_PROVIDERS_SETTING: &str = "operator:allowed_providers";
 const ALLOWED_MODELS_SETTING: &str = "operator:allowed_models";
@@ -64,6 +68,10 @@ pub enum Knob {
     MaxSteps,
     MailPerSecond,
     InvitationsPerDay,
+    /// The most people of every organization without a limit of its own; 0 for no limit.
+    OrgPeople,
+    /// The same of its projects.
+    OrgProjects,
     /// The storage quota of every organization without one of its own, in bytes.
     OrgQuota,
 }
@@ -78,6 +86,8 @@ impl Knob {
             Self::MaxSteps => "limits:max_steps",
             Self::MailPerSecond => "limits:mail_per_second",
             Self::InvitationsPerDay => "limits:invitations_per_day",
+            Self::OrgPeople => "limits:org_people",
+            Self::OrgProjects => "limits:org_projects",
             Self::OrgQuota => "limits:org_quota_bytes",
         }
     }
@@ -92,13 +102,16 @@ impl Knob {
             Self::MaxSteps => "The most steps of a run",
             Self::MailPerSecond => "The number of mails a second",
             Self::InvitationsPerDay => "The number of invitations a day",
+            Self::OrgPeople => "The limit of people",
+            Self::OrgProjects => "The limit of projects",
             Self::OrgQuota => "The default storage quota in bytes",
         }
     }
 
     /// The range the administrator may set. Slots and comparisons stay within what one machine
     /// carries (a comparison may take 2 GB of memory); a run's tokens within what a model answers;
-    /// the default quota between 100 MB, room for a few attachments, and the largest quota of all.
+    /// the default quota between 100 MB, room for a few attachments, and the largest quota of all;
+    /// people and projects from 0, which is no limit.
     fn range(self) -> (i64, i64) {
         match self {
             Self::ServerAgentRuns => (1, 32),
@@ -108,7 +121,19 @@ impl Knob {
             Self::MaxSteps => (1, 30),
             Self::MailPerSecond => (1, 100),
             Self::InvitationsPerDay => (1, 1000),
+            Self::OrgPeople | Self::OrgProjects => (0, 1_000_000),
             Self::OrgQuota => (100 << 20, LARGEST_QUOTA),
+        }
+    }
+
+    /// Refuses a number outside the range.
+    fn check(self, value: i64) -> ApiResult<()> {
+        let (min, max) = self.range();
+
+        if (min..=max).contains(&value) {
+            Ok(())
+        } else {
+            Err(ApiError::bad_request(format!("{} is a whole number from {min} to {max}", self.name())))
         }
     }
 
@@ -122,6 +147,7 @@ impl Knob {
             Self::MaxSteps => DEFAULT_MAX_STEPS,
             Self::MailPerSecond => i64::from(config.mail_per_second),
             Self::InvitationsPerDay => DEFAULT_INVITATIONS_PER_DAY,
+            Self::OrgPeople | Self::OrgProjects => 0,
             Self::OrgQuota => config.org_quota_bytes,
         }
     }
@@ -231,6 +257,8 @@ pub fn instance(connection: &Connection, config: &Config) -> ApiResult<InstanceL
         max_steps: limit(connection, config, Knob::MaxSteps)?,
         mail_per_second: limit(connection, config, Knob::MailPerSecond)?,
         invitations_per_day: limit(connection, config, Knob::InvitationsPerDay)?,
+        org_people: limit(connection, config, Knob::OrgPeople)?,
+        org_projects: limit(connection, config, Knob::OrgProjects)?,
         org_quota_bytes: limit(connection, config, Knob::OrgQuota)?,
         registration: registration_set.unwrap_or(config.registration),
         registration_default: config.registration,
@@ -259,6 +287,10 @@ pub struct InstanceLimitsInput {
     #[serde(deserialize_with = "hub_core::double_option")]
     pub invitations_per_day: Option<Option<i64>>,
     #[serde(deserialize_with = "hub_core::double_option")]
+    pub org_people: Option<Option<i64>>,
+    #[serde(deserialize_with = "hub_core::double_option")]
+    pub org_projects: Option<Option<i64>>,
+    #[serde(deserialize_with = "hub_core::double_option")]
     pub org_quota_bytes: Option<Option<i64>>,
     #[serde(deserialize_with = "hub_core::double_option")]
     pub registration: Option<Option<bool>>,
@@ -275,17 +307,17 @@ pub fn set_instance(connection: &Connection, config: &Config, input: &InstanceLi
         (Knob::MaxSteps, input.max_steps),
         (Knob::MailPerSecond, input.mail_per_second),
         (Knob::InvitationsPerDay, input.invitations_per_day),
+        (Knob::OrgPeople, input.org_people),
+        (Knob::OrgProjects, input.org_projects),
         (Knob::OrgQuota, input.org_quota_bytes),
     ];
 
     for (knob, change) in changes {
-        let (min, max) = knob.range();
-
         match change {
-            Some(Some(value)) if !(min..=max).contains(&value) => {
-                return Err(ApiError::bad_request(format!("{} is a whole number from {min} to {max}", knob.name())));
+            Some(Some(value)) => {
+                knob.check(value)?;
+                crate::app::set_setting(connection, knob.key(), &value)?;
             }
-            Some(Some(value)) => crate::app::set_setting(connection, knob.key(), &value)?,
             Some(None) => clear_setting(connection, knob.key())?,
             None => {}
         }
@@ -408,6 +440,82 @@ pub fn set_org_ai(tx: &Tx, org_id: Id, limits: &OrgAiLimits) -> ApiResult<OrgAiL
     org_ai(tx, org_id)
 }
 
+/// How many people (`Knob::OrgPeople`, kept in `key`) or projects (`Knob::OrgProjects`) organization
+/// `org_id` may have: its own number, or the instance's; 0 for no limit.
+fn org_limit(connection: &Connection, org_id: Id, knob: Knob, key: &str) -> ApiResult<InstanceLimit> {
+    let (min, max) = knob.range();
+    let default = stored(connection, knob)?.unwrap_or(0);
+    let own = get_org_setting::<i64>(connection, org_id, key)?;
+
+    Ok(InstanceLimit { value: own.unwrap_or(default), default, custom: own.is_some(), min, max })
+}
+
+/// The limit of people organization `org_id` has reached, so that nobody new gets in; none while
+/// there is room. Its people are the active ones, as the administrator sees them counted
+/// (`suspension::organizations`). `user_id` who is one of them already takes no new place.
+pub fn people_full(connection: &Connection, org_id: Id, user_id: Option<Id>) -> ApiResult<Option<i64>> {
+    let limit = org_limit(connection, org_id, Knob::OrgPeople, PEOPLE_SETTING)?.value;
+    let (people, already): (i64, bool) = connection.query_row(
+        "SELECT count(*), coalesce(max(user_id = ?2), 0) FROM org_member WHERE org_id = ?1 AND active = 1",
+        (org_id, user_id),
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+
+    Ok((limit > 0 && people >= limit && !already).then_some(limit))
+}
+
+/// Refuses another person in organization `org_id` once it has as many as it may; what it has stays.
+pub fn refuse_if_people_full(connection: &Connection, org_id: Id, user_id: Option<Id>) -> ApiResult<()> {
+    match people_full(connection, org_id, user_id)? {
+        Some(limit) => Err(ApiError::conflict(format!(
+            "This organization has reached its limit of people ({limit}), set by the administrator of this instance. Its owner can deactivate somebody who has left, or ask the administrator to raise the limit"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Refuses another project in organization `org_id` once it has as many as it may, archived ones
+/// included; what it has stays.
+pub fn refuse_if_projects_full(connection: &Connection, org_id: Id) -> ApiResult<()> {
+    let limit = org_limit(connection, org_id, Knob::OrgProjects, PROJECTS_SETTING)?.value;
+    let projects: i64 = connection.query_row("SELECT count(*) FROM project WHERE org_id = ?1", [org_id], |row| row.get(0))?;
+
+    if limit > 0 && projects >= limit {
+        return Err(ApiError::conflict(format!(
+            "This organization has reached its limit of projects ({limit}), archived ones included, set by the administrator of this instance. Its owner can delete a project it no longer needs, or ask the administrator to raise the limit"
+        )));
+    }
+
+    Ok(())
+}
+
+/// What the administrator changes of how many people and projects one organization may have: an
+/// absent field keeps its value, `null` gives it back the instance's default.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct OrgCountsInput {
+    #[serde(deserialize_with = "hub_core::double_option")]
+    pub people: Option<Option<i64>>,
+    #[serde(deserialize_with = "hub_core::double_option")]
+    pub projects: Option<Option<i64>>,
+}
+
+/// Sets how many people and projects organization `org_id` may have, and writes what changed to its
+/// audit log. One that has more keeps them all: only adding is refused.
+pub fn set_org_counts(tx: &Tx, org_id: Id, input: &OrgCountsInput) -> ApiResult<()> {
+    let name = org_name(tx, org_id)?;
+    let before = Snapshot::take(tx, org_id, ORG_AREA)?;
+
+    for (knob, key, change) in [(Knob::OrgPeople, PEOPLE_SETTING, input.people), (Knob::OrgProjects, PROJECTS_SETTING, input.projects)] {
+        if let Some(value) = change {
+            value.map_or(Ok(()), |value| knob.check(value))?;
+            set_or_clear(tx, org_id, key, value.as_ref())?;
+        }
+    }
+
+    audit::operator_changed(tx, &tx.actor, org_id, before, AuditKind::OrgLimitsChanged, Target::new("organization", Some(org_id), name))
+}
+
 fn org_name(connection: &Connection, org_id: Id) -> ApiResult<String> {
     query_one(connection, "SELECT name FROM organization WHERE id = ?1", [org_id], |row| row.get(0))?.ok_or_else(|| ApiError::not_found("Organization"))
 }
@@ -418,6 +526,8 @@ pub fn org_limits(connection: &Connection, app: &App, org_id: Id) -> ApiResult<O
     Ok(OrgLimits {
         org_id,
         name: org_name(connection, org_id)?,
+        people: org_limit(connection, org_id, Knob::OrgPeople, PEOPLE_SETTING)?,
+        projects: org_limit(connection, org_id, Knob::OrgProjects, PROJECTS_SETTING)?,
         ai: org_ai(connection, org_id)?,
         ai_view: app.org_ai_view(connection, org_id)?,
         providers: app.ai_providers(),

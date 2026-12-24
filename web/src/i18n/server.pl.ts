@@ -30,6 +30,8 @@ export const exact: Record<string, string> = {
   'The most steps of a run': 'Najwięcej kroków na zlecenie',
   'The number of mails a second': 'Liczba maili na sekundę',
   'The number of invitations a day': 'Liczba zaproszeń na dzień',
+  'The limit of people': 'Limit osób',
+  'The limit of projects': 'Limit projektów',
   'The default storage quota in bytes': 'Domyślny limit miejsca na pliki w bajtach',
   // ---- Organizations ----
   'This person is already in this organization': 'Ta osoba już jest w tej organizacji',
@@ -1155,6 +1157,10 @@ export const patterns: Record<string, string> = {
     'Pliki tej organizacji wyczerpały jej limit miejsca ({quota}, zajęte: {used}). Usuń pliki, których już nie potrzebuje, albo poproś operatora instancji o więcej miejsca',
   // ---- limits set by the instance's administrator ----
   '{what} is a whole number from {min} to {max}': '{t:what}: liczba całkowita od {min} do {max}',
+  'This organization has reached its limit of people ({limit}), set by the administrator of this instance. Its owner can deactivate somebody who has left, or ask the administrator to raise the limit':
+    'Ta organizacja osiągnęła limit osób ({limit}), ustawiony przez administratora tej instancji. Jej właściciel może dezaktywować osobę, która odeszła, albo poprosić administratora o większy limit',
+  'This organization has reached its limit of projects ({limit}), archived ones included, set by the administrator of this instance. Its owner can delete a project it no longer needs, or ask the administrator to raise the limit':
+    'Ta organizacja osiągnęła limit projektów ({limit}), licząc też zarchiwizowane, ustawiony przez administratora tej instancji. Jej właściciel może usunąć projekt, którego już nie potrzebuje, albo poprosić administratora o większy limit',
   '{id} is not a provider the server can ask': '{id} nie jest dostawcą, o którego serwer może pytać',
   '{model} is not one of the models of {provider}': '{model} nie jest jednym z modeli dostawcy {provider}',
   'The administrator of this instance does not allow {provider} in this organization': 'Administrator tej instancji nie zezwala w tej organizacji na dostawcę {provider}',

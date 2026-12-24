@@ -3,6 +3,7 @@
 /**
  * One number the administrator may set for the whole instance: what it is now, what it is when
  * the administrator has set nothing (the environment's value, or the built-in one), whether the
- * administrator set it, and the range it may take.
+ * administrator set it, and the range it may take. The same for one organization alone, whose
+ * default is the instance's number.
  */
 export type InstanceLimit = { value: number, default: number, custom: boolean, min: number, max: number, };

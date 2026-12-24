@@ -48,7 +48,7 @@ pub fn routes() -> Router<App> {
         .route("/admin/orgs", get(instance_storage))
         .route("/admin/orgs/{id}/quota", put(set_quota))
         .route("/admin/limits", get(instance_limits).put(set_instance_limits))
-        .route("/admin/orgs/{id}/limits", get(org_limits))
+        .route("/admin/orgs/{id}/limits", get(org_limits).put(set_org_counts))
         .route("/admin/orgs/{id}/ai", put(set_org_ai))
         .route("/admin/orgs/{id}/modules/{module}", put(set_org_module))
         .route("/admin/terms/{version}/{language}", get(terms_text))
@@ -79,6 +79,19 @@ async fn set_instance_limits(State(app): State<App>, user: AuthUser, Json(input)
 async fn org_limits(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<OrgLimits> {
     user.require_operator()?;
     app.run(move |app| app.read(|connection| limits::org_limits(connection, app, id))).await.map(Json)
+}
+
+/// Sets how many people and projects one organization may have, or gives it the instance's default
+/// again. Written to that organization's audit log.
+async fn set_org_counts(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(input): Json<limits::OrgCountsInput>) -> Reply<OrgLimits> {
+    user.require_operator()?;
+    app.run(move |app| {
+        app.write(user.actor(), |tx| limits::set_org_counts(tx, id, &input))?;
+
+        app.read(|connection| limits::org_limits(connection, app, id))
+    })
+    .await
+    .map(Json)
 }
 
 /// Replaces what one organization's AI may do: off altogether, its providers and models, the
