@@ -19,6 +19,9 @@
 //! turns out to have an account that is not blank (`accept`): that one answers with its own session.
 //! It is an owner's link, so it goes when they own the organization no longer (`forget_handed_over`).
 //!
+//! An invitation by address sent from a project (`invite_to_project`) gives a role there as well
+//! (`invitation_project`), as soon as the person is one of the organization's people (`use_up`).
+//!
 //! Addresses are not verified when they are typed, so the link is what proves that the person
 //! reads the mail of the address an invitation went to. Accepting without it, once signed in,
 //! is for an account that has shown it already (`user.email_proven`), in its browser: an API
@@ -36,11 +39,14 @@
 
 use axum::http::StatusCode;
 use chrono::{Duration, SecondsFormat, Utc};
-use hub_core::{AuditKind, Id, Invitation, InvitationKind, InvitationOffer, OrgRole, PendingInvitation, PersonAccess, ReceivedInvitation, Role};
+use hub_core::{
+    AuditKind, Id, Invitation, InvitationKind, InvitationOffer, InvitedProject, OrgRole, PendingInvitation, PersonAccess, ProjectRole, ReceivedInvitation, Role,
+};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::access::{project_access, ProjectAccess};
 use crate::app::{Actor, App, Tx};
 use crate::auth::{self, Account, AuthUser, Session};
 use crate::client::{ClientIp, Limiter};
@@ -49,7 +55,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
 use crate::services::mail::{self, escape, Message};
 use crate::services::membership::{self, CAN_SIGN_IN, NEWCOMER};
-use crate::services::{accounts, joining, limits, oauth, orgs, outbox, signup};
+use crate::services::{accounts, joining, limits, oauth, orgs, outbox, projects, signup};
 use crate::services::users::{self, clean_email, get_user};
 
 const DAYS: i64 = 7;
@@ -194,22 +200,41 @@ pub fn list_access(connection: &Connection, org_id: Id) -> ApiResult<Vec<PersonA
 /// The invitations of `org_id` sent to an address and not accepted yet: what its owners typed,
 /// nothing of the account behind the address.
 pub fn pending(connection: &Connection, org_id: Id) -> ApiResult<Vec<PendingInvitation>> {
-    query_all(
+    let invited: Vec<(Id, PendingInvitation)> = query_all(
         connection,
-        "SELECT i.email, i.name, i.role, i.sent_at, i.expires_at FROM invitation i
+        "SELECT i.email, i.name, i.role, i.sent_at, i.expires_at, i.user_id FROM invitation i
          WHERE i.org_id = ?1 AND i.user_id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)
          ORDER BY i.sent_at DESC, i.email",
         [org_id],
         |row| {
             let role: String = row.get(2)?;
-
-            Ok(PendingInvitation {
+            let invitation = PendingInvitation {
                 email: row.get(0)?,
                 name: row.get(1)?,
                 org_role: OrgRole::parse(&role).unwrap_or(OrgRole::Member),
+                projects: Vec::new(),
                 sent_at: row.get(3)?,
                 expires_at: row.get(4)?,
-            })
+            };
+
+            Ok((row.get(5)?, invitation))
+        },
+    )?;
+
+    invited.into_iter().map(|(user_id, invitation)| Ok(PendingInvitation { projects: projects_of(connection, org_id, user_id)?, ..invitation })).collect()
+}
+
+/// The projects the invitation of `org_id` to `user_id` gives a role in as well.
+fn projects_of(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<Vec<InvitedProject>> {
+    query_all(
+        connection,
+        "SELECT p.id, p.key, i.role FROM invitation_project i JOIN project p ON p.id = i.project_id
+         WHERE i.org_id = ?1 AND i.user_id = ?2 ORDER BY p.key",
+        (org_id, user_id),
+        |row| {
+            let role: String = row.get(2)?;
+
+            Ok(InvitedProject { id: row.get(0)?, key: row.get(1)?, role: ProjectRole::parse(&role).unwrap_or(ProjectRole::Member) })
         },
     )
 }
@@ -361,6 +386,16 @@ pub struct AddressInput {
     pub email: String,
     pub org_role: Option<OrgRole>,
     /// The language the message is written in: "pl" or "en".
+    pub language: String,
+}
+
+/// Somebody to add to a project by their address (`invite_to_project`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProjectInvitationInput {
+    pub email: String,
+    pub role: ProjectRole,
+    /// The language of the message, should one go out.
+    #[serde(default)]
     pub language: String,
 }
 
@@ -664,10 +699,14 @@ pub enum Delivery {
 /// first at what the account has, which would take the longer the more there is; what the link says
 /// when they open it does not tell either (`offer`). A message about to go out is counted
 /// (`InvitationLimits`).
+///
+/// With `project`, its key and a role, the invitation gives that role there too, beside the projects one
+/// that still waits gives already (`invite_to_project`).
 pub fn invite_address(
     app: &App,
     caller: &AuthUser,
     input: &AddressInput,
+    project: Option<(&str, ProjectRole)>,
     delivery: Delivery,
     client: &ClientIp,
 ) -> ApiResult<(PendingInvitation, Option<String>)> {
@@ -707,18 +746,85 @@ pub fn invite_address(
         }
     };
 
-    app.write(caller.actor(), |tx| {
+    let projects = app.write(caller.actor(), |tx| {
         let user_id = match account_of(tx, org_id, &email)? {
             Some(user_id) => user_id,
             None => users::create_account(tx, &name, &email)?,
         };
+        let (mut target, mut detail) = (Target::invitation(&email, &name), json!({ "role": role }));
 
         store_invitation(tx, org_id, user_id, &token, &invitation, &name, role, Some(caller.id), mailed)?;
-        audit::record(tx, &caller.actor(), org_id, AuditKind::InvitationSent, Target::invitation(&email, &name), json!({ "role": role }))
+
+        if let Some((key, project_role)) = project {
+            let access = project_access(tx, caller, key)?;
+            access.require_admin()?;
+            tx.execute(
+                "INSERT INTO invitation_project (org_id, user_id, project_id, role) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (org_id, user_id, project_id) DO UPDATE SET role = ?4",
+                (org_id, user_id, access.id, project_role.as_str()),
+            )?;
+            target.project = Some(access.key);
+            detail["projectRole"] = json!(project_role);
+        }
+
+        audit::record(tx, &caller.actor(), org_id, AuditKind::InvitationSent, target, detail)?;
+        projects_of(tx, org_id, user_id)
     })?;
-    let pending = PendingInvitation { email, name, org_role: role, sent_at: invitation.sent_at, expires_at: invitation.expires_at };
+    let pending = PendingInvitation { email, name, org_role: role, projects, sent_at: invitation.sent_at, expires_at: invitation.expires_at };
 
     Ok((pending, (!mailed).then_some(link)))
+}
+
+/// An administrator of the project `key` adds whoever has `input.email` to it as `input.role`. One of the
+/// organization's people is in it at once, as when picked from the list (`projects::set_member`), and the
+/// answer is None. Anybody else needs an invitation into the organization, which only its owner sends
+/// (`invite_address`), so another administrator is refused, in the same words whoever the address belongs to.
+///
+/// An invitation that still waits for the address keeps its name and its role in the organization. A new one
+/// is a member's, under what stands before the @, which the person changes in their profile.
+pub fn invite_to_project(
+    app: &App,
+    caller: &AuthUser,
+    key: &str,
+    input: &ProjectInvitationInput,
+    client: &ClientIp,
+) -> ApiResult<Option<(PendingInvitation, Option<String>)>> {
+    let email = clean_email(&input.email)?;
+    let (member, waiting) = app.read(|connection| {
+        project_access(connection, caller, key)?.require_admin()?;
+        let member: Option<Id> = query_one(
+            connection,
+            "SELECT u.id FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?1 WHERE u.email = ?2",
+            (caller.org, &email),
+            |row| row.get(0),
+        )?;
+        let waiting: Option<(String, String)> = query_one(
+            connection,
+            "SELECT i.name, i.role FROM invitation i JOIN user u ON u.id = i.user_id WHERE i.org_id = ?1 AND u.email = ?2 AND i.expires_at > ?3",
+            (caller.org, &email, now_iso()),
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+
+        Ok((member, waiting))
+    })?;
+
+    if let Some(user_id) = member {
+        app.write(caller.actor(), |tx| projects::set_member(tx, &project_access(tx, caller, key)?, user_id, Some(input.role)))?;
+
+        return Ok(None);
+    }
+
+    if !caller.is_owner() {
+        return Err(ApiError::forbidden("Nobody in this organization has that address, and only its owners invite new people"));
+    }
+
+    let (name, org_role) = match waiting {
+        Some((name, role)) => (name, OrgRole::parse(&role)),
+        None => (email.split('@').next().unwrap_or_default().chars().take(80).collect(), None),
+    };
+    let address = AddressInput { name, email, org_role, language: input.language.clone() };
+
+    invite_address(app, caller, &address, Some((key, input.role)), Delivery::Mail, client).map(Some)
 }
 
 /// Whether the link of an invitation of `org_id` that an owner handed over sets the password of its
@@ -950,6 +1056,8 @@ fn store_invitation(
     sender: Option<Id>,
     mailed: bool,
 ) -> ApiResult<()> {
+    // The projects one that has expired gave a role in are not this one's.
+    forget_expired(tx, org_id, user_id)?;
     tx.execute(
         "INSERT INTO invitation (org_id, user_id, token_hash, email, name, role, invited_by, sent_at, expires_at, mailed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT (org_id, user_id) DO UPDATE SET token_hash = ?3, email = ?4, name = ?5, role = ?6, invited_by = ?7, sent_at = ?8, expires_at = ?9, mailed = ?10",
@@ -1230,13 +1338,7 @@ fn set_password(tx: &Tx, org_id: Option<Id>, user_id: Id, email: &str, password:
     tx.execute("DELETE FROM desktop_pairing WHERE user_id = ?1", [user_id])?;
     oauth::forget(tx, user_id, None)?;
     forget_password_link(tx, user_id)?;
-    signup::forget_join_code(tx, user_id)?;
-
-    if let Some(org_id) = org_id {
-        tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
-    }
-
-    Ok(())
+    signup::forget_join_code(tx, user_id)
 }
 
 /// Makes `user_id` an active member of `org_id`: with `role` when they were none of its people,
@@ -1253,7 +1355,8 @@ fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
     )?;
     // The role they have now, which is the invitation's only when they were none of its people.
     let role: String = tx.query_row("SELECT role FROM org_member WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id), |row| row.get(0))?;
-    tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+
+    use_up(tx, org_id, user_id)?;
     orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
     joining::joined_otherwise(tx, org_id, user_id)?;
     // Whoever answers without a session is the person the link was for.
@@ -1265,6 +1368,27 @@ fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
     for owner in owners {
         outbox::queue_about_arrival(tx, owner, org_id, user_id, &role)?;
     }
+
+    Ok(())
+}
+
+/// `user_id` is one of `org_id`'s people now, whichever way they came in, so their invitation gives them
+/// the roles it has in projects and goes. One that has expired gives nothing.
+pub fn use_up(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
+    forget_expired(tx, org_id, user_id)?;
+
+    for InvitedProject { id, key, role } in projects_of(tx, org_id, user_id)? {
+        // An administrator of the project chose the role when they sent the invitation.
+        projects::set_member(tx, &ProjectAccess { id, key, role: ProjectRole::Admin }, user_id, Some(role))?;
+    }
+
+    tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+
+    Ok(())
+}
+
+fn forget_expired(tx: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
+    tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2 AND expires_at <= ?3", (org_id, user_id, now_iso()))?;
 
     Ok(())
 }

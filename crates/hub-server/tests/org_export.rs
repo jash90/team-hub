@@ -589,6 +589,7 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO org_join_request (org_id, user_id, created_at) VALUES ({org}, {user}, {at});
              INSERT INTO org_setting (org_id, key, value) VALUES ({org}, 'test:{tag}', '\"x\"');
              INSERT INTO invitation (org_id, user_id, token_hash, email, sent_at, expires_at) VALUES ({org}, {user}, 'digest-{tag}', 'x@{tag}.example', {at}, {at});
+             INSERT INTO invitation_project (org_id, user_id, project_id, role) VALUES ({org}, {user}, {project}, 'member');
              INSERT INTO atlassian_connection (org_id, state, connected_at) VALUES ({org}, 'connected', {at});
              INSERT OR IGNORE INTO project_member (project_id, user_id, role) VALUES ({project}, {user}, 'admin');
              INSERT INTO project_module_off (project_id, module_id) VALUES ({project}, 'timeline');

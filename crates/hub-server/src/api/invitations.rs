@@ -25,7 +25,7 @@ use super::shared::{Reply, OK};
 
 /// The least time inviting an address takes. Making an account for a new address takes a little longer
 /// than finding the one an address has, and an owner could time it.
-const INVITING_TAKES: Duration = Duration::from_millis(50);
+pub(super) const INVITING_TAKES: Duration = Duration::from_millis(50);
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -141,7 +141,7 @@ async fn list_pending(State(app): State<App>, user: AuthUser) -> Reply<Vec<Pendi
 async fn invite_address(State(app): State<App>, user: AuthUser, client: ClientIp, Json(input): Json<AddressInput>) -> Reply<Value> {
     user.require_owner()?;
     let earliest = tokio::time::Instant::now() + INVITING_TAKES;
-    let answer = app.run(move |app| invited(invitations::invite_address(app, &user, &input, Delivery::Mail, &client)?)).await;
+    let answer = app.run(move |app| invited(invitations::invite_address(app, &user, &input, None, Delivery::Mail, &client)?)).await;
     tokio::time::sleep_until(earliest).await;
 
     answer.map(Json)

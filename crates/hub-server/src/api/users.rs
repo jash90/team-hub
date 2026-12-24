@@ -97,7 +97,7 @@ async fn create_user(State(app): State<App>, user: AuthUser, client: ClientIp, J
             // and with it the password of an address they need not read.
             let delivery = if invites_only { Delivery::Mail } else { Delivery::WhenPossible };
 
-            return invited(invitations::invite_address(app, &user, &input, delivery, &client)?);
+            return invited(invitations::invite_address(app, &user, &input, None, delivery, &client)?);
         }
 
         let created = app.write(user.actor(), |tx| {

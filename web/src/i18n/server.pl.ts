@@ -33,6 +33,7 @@ export const exact: Record<string, string> = {
   'The default storage quota in bytes': 'Domyślny limit miejsca na pliki w bajtach',
   // ---- Organizations ----
   'This person is already in this organization': 'Ta osoba już jest w tej organizacji',
+  'Nobody in this organization has that address, and only its owners invite new people': 'Nikt w tej organizacji nie ma tego adresu, a nowe osoby zapraszają tylko jej właściciele',
   'This invitation is for another account': 'To zaproszenie jest dla innego konta',
   'Sign in with the invited account to accept this invitation': 'Zaloguj się na zaproszone konto, aby przyjąć to zaproszenie',
   'Sign in with the invited account to accept this invitation; if you cannot, ask whoever runs the server for a link to set a password':

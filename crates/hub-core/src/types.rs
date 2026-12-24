@@ -717,8 +717,20 @@ pub struct PendingInvitation {
     /// The name the owner typed.
     pub name: String,
     pub org_role: OrgRole,
+    /// The projects of the organization they get a role in as well (TEAM-131).
+    pub projects: Vec<InvitedProject>,
     pub sent_at: String,
     pub expires_at: String,
+}
+
+/// A project an invitation gives a role in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InvitedProject {
+    pub id: Id,
+    pub key: String,
+    pub role: ProjectRole,
 }
 
 /// An invitation into an organization that a signed-in person has and has not answered yet.

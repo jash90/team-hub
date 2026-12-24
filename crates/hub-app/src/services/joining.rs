@@ -20,7 +20,7 @@ use crate::client::{ClientIp, Limiter};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
-use crate::services::{accounts, notifications, orgs, outbox, signup};
+use crate::services::{accounts, invitations, notifications, orgs, outbox, signup};
 
 /// How many requests one person may have waiting at a time, in all organizations together.
 pub const MAX_WAITING: i64 = 5;
@@ -272,8 +272,8 @@ pub fn decide(tx: &Tx, caller: &AuthUser, request_id: Id, approve: Option<OrgRol
         orgs::add_member(tx, org_id, user_id, role)?;
         // A newcomer waiting in no organization finds themselves in this one.
         orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
-        // An invitation into this organization has nothing left to offer.
-        tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+        // An invitation into this organization has nothing left to offer but its projects.
+        invitations::use_up(tx, org_id, user_id)?;
     }
 
     let (decided, details) = match approve {

@@ -478,6 +478,12 @@ export const pl: Record<string, string> = {
   lead: 'lider',
   'Add a person…': 'Dodaj osobę…',
   Added: 'Dodano',
+  'Add by e-mail address': 'Dodaj po adresie e-mail',
+  'Somebody from this organization is added at once. Anybody else gets an invitation, and joins the organization and this project once they accept it.':
+    'Osoba z tej organizacji zostanie dodana od razu. Każda inna dostanie zaproszenie i po jego przyjęciu dołączy do organizacji i do tego projektu.',
+  'Adds somebody who is in this organization already. Only its owners invite new people.': 'Dodaje osobę, która już jest w tej organizacji. Nowe osoby zapraszają tylko jej właściciele.',
+  'They join the organization and this project once they accept. Withdrawing the invitation takes back both.':
+    'Po przyjęciu zaproszenia dołączą do organizacji i do tego projektu. Wycofanie zaproszenia cofa jedno i drugie.',
   Viewer: 'Obserwator',
 
   // epics

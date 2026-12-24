@@ -12,7 +12,7 @@ import { useRemote, useSession } from '../session.tsx';
 import { addPersonMode } from '../signup.ts';
 
 /** An invitation with its link, when no letter carried it: the owner gives it to the person themselves. */
-type Invited = PendingInvitation & { link?: string };
+export type Invited = PendingInvitation & { link?: string };
 
 /** What an import puts where Jira does not tell the address. */
 const isPlaceholder = (email: string) => email.endsWith('.invalid');
@@ -162,7 +162,15 @@ export function People() {
           })}
         </tbody>
       </table>
-      {pending.data && pending.data.length > 0 && <PendingInvitations invitations={pending.data} onInvited={invited} onChanged={pending.reload} />}
+      {pending.data && pending.data.length > 0 && (
+        <PendingInvitations
+          invitations={pending.data}
+          lead={t('They join once they accept. Until then you see what you typed.')}
+          role={(invitation) => (invitation.orgRole === 'owner' ? t('Owner') : t('Member'))}
+          again={async ({ name, email, orgRole }) => invited(await api.post<Invited>('/api/invitations', { name, email, orgRole, language: currentLanguage() }))}
+          onChanged={pending.reload}
+        />
+      )}
       {adding && (
         <AddPersonDialog
           mailReady={ready}
@@ -190,7 +198,7 @@ export function People() {
 }
 
 /** The link of an invitation no letter carried, for the owner to give the person themselves. */
-function HandoverDialog({ invitation, onClose }: { invitation: Invited; onClose: () => void }) {
+export function HandoverDialog({ invitation, onClose }: { invitation: Invited; onClose: () => void }) {
   return (
     <Dialog title={t('Invitation link')} onClose={onClose} footer={<Button onClick={onClose}>{t('Close')}</Button>}>
       <div className="form">
@@ -320,23 +328,29 @@ function PasswordLinkDialog({ user, onClose, onSent }: { user: User; onClose: ()
  * Invitations to addresses that have not been accepted. They show what the owner typed: whether
  * the address already has an account, here or in another organization, is not this page's to know.
  */
-function PendingInvitations({ invitations, onInvited, onChanged }: { invitations: PendingInvitation[]; onInvited: (invitation: Invited) => void; onChanged: () => void }) {
-  async function again(invitation: PendingInvitation): Promise<void> {
-    await attempt(async () =>
-      onInvited(await api.post<Invited>('/api/invitations', { name: invitation.name, email: invitation.email, orgRole: invitation.orgRole, language: currentLanguage() })),
-    );
-    onChanged();
-  }
-
-  async function withdraw(invitation: PendingInvitation): Promise<void> {
-    await attempt(() => api.del(`/api/invitations/pending/${encodeURIComponent(invitation.email)}`));
+export function PendingInvitations({
+  invitations,
+  lead,
+  role,
+  again,
+  onChanged,
+}: {
+  invitations: PendingInvitation[];
+  lead: string;
+  role: (invitation: PendingInvitation) => string;
+  /** Sends the invitation again. */
+  again: (invitation: PendingInvitation) => Promise<void>;
+  onChanged: () => void;
+}) {
+  async function change(work: () => Promise<unknown>): Promise<void> {
+    await attempt(work);
     onChanged();
   }
 
   return (
     <>
       <h3 className="people-subtitle">{t('Invited')}</h3>
-      <p className="muted">{t('They join once they accept. Until then you see what you typed.')}</p>
+      <p className="muted">{lead}</p>
       <table className="table table-plain people-table">
         <tbody>
           {invitations.map((invitation) => {
@@ -349,7 +363,7 @@ function PendingInvitations({ invitations, onInvited, onChanged }: { invitations
                   <br />
                   <span className="muted">{invitation.email}</span>
                 </td>
-                <td>{invitation.orgRole === 'owner' ? t('Owner') : t('Member')}</td>
+                <td>{role(invitation)}</td>
                 <td>
                   <span className="people-invitation">
                     <Tag tone={over ? 'amber' : 'blue'}>{over ? t('invitation expired') : t('invited')}</Tag>
@@ -360,10 +374,10 @@ function PendingInvitations({ invitations, onInvited, onChanged }: { invitations
                   </span>
                 </td>
                 <td className="cell-actions">
-                  <Button size="sm" onClick={() => void again(invitation)}>
+                  <Button size="sm" onClick={() => void change(() => again(invitation))}>
                     {t('Invite again')}
                   </Button>
-                  <Button size="sm" onClick={() => void withdraw(invitation)}>
+                  <Button size="sm" onClick={() => void change(() => api.del(`/api/invitations/pending/${encodeURIComponent(invitation.email)}`))}>
                     {t('Withdraw')}
                   </Button>
                 </td>
