@@ -309,6 +309,23 @@ impl Host for Bridge {
     }
 }
 
+/// What a notification about a mention or an assignment says, in the Polish words of the web interface
+/// (`web/src/i18n/server.pl.ts`): the server writes it in English. A text of another form stays as it came.
+fn news_in_polish(notification: &Notification) -> String {
+    let text = &notification.text;
+    let Some(key) = &notification.issue_key else { return text.clone() };
+
+    if let Some(summary) = text.strip_prefix(&format!("{key} was assigned to you: ")) {
+        format!("Przypisano Ci {key}: {summary}")
+    } else if let Some(summary) = text.strip_prefix(&format!("You were mentioned in {key}: ")) {
+        format!("Wspomniano o Tobie w {key}: {summary}")
+    } else if let Some((author, comment)) = text.split_once(&format!(" mentioned you in {key}: ")) {
+        format!("{author} wspomina o Tobie w {key}: {comment}")
+    } else {
+        text.clone()
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
@@ -2828,11 +2845,13 @@ impl Core {
             return;
         }
 
+        let language = self.settings().language;
+
         for notification in notifications.iter().filter(|notification| notification.id > seen && notification.read_at.is_none()) {
             if matches!(notification.kind.as_str(), "mention" | "assigned") {
                 self.emit(AppEvent::Notify {
                     title: notification.issue_key.clone().unwrap_or_else(|| "TeamHub".to_string()),
-                    body: notification.text.clone(),
+                    body: config::in_language(language.as_deref(), [notification.text.clone(), news_in_polish(notification)]),
                     thread_id: None,
                     issue_key: notification.issue_key.clone(),
                 });
