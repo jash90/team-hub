@@ -134,10 +134,10 @@ shared!(
         /// server (TEAM-161). The original stays here either way.
         #[serde(default = "yes")]
         pub send_recordings: bool,
-        /// The language the interface is in, `en` or `pl`, as it last said: the app's tray menu and
-        /// native dialogs follow it, also before the interface is there (TEAM-123). None: not said
-        /// yet. Not an enum: one unknown word would make the whole file unreadable, and an
-        /// unreadable one is replaced with the defaults.
+        /// The language the interface is in, `en` or `pl`, as it last said: the app's tray menu,
+        /// native dialogs and notifications follow it, also before the interface is there
+        /// (TEAM-123). None: not said yet. Not an enum: one unknown word would make the whole
+        /// file unreadable, and an unreadable one is replaced with the defaults.
         #[serde(default)]
         pub language: Option<String>,
     }

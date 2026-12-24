@@ -171,6 +171,16 @@ pub fn save_settings(paths: &Paths, settings: &Settings) -> CoreResult<()> {
     Ok(())
 }
 
+/// The words in the interface's language (`Settings::language`), out of the English and the Polish
+/// ones. English when the interface has not said yet which language it is in.
+pub fn in_language<T>(language: Option<&str>, [english, polish]: [T; 2]) -> T {
+    if language == Some("pl") {
+        polish
+    } else {
+        english
+    }
+}
+
 /// `https://hub.example.com/` → `https://hub.example.com`. Only http(s), and no credentials in it.
 pub fn normalise_server_url(text: &str) -> CoreResult<String> {
     let url = text.trim().trim_end_matches('/');
@@ -186,6 +196,18 @@ pub fn normalise_server_url(text: &str) -> CoreResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TEAM-123: the tray menu and the native dialogs are in the language the interface said, and
+    /// so are the notifications (TEAM-197).
+    #[test]
+    fn the_app_speaks_the_language_of_the_interface() {
+        let words = ["Close", "Zamknij"];
+
+        assert_eq!(in_language(Some("pl"), words), "Zamknij");
+        assert_eq!(in_language(Some("en"), words), "Close");
+        assert_eq!(in_language(None, words), "Close", "nothing was said yet");
+        assert_eq!(in_language(Some("de"), words), "Close", "a language the app has no words in");
+    }
 
     #[test]
     fn the_runner_id_is_made_once_and_kept() {

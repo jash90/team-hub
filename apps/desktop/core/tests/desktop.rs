@@ -888,6 +888,60 @@ async fn a_question_waits_for_a_person_and_the_answer_from_the_web_resumes_the_s
     assert_eq!(texts(hub.run(run_id)["events"].as_array().unwrap(), "answer"), vec!["Twenty."]);
 }
 
+/// TEAM-197: the language may change while the app runs, so every notification looks it up.
+#[tokio::test(flavor = "multi_thread")]
+async fn notifications_about_threads_are_in_the_language_of_the_interface() {
+    let (mut bench, hub, _repo) = ready("notification-language").await;
+    let english = [
+        "WEB-1 was delegated to this computer",
+        "WEB-1 is done",
+        "WEB-1 has proposals to decide",
+        "WEB-1 is waiting for your answer",
+        "WEB-1 failed",
+        "The agent process ended without a result (exit code 3).\nfake agent: simulated crash",
+    ];
+    let polish = [
+        "WEB-2 zlecono temu komputerowi",
+        "WEB-2: wątek gotowy",
+        "WEB-2 ma propozycje do decyzji",
+        "WEB-2 czeka na Twoją odpowiedź",
+        "WEB-2: wątek nieudany",
+        "Proces agenta zakończył się bez wyniku (kod wyjścia 3).\nfake agent: simulated crash",
+    ];
+
+    for (language, key, expected) in [("en", "WEB-1", english), ("pl", "WEB-2", polish)] {
+        bench.desktop.core().set_language(language).unwrap();
+        hub.delegate(key, "custom", "[fake:write-tool]");
+        bench.desktop.tick(true).await.unwrap();
+
+        let delegated = bench.desktop.run(|core| core.threads()).await.unwrap().iter().map(|thread| thread.id).max().unwrap();
+
+        bench.until_state(delegated, ThreadState::Done).await;
+
+        for (marker, state) in
+            [("[fake:analyse]", ThreadState::Done), ("[fake:question]", ThreadState::Waiting), ("[fake:crash]", ThreadState::Failed)]
+        {
+            let id = start(&bench, key, ThreadKind::Custom, marker).await;
+
+            bench.until_state(id, state).await;
+        }
+
+        let mut said = Vec::new();
+        let mut last_body = String::new();
+
+        while let Ok(event) = bench.events.try_recv() {
+            if let AppEvent::Notify { title, body, .. } = event {
+                said.push(title);
+                last_body = body;
+            }
+        }
+
+        said.push(last_body);
+
+        assert_eq!(said, expected);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_given_in_the_app_goes_to_the_run_first() {
     let (bench, hub, _repo) = ready("question-app").await;

@@ -51,6 +51,8 @@ pub trait Host: Send + Sync + 'static {
     fn refresh_clone(&self, _thread: &Thread) -> Result<(), String> {
         Ok(())
     }
+    /// The language the interface is in now (`Settings::language`): notifications are in it.
+    fn language(&self) -> Option<String>;
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +170,11 @@ impl Drop for Started {
     }
 }
 
+/// The title that says a thread on `key` failed, in English and in Polish.
+fn failed(key: &str) -> [String; 2] {
+    [format!("{key} failed"), format!("{key}: wątek nieudany")]
+}
+
 /// What became of the branch of a tree at rest that a thread starts in, against origin's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RestingTree {
@@ -210,9 +217,14 @@ impl Inner {
         Some(event)
     }
 
-    fn notify(&self, thread: &Thread, title: String, body: &str) {
+    /// The words in the interface's language, out of the English and the Polish ones.
+    fn in_language<T>(&self, words: [T; 2]) -> T {
+        crate::config::in_language(self.host.language().as_deref(), words)
+    }
+
+    fn notify(&self, thread: &Thread, titles: [String; 2], body: &str) {
         self.emit(AppEvent::Notify {
-            title,
+            title: self.in_language(titles),
             body: hub_core::text::truncate(body, 200),
             thread_id: Some(thread.id),
             issue_key: Some(thread.issue_key.clone()),
@@ -251,12 +263,13 @@ impl Inner {
         }
     }
 
-    fn fail(&self, thread_id: i64, reason: &str) {
-        self.say(thread_id, EventKind::Error, reason, Value::Null);
+    /// The reason is in English and in Polish. The thread, and with it the server, keeps the English.
+    fn fail(&self, thread_id: i64, reason: [&str; 2]) {
+        self.say(thread_id, EventKind::Error, reason[0], Value::Null);
 
         if self.store.move_thread(thread_id, &[ThreadState::Queued, ThreadState::Running], ThreadState::Failed).unwrap_or(false) {
             if let Ok(thread) = self.store.thread(thread_id) {
-                self.notify(&thread, format!("{} failed", thread.issue_key), reason);
+                self.notify(&thread, failed(&thread.issue_key), self.in_language(reason));
             }
         }
 
@@ -845,7 +858,7 @@ impl Inner {
             }
             AgentEvent::Error { message } => {
                 self.note_usage_limit(thread_id, &message);
-                self.fail(thread_id, &message);
+                self.fail(thread_id, [&message; 2]);
 
                 true
             }
@@ -874,12 +887,18 @@ impl Inner {
                 }
 
                 if self.store.move_thread(thread_id, &[ThreadState::Running], next).unwrap_or(false) {
+                    let key = &thread.issue_key;
+
                     match next {
-                        ThreadState::Waiting => self.notify(&thread, format!("{} is waiting for your answer", thread.issue_key), &summary),
-                        ThreadState::Failed => self.notify(&thread, format!("{} failed", thread.issue_key), &summary),
+                        ThreadState::Waiting => {
+                            self.notify(&thread, [format!("{key} is waiting for your answer"), format!("{key} czeka na Twoją odpowiedź")], &summary)
+                        }
+                        ThreadState::Failed => self.notify(&thread, failed(key), &summary),
                         ThreadState::Queued => {}
-                        _ if thread.pending_proposals > 0 => self.notify(&thread, format!("{} has proposals to decide", thread.issue_key), &summary),
-                        _ => self.notify(&thread, format!("{} is done", thread.issue_key), &summary),
+                        _ if thread.pending_proposals > 0 => {
+                            self.notify(&thread, [format!("{key} has proposals to decide"), format!("{key} ma propozycje do decyzji")], &summary)
+                        }
+                        _ => self.notify(&thread, [format!("{key} is done"), format!("{key}: wątek gotowy")], &summary),
                     }
                 }
 
@@ -904,10 +923,19 @@ impl Inner {
         let still_running = self.store.thread(thread_id).is_ok_and(|thread| thread.state == ThreadState::Running);
 
         if still_running {
-            let code = code.map_or_else(|| "killed".to_string(), |code| format!("exit code {code}"));
+            let [code, polish_code] = match code {
+                Some(code) => [format!("exit code {code}"), format!("kod wyjścia {code}")],
+                None => ["killed".to_string(), "przerwany".to_string()],
+            };
             let detail = if complaint.is_empty() { String::new() } else { format!("\n{complaint}") };
 
-            self.fail(thread_id, &format!("The agent process ended without a result ({code}).{detail}"));
+            self.fail(
+                thread_id,
+                [
+                    &format!("The agent process ended without a result ({code}).{detail}"),
+                    &format!("Proces agenta zakończył się bez wyniku ({polish_code}).{detail}"),
+                ],
+            );
         }
     }
 
@@ -953,7 +981,7 @@ impl Inner {
             if let Err(error) = launched {
                 // A thread stopped meanwhile is not failed: the person ended it.
                 if inner.is_running(thread_id) {
-                    inner.fail(thread_id, &error.to_string());
+                    inner.fail(thread_id, [&error.to_string(); 2]);
                 }
             }
 
