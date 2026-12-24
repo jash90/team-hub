@@ -24,14 +24,17 @@ test('the paths of the test files are the module’s, with the project key encod
 
 test('a file used by scenario steps says how many and cannot be deleted; an unused one can', () => {
   assert.deepEqual(usage({ usedBy: 2 }), ['used in {count} steps', { count: 2 }]);
+  assert.deepEqual(usage({ usedBy: 1 }), ['used in 1 step', {}]);
   assert.deepEqual(usage({ usedBy: 0 }), ['not used by any step', {}]);
-  assert.deepEqual(deleteBlocked({ usedBy: 1 }), ['Used by {count} scenario steps: take it out of them before deleting it', { count: 1 }]);
+  assert.deepEqual(deleteBlocked({ usedBy: 2 }), ['Used by {count} scenario steps: take it out of them before deleting it', { count: 2 }]);
+  assert.deepEqual(deleteBlocked({ usedBy: 1 }), ['Used by 1 scenario step: take it out of that step before deleting it', {}]);
   assert.equal(deleteBlocked({ usedBy: 0 }), null);
   // A file a scenario expects as its result (TEAM-89) is not deleted either, and says so.
   assert.deepEqual(expectation({ expectedBy: 2 }), ['expected result of {count} scenarios', { count: 2 }]);
+  assert.deepEqual(expectation({ expectedBy: 1 }), ['expected result of 1 scenario', {}]);
   assert.equal(expectation({ expectedBy: 0 }), null);
-  assert.deepEqual(deleteBlocked({ usedBy: 0, expectedBy: 1 }), ['The expected result of {count} scenarios: take it out of them before deleting it', { count: 1 }]);
-  assert.deepEqual(deleteBlocked({ usedBy: 1, expectedBy: 1 })?.[0], 'Used by {count} scenario steps: take it out of them before deleting it');
+  assert.deepEqual(deleteBlocked({ usedBy: 0, expectedBy: 2 }), ['The expected result of {count} scenarios: take it out of them before deleting it', { count: 2 }]);
+  assert.deepEqual(deleteBlocked({ usedBy: 1, expectedBy: 1 })?.[0], 'Used by 1 scenario step: take it out of that step before deleting it');
 });
 
 test('the list reads again when a file of the project is uploaded or deleted, and only then', () => {
@@ -87,8 +90,8 @@ test('a file is listed with its download link and what it is; one a step uses ca
 
   // One a scenario expects as its result says so, and cannot be deleted.
   const expected = render(h(FileRow, { file: { ...file, usedBy: 0, expectedBy: 1 }, canEdit: true, onDelete: () => undefined }));
-  assert.match(expected, /not used by any step · expected result of 1 scenarios/);
-  assert.match(expected, /title="The expected result of 1 scenarios: take it out of them before deleting it"/);
+  assert.match(expected, /not used by any step · expected result of 1 scenario</);
+  assert.match(expected, /title="The expected result of 1 scenario: take it out of that scenario before deleting it"/);
 
   // Who only reads the project downloads it, and is offered nothing to delete.
   assert.doesNotMatch(render(h(FileRow, { file, canEdit: false, onDelete: () => undefined })), /<button/);

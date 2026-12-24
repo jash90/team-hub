@@ -11,7 +11,7 @@ import type { E2eStatus } from '@/bindings/E2eStatus.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Markdown } from '@/components/markdown.tsx';
 import { Button, Dialog, Empty, SkeletonDetail, SkeletonText, Tabs, Tag } from '@/components/ui.tsx';
-import { formatDateTime, t } from '@/i18n/index.ts';
+import { countOf, formatDateTime, t } from '@/i18n/index.ts';
 import { Link, setParam, useSearchParams } from '@/router.tsx';
 import { useProject, useRemote, useStored } from '@/session.tsx';
 
@@ -415,7 +415,7 @@ function AtFailure({ attempt, active }: { attempt: E2eSessionAttempt; active: bo
         <div className="e2e-step-part">
           <span className="e2e-step-part-head">
             {t('The screen as text')}
-            {failure.nodes !== null && <span className="muted"> · {t('{count} elements', { count: failure.nodes })}</span>}
+            {failure.nodes !== null && <span className="muted"> · {countOf(failure.nodes, 'element', 'elements')}</span>}
           </span>
           {screen.artifactId === null ? (
             <NotSent active={active} artifact={screen} />
@@ -475,7 +475,7 @@ function AppLog({ lines, more, onStep }: { lines: E2eSessionLogLine[]; more: num
               {t('Show all {count}', { count: ordered.length })}
             </button>
           )}
-          {more > 0 && <span>{t('{count} older lines were not kept.', { count: more })}</span>}
+          {more > 0 && <span>{more === 1 ? t('1 older line was not kept.') : t('{count} older lines were not kept.', { count: more })}</span>}
         </div>
       )}
     </Section>
@@ -809,7 +809,11 @@ function AttemptPanel({ attempt, active, before, test }: { attempt: E2eSessionAt
                   onShot={setEnlarged}
                 />
               ))}
-              {attempt.moreSteps > 0 && <li className="muted e2e-step-cut">{t('{count} more steps were not kept.', { count: attempt.moreSteps })}</li>}
+              {attempt.moreSteps > 0 && (
+                <li className="muted e2e-step-cut">
+                  {attempt.moreSteps === 1 ? t('1 more step was not kept.') : t('{count} more steps were not kept.', { count: attempt.moreSteps })}
+                </li>
+              )}
             </ol>
           )}
         </section>

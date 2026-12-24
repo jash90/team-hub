@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 
 import { Icon } from '@web/components/icon.tsx';
 import { Button, Empty, ErrorNote, Skeleton, SkeletonGroup, SkeletonRows, Tag, toast, useBusy } from '@web/components/ui.tsx';
-import { t } from '@web/i18n/index.ts';
+import { countOf, t } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
 import type { RepoCandidates } from '../bindings/RepoCandidates.ts';
 import type { RepoCheck } from '../bindings/RepoCheck.ts';
@@ -39,7 +39,7 @@ function Clone({ repo, onChanged }: { repo: RepoStatus; onChanged: () => void })
             {t('checked out')} <code>{repo.currentBranch}</code>
           </span>
         )}
-        <span>{t('{count} working trees', { count: repo.worktrees.length })}</span>
+        <span>{countOf(repo.worktrees.length, 'working tree', 'working trees')}</span>
       </div>
       {repo.worktrees.map((tree) => (
         <div key={tree.path} className="pr-row">

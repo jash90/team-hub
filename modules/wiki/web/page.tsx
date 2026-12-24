@@ -287,7 +287,7 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, re
       {writable && tasks.length > 0 && (
         <div className="wiki-tasks-bar">
           <Icon name="check" />
-          <span>{t('{count} open tasks on this page are not issues yet.', { count: tasks.length })}</span>
+          <span>{tasks.length === 1 ? t('1 open task on this page is not an issue yet.') : t('{count} open tasks on this page are not issues yet.', { count: tasks.length })}</span>
           <Button size="sm" onClick={() => setDialog('tasks')}>
             {t('Create issues')}
           </Button>

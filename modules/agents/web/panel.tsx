@@ -7,7 +7,7 @@ import type { IssueRow } from '@/bindings/IssueRow.ts';
 import { Icon } from '@/components/icon.tsx';
 import { IssueKey, canEdit } from '@/components/issue-bits.tsx';
 import { Button } from '@/components/ui.tsx';
-import { t } from '@/i18n/index.ts';
+import { countOf, t } from '@/i18n/index.ts';
 import { useSession } from '@/session.tsx';
 
 import { serverState } from './activities.ts';
@@ -119,7 +119,7 @@ export function DashboardPart({ data }: { data: unknown }) {
           <Icon name="bot" size={15} />
           {run.issueKey ? <IssueKey issue={{ key: run.issueKey }} /> : <span>{run.projectKey}</span>}
           <span className="agents-run-summary">{run.issueSummary}</span>
-          <span className="muted">{run.pendingQuestion ? t('asks a question') : run.pendingProposals === 1 ? t('1 proposal') : t('{count} proposals', { count: run.pendingProposals })}</span>
+          <span className="muted">{run.pendingQuestion ? t('asks a question') : countOf(run.pendingProposals, 'proposal', 'proposals')}</span>
         </div>
       ))}
     </section>

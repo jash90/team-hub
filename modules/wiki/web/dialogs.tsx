@@ -10,7 +10,7 @@ import type { WikiTemplate } from '@/bindings/WikiTemplate.ts';
 import type { WikiTreeNode } from '@/bindings/WikiTreeNode.ts';
 import { IssueKey } from '@/components/issue-bits.tsx';
 import { Button, ConfirmDialog, Dialog, Field, Picker, Skeleton, useBusy } from '@/components/ui.tsx';
-import { t } from '@/i18n/index.ts';
+import { countOf, t } from '@/i18n/index.ts';
 import { useModules, type WebModule } from '@/modules.ts';
 import { navigate } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
@@ -222,7 +222,11 @@ export function SpaceSettingsDialog({ space, onClose, onSaved }: { space: WikiSp
     return (
       <ConfirmDialog
         title={t('Delete the space {name}?', { name: space.name })}
-        body={t('All {count} pages of the space, their history and their links to issues are deleted. This cannot be undone.', { count: space.pageCount })}
+        body={
+          space.pageCount === 1
+            ? t('The only page of the space, its history and its links to issues are deleted. This cannot be undone.')
+            : t('All {count} pages of the space, their history and their links to issues are deleted. This cannot be undone.', { count: space.pageCount })
+        }
         confirm={t('Delete space')}
         danger
         onClose={() => setDeleting(false)}
@@ -454,7 +458,7 @@ export function TasksDialog({ page, onClose, onDone }: { page: WikiPageDetail; o
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
           <Button variant="primary" type="submit" form="wiki-tasks" disabled={busy || chosen.length === 0 || !projectKey}>
-            {busy ? t('Creating…') : t('Create {count} issues', { count: chosen.length })}
+            {busy ? t('Creating…') : t('Create {issues}', { issues: countOf(chosen.length, 'issue', 'issues') })}
           </Button>
         </>
       }

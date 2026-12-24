@@ -87,7 +87,7 @@ export function EpicsView() {
               {status && <StatusPill status={status} />}
               <DueDate date={epic.dueDate} done={status?.category === 'done'} short />
               <Avatar user={userById(epic.assigneeId)} size={22} />
-              <span className="release-progress" title={t('{done} of {total} issues done', { done, total })}>
+              <span className="release-progress" title={t('{done} of {issues} done', { done, issues: countOf(total, 'issue', 'issues') })}>
                 <ProgressBar done={done} total={total} />
                 <span className="muted">
                   {done}/{total}

@@ -358,7 +358,7 @@ export function BacklogView() {
                     </span>
                   )}
                   <span className="muted">
-                    {countOf(issues.length, 'issue', 'issues')} · {points(issues)} {t('pts')}
+                    {countOf(issues.length, 'issue', 'issues')} · {countOf(points(issues), 'pt', 'pts')}
                   </span>
                   <span className="filter-spacer" />
                   {editable && sprint.state === 'future' && (
@@ -394,7 +394,7 @@ export function BacklogView() {
                 {sectionCheck(data.board, t('Board'))}
                 <strong>{t('Board')}</strong>
                 <span className="muted">
-                  {countOf(data.board.length, 'issue', 'issues')} · {points(data.board)} {t('pts')}
+                  {countOf(data.board.length, 'issue', 'issues')} · {countOf(points(data.board), 'pt', 'pts')}
                 </span>
               </header>
               {rows('board', data.board, t('Board'))}
@@ -407,7 +407,7 @@ export function BacklogView() {
               {sectionCheck(data.backlog, t('Backlog'))}
               <strong>{t('Backlog')}</strong>
               <span className="muted">
-                {countOf(data.backlog.length, 'issue', 'issues')} · {points(data.backlog)} {t('pts')}
+                {countOf(data.backlog.length, 'issue', 'issues')} · {countOf(points(data.backlog), 'pt', 'pts')}
               </span>
             </header>
             {data.backlog.length === 0 && data.sprints.length === 0 && !data.board ? <Empty icon="list" title={t('The backlog is empty')} /> : rows('backlog', data.backlog, t('Backlog'))}

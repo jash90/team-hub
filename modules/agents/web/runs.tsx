@@ -25,7 +25,7 @@ import { IssueKey, PRIORITIES } from '@/components/issue-bits.tsx';
 import { Markdown } from '@/components/markdown.tsx';
 import { ProjectRepositoryPicker } from '@/components/project-repository-picker.tsx';
 import { Avatar, Button, Dialog, ErrorNote, Field, Picker, SkeletonRows, SkeletonText, Tag, Working, nameShown, useBusy } from '@/components/ui.tsx';
-import { currentLanguage, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
+import { countOf, currentLanguage, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
@@ -852,7 +852,7 @@ function RunChanges({ runId }: { runId: number }) {
         <strong>{t('Changes')}</strong>
         <span className="muted">
           {' · '}
-          {t('{commits} commits, {files} files', { commits: data.commits.length, files: data.files.length })}
+          {countOf(data.commits.length, 'commit', 'commits')}, {countOf(data.files.length, 'file', 'files')}
           {' · '}
           <span className="agents-added">+{added}</span> <span className="agents-removed">−{removed}</span>
           {' · '}

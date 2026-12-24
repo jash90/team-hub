@@ -13,7 +13,7 @@ import { Icon, type IconName } from '../../components/icon.tsx';
 import { Button } from '../../components/ui.tsx';
 import { Skeleton } from '../../components/ui/skeleton.tsx';
 import { useEscape } from '../../components/ui/use-escape.ts';
-import { formatSize, t, timeAgo } from '../../i18n/index.ts';
+import { countOf, formatSize, t, timeAgo } from '../../i18n/index.ts';
 import { PDF_THUMBNAIL_LIMIT, previewOf, step, tooLarge, type Preview } from './attachment-kind.ts';
 
 const url = (attachment: Attachment) => `/api/attachments/${attachment.id}`;
@@ -524,7 +524,7 @@ function PdfView({ attachment }: { attachment: Attachment }) {
   }
 
   return (
-    <div className="lightbox-pdf" tabIndex={0} aria-label={t('{count} pages', { count: pdf.value.numPages })}>
+    <div className="lightbox-pdf" tabIndex={0} aria-label={countOf(pdf.value.numPages, 'page', 'pages')}>
       {Array.from({ length: pdf.value.numPages }, (_, page) => (
         <PdfPage key={page} document={pdf.value} number={page + 1} shape={shape} />
       ))}

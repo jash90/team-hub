@@ -35,11 +35,11 @@ const {
   targetsOf,
   unknownSecrets,
 } = await import('../../web/library.ts');
-const { ChoiceCard, SecretText, SecretWarnings } = await import('../../web/library.tsx');
+const { ChoiceCard, SecretText, SecretWarnings, StepRow } = await import('../../web/library.tsx');
 const { reportOf } = await import('../../web/exploration.ts');
 const { ExplorationReportView } = await import('../../web/exploration-report.tsx');
 const { polish } = await import('../../web/pl.ts');
-const { setLanguage, t, addTranslations } = await import('../../../../web/src/i18n/index.ts');
+const { countOf, setLanguage, t, addTranslations } = await import('../../../../web/src/i18n/index.ts');
 
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/report-explore-findings.json', import.meta.url), 'utf8')) as { run: { explore: unknown } };
 type Report = NonNullable<ReturnType<typeof reportOf>>;
@@ -205,6 +205,36 @@ test('the editor shows as a chip a secret named in the title alone, as well as t
   const both = render(h(SecretWarnings, { title: 'Pay with {{SHOP_PASSWORD}}', instruction: 'Type {{PIN}}', known: ['SHOP_PASSWORD'] }));
   assert.match(both, />SHOP_PASSWORD<\/span>[\s\S]*>PIN<\/span>/);
   assert.equal(render(h(SecretWarnings, { title: 'Pay', instruction: 'Walk the checkout', known: [] })), '');
+});
+
+test('a step says how many scenarios use it, in the singular for one (TEAM-196)', () => {
+  const row = (usedIn: number) =>
+    render(
+      h(StepRow, {
+        step: { id: 7, kind: 'act', title: 'Pay', instruction: 'Pay', version: 3, sourceRunId: null, sourceStepIndex: null, createdAt: '2026-12-09T10:00:00Z', updatedAt: '2026-12-09T10:00:00Z', updatedBy: null, usedIn, staleAt: null, staleRunId: null },
+        projectKey: 'WEB',
+        known: [],
+        canEdit: false,
+        onEdit: () => undefined,
+        onHistory: () => undefined,
+        onDelete: () => undefined,
+      }),
+    );
+
+  assert.doesNotMatch(row(0), /used in/);
+  assert.match(row(1), / · used in 1 scenario · /);
+  assert.match(row(2), / · used in 2 scenarios · /);
+
+  addTranslations(polish);
+  setLanguage('pl');
+  try {
+    assert.match(row(1), / · używany w\u00a01 scenariuszu · /);
+    assert.match(row(2), / · używany w\u00a0scenariuszach: 2 · /);
+    const saved = (count: number) => t('Save {steps}', { steps: countOf(count, 'step', 'steps') });
+    assert.deepEqual([1, 2, 5].map(saved), ['Zapisz 1 krok', 'Zapisz 2 kroki', 'Zapisz 5 kroków']);
+  } finally {
+    setLanguage('en');
+  }
 });
 
 test('the search finds steps by all its words, whatever their case and diacritics', () => {

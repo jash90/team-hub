@@ -5,7 +5,7 @@
 import { useState } from 'react';
 
 import { Button } from '@web/components/ui.tsx';
-import { t } from '@web/i18n/index.ts';
+import { countOf, t } from '@web/i18n/index.ts';
 import { core, type LocalRecordings } from '../api.ts';
 import { useRemote } from '../live.ts';
 
@@ -46,7 +46,7 @@ export function RecordingsCard() {
         <div>
           {jobs.map((job: LocalRecordings) => (
             <div key={job.jobId} className="list-row">
-              <span>{t('Job {id}: {count} recordings, {size} MB', { id: job.jobId, count: job.files.length, size: megabytes(job.bytes) })}</span>
+              <span>{t('Job {id}: {recordings}, {size} MB', { id: job.jobId, recordings: countOf(job.files.length, 'recording', 'recordings'), size: megabytes(job.bytes) })}</span>
               <Button size="sm" disabled={sending !== null} onClick={() => void send(job.jobId)}>
                 {sending === job.jobId ? t('Sending…') : t('Send recordings to the server')}
               </Button>
