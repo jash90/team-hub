@@ -942,6 +942,55 @@ async fn notifications_about_threads_are_in_the_language_of_the_interface() {
     }
 }
 
+/// TEAM-202: the server writes these texts in English, and the app says them in the interface's language.
+#[tokio::test(flavor = "multi_thread")]
+async fn notifications_about_mentions_and_assignments_are_in_the_language_of_the_interface() {
+    let (mut bench, hub, _repo) = ready("news-language").await;
+    // The words of `issues/create.rs`, `issues/update.rs` and `issues/comments.rs`, and one unknown text.
+    let news = [
+        ("assigned", "WEB-1 was assigned to you: You were mentioned in WEB-1: a summary"),
+        ("mention", "You were mentioned in WEB-1: Bob mentioned you in WEB-1: a summary"),
+        ("mention", "Anna Nowak mentioned you in WEB-1: WEB-1 was assigned to you: a comment"),
+        ("mention", "Something new about WEB-1: a summary"),
+    ];
+    let polish = [
+        "Przypisano Ci WEB-1: You were mentioned in WEB-1: a summary",
+        "Wspomniano o Tobie w WEB-1: Bob mentioned you in WEB-1: a summary",
+        "Anna Nowak wspomina o Tobie w WEB-1: WEB-1 was assigned to you: a comment",
+        "Something new about WEB-1: a summary",
+    ];
+
+    // The first look only sets the mark.
+    bench.desktop.tick(true).await.unwrap();
+
+    for (round, (language, expected)) in [("en", news.map(|(_, text)| text)), ("pl", polish)].into_iter().enumerate() {
+        bench.desktop.core().set_language(language).unwrap();
+        hub.state().notifications = news
+            .iter()
+            .enumerate()
+            .map(|(index, (kind, text))| {
+                serde_json::from_value(json!({
+                    "id": round * news.len() + index + 1, "kind": kind, "issueKey": "WEB-1", "text": text,
+                    "createdAt": "2026-12-24T12:00:00.000Z", "readAt": null,
+                }))
+                .unwrap()
+            })
+            .collect();
+        bench.desktop.tick(true).await.unwrap();
+
+        let mut said = Vec::new();
+
+        while let Ok(event) = bench.events.try_recv() {
+            if let AppEvent::Notify { title, body, .. } = event {
+                assert_eq!(title, "WEB-1");
+                said.push(body);
+            }
+        }
+
+        assert_eq!(said, expected);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_given_in_the_app_goes_to_the_run_first() {
     let (bench, hub, _repo) = ready("question-app").await;
