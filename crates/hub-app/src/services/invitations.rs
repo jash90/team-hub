@@ -701,7 +701,7 @@ pub enum Delivery {
 /// (`InvitationLimits`).
 ///
 /// With `project`, its key and a role, the invitation gives that role there too, beside the projects one
-/// that still waits gives already (`invite_to_project`).
+/// sent before gives already (`invite_to_project`).
 pub fn invite_address(
     app: &App,
     caller: &AuthUser,
@@ -780,8 +780,9 @@ pub fn invite_address(
 /// answer is None. Anybody else needs an invitation into the organization, which only its owner sends
 /// (`invite_address`), so another administrator is refused, in the same words whoever the address belongs to.
 ///
-/// An invitation that still waits for the address keeps its name and its role in the organization. A new one
-/// is a member's, under what stands before the @, which the person changes in their profile.
+/// An invitation the address has keeps its name and its role in the organization, also one that has expired:
+/// it stays on the lists, and invited again it is the one it was. A new one is a member's, under what
+/// stands before the @, which the person changes in their profile.
 pub fn invite_to_project(
     app: &App,
     caller: &AuthUser,
@@ -790,7 +791,7 @@ pub fn invite_to_project(
     client: &ClientIp,
 ) -> ApiResult<Option<(PendingInvitation, Option<String>)>> {
     let email = clean_email(&input.email)?;
-    let (member, waiting) = app.read(|connection| {
+    let (member, invited) = app.read(|connection| {
         project_access(connection, caller, key)?.require_admin()?;
         let member: Option<Id> = query_one(
             connection,
@@ -798,14 +799,14 @@ pub fn invite_to_project(
             (caller.org, &email),
             |row| row.get(0),
         )?;
-        let waiting: Option<(String, String)> = query_one(
+        let invited: Option<(String, String)> = query_one(
             connection,
-            "SELECT i.name, i.role FROM invitation i JOIN user u ON u.id = i.user_id WHERE i.org_id = ?1 AND u.email = ?2 AND i.expires_at > ?3",
-            (caller.org, &email, now_iso()),
+            "SELECT i.name, i.role FROM invitation i JOIN user u ON u.id = i.user_id WHERE i.org_id = ?1 AND u.email = ?2",
+            (caller.org, &email),
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
 
-        Ok((member, waiting))
+        Ok((member, invited))
     })?;
 
     if let Some(user_id) = member {
@@ -818,10 +819,9 @@ pub fn invite_to_project(
         return Err(ApiError::forbidden("Nobody in this organization has that address, and only its owners invite new people"));
     }
 
-    let (name, org_role) = match waiting {
-        Some((name, role)) => (name, OrgRole::parse(&role)),
-        None => (email.split('@').next().unwrap_or_default().chars().take(80).collect(), None),
-    };
+    let (name, org_role) = invited.map(|(name, role)| (name, OrgRole::parse(&role))).unwrap_or_default();
+    // Empty in an invitation from before they kept a name.
+    let name = if name.is_empty() { email.split('@').next().unwrap_or_default().chars().take(80).collect() } else { name };
     let address = AddressInput { name, email, org_role, language: input.language.clone() };
 
     invite_address(app, caller, &address, Some((key, input.role)), Delivery::Mail, client).map(Some)
@@ -1056,8 +1056,6 @@ fn store_invitation(
     sender: Option<Id>,
     mailed: bool,
 ) -> ApiResult<()> {
-    // The projects one that has expired gave a role in are not this one's.
-    forget_expired(tx, org_id, user_id)?;
     tx.execute(
         "INSERT INTO invitation (org_id, user_id, token_hash, email, name, role, invited_by, sent_at, expires_at, mailed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT (org_id, user_id) DO UPDATE SET token_hash = ?3, email = ?4, name = ?5, role = ?6, invited_by = ?7, sent_at = ?8, expires_at = ?9, mailed = ?10",
@@ -1375,7 +1373,7 @@ fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
 /// `user_id` is one of `org_id`'s people now, whichever way they came in, so their invitation gives them
 /// the roles it has in projects and goes. One that has expired gives nothing.
 pub fn use_up(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
-    forget_expired(tx, org_id, user_id)?;
+    tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2 AND expires_at <= ?3", (org_id, user_id, now_iso()))?;
 
     for InvitedProject { id, key, role } in projects_of(tx, org_id, user_id)? {
         // An administrator of the project chose the role when they sent the invitation.
@@ -1383,12 +1381,6 @@ pub fn use_up(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
     }
 
     tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
-
-    Ok(())
-}
-
-fn forget_expired(tx: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
-    tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2 AND expires_at <= ?3", (org_id, user_id, now_iso()))?;
 
     Ok(())
 }

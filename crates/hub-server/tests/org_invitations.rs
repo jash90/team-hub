@@ -1282,28 +1282,56 @@ async fn invited_again_somebody_keeps_the_projects_and_the_role_they_were_invite
     assert_eq!(roles(&app, "nina@new.dev"), ["APP=member", "WEB=viewer"]);
 }
 
-/// Withdrawn, declined or expired, an invitation takes the role in the project with it: neither a later
-/// one to the organization alone nor a request to join it brings the role back.
+/// An invitation that has expired stays on the lists, and sent again it is the one it was: from the
+/// project's page, which says the address and the role there alone, and from the organization's, which
+/// says nothing of projects.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_invitation_sent_again_is_the_one_it_was() {
+    let Scene { app, mut admin, resend, .. } = scene().await;
+    with_projects(&mut admin, &["WEB", "APP"]).await;
+    let nina = json!({ "name": "Nina New", "email": "nina@new.dev", "orgRole": "owner" });
+    admin.post("/api/invitations", nina.clone()).await;
+    invite_to(&mut admin, "WEB", "nina@new.dev", "admin").await;
+    invite_to(&mut admin, "APP", "nina@new.dev", "viewer").await;
+    let nina_id = count(&app, "SELECT user_id FROM invitation WHERE org_id = ?1", 1);
+    let expire = || set(&app, "UPDATE invitation SET expires_at = '2000-01-01T00:00:00.000Z' WHERE org_id = 1 AND user_id = ?1", nina_id);
+
+    expire();
+    let (_, again) = invite_to(&mut admin, "WEB", "nina@new.dev", "admin").await;
+    assert_eq!((&again["name"], &again["orgRole"]), (&json!("Nina New"), &json!("owner")), "{again}");
+    assert_eq!(waiting(&mut admin).await, ["nina@new.dev APP=viewer WEB=admin"]);
+    // One from before invitations kept a name is called as a new one is.
+    set(&app, "UPDATE invitation SET name = '' WHERE org_id = 1 AND user_id = ?1", nina_id);
+    let (_, unnamed) = invite_to(&mut admin, "WEB", "nina@new.dev", "admin").await;
+    assert_eq!((&unnamed["name"], &unnamed["orgRole"]), (&json!("nina"), &json!("owner")), "{unnamed}");
+    expire();
+    admin.post("/api/invitations", nina).await;
+    assert_eq!(waiting(&mut admin).await, ["nina@new.dev APP=viewer WEB=admin"]);
+
+    Client::new(admin.router.clone()).post("/api/invitations/accept", json!({ "token": link_token(&resend), "password": "long enough" })).await;
+    assert_eq!(roles(&app, "nina@new.dev"), ["APP=viewer", "WEB=admin"]);
+}
+
+/// Withdrawn or declined, an invitation takes the role in the project with it, and a later one to the
+/// organization alone does not bring it back. Nor does one that has expired give it to somebody who comes
+/// in with the code.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_role_in_a_project_ends_with_its_invitation() {
     let Scene { app, mut admin, mut olga, resend } = scene().await;
     with_projects(&mut admin, &["WEB"]).await;
     let (mut wim, _) = proven(&mut olga, &resend, "Wim Withdrawn", "wim@other.dev").await;
     let (mut dan, _) = proven(&mut olga, &resend, "Dan Declines", "dan@other.dev").await;
-    let (mut eve, eve_id) = proven(&mut olga, &resend, "Eve Expired", "eve@other.dev").await;
     let (mut jan, jan_id) = proven(&mut olga, &resend, "Jan Joins", "jan@other.dev").await;
-    for email in ["wim@other.dev", "dan@other.dev", "eve@other.dev", "jan@other.dev"] {
+    for email in ["wim@other.dev", "dan@other.dev", "jan@other.dev"] {
         invite_to(&mut admin, "WEB", email, "admin").await;
     }
 
     admin.delete("/api/invitations/pending/wim@other.dev").await;
     dan.delete("/api/me/invitations/1").await;
-    assert_eq!(promised(&app), 2, "Eve's and Jan's are left");
-    for id in [eve_id, jan_id] {
-        set(&app, "UPDATE invitation SET expires_at = '2000-01-01T00:00:00.000Z' WHERE org_id = 1 AND user_id = ?1", id);
-    }
+    assert_eq!(promised(&app), 1, "Jan's is left");
+    set(&app, "UPDATE invitation SET expires_at = '2000-01-01T00:00:00.000Z' WHERE org_id = 1 AND user_id = ?1", jan_id);
 
-    for (client, email) in [(&mut wim, "wim@other.dev"), (&mut dan, "dan@other.dev"), (&mut eve, "eve@other.dev")] {
+    for (client, email) in [(&mut wim, "wim@other.dev"), (&mut dan, "dan@other.dev")] {
         let again = admin.post("/api/invitations", json!({ "name": "Again", "email": email })).await;
         assert_eq!(again["projects"], json!([]), "{again}");
         client.post("/api/me/invitations/1/accept", json!({})).await;
