@@ -473,6 +473,11 @@ you share its address:
 or an account, which is signed out at once. [What each does](../README.md#several-organizations). For a wave of
 new accounts, close registration: everybody who is in stays in.
 
+One thing is left to you then. The accounts without a password that only a deleted organization had go with it,
+but not one you suspended. Delete that one yourself, in the list of suspended accounts there, within the time your
+privacy policy gives (60 days after the organization at teamhub.pl). Its address then stays closed to new accounts.
+If you restore it instead, it goes by itself within the hour.
+
 **What you see of them.** In the app the administrator sees who owns an organization, with their addresses, how
 many people it has, what its projects are called and what its files take, how much AI it uses, and the
 addresses that mail does not reach. No issue, no page and no other person. Whoever has this machine or a copy
