@@ -54,6 +54,10 @@ is told from a server built from source in the middle of December 2026.
   nobody else can sign in to; what the person did in the others stays there, signed "Deleted account". The
   last owner of an organization with other people and the last administrator are told whom to hand it to
   first. For somebody who cannot sign in, you delete it on the tab where you suspend accounts.
+- **More goes by itself.** With a deleted organization go the accounts without a password that no other
+  organization has: people an import from Jira brought, and people invited who never came in. A CSV file
+  uploaded from Jira goes after 7 days, and the record of a GitHub App installation nobody has connected
+  after 30.
 - **Another organization without opening registration.** Settings → Organizations founds one for a
   department or another company: you become its owner, invite the person who will run it, and leave. While
   registration is open, a member founds their own from their profile.

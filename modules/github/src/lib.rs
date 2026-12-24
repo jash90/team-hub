@@ -173,8 +173,10 @@ impl Module for GithubModule {
         ]
     }
 
-    /// The organization's log of deliveries, once older than `GITHUB_DELIVERY_DAYS`; with `None`,
-    /// those of installations nobody has claimed.
+    /// The organization's log of deliveries, once older than `GITHUB_DELIVERY_DAYS`, and its
+    /// installations that are disconnected or uninstalled, once GitHub has said nothing of them for
+    /// `GITHUB_INSTALLATION_DAYS`; with `None`, those of installations nobody has claimed. One that
+    /// went comes back when GitHub reports it again or somebody connects it.
     fn clean_up(&self, app: &App, org_id: Option<Id>, now: DateTime<Utc>) -> ApiResult<Vec<Removed>> {
         let before = retention::cutoff(now, retention::GITHUB_DELIVERY_DAYS);
         let rows = retention::in_batches(app, |tx| {
@@ -185,7 +187,17 @@ impl Module for GithubModule {
             )?)
         })?;
 
-        Ok(vec![Removed::rows("GitHub deliveries", rows)])
+        let before = retention::cutoff(now, retention::GITHUB_INSTALLATION_DAYS);
+        let installations = retention::in_batches(app, |tx| {
+            Ok(tx.execute(
+                "DELETE FROM gh_installation WHERE id IN (
+                     SELECT id FROM gh_installation
+                     WHERE org_id IS ?1 AND (claimed_by IS NULL OR removed_at IS NOT NULL) AND updated_at < ?2 ORDER BY id LIMIT ?3)",
+                (org_id, &before, retention::BATCH as i64),
+            )?)
+        })?;
+
+        Ok(vec![Removed::rows("GitHub deliveries", rows), Removed::rows("GitHub installations nobody connected", installations)])
     }
 
     /// What an organization that is being deleted kept of GitHub (TEAM-63): its log of deliveries,

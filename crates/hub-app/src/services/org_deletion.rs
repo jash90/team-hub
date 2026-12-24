@@ -15,12 +15,17 @@
 //! Once the grace period is over the cleanup of old data deletes it (`run_due`, at most once an
 //! hour): first its people, so that nobody reads a half-deleted organization (each session moves to
 //! another organization of the person's, or to none for somebody who belonged to this one alone,
-//! who lands where a new account does; their account stays), then what each module keeps
+//! who lands where a new account does; their account stays, unless it never had a password: see
+//! below), then what each module keeps
 //! (`Module::org_deleting`), then each project a few issues at a time, then every row left with
 //! its `org_id`, and the organization's row last. Its GitHub installations are forgotten here and
 //! stay installed on GitHub; its Atlassian connection and every key go with its settings, and
 //! nothing is said to Atlassian; its registration of Jira's webhooks (`jira_webhook`) goes with
 //! the rest of its rows, and nothing is said to Jira either.
+//!
+//! An account without a password that no organization has any more (somebody brought from Jira, or
+//! invited, who never came in) goes at the end of the same round (`users::drop_all_unclaimed`,
+//! TEAM-201). A suspended one stays while the suspension lasts, which would go with it.
 //!
 //! Its archives (`services::exports`) go right after its people, rows first and then their files
 //! and its folder of archives (`exports/<organization>`). The deletion is not asked for while an
@@ -52,7 +57,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
 use crate::services::orgs::{self, FIRST_ORG};
 use crate::services::retention::BATCH;
-use crate::services::{exports, membership, projects};
+use crate::services::{exports, membership, projects, users};
 
 /// How long an organization waits, frozen, between an owner's request and its deletion.
 pub const GRACE_DAYS: i64 = 7;
@@ -321,8 +326,9 @@ pub fn in_batches(app: &App, mut batch: impl FnMut(&Tx) -> ApiResult<usize>) -> 
 }
 
 /// Deletes every organization whose grace period was over by `now`, and carries on with any whose
-/// deletion stopped half way. One that fails is logged and tried again in the next round. Answers
-/// the organizations deleted.
+/// deletion stopped half way. One that fails is logged and tried again in the next round. Then the
+/// accounts without a password go that no organization has any more. Answers the organizations
+/// deleted.
 pub fn run_due(app: &App, now: DateTime<Utc>) -> ApiResult<Vec<Id>> {
     remove_noted_files(app)?;
 
@@ -342,6 +348,13 @@ pub fn run_due(app: &App, now: DateTime<Utc>) -> ApiResult<Vec<Id>> {
             Ok(false) => {}
             Err(error) => tracing::warn!("the deletion of organization {org_id} stopped ({}); it carries on in the next round", error.message),
         }
+    }
+
+    // In every round, so that an account a link or a suspension kept goes once that is over.
+    let accounts = in_batches(app, |tx| users::drop_all_unclaimed(tx, SMALL_BATCH))?;
+
+    if accounts > 0 {
+        tracing::info!("{accounts} accounts without a password, which no organization has any more, went");
     }
 
     Ok(deleted)

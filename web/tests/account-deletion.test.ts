@@ -42,7 +42,7 @@ const fields = (shownPlan: Plan, language: 'en' | 'pl' = 'en') =>
 test('each organization says what happens to it, and the one that goes says it before the password is asked for', () => {
   const html = fields(plan([organization(2, 'leaves'), organization(3, 'deleted')]));
   assert.match(html, /<strong>Company 2<\/strong><br\/>It stays, with the issues, comments and files written there/);
-  assert.match(html, /<strong>Company 3<\/strong><br\/>It is deleted together with the account, since nobody else can sign in to it\. Access to it ends now and nobody can take that back\. Its data goes for good after 7 days, and within 30 more days/);
+  assert.match(html, /<strong>Company 3<\/strong><br\/>It is deleted together with the account, since nobody else can sign in to it\. Access to it ends now and nobody can take that back\. Its data goes for good after 7 days, and within 30 more days from the copies of the database the server makes by itself\. Backup copies kept by the instance’s operator may last longer\./);
   assert.ok(html.indexOf('nobody can take that back') < html.indexOf('type="password"'), html);
   assert.match(html, /type="checkbox"[^>]*\/><span>Delete with my account, for good: Company 3<\/span>/);
   assert.match(html, /Your name and e-mail address stay for a time in copies: in the audit logs of your organizations for up to a year/);

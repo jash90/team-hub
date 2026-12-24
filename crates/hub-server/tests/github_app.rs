@@ -6,6 +6,7 @@ mod common;
 use axum::http::{Method, StatusCode};
 use common::github::{branch, parameter, public_app, Hub, Throttle, APP_EVENTS, WEBHOOK_SECRET};
 use common::{test_app, Client};
+use hub_app::services::retention;
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
 
@@ -846,6 +847,35 @@ async fn connecting_disconnecting_and_uninstalling_an_installation_are_in_the_au
         github_audit(&hub),
         [entry("github.connected", "Bartek Admin"), entry("github.disconnected", "Bartek Admin"), entry("github.connected", "Bartek Admin"), entry("github.uninstalled", "GitHub")]
     );
+}
+
+/// The record of an installation nobody has connected goes after a time (TEAM-201), while the
+/// installation stays on GitHub.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_installation_whose_record_went_is_connected_again_and_comes_back_when_github_reports_it() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.github.state().user_installations = vec![5];
+    hub.claim(5).await;
+    hub.admin.delete("/api/m/github/app/installations/5").await;
+    let much_later = chrono::Utc::now() + chrono::Duration::days(retention::GITHUB_INSTALLATION_DAYS + 1);
+
+    retention::clean(&hub.app, much_later).unwrap();
+    assert!(hub.installations().await.is_empty());
+
+    // The organization connects it once more, with the repositories GitHub lists now.
+    assert_eq!(hub.install(5).await, "/settings/github?installed=acme");
+    let connected = hub.installations().await[0].clone();
+    assert_eq!((connected["state"].as_str(), connected["repos"].as_i64()), (Some("connected"), Some(1)));
+
+    // One gone and reported by GitHub again counts its days anew.
+    hub.admin.delete("/api/m/github/app/installations/5").await;
+    retention::clean(&hub.app, much_later).unwrap();
+    assert_eq!(count(&hub, "SELECT count(*) FROM gh_installation"), 0);
+    assert_eq!(hub.event("installation", installation(5, "created")).await, "installation created");
+    retention::clean(&hub.app, chrono::Utc::now()).unwrap();
+    assert_eq!(count(&hub, "SELECT count(*) FROM gh_installation WHERE claimed_by IS NULL AND org_id IS NULL"), 1);
+    assert_eq!(hub.install(5).await, "/settings/github?installed=acme");
 }
 
 #[tokio::test(flavor = "multi_thread")]

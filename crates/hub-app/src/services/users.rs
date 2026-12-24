@@ -208,8 +208,8 @@ pub(crate) fn create_account(tx: &Tx, name: &str, email: &str, language: &str) -
 }
 
 /// An account nobody has claimed: one an invitation made for an address (`create_account`) that
-/// never got a password, is in no organization and never was, has no work and no link, and that
-/// no invitation still waiting is for (`?2`, now). The invitation that made it is the only reason
+/// never got a password, is in no organization and never was, has no work and no link still
+/// working, and that no invitation still waiting is for (`?2`, now). The invitation that made it is the only reason
 /// it exists; once that is withdrawn or has expired, the account would only keep the address from
 /// registering or being added afresh. A suspended one (`accounts`) keeps it: the suspension would go
 /// with the account, and the address come back without it. The row of a deleted one
@@ -217,7 +217,7 @@ pub(crate) fn create_account(tx: &Tx, name: &str, email: &str, language: &str) -
 pub(crate) const UNCLAIMED: &str = "u.password_hash IS NULL AND u.role = 'member' AND u.active = 1 AND u.deleted_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id)
     AND NOT EXISTS (SELECT 1 FROM org_former_member f WHERE f.user_id = u.id)
-    AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id AND p.expires_at > ?2)
     AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.user_id = u.id AND i.expires_at > ?2)
     AND NOT EXISTS (SELECT 1 FROM issue w WHERE w.assignee_id = u.id OR w.reporter_id = u.id)
     AND NOT EXISTS (SELECT 1 FROM comment c WHERE c.author_id = u.id)";
@@ -227,6 +227,19 @@ pub(crate) fn drop_unclaimed(connection: &Connection, user_id: Id) -> ApiResult<
     connection.execute(&format!("DELETE FROM user WHERE id IN (SELECT u.id FROM user u WHERE u.id = ?1 AND {UNCLAIMED})"), (user_id, now_iso()))?;
 
     Ok(())
+}
+
+/// Deletes up to `limit` accounts nobody has claimed (`UNCLAIMED`), whoever they were for, and says
+/// how many went: a deleted organization leaves the people who were only its own (TEAM-201). An
+/// invitation keeps its account even once expired: its owner may still send it again, and it would
+/// go with the account.
+pub(crate) fn drop_all_unclaimed(connection: &Connection, limit: usize) -> ApiResult<usize> {
+    let sql = format!(
+        "DELETE FROM user WHERE id IN (
+             SELECT u.id FROM user u WHERE {UNCLAIMED} AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.user_id = u.id) LIMIT ?1)"
+    );
+
+    Ok(connection.execute(&sql, (limit as i64, now_iso()))?)
 }
 
 fn insert_account(connection: &Connection, name: &str, email: &str, hash: Option<String>, role: Role) -> ApiResult<Id> {

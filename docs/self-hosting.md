@@ -487,7 +487,8 @@ of the database can read everything in it, though. Your privacy policy has to sa
   waits to be connected to an account, and when an app registers itself to act for people. Caddy writes one
   into its log only when the server did not answer;
 - [what stays of a deleted account](../README.md#several-organizations), and for how long;
-- that a deleted organization is kept for 7 days, and that what was deleted stays in the server's own copies for
+- that a deleted organization is kept for 7 days, that the accounts without a password that only it had go with
+  it, and that what was deleted stays in the server's own copies for
   up to 30 days, and in your backups for as long as you keep them. Choose that time, and delete older ones.
 
 **Watch it from outside.** `https://hub.example.com/api/bootstrap` answers while the server works. Settings →
