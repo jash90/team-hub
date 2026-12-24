@@ -50,6 +50,11 @@ is told from a server built from source in the middle of December 2026.
   restore it. The person is signed out at once, and their API tokens, connected apps and runners stop.
   They are mailed the reason you type, so write it for them; their organizations see only that the account
   is suspended.
+- **A message to every account.** Settings → Organizations sends a message in Polish and English, say about
+  new terms, to all accounts, to the owners of all organizations or to those of one, whatever mail they
+  switched off. You see it as it goes out and how many get it before you confirm. The server then sends it
+  in the background and shows for 30 days how many it went to and how many it did not reach.
+  [How it goes](https://github.com/jash90/team-hub#several-organizations).
 - **Deleting your own account**, at the end of Settings → Profile. It goes at once, with the organizations
   nobody else can sign in to; what the person did in the others stays there, signed "Deleted account". The
   last owner of an organization with other people and the last administrator are told whom to hand it to
@@ -112,11 +117,15 @@ is told from a server built from source in the middle of December 2026.
   folder with your terms and privacy policy), `TEAM_HUB_CONTACT` (where people write to you) and
   `TEAM_HUB_SMTP_CA` (your company's own certificate authority, for the SMTP server).
   [All variables](https://github.com/jash90/team-hub#running-it).
+- **If you send mail through Resend with its webhook**, add the events `email.suppressed` and `email.failed`
+  to that webhook in Resend. A message to every account then also counts those that Resend took and did not
+  send.
 - **Runners and desktop apps** keep working as they are: there is nothing to rebuild.
 - **Going back.** The version you had starts on the changed database too, but knows nothing of
   suspended organizations: they work again there. Whoever accepts an invitation to a project there joins
   the organization alone. A suspended account stays out, unless somebody sets it a new password by an
   invitation or by `team-hub reset-password`. A deleted account is listed there with the suspended ones:
   do not restore it. Whoever accepts your terms there leaves no record, and the record of an account
-  deleted there stays in the database. To undo the upgrade whole, put back the copy from before it, which ends in
+  deleted there stays in the database. It gives up a message to every account that is still on its way: do
+  not go back in the middle of one. To undo the upgrade whole, put back the copy from before it, which ends in
   `-before-migrating.db`.

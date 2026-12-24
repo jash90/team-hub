@@ -1172,4 +1172,56 @@ CREATE TABLE terms_acceptance (
     PRIMARY KEY (user_id, version)
 );
 "#,
+    r#"
+-- A message of the instance's administrator to every account or to owners of organizations (TEAM-200),
+-- in both languages. `key` is made by the page, so that a request sent twice makes one message. Each mail
+-- of it is a row of `mail_outbox`, one for an account, which is also the record of whom it went to and
+-- when (`services::messages`): `address` is where it went, and `bounced_at` says that
+-- Resend told later that it did not arrive. SQLite cannot change a CHECK, so the table is made again.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and goes on
+-- with the queue. It does not know these rows for what they are: it gives up the ones that still wait, so
+-- those people do not get the message. Do not roll back while a message is on its way. Nothing needs undoing.
+CREATE TABLE instance_message (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,
+    audience TEXT NOT NULL,
+    org_id INTEGER REFERENCES organization (id) ON DELETE SET NULL,
+    subject_pl TEXT NOT NULL,
+    body_pl TEXT NOT NULL,
+    subject_en TEXT NOT NULL,
+    body_en TEXT NOT NULL,
+    author_id INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE mail_outbox_next (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    issue_id INTEGER REFERENCES issue (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    excerpt TEXT NOT NULL DEFAULT '',
+    actor_id INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT NOT NULL,
+    sent_at TEXT,
+    given_up_at TEXT,
+    error TEXT,
+    batch_id INTEGER,
+    request_id INTEGER REFERENCES org_join_request (id) ON DELETE CASCADE,
+    org_id INTEGER REFERENCES organization (id) ON DELETE CASCADE,
+    message_id INTEGER REFERENCES instance_message (id) ON DELETE CASCADE,
+    address TEXT,
+    bounced_at TEXT,
+    CHECK (issue_id IS NOT NULL OR request_id IS NOT NULL OR org_id IS NOT NULL OR message_id IS NOT NULL)
+);
+INSERT INTO mail_outbox_next
+    (id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, next_attempt_at, sent_at, given_up_at, error, batch_id, request_id, org_id)
+SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, next_attempt_at, sent_at, given_up_at, error, batch_id, request_id, org_id
+FROM mail_outbox;
+DROP TABLE mail_outbox;
+ALTER TABLE mail_outbox_next RENAME TO mail_outbox;
+CREATE INDEX mail_outbox_due ON mail_outbox (next_attempt_at) WHERE sent_at IS NULL AND given_up_at IS NULL;
+CREATE UNIQUE INDEX mail_outbox_message ON mail_outbox (message_id, user_id) WHERE message_id IS NOT NULL;
+"#,
 ];

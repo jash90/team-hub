@@ -19,7 +19,7 @@ use crate::app::{App, Tx};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::mail::{self, escape, Message, Refusal};
-use crate::services::{accounts, invitations, orgs};
+use crate::services::{accounts, invitations, messages, orgs};
 
 /// The kinds of news that are mailed. `watching` (comments and status changes of issues one
 /// watches, and the status of issues one reported) waits a few minutes, so that the changes
@@ -321,8 +321,8 @@ pub fn language_of(app: &App, user_id: Id) -> ApiResult<String> {
 struct Queued {
     id: Id,
     user_id: Id,
-    /// None for news about a request to join, which `request_id` names instead, and for news of
-    /// somebody who joined or of a suspension, which `org_id` names.
+    /// None for news about a request to join, which `request_id` names instead, for news of somebody
+    /// who joined or of a suspension, which `org_id` names, and for an administrator's message, `message_id`.
     issue_id: Option<Id>,
     kind: String,
     topic: String,
@@ -332,6 +332,12 @@ struct Queued {
     attempts: i64,
     request_id: Option<Id>,
     org_id: Option<Id>,
+    message_id: Option<Id>,
+}
+
+/// The idempotency key of the queue's row `id`, made at `created_at`.
+pub(crate) fn key(id: Id, created_at: &str) -> String {
+    format!("team-hub-mail-{id}-{created_at}")
 }
 
 fn queued_row(row: &rusqlite::Row) -> rusqlite::Result<Queued> {
@@ -347,6 +353,7 @@ fn queued_row(row: &rusqlite::Row) -> rusqlite::Result<Queued> {
         attempts: row.get(8)?,
         request_id: row.get(9)?,
         org_id: row.get(10)?,
+        message_id: row.get(11)?,
     })
 }
 
@@ -368,7 +375,8 @@ impl Postman {
         Self { app: app.clone(), clock: Box::new(clock), pruned: std::cell::Cell::new(None) }
     }
 
-    /// Forgets mail sent or given up a month ago, at most once an hour.
+    /// Forgets mail sent or given up a month ago, at most once an hour, and an administrator's message with
+    /// the last of its mail.
     fn prune(&self, now: DateTime<Utc>) -> ApiResult<()> {
         if self.pruned.get().is_some_and(|last| now - last < chrono::Duration::hours(1)) {
             return Ok(());
@@ -376,8 +384,12 @@ impl Postman {
 
         self.pruned.set(Some(now));
         self.app.db.write(|connection| {
-            connection
-                .execute("DELETE FROM mail_outbox WHERE coalesce(sent_at, given_up_at) < ?1", [iso(now - chrono::Duration::days(KEPT_DAYS))])?;
+            let before = iso(now - chrono::Duration::days(KEPT_DAYS));
+            connection.execute("DELETE FROM mail_outbox WHERE coalesce(sent_at, given_up_at) < ?1", [&before])?;
+            connection.execute(
+                "DELETE FROM instance_message WHERE created_at < ?1 AND NOT EXISTS (SELECT 1 FROM mail_outbox r WHERE r.message_id = instance_message.id)",
+                [&before],
+            )?;
 
             Ok(())
         })
@@ -385,7 +397,8 @@ impl Postman {
 
     /// Sends what is due, at most one second's worth, and says how long to wait before the
     /// next round. Resend asking to slow down, an SMTP server that takes no mail at all, or sending
-    /// not being set up pauses the whole queue without counting a try against any mail.
+    /// not being set up pauses the whole queue without counting a try against any mail. The mail of an
+    /// administrator's message goes after all other: there may be thousands of them.
     pub fn round(&self) -> ApiResult<Duration> {
         if let Some(pause) = self.digests((self.clock)())? {
             return Ok(pause);
@@ -395,9 +408,9 @@ impl Postman {
         let due = self.app.read(|connection| {
             query_all(
                 connection,
-                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id, org_id FROM mail_outbox
+                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id, org_id, message_id FROM mail_outbox
                  WHERE sent_at IS NULL AND given_up_at IS NULL AND next_attempt_at <= ?1 AND (batch_id IS NULL OR batch_id = id)
-                 ORDER BY id LIMIT ?2",
+                 ORDER BY message_id IS NOT NULL, id LIMIT ?2",
                 (&now, crate::services::limits::value(connection, &self.app.config, crate::services::limits::Knob::MailPerSecond)?.max(1)),
                 queued_row,
             )
@@ -418,7 +431,10 @@ impl Postman {
 
             let batch = self.batch(&queued, &now)?;
             handled.extend(batch.iter().map(|member| member.id));
-            let letter = self.app.read(|connection| letter(&self.app, connection, &batch))?;
+            let letter = match queued.message_id {
+                Some(_) => messages::letter(&self.app, queued.id)?,
+                None => self.app.read(|connection| letter(&self.app, connection, &batch))?,
+            };
             let message = match letter {
                 Ok(message) => message,
                 Err(reason) => {
@@ -427,11 +443,16 @@ impl Postman {
                 }
             };
 
-            match mail::deliver(&self.app, &message, &format!("team-hub-mail-{}-{}", queued.id, queued.created_at)) {
+            match mail::deliver(&self.app, &message, &key(queued.id, &queued.created_at)) {
                 Ok(()) => self.finish(queued.id, "sent_at", None, &now)?,
                 // Nothing can go until somebody fixes the settings or the Resend account.
                 Err(Refusal::NotSetUp | Refusal::Account { .. } | Refusal::Broken { .. }) => return Ok(NOT_SET_UP),
                 Err(Refusal::Slow { wait, .. } | Refusal::Server { wait, .. }) => return Ok(wait),
+                // Such as a daily limit, which says nothing about the address: a message to everybody may
+                // need days under one, so its mail is tried on, twice a day at the last.
+                Err(Refusal::NotTaken { said, lost: false, .. }) if queued.message_id.is_some() => {
+                    self.failed(&Queued { attempts: queued.attempts.min(MAX_ATTEMPTS - 2), ..queued }, &said, true)?
+                }
                 Err(Refusal::NotTaken { said, .. }) => self.failed(&queued, &said, true)?,
                 Err(Refusal::Failed { said, again, .. }) => self.failed(&queued, &said, again)?,
             }
@@ -457,7 +478,7 @@ impl Postman {
 
             query_all(
                 connection,
-                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id, org_id FROM mail_outbox
+                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id, org_id, message_id FROM mail_outbox
                  WHERE batch_id = ?1 OR id = ?1 ORDER BY id",
                 [head.id],
                 queued_row,
@@ -858,14 +879,8 @@ fn about_suspension(app: &App, connection: &Connection, queued: &Queued, email: 
     };
     let contact = app.config.contact.as_deref();
     lines.push(words.ask_for_a_review(contact));
-    let mut message = invitations::compose(&email, subject, words.hello().to_string(), lines, button, ending.to_string(), &link);
 
-    // A header takes ASCII alone, and nobody replies to a page.
-    if let Some(mailbox) = contact.filter(|contact| contact.is_ascii() && !contact.starts_with("https://")) {
-        message.headers.push((mail::REPLY_TO.to_string(), mailbox.to_string()));
-    }
-
-    Ok(Ok(message))
+    Ok(Ok(invitations::compose(&email, subject, words.hello().to_string(), lines, button, ending.to_string(), &link).answered_by(contact)))
 }
 
 /// What a person heard of since `since`, in the kinds they want in the daily summary, by issue:

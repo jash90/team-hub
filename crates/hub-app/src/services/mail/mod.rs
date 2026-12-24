@@ -20,6 +20,7 @@ use crate::auth;
 use crate::error::{ApiError, ApiResult};
 use crate::secrets::{clear_secret, secret_hint, set_secret};
 
+pub(crate) use resend::tag;
 pub use resend::{record_event, webhook_signed};
 use resend::{webhook_key, KEY_SECRET, WEBHOOK_SECRET};
 use smtp::{SmtpPatch, PASSWORD_SECRET};
@@ -57,6 +58,18 @@ pub struct Message {
 /// The header that says where a reply goes, when not to the address the mail comes from.
 pub const REPLY_TO: &str = "Reply-To";
 
+impl Message {
+    /// The same mail, a reply to which reaches `contact` when that is a mailbox: a header takes ASCII
+    /// alone, and nobody replies to a page.
+    pub(crate) fn answered_by(mut self, contact: Option<&str>) -> Self {
+        if let Some(mailbox) = contact.filter(|contact| contact.is_ascii() && !contact.starts_with("https://")) {
+            self.headers.push((REPLY_TO.to_string(), mailbox.to_string()));
+        }
+
+        self
+    }
+}
+
 /// Why a message did not go.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Refusal {
@@ -83,7 +96,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    fn into_error(self) -> ApiError {
+    pub(crate) fn into_error(self) -> ApiError {
         match self {
             Self::NotSetUp => ApiError::conflict("Sending e-mail is not set up; an administrator can do that in Settings → E-mail"),
             Self::Broken { said } => ApiError::internal(said),

@@ -979,6 +979,57 @@ pub struct AcceptedTerms {
     pub accepted_at: String,
 }
 
+string_enum!(
+    /// Whom a message of the instance's administrator is for (TEAM-200).
+    MessageAudience {
+        Accounts => "accounts",
+        /// The owners of every organization.
+        Owners => "owners",
+        /// The owners of one.
+        Organization => "organization",
+    }
+);
+
+/// A message of the instance's administrator as it is listed (TEAM-200): how many accounts it went to,
+/// never which. The numbers fall as its mail is forgotten (`outbox`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InstanceMessage {
+    pub id: Id,
+    pub audience: MessageAudience,
+    /// The name of the organization whose owners it is for; none once that is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub organization: Option<String>,
+    pub subject_pl: String,
+    pub subject_en: String,
+    pub created_at: String,
+    pub sent: i64,
+    pub waiting: i64,
+    pub undelivered: i64,
+}
+
+/// What sending a message would do (TEAM-200).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MessagePreview {
+    /// How many accounts get it.
+    pub recipients: i64,
+    /// The mail in Polish and in English, as it goes out.
+    pub letters: Vec<MessageLetter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MessageLetter {
+    pub language: String,
+    pub subject: String,
+    pub html: String,
+}
+
 /// An organization an account owns, for the instance's administrator (TEAM-181).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

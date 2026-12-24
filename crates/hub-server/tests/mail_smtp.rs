@@ -477,6 +477,38 @@ async fn a_mail_whose_answer_was_lost_comes_again_under_the_same_message_id() {
     assert_eq!((letters.len(), letters[2].header("Message-ID")), (4, letters[3].header("Message-ID")));
 }
 
+/// A daily limit holds for every mail and says nothing about the address. A message to everybody (TEAM-200) may
+/// need days to go out under one, so it is not given up for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_to_everybody_outlasts_the_daily_limit_of_the_mail_server() {
+    let (smtp, port) = Smtp::start(Encryption::Never, "");
+    let (mut world, ola_id) = World::sending_through(open(port)).await;
+    world.app.db.write(|tx| Ok(tx.execute("UPDATE user SET email = 'ola@corp.dev' WHERE id = ?1", [ola_id])?)).unwrap();
+    let message = |key: &str| json!({ "key": key, "audience": "accounts", "subjectPl": "Regulamin", "bodyPl": "Nowy.", "subjectEn": "Terms", "bodyEn": "New." });
+    world.admin.post("/api/admin/messages", message("k1")).await;
+
+    for _ in 0..12 {
+        smtp.answer("MESSAGE", "550 5.4.5 Daily user sending limit exceeded.");
+        world.round();
+        world.pass(12 * 60);
+    }
+
+    assert_eq!((world.queue(), smtp.count()), ((1, 7, 0, 0), 12));
+    world.round();
+    assert_eq!(world.queue(), (0, 0, 1, 0));
+
+    // A try whose answer was lost may have brought the mail, so those are counted as for any other.
+    world.admin.post("/api/admin/messages", message("k2")).await;
+
+    for _ in 0..8 {
+        smtp.answer("MESSAGE", "");
+        world.round();
+        world.pass(12 * 60);
+    }
+
+    assert_eq!(world.queue(), (0, 0, 1, 1));
+}
+
 /// Nothing counts how often a summary was tried, and one that waits is tried every ten minutes until the next day's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_daily_summary_that_may_have_arrived_is_not_sent_again() {

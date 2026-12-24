@@ -227,6 +227,15 @@ export const exact: Record<string, string> = {
     'Pod adres tej osoby nic nie dojdzie; może zmienić hasło sama',
   'The sender has to be an address, or a name with an address: TeamHub <hello@example.com>': 'Nadawcą musi być adres albo nazwa z adresem: TeamHub <hello@example.com>',
   'Sending e-mail is not set up; an administrator can do that in Settings → E-mail': 'Wysyłanie e-maili nie jest skonfigurowane; administrator może to zrobić w Ustawienia → E-mail',
+  // The administrator's message to accounts (TEAM-200): why it is refused.
+  'Choose the organization whose owners get the message': 'Wybierz organizację, której właściciele dostaną wiadomość',
+  'A message needs a subject of 1 to 200 characters in both languages': 'Wiadomość musi mieć temat w obu językach, od 1 do 200 znaków',
+  'A message needs a text of 1 to 50,000 characters in both languages': 'Wiadomość musi mieć treść w obu językach, od 1 do 50 000 znaków',
+  'A message needs a key of 1 to 100 characters': 'Wiadomość musi mieć klucz, od 1 do 100 znaków',
+  Message: 'wiadomość',
+  'Nobody would get this message': 'Nikt nie dostałby tej wiadomości',
+  'This message was sent already, with other words or to others; open the form again to send another one':
+    'Ta wiadomość została już wysłana, z inną treścią albo do kogo innego; żeby wysłać następną, otwórz formularz od nowa',
   // Mail through an SMTP server (TEAM-182): what is not stored, and why mail stands still.
   'The mail server has to be a name or an IP address alone, without a port or a path: smtp.example.com':
     'Serwerem poczty musi być sama nazwa albo sam adres IP, bez portu i bez ścieżki: smtp.example.com',

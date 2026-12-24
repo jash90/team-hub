@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 const REASON: &str = "Invitations <b>sent</b> to \"strangers\"\nTwice";
-const REASON_IN_HTML: &str = "Invitations &lt;b&gt;sent&lt;/b&gt; to &quot;strangers&quot;\nTwice";
+const REASON_IN_HTML: &str = "Invitations &lt;b&gt;sent&lt;/b&gt; to &quot;strangers&quot;<br>Twice";
 const WAITING: &str = "SELECT count(*) FROM mail_outbox WHERE kind IN ('account_suspended', 'org_suspended')";
 
 /// Organization 1, the administrator's, and organization 2, "Other company": its owner Olga, who reads

@@ -12,6 +12,7 @@ use super::{Message, Refusal, FROM_SETTING, REPLY_TO};
 use crate::app::{get_setting, App};
 use crate::error::ApiResult;
 use crate::secrets::get_secret;
+use crate::services::messages;
 
 pub(super) const KEY_SECRET: &str = "mail:resend";
 pub(super) const WEBHOOK_SECRET: &str = "mail:resend-webhook";
@@ -25,6 +26,14 @@ const QUOTA_WAIT: Duration = Duration::from_secs(60 * 60);
 /// unsafe. Anything else it refuses with would meet the next mail too, and so would a 400 or 422
 /// that names the API key or the sender, which `deliver` tells apart by what is said.
 const ABOUT_ONE_MAIL: [u16; 5] = [400, 409, 413, 422, 451];
+/// The name of the tag that says which mail it is.
+const TAG: &str = "mail";
+
+/// The idempotency key of a mail as a tag, which Resend hands back when it tells what became of the mail.
+/// A tag takes ASCII letters, digits, `_` and `-` only.
+pub(crate) fn tag(idempotency_key: &str) -> String {
+    idempotency_key.chars().map(|character| if character.is_ascii_alphanumeric() || character == '_' { character } else { '-' }).collect()
+}
 
 /// One request to Resend, under an idempotency key: the same key within a day does not send
 /// the message twice.
@@ -44,7 +53,14 @@ pub(super) fn deliver(app: &App, message: &Message, idempotency_key: &str) -> Re
     }
 
     let agent = ureq::Agent::new_with_config(config.build());
-    let mut body = json!({ "from": from, "to": [message.to], "subject": message.subject, "text": message.text, "html": message.html });
+    let mut body = json!({
+        "from": from,
+        "to": [message.to],
+        "subject": message.subject,
+        "text": message.text,
+        "html": message.html,
+        "tags": [{ "name": TAG, "value": tag(idempotency_key) }],
+    });
 
     for (name, value) in &message.headers {
         // Resend has a field of its own for it.
@@ -153,9 +169,22 @@ pub fn webhook_signed(app: &App, id: &str, timestamp: &str, signatures: &str, bo
 }
 
 /// Records what a verified event says: a mail that bounced for good, or that its reader called
-/// spam, stops notification mail to its addresses. Other events are of no interest here.
+/// spam, stops notification mail to its addresses. A mail of an administrator's message that bounced so,
+/// or that Resend took and then did not send, did not arrive (`messages::came_back`); one called spam did.
+/// Other events are of no interest here.
 pub fn record_event(connection: &Connection, event: &Value, now: &str) -> ApiResult<()> {
     let data = &event["data"];
+    let lost = match event["type"].as_str() {
+        Some("email.bounced") => data["bounce"]["type"].as_str() == Some("Permanent"),
+        // The address is on Resend's own list of those that bounced or complained; or it did not send the mail.
+        Some("email.suppressed" | "email.failed") => true,
+        _ => false,
+    };
+
+    if let (true, Some(tag)) = (lost, data["tags"][TAG].as_str()) {
+        messages::came_back(connection, tag, now)?;
+    }
+
     let (reason, detail) = match event["type"].as_str() {
         // A temporary bounce (a full mailbox) is tried again by the receiving side.
         Some("email.bounced") if data["bounce"]["type"].as_str() == Some("Permanent") => ("bounced", data["bounce"]["message"].as_str().unwrap_or_default()),

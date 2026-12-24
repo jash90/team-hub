@@ -91,7 +91,7 @@ const RESHAPED_LATER: [&str; 2] = ["invitation", "password_link"];
 
 /// Takes off the columns core migrations after the rebuild add (TEAM-62, TEAM-63): `user.email_proven`,
 /// which is 0 for every account, as no address was proven before it; `mail_outbox.request_id`
-/// (and `mail_outbox.org_id` after it) and `org_join_request.asked_from`, empty for every row made before there were requests to join;
+/// (and `mail_outbox.org_id` and the three columns of TEAM-200 after it) and `org_join_request.asked_from`, empty for every row made before there were requests to join;
 /// and `organization.founded_by` (TEAM-64), empty for every organization nobody founded through the
 /// application. And those the wiki's migration after its rebuild adds (TEAM-58): `wiki_page.synced_version`,
 /// the page's version for a mirrored page (every page the filler writes has a source id), and
@@ -115,9 +115,12 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
     }
 
     // `mail_outbox.org_id`, after `request_id`: empty for every row made before somebody who
-    // accepted an invitation was mailed about.
+    // accepted an invitation was mailed about. The last three are an administrator's message (TEAM-200),
+    // where it went, and when it came back: none of these rows is one.
     for row in dump.get_mut("mail_outbox").into_iter().flatten() {
-        assert_eq!(row.pop().as_deref(), Some("NULL"), "mail_outbox: org_id is empty: {row:?}");
+        for _ in 0..4 {
+            assert_eq!(row.pop().as_deref(), Some("NULL"), "mail_outbox: what was added after request_id is empty: {row:?}");
+        }
     }
 
     for table in ["mail_outbox", "org_join_request", "organization"] {
@@ -599,6 +602,11 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")), "{sql}");
         expected.insert(name.to_string(), sql);
     }
+    // An administrator's message goes to an account once (TEAM-200).
+    expected.insert(
+        "mail_outbox_message".to_string(),
+        "CREATE UNIQUE INDEX mail_outbox_message ON mail_outbox (message_id, user_id) WHERE message_id IS NOT NULL".to_string(),
+    );
     // The audit log of each organization (TEAM-63): read by organization and newest first, cleaned
     // by age, and only ever added to.
     expected.insert("org_audit_by_org".to_string(), "CREATE INDEX org_audit_by_org ON org_audit (org_id, id)".to_string());
