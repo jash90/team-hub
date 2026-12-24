@@ -778,12 +778,17 @@ impl HubClient {
 
     /// Reads `GET /api/stream` until the connection ends or `stop` is set, calling `on_event`
     /// for every change. What the server sends while nothing changes wakes the loop to look at `stop`.
-    pub fn stream(&self, stop: &AtomicBool, mut on_event: impl FnMut(LiveEvent)) -> CoreResult<()> {
+    /// A connection that brings nothing at all for `silence` is dead and ends as offline: without
+    /// that, a read of a connection lost without a word would wait for ever.
+    pub fn stream(&self, stop: &AtomicBool, silence: Duration, mut on_event: impl FnMut(LiveEvent)) -> CoreResult<()> {
         let response = self
             .stream_agent
             .get(format!("{}/api/stream", self.base))
             .header("Authorization", self.authorization())
             .header("Accept", "text/event-stream")
+            .config()
+            .timeout_per_read(Some(silence))
+            .build()
             .call()
             .map_err(offline)?;
         let status = response.status().as_u16();
