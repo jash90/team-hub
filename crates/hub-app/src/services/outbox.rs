@@ -1,7 +1,8 @@
 //! Mail about issues (TEAM-69): what each person wants mailed, the queue, and the sender that
 //! works through it at the pace the operator set. A queued mail keeps the news, not words: it is
 //! written when it goes out, in the language the person has then, and only if they still want
-//! it and may still read the issue.
+//! it and may still read the issue. Mail about who is let into an organization and about a suspension
+//! goes through the same queue, and only while what it tells still holds.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use crate::app::{App, Tx};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::mail::{self, escape, Message, Refusal};
-use crate::services::orgs;
+use crate::services::{accounts, invitations, orgs};
 
 /// The kinds of news that are mailed. `watching` (comments and status changes of issues one
 /// watches, and the status of issues one reported) waits a few minutes, so that the changes
@@ -35,6 +36,11 @@ pub const JOIN_ANSWER: &str = "join_answer";
 /// organization, so nobody chooses it off or into the daily summary, and it carries no unsubscribe
 /// link.
 pub const MEMBER_JOINED: &str = "member_joined";
+/// Mail with the reason of a suspension (TEAM-199): to the person of a suspended account, who cannot
+/// sign in to read it, and to each active owner of a suspended organization. It tells of a decision
+/// about them, so nobody chooses it off, and it carries no unsubscribe link.
+pub const ACCOUNT_SUSPENDED: &str = "account_suspended";
+pub const ORG_SUSPENDED: &str = "org_suspended";
 const GROUPED: &str = "watching";
 const GROUP_MINUTES: i64 = 5;
 /// The first organization of the person `p.user_id`, as `orgs::home_org` picks it.
@@ -180,6 +186,23 @@ pub fn queue_about_arrival(tx: &Tx, owner: Id, org_id: Id, member_id: Id, role: 
     Ok(())
 }
 
+/// Queues a mail for `user_id` about the suspension made in this transaction: of their account
+/// (`ACCOUNT_SUSPENDED`), or of `org_id`, which they own (`ORG_SUSPENDED`). Nothing is queued while
+/// sending is not set up. The reason is not kept here: `about_suspension` reads it when the mail goes
+/// out, and knows the suspension by its time, which is the time of the row.
+pub fn queue_about_suspension(tx: &Tx, user_id: Id, org_id: Id, kind: &str) -> ApiResult<()> {
+    if !mail::ready(tx)? {
+        return Ok(());
+    }
+
+    tx.execute(
+        "INSERT INTO mail_outbox (user_id, org_id, kind, created_at, next_attempt_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+        (user_id, org_id, kind, &tx.now),
+    )?;
+
+    Ok(())
+}
+
 // ---------- the person's settings ----------
 
 #[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
@@ -299,7 +322,7 @@ struct Queued {
     id: Id,
     user_id: Id,
     /// None for news about a request to join, which `request_id` names instead, and for news of
-    /// somebody who joined, which `org_id` names.
+    /// somebody who joined or of a suspension, which `org_id` names.
     issue_id: Option<Id>,
     kind: String,
     topic: String,
@@ -584,7 +607,9 @@ impl Postman {
 /// The mail for a queued row and those grouped with it, or why it is no longer to be sent.
 fn letter(app: &App, connection: &Connection, batch: &[Queued]) -> ApiResult<Result<Message, &'static str>> {
     let queued = &batch[0];
-    if !receives(connection, queued.user_id)? {
+    let suspension = matches!(queued.kind.as_str(), ACCOUNT_SUSPENDED | ORG_SUSPENDED);
+
+    if !suspension && !receives(connection, queued.user_id)? {
         return Ok(Err("The person no longer has an account that signs in"));
     }
 
@@ -592,6 +617,10 @@ fn letter(app: &App, connection: &Connection, batch: &[Queued]) -> ApiResult<Res
 
     if mail::suppressed(connection, &email)? {
         return Ok(Err("Mail to this address bounced or was reported as spam"));
+    }
+
+    if suspension {
+        return about_suspension(app, connection, queued, email);
     }
 
     if let Some(request_id) = queued.request_id {
@@ -790,6 +819,46 @@ fn about_arrival(app: &App, connection: &Connection, queued: &Queued, org_id: Id
         ),
         headers: Vec::new(),
     }))
+}
+
+/// The mail about a suspension, or why it is no longer to be sent: it goes only while the suspension
+/// it was queued for lasts, and an organization's only to somebody who still owns it.
+fn about_suspension(app: &App, connection: &Connection, queued: &Queued, email: String) -> ApiResult<Result<Message, &'static str>> {
+    if invitations::unreachable(&email) {
+        return Ok(Err("No message can reach that address"));
+    }
+
+    let row = |row: &rusqlite::Row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?.unwrap_or_default(), row.get::<_, String>(2)?));
+    let owned = queued.org_id.filter(|_| queued.kind == ORG_SUSPENDED);
+    let found = match owned {
+        Some(org_id) => query_one(
+            connection,
+            "SELECT o.name, o.suspension_reason, u.language FROM org_member m
+             JOIN organization o ON o.id = m.org_id JOIN user u ON u.id = m.user_id
+             WHERE m.user_id = ?1 AND m.org_id = ?2 AND m.role = 'owner' AND m.active = 1 AND o.suspended_at = ?3",
+            (queued.user_id, org_id, &queued.created_at),
+            row,
+        )?,
+        None => query_one(
+            connection,
+            "SELECT email, suspension_reason, language FROM user WHERE id = ?1 AND suspended_at = ?2",
+            (queued.user_id, &queued.created_at),
+            row,
+        )?,
+    };
+    let Some((name, reason, language)) = found else {
+        return Ok(Err("The suspension is over, or no longer this person's to hear of"));
+    };
+    let words = Words::of(&language);
+    let since = queued.created_at.get(..16).unwrap_or(&queued.created_at).replace('T', " ");
+    let base = app.config.base_url.trim_end_matches('/');
+    let ((subject, mut lines, button, ending), link) = match owned {
+        Some(org_id) => (words.organization_suspended(&name, &since, &reason), format!("{base}/settings/organization?org={org_id}")),
+        None => (words.account_suspended(&name, &since, &reason), format!("{base}/login")),
+    };
+    lines.push(words.ask_for_a_review(app.config.contact.as_deref()));
+
+    Ok(Ok(invitations::compose(&email, subject, words.hello().to_string(), lines, button, ending.to_string(), &link)))
 }
 
 /// What a person heard of since `since`, in the kinds they want in the daily summary, by issue:
@@ -1102,6 +1171,99 @@ impl Words {
                 ],
                 "See the people".to_string(),
             )
+        }
+    }
+
+    fn hello(&self) -> &'static str {
+        if self.polish {
+            "Cześć!"
+        } else {
+            "Hello,"
+        }
+    }
+
+    /// An account was suspended: the subject, the lines, the button and the ending of the mail to its
+    /// address. One the program itself suspended (`accounts::pass_bar_on`) is told so.
+    fn account_suspended(&self, email: &str, since: &str, reason: &str) -> (String, Vec<String>, &'static str, &'static str) {
+        let barred = reason == accounts::BARRED;
+
+        if self.polish {
+            let what = if barred {
+                format!("Program sam, bez udziału człowieka, zawiesił nowe konto z adresem {email}, gdy ktoś zaprosił ten adres do organizacji w TeamHub.")
+            } else {
+                format!("Administrator tego TeamHub zawiesił konto z adresem {email}.")
+            };
+            let reason = if barred { "Konto z tym adresem zostało usunięte, gdy było zawieszone." } else { reason };
+            let means = if barred {
+                "Na to konto nikt się teraz nie zaloguje, a zaproszenia do organizacji nie da się nim przyjąć."
+            } else {
+                "Na to konto nikt się teraz nie zaloguje, a jego tokeny API, połączone aplikacje i runnery nie działają. To, co konto zrobiło w organizacjach, zostaje na miejscu."
+            };
+
+            (
+                "Twoje konto w TeamHub zostało zawieszone".to_string(),
+                vec![format!("{what} Zawieszenie trwa od {since} (UTC), dopóki administrator go nie cofnie."), format!("Powód: {reason}"), means.to_string()],
+                "Przejdź do TeamHub",
+                "Powód wysyłamy tylko na ten adres. Organizacje go nie widzą.",
+            )
+        } else {
+            let what = if barred {
+                format!("The program itself, with no person involved, suspended the new account with the address {email} when somebody invited that address to an organization on TeamHub.")
+            } else {
+                format!("The administrator of this TeamHub suspended the account with the address {email}.")
+            };
+            let reason = if barred { format!("{reason}.") } else { reason.to_string() };
+            let means = if barred {
+                "Nobody can sign in to this account now, and it cannot accept the invitation to the organization."
+            } else {
+                "Nobody can sign in to this account now, and its API tokens, connected apps and runners do not work. What the account did in its organizations stays there."
+            };
+
+            (
+                "Your TeamHub account is suspended".to_string(),
+                vec![format!("{what} The suspension has lasted since {since} (UTC) and lasts until the administrator lifts it."), format!("Reason: {reason}"), means.to_string()],
+                "Go to TeamHub",
+                "The reason is sent to this address alone. Organizations do not see it.",
+            )
+        }
+    }
+
+    /// An organization was suspended: the subject, the lines, the button and the ending of the mail to
+    /// an owner.
+    fn organization_suspended(&self, organization: &str, since: &str, reason: &str) -> (String, Vec<String>, &'static str, &'static str) {
+        if self.polish {
+            (
+                format!("Organizacja „{organization}” w TeamHub została zawieszona"),
+                vec![
+                    format!("Administrator tego TeamHub zawiesił organizację „{organization}”. Zawieszenie trwa od {since} (UTC), dopóki administrator go nie cofnie."),
+                    format!("Powód: {reason}"),
+                    "Jej dane można tylko czytać. Nikt do niej nie dołączy, a agenci, testy, zadania z harmonogramu, importy, synchronizacje i runnery stoją. Właściciele nadal mogą pobrać archiwum jej danych i usunąć organizację.".to_string(),
+                ],
+                "Zobacz organizację",
+                "Tę wiadomość dostają właściciele organizacji. Powód widzi w TeamHub każda osoba z tej organizacji.",
+            )
+        } else {
+            (
+                format!("The organization \u{201c}{organization}\u{201d} on TeamHub is suspended"),
+                vec![
+                    format!("The administrator of this TeamHub suspended the organization \u{201c}{organization}\u{201d}. The suspension has lasted since {since} (UTC) and lasts until the administrator lifts it."),
+                    format!("Reason: {reason}"),
+                    "Its data can only be read. Nobody can join it, and its agents, tests, scheduled tasks, imports, syncs and runners stand still. Its owners can still download an archive of its data and delete the organization.".to_string(),
+                ],
+                "See the organization",
+                "This message goes to the owners of the organization. Everybody in it sees the reason in TeamHub.",
+            )
+        }
+    }
+
+    /// How to have a suspension looked at again. Whether anybody reads the address mail comes from is
+    /// not known, so it never says to reply.
+    fn ask_for_a_review(&self, contact: Option<&str>) -> String {
+        match (self.polish, contact) {
+            (true, Some(contact)) => format!("Żeby zapytać o tę decyzję albo poprosić o jej ponowne sprawdzenie, napisz do administratora: {contact}"),
+            (true, None) => "Żeby zapytać o tę decyzję albo poprosić o jej ponowne sprawdzenie, napisz do administratora tego TeamHub.".to_string(),
+            (false, Some(contact)) => format!("To ask about this decision or to have it looked at again, write to the administrator: {contact}"),
+            (false, None) => "To ask about this decision or to have it looked at again, write to the administrator of this TeamHub.".to_string(),
         }
     }
 

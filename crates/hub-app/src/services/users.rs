@@ -186,10 +186,11 @@ pub(crate) fn refuse_taken(tx: &Tx, email: &str, user_id: Id) -> ApiResult<()> {
 /// An account for an address an organization invites (`invitations::invite_address`): the name
 /// the owner typed, no password and no organization, so nobody signs in with it until the
 /// invitation is accepted. An address kept from new accounts gets one that is suspended from the
-/// start (`accounts::pass_bar_on`): the owner reads what they would for any address.
-pub(crate) fn create_account(tx: &Tx, name: &str, email: &str) -> ApiResult<Id> {
+/// start and a mail about it in `language` (`accounts::pass_bar_on`): the owner reads what they would
+/// for any address.
+pub(crate) fn create_account(tx: &Tx, name: &str, email: &str, language: &str) -> ApiResult<Id> {
     let user_id = insert_account(tx, name, email, None, Role::Member)?;
-    accounts::pass_bar_on(tx, email, user_id)?;
+    accounts::pass_bar_on(tx, email, user_id, language)?;
 
     Ok(user_id)
 }

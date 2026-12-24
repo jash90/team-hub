@@ -872,8 +872,8 @@ export const pl: Record<string, string> = {
   'From now on its people can only read its data, and what runs for it stops, an import from Jira under way too. Each person can still change their own account and leave. You can restore it at any time.':
     'Od tej chwili jej członkowie mogą tylko przeglądać jej dane, a wszystko, co dla niej działa w tle, zostaje zatrzymane, także trwający import z Jiry. Każdy może nadal zmieniać własne konto i odejść. Organizację można przywrócić w dowolnej chwili.',
   Reason: 'Powód',
-  'Everybody in the organization reads it at the top of every page, and its owners in the audit log too.':
-    'Czyta go każdy w organizacji na górze każdej strony, a właściciele także w dzienniku zmian.',
+  'Everybody in the organization reads it at the top of every page. Its owners see it in the audit log too, and are mailed it if this instance sends e-mail.':
+    'Czyta go każdy w organizacji na górze każdej strony. Właściciele widzą go też w dzienniku zmian, a jeśli ta instancja wysyła e-maile, dostają go też e-mailem.',
   'Organization suspended': 'Organizacja została zawieszona',
   'Restore the organization?': 'Przywrócić organizację?',
   'Its people change its data again, and its scheduled tasks, syncs and queued runs go on by themselves. An import from Jira that the suspension stopped does not: an owner starts it again.':
@@ -904,8 +904,8 @@ export const pl: Record<string, string> = {
     'Organizacje, w których nie zostanie żaden właściciel mogący się zalogować: {names}. Ich członkowie pracują dalej, ale do przywrócenia konta nikt nimi nie zarządza.',
   'If this owner switched on sending a project’s changes to Jira, the project stops exchanging changes with it until you restore the account or another owner switches it on again.':
     'Jeśli ten właściciel włączył w jakimś projekcie wysyłanie zmian do Jiry, projekt przestanie wymieniać z nią zmiany, dopóki nie przywrócisz konta albo inny właściciel nie włączy wysyłania ponownie.',
-  'Only the administrators of this instance read it. The person’s organizations see that the account is suspended, not why, and so does the person when they ask for a new password.':
-    'Czytają go tylko administratorzy tej instancji. Organizacje tej osoby widzą, że konto jest zawieszone, ale nie dlaczego; tak samo ona sama, gdy poprosi o nowe hasło.',
+  'It is mailed to the person as you type it, if this instance sends e-mail. The person’s organizations see that the account is suspended, not why.':
+    'Ta osoba dostanie go e-mailem w takiej postaci, w jakiej go wpiszesz, jeśli ta instancja wysyła e-maile. Jej organizacje widzą, że konto jest zawieszone, ale nie dlaczego.',
   'Account suspended': 'Konto zostało zawieszone',
   'Restore the account?': 'Przywrócić konto?',
   'The person can sign in again with the password they had. Their API tokens, connected apps and runners work again, and what waited goes on by itself.':

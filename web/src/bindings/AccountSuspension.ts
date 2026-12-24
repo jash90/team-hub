@@ -5,7 +5,7 @@
  */
 export type AccountSuspension = { suspendedAt: string, 
 /**
- * Why, for the administrators of the instance alone: neither the person nor their organizations
- * are told.
+ * Why, for the administrators of the instance and, by mail, the person: their organizations are
+ * not told.
  */
 reason: string, };

@@ -8,7 +8,8 @@
 //! a deletion neither start nor end one another: a deletion asked for goes on, and is taken back, in a
 //! suspended organization too.
 //!
-//! It has a reason, which the organization's people read with it. Its audit log and its live events
+//! It has a reason, which the organization's people read with it and its owners are mailed
+//! (`outbox::ORG_SUSPENDED`). Its audit log and its live events
 //! say that the administrator of the instance did it, never which account (`audit::as_operator`).
 //! Nothing waits to be brought back: restored, the organization works again as before. An import from
 //! Jira it stopped is not taken up by itself, though; an owner starts it again.
@@ -26,7 +27,7 @@ use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
 use crate::services::orgs::FIRST_ORG;
-use crate::services::storage;
+use crate::services::{outbox, storage};
 
 /// The event that tells an organization's people that it was suspended or restored: the pages load
 /// the organization again.
@@ -53,8 +54,8 @@ pub(super) fn clean_reason(reason: &str) -> ApiResult<&str> {
     Ok(reason)
 }
 
-/// Suspends `org_id` for `reason`, 1 to `LONGEST_REASON` characters for its people to read. The
-/// administrator's alone (the caller checks), `actor` being their account.
+/// Suspends `org_id` for `reason`, 1 to `LONGEST_REASON` characters for its people to read and its
+/// owners to be mailed. The administrator's alone (the caller checks), `actor` being their account.
 pub fn suspend(app: &App, actor: &Actor, org_id: Id, reason: &str) -> ApiResult<()> {
     let reason = clean_reason(reason)?;
 
@@ -89,6 +90,16 @@ fn change(app: &App, actor: &Actor, org_id: Id, reason: Option<&str>) -> ApiResu
 
         if changed == 0 {
             return Err(ApiError::conflict(already));
+        }
+
+        if reason.is_some() {
+            // One whose own account is suspended is told too: they still own it.
+            let owners: Vec<Id> =
+                query_all(tx, "SELECT user_id FROM org_member WHERE org_id = ?1 AND role = 'owner' AND active = 1 ORDER BY user_id", [org_id], |row| row.get(0))?;
+
+            for owner in owners {
+                outbox::queue_about_suspension(tx, owner, org_id, outbox::ORG_SUSPENDED)?;
+            }
         }
 
         audit::record(tx, &audit::as_operator(tx, actor, org_id)?, org_id, kind, Target::new("organization", Some(org_id), name), detail)?;

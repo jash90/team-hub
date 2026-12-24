@@ -123,7 +123,7 @@ function SuspendDialog({ organization, onClose, onDone }: { organization: Instan
       <form id="suspend-organization" className="form" onSubmit={submit}>
         <strong>{organization.name}</strong>
         <p>{t('From now on its people can only read its data, and what runs for it stops, an import from Jira under way too. Each person can still change their own account and leave. You can restore it at any time.')}</p>
-        <Field label={t('Reason')} hint={t('Everybody in the organization reads it at the top of every page, and its owners in the audit log too.')}>
+        <Field label={t('Reason')} hint={t('Everybody in the organization reads it at the top of every page. Its owners see it in the audit log too, and are mailed it if this instance sends e-mail.')}>
           <textarea className="input" rows={4} required maxLength={LONGEST_REASON} autoFocus value={reason} onChange={(event) => setReason(event.target.value)} />
         </Field>
       </form>
@@ -359,7 +359,7 @@ function SuspendAccountDialog({ account, onClose, onDone }: { account: InstanceA
         <p>{t('The person is signed out everywhere at once and cannot sign in, and no link sets a password for them. Their API tokens, connected apps and runners stop, their queued runs and test jobs wait, and scheduled tasks that run as them fail. You can restore the account at any time.')}</p>
         {account.owned.length > 0 && <p>{t('If this owner switched on sending a project’s changes to Jira, the project stops exchanging changes with it until you restore the account or another owner switches it on again.')}</p>}
         <LeftWithoutOwner owned={account.owned} />
-        <Field label={t('Reason')} hint={t('Only the administrators of this instance read it. The person’s organizations see that the account is suspended, not why, and so does the person when they ask for a new password.')}>
+        <Field label={t('Reason')} hint={t('It is mailed to the person as you type it, if this instance sends e-mail. The person’s organizations see that the account is suspended, not why.')}>
           <textarea className="input" rows={4} required maxLength={LONGEST_REASON} autoFocus value={reason} onChange={(event) => setReason(event.target.value)} />
         </Field>
       </form>
