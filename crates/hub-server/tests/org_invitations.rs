@@ -865,7 +865,7 @@ async fn adding_a_taken_address_is_an_invitation_whether_a_letter_can_go_or_not(
     let (status, added) = admin.send(Method::POST, "/api/users", Some(json!({ "name": "Bartek", "email": "bart@other.dev", "password": "typed by the owner" }))).await;
     assert_eq!(status, StatusCode::OK, "{added}");
     let keys = |answer: &Value| answer.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-    assert_eq!(keys(&added), ["email", "expiresAt", "link", "name", "orgRole", "sentAt"], "{added}");
+    assert_eq!(keys(&added), ["email", "expiresAt", "link", "name", "orgRole", "projects", "sentAt"], "{added}");
     assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", bart_id), 1);
     assert_eq!(bart.get("/api/me/invitations").await, json!([]));
     assert_eq!(bart.refused(Method::POST, "/api/me/invitations/1/accept", Some(json!({}))).await, StatusCode::NOT_FOUND);
@@ -875,7 +875,7 @@ async fn adding_a_taken_address_is_an_invitation_whether_a_letter_can_go_or_not(
     let letters = resend.sent.lock().unwrap().len();
     let (status, added) = admin.send(Method::POST, "/api/users", Some(json!({ "name": "Ex", "email": "taken@example.com", "password": "typed by the owner" }))).await;
     assert_eq!(status, StatusCode::OK, "{added}");
-    assert_eq!(keys(&added), ["email", "expiresAt", "link", "name", "orgRole", "sentAt"], "{added}");
+    assert_eq!(keys(&added), ["email", "expiresAt", "link", "name", "orgRole", "projects", "sentAt"], "{added}");
     assert_eq!(count(&app, "SELECT count(*) FROM invitation WHERE org_id = 1 AND user_id = ?1", ex_id), 1);
     assert_eq!(resend.sent.lock().unwrap().len(), letters, "no letter to an address nobody reads");
 }
@@ -1156,4 +1156,287 @@ async fn without_mail_nothing_is_queued_about_who_joined() {
 
     assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 2 AND user_id = ?1 AND active = 1", bart_id), 1);
     assert_eq!(count(&app, "SELECT count(*) FROM mail_outbox WHERE actor_id = ?1", bart_id), 0);
+}
+
+// ---------- invited from a project (TEAM-131) ----------
+
+/// `client` adds `email` to a project as `role`: what they are answered.
+async fn invite_to(client: &mut Client, key: &str, email: &str, role: &str) -> (StatusCode, Value) {
+    client.send(Method::POST, &format!("/api/projects/{key}/members"), Some(json!({ "email": email, "role": role }))).await
+}
+
+/// The projects somebody has a role in, with it: `WEB=viewer`.
+fn roles(app: &App, email: &str) -> Vec<String> {
+    let sql = "SELECT group_concat(line, ' ') FROM (SELECT p.key || '=' || m.role AS line FROM project_member m JOIN project p ON p.id = m.project_id
+               JOIN user u ON u.id = m.user_id WHERE u.email = ?1 ORDER BY p.key)";
+    let line: Option<String> = app.read(|connection| Ok(connection.query_row(sql, [email], |row| row.get(0))?)).expect("the roles");
+
+    line.map_or_else(Vec::new, |line| line.split(' ').map(str::to_string).collect())
+}
+
+/// How many roles in projects wait for an invitation to be answered.
+fn promised(app: &App) -> i64 {
+    count(app, "SELECT count(*) FROM invitation_project WHERE ?1 = 1", 1)
+}
+
+/// What the invitations of `owner`'s organization give in projects: `nina@new.dev WEB=viewer`.
+async fn waiting(owner: &mut Client) -> Vec<String> {
+    let pending = owner.get("/api/invitations").await;
+    let line = |one: &Value| {
+        let projects = one["projects"].as_array().unwrap().iter().map(|project| format!(" {}={}", project["key"].as_str().unwrap(), project["role"].as_str().unwrap()));
+
+        format!("{}{}", one["email"].as_str().unwrap(), projects.collect::<String>())
+    };
+
+    pending.as_array().unwrap().iter().map(line).collect()
+}
+
+async fn with_projects(owner: &mut Client, keys: &[&str]) {
+    for key in keys {
+        owner.post("/api/projects", json!({ "key": key, "name": format!("Project {key}"), "isPrivate": true })).await;
+    }
+}
+
+/// Whoever accepts, through the link as a new person or as somebody signed in, or from their profile, is
+/// a member of the organization and has the role in the project. Until then they have neither, and the
+/// owner who invited them is not told whether the address has an account.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_to_a_project_gives_the_organization_and_the_role_there_however_it_is_accepted() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    with_projects(&mut admin, &["WEB"]).await;
+    let (mut pia, _) = proven(&mut olga, &resend, "Pia Proven", "pia@other.dev").await;
+    let (mut carl, _) = person(&mut olga, "Carl Other", "carl@other.dev").await;
+
+    let (_, pias) = invite_to(&mut admin, "WEB", "pia@other.dev", "admin").await;
+    let (_, carls) = invite_to(&mut admin, "WEB", "Carl@Other.dev", "admin").await;
+    let carls_link = link_token(&resend);
+    let (_, ninas) = invite_to(&mut admin, "WEB", "nina@new.dev", "admin").await;
+    let ninas_link = link_token(&resend);
+    assert_eq!((&ninas["name"], &ninas["email"], &ninas["orgRole"]), (&json!("nina"), &json!("nina@new.dev"), &json!("member")), "{ninas}");
+    assert_eq!((&ninas["projects"][0]["key"], &ninas["projects"][0]["role"], &ninas["link"]), (&json!("WEB"), &json!("admin"), &Value::Null), "{ninas}");
+    assert!(shape(&pias) == shape(&ninas) && shape(&carls) == shape(&ninas), "{pias} {carls} {ninas}");
+    for email in ["pia@other.dev", "carl@other.dev", "nina@new.dev"] {
+        assert_eq!(roles(&app, email), Vec::<String>::new(), "{email} has not answered");
+    }
+    // The log says who gave the role and where.
+    let sent = admin.get("/api/org/audit?kind=invitation.sent").await["entries"][0].clone();
+    assert_eq!((&sent["project"], &sent["detail"]["projectRole"], &sent["targetLabel"]), (&json!("WEB"), &json!("admin"), &json!("nina <nina@new.dev>")), "{sent}");
+
+    let mut nina = Client::new(admin.router.clone());
+    nina.post("/api/invitations/accept", json!({ "token": ninas_link, "password": "long enough" })).await;
+    carl.post("/api/invitations/accept", json!({ "token": carls_link })).await;
+    pia.post("/api/me/invitations/1/accept", json!({})).await;
+
+    for (client, email) in [(&mut nina, "nina@new.dev"), (&mut carl, "carl@other.dev"), (&mut pia, "pia@other.dev")] {
+        let boot = client.get("/api/bootstrap").await;
+        assert_eq!((&boot["org"]["id"], &boot["user"]["orgRole"]), (&json!(1), &json!("member")), "{email}");
+        assert_eq!(roles(&app, email), ["WEB=admin"]);
+        client.patch("/api/projects/WEB", json!({ "description": format!("{email} administers it") })).await;
+    }
+    assert_eq!((promised(&app), waiting(&mut admin).await), (0, vec![]));
+}
+
+/// One of the organization's people is in the project at once and gets no letter: as when they are picked
+/// from the list, whether they are switched off or in the project with another role already.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_of_the_organizations_people_is_added_to_the_project_at_once() {
+    let Scene { app, mut admin, resend, .. } = scene().await;
+    with_projects(&mut admin, &["WEB"]).await;
+    person(&mut admin, "Mia Member", "mia@hub.dev").await;
+    let (_, ivy_id) = person(&mut admin, "Ivy Idle", "ivy@hub.dev").await;
+    admin.patch(&format!("/api/users/{ivy_id}"), json!({ "active": false })).await;
+    let letters = resend.count();
+
+    for (email, role, expected) in [("Mia@Hub.dev", "viewer", "WEB=viewer"), ("mia@hub.dev", "admin", "WEB=admin"), ("ivy@hub.dev", "member", "WEB=member")] {
+        assert_eq!(invite_to(&mut admin, "WEB", email, role).await, (StatusCode::OK, Value::Null));
+        assert_eq!(roles(&app, &email.to_lowercase()), [expected]);
+    }
+
+    assert_eq!(count(&app, "SELECT active FROM org_member WHERE org_id = 1 AND user_id = ?1", ivy_id), 0, "a role in a project switches nobody on");
+    assert_eq!((resend.count(), waiting(&mut admin).await), (letters, vec![]), "nobody is invited");
+}
+
+/// Invited again, to the same project or to another, or to the organization alone: what the invitation
+/// gave already stays, but for what is said anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn invited_again_somebody_keeps_the_projects_and_the_role_they_were_invited_with() {
+    let Scene { app, mut admin, resend, .. } = scene().await;
+    with_projects(&mut admin, &["WEB", "APP"]).await;
+    let nina = json!({ "name": "Nina New", "email": "nina@new.dev", "orgRole": "owner" });
+    admin.post("/api/invitations", nina.clone()).await;
+
+    let (_, answer) = invite_to(&mut admin, "WEB", "nina@new.dev", "admin").await;
+    assert_eq!((&answer["name"], &answer["orgRole"]), (&json!("Nina New"), &json!("owner")), "{answer}");
+    invite_to(&mut admin, "WEB", "nina@new.dev", "viewer").await;
+    let old_link = link_token(&resend);
+    invite_to(&mut admin, "APP", "nina@new.dev", "member").await;
+    assert_eq!(waiting(&mut admin).await, ["nina@new.dev APP=member WEB=viewer"]);
+    admin.post("/api/invitations", nina).await;
+    assert_eq!(waiting(&mut admin).await, ["nina@new.dev APP=member WEB=viewer"]);
+
+    let accept = |token: String| json!({ "token": token, "password": "long enough" });
+    assert_eq!(Client::new(admin.router.clone()).refused(Method::POST, "/api/invitations/accept", Some(accept(old_link))).await, StatusCode::NOT_FOUND);
+    let mut nina = Client::new(admin.router.clone());
+    nina.post("/api/invitations/accept", accept(link_token(&resend))).await;
+    assert_eq!(nina.get("/api/bootstrap").await["user"]["orgRole"], "owner");
+    assert_eq!(roles(&app, "nina@new.dev"), ["APP=member", "WEB=viewer"]);
+}
+
+/// An invitation that has expired stays on the lists, and sent again it is the one it was: from the
+/// project's page, which says the address and the role there alone, and from the organization's, which
+/// says nothing of projects.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_expired_invitation_sent_again_is_the_one_it_was() {
+    let Scene { app, mut admin, resend, .. } = scene().await;
+    with_projects(&mut admin, &["WEB", "APP"]).await;
+    let nina = json!({ "name": "Nina New", "email": "nina@new.dev", "orgRole": "owner" });
+    admin.post("/api/invitations", nina.clone()).await;
+    invite_to(&mut admin, "WEB", "nina@new.dev", "admin").await;
+    invite_to(&mut admin, "APP", "nina@new.dev", "viewer").await;
+    let nina_id = count(&app, "SELECT user_id FROM invitation WHERE org_id = ?1", 1);
+    let expire = || set(&app, "UPDATE invitation SET expires_at = '2000-01-01T00:00:00.000Z' WHERE org_id = 1 AND user_id = ?1", nina_id);
+
+    expire();
+    let (_, again) = invite_to(&mut admin, "WEB", "nina@new.dev", "admin").await;
+    assert_eq!((&again["name"], &again["orgRole"]), (&json!("Nina New"), &json!("owner")), "{again}");
+    assert_eq!(waiting(&mut admin).await, ["nina@new.dev APP=viewer WEB=admin"]);
+    // One from before invitations kept a name is called as a new one is.
+    set(&app, "UPDATE invitation SET name = '' WHERE org_id = 1 AND user_id = ?1", nina_id);
+    let (_, unnamed) = invite_to(&mut admin, "WEB", "nina@new.dev", "admin").await;
+    assert_eq!((&unnamed["name"], &unnamed["orgRole"]), (&json!("nina"), &json!("owner")), "{unnamed}");
+    expire();
+    admin.post("/api/invitations", nina).await;
+    assert_eq!(waiting(&mut admin).await, ["nina@new.dev APP=viewer WEB=admin"]);
+
+    Client::new(admin.router.clone()).post("/api/invitations/accept", json!({ "token": link_token(&resend), "password": "long enough" })).await;
+    assert_eq!(roles(&app, "nina@new.dev"), ["APP=viewer", "WEB=admin"]);
+}
+
+/// Withdrawn or declined, an invitation takes the role in the project with it, and a later one to the
+/// organization alone does not bring it back. Nor does one that has expired give it to somebody who comes
+/// in with the code.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_in_a_project_ends_with_its_invitation() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    with_projects(&mut admin, &["WEB"]).await;
+    let (mut wim, _) = proven(&mut olga, &resend, "Wim Withdrawn", "wim@other.dev").await;
+    let (mut dan, _) = proven(&mut olga, &resend, "Dan Declines", "dan@other.dev").await;
+    let (mut jan, jan_id) = proven(&mut olga, &resend, "Jan Joins", "jan@other.dev").await;
+    for email in ["wim@other.dev", "dan@other.dev", "jan@other.dev"] {
+        invite_to(&mut admin, "WEB", email, "admin").await;
+    }
+
+    admin.delete("/api/invitations/pending/wim@other.dev").await;
+    dan.delete("/api/me/invitations/1").await;
+    assert_eq!(promised(&app), 1, "Jan's is left");
+    set(&app, "UPDATE invitation SET expires_at = '2000-01-01T00:00:00.000Z' WHERE org_id = 1 AND user_id = ?1", jan_id);
+
+    for (client, email) in [(&mut wim, "wim@other.dev"), (&mut dan, "dan@other.dev")] {
+        let again = admin.post("/api/invitations", json!({ "name": "Again", "email": email })).await;
+        assert_eq!(again["projects"], json!([]), "{again}");
+        client.post("/api/me/invitations/1/accept", json!({})).await;
+        assert_eq!(roles(&app, email), Vec::<String>::new());
+    }
+    let code = admin.post("/api/org/join-code", json!({})).await["code"].clone();
+    jan.post("/api/org/join", json!({ "code": code })).await;
+    let request = admin.get("/api/org/join-requests").await[0]["id"].as_i64().unwrap();
+    admin.post(&format!("/api/org/join-requests/{request}/approve"), json!({})).await;
+    assert_eq!(count(&app, "SELECT count(*) FROM org_member WHERE org_id = 1 AND user_id = ?1", jan_id), 1);
+    assert_eq!((roles(&app, "jan@other.dev"), promised(&app)), (vec![], 0));
+}
+
+/// Somebody invited to a project who asks to join the organization with its code instead gets the role in
+/// the project once an owner says yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn somebody_invited_to_a_project_gets_it_when_they_come_in_with_the_code() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    with_projects(&mut admin, &["WEB"]).await;
+    let (mut jan, _) = proven(&mut olga, &resend, "Jan Joins", "jan@other.dev").await;
+    invite_to(&mut admin, "WEB", "jan@other.dev", "viewer").await;
+
+    let code = admin.post("/api/org/join-code", json!({})).await["code"].clone();
+    jan.post("/api/org/join", json!({ "code": code })).await;
+    let request = admin.get("/api/org/join-requests").await[0]["id"].as_i64().unwrap();
+    admin.post(&format!("/api/org/join-requests/{request}/approve"), json!({})).await;
+
+    assert_eq!((roles(&app, "jan@other.dev"), promised(&app)), (vec!["WEB=viewer".to_string()], 0));
+}
+
+/// A project deleted or archived before the answer stands in nobody's way.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_outlives_the_project_it_names() {
+    let Scene { app, mut admin, resend, .. } = scene().await;
+    with_projects(&mut admin, &["OLD", "WEB"]).await;
+    invite_to(&mut admin, "OLD", "nina@new.dev", "member").await;
+    invite_to(&mut admin, "WEB", "nina@new.dev", "member").await;
+
+    admin.delete("/api/projects/WEB?confirm=WEB").await;
+    admin.patch("/api/projects/OLD", json!({ "archived": true })).await;
+    assert_eq!(waiting(&mut admin).await, ["nina@new.dev OLD=member"]);
+
+    Client::new(admin.router.clone()).post("/api/invitations/accept", json!({ "token": link_token(&resend), "password": "long enough" })).await;
+    assert_eq!(roles(&app, "nina@new.dev"), ["OLD=member"]);
+}
+
+/// An owner who owns the organization no longer: an invitation whose link they were handed goes, with the
+/// role in the project, and one a letter carried stays with it, like any other invitation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_in_a_project_stays_or_goes_with_the_invitation_of_a_former_owner() {
+    let (app, mut admin, _) = scene_without_mail().await;
+    with_projects(&mut admin, &["WEB"]).await;
+    let (mut paul, paul_id) = person(&mut admin, "Paul Owner", "paul@hub.dev").await;
+    admin.patch(&format!("/api/users/{paul_id}"), json!({ "orgRole": "owner" })).await;
+    let (_, answer) = invite_to(&mut paul, "WEB", "nina@new.dev", "admin").await;
+    let link = handed(&answer);
+
+    admin.patch(&format!("/api/users/{paul_id}"), json!({ "orgRole": "member" })).await;
+    assert_eq!((waiting(&mut admin).await, promised(&app)), (vec![], 0));
+    let accept = json!({ "token": link, "password": "long enough" });
+    assert_eq!(Client::new(admin.router.clone()).refused(Method::POST, "/api/invitations/accept", Some(accept)).await, StatusCode::NOT_FOUND);
+
+    let Scene { app, mut admin, resend, .. } = scene().await;
+    with_projects(&mut admin, &["WEB"]).await;
+    let (mut paul, paul_id) = person(&mut admin, "Paul Owner", "paul@hub.dev").await;
+    admin.patch(&format!("/api/users/{paul_id}"), json!({ "orgRole": "owner" })).await;
+    invite_to(&mut paul, "WEB", "nina@new.dev", "admin").await;
+    admin.patch(&format!("/api/users/{paul_id}"), json!({ "orgRole": "member" })).await;
+    Client::new(admin.router.clone()).post("/api/invitations/accept", json!({ "token": link_token(&resend), "password": "long enough" })).await;
+    assert_eq!(roles(&app, "nina@new.dev"), ["WEB=admin"]);
+}
+
+/// An administrator of the project who is no owner adds the organization's people alone, and is refused in
+/// the same words for every other address. Nobody else adds anybody, and a project of another organization
+/// is not there.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_owner_invites_somebody_new_to_a_project() {
+    let Scene { app, mut admin, mut olga, resend } = scene().await;
+    with_projects(&mut admin, &["WEB"]).await;
+    with_projects(&mut olga, &["OTH"]).await;
+    let (mut lena, _) = person(&mut admin, "Lena Lead", "lena@hub.dev").await;
+    let (mut mia, _) = person(&mut admin, "Mia Member", "mia@hub.dev").await;
+    let (mut zoe, _) = person(&mut admin, "Zoe Outside", "zoe@hub.dev").await;
+    invite_to(&mut admin, "WEB", "lena@hub.dev", "admin").await;
+    invite_to(&mut admin, "WEB", "mia@hub.dev", "member").await;
+    admin.post("/api/invitations", json!({ "name": "Ola", "email": "ola@new.dev" })).await;
+    let letters = resend.count();
+
+    // Of nobody, of somebody in another organization, of somebody the organization has invited.
+    let (status, refused) = invite_to(&mut lena, "WEB", "nobody@new.dev", "member").await;
+    assert_eq!((status, &refused["error"]["code"]), (StatusCode::FORBIDDEN, &json!("forbidden")), "{refused}");
+    for email in ["olga@other.dev", "ola@new.dev"] {
+        assert_eq!(invite_to(&mut lena, "WEB", email, "member").await, (status, refused.clone()), "{email}");
+    }
+    assert_eq!(invite_to(&mut lena, "WEB", "zoe@hub.dev", "viewer").await, (StatusCode::OK, Value::Null));
+    assert_eq!(roles(&app, "zoe@hub.dev"), ["WEB=viewer"]);
+
+    for email in ["nobody@new.dev", "lena@hub.dev"] {
+        assert_eq!(invite_to(&mut mia, "WEB", email, "viewer").await.0, StatusCode::FORBIDDEN);
+        assert_eq!(invite_to(&mut zoe, "WEB", email, "viewer").await.0, StatusCode::FORBIDDEN);
+        assert_eq!(invite_to(&mut olga, "WEB", email, "viewer").await.0, StatusCode::NOT_FOUND, "a project of another organization");
+        assert_eq!(invite_to(&mut admin, "OTH", email, "viewer").await.0, StatusCode::NOT_FOUND);
+        assert_eq!(invite_to(&mut Client::new(admin.router.clone()), "WEB", email, "viewer").await.0, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(roles(&app, "lena@hub.dev"), ["WEB=admin"]);
+    assert_eq!(invite_to(&mut admin, "WEB", "no address", "viewer").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!((promised(&app), resend.count()), (0, letters), "no invitation and no letter");
 }

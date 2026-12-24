@@ -193,6 +193,7 @@ const ORG_SCOPED: &[(&str, &str)] = &[
     ("POST", "/api/org/leave"),
     ("POST", "/api/notifications/read"),
     ("POST", "/api/users"),
+    ("POST", "/api/projects/WEB/members"),
     ("PATCH", "/api/org"),
     ("POST", "/api/org/export"),
     ("POST", "/api/issues/WEB-1/attachments"),

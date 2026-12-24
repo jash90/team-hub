@@ -386,7 +386,7 @@ async fn a_suspended_address_is_not_registered_again_nor_given_up_with_its_invit
     // Invited by an owner, who is answered as for any address: with the link to hand over, since no
     // letter goes out. It lets nobody in and does not say why, and withdrawn it takes nothing along.
     let answer = admin.post("/api/users", invite).await;
-    assert_eq!(fields(&answer), ["email", "expiresAt", "link", "name", "orgRole", "sentAt"], "{answer}");
+    assert_eq!(fields(&answer), ["email", "expiresAt", "link", "name", "orgRole", "projects", "sentAt"], "{answer}");
     let handed = token_of(answer["link"].as_str().unwrap());
     assert_eq!((offered(&admin, &handed).await, accepted(&admin, &handed).await.1["error"]["code"].as_str()), (StatusCode::OK, Some("sign_in_to_accept")));
     admin.delete("/api/invitations/pending/gus@corp.dev").await;

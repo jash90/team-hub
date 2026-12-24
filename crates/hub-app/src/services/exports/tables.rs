@@ -102,6 +102,7 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
             "invitation",
             "SELECT org_id, user_id, email, name, role, invited_by, sent_at, expires_at, mailed FROM invitation WHERE org_id = ?1",
         ),
+        OrgTable::of_org("invitation_project"),
         OrgTable::of_org("atlassian_connection"),
         OrgTable::of_org("project"),
         OrgTable::of_projects("project_member"),

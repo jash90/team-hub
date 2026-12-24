@@ -57,6 +57,9 @@ is told from a server built from source in the middle of December 2026.
   to hand over, also for a person who has an account in another organization: they join with that account.
   The link stops working once whoever handed it over no longer owns the organization, and while their
   account is suspended.
+- **Inviting somebody straight into a project.** In Project settings → Members an owner of the organization
+  types an address and picks a role: whoever accepts the invitation joins the organization and the project.
+  Somebody who is in the organization already is added at once, which any administrator of the project can do.
 - **The storage an organization gets by default** is set in Settings → Limits, without a restart.
 - **Mail through an SMTP server**, your company's or your mail provider's, or through a Resend account
   as before. You choose in Settings → E-mail and send yourself a test; the settings of the other one stay
@@ -98,7 +101,8 @@ is told from a server built from source in the middle of December 2026.
   [All variables](https://github.com/jash90/team-hub#running-it).
 - **Runners and desktop apps** keep working as they are: there is nothing to rebuild.
 - **Going back.** The version you had starts on the changed database too, but knows nothing of
-  suspended organizations: they work again there. A suspended account stays out, unless somebody sets it
-  a new password by an invitation or by `team-hub reset-password`. A deleted account is listed there with
-  the suspended ones: do not restore it. To undo the upgrade whole, put back the copy from
-  before it, which ends in `-before-migrating.db`.
+  suspended organizations: they work again there. Whoever accepts an invitation to a project there joins
+  the organization alone. A suspended account stays out, unless somebody sets it a new password by an
+  invitation or by `team-hub reset-password`. A deleted account is listed there with the suspended ones:
+  do not restore it. To undo the upgrade whole, put back the copy from before it, which ends in
+  `-before-migrating.db`.

@@ -422,6 +422,15 @@ e-mail they come in through the link whoever runs the server prints with
 address. Through it somebody active in no organization joins the one whose invitation has waited
 longest; the other invitations are in their profile.
 
+An owner may also invite somebody straight into a project (Project settings → Members), with a role
+there. It is the same invitation: accepting it, or being let in after asking with the join code, makes
+the person a member of the organization and of the project, and withdrawing it takes back both. Invited
+to a second project before they answer, they get both, and the organization role they were invited with
+stays. Until they change it, they are called by what stands before the @ of their address. For the
+address of somebody in the organization already, the same form adds them to the project at once, which
+any administrator of the project can do. Any other address it refuses to whoever is not an owner,
+without saying whether it has an account.
+
 An owner may also type a password for the person instead. That makes no account for an address that
 has one already: it becomes an invitation too, and the typed password is not used. This does tell the
 owner whether the address has an account: a new address becomes one of the organization's people at

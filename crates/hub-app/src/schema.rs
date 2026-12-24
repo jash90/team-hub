@@ -1134,4 +1134,21 @@ ALTER TABLE user ADD COLUMN suspension_reason TEXT;
 ALTER TABLE user ADD COLUMN deleted_at TEXT;
 ALTER TABLE user ADD COLUMN barred_address TEXT;
 "#,
+    r#"
+-- The projects an invitation gives a role in besides the organization (TEAM-131), given in the
+-- transaction that makes the person one of its people (`services::invitations`). A row goes with its
+-- invitation, however that ends, and with its project.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and does not
+-- know the table. Whoever accepts there joins the organization without the project, and somebody adds
+-- them to it by hand. The rows still go with the invitation and the project, so none is left to act
+-- once this version is back. Nothing needs undoing.
+CREATE TABLE invitation_project (
+    org_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    PRIMARY KEY (org_id, user_id, project_id),
+    FOREIGN KEY (org_id, user_id) REFERENCES invitation (org_id, user_id) ON DELETE CASCADE
+);
+"#,
 ];
