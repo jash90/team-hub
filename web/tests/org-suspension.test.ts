@@ -43,6 +43,15 @@ const row = (extra: object = {}) =>
     }),
   ).replaceAll('\u00a0', ' ');
 
+test('an owner no mail goes to is marked, and the others are not', () => {
+  const owners = [
+    { id: 7, name: 'Olga Other', email: 'olga@other.example', mailStopped: true },
+    { id: 8, name: 'Otto Owner', email: 'otto@other.example', mailStopped: false },
+  ];
+  assert.match(row({ owners }), /olga@other\.example<\/a><br\/?><span class="muted">No mail goes to this address/);
+  assert.equal(row({ owners }).split('No mail goes').length, 2);
+});
+
 test('an organization that works shows no notice', () => {
   assert.equal(notice('owner', {}), '');
 });

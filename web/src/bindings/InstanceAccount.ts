@@ -13,7 +13,11 @@ export type InstanceAccount = { id: number, email: string, name?: string, create
 /**
  * It administers the instance, and is not suspended while it does.
  */
-operator: boolean, suspension?: AccountSuspension, 
+operator: boolean, 
+/**
+ * No mail goes to the address (`MailSuppression`), so none tells them of a suspension.
+ */
+mailStopped: boolean, suspension?: AccountSuspension, 
 /**
  * What deleting the account would do to the organizations it owns, while the administrator may
  * delete it (TEAM-184): nobody signs in to it, so its person cannot.

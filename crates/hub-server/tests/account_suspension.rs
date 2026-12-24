@@ -169,14 +169,14 @@ async fn the_administrator_sees_who_an_account_is_only_when_it_owns_an_organizat
     exec(&s.app, "UPDATE user SET created_at = '2026-01-02T10:00:00.000Z'");
 
     let olga = s.found("olga@other.example").await;
-    assert_eq!(fields(&olga), ["createdAt", "email", "id", "name", "operator", "organizations", "owned"], "{olga}");
+    assert_eq!(fields(&olga), ["createdAt", "email", "id", "mailStopped", "name", "operator", "organizations", "owned"], "{olga}");
     assert_eq!((olga["name"].as_str(), olga["organizations"].as_i64(), olga["operator"].as_bool()), (Some("Olga Other"), Some(1), Some(false)));
     assert_eq!(olga["owned"], json!([{ "id": 2, "name": "Other company", "soleOwner": true }]));
 
     // Of a member, only what was typed, that the account exists, since when, and in how many it is.
     for (email, organizations) in [("mia@other.example", 1), ("kai@both.example", 2)] {
         let found = s.found(email).await;
-        assert_eq!(fields(&found), ["createdAt", "email", "id", "operator", "organizations", "owned"], "{found}");
+        assert_eq!(fields(&found), ["createdAt", "email", "id", "mailStopped", "operator", "organizations", "owned"], "{found}");
         assert_eq!((found["email"].as_str(), found["createdAt"].as_str()), (Some(email), Some("2026-01-02T10:00:00.000Z")));
         assert_eq!((found["organizations"].as_i64(), found["owned"].clone()), (Some(organizations), json!([])));
     }

@@ -3,4 +3,8 @@
 /**
  * An active owner of an organization, for the instance's administrator to write to (TEAM-178).
  */
-export type InstanceOrgOwner = { id: number, name: string, email: string, };
+export type InstanceOrgOwner = { id: number, name: string, email: string, 
+/**
+ * No mail goes to the address (`MailSuppression`), so none tells them of a suspension.
+ */
+mailStopped: boolean, };

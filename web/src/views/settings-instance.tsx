@@ -54,6 +54,16 @@ export function InstanceOrganizationsTab() {
   );
 }
 
+/** That no mail goes to an address, the one about a suspension included. */
+function MailStopped() {
+  return (
+    <>
+      <br />
+      <span className="muted">{t('No mail goes to this address: it bounced or was reported as spam. Tell this person about a suspension another way.')}</span>
+    </>
+  );
+}
+
 /** One organization of the tab, with the button that asks to suspend it, or to restore it. */
 export function OrganizationRow({ organization, onAsk }: { organization: InstanceOrganization; onAsk: () => void }) {
   const { suspension, deleteAfter } = organization;
@@ -78,6 +88,7 @@ export function OrganizationRow({ organization, onAsk }: { organization: Instanc
         {organization.owners.map((owner) => (
           <div key={owner.id}>
             {owner.name} <a href={`mailto:${owner.email}`}>{owner.email}</a>
+            {owner.mailStopped && <MailStopped />}
           </div>
         ))}
         {organization.owners.length === 0 && '—'}
@@ -123,7 +134,7 @@ function SuspendDialog({ organization, onClose, onDone }: { organization: Instan
       <form id="suspend-organization" className="form" onSubmit={submit}>
         <strong>{organization.name}</strong>
         <p>{t('From now on its people can only read its data, and what runs for it stops, an import from Jira under way too. Each person can still change their own account and leave. You can restore it at any time.')}</p>
-        <Field label={t('Reason')} hint={t('Everybody in the organization reads it at the top of every page. Its owners see it in the audit log too, and are mailed it if this instance sends e-mail.')}>
+        <Field label={t('Reason')} hint={t('Say what happened, which rule or law it breaks, and whether you know of it from a report, but not whose. Everybody in the organization reads it at the top of every page. Its owners see it in the audit log too, and are mailed it if this instance sends e-mail.')}>
           <textarea className="input" rows={4} required maxLength={LONGEST_REASON} autoFocus value={reason} onChange={(event) => setReason(event.target.value)} />
         </Field>
       </form>
@@ -265,6 +276,7 @@ export function AccountRow({ account, onAsk, onDelete }: { account: InstanceAcco
           {account.name && <>{account.name} · </>}
           {t('account since {date}', { date: formatDate(account.createdAt) })} · {countOf(account.organizations, 'organization', 'organizations')}
         </span>
+        {account.mailStopped && <MailStopped />}
         {owned.length > 0 && (
           <>
             <br />
@@ -359,7 +371,7 @@ function SuspendAccountDialog({ account, onClose, onDone }: { account: InstanceA
         <p>{t('The person is signed out everywhere at once and cannot sign in, and no link sets a password for them. Their API tokens, connected apps and runners stop, their queued runs and test jobs wait, and scheduled tasks that run as them fail. You can restore the account at any time.')}</p>
         {account.owned.length > 0 && <p>{t('If this owner switched on sending a project’s changes to Jira, the project stops exchanging changes with it until you restore the account or another owner switches it on again.')}</p>}
         <LeftWithoutOwner owned={account.owned} />
-        <Field label={t('Reason')} hint={t('It is mailed to the person as you type it, if this instance sends e-mail. The person’s organizations see that the account is suspended, not why.')}>
+        <Field label={t('Reason')} hint={t('Say what happened, which rule or law it breaks, and whether you know of it from a report, but not whose. It is mailed to the person as you type it, if this instance sends e-mail. The person’s organizations see that the account is suspended, not why.')}>
           <textarea className="input" rows={4} required maxLength={LONGEST_REASON} autoFocus value={reason} onChange={(event) => setReason(event.target.value)} />
         </Field>
       </form>

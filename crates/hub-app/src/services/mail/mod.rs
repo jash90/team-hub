@@ -54,6 +54,9 @@ pub struct Message {
     pub headers: Vec<(String, String)>,
 }
 
+/// The header that says where a reply goes, when not to the address the mail comes from.
+pub const REPLY_TO: &str = "Reply-To";
+
 /// Why a message did not go.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Refusal {

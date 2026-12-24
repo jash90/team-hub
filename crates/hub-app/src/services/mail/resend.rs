@@ -8,7 +8,7 @@ use hub_core::MailTroubleCause;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use super::{Message, Refusal, FROM_SETTING};
+use super::{Message, Refusal, FROM_SETTING, REPLY_TO};
 use crate::app::{get_setting, App};
 use crate::error::ApiResult;
 use crate::secrets::get_secret;
@@ -46,8 +46,10 @@ pub(super) fn deliver(app: &App, message: &Message, idempotency_key: &str) -> Re
     let agent = ureq::Agent::new_with_config(config.build());
     let mut body = json!({ "from": from, "to": [message.to], "subject": message.subject, "text": message.text, "html": message.html });
 
-    if !message.headers.is_empty() {
-        body["headers"] = message.headers.iter().map(|(name, value)| (name.clone(), Value::String(value.clone()))).collect();
+    for (name, value) in &message.headers {
+        // Resend has a field of its own for it.
+        let place = if name == REPLY_TO { &mut body["reply_to"] } else { &mut body["headers"][name] };
+        *place = json!(value);
     }
 
     let answer = agent.post(&url).header("Authorization", &format!("Bearer {key}")).header("Idempotency-Key", idempotency_key).send_json(&body);

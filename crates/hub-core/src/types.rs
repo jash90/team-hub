@@ -924,6 +924,9 @@ pub struct InstanceOrgOwner {
     pub id: Id,
     pub name: String,
     pub email: String,
+    /// No mail goes to the address (`MailSuppression`), so none tells them of a suspension.
+    #[serde(default)]
+    pub mail_stopped: bool,
 }
 
 /// An account as the instance's administrator sees it on the Organizations tab (TEAM-181): one found by
@@ -944,6 +947,9 @@ pub struct InstanceAccount {
     pub owned: Vec<OwnedOrganization>,
     /// It administers the instance, and is not suspended while it does.
     pub operator: bool,
+    /// No mail goes to the address (`MailSuppression`), so none tells them of a suspension.
+    #[serde(default)]
+    pub mail_stopped: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub suspension: Option<AccountSuspension>,
