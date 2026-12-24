@@ -13,11 +13,19 @@ use serde_json::Value;
 use super::shared::{Reply, OK};
 
 pub fn routes() -> Router<App> {
-    Router::new().route("/notifications", get(list_notifications)).route("/notifications/read", post(mark_read))
+    Router::new()
+        .route("/notifications", get(list_notifications))
+        .route("/notifications/unread", get(unread_count))
+        .route("/notifications/read", post(mark_read))
 }
 
 async fn list_notifications(State(app): State<App>, user: AuthUser) -> Reply<Vec<Notification>> {
     app.run(move |app| app.read(|connection| notifications::list_notifications(connection, &user, 50))).await.map(Json)
+}
+
+/// How many of them are unread, for the bell: asked for again and again while issues change.
+async fn unread_count(State(app): State<App>, user: AuthUser) -> Reply<i64> {
+    app.run(move |app| app.read(|connection| notifications::unread_count(connection, &user))).await.map(Json)
 }
 
 #[derive(Deserialize)]

@@ -158,6 +158,7 @@ const ORG_SCOPED: &[(&str, &str)] = &[
     ("GET", "/api/activity"),
     ("GET", "/api/filters"),
     ("GET", "/api/notifications"),
+    ("GET", "/api/notifications/unread"),
     ("GET", "/api/org"),
     ("GET", "/api/me/orgs"),
     ("GET", "/api/me/tokens"),

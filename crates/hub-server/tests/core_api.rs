@@ -386,6 +386,7 @@ async fn people_hear_about_what_concerns_them() {
 
     assert_eq!(kinds, ["mention", "comment", "assigned"]);
     assert_eq!(anna.get("/api/bootstrap").await["unreadNotifications"], 3);
+    assert_eq!(anna.get("/api/notifications/unread").await, 3);
     assert_eq!(admin.get("/api/notifications").await, json!([]), "nobody is told about their own actions");
 
     anna.patch("/api/issues/WEB-1", json!({ "statusId": done })).await;
@@ -393,6 +394,7 @@ async fn people_hear_about_what_concerns_them() {
 
     anna.post("/api/notifications/read", json!({})).await;
     assert_eq!(anna.get("/api/bootstrap").await["unreadNotifications"], 0);
+    assert_eq!(anna.get("/api/notifications/unread").await, 0);
 
     let dashboard = anna.get("/api/dashboard").await;
     assert_eq!(keys(&dashboard["recentlyDone"]), ["WEB-1"]);
@@ -444,14 +446,17 @@ async fn nobody_hears_about_a_private_project_they_are_not_in() {
     admin.patch("/api/issues/SEC-1", json!({ "assigneeId": piotr_id })).await;
     assert_eq!(piotr.get("/api/notifications").await, json!([]));
     assert_eq!(piotr.get("/api/bootstrap").await["unreadNotifications"], 0);
+    assert_eq!(piotr.get("/api/notifications/unread").await, 0);
 
     assert_eq!(anna.get("/api/notifications").await.as_array().unwrap().len(), 1);
     assert_eq!(anna.get("/api/bootstrap").await["unreadNotifications"], 1);
+    assert_eq!(anna.get("/api/notifications/unread").await, 1);
 
     // Let go, she keeps nothing of what she was told, and hears nothing new.
     admin.put(&format!("/api/projects/SEC/members/{anna_id}"), json!({ "role": null })).await;
     assert_eq!(anna.get("/api/notifications").await, json!([]));
     assert_eq!(anna.get("/api/bootstrap").await["unreadNotifications"], 0);
+    assert_eq!(anna.get("/api/notifications/unread").await, 0);
     admin.post("/api/issues/SEC-1/comments", json!({ "body": "The board said yes" })).await;
 
     // Taken back in, each sees only what was sent while they could see the project: nothing was

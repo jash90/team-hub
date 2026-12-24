@@ -11,7 +11,7 @@ import { IssueLine, canEdit } from '../components/issue-bits.tsx';
 import { Button, ConfirmDialog, Empty, ErrorNote, Menu, Skeleton, SkeletonGroup, SkeletonRows, Tag, attempt, toast, useBusy } from '../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../epics.ts';
 import { countOf, formatDate, t } from '../i18n/index.ts';
-import { changesIssues, useProject, useRemote, useStored } from '../session.tsx';
+import { ISSUES_PACE, changesIssues, useProject, useRemote, useStored } from '../session.tsx';
 import { EPIC_ZONE, EpicsPanel, NO_EPIC } from './backlog/epics-panel.tsx';
 import { ReadinessBar, RefineKeys, RefineTable, gapsOf, type Gap } from './backlog/refine-table.tsx';
 import { SprintDialog } from './backlog/sprint-dialog.tsx';
@@ -87,6 +87,7 @@ export function BacklogView() {
     () => api.get<Backlog>(`/api/projects/${project.key}/backlog`),
     [project.key],
     (event) => event.projectId === project.id && changesIssues(event),
+    ISSUES_PACE,
   );
   const [filter, setFilter] = useState<IssueFilter>({ text: '', assignees: [], unassigned: false });
   const [folded, setFolded] = useStored<number[]>(`backlog-folded:${project.key}`, []);

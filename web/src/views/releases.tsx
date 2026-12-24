@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
 import type { IssueRow } from '../bindings/IssueRow.ts';
@@ -7,7 +7,7 @@ import { IssueLine, canEdit } from '../components/issue-bits.tsx';
 import { Markdown } from '../components/markdown.tsx';
 import { Button, ConfirmDialog, Dialog, Empty, Field, Menu, ErrorNote, Picker, ProgressBar, SkeletonRows, SkeletonText, Tag, attempt, copyText, useBusy } from '../components/ui.tsx';
 import { countOf, formatDate, t } from '../i18n/index.ts';
-import { changesIssues, useLive, useProject, useProjectReload, useRemote, useStored } from '../session.tsx';
+import { ISSUES_PACE, changesIssues, useLivePace, useProject, useProjectReload, useRemote, useStored } from '../session.tsx';
 import { DEFAULT_RELEASE_SORT, readReleaseSort, sortVersions, type ReleaseSort, type ReleaseSortKey } from './releases-sort.ts';
 
 type Open = { kind: 'new' } | { kind: 'edit' | 'release' | 'notes' | 'delete'; version: Version };
@@ -138,24 +138,13 @@ export function ReleasesView() {
  * the board a moment ago: reload on entry and on every issue change in the project.
  */
 function useFreshCounts(projectId: number, reload: () => Promise<void>): void {
-  const timer = useRef<number | undefined>(undefined);
-
   useEffect(() => {
     void reload();
-
-    return () => window.clearTimeout(timer.current);
     // Once per visit of the view; the live events below cover the rest.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useLive((event) => {
-    if (event.projectId !== projectId || !changesIssues(event)) {
-      return;
-    }
-
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void reload(), 300);
-  });
+  useLivePace((event) => event.projectId === projectId && changesIssues(event), () => void reload(), ISSUES_PACE);
 }
 
 function VersionIssues({ version }: { version: Version }) {
@@ -164,6 +153,7 @@ function VersionIssues({ version }: { version: Version }) {
     () => api.get<{ issues: IssueRow[] }>(`/api/search?limit=200&q=${encodeURIComponent(`project = ${project.key} AND version = "${version.name}" ORDER BY status, rank`)}`).then((result) => result.issues),
     [version.id],
     (event) => event.projectId === project.id && changesIssues(event),
+    ISSUES_PACE,
   );
 
   if (issues.error && !issues.data) {

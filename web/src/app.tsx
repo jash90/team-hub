@@ -17,7 +17,7 @@ import { translateServer } from './i18n/server.ts';
 import { whenIdle } from './lazy.tsx';
 import { loadModules, useModules, type NavEntry, type WebModule } from './modules.ts';
 import { Link, matchRoute, navigate, setParam, usePath, useSearchParams, type Params } from './router.tsx';
-import { ProjectProvider, SessionProvider, failsQuietly, loadBootstrap, startLive, stopLive, switchOrg, useLive, useProjectData, useRemote, useSession, useStored } from './session.tsx';
+import { ISSUES_PACE, ProjectProvider, SessionProvider, failsQuietly, loadBootstrap, startLive, stopLive, switchOrg, useLive, useLivePace, useProjectData, useRemote, useSession, useStored } from './session.tsx';
 import { useClaimedProject } from './shell.ts';
 import { ForgotView, InviteView, JoinView, LoginView, RegisterView, SetupView } from './views/auth.tsx';
 import { ConfirmView, LobbyView } from './views/lobby.tsx';
@@ -784,11 +784,11 @@ function Notifications() {
 
   // Anything somebody else did to an issue may have produced a notification for me, and so may a
   // request to join the organization, for its owners.
-  useLive((event) => {
-    if ((event.issueId !== null || event.kind === 'org.join_requests') && event.actorId !== user.id) {
-      void api.get<Bootstrap>('/api/bootstrap').then((fresh) => setUnread(fresh.unreadNotifications));
-    }
-  });
+  useLivePace(
+    (event) => (event.issueId !== null || event.kind === 'org.join_requests') && event.actorId !== user.id,
+    () => void api.get<number>('/api/notifications/unread').then(setUnread),
+    ISSUES_PACE,
+  );
 
   async function markAll(): Promise<void> {
     await attempt(() => api.post('/api/notifications/read', {}));

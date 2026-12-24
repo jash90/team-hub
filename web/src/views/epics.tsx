@@ -7,7 +7,7 @@ import { DueDate, IssueKey, IssueLine, StatusPill, TypeIcon, canEdit } from '../
 import { Avatar, Button, Empty, ErrorNote, ProgressBar, SkeletonRows } from '../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../epics.ts';
 import { countOf, t } from '../i18n/index.ts';
-import { changesIssues, useProject, useRemote, useSession, useStored, type LiveEvent } from '../session.tsx';
+import { ISSUES_PACE, changesIssues, useProject, useRemote, useSession, useStored, type LiveEvent } from '../session.tsx';
 import { CreateIssueDialog } from './lazy.ts';
 
 /**
@@ -22,7 +22,7 @@ export function EpicsView() {
   const [expanded, setExpanded] = useState<string[]>([]);
   const [creating, setCreating] = useState(false);
   const live = (event: LiveEvent) => event.projectId === project.id && changesIssues(event);
-  const epics = useRemote(() => loadEpics(project), [project.key, epicTypesKey(project)], live);
+  const epics = useRemote(() => loadEpics(project), [project.key, epicTypesKey(project)], live, ISSUES_PACE);
   const epicType = project.types.find((type) => type.level === 'epic');
   const isDone = (epic: IssueRow) => project.statuses.find((status) => status.id === epic.statusId)?.category === 'done';
   const shown = (epics.data ?? []).filter((epic) => showDone || !isDone(epic));
