@@ -224,7 +224,8 @@ What joins the two:
   this computer's runner; the thread's own header leads back to the issue.
 - Back, forward and reload for the tracker are beside the tabs at the top; the button next
   to them hides the column of threads when the tracker should have the whole window.
-- The language and the theme are chosen in the app's Settings, and the tracker follows.
+- The language and the theme are chosen in the app's Settings, and the tracker follows. The tray
+  menu and the native dialogs follow the language too.
 
 The tracker **cannot call the app**. Tauri refuses a command that comes from a page which is
 not the app's own unless a capability names that page's address, and none does

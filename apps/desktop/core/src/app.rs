@@ -400,7 +400,16 @@ impl Core {
         self.settings.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
-    /// Saves what the person changed. The server address and the runner's id are not changed here.
+    /// Keeps the language the interface says it is in.
+    pub fn set_language(&self, language: &str) -> CoreResult<()> {
+        let mut settings = self.settings.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        settings.language = Some(language.to_string());
+
+        config::save_settings(&self.paths, &settings)
+    }
+
+    /// Saves what the person changed. The server address, the runner's id and the language are not changed here.
     /// A repositories folder set or changed is looked into at once.
     pub fn save_settings(&self, wanted: Settings) -> CoreResult<Settings> {
         let mut settings = self.settings.write().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -410,7 +419,13 @@ impl Core {
         } else {
             Self::repositories_folder_of(wanted.repositories_folder.as_deref())?
         };
-        let kept = Settings { server_url: settings.server_url.clone(), runner_id: settings.runner_id.clone(), repositories_folder, ..wanted };
+        let kept = Settings {
+            server_url: settings.server_url.clone(),
+            runner_id: settings.runner_id.clone(),
+            language: settings.language.clone(),
+            repositories_folder,
+            ..wanted
+        };
 
         if kept.max_running == 0 || kept.max_running > 16 {
             return Err(CoreError::not_possible("Between 1 and 16 threads can work at once"));

@@ -41,8 +41,11 @@ const SDK: &str = "node_modules/@anthropic-ai/claude-agent-sdk/package.json";
 /// which nothing uses; `http` makes npm print a line per download, which is the progress shown.
 pub const NPM_ARGUMENTS: [&str; 7] = ["ci", "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts", "--no-bin-links", "--loglevel=http"];
 
-/// What to tell the person the download is.
-pub const WHAT: &str = "the agent runtime (the Claude Agent SDK and its program, about 350 MB on disk, once)";
+/// What to tell the person the download is, in English and in Polish.
+pub const WHAT: [&str; 2] = [
+    "the agent runtime (the Claude Agent SDK and its program, about 350 MB on disk, once)",
+    "środowisko agenta (Claude Agent SDK i jego program, około 350 MB na dysku, jednorazowo)",
+];
 
 /// FNV-1a, 64 bits, written out here so that the folder's name never changes with the
 /// compiler: a name that changed would download everything again.
@@ -168,30 +171,46 @@ impl Npm {
 /// Why a download did not end with a runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
-    /// One sentence for a person.
-    pub reason: String,
+    /// One sentence for a person, in English and in Polish.
+    pub reason: [String; 2],
     /// The last lines npm printed, when it ran.
     pub detail: String,
 }
 
-/// What npm's output says went wrong, in words for a person.
-fn reason_for(output: &str, code: Option<i32>) -> String {
+/// What npm's output says went wrong, in words for a person, in English and in Polish.
+fn reason_for(output: &str, code: Option<i32>) -> [String; 2] {
     let has = |words: &[&str]| words.iter().any(|word| output.contains(word));
 
     if has(&["ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ECONNREFUSED", "ECONNRESET", "ENETUNREACH", "network request"]) {
-        "the npm registry could not be reached. Is this computer online, and does npm need a proxy?".to_string()
+        [
+            "the npm registry could not be reached. Is this computer online, and does npm need a proxy?",
+            "nie udało się połączyć z rejestrem npm. Czy ten komputer jest online i czy npm nie potrzebuje proxy?",
+        ]
+        .map(String::from)
     } else if has(&["E401", "E403", "E407", "ENEEDAUTH"]) {
-        "the npm registry refused the request. Check npm's configuration: the registry, a proxy, a login.".to_string()
+        [
+            "the npm registry refused the request. Check npm's configuration: the registry, a proxy, a login.",
+            "rejestr npm odrzucił żądanie. Sprawdź konfigurację npm: rejestr, proxy, logowanie.",
+        ]
+        .map(String::from)
     } else if has(&["ENOSPC"]) {
-        "the disk is full.".to_string()
+        ["the disk is full.", "dysk jest pełny."].map(String::from)
     } else if has(&["EACCES", "EPERM"]) {
-        "npm was not allowed to write. Check who owns the app's data folder and npm's cache.".to_string()
+        [
+            "npm was not allowed to write. Check who owns the app's data folder and npm's cache.",
+            "npm nie ma prawa zapisu. Sprawdź, do kogo należą folder danych aplikacji i pamięć podręczna npm.",
+        ]
+        .map(String::from)
     } else if has(&["EINTEGRITY"]) {
-        "what the npm registry sent is not what the app's lock file expects.".to_string()
+        [
+            "what the npm registry sent is not what the app's lock file expects.",
+            "to, co przysłał rejestr npm, nie zgadza się z plikiem package-lock.json aplikacji.",
+        ]
+        .map(String::from)
     } else {
         match code {
-            Some(code) => format!("npm ended with exit code {code}."),
-            None => "npm was stopped before it finished.".to_string(),
+            Some(code) => [format!("npm ended with exit code {code}."), format!("npm zakończył działanie z kodem {code}.")],
+            None => ["npm was stopped before it finished.", "npm został zatrzymany, zanim skończył."].map(String::from),
         }
     }
 }
@@ -331,8 +350,9 @@ impl Plan {
         }
     }
 
-    fn fail(&self, reason: String, detail: String) -> Failure {
-        self.write_state("failed", &reason);
+    fn fail(&self, reason: [String; 2], detail: String) -> Failure {
+        // The launcher puts it into a sentence of its own, which is English.
+        self.write_state("failed", &reason[0]);
 
         Failure { reason, detail }
     }
@@ -353,7 +373,11 @@ impl Plan {
         });
 
         if let Err(error) = prepared {
-            return Err(self.fail(format!("the folder {} could not be prepared ({error}).", self.root.display()), String::new()));
+            let root = self.root.display();
+            let reason =
+                [format!("the folder {root} could not be prepared ({error})."), format!("nie udało się przygotować folderu {root} ({error}).")];
+
+            return Err(self.fail(reason, String::new()));
         }
 
         self.write_state("downloading", "");
@@ -371,13 +395,25 @@ impl Plan {
         match (placed, failure) {
             (Ok(()), _) => {}
             (Err(_), Some((reason, detail))) => return Err(self.fail(reason, detail)),
-            (Err(error), None) => return Err(self.fail(format!("the downloaded files could not be put in place ({error})."), String::new())),
+            (Err(error), None) => {
+                let reason = [
+                    format!("the downloaded files could not be put in place ({error})."),
+                    format!("nie udało się umieścić pobranych plików na miejscu ({error})."),
+                ];
+
+                return Err(self.fail(reason, String::new()));
+            }
         }
 
         self.remove_others(true);
 
         if let Err(error) = self.place_helper() {
-            return Err(self.fail(format!("the helper could not be copied beside the runtime ({error})."), String::new()));
+            let reason = [
+                format!("the helper could not be copied beside the runtime ({error})."),
+                format!("nie udało się skopiować plików procesu pomocniczego do środowiska agenta ({error})."),
+            ];
+
+            return Err(self.fail(reason, String::new()));
         }
 
         let _ = std::fs::remove_file(self.root.join(STATE));
@@ -386,12 +422,15 @@ impl Plan {
     }
 
     /// `npm ci` in `partial`, with copies of the bundled manifest and lock file.
-    fn fetch_into(&self, partial: &Path, npm: &Npm, said: &mut dyn FnMut(&str)) -> Result<(), (String, String)> {
+    fn fetch_into(&self, partial: &Path, npm: &Npm, said: &mut dyn FnMut(&str)) -> Result<(), ([String; 2], String)> {
         let copied =
             ["package.json", "package-lock.json"].iter().try_for_each(|name| std::fs::copy(self.bundled.join(name), partial.join(name)).map(|_| ()));
 
         if let Err(error) = copied {
-            return Err((format!("the app's own files could not be copied ({error})."), String::new()));
+            let reason =
+                [format!("the app's own files could not be copied ({error})."), format!("nie udało się skopiować plików aplikacji ({error}).")];
+
+            return Err((reason, String::new()));
         }
 
         let mut log = std::fs::File::create(self.log()).ok();
@@ -408,13 +447,13 @@ impl Plan {
             Err(error) => {
                 note(&format!("npm could not be started: {error}"));
 
-                return Err((
-                    format!(
-                        "npm could not be started (\"{}\": {error}). npm comes with Node.js: install Node.js 22.18 or newer from https://nodejs.org.",
-                        npm.program.display()
-                    ),
-                    String::new(),
-                ));
+                let program = npm.program.display();
+                let reason = [
+                    format!("npm could not be started (\"{program}\": {error}). npm comes with Node.js: install Node.js 22.18 or newer from https://nodejs.org."),
+                    format!("nie udało się uruchomić npm („{program}”: {error}). npm jest częścią Node.js: zainstaluj Node.js 22.18 lub nowszy z https://nodejs.org."),
+                ];
+
+                return Err((reason, String::new()));
             }
         };
         let (line_out, lines) = mpsc::channel::<String>();
@@ -457,10 +496,12 @@ impl Plan {
         keep_one_libc(partial);
 
         if !partial.join(SDK).is_file() || !has_program(partial) {
-            return Err((
-                "npm finished, but the Claude Agent SDK or its program for this computer is not among what it installed.".to_string(),
-                detail,
-            ));
+            let reason = [
+                "npm finished, but the Claude Agent SDK or its program for this computer is not among what it installed.",
+                "npm skończył, ale wśród tego, co zainstalował, nie ma Claude Agent SDK albo jego programu dla tego komputera.",
+            ];
+
+            return Err((reason.map(String::from), detail));
         }
 
         Ok(())
@@ -735,7 +776,8 @@ echo \"added 2 packages in 1s\"";
         let failing = scratch.npm("mkdir -p node_modules/@anthropic-ai/claude-agent-sdk\necho '{}' > node_modules/@anthropic-ai/claude-agent-sdk/package.json\necho 'npm error code ENOTFOUND' >&2\necho 'npm error network request to https://registry.example/zod failed' >&2\nexit 1");
         let failure = plan.install(&failing, &mut |_| {}).unwrap_err();
 
-        assert!(failure.reason.contains("could not be reached"), "{failure:?}");
+        assert!(failure.reason[0].contains("could not be reached"), "{failure:?}");
+        assert!(failure.reason[1].contains("nie udało się połączyć"), "{failure:?}");
         assert!(failure.detail.contains("ENOTFOUND"), "{failure:?}");
         assert!(!plan.is_complete());
         assert!(!plan.folder().exists(), "half an install must not have the runtime's name");
@@ -751,7 +793,7 @@ echo \"added 2 packages in 1s\"";
             scratch.npm("mkdir -p node_modules/@anthropic-ai/claude-agent-sdk\necho '{}' > node_modules/@anthropic-ai/claude-agent-sdk/package.json");
         let failure = plan.install(&hollow, &mut |_| {}).unwrap_err();
 
-        assert!(failure.reason.contains("is not among what it installed"), "{failure:?}");
+        assert!(failure.reason[0].contains("is not among what it installed"), "{failure:?}");
         assert!(!plan.folder().exists());
 
         // And then it works: the next try starts clean and clears the reason.
@@ -766,8 +808,8 @@ echo \"added 2 packages in 1s\"";
         let plan = scratch.plan("lock", "source");
         let failure = plan.install(&Npm { program: PathBuf::from("team-hub-no-such-npm"), beside_node: None }, &mut |_| {}).unwrap_err();
 
-        assert!(failure.reason.contains("npm could not be started"), "{failure:?}");
-        assert!(failure.reason.contains("nodejs.org"), "{failure:?}");
+        assert!(failure.reason[0].contains("npm could not be started"), "{failure:?}");
+        assert!(failure.reason.iter().all(|reason| reason.contains("nodejs.org")), "{failure:?}");
         assert!(!plan.folder().exists());
     }
 
@@ -787,6 +829,8 @@ echo \"added 2 packages in 1s\"";
 
     #[test]
     fn npm_errors_are_told_apart() {
+        let reason_for = |output: &str, code| super::reason_for(output, code)[0].clone();
+
         assert!(reason_for("npm error code ENOTFOUND\nnpm error network request to …", Some(1)).contains("could not be reached"));
         assert!(reason_for("npm error code EAI_AGAIN", Some(1)).contains("could not be reached"));
         assert!(reason_for("npm error code E403\nnpm error 403 Forbidden - GET https://registry/…", Some(1)).contains("refused"));

@@ -280,7 +280,7 @@ pub async fn web_go(app: AppHandle, webview: Webview, step: String) -> Result<()
 
 /// The language and the theme are chosen once, in the app's own bar, and the web interface
 /// follows: it keeps both under these names in its page storage, and reads them when a page
-/// loads.
+/// loads. The tray menu and the native dialogs follow the language too (TEAM-123).
 #[tauri::command]
 pub async fn web_set(app: AppHandle, webview: Webview, stage: State<'_, Stage>, what: String, value: String) -> Result<(), String> {
     local_only(&webview)?;
@@ -293,7 +293,7 @@ pub async fn web_set(app: AppHandle, webview: Webview, stage: State<'_, Stage>, 
     let server = stage.server.lock().await.clone();
     let view = app.get_webview(WEB);
 
-    match (server, view) {
+    let followed = match (server, view) {
         // Only on a page of the server: the storage is that of the page it runs in.
         (Some(server), Some(view)) if view.url().is_ok_and(|now| same_origin(&now, &server)) => view
             .eval(format!(
@@ -301,7 +301,13 @@ pub async fn web_set(app: AppHandle, webview: Webview, stage: State<'_, Stage>, 
             ))
             .map_err(|error| error.to_string()),
         _ => Ok(()),
+    };
+
+    if what == "language" {
+        crate::speak(&app, value).await?;
     }
+
+    followed
 }
 
 /// How long the server keeps a session, which is how long the tracker stays signed in.

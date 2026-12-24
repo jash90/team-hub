@@ -13,9 +13,9 @@
 //!
 //! What went wrong reaches the interface as a [`Failure`]: a [`Reason`] code and the library's
 //! own words, which the interface puts into a sentence in its language
-//! (`ui/src/views/updates.tsx`). Nothing here shows a native dialog, since only the interface
-//! knows which language the person chose; the English sentences of [`Failure`]'s `Display` are
-//! for the log.
+//! (`ui/src/views/updates.tsx`). Nothing here shows a native dialog, since the interface has
+//! those sentences in every language; the English sentences of [`Failure`]'s `Display` are for
+//! the log.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -278,7 +278,7 @@ pub fn look_at_start(app: &AppHandle) {
 
 /// The tray menu's "Check for updates": the window comes up and shows what was found, an offer
 /// as at start, or else that this is the newest version or why the look failed, in the
-/// interface's language (no native dialog: only the interface knows the language).
+/// interface's language (no native dialog: the interface has the sentences).
 pub fn look_from_tray(app: &AppHandle) {
     let app = app.clone();
 
@@ -371,7 +371,7 @@ async fn install(app: &AppHandle, update: &Update) -> Result<(), Stopped> {
 
     // On Windows the plugin starts the installer and ends this process, so the threads are
     // stopped first; the installer starts the new version. If it cannot start, the window
-    // says why (the interface knows the person's language, a native dialog would not) and the
+    // says why (the interface has the sentences in the person's language) and the
     // app starts again as it was a few seconds later, since its core is closed by then.
     if cfg!(windows) {
         app.state::<Shell>().desktop.shutdown().await;
