@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { Fragment, useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
 import type { InstanceAccount } from '../bindings/InstanceAccount.ts';
@@ -8,6 +8,7 @@ import { FIRST_ORG } from '../components/org-deletion.tsx';
 import { Button, Dialog, ErrorNote, Field, SettingsCard, SkeletonRows, Tag, useBusy } from '../components/ui.tsx';
 import { countOf, formatDate, formatDateTime, formatSize, t } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
+import { legal } from '../legal.ts';
 import { useRemote } from '../session.tsx';
 
 /** The longest reason the server takes (`services::suspension`). */
@@ -281,6 +282,26 @@ export function AccountRow({ account, onAsk, onDelete }: { account: InstanceAcco
           <>
             <br />
             <span className="muted">{t('Owns: {names}', { names: namesOf(owned) })}</span>
+          </>
+        )}
+        {account.terms.map(({ version, acceptedAt }) => (
+          <Fragment key={version}>
+            <br />
+            <span className="muted" title={formatDateTime(acceptedAt)}>
+              {t('accepted the terms on {date}, version {version}', { date: formatDate(acceptedAt), version: version.slice(0, 12) })}{' '}
+              <a href={`/api/admin/terms/${version}/en`} target="_blank" rel="noreferrer">
+                English
+              </a>{' '}
+              <a href={`/api/admin/terms/${version}/pl`} target="_blank" rel="noreferrer">
+                Polski
+              </a>
+            </span>
+          </Fragment>
+        ))}
+        {account.terms.length === 0 && legal().terms && (
+          <>
+            <br />
+            <span className="muted">{t('no record of accepting the terms')}</span>
           </>
         )}
         {suspension && (

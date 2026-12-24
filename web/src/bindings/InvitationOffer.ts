@@ -25,4 +25,10 @@ yours: boolean,
  * owner typed: the person signs in to the account they have, or sets the password of a new one.
  * Never when `yours`. Absent from the answer of an older server.
  */
-handedOver: boolean, };
+handedOver: boolean, 
+/**
+ * Answering takes accepting the terms, on an instance that has any: it gives somebody an
+ * account, or the password of one on which somebody else may have accepted them. Absent from the
+ * answer of an older server.
+ */
+asksTerms: boolean, };

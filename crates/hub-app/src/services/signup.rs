@@ -42,6 +42,7 @@ use chrono::{SecondsFormat, Utc};
 use hub_core::{AuditKind, Id, OrgRole, Organization, User};
 use rusqlite::Connection;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::app::App;
 use crate::auth::{self, Account, AuthUser, Newcomer, Session};
@@ -251,6 +252,36 @@ pub fn check_terms(app: &App, accepted: bool) -> ApiResult<()> {
     Ok(())
 }
 
+/// Records that `user_id` has just accepted the terms this server shows, and keeps their text (TEAM-198).
+/// Called where `check_terms` was asked, in the transaction that makes the account or sets its password.
+/// The version is a digest of both texts, `(cat terms.html; printf '\0'; cat pl/terms.html) | sha256sum`,
+/// since nothing says which of them the person read. Accepted again, the same version keeps the first time.
+pub(crate) fn record_terms(app: &App, connection: &Connection, user_id: Id) -> ApiResult<()> {
+    let Some(terms) = &app.config.legal.terms else { return Ok(()) };
+    let version = hex::encode(Sha256::digest([&terms.english[..], b"\0", &terms.polish[..]].concat()));
+
+    connection.execute(
+        "INSERT INTO terms_text (version, english, polish) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+        (&version, &terms.english[..], &terms.polish[..]),
+    )?;
+    connection.execute(
+        "INSERT INTO terms_acceptance (user_id, version, accepted_at) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+        (user_id, &version, now_iso()),
+    )?;
+
+    Ok(())
+}
+
+/// Whether `user_id` has a record of accepting the terms while nobody has shown that they read the
+/// mail of its address. Whoever takes the account through a link mailed there may not be who accepted
+/// them, so they are asked for the terms themselves, and the record is theirs from then on.
+pub fn accepted_unproven(connection: &Connection, user_id: Id) -> ApiResult<bool> {
+    let sql = "SELECT 1 FROM terms_acceptance a JOIN user u ON u.id = a.user_id WHERE u.id = ?1 AND u.email_proven = 0 LIMIT 1";
+    let found: Option<i64> = query_one(connection, sql, [user_id], |row| row.get(0))?;
+
+    Ok(found.is_some())
+}
+
 /// What somebody types to register.
 pub struct Registration {
     pub name: String,
@@ -291,6 +322,7 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
 
             let user = users::create_newcomer(tx, &name, &email, &input.password)?;
             keep_language(tx, user.id, &input.language)?;
+            record_terms(app, tx, user.id)?;
             keep_join_code(tx, user.id, &input.join_code)?;
             let session = auth::create_session(tx, user.id)?;
 
@@ -340,6 +372,7 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
         let user = users::create_newcomer(tx, &name, &email, &input.password)?;
         keep_language(tx, user.id, &input.language)?;
         // Only here, for the account just made: an address in use above keeps nothing of it.
+        record_terms(app, tx, user.id)?;
         keep_join_code(tx, user.id, &input.join_code)?;
         let (link, expires) = store_link(app, tx, user.id, &user.email)?;
 

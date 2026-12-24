@@ -1151,4 +1151,25 @@ CREATE TABLE invitation_project (
     FOREIGN KEY (org_id, user_id) REFERENCES invitation (org_id, user_id) ON DELETE CASCADE
 );
 "#,
+    r#"
+-- Which terms of whoever runs the instance an account accepted, and when (TEAM-198): one row for each
+-- version, so that new terms leave the record of the old ones. A version is a digest of the texts in both
+-- languages (`services::signup::record_terms`), kept here from the first time somebody accepts it, since
+-- the files on the disk are replaced. An account from before this has no row: nobody knows what it accepted.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and knows
+-- neither table. Whoever registers or accepts an invitation there accepts the terms and leaves no record,
+-- which nothing makes up for later. An account deleted there keeps its rows, so once this version is back:
+-- DELETE FROM terms_acceptance WHERE user_id IN (SELECT id FROM user WHERE deleted_at IS NOT NULL).
+CREATE TABLE terms_text (
+    version TEXT PRIMARY KEY,
+    english BLOB NOT NULL,
+    polish BLOB NOT NULL
+);
+CREATE TABLE terms_acceptance (
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    version TEXT NOT NULL REFERENCES terms_text (version),
+    accepted_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, version)
+);
+"#,
 ];

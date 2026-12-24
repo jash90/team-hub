@@ -17,6 +17,7 @@ Object.assign((globalThis as unknown as { window: object }).window, {
 const { AccountRow, LeftWithoutOwner } = await import('../src/views/settings-instance.tsx');
 const { SuspendedTag } = await import('../src/views/settings-people.tsx');
 const { setLanguage } = await import('../src/i18n/index.ts');
+const { setLegal } = await import('../src/legal.ts');
 
 const suspension = { suspendedAt: '2026-12-22T10:00:00.000Z', reason: 'Invitations <b>sent</b> to strangers' };
 const owned = [
@@ -36,7 +37,7 @@ function shown(element: Parameters<typeof render>[0], language: 'en' | 'pl' = 'e
 const row = (extra: object = {}, language: 'en' | 'pl' = 'en') =>
   shown(
     h(AccountRow, {
-      account: { id: 7, email: 'mia@other.example', createdAt: '2026-12-01T10:00:00.000Z', organizations: 1, owned: [], operator: false, ...extra } as never,
+      account: { id: 7, email: 'mia@other.example', createdAt: '2026-12-01T10:00:00.000Z', organizations: 1, owned: [], operator: false, terms: [], ...extra } as never,
       onAsk: () => undefined,
       onDelete: () => undefined,
     }),
@@ -82,6 +83,35 @@ test('an address no mail goes to says so, for the letter about a suspension does
   assert.match(row({ mailStopped: true }), /No mail goes to this address: it bounced or was reported as spam\. Tell this person about a suspension another way\./);
   assert.match(row({ mailStopped: true, suspension }, 'pl'), /Na ten adres nie idą maile, bo się odbiły albo ktoś zgłosił je jako spam\. O zawieszeniu powiadom tę osobę w inny sposób\./);
   assert.doesNotMatch(row({ mailStopped: false }), /No mail goes/);
+});
+
+test('the row says which terms the account accepted and when, with their text in both languages, or that there is no record', () => {
+  const legal = { terms: true, privacy: false, contact: null };
+  const [old, now] = ['ab12'.repeat(16), 'cd34'.repeat(16)];
+  const terms = [
+    { version: now, acceptedAt: '2026-12-23T10:00:00.000Z' },
+    { version: old, acceptedAt: '2025-12-01T10:00:00.000Z' },
+  ];
+
+  setLegal(legal);
+  const accepted = row({ terms });
+  assert.match(accepted, /accepted the terms on 23 Dec 2026, version cd34cd34cd34.*accepted the terms on 1 Dec 2025, version ab12ab12ab12/);
+
+  for (const version of [old, now]) {
+    for (const language of ['en', 'pl']) {
+      assert.match(accepted, new RegExp(`<a href="/api/admin/terms/${version}/${language}" target="_blank"`));
+    }
+  }
+
+  assert.doesNotMatch(accepted, /no record/);
+  assert.match(row({ terms }, 'pl'), /akceptacja regulaminu: 23 gru 2026, wersja cd34cd34cd34/);
+  assert.match(row(), /no record of accepting the terms/);
+  assert.match(row({}, 'pl'), /brak zapisu o akceptacji regulaminu/);
+
+  // Without terms nobody is asked for them, so there is nothing to miss; what was accepted before stays.
+  setLegal(undefined);
+  assert.doesNotMatch(row(), /terms/);
+  assert.match(row({ terms }), /accepted the terms on 23 Dec 2026/);
 });
 
 test('suspending names only the organizations nobody else who can sign in owns', () => {

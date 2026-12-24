@@ -893,6 +893,8 @@ export const pl: Record<string, string> = {
   'Account suspended since {date}': 'Zawieszone od {date}',
   'account since {date}': 'konto od {date}',
   'Owns: {names}': 'Właściciel organizacji: {names}',
+  'accepted the terms on {date}, version {version}': 'akceptacja regulaminu: {date}, wersja {version}',
+  'no record of accepting the terms': 'brak zapisu o akceptacji regulaminu',
   'It administers this instance, so it cannot be suspended. Take that role away under People first.':
     'To konto administruje tą instancją, więc nie można go zawiesić. Najpierw odbierz mu tę rolę w sekcji Osoby.',
   'Suspend the account?': 'Zawiesić konto?',

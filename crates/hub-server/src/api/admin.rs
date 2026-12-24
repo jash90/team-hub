@@ -14,8 +14,11 @@
 //! each a `POST` that says what it does. Nothing under either deletes an organization, which only its
 //! owners ask for (`/org/deletion`). `/admin/accounts` is the same tab's: an account is looked for,
 //! and suspended, by its exact address, which goes in the body so that no log of requests keeps it.
+//! `/admin/terms` is the text of the terms such an account accepted (TEAM-198).
 
 use axum::extract::{Path, State};
+use axum::http::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE};
+use axum::response::IntoResponse;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use hub_app::auth::EvenFrozen;
@@ -28,6 +31,7 @@ use serde_json::{json, Value};
 
 use super::shared::Reply;
 use super::stream::RELOAD;
+use crate::landing::POLICY;
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -47,6 +51,7 @@ pub fn routes() -> Router<App> {
         .route("/admin/orgs/{id}/limits", get(org_limits))
         .route("/admin/orgs/{id}/ai", put(set_org_ai))
         .route("/admin/orgs/{id}/modules/{module}", put(set_org_module))
+        .route("/admin/terms/{version}/{language}", get(terms_text))
 }
 
 /// The instance's limits, each with its default (the environment's value) and its range, and the
@@ -187,6 +192,14 @@ async fn restore_account(State(app): State<App>, EvenFrozen(user): EvenFrozen, P
     app.run(move |app| accounts::restore(app, &user.actor(), id)).await?;
 
     Ok(Json(json!({ "ok": true })))
+}
+
+/// The page of the terms an account accepted, as it was then (`InstanceAccount::terms`).
+async fn terms_text(State(app): State<App>, user: AuthUser, Path((version, language)): Path<(String, String)>) -> ApiResult<impl IntoResponse> {
+    in_person(&user)?;
+    let text = app.run(move |app| app.read(|connection| accounts::terms_text(connection, &version, &language))).await?;
+
+    Ok(([(CONTENT_TYPE, "text/html; charset=utf-8"), (CONTENT_SECURITY_POLICY, POLICY)], text))
 }
 
 #[derive(Deserialize)]

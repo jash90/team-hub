@@ -1185,9 +1185,16 @@ fn sign_in_or_ask() -> ApiError {
 /// over may be opened by that owner: it says none of this to anybody but the invited account.
 pub fn offer(connection: &Connection, token: &str, caller: Option<Id>) -> ApiResult<InvitationOffer> {
     match find(connection, token)? {
-        Link::Password { email, name, .. } => {
-            Ok(InvitationOffer { kind: InvitationKind::Password, name, email, organization: None, needs_password: true, yours: false, handed_over: false })
-        }
+        Link::Password { user_id, email, name } => Ok(InvitationOffer {
+            kind: InvitationKind::Password,
+            name,
+            email,
+            organization: None,
+            needs_password: true,
+            yours: false,
+            handed_over: false,
+            asks_terms: signup::accepted_unproven(connection, user_id)?,
+        }),
         Link::Invitation { user_id, email, name, organization, mailed: false, .. } if caller != Some(user_id) => Ok(InvitationOffer {
             kind: InvitationKind::Invite,
             name,
@@ -1196,6 +1203,7 @@ pub fn offer(connection: &Connection, token: &str, caller: Option<Id>) -> ApiRes
             needs_password: true,
             yours: false,
             handed_over: true,
+            asks_terms: true,
         }),
         Link::Invitation { user_id, email, name, organization, to_account, .. } => {
             let needs_password = can_sign_in(connection, user_id)? != Some(true);
@@ -1212,6 +1220,7 @@ pub fn offer(connection: &Connection, token: &str, caller: Option<Id>) -> ApiRes
                 needs_password,
                 yours: !needs_password && caller == Some(user_id),
                 handed_over: false,
+                asks_terms: needs_password,
             })
         }
     }
@@ -1233,7 +1242,8 @@ pub enum Accepted {
 /// it adds the membership in the organization that invited them and nothing else.
 ///
 /// An invitation that sets a password gives somebody an account to sign in to, so it takes
-/// accepting the terms of whoever runs the instance (`accepts_terms`), as registering does.
+/// accepting the terms of whoever runs the instance (`accepts_terms`), as registering does. So does a
+/// link to set a new password where a stranger may have accepted them (`signup::accepted_unproven`).
 ///
 /// A link an owner handed over sets the password of a blank account alone (`is_blank`). Its holder
 /// learns that the address has another one only from trying what would have made the account theirs:
@@ -1254,7 +1264,17 @@ pub fn accept(
             // they may have no link. Asked before the password is set: an account that has none yet is
             // no newcomer's.
             let answers_letters = membership::is_newcomer(tx, user_id)? && mail::ready(tx)?;
+            let asks_terms = signup::accepted_unproven(tx, user_id)?;
+
+            if asks_terms {
+                signup::check_terms(tx.app(), accepts_terms)?;
+            }
+
             set_password(tx, None, user_id, &email, password, true)?;
+
+            if asks_terms {
+                signup::record_terms(tx.app(), tx, user_id)?;
+            }
 
             // Somebody active in no organization (they left their only one) signs in nowhere, so
             // they come back through the oldest invitation waiting at this address, from whichever
@@ -1315,6 +1335,7 @@ pub fn accept(
 
             signup::check_terms(tx.app(), accepts_terms)?;
             set_password(tx, Some(org_id), user_id, &email, password, mailed)?;
+            signup::record_terms(tx.app(), tx, user_id)?;
             join(tx, org_id, user_id, role)?;
 
             Ok(Accepted::SignedIn(user_id, auth::create_session_in(tx, user_id, org_id)?))
@@ -1326,13 +1347,18 @@ pub fn accept(
 /// when the link was sent there (`proves`) rather than handed over by an owner. What the account
 /// had before does not come back, nor does what a session somebody else held could still collect:
 /// an app it said yes to, or the code of an organization to ask to join once the address was
-/// confirmed (`signup::ask_pending`). Every link the account has goes with it.
+/// confirmed (`signup::ask_pending`). Nor does the record of terms a stranger may have accepted: the
+/// caller asks for them anew. Every link the account has goes with it.
 fn set_password(tx: &Tx, org_id: Option<Id>, user_id: Id, email: &str, password: &str, proves: bool) -> ApiResult<()> {
     let hash = auth::hash_password(password)?;
     users::refuse_taken(tx, email, user_id)?;
     // Checked again here, not only when the link was sent: the address may have changed while it
     // was on its way, and a link made before the rule existed must not get round it.
     keeps_address(tx, org_id, user_id, email).map_err(|_| no_invitation())?;
+
+    if proves && signup::accepted_unproven(tx, user_id)? {
+        tx.execute("DELETE FROM terms_acceptance WHERE user_id = ?1", [user_id])?;
+    }
 
     tx.execute("UPDATE user SET email = ?1, password_hash = ?2, email_proven = ?4 WHERE id = ?3", (email, hash, user_id, proves))?;
     tx.execute("DELETE FROM session WHERE user_id = ?1", [user_id])?;

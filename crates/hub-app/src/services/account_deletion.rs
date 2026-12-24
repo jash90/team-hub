@@ -9,7 +9,7 @@
 //! account, after the usual `org_deletion::GRACE_DAYS`, in which nobody is left to take that back.
 //!
 //! What was the person's own goes: what let them in (the password, sessions, API tokens, connected apps,
-//! paired desktop apps, links), their keys, the GitHub account they linked, an access to Atlassian
+//! paired desktop apps, links), which terms they accepted, their keys, the GitHub account they linked, an access to Atlassian
 //! an organization had from them, their mail and notifications, what they watched, their requests to
 //! join, the filters nobody else saw, their runners. What they asked for and is not done yet is called
 //! off (`Module::account_deleting`).
@@ -62,7 +62,7 @@ pub const THEIR_ORGS: &str = "SELECT org_id FROM org_member WHERE user_id = ?1 U
 /// The tables whose rows of a person (`user_id`) are theirs alone and go with the account. What a
 /// module keeps is its own to delete (`Module::account_deleting`); `org_member` and what depends on it go
 /// with `membership::remove`.
-const OWN: [&str; 17] = [
+const OWN: [&str; 18] = [
     "session",
     "api_token",
     "desktop_pairing",
@@ -72,6 +72,7 @@ const OWN: [&str; 17] = [
     "password_link",
     "address_link",
     "signup_join_code",
+    "terms_acceptance",
     "org_join_request",
     "atlassian_oauth_state",
     "mail_preference",

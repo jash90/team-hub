@@ -700,6 +700,11 @@ pub struct InvitationOffer {
     /// Never when `yours`. Absent from the answer of an older server.
     #[serde(default)]
     pub handed_over: bool,
+    /// Answering takes accepting the terms, on an instance that has any: it gives somebody an
+    /// account, or the password of one on which somebody else may have accepted them. Absent from the
+    /// answer of an older server.
+    #[serde(default)]
+    pub asks_terms: bool,
 }
 
 fn yes() -> bool {
@@ -932,7 +937,8 @@ pub struct InstanceOrgOwner {
 /// An account as the instance's administrator sees it on the Organizations tab (TEAM-181): one found by
 /// its exact address, or one that is suspended. Of somebody who owns an organization it has what the
 /// list of organizations shows already, their name and which they own; of anybody else only that the
-/// account exists, since when, and how many organizations it is in, never which nor whose it is.
+/// account exists, since when, how many organizations it is in, never which nor whose it is, and which
+/// terms it accepted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -945,6 +951,9 @@ pub struct InstanceAccount {
     pub created_at: String,
     pub organizations: i64,
     pub owned: Vec<OwnedOrganization>,
+    /// The versions of the instance's terms it accepted, the last one first (TEAM-198); none when nobody
+    /// asked it, and for an account made before the server recorded it.
+    pub terms: Vec<AcceptedTerms>,
     /// It administers the instance, and is not suspended while it does.
     pub operator: bool,
     /// No mail goes to the address (`MailSuppression`), so none tells them of a suspension.
@@ -958,6 +967,16 @@ pub struct InstanceAccount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deletion: Option<AccountDeletion>,
+}
+
+/// A version of the instance's terms that an account accepted, and when (TEAM-198). The version is the
+/// digest its text is kept under (`GET /api/admin/terms/{version}/{en|pl}`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AcceptedTerms {
+    pub version: String,
+    pub accepted_at: String,
 }
 
 /// An organization an account owns, for the instance's administrator (TEAM-181).
