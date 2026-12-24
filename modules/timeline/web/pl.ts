@@ -27,7 +27,7 @@ export const polish: Record<string, string> = {
   Epic: 'Epik',
   'Show the issues of {key}': 'Pokaż zadania epika {key}',
   'Hide the issues of {key}': 'Ukryj zadania epika {key}',
-  '{done} of {total} issues done': 'Zrobione zadania: {done} z {total}',
+  '{done} of 1 story point done': 'Zrobione punkty: {done} z 1',
   '{done} of {total} story points done': 'Zrobione punkty: {done} z {total}',
   'no issues': 'brak zadań',
   'Actions for {key}': 'Akcje dla {key}',

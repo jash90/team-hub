@@ -100,8 +100,6 @@ export const polish: Record<string, string> = {
   'An AI agent is working on this': 'Agent AI pracuje nad tym zadaniem',
   'Waiting for your decision': 'Czeka na Twoją decyzję',
   'asks a question': 'zadaje pytanie',
-  '1 proposal': '1 propozycja',
-  '{count} proposals': 'propozycje: {count}',
 
   // a run
   'Waiting for a runner: any connected desktop app or coding agent that works on this project can take it.':
@@ -297,7 +295,6 @@ export const polish: Record<string, string> = {
   'Carried out: {what}': 'Wykonano: {what}',
   'Could not carry out ({what}): {why}': 'Nie udało się wykonać ({what}): {why}',
   Changes: 'Zmiany',
-  '{commits} commits, {files} files': 'commity: {commits}, pliki: {files}',
   modified: 'zmieniony',
   deleted: 'usunięty',
   renamed: 'przeniesiony',

@@ -178,7 +178,7 @@ export function DashboardView() {
               </span>
               <ProgressBar done={entry.done} total={entry.total} />
               <span className="muted">
-                {entry.done}/{entry.total} {t('issues')} · {entry.pointsDone}/{entry.points} {t('pts')} · {t('ends {when}', { when: formatDate(entry.sprint.endDate) })}
+                {entry.done}/{countOf(entry.total, 'issue', 'issues')} · {entry.pointsDone}/{countOf(entry.points, 'pt', 'pts')} · {t('ends {when}', { when: formatDate(entry.sprint.endDate) })}
               </span>
             </Link>
           ))}

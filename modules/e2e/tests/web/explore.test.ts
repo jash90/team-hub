@@ -683,10 +683,11 @@ test('every phrase of explorations has its Polish', () => {
       'Created {key}',
       'The finding shows the new issue from now on. An exploration is no test: the issue is linked to none.',
       'Created {count} issues: {keys}',
-      '{count} findings already had an issue',
-      '{count} findings could not be filed: {reason}',
+      '{findings} already had an issue',
+      '{findings} could not be filed: {reason}',
+      'Create an issue for 1 finding',
       'Create issues for {count} findings',
-      'Create {count} issues',
+      'Create {issues}',
       'Issue type',
       'Issues',
       'Each issue says what was expected and what happened, how to get there, the page, the run and the screenshot, as “Create issue” on one finding does.',
@@ -877,11 +878,11 @@ test('a finding filed at once says what the single dialog says, and the toast te
 
   assert.deepEqual(filedText({ created: [filed('finding-3', 'WEB-7')], skipped: [], failed: [] }), { text: 'Created WEB-7', tone: undefined });
   assert.deepEqual(filedText({ created: [filed('a', 'WEB-7'), filed('b', 'WEB-8')], skipped: ['c'], failed: [] }), {
-    text: 'Created 2 issues: WEB-7, WEB-8. 1 findings already had an issue',
+    text: 'Created 2 issues: WEB-7, WEB-8. 1 finding already had an issue',
     tone: undefined,
   });
   assert.deepEqual(filedText({ created: [], skipped: [], failed: [{ finding: 'a', error: 'Every finding needs a summary' }] }), {
-    text: '1 findings could not be filed: Every finding needs a summary',
+    text: '1 finding could not be filed: Every finding needs a summary',
     tone: 'error',
   });
   // A dialog closes once anything came of it; with nothing but a failure it stays, with what was typed.

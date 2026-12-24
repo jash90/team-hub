@@ -9,7 +9,7 @@ import type { E2eStatus } from '@/bindings/E2eStatus.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Button, ConfirmDialog, ErrorNote, SkeletonCard, SkeletonGroup, SkeletonRows, Tabs, Tag, attempt } from '@/components/ui.tsx';
-import { t } from '@/i18n/index.ts';
+import { countOf, t } from '@/i18n/index.ts';
 import { Link, setParam, useSearchParams } from '@/router.tsx';
 import { useRemote } from '@/session.tsx';
 
@@ -58,7 +58,7 @@ function Recorded({ result }: { result: Pick<E2eRunResult, 'videos' | 'screensho
 
   if (result.screenshots > 0) {
     return (
-      <span className="e2e-recorded" title={t('No recording; {count} screenshots', { count: result.screenshots })}>
+      <span className="e2e-recorded" title={t('No recording; {screenshots}', { screenshots: countOf(result.screenshots, 'screenshot', 'screenshots') })}>
         <CameraIcon size={14} />
         {result.screenshots}
       </span>

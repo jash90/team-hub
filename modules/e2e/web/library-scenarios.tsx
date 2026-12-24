@@ -22,7 +22,7 @@ import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, SkeletonRows, StandingToast, Tag, nameShown, toast, useBusy } from '@/components/ui.tsx';
 import { hereRunner } from '@/desktop.ts';
-import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
+import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
@@ -270,7 +270,7 @@ export function RunRow({ project, run }: { project: Project; run: E2eLibraryScen
         <Tag tone={RUN_STATE_TONE[run.state]}>{t(RUN_STATE_TEXT[run.state])}</Tag>
         {verdict !== null && <Tag tone={VERDICT_TONE[verdict]}>{t(VERDICT_TEXT[verdict])}</Tag>}
         <span className="muted" title={formatDateTime(run.createdAt)}>
-          {[run.requestedBy && nameShown(run.requestedBy), run.onRunnerName ? t('on {name}', { name: run.onRunnerName }) : '', timeAgo(run.createdAt), t('{passed} of {total} steps passed', { passed, total })]
+          {[run.requestedBy && nameShown(run.requestedBy), run.onRunnerName ? t('on {name}', { name: run.onRunnerName }) : '', timeAgo(run.createdAt), t('{passed} of {steps} passed', { passed, steps: countOf(total, 'step', 'steps') })]
             .filter(Boolean)
             .join(' · ')}
         </span>
@@ -667,7 +667,7 @@ export function LibraryScenariosView({ project }: { project: Project }) {
                 <button type="button" className={scenario.id === current?.id ? 'e2e-scenarios-lib-item e2e-scenarios-lib-item-on' : 'e2e-scenarios-lib-item'} onClick={() => setPicked(scenario.id)}>
                   <strong>{scenario.name}</strong>
                   <span className="muted">
-                    {[t('{count} steps', { count: scenario.steps.length }), scenario.lastRun ? t(RUN_STATE_TEXT[scenario.lastRun.state]) : t('not run yet')].join(' · ')}
+                    {[countOf(scenario.steps.length, 'step', 'steps'), scenario.lastRun ? t(RUN_STATE_TEXT[scenario.lastRun.state]) : t('not run yet')].join(' · ')}
                   </span>
                 </button>
               </li>

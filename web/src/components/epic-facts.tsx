@@ -41,8 +41,8 @@ function tally(project: Project, issues: IssueRow[]) {
 }
 
 /** Points as people write them: 3, 2.5. */
-function formatPoints(value: number): string {
-  return String(Math.round(value * 10) / 10);
+function formatPoints(value: number): number {
+  return Math.round(value * 10) / 10;
 }
 
 /**
@@ -61,7 +61,7 @@ export function EpicFacts({ project, epicKey, data, layout }: { project: Project
         <span>{countOf(data.total, 'issue', 'issues')}</span>
         <span>{t('Completed: {count}', { count: done })}</span>
         <span>{t('Unestimated: {count}', { count: unestimated })}</span>
-        <span>{t('Estimate: {done} of {total} pts', { done: formatPoints(pointsDone), total: formatPoints(points) })}</span>
+        <span>{t('Estimate: {done} of {points}', { done: formatPoints(pointsDone), points: countOf(formatPoints(points), 'pt', 'pts') })}</span>
         {note}
         <span className="filter-spacer" />
         <Link href={href}>{t('All issues in the search')}</Link>
@@ -79,7 +79,7 @@ export function EpicFacts({ project, epicKey, data, layout }: { project: Project
         <dt>{t('Unestimated')}</dt>
         <dd>{unestimated}</dd>
         <dt>{t('Estimate')}</dt>
-        <dd>{t('{count} pts', { count: formatPoints(points) })}</dd>
+        <dd>{countOf(formatPoints(points), 'pt', 'pts')}</dd>
       </dl>
       {note}
       <div className="epic-facts-links">

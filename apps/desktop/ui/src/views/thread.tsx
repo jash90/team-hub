@@ -117,7 +117,7 @@ function Changes({ thread }: { thread: Thread }) {
     <div>
       <p className="desk-pad muted">
         {t('Against {base}', { base: diff.data.base })} · {countOf(diff.data.commits.length, 'commit', 'commits')}
-        {diff.data.uncommitted > 0 && <> · {t('{count} files not committed', { count: diff.data.uncommitted })}</>}
+        {diff.data.uncommitted > 0 && <> · {t('{files} not committed', { files: countOf(diff.data.uncommitted, 'file', 'files') })}</>}
       </p>
       <h3 className="desk-pad">{t('Commits')}</h3>
       <CommitList commits={diff.data.commits} />
@@ -156,7 +156,7 @@ function Header({ thread }: { thread: Thread }) {
         <span>{thread.model}</span>
         {thread.turns > 0 && (
           <span>
-            {t('{count} turns', { count: thread.turns })} · {thread.inputTokens + thread.outputTokens} tok · ${thread.costUsd.toFixed(2)}
+            {countOf(thread.turns, 'turn', 'turns')} · {thread.inputTokens + thread.outputTokens} tok · ${thread.costUsd.toFixed(2)}
           </span>
         )}
         {thread.pullRequestUrl && (

@@ -14,7 +14,7 @@ import type { E2eLibraryStep } from '@/bindings/E2eLibraryStep.ts';
 import type { E2eRun } from '@/bindings/E2eRun.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, SkeletonRows, Tag, nameShown, toast, useBusy } from '@/components/ui.tsx';
-import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
+import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote } from '@/session.tsx';
@@ -143,7 +143,13 @@ function StepEditor({ projectKey, step, known, onClose }: { projectKey: string; 
         {step && changedMeanwhile(step, base) && (
           <p className="e2e-library-warning">{t('Someone saved version {version} of this step meanwhile: your change would be refused. Copy your text, close the editor and open the step again.', { version: step.version })}</p>
         )}
-        {step && step.usedIn > 0 && <p className="e2e-library-warning">{t('Used in {count} scenarios: a change applies to each of them from its next run.', { count: step.usedIn })}</p>}
+        {step && step.usedIn > 0 && (
+          <p className="e2e-library-warning">
+            {step.usedIn === 1
+              ? t('Used in 1 scenario: a change applies to it from its next run.')
+              : t('Used in {count} scenarios: a change applies to each of them from its next run.', { count: step.usedIn })}
+          </p>
+        )}
         <Field label={t('Title')}>
           <input className="input" value={title} maxLength={200} aria-label={t('Title')} onChange={(event) => setTitle(event.target.value)} />
         </Field>
@@ -250,7 +256,7 @@ export function StepRow({
         <strong className="e2e-library-step-title">{step.title}</strong>
         <StaleMark step={step} projectKey={projectKey} />
         <span className="muted">
-          {[t('version {version}', { version: step.version }), step.usedIn > 0 ? t('used in {count} scenarios', { count: step.usedIn }) : '', step.updatedBy && nameShown(step.updatedBy), timeAgo(step.updatedAt)]
+          {[t('version {version}', { version: step.version }), step.usedIn === 1 ? t('used in 1 scenario') : step.usedIn > 0 ? t('used in {count} scenarios', { count: step.usedIn }) : '', step.updatedBy && nameShown(step.updatedBy), timeAgo(step.updatedAt)]
             .filter(Boolean)
             .join(' · ')}
         </span>
@@ -329,9 +335,11 @@ export function LibraryView({ project }: { project: Project }) {
         <ConfirmDialog
           title={t('Delete “{title}”?', { title: deleting.title })}
           body={
-            current(deleting).usedIn > 0
-              ? t('Used in {count} scenarios: take it out of each of them before deleting it.', { count: current(deleting).usedIn })
-              : t('The step and every version of it go from the library.')
+            current(deleting).usedIn === 1
+              ? t('Used in 1 scenario: take it out of that scenario before deleting it.')
+              : current(deleting).usedIn > 0
+                ? t('Used in {count} scenarios: take it out of each of them before deleting it.', { count: current(deleting).usedIn })
+                : t('The step and every version of it go from the library.')
           }
           confirm={t('Delete')}
           danger
@@ -473,7 +481,7 @@ export function SaveToLibraryDialog({ run, projectKey, steps, onClose }: { run: 
 
     void start(async () => {
       const saved = await api.post<E2eLibraryFromRun>(`${BASE}/runs/${run.id}/library-steps`, choices);
-      toast(t('{count} steps are in the library', { count: saved.saved.length }));
+      toast(saved.saved.length === 1 ? t('1 step is in the library') : t('{count} steps are in the library', { count: saved.saved.length }));
       tellNotices(saved.notices);
       onClose();
     });
@@ -488,7 +496,7 @@ export function SaveToLibraryDialog({ run, projectKey, steps, onClose }: { run: 
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
           <Button variant="primary" type="submit" form="e2e-library-save-form" disabled={busy || !ready}>
-            {t('Save {count} steps', { count: similar ? choices.length : steps.length })}
+            {t('Save {steps}', { steps: countOf(similar ? choices.length : steps.length, 'step', 'steps') })}
           </Button>
         </>
       }

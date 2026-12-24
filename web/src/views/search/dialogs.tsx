@@ -7,7 +7,7 @@ import type { TypeLevel } from '../../bindings/TypeLevel.ts';
 import { PRIORITIES, UserPicker } from '../../components/issue-bits.tsx';
 import { Button, Dialog, Field, Picker, attempt, toast, useBusy } from '../../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../../epics.ts';
-import { t } from '../../i18n/index.ts';
+import { countOf, t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
 import { useRemote } from '../../session.tsx';
 
@@ -130,7 +130,8 @@ export function BulkDialog({
       const done = results.length - refused.length;
 
       if (done > 0) {
-        toast(action === 'delete' ? t('{count} issues deleted', { count: done }) : t('{count} issues moved', { count: done }));
+        const issues = countOf(done, 'issue', 'issues');
+        toast(action === 'delete' ? t('{issues} deleted', { issues }) : t('{issues} moved', { issues }));
         onDone(refused.map((result) => result.key));
       }
 
@@ -146,7 +147,7 @@ export function BulkDialog({
   if (deleting) {
     return (
       <Dialog
-        title={t('Delete {count} issues?', { count: keys.length })}
+        title={t('Delete {issues}?', { issues: countOf(keys.length, 'issue', 'issues') })}
         onClose={() => setDeleting(false)}
         footer={
           <>
@@ -165,7 +166,7 @@ export function BulkDialog({
 
   return (
     <Dialog
-      title={t('Change {count} issues', { count: keys.length })}
+      title={t('Change {issues}', { issues: countOf(keys.length, 'issue', 'issues') })}
       onClose={onClose}
       wide
       footer={
@@ -180,7 +181,7 @@ export function BulkDialog({
             onClick={() =>
               void run(async () => {
                 await api.post('/api/issues/bulk', { keys, patch, ...sets });
-                toast(t('{count} issues changed', { count: keys.length }));
+                toast(t('{issues} changed', { issues: countOf(keys.length, 'issue', 'issues') }));
                 onDone();
                 onClose();
               })

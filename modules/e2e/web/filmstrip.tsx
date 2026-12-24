@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import type { E2eSessionStep } from '@/bindings/E2eSessionStep.ts';
-import { t } from '@/i18n/index.ts';
+import { countOf, t } from '@/i18n/index.ts';
 
 import { clock, lengthOf } from './player.tsx';
 
@@ -161,7 +161,7 @@ export function Filmstrip({ url, moments, current, onStep }: { url: string; mome
       <header className="e2e-strip-head">
         <strong>{t('Step by step')}</strong>
         <span className="muted" aria-live="polite">
-          {made < shown.length ? t('{made} of {count} pictures', { made, count: shown.length }) : t('{count} pictures from the recording', { count: shown.length })}
+          {made < shown.length ? t('{made} of {pictures}', { made, pictures: countOf(shown.length, 'picture', 'pictures') }) : t('{pictures} from the recording', { pictures: countOf(shown.length, 'picture', 'pictures') })}
         </span>
       </header>
       <div className="e2e-strip" ref={strip}>

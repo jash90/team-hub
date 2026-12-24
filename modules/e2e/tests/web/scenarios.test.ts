@@ -143,6 +143,7 @@ const job = (state: string, extra: Partial<Card> = {}): Card =>
 
 test('a scenarios job says it verifies, then how many verified and the pull request, or why there is none', () => {
   assert.deepEqual(scenarioState(job('queued')), ['Verifying {count} tests on a runner', { count: 2 }]);
+  assert.deepEqual(scenarioState(job('queued', { tests: job('queued').tests.slice(0, 1) })), ['Verifying 1 test on a runner', {}]);
   assert.deepEqual(scenarioState(job('succeeded', { pullRequestState: 'opened', pullRequestNumber: 41 })), [
     '{verified} of {total} verified · pull request #{number}',
     { verified: 1, total: 2, number: 41 },

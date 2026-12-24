@@ -778,7 +778,7 @@ function NewFromJiraJob({ started, onBack, onClose }: { started: JiraJob; onBack
       <p className="jira-step">
         <Tag tone={STATE_TONE[job.state]}>{t(STATE_TEXT[job.state])}</Tag>
         {isRunning(job) && <span>{t(STEP_TEXT[job.step])}</span>}
-        {job.total !== null && <span className="muted">{t('{done} of {total} issues', { done: job.processed, total: Math.max(job.total, job.processed) })}</span>}
+        {job.total !== null && <span className="muted">{t('{done} of {issues}', { done: job.processed, issues: countOf(Math.max(job.total, job.processed), 'issue', 'issues') })}</span>}
       </p>
       {isRunning(job) && <p className="muted">{t('The import goes on if you close this window; its report is in the Jira settings.')}</p>}
       {job.error && <ErrorNote message={translateServer(job.error)} />}
@@ -913,7 +913,7 @@ function FromCsv({ blocked, onStarted }: { blocked: boolean; onStarted: (job: Ji
         </Button>
         {preview && (
           <span className="muted">
-            {preview.filename} · {t('{count} rows', { count: preview.rows })}
+            {preview.filename} · {countOf(preview.rows, 'row', 'rows')}
           </span>
         )}
       </div>
@@ -968,7 +968,11 @@ function FromCsv({ blocked, onStarted }: { blocked: boolean; onStarted: (job: Ji
           </MapTable>
           {ignored > 0 && (
             <Button size="sm" variant="ghost" onClick={() => setAllColumns(!allColumns)}>
-              {allColumns ? t('Hide the columns that are not imported') : t('Show the {count} columns that are not imported', { count: ignored })}
+              {allColumns
+                ? t('Hide the columns that are not imported')
+                : ignored === 1
+                  ? t('Show the 1 column that is not imported')
+                  : t('Show the {count} columns that are not imported', { count: ignored })}
             </Button>
           )}
 
@@ -1079,7 +1083,7 @@ function JobCard({ job, onClose }: { job: JiraJob; onClose: () => void }) {
           <Tag tone={STATE_TONE[job.state]}>{t(STATE_TEXT[job.state])}</Tag>
           <span>{running ? t(STEP_TEXT[job.step]) : t('{when}, from {source}', { when: formatDateTime(job.finishedAt ?? job.createdAt), source: job.kind === 'csv' ? t('a CSV file') : 'Jira' })}</span>
           {(running || job.processed > 0) && (
-            <span className="muted">{job.total !== null ? t('{done} of {total} issues', { done: job.processed, total: Math.max(job.total, job.processed) }) : countOf(job.processed, 'issue', 'issues')}</span>
+            <span className="muted">{job.total !== null ? t('{done} of {issues}', { done: job.processed, issues: countOf(Math.max(job.total, job.processed), 'issue', 'issues') }) : countOf(job.processed, 'issue', 'issues')}</span>
           )}
         </p>
       </div>

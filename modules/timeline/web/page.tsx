@@ -11,7 +11,7 @@ import type { TimelineStatus } from '@/bindings/TimelineStatus.ts';
 import { Icon } from '@/components/icon.tsx';
 import { IssueKey, openIssue } from '@/components/issue-bits.tsx';
 import { Button, Empty, ErrorNote, Menu, ProgressBar, Skeleton, SkeletonGroup, toast } from '@/components/ui.tsx';
-import { t } from '@/i18n/index.ts';
+import { countOf, t } from '@/i18n/index.ts';
 import { useProject, useRemote, useStored, type LiveEvent } from '@/session.tsx';
 import { CreateIssueDialog } from '@/views/lazy.ts';
 
@@ -103,7 +103,12 @@ function ChildRow({ child, geometry, editable, onDates, onEdit }: RowProps & { c
 function EpicRow({ epic, open, onToggle, geometry, editable, onDates, onEdit }: RowProps & { epic: TimelineEpic; open: boolean; onToggle: () => void }) {
   const { counts } = epic;
   const dated = epic.start !== null || epic.due !== null;
-  const points = epic.pointsTotal > 0 ? t('{done} of {total} story points done', { done: epic.pointsDone, total: epic.pointsTotal }) : undefined;
+  const points =
+    epic.pointsTotal === 1
+      ? t('{done} of 1 story point done', { done: epic.pointsDone })
+      : epic.pointsTotal > 0
+        ? t('{done} of {total} story points done', { done: epic.pointsDone, total: epic.pointsTotal })
+        : undefined;
 
   return (
     <>
@@ -128,7 +133,7 @@ function EpicRow({ epic, open, onToggle, geometry, editable, onDates, onEdit }: 
               {counts.total > 0 ? (
                 <span className="timeline-progress" title={points}>
                   <ProgressBar done={counts.done} inProgress={counts.inProgress} total={counts.total} />
-                  <span aria-label={t('{done} of {total} issues done', { done: counts.done, total: counts.total })}>
+                  <span aria-label={t('{done} of {issues} done', { done: counts.done, issues: countOf(counts.total, 'issue', 'issues') })}>
                     {counts.done} / {counts.total}
                   </span>
                 </span>

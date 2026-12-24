@@ -380,7 +380,13 @@ function CodeView() {
     setSyncing(null);
 
     if (report) {
-      toast(t('Synced: {pulls} pull requests, {branches} branches, {commits} new commits', { pulls: report.pulls, branches: report.branches, commits: report.commits }));
+      toast(
+        t('Synced: {pulls}, {branches}, {commits}', {
+          pulls: countOf(report.pulls, 'pull request', 'pull requests'),
+          branches: countOf(report.branches, 'branch', 'branches'),
+          commits: countOf(report.commits, 'new commit', 'new commits'),
+        }),
+      );
     }
 
     await code.reload();
@@ -411,7 +417,7 @@ function CodeView() {
                   </a>
                 </span>
                 <span className="muted">
-                  {repo.openPrs} {t('open pull requests')} · {repo.branches} {t('branches')}
+                  {countOf(repo.openPrs, 'open pull request', 'open pull requests')} · {countOf(repo.branches, 'branch', 'branches')}
                 </span>
                 <span className="muted">
                   {repo.lastEventAt ? t('last event {when}', { when: timeAgo(repo.lastEventAt) }) : t('no events from GitHub yet')}

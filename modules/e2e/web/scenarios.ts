@@ -62,7 +62,7 @@ export function scenarioState(scenarios: Pick<E2eScenarioJob, 'tests' | 'pullReq
   const total = scenarios.tests.length;
 
   if (scenarios.job.state === 'queued' || scenarios.job.state === 'claimed' || scenarios.job.state === 'running') {
-    return ['Verifying {count} tests on a runner', { count: total }];
+    return total === 1 ? ['Verifying 1 test on a runner', {}] : ['Verifying {count} tests on a runner', { count: total }];
   }
 
   if (scenarios.job.state === 'cancelled') {
