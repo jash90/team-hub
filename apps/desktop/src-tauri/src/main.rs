@@ -29,7 +29,7 @@ use hub_desktop_core::{commands, helpers, Desktop, OpenOptions};
 use serde_json::Value;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent, Wry};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::broadcast::error::RecvError;
@@ -40,36 +40,64 @@ const EVENT: &str = "hub";
 /// Run from a terminal, the app fetches the agent runtime, prints what npm says, and ends.
 const FETCH_FLAG: &str = "--fetch-agent-runtime";
 const TITLE: &str = "TeamHub";
-const NO_THREADS: &str = "TeamHub: agent threads cannot start";
+const NO_THREADS: [&str; 2] = ["TeamHub: agent threads cannot start", "TeamHub: nie można uruchomić wątków agenta"];
+
+/// The words in the interface's language, out of the English and the Polish ones. English when
+/// the interface has not said yet which language it is in.
+fn in_language<T>(language: Option<&str>, [english, polish]: [T; 2]) -> T {
+    if language == Some("pl") {
+        polish
+    } else {
+        english
+    }
+}
+
+fn say<T>(app: &AppHandle, words: [T; 2]) -> T {
+    in_language(app.state::<Shell>().desktop.core().settings().language.as_deref(), words)
+}
 
 /// The agent runtime of an installed app (see `runtime.rs`), and how fetching it is going.
 struct Fetch {
     plan: runtime::Plan,
     node: String,
     fetching: AtomicBool,
-    /// Why the last try did not end with a runtime.
-    failure: Mutex<Option<String>>,
+    /// Why the last try did not end with a runtime, in English and in Polish.
+    failure: Mutex<Option<[String; 2]>>,
 }
 
 impl Fetch {
     /// Why a thread cannot start right now, when it cannot. Looks at the disk, so a runtime
-    /// that was removed while the app runs is noticed.
-    fn in_the_way(&self) -> Option<String> {
+    /// that was removed while the app runs is noticed. In English and in Polish.
+    fn in_the_way(&self) -> Option<[String; 2]> {
         let fetching = self.fetching.load(Ordering::SeqCst);
 
         if self.plan.is_ready() {
             // Placed, but a fetch has not ended yet: the core may still be looking for the Codex
             // helper the runtime brings, and a Codex thread started now would find none (TEAM-117).
-            return fetching.then(|| "TeamHub is getting the agent runtime ready. Start the thread again in a moment.".to_string());
+            return fetching.then(|| {
+                [
+                    "TeamHub is getting the agent runtime ready. Start the thread again in a moment.",
+                    "TeamHub przygotowuje środowisko agenta. Uruchom wątek ponownie za chwilę.",
+                ]
+                .map(String::from)
+            });
         }
 
         let last = self.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
 
         Some(match last.filter(|_| !fetching) {
-            Some(reason) => format!(
-                "The agent runtime is not on this computer. The last try ended with: {reason} TeamHub is trying again now and will say how it went."
-            ),
-            None => format!("TeamHub is downloading {}. Start the thread again when it says the runtime is ready.", runtime::WHAT),
+            Some([reason, reason_pl]) => [
+                format!("The agent runtime is not on this computer. The last try ended with: {reason} TeamHub is trying again now and will say how it went."),
+                format!("Na tym komputerze nie ma środowiska agenta. Ostatnia próba skończyła się tak: {reason_pl} TeamHub właśnie próbuje ponownie i powie, jak poszło."),
+            ],
+            None => {
+                let [what, what_pl] = runtime::WHAT;
+
+                [
+                    format!("TeamHub is downloading {what}. Start the thread again when it says the runtime is ready."),
+                    format!("TeamHub pobiera {what_pl}. Uruchom wątek ponownie, gdy powie, że środowisko jest gotowe."),
+                ]
+            }
         })
     }
 }
@@ -98,7 +126,7 @@ async fn hub(app: AppHandle, webview: tauri::Webview, state: State<'_, Shell>, c
         if let Some(reason) = state.fetch.as_deref().and_then(Fetch::in_the_way) {
             fetch_runtime(&app, true);
 
-            return Err(reason);
+            return Err(say(&app, reason));
         }
     }
 
@@ -135,12 +163,51 @@ fn forward_events(app: AppHandle, desktop: &Desktop) {
     });
 }
 
+fn tray_menu(app: &AppHandle, fetches: bool) -> tauri::Result<Menu<Wry>> {
+    let item = |id: &str, words: [&str; 2]| MenuItem::with_id(app, id, say(app, words), true, None::<&str>);
+    let open = item("open", ["Open TeamHub", "Otwórz TeamHub"])?;
+    let runtime = item("runtime", ["Download the agent runtime", "Pobierz środowisko agenta"])?;
+    let updates = item("updates", ["Check for updates", "Sprawdź aktualizacje"])?;
+    let quit = item("quit", ["Quit (stops working threads)", "Zakończ (zatrzymuje pracujące wątki)"])?;
+
+    if fetches {
+        Menu::with_items(app, &[&open, &runtime, &updates, &quit])
+    } else {
+        Menu::with_items(app, &[&open, &updates, &quit])
+    }
+}
+
+/// The interface says which language it is in, when it loads and when the person chooses
+/// another: the tray menu follows at once. The language is kept, because at the next start the
+/// tray menu and the first dialogs come before the interface.
+pub(crate) async fn speak(app: &AppHandle, language: String) -> Result<(), String> {
+    let shell = app.state::<Shell>();
+
+    if shell.desktop.core().settings().language.as_ref() == Some(&language) {
+        return Ok(());
+    }
+
+    let kept = shell.desktop.run(move |core| core.set_language(&language)).await;
+
+    if let Some(tray) = app.tray_by_id("main") {
+        tray_menu(app, shell.fetch.is_some()).and_then(|menu| tray.set_menu(Some(menu))).map_err(|error| error.to_string())?;
+    }
+
+    kept.map_err(|error| error.to_string())
+}
+
+/// At the first start the interface has not said its language yet, and a dialog that did not wait
+/// would be in English whatever it is. Not for the main thread, which the interface needs to load.
+fn wait_for_language(app: &AppHandle) {
+    let since = Instant::now();
+
+    while app.state::<Shell>().desktop.core().settings().language.is_none() && since.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn tray(app: &AppHandle, fetches: bool) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open TeamHub", true, None::<&str>)?;
-    let runtime = MenuItem::with_id(app, "runtime", "Download the agent runtime", true, None::<&str>)?;
-    let updates = MenuItem::with_id(app, "updates", "Check for updates", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit (stops working threads)", true, None::<&str>)?;
-    let menu = if fetches { Menu::with_items(app, &[&open, &runtime, &updates, &quit])? } else { Menu::with_items(app, &[&open, &updates, &quit])? };
+    let menu = tray_menu(app, fetches)?;
     let mut builder = TrayIconBuilder::with_id("main").tooltip(TITLE).menu(&menu).on_menu_event(|app, event| match event.id.as_ref() {
         "open" => show_window(app),
         "runtime" => fetch_runtime(app, true),
@@ -203,7 +270,9 @@ fn this_program() -> String {
 fn show_progress(app: &AppHandle, line: Option<&str>) {
     let title = match line {
         Some(line) => {
-            format!("{TITLE} · downloading the agent runtime… {}", line.trim_start_matches("npm http ").chars().take(90).collect::<String>())
+            let downloading = say(app, ["downloading the agent runtime…", "pobieranie środowiska agenta…"]);
+
+            format!("{TITLE} · {downloading} {}", line.trim_start_matches("npm http ").chars().take(90).collect::<String>())
         }
         None => TITLE.to_string(),
     };
@@ -245,25 +314,33 @@ fn fetch_runtime(app: &AppHandle, announce: bool) {
     std::thread::spawn(move || {
         // Until this ends, Settings → Codex says Codex comes with the runtime (TEAM-117).
         app.state::<Shell>().desktop.core().agent_runtime_fetching();
+        wait_for_language(&app);
 
         let npm = runtime::Npm::for_node(&fetch.node);
         let was_there = fetch.plan.is_complete();
         let outcome = if let Some(problem) = environment::node_problem(&fetch.node) {
             Err(problem)
         } else if was_there {
-            fetch
-                .plan
-                .place_helper()
-                .map_err(|error| format!("The agent's helper could not be copied beside the runtime in {} ({error}).", fetch.plan.folder().display()))
+            fetch.plan.place_helper().map_err(|error| {
+                let folder = fetch.plan.folder().display();
+
+                [
+                    format!("The agent's helper could not be copied beside the runtime in {folder} ({error})."),
+                    format!("Nie udało się skopiować plików procesu pomocniczego do środowiska agenta w {folder} ({error})."),
+                ]
+            })
         } else {
             if announce {
+                let [what, what_pl] = runtime::WHAT;
+                let root = fetch.plan.root().display();
+                let words = [
+                    format!("TeamHub is downloading {what}.\n\nIt is fetched with your npm, from the registry npm is set up with, and kept in {root}. You can use the app meanwhile; agent threads can start when the window's title stops saying \"downloading\" and a notification says the runtime is ready."),
+                    format!("TeamHub pobiera {what_pl}.\n\nUżywa do tego Twojego npm i rejestru, z którego npm korzysta, a środowisko trzyma w {root}. W tym czasie możesz korzystać z aplikacji; wątki agenta będzie można uruchomić, gdy z tytułu okna zniknie „pobieranie”, a powiadomienie powie, że środowisko jest gotowe."),
+                ];
+
                 app.dialog()
-                    .message(format!(
-                        "TeamHub is downloading {}.\n\nIt is fetched with your npm, from the registry npm is set up with, and kept in {}. You can use the app meanwhile; agent threads can start when the window's title stops saying \"downloading\" and a notification says the runtime is ready.",
-                        runtime::WHAT,
-                        fetch.plan.root().display()
-                    ))
-                    .title("TeamHub: downloading the agent runtime")
+                    .message(say(&app, words))
+                    .title(say(&app, ["TeamHub: downloading the agent runtime", "TeamHub: pobieranie środowiska agenta"]))
                     .kind(MessageDialogKind::Info)
                     .show(|_| {});
             }
@@ -281,15 +358,17 @@ fn fetch_runtime(app: &AppHandle, announce: bool) {
             show_progress(&app, None);
 
             outcome.map_err(|failure| {
-                format!(
-                    "The agent runtime could not be downloaded: {}\n\n{}\n\nTeamHub ran `{}` in a folder of its own under {}; everything npm printed is in {}.\nTo try from a terminal:\n    \"{}\" {FETCH_FLAG}\n\nUntil then agent threads cannot start; the rest of the app works.",
-                    failure.reason,
-                    failure.detail,
-                    fetch.plan.command_line(&npm),
-                    fetch.plan.root().display(),
-                    fetch.plan.log().display(),
-                    this_program()
-                )
+                let runtime::Failure { reason: [reason, reason_pl], detail } = failure;
+                let command = fetch.plan.command_line(&npm);
+                let root = fetch.plan.root().display();
+                let log = fetch.plan.log();
+                let log = log.display();
+                let program = this_program();
+
+                [
+                    format!("The agent runtime could not be downloaded: {reason}\n\n{detail}\n\nTeamHub ran `{command}` in a folder of its own under {root}; everything npm printed is in {log}.\nTo try from a terminal:\n    \"{program}\" {FETCH_FLAG}\n\nUntil then agent threads cannot start; the rest of the app works."),
+                    format!("Nie udało się pobrać środowiska agenta: {reason_pl}\n\n{detail}\n\nTeamHub uruchomił `{command}` we własnym folderze w {root}; wszystko, co wypisał npm, jest w {log}.\nAby spróbować z terminala:\n    \"{program}\" {FETCH_FLAG}\n\nDo tego czasu nie można uruchamiać wątków agenta; reszta aplikacji działa."),
+                ]
             })
         };
 
@@ -306,25 +385,32 @@ fn fetch_runtime(app: &AppHandle, announce: bool) {
                 *fetch.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 
                 if !was_there {
-                    let _ = app.notification().builder().title(TITLE).body("The agent runtime is ready. Agent threads can start.").show();
+                    let ready =
+                        ["The agent runtime is ready. Agent threads can start.", "Środowisko agenta jest gotowe. Można uruchamiać wątki agenta."];
+                    let _ = app.notification().builder().title(TITLE).body(say(&app, ready)).show();
                 } else if announce && app.state::<Shell>().background.load(Ordering::SeqCst) {
                     // Asked for from the tray menu with nothing to do.
-                    app.dialog()
-                        .message(format!("The agent runtime is on this computer, in {}.", fetch.plan.folder().display()))
-                        .title(TITLE)
-                        .show(|_| {});
+                    let folder = fetch.plan.folder().display();
+                    let there = [
+                        format!("The agent runtime is on this computer, in {folder}."),
+                        format!("Środowisko agenta jest już na tym komputerze, w folderze {folder}."),
+                    ];
+
+                    app.dialog().message(say(&app, there)).title(TITLE).show(|_| {});
                 }
             }
             Err(problem) => {
-                *fetch.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(problem.lines().next().unwrap_or_default().to_string());
+                *fetch.failure.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some(problem.each_ref().map(|said| said.lines().next().unwrap_or_default().to_string()));
 
                 let again = app.clone();
+                let [retry, close] = say(&app, [["Retry", "Close"], ["Ponów", "Zamknij"]]);
 
                 app.dialog()
-                    .message(problem)
-                    .title(NO_THREADS)
+                    .message(say(&app, problem))
+                    .title(say(&app, NO_THREADS))
                     .kind(MessageDialogKind::Warning)
-                    .buttons(MessageDialogButtons::OkCancelCustom("Retry".to_string(), "Close".to_string()))
+                    .buttons(MessageDialogButtons::OkCancelCustom(retry.to_string(), close.to_string()))
                     .show(move |retry| {
                         if retry {
                             fetch_runtime(&again, false);
@@ -340,6 +426,7 @@ fn fetch_runtime(app: &AppHandle, announce: bool) {
 
 /// `team-hub-desktop --fetch-agent-runtime`: the same download without a window, for a
 /// terminal and for the release's check of what it packaged. The exit code says how it went.
+/// In English, like what npm prints there.
 fn fetch_from_a_terminal(package: &tauri::PackageInfo) -> i32 {
     let plan = Paths::from_env().ok().and_then(|paths| {
         let node = config::load_settings(&paths).map(|settings| settings.node_command).unwrap_or_else(|_| "node".to_string());
@@ -353,7 +440,7 @@ fn fetch_from_a_terminal(package: &tauri::PackageInfo) -> i32 {
         return 2;
     };
 
-    if let Some(problem) = environment::node_problem(&node) {
+    if let Some([problem, _]) = environment::node_problem(&node) {
         eprintln!("{problem}");
 
         return 1;
@@ -376,7 +463,7 @@ fn fetch_from_a_terminal(package: &tauri::PackageInfo) -> i32 {
 
     let npm = runtime::Npm::for_node(&node);
 
-    println!("Downloading {} into {}", runtime::WHAT, plan.root().display());
+    println!("Downloading {} into {}", runtime::WHAT[0], plan.root().display());
     println!("$ {}", plan.command_line(&npm));
 
     match plan.install(&npm, &mut |line| println!("{line}")) {
@@ -386,7 +473,7 @@ fn fetch_from_a_terminal(package: &tauri::PackageInfo) -> i32 {
             0
         }
         Err(failure) => {
-            eprintln!("The agent runtime could not be downloaded: {}\nEverything npm printed is in {}.", failure.reason, plan.log().display());
+            eprintln!("The agent runtime could not be downloaded: {}\nEverything npm printed is in {}.", failure.reason[0], plan.log().display());
 
             1
         }
@@ -399,7 +486,8 @@ fn fetch_from_a_terminal(package: &tauri::PackageInfo) -> i32 {
 fn warn_about_node(app: AppHandle, node: String) {
     std::thread::spawn(move || {
         if let Some(problem) = environment::node_problem(&node) {
-            app.dialog().message(problem).title(NO_THREADS).kind(MessageDialogKind::Warning).show(|_| {});
+            wait_for_language(&app);
+            app.dialog().message(say(&app, problem)).title(say(&app, NO_THREADS)).kind(MessageDialogKind::Warning).show(|_| {});
         }
     });
 }
@@ -586,7 +674,7 @@ mod tests {
 
         fetch.fetching.store(true, Ordering::SeqCst);
 
-        let reason = fetch.in_the_way().expect("a fetch that has not ended is in the way");
+        let [reason, _] = fetch.in_the_way().expect("a fetch that has not ended is in the way");
 
         assert!(reason.contains("getting the agent runtime ready"), "{reason}");
 
@@ -595,5 +683,16 @@ mod tests {
         assert_eq!(fetch.in_the_way(), None);
 
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// TEAM-123: the tray menu and the native dialogs are in the language the interface said.
+    #[test]
+    fn the_shell_speaks_the_language_of_the_interface() {
+        let words = ["Close", "Zamknij"];
+
+        assert_eq!(in_language(Some("pl"), words), "Zamknij");
+        assert_eq!(in_language(Some("en"), words), "Close");
+        assert_eq!(in_language(None, words), "Close", "nothing was said yet");
+        assert_eq!(in_language(Some("de"), words), "Close", "a language the shell has no words in");
     }
 }

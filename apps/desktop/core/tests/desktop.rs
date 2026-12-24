@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use hub_desktop_core::commands;
+use hub_desktop_core::config::{self, Paths};
 use hub_desktop_core::model::{AppEvent, EventKind, NewThread, ProposalKind, ProposalState, ThreadKind, ThreadOrigin, ThreadState};
 use hub_desktop_core::{CoreError, Desktop};
 use serde_json::{json, Value};
@@ -50,6 +51,30 @@ fn files_under(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
 
     found
+}
+
+// ---------- settings ----------
+
+/// TEAM-123: at the next start the tray menu and the first dialogs come before the interface.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_language_the_interface_said_is_there_at_the_next_start() {
+    let bench = open("language");
+    let paths = Paths::under(bench.data.path());
+    let shown = bench.desktop.core().settings();
+
+    assert_eq!(shown.language, None, "nothing was said yet");
+
+    bench.desktop.core().set_language("pl").unwrap();
+    // The settings page saves whole what it read before.
+    commands::invoke(&bench.desktop, "save_settings", serde_json::to_value(&shown).unwrap()).await.unwrap();
+
+    assert_eq!(bench.desktop.core().settings().language.as_deref(), Some("pl"));
+    assert_eq!(config::load_settings(&paths).unwrap().language.as_deref(), Some("pl"));
+
+    // A word this version does not know costs none of the other settings.
+    bench.desktop.core().set_language("tlh").unwrap();
+
+    assert_eq!(config::load_settings(&paths).unwrap().runner_id, shown.runner_id);
 }
 
 // ---------- connection ----------
