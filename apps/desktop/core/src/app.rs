@@ -303,6 +303,10 @@ impl Host for Bridge {
 
         core.refresh_clone(thread).map_err(|error| error.to_string())
     }
+
+    fn language(&self) -> Option<String> {
+        self.0.upgrade()?.settings().language
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -2627,8 +2631,14 @@ impl Core {
         };
         let thread = self.runtime().enqueue(&seed)?;
 
+        let titles = [
+            format!("{} was delegated to this {}", thread.issue_key, if self.headless.is_some() { "runner" } else { "computer" }),
+            // A headless runner has no interface to say a language, so it never says this one.
+            format!("{} zlecono temu komputerowi", thread.issue_key),
+        ];
+
         self.emit(AppEvent::Notify {
-            title: format!("{} was delegated to this {}", thread.issue_key, if self.headless.is_some() { "runner" } else { "computer" }),
+            title: config::in_language(self.settings().language.as_deref(), titles),
             body: thread.issue_summary.clone(),
             thread_id: Some(thread.id),
             issue_key: Some(thread.issue_key),
