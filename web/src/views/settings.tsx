@@ -25,6 +25,7 @@ import { NotificationsCard } from './settings-notifications.tsx';
 import { JoinAnotherCard } from './settings-joining.tsx';
 import { OrganizationSettings } from './settings-organization.tsx';
 import { InstanceAccountsCard, InstanceOrganizationsTab } from './settings-instance.tsx';
+import { MessagesCard } from './settings-messages.tsx';
 import { LimitsSettings } from './settings-limits.tsx';
 import { InstanceStorageTab } from './settings-storage.tsx';
 
@@ -88,6 +89,7 @@ export function SettingsView({ tab }: { tab?: string }) {
             <InstanceOrganizationsTab />
             <FoundForOthersCard />
             <InstanceAccountsCard />
+            <MessagesCard />
           </>
         )}
         {active === 'mail' && operator && <MailCard />}

@@ -179,7 +179,7 @@ function ResendFields({ form, settings, onChange }: { form: MailForm; settings: 
         hint={
           settings.webhookHint
             ? t('A secret ending in {hint} is stored, encrypted. Leave blank to keep it.', { hint: settings.webhookHint })
-            : t('In Resend → Webhooks, add {url} for the events email.bounced and email.complained, then paste its signing secret (whsec_…) here. A bounce or a spam report then stops notification mail to that address.', { url: settings.webhookUrl })
+            : t('In Resend → Webhooks, add {url} for the events email.bounced, email.complained, email.suppressed and email.failed, then paste its signing secret (whsec_…) here. A bounce or a spam report then stops notification mail to that address, and a message you send to accounts says how many it did not reach.', { url: settings.webhookUrl })
         }
       >
         <input className="input input-mono" type="password" autoComplete="off" value={form.webhookSecret} onChange={(event) => onChange({ ...form, webhookSecret: event.target.value })} />

@@ -355,6 +355,25 @@ Unlike the rest of the queue it also goes to an account that cannot sign in. Nob
 without mail, or for an address on the list of those not written to, nothing goes and the suspension is
 the same.
 
+### A message to every account
+
+The operator writes to every account, to the owners of all organizations or to those of one (Settings →
+Organizations, `POST /api/admin/messages/preview`, `POST /api/admin/messages` and
+`GET /api/admin/messages`, in the browser alone; `crates/hub-app/src/services/messages.rs`). Who gets it is
+settled when the operator confirms: one transaction stores the message (`instance_message`) and a row of
+`mail_outbox` for each account, unique by message and account. The page sends a key of its own with the
+request, so that one sent twice makes one message. The queue of all mail sends the rows, after any other mail
+that is due, so it goes on after a restart. The function that writes the letter also writes the preview.
+
+The rows are the record as well: `address` is where the mail went, `sent_at` when the mail server took it,
+`given_up_at` and `error` that it did not. They go after 30 days as other mail does, or with the account, and
+the message goes with the last of them. A refusal of an SMTP
+server that is not about the address, such as a daily limit, never uses up the tries of such a row. Each mail
+to Resend carries a tag made of the row's idempotency key, and the webhook's events name it: a permanent
+bounce (`email.bounced`), `email.suppressed` and `email.failed` set `bounced_at` on that row alone,
+beside `sent_at`. `email.complained` does not: that mail arrived. The operator sees numbers alone, so that
+this makes no list of accounts.
+
 ### An organization's archive
 
 An owner downloads an archive of everything the organization keeps (Settings → Organization →

@@ -25,8 +25,9 @@ pub fn routes() -> Router<App> {
         .route("/mail/resend", post(resend_event))
 }
 
-/// A bounce or a spam report stops notification mail to the address. Anything not signed with
-/// the stored secret is refused; events of other kinds are taken and ignored, so that Resend
+/// A bounce or a spam report stops notification mail to the address, and a bounce also marks the mail of
+/// an administrator's message as not delivered (TEAM-200). Anything not signed with the stored secret is
+/// refused; events of other kinds are taken and ignored, so that Resend
 /// does not send them again.
 async fn resend_event(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Reply<Value> {
     app.run(move |app| {

@@ -210,8 +210,8 @@ async fn an_organization_that_would_go_only_since_the_person_looked_is_asked_abo
 /// - `jira_user` keeps an import from making the person again;
 /// - `scheduled_task` fails and says that somebody has to save the task again;
 /// - `invitation`, `password_link`, `org_join_request`, `mail_outbox` and `notification` are other
-///   people's, about something she did.
-const KEPT: [(&str, &str); 45] = [
+///   people's, about something she did, and so is `instance_message`, which an administrator wrote.
+const KEPT: [(&str, &str); 46] = [
     ("agent_proposal", "decided_by"),
     ("agent_run", "requested_by"),
     ("agent_run", "runner_user_id"),
@@ -235,6 +235,7 @@ const KEPT: [(&str, &str); 45] = [
     ("filter", "owner_id"),
     ("gh_installation", "claimed_by"),
     ("gh_unfinished_installation", "started_by"),
+    ("instance_message", "author_id"),
     ("invitation", "invited_by"),
     ("issue", "assignee_id"),
     ("issue", "reporter_id"),

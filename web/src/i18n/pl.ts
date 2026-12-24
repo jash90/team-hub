@@ -581,7 +581,7 @@ export const pl: Record<string, string> = {
   'E-mail notifications': 'Powiadomienia e-mail',
   'Resend webhook signing secret': 'Sekret podpisu webhooka Resend',
   'A secret ending in {hint} is stored, encrypted. Leave blank to keep it.': 'Zapisany jest sekret kończący się na {hint}, zaszyfrowany. Zostaw puste, żeby go zachować.',
-  'In Resend → Webhooks, add {url} for the events email.bounced and email.complained, then paste its signing secret (whsec_…) here. A bounce or a spam report then stops notification mail to that address.': 'W Resend → Webhooks dodaj {url} dla zdarzeń email.bounced i email.complained, a potem wklej tu jego sekret podpisu (whsec_…). Odbicie albo zgłoszenie spamu wstrzyma wtedy maile z powiadomieniami na ten adres.',
+  'In Resend → Webhooks, add {url} for the events email.bounced, email.complained, email.suppressed and email.failed, then paste its signing secret (whsec_…) here. A bounce or a spam report then stops notification mail to that address, and a message you send to accounts says how many it did not reach.': 'W Resend → Webhooks dodaj {url} dla zdarzeń email.bounced, email.complained, email.suppressed i email.failed, a potem wklej tu jego sekret podpisu (whsec_…). Odbicie albo zgłoszenie spamu wstrzyma wtedy maile z powiadomieniami na ten adres, a przy wiadomości, którą wysyłasz do kont, będzie widać, do ilu nie dotarła.',
   'Addresses that get no notification mail': 'Adresy, na które nie idą maile z powiadomieniami',
   'Reported as spam': 'Zgłoszony jako spam',
   Bounced: 'Odbity',
@@ -895,6 +895,36 @@ export const pl: Record<string, string> = {
   'Owns: {names}': 'Właściciel organizacji: {names}',
   'accepted the terms on {date}, version {version}': 'akceptacja regulaminu: {date}, wersja {version}',
   'no record of accepting the terms': 'brak zapisu o akceptacji regulaminu',
+  // messages of the administrator (TEAM-200)
+  Messages: 'Wiadomości',
+  'New message': 'Nowa wiadomość',
+  'A message about the contract by e-mail: new terms, lower limits, the end of the service. It goes to people who switched notifications off too, and to suspended accounts.':
+    'Wiadomość e-mail o umowie: nowy regulamin, niższe limity, koniec usługi. Idzie także do osób, które wyłączyły powiadomienia, i na zawieszone konta.',
+  'Sent means that the mail server took it. That it came back later is known only with Resend and its webhook set up; over SMTP, or without the webhook, nobody tells TeamHub. TeamHub forgets whom a message went to 30 days after it went.':
+    '„Wysłano” znaczy, że wiadomość przyjął serwer poczty. O tym, że później wróciła, wiadomo tylko wtedy, gdy ustawiony jest Resend razem z webhookiem; przy SMTP albo bez webhooka nikt TeamHubowi tego nie powie. Do kogo wiadomość poszła, TeamHub pamięta przez 30 dni od wysłania.',
+  'No message in the last 30 days.': 'Brak wiadomości z ostatnich 30 dni.',
+  'All accounts': 'Wszystkie konta',
+  'Owners of all organizations': 'Właściciele wszystkich organizacji',
+  'Owners of one organization': 'Właściciele jednej organizacji',
+  'Owners of {name}': 'Właściciele organizacji: {name}',
+  'Owners of an organization deleted since': 'Właściciele organizacji, która została już usunięta',
+  'sent: {sent} · waiting: {waiting} · not delivered: {undelivered}': 'wysłano: {sent} · czeka: {waiting} · nie dotarło: {undelivered}',
+  'Who gets it': 'Kto ją dostanie',
+  'Choose an organization': 'Wybierz organizację',
+  'Everybody gets it in the language of their account, as plain text with your line breaks. TeamHub puts a greeting above it, and under it a link to TeamHub, why they get it and that it cannot be switched off.':
+    'Każdy dostanie ją w języku swojego konta, jako zwykły tekst z Twoim podziałem na wiersze. TeamHub doda nad nim powitanie, a pod nim link do TeamHub oraz to, dlaczego ją dostaje i że nie można jej wyłączyć.',
+  'Subject in Polish': 'Temat po polsku',
+  'Text in Polish': 'Treść po polsku',
+  'Subject in English': 'Temat po angielsku',
+  'Text in English': 'Treść po angielsku',
+  'Send the message?': 'Wysłać wiadomość?',
+  'Send to {accounts}': 'Wyślij na {accounts}',
+  'It goes to {accounts}, one after another in the background. What was sent cannot be taken back.':
+    'Pójdzie na {accounts}, po kolei, w tle. Tego, co zostało wysłane, nie da się cofnąć.',
+  'In Polish': 'Po polsku',
+  'In English': 'Po angielsku',
+  Back: 'Wstecz',
+  'The message is on its way': 'Wiadomość jest w drodze',
   'It administers this instance, so it cannot be suspended. Take that role away under People first.':
     'To konto administruje tą instancją, więc nie można go zawiesić. Najpierw odbierz mu tę rolę w sekcji Osoby.',
   'Suspend the account?': 'Zawiesić konto?',
@@ -1533,4 +1563,5 @@ export const plPlurals: Record<string, [string, string, string]> = {
   branch: ['gałąź', 'gałęzie', 'gałęzi'],
   'new commit': ['nowy commit', 'nowe commity', 'nowych commitów'],
   pt: ['pkt', 'pkt', 'pkt'],
+  account: ['konto', 'konta', 'kont'],
 };

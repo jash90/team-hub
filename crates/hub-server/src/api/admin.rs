@@ -14,7 +14,8 @@
 //! each a `POST` that says what it does. Nothing under either deletes an organization, which only its
 //! owners ask for (`/org/deletion`). `/admin/accounts` is the same tab's: an account is looked for,
 //! and suspended, by its exact address, which goes in the body so that no log of requests keeps it.
-//! `/admin/terms` is the text of the terms such an account accepted (TEAM-198).
+//! `/admin/terms` is the text of the terms such an account accepted (TEAM-198). `/admin/messages` are the
+//! administrator's messages to every account or to owners (`services::messages`, TEAM-200).
 
 use axum::extract::{Path, State};
 use axum::http::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE};
@@ -23,9 +24,12 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use hub_app::auth::EvenFrozen;
 use hub_app::db::query_all;
+use hub_app::services::messages::{self, InstanceMessageInput};
 use hub_app::services::{account_deletion, accounts, audit, limits, storage, suspension};
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
-use hub_core::{Id, InstanceAccount, InstanceLimits, InstanceOrganization, InstanceStorage, OrgAiLimits, OrgLimits, OrgStorage};
+use hub_core::{
+    Id, InstanceAccount, InstanceLimits, InstanceMessage, InstanceOrganization, InstanceStorage, MessagePreview, OrgAiLimits, OrgLimits, OrgStorage,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -40,6 +44,8 @@ pub fn routes() -> Router<App> {
         .route("/admin/accounts/suspend", post(suspend_account))
         .route("/admin/accounts/suspended", get(suspended_accounts))
         .route("/admin/accounts/{id}/restore", post(restore_account))
+        .route("/admin/messages", get(sent_messages).post(send_message))
+        .route("/admin/messages/preview", post(preview_message))
         .route("/admin/modules/{id}", put(set_module))
         .route("/admin/organizations", get(organizations))
         .route("/admin/organizations/{id}/suspend", post(suspend))
@@ -213,6 +219,24 @@ async fn terms_text(State(app): State<App>, user: AuthUser, Path((version, langu
     let text = app.run(move |app| app.read(|connection| accounts::terms_text(connection, &version, &language))).await?;
 
     Ok(([(CONTENT_TYPE, "text/html; charset=utf-8"), (CONTENT_SECURITY_POLICY, POLICY)], text))
+}
+
+/// The messages sent, each with how many accounts it went to and how many it did not reach.
+async fn sent_messages(State(app): State<App>, user: AuthUser) -> Reply<Vec<InstanceMessage>> {
+    in_person(&user)?;
+    app.run(move |app| app.read(messages::list)).await.map(Json)
+}
+
+/// How many accounts would get a message, and the letter they would read. It changes nothing.
+async fn preview_message(State(app): State<App>, EvenFrozen(user): EvenFrozen, Json(input): Json<InstanceMessageInput>) -> Reply<MessagePreview> {
+    in_person(&user)?;
+    app.run(move |app| app.read(|connection| messages::preview(app, connection, input))).await.map(Json)
+}
+
+/// Queues a message for everybody it is for. The same key again answers with the message there is.
+async fn send_message(State(app): State<App>, EvenFrozen(user): EvenFrozen, Json(input): Json<InstanceMessageInput>) -> Reply<InstanceMessage> {
+    in_person(&user)?;
+    app.run(move |app| app.write(user.actor(), |tx| messages::send(tx, input))).await.map(Json)
 }
 
 #[derive(Deserialize)]

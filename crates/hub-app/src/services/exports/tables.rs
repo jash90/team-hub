@@ -137,6 +137,7 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         OrgTable::of_org("event"),
         link_table(link_ends),
         OrgTable::left("mail_outbox", "mail waiting to be sent, or sent: the news itself is in the issues and notifications"),
+        OrgTable::left("instance_message", "what the administrator of the instance wrote to its accounts"),
         OrgTable::left("mail_preference", "how each person wants their mail: their account's, not the organization's"),
         OrgTable::left("mail_suppression", "addresses mail does not go to, for the whole instance"),
         OrgTable::left("mail_digest", "when each person last got their daily summary"),

@@ -608,7 +608,8 @@ fn suspended_message(email: &str, login: &str, polish: bool) -> Message {
 }
 
 pub(crate) fn compose(email: &str, subject: String, hello: String, lines: Vec<String>, button: &str, ending: String, link: &str) -> Message {
-    let paragraphs: String = lines.iter().map(|line| format!("<p style=\"white-space:pre-wrap\">{}</p>", escape(line))).collect();
+    // Outlook on Windows ignores `white-space`, so what somebody typed has its line breaks as tags.
+    let paragraphs: String = lines.iter().map(|line| format!("<p style=\"white-space:pre-wrap\">{}</p>", escape(line).replace('\n', "<br>"))).collect();
 
     Message {
         to: email.to_string(),

@@ -12,6 +12,7 @@ pub mod joining;
 pub mod limits;
 pub mod mail;
 pub mod membership;
+pub mod messages;
 pub mod notifications;
 pub mod oauth;
 pub mod org_deletion;

@@ -175,7 +175,7 @@ The desktop app is built separately, from `apps/desktop`; see
 | `TEAM_HUB_LANDING` | follows registration | When a visitor who is not signed in sees the page about team-hub at `/`, with the way to the sign-in, to the desktop app and, while anybody may register, to an account, and anybody its Polish version at `/pl/` ([`landing/`](landing/README.md)). Unset, that is only while anybody may register (`TEAM_HUB_REGISTRATION`, or the switch in Settings → Limits, without a restart); a private instance opens on its sign-in. `on` (or `true`, `1`, `yes`): always. `off` (or `false`, `0`, `no`): never. The server does not start with any other word. |
 | `TEAM_HUB_LANDING_DIR` | `landing` | Where that page is |
 | `TEAM_HUB_LEGAL_DIR` | none | A folder with your own `terms.html` and `privacy.html`, and `pl/terms.html` and `pl/privacy.html` in Polish; in a container, `-v ./legal:/legal:ro -e TEAM_HUB_LEGAL_DIR=/legal`. Each may be missing: a text in one language is shown in both, and one that is not there has no address and no link. They are served at `/terms`, `/privacy`, `/pl/terms` and `/pl/privacy`, linked from the signed-out screens and from Settings, the privacy policy from mailed invitations too, and whoever makes an account accepts the terms (see [Signing up](#signing-up)). They are whole pages of HTML in UTF-8, served as they are under a policy that lets a browser run no inline script, use no inline style and load nothing from another address. The folder may bring one stylesheet, `style.css`: link it as `/legal-assets/style.css`, and write pages that read well without it. The server reads the folder once, when it starts: restart it to show a changed text. It does not start when the folder is missing or has none of the texts, or when one of them cannot be read, such as a symbolic link that leads out of the mounted folder. |
-| `TEAM_HUB_CONTACT` | none | Where people write to you: an e-mail address, or the `https://` address of a page; the server does not start with anything else. It is linked beside those texts, shown to an organization's owners beside their storage quota, and named in mail about a suspension; when it is an e-mail address, replies to that mail go there too. Everybody who opens the address of the instance can read it. |
+| `TEAM_HUB_CONTACT` | none | Where people write to you: an e-mail address, or the `https://` address of a page; the server does not start with anything else. It is linked beside those texts, shown to an organization's owners beside their storage quota, and named in mail about a suspension; when it is an e-mail address, replies to that mail and to [a message to accounts](#several-organizations) go there too. Everybody who opens the address of the instance can read it. |
 | `TEAM_HUB_SECRET_KEY` | generated into the data directory | 64 hex characters; encrypts stored integration tokens |
 | `TEAM_HUB_SETUP_TOKEN` | none | When set, creating the first account asks for it. Set it wherever the address is reachable by others before you have set the instance up. |
 | `TEAM_HUB_REGISTRATION` | `off` | `on` lets anybody who has the address create an account of their own from `/register` (at most 5 an hour from one address), and found an organization of their own (one per account, at most 3 a day from one address). A new account belongs to no organization: it founds one, as its owner, or asks to join one with its code, and sees nothing of any organization until it is in one. See [Signing up](#signing-up). |
@@ -224,7 +224,7 @@ without a restart, in one of two ways:
 - **Resend** fits when you have an account at [Resend](https://resend.com) with your domain verified
   there. Enter the sender, an address in that domain, and an API key; one that may only send is enough.
   The screen also says how to add a webhook: a bounce or a spam report then stops notification mail to
-  that address.
+  that address, and [a message to every account](#several-organizations) says how many it did not reach.
 - **An SMTP server** fits when your company has a mail server or your mail provider gives you access to
   one. Enter the sender, the server, its encryption and port, and the user name and the password you got
   for it.
@@ -269,6 +269,10 @@ a quota at Resend is used up, it tries again every hour. Any other mail that doe
 eight times in about 22 hours, or given up at once when trying again cannot help, as with an address that
 does not exist. What an SMTP server took and then could not deliver comes back to the sender's mailbox, and
 TeamHub does not learn of it; Resend tells it through the webhook.
+Mail of an administrator's message to accounts goes after all other mail, and a limit of the SMTP server,
+such as a daily one, does not make TeamHub give it up: it tries again twice a day. Such a message can still
+use up what your provider lets you send in a day, and then links for a password and invitations do not go
+that day either.
 
 **Why a mail may arrive twice.** When the connection breaks right after a mail was handed over, nobody knows
 whether the server took it, and TeamHub sends it again rather than lose it. Resend recognizes the second one
@@ -492,6 +496,19 @@ address. Their organizations see on People and in the audit log that the adminis
 not why, and an organization left without an owner who can sign in stays so until then. The
 administrator suspends neither themselves nor another administrator.
 
+There the administrator also sends a message about the contract, in Polish and English: new terms, lower
+limits, the end of the service. It goes to every account, to the owners of all organizations or to those of
+one, each once and in the language of their account, whatever mail they switched off, and to suspended
+accounts too. Accounts without a password, which nobody can sign in to, do not get it. Before it goes the
+page shows it as it goes out, in both languages, and how many accounts get it. The server sends it in the
+background, goes on after a restart, and keeps a record of whom it went to and when for 30 days after it
+went, as of all mail, or until the account is deleted; the numbers of a message fall as its records go, and
+the message goes with the last of them. The administrator sees how many it was sent to, how many wait and
+how many it did not reach, not which: addresses that bounced are listed in Settings → E-mail. *Sent* means
+that the mail server took it, not that somebody read it. That it came back later TeamHub knows only from Resend, with
+[its webhook](#e-mail) set up; over SMTP, or without the webhook, nobody tells it, and the message stays
+*sent*: look into the mailbox of the sender.
+
 Anybody deletes their own account, on this instance as on any other: at the end of Settings →
 Profile, or on the page of an account in no organization, with their password. It goes at once and
 nobody brings it back. The dialog says first what becomes of each of their organizations:
@@ -505,7 +522,7 @@ nobody brings it back. The dialog says first what becomes of each of their organ
   organization cannot go just now: while an import runs, say.
 
 What was theirs alone goes: the password, sessions, tokens, connected apps, runners, keys, the
-GitHub account they linked, the record of the terms they accepted,
+GitHub account they linked, the record of the terms they accepted and of the administrator's messages to them,
 and their own access to Atlassian, so that an organization reached
 through it, one they have left too, stops reading and writing Jira and Confluence until an owner
 connects it again. An API token for Jira or Confluence is theirs when it was entered beside the address
