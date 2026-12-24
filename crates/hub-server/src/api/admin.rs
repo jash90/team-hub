@@ -167,7 +167,7 @@ async fn suspended_accounts(State(app): State<App>, user: AuthUser) -> Reply<Vec
 struct SuspendAccountRequest {
     #[serde(default)]
     email: String,
-    /// Why, for the administrators alone.
+    /// Why, for the administrators to read and the person to be mailed.
     #[serde(default)]
     reason: String,
 }

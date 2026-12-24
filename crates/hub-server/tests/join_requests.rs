@@ -728,7 +728,8 @@ async fn suspending_an_account_withdraws_its_requests_and_the_owners_are_not_tol
     assert_eq!(member(&scene.app, 2, scene.rita_id), None);
     assert!(notifications(&scene.app, scene.olga_id).is_empty() && notifications(&scene.app, scene.otto_id).is_empty());
     postman.round().unwrap();
-    assert_eq!(scene.resend.count(), before, "no owner is mailed about it any more");
+    assert_eq!(scene.resend.count(), before + 1, "no owner is mailed about it any more");
+    assert_eq!(scene.resend.last()["to"], json!(["rita@one.dev"]), "she alone is mailed that she is suspended, and why");
     assert_eq!(count(&scene.app, last_event, [scene.rita_id]), 1, "said to be hers");
 
     // Restored, she asks again.

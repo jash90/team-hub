@@ -20,7 +20,8 @@
 //!
 //! Every organization the person is one of the people of is told that the administrator of the
 //! instance suspended them or restored them, in its log, on its People page and by its live events,
-//! and not why: the reason is the administrators' alone. One they are a stranger to learns nothing: an
+//! and not why: the reason is read by the administrators and mailed to the address of the account
+//! alone (`outbox::ACCOUNT_SUSPENDED`). One they are a stranger to learns nothing: an
 //! invitation it sends is answered as it is for any address, and a request to join it is gone as if the
 //! person had withdrawn it.
 //!
@@ -32,8 +33,9 @@
 //! which would otherwise have been the way around the suspension: a keyed digest of it stays
 //! (`user.barred_address`), good for nothing but telling whether an address is that one. Nobody
 //! registers with it nor changes theirs to it, and is told that somebody uses it. An invitation to it
-//! goes out as to any other, and the account it makes is suspended from the start (`pass_bar_on`):
-//! restoring that one is how the administrator opens the address again.
+//! goes out as to any other, and the account it makes is suspended from the start (`pass_bar_on`),
+//! which the address is mailed and whoever invited it is not told: restoring that one is how the
+//! administrator opens the address again.
 
 use hmac::{Hmac, Mac};
 use hub_core::{AccountDeletionOutcome, AccountSuspension, AuditKind, Id, InstanceAccount, OwnedOrganization};
@@ -46,13 +48,14 @@ use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
 use crate::services::users::clean_email;
-use crate::services::{account_deletion, invitations, joining, orgs, signup, suspension};
+use crate::services::{account_deletion, invitations, joining, orgs, outbox, signup, suspension};
 
 /// The event that tells an organization that one of its people was suspended or restored, or deleted
 /// their account: the pages load its people again, and the person's own live streams end with it.
 pub const CHANGED: &str = "member.suspension";
-/// Why an account made for an address kept from new accounts is suspended (`pass_bar_on`).
-const BARRED: &str = "An account with this address was deleted while it was suspended";
+/// Why an account made for an address kept from new accounts is suspended (`pass_bar_on`). The mail
+/// about it says so in the person's language (`outbox`), as the administrator's page does.
+pub(crate) const BARRED: &str = "An account with this address was deleted while it was suspended";
 
 /// Whether the account of `user_id` is suspended.
 pub fn is_suspended(connection: &Connection, user_id: Id) -> ApiResult<bool> {
@@ -102,15 +105,27 @@ pub fn is_barred(app: &App, connection: &Connection, email: &str) -> ApiResult<b
 }
 
 /// Suspends the account `user_id`, just made for an invitation to `email`, when that address is kept
-/// from new accounts: from now on the account keeps it.
-pub(crate) fn pass_bar_on(tx: &Tx, email: &str, user_id: Id) -> ApiResult<()> {
+/// from new accounts: from now on the account keeps it. The address is mailed why, in `language`, that
+/// of the invitation: nobody can sign in to the account to say which they read.
+pub(crate) fn pass_bar_on(tx: &Tx, email: &str, user_id: Id, language: &str) -> ApiResult<()> {
     let barred = tx.execute("UPDATE user SET barred_address = NULL WHERE barred_address = ?1", [barred_digest(tx.app(), email)])?;
 
     if barred > 0 {
-        tx.execute("UPDATE user SET active = 0, suspended_at = ?1, suspension_reason = ?2 WHERE id = ?3", (&tx.now, BARRED, user_id))?;
+        tx.execute(
+            "UPDATE user SET active = 0, suspended_at = ?1, suspension_reason = ?2, language = ?3 WHERE id = ?4",
+            (&tx.now, BARRED, language, user_id),
+        )?;
+        tell(tx, user_id)?;
     }
 
     Ok(())
+}
+
+/// Mails the person of `user_id` that their account was just suspended, and why. A queued mail has to be
+/// about something, and the account may be in no organization: the first one, which is never deleted,
+/// stands for the instance.
+fn tell(tx: &Tx, user_id: Id) -> ApiResult<()> {
+    outbox::queue_about_suspension(tx, user_id, orgs::FIRST_ORG, outbox::ACCOUNT_SUSPENDED)
 }
 
 /// The account `email` belongs to, if one has it.
@@ -186,8 +201,9 @@ fn accounts(app: &App, connection: &Connection, condition: &str, params: impl ru
         .collect()
 }
 
-/// Suspends the account whose address is `email` for `reason`, which the administrators alone read.
-/// The administrator's alone (the caller checks), `actor` being their account.
+/// Suspends the account whose address is `email` for `reason`, which the administrators read and the
+/// person is mailed, nobody else. The administrator's alone (the caller checks), `actor` being their
+/// account.
 pub fn suspend(app: &App, actor: &Actor, email: &str, reason: &str) -> ApiResult<()> {
     let reason = suspension::clean_reason(reason)?;
     let email = clean_email(email)?;
@@ -246,6 +262,7 @@ fn change(tx: &Tx, actor: &Actor, user_id: Id, reason: Option<&str>) -> ApiResul
 
     if reason.is_some() {
         joining::withdraw_all(tx, user_id)?;
+        tell(tx, user_id)?;
     }
 
     let orgs: Vec<Id> = query_all(tx, "SELECT org_id FROM org_member WHERE user_id = ?1 ORDER BY org_id", [user_id], |row| row.get(0))?;

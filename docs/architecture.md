@@ -249,13 +249,13 @@ Organizations, `POST /api/admin/organizations/{id}/suspend` `{ reason }` and
 `POST /api/admin/organizations/{id}/restore`, in the browser alone;
 `crates/hub-app/src/services/suspension.rs`). Suspended, it is frozen as one that is to be deleted
 is (`services::org_deletion::is_frozen` knows both causes, and work in the background picks from
-`WORKING_ORGS`): its people read everything and see the reason at the top of every page, every
-write answers 423 `org_frozen` (the browser, API tokens and the tools of the agents' endpoint
-alike), its runners are given nothing, its schedule and its syncs with Jira, GitHub and Confluence
-stop, webhooks are acknowledged and ignored, and nobody joins it. Each person still changes their
-own account and leaves, and its owners still download an archive of its data and ask for its
-deletion; a deletion asked for before goes on, and is touched neither by the suspension nor by
-restoring.
+`WORKING_ORGS`): its people read everything and see the reason at the top of every page, its owners
+are mailed it too, every write answers 423 `org_frozen` (the browser, API tokens and the tools of the
+agents' endpoint alike), its runners are given nothing, its schedule and its syncs with Jira, GitHub
+and Confluence stop, webhooks are acknowledged and ignored, and nobody joins it. Each person still
+changes their own account and leaves, and its owners still download an archive of its data and ask
+for its deletion; a deletion asked for before goes on, and is touched neither by the suspension nor
+by restoring.
 
 What is under way stops at its next step: an import from Jira ends as failed and says why, with what
 it had stored; a read or a push of the worker, and a synchronisation with GitHub, store and send
@@ -272,8 +272,9 @@ Stopping abuse usually takes suspending their account too.
 
 ### A suspended account
 
-The instance's operator suspends an account by its exact address, with a reason that only the
-operators read, and restores it (Settings → Organizations, `POST /api/admin/accounts/find` `{ email }`,
+The instance's operator suspends an account by its exact address, with a reason that the operators read
+and the person is mailed, and restores it (Settings → Organizations,
+`POST /api/admin/accounts/find` `{ email }`,
 `POST /api/admin/accounts/suspend` `{ email, reason }`, `GET /api/admin/accounts/suspended` and
 `POST /api/admin/accounts/{id}/restore`, in the browser alone;
 `crates/hub-app/src/services/accounts.rs`). Suspended is `user.active = 0`, which every way in asks
@@ -303,11 +304,11 @@ they are; one set through a link ("Forgot your password?", "Send password link",
 restored.
 
 Every organization the person is one of the people of learns that the operator suspended or restored
-them, by the live event `member.suspension`, on People and in its audit log, and never why. The others
-learn nothing: an invitation to the address is answered as for any, and a request to join reads as
-withdrawn by the person. An organization whose only owner is suspended has none who can sign in; the
-operator is shown which ones before suspending. The operator's own account and another operator's are
-refused.
+them, by the live event `member.suspension`, on People and in its audit log, and never why: that is
+mailed to the account's address alone. The others learn nothing: an invitation to the address is
+answered as for any, and a request to join reads as withdrawn by the person. An organization whose
+only owner is suspended has none who can sign in; the operator is shown which ones before suspending.
+The operator's own account and another operator's are refused.
 
 ### A deleted account
 
@@ -341,7 +342,14 @@ the instance sends mail, an address the account has not confirmed counts only in
 owns, or anybody could take the token of an organization they were in by giving their account the
 address it uses. The address of an account deleted while it is
 suspended leaves a keyed digest (`user.barred_address`): it is not registered again, nor taken by
-another account, and an invitation to it makes an account that is suspended from the start.
+another account, and an invitation to it makes an account that is suspended from the start; the address
+is mailed that and why, and whoever sent the invitation cannot tell.
+
+Mail about a suspension (`outbox::ACCOUNT_SUSPENDED`, `ORG_SUSPENDED`) goes through the queue, which does
+not hold the reason: the letter reads it as it goes out, and only while the suspension it is about lasts.
+Unlike the rest of the queue it also goes to an account that cannot sign in. Nobody chooses it off;
+without mail, or for an address on the list of those not written to, nothing goes and the suspension is
+the same.
 
 ### An organization's archive
 

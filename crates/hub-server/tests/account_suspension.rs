@@ -4,7 +4,7 @@
 //! exact address and sees who it is only when it owns an organization; the person's organizations are
 //! told that it is suspended, never why, and a stranger organization learns nothing.
 //!
-//! Tested where the rest of it is: an app connected through OAuth in `oauth.rs`, asking for a new
+//! Tested where the rest of it is: the mail with the reason in `suspension_mail.rs`, an app connected through OAuth in `oauth.rs`, asking for a new
 //! password in `password_reset.rs`, a request to join in `join_requests.rs`, a scheduled task in `schedule.rs`, the linked GitHub account in
 //! `github_link.rs`; a run of the server's agent, a test job, an import from Jira and a push to
 //! Confluence with their modules (`modules/*/tests`).

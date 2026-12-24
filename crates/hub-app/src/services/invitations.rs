@@ -428,6 +428,20 @@ fn message(letter: &Letter, link: &str, expires: &str) -> Message {
     }
 }
 
+/// An invitation with a link to the privacy policy of whoever runs the instance, when they brought one:
+/// the address was typed by somebody else, not by the person who reads the letter.
+fn with_policy(app: &App, mut message: Message, polish: bool) -> Message {
+    if app.config.legal.privacy.is_some() {
+        let (path, words) = if polish { ("/pl/privacy", "Polityka prywatności") } else { ("/privacy", "Privacy policy") };
+        let link = format!("{}{path}", app.config.base_url.trim_end_matches('/'));
+
+        message.text.push_str(&format!("\n{words}: {link}\n"));
+        message.html.push_str(&format!("<p style=\"font-family:system-ui,sans-serif;font-size:13px\"><a href=\"{link}\" style=\"color:#667085\">{words}</a></p>"));
+    }
+
+    message
+}
+
 /// The letter with a link to set a new password: from the owner who sends it (`sender`), or, without
 /// one, to whoever asked for it on the sign-in page. `inviter` is named to a newcomer (`invitation_line`).
 fn password_message(sender: Option<&str>, name: &str, email: &str, inviter: Option<&str>, link: &str, expires: &str, polish: bool) -> Message {
@@ -628,7 +642,7 @@ pub fn invite(app: &App, caller: &AuthUser, user_id: Id, input: &InvitationInput
     let (token, link, invitation) = new_link(app, &email, InvitationKind::Invite, DAYS)?;
 
     app.invitation_limits.count(org_id, client, limits::invitations_per_day(app))?;
-    mail::send(app, &message(&letter, &link, &shown(&invitation)))?;
+    mail::send(app, &with_policy(app, message(&letter, &link, &shown(&invitation)), letter.polish))?;
 
     app.db.write(|tx| {
         may_be_invited(tx, org_id, user_id)?;
@@ -697,7 +711,7 @@ pub fn invite_address(
 
         app.invitation_limits.count(org_id, client, limits::invitations_per_day(app))?;
 
-        match mail::send(app, &message(&letter, &link, &shown(&invitation))) {
+        match mail::send(app, &with_policy(app, message(&letter, &link, &shown(&invitation)), letter.polish)) {
             Ok(()) => true,
             Err(error) if delivery == Delivery::Mail => return Err(error),
             Err(error) => {
@@ -710,7 +724,7 @@ pub fn invite_address(
     app.write(caller.actor(), |tx| {
         let user_id = match account_of(tx, org_id, &email)? {
             Some(user_id) => user_id,
-            None => users::create_account(tx, &name, &email)?,
+            None => users::create_account(tx, &name, &email, if input.language == "pl" { "pl" } else { "en" })?,
         };
 
         store_invitation(tx, org_id, user_id, &token, &invitation, &name, role, Some(caller.id), mailed)?;

@@ -174,8 +174,8 @@ The desktop app is built separately, from `apps/desktop`; see
 | `TEAM_HUB_WEB_DIR` | `web/dist` | The built interface |
 | `TEAM_HUB_LANDING` | follows registration | When a visitor who is not signed in sees the page about team-hub at `/`, with the way to the sign-in, to the desktop app and, while anybody may register, to an account, and anybody its Polish version at `/pl/` ([`landing/`](landing/README.md)). Unset, that is only while anybody may register (`TEAM_HUB_REGISTRATION`, or the switch in Settings → Limits, without a restart); a private instance opens on its sign-in. `on` (or `true`, `1`, `yes`): always. `off` (or `false`, `0`, `no`): never. The server does not start with any other word. |
 | `TEAM_HUB_LANDING_DIR` | `landing` | Where that page is |
-| `TEAM_HUB_LEGAL_DIR` | none | A folder with your own `terms.html` and `privacy.html`, and `pl/terms.html` and `pl/privacy.html` in Polish; in a container, `-v ./legal:/legal:ro -e TEAM_HUB_LEGAL_DIR=/legal`. Each may be missing: a text in one language is shown in both, and one that is not there has no address and no link. They are served at `/terms`, `/privacy`, `/pl/terms` and `/pl/privacy`, linked from the signed-out screens and from Settings, and whoever makes an account accepts the terms (see [Signing up](#signing-up)). They are whole pages of HTML in UTF-8, served as they are under a policy that lets a browser run no inline script, use no inline style and load nothing from another address. The folder may bring one stylesheet, `style.css`: link it as `/legal-assets/style.css`, and write pages that read well without it. The server reads the folder once, when it starts: restart it to show a changed text. It does not start when the folder is missing or has none of the texts, or when one of them cannot be read, such as a symbolic link that leads out of the mounted folder. |
-| `TEAM_HUB_CONTACT` | none | Where people write to you: an e-mail address, or the `https://` address of a page; the server does not start with anything else. It is linked beside those texts, and shown to an organization's owners beside their storage quota. Everybody who opens the address of the instance can read it. |
+| `TEAM_HUB_LEGAL_DIR` | none | A folder with your own `terms.html` and `privacy.html`, and `pl/terms.html` and `pl/privacy.html` in Polish; in a container, `-v ./legal:/legal:ro -e TEAM_HUB_LEGAL_DIR=/legal`. Each may be missing: a text in one language is shown in both, and one that is not there has no address and no link. They are served at `/terms`, `/privacy`, `/pl/terms` and `/pl/privacy`, linked from the signed-out screens and from Settings, the privacy policy from mailed invitations too, and whoever makes an account accepts the terms (see [Signing up](#signing-up)). They are whole pages of HTML in UTF-8, served as they are under a policy that lets a browser run no inline script, use no inline style and load nothing from another address. The folder may bring one stylesheet, `style.css`: link it as `/legal-assets/style.css`, and write pages that read well without it. The server reads the folder once, when it starts: restart it to show a changed text. It does not start when the folder is missing or has none of the texts, or when one of them cannot be read, such as a symbolic link that leads out of the mounted folder. |
+| `TEAM_HUB_CONTACT` | none | Where people write to you: an e-mail address, or the `https://` address of a page; the server does not start with anything else. It is linked beside those texts, shown to an organization's owners beside their storage quota, and named in mail about a suspension. Everybody who opens the address of the instance can read it. |
 | `TEAM_HUB_SECRET_KEY` | generated into the data directory | 64 hex characters; encrypts stored integration tokens |
 | `TEAM_HUB_SETUP_TOKEN` | none | When set, creating the first account asks for it. Set it wherever the address is reachable by others before you have set the instance up. |
 | `TEAM_HUB_REGISTRATION` | `off` | `on` lets anybody who has the address create an account of their own from `/register` (at most 5 an hour from one address), and found an organization of their own (one per account, at most 3 a day from one address). A new account belongs to no organization: it founds one, as its owner, or asks to join one with its code, and sees nothing of any organization until it is in one. See [Signing up](#signing-up). |
@@ -217,8 +217,9 @@ connect it to a service, add a volume mounted at `/data`, a public domain, the v
 
 ### E-mail
 
-TeamHub mails invitations, links to set a password or to confirm an address, and notifications. The
-instance's administrator sets that up in **Settings → E-mail**, without a restart, in one of two ways:
+TeamHub mails invitations, links to set a password or to confirm an address, the reason of a
+suspension, and notifications. The instance's administrator sets that up in **Settings → E-mail**,
+without a restart, in one of two ways:
 
 - **Resend** fits when you have an account at [Resend](https://resend.com) with your domain verified
   there. Enter the sender, an address in that domain, and an API key; one that may only send is enough.
@@ -460,20 +461,22 @@ is.
 The instance's administrator sees every organization under Settings → Organizations: its name, when
 it was made, how many people it has, what its files take, and the names and e-mail addresses of its
 owners, but no other person in it, nor its issues and pages. There they suspend an organization, with
-a reason its people read, and restore it. While it is suspended its data can only be read: nothing
-runs for it, its runners and syncs stop, and nobody joins it; each person still changes their own
-account and leaves, and its owners still download an archive of its data and may delete it. That does
-not close anybody's account: a founder can delete the suspended organization and, once it is gone,
-found another while registration is open. The first organization of the instance is never suspended.
+a reason its people read and its owners are mailed, and restore it. While it is suspended its data
+can only be read: nothing runs for it, its runners and syncs stop, and nobody joins it; each person
+still changes their own account and leaves, and its owners still download an archive of its data and
+may delete it. That does not close anybody's account: a founder can delete the suspended organization
+and, once it is gone, found another while registration is open. The first organization of the
+instance is never suspended.
 
 On the same tab the administrator suspends an account, found by its exact address, and restores it.
 Of somebody who owns an organization they see the name and what they own; of anybody else only that
 the account exists, since when, and in how many organizations it is. A suspended person is signed out
 everywhere at once and does not sign in, by a link to set a password neither; their API tokens,
 connected apps and runners stop, and their queued agent runs and test jobs wait. Restored, all of that
-works again, but they sign in anew. Their organizations see on People and in the audit log that the
-administrator suspended them, not why, and an organization left without an owner who can sign in stays
-so until then. The administrator suspends neither themselves nor another administrator.
+works again, but they sign in anew. Where the instance sends e-mail, the reason goes to the account's
+address. Their organizations see on People and in the audit log that the administrator suspended them,
+not why, and an organization left without an owner who can sign in stays so until then. The
+administrator suspends neither themselves nor another administrator.
 
 Anybody deletes their own account, on this instance as on any other: at the end of Settings →
 Profile, or on the page of an account in no organization, with their password. It goes at once and
@@ -507,9 +510,10 @@ where they kept Confluence's version, and in the report of an import from Jira. 
 those that are not written to. Of an account deleted while it is suspended the server keeps a digest
 of the address, made with the instance's key, so that nobody makes a new account with it:
 registering with it is refused as for an address in use, and where the instance sends e-mail,
-nothing is sent. An owner may still invite the address, which makes a suspended account; the
-administrator who restores that one opens the address again. What people and agents wrote, a name in
-a comment say, and what came from Jira, Confluence and GitHub is the organizations' and stays.
+nothing is sent. An owner may still invite the address, which makes a suspended account, and the address
+is mailed why; the administrator who restores that one opens the address again. What people and
+agents wrote, a name in a comment say, and what came from Jira, Confluence and GitHub is the
+organizations' and stays.
 
 Issue keys are unique only within an organization, so links that leave the application (mail,
 an agent's answer, a copied link) name the organization: `/issue/WEB-12?org=2`. Opened by an

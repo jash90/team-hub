@@ -37,14 +37,17 @@ is told from a server built from source in the middle of December 2026.
 - **A private instance opens on its sign-in.** The page that presents TeamHub to strangers shows only
   while anybody may register, unless you say otherwise.
 - **Your own terms, privacy policy and contact.** Give the server a folder with your texts, and they are
-  linked from the sign-in and from Settings; whoever makes an account then accepts the terms.
+  linked from the sign-in and from Settings; whoever makes an account then accepts the terms. Mailed
+  invitations link the privacy policy.
 - **A forgotten password** no longer needs you: the sign-in page mails a link to the address of the
   account. On an instance that sends no mail it names the command to run, `team-hub reset-password`.
 - **Suspending an organization.** Settings → Organizations lists every organization with its owners and
   the space its files take. There you suspend one, with a reason its people read, and restore it. While
-  it is suspended its data can only be read.
+  it is suspended its data can only be read. Its owners are mailed the reason.
 - **Suspending an account.** On the same tab you find an account by its exact address, suspend it and
   restore it. The person is signed out at once, and their API tokens, connected apps and runners stop.
+  They are mailed the reason you type, so write it for them; their organizations see only that the account
+  is suspended.
 - **Deleting your own account**, at the end of Settings → Profile. It goes at once, with the organizations
   nobody else can sign in to; what the person did in the others stays there, signed "Deleted account". The
   last owner of an organization with other people and the last administrator are told whom to hand it to

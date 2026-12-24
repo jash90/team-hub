@@ -454,6 +454,38 @@ fn mailed_token(resend: &Resend) -> String {
     text.split("https://hub.example/invite#").nth(1).unwrap().lines().next().unwrap().to_string()
 }
 
+/// Whoever is invited did not type their address here themselves, so the letter links the policy that
+/// says what becomes of it, in the letter's language (TEAM-199); without a policy it links none.
+#[tokio::test]
+async fn an_invitation_links_the_privacy_policy_when_there_is_one() {
+    let (with_terms, resend) = with_terms();
+    let without = Config { legal: LegalTexts::read(&folder(&[ALL[0], ALL[2]])).unwrap(), ..with_terms.clone() };
+
+    for (config, policy) in [(with_terms, true), (without, false)] {
+        let (app, router) = start(Config { data_dir: directory(), ..config });
+        let mut admin = Client::new(router);
+        admin.setup(false).await;
+        // Switched off in the organization, so that its owner may invite them back.
+        let (_, kim_id) = admin.member("Kim Member", "kim@newco.dev").await;
+        app.db.write(|tx| Ok(tx.execute("UPDATE org_member SET active = 0 WHERE user_id = ?1", [kim_id])?)).unwrap();
+        set_up_mail(&mut admin).await;
+
+        for (language, link) in [("pl", "Polityka prywatności: https://hub.example/pl/privacy\n"), ("en", "Privacy policy: https://hub.example/privacy\n")] {
+            for (path, body) in [
+                ("/api/invitations".to_string(), json!({ "name": "Nina Newcomer", "email": "nina@newco.dev", "language": language })),
+                (format!("/api/users/{kim_id}/invitation"), json!({ "email": "kim@newco.dev", "language": language })),
+            ] {
+                admin.post(&path, body).await;
+                let letter = resend.last();
+                let address = link.split(": ").nth(1).unwrap().trim();
+                assert_eq!(letter["text"].as_str().unwrap().contains(link), policy, "{path}: {letter}");
+                assert_eq!(letter["html"].as_str().unwrap().contains(&format!("href=\"{address}\"")), policy, "{path}: {letter}");
+                assert_eq!(letter.to_string().contains("/privacy"), policy, "{path}: {letter}");
+            }
+        }
+    }
+}
+
 /// An invitation that sets a password is how somebody without an account gets one, so it takes the
 /// terms too; answering one with an account that signs in already, and setting a new password, do
 /// not.
