@@ -43,6 +43,10 @@ use crate::store::{self, Store, ThreadSeed};
 use crate::threads::{Host, Runtime, RuntimeConfig, Unattended};
 
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
+/// The server says something on the live stream every 15 seconds, news or not. Three times that in
+/// silence means the connection is gone without the system having noticed: the computer slept or
+/// changed networks, or a proxy dropped it.
+const STREAM_SILENCE: Duration = Duration::from_secs(45);
 const MAX_CLAIMS_PER_TICK: usize = 20;
 const MAX_SUBTASKS: usize = 20;
 const RECORDED: &str = "A person will decide; do not wait for the decision.";
@@ -67,6 +71,9 @@ pub struct OpenOptions {
     pub stop_grace: Duration,
     /// How often the runner looks at the server when nothing wakes it.
     pub poll_every: Duration,
+    /// How long the live stream may bring nothing before it is taken for dead and opened again
+    /// (`STREAM_SILENCE`).
+    pub stream_silence: Duration,
     /// None: ask the operating system.
     pub sandbox: Option<SandboxState>,
     /// Whether GitHub's `gh` command is used to open pull requests. None: when it is installed.
@@ -96,6 +103,7 @@ impl OpenOptions {
             sidecar_script: None,
             stop_grace: Duration::from_secs(5),
             poll_every: Duration::from_secs(5),
+            stream_silence: STREAM_SILENCE,
             sandbox: None,
             github_cli: None,
             headless: None,
@@ -3434,6 +3442,7 @@ fn url_encode(text: &str) -> String {
 pub struct Desktop {
     core: Arc<Core>,
     poll_every: Duration,
+    stream_silence: Duration,
     job_options: Arc<JobOptions>,
     jobs_stop: Arc<watch::Sender<bool>>,
 }
@@ -3585,7 +3594,7 @@ impl Desktop {
 
         let (jobs_stop, _) = watch::channel(false);
 
-        Ok(Self { core, poll_every: options.poll_every, job_options: Arc::new(job_options), jobs_stop: Arc::new(jobs_stop) })
+        Ok(Self { core, poll_every: options.poll_every, stream_silence: options.stream_silence, job_options: Arc::new(job_options), jobs_stop: Arc::new(jobs_stop) })
     }
 
     /// What carries out test jobs on this computer (docs/runners.md): the executor of the
@@ -3696,12 +3705,13 @@ impl Desktop {
         });
 
         let core = Arc::clone(&self.core);
+        let silence = self.stream_silence;
 
         std::thread::spawn(move || {
             let mut pause = Duration::from_secs(2);
 
             while !core.closing.load(Ordering::SeqCst) {
-                let outcome = core.client().and_then(|client| client.stream(&core.closing, |event| core.on_live(&event)));
+                let outcome = core.client().and_then(|client| client.stream(&core.closing, silence, |event| core.on_live(&event)));
 
                 // A stream that ended cleanly reconnects soon; a failing one backs off.
                 pause = if outcome.is_ok() { Duration::from_secs(2) } else { (pause * 2).min(Duration::from_secs(30)) };
