@@ -78,10 +78,13 @@ function polishForm(count: number, forms: [string, string, string]): string {
   return last >= 2 && last <= 4 && (lastTwo < 12 || lastTwo > 14) ? forms[1] : forms[2];
 }
 
-/** "1 issue", "5 issues"; in Polish "1 zadanie", "2 zadania", "5 zadań". */
-export function countOf(count: number, one: string, many: string): string {
+/**
+ * "1 issue", "5 issues"; in Polish "1 zadanie", "2 zadania", "5 zadań". `key` names the Polish forms
+ * where the English word has another meaning than the one they are kept under.
+ */
+export function countOf(count: number, one: string, many: string, key = one): string {
   if (language === 'pl') {
-    const forms = plPlurals[one];
+    const forms = plPlurals[key];
 
     if (forms) {
       return `${count} ${polishForm(count, forms)}`;

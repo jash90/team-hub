@@ -2965,12 +2965,12 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
 }
 
 .e2e-finding-head > button,
-.e2e-finding-issue {
+.e2e-finding-filed {
   margin-left: auto;
 }
 
 /* The issue a finding was filed as (TEAM-28 follow-up), where "Create issue" was. */
-.e2e-finding-issue {
+.e2e-finding-filed {
   display: inline-flex;
   align-items: center;
   gap: 6px;
