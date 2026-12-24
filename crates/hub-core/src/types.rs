@@ -700,6 +700,11 @@ pub struct InvitationOffer {
     /// Never when `yours`. Absent from the answer of an older server.
     #[serde(default)]
     pub handed_over: bool,
+    /// Answering takes accepting the terms, on an instance that has any: it gives somebody an
+    /// account, or the password of one on which somebody else may have accepted them. Absent from the
+    /// answer of an older server.
+    #[serde(default)]
+    pub asks_terms: bool,
 }
 
 fn yes() -> bool {

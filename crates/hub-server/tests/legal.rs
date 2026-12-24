@@ -563,6 +563,75 @@ async fn an_invitation_takes_the_terms_only_when_it_gives_somebody_an_account() 
     assert_eq!(terms_of(&mut admin, "rita@newco.dev").await, registered);
 }
 
+/// A link to set a new password, asked for on the sign-in page: the letter goes out after the answer.
+async fn reset_token(router: &Router, resend: &Resend, email: &str) -> String {
+    let before = resend.count();
+    Client::new(router.clone()).post("/api/password-reset", json!({ "email": email, "language": "en" })).await;
+
+    for _ in 0..600 {
+        if resend.count() > before {
+            return mailed_token(resend);
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    panic!("no letter within 15 seconds");
+}
+
+/// Whoever registers with somebody else's address accepts nothing for its holder, who takes the account
+/// through a link mailed there: they are asked for the terms, and the record is of their own answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_holder_of_an_address_accepts_the_terms_a_stranger_accepted_on_it() {
+    const STRANGERS: &str = "2026-01-01T00:00:00.000Z";
+    let (config, resend) = with_terms();
+    let (app, router) = start(config);
+    let mut admin = Client::new(router.clone());
+    admin.setup(false).await;
+    set_up_mail(&mut admin).await;
+    let by_a_stranger = |email: &str| {
+        let at = "UPDATE terms_acceptance SET accepted_at = ?2 WHERE user_id = (SELECT id FROM user WHERE email = ?1)";
+        app.db.write(|tx| Ok(tx.execute("UPDATE user SET email_proven = 0 WHERE email = ?1", [email])? + tx.execute(at, [email, STRANGERS])?)).unwrap();
+    };
+
+    assert_eq!(register(&router, "203.0.113.60", "rita@newco.dev", Some(true)).await.status, StatusCode::OK);
+    by_a_stranger("rita@newco.dev");
+    let token = reset_token(&router, &resend, "rita@newco.dev").await;
+    let mut rita = Client::new(router.clone());
+    assert_eq!(rita.post("/api/invitations/offer", json!({ "token": token })).await["asksTerms"], true);
+
+    let (status, body) = answer_invitation(&mut rita, json!({ "token": token, "password": "even longer" })).await;
+    assert_eq!((status, &body["error"]["code"]), (StatusCode::BAD_REQUEST, &json!("terms_not_accepted")), "{body}");
+    assert_eq!(terms_of(&mut admin, "rita@newco.dev").await[0]["acceptedAt"], STRANGERS, "nothing changed yet");
+
+    let (status, body) = answer_invitation(&mut rita, json!({ "token": token, "password": "even longer", "acceptTerms": true })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let own = terms_of(&mut admin, "rita@newco.dev").await;
+    assert_eq!(own.len(), 1, "{own:?}");
+    assert_ne!(own[0]["acceptedAt"], STRANGERS);
+
+    // The address is proven now, so the next new password asks for nothing and leaves the record alone.
+    let token = reset_token(&router, &resend, "rita@newco.dev").await;
+    assert_eq!(rita.post("/api/invitations/offer", json!({ "token": token })).await["asksTerms"], false);
+    let (status, body) = answer_invitation(&mut rita, json!({ "token": token, "password": "longer still" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(terms_of(&mut admin, "rita@newco.dev").await, own);
+
+    // The same through an invitation that sets the password.
+    let invited = json!({ "name": "Nina Newcomer", "email": "nina@newco.dev" });
+    admin.post("/api/invitations", invited.clone()).await;
+    let answer = |token: String| json!({ "token": token, "password": "long enough", "acceptTerms": true });
+    let (_, body) = answer_invitation(&mut Client::new(router.clone()), answer(mailed_token(&resend))).await;
+    admin.delete(&format!("/api/users/{}/membership", body["user"]["id"])).await;
+    by_a_stranger("nina@newco.dev");
+    admin.post("/api/invitations", invited).await;
+    let (status, body) = answer_invitation(&mut Client::new(router.clone()), answer(mailed_token(&resend))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let own = terms_of(&mut admin, "nina@newco.dev").await;
+    assert_eq!(own.len(), 1, "{own:?}");
+    assert_ne!(own[0]["acceptedAt"], STRANGERS);
+}
+
 #[tokio::test]
 async fn registering_records_the_terms_and_the_time_and_an_address_that_is_taken_records_nothing() {
     for mail in [false, true] {

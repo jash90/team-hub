@@ -272,6 +272,16 @@ pub(crate) fn record_terms(app: &App, connection: &Connection, user_id: Id) -> A
     Ok(())
 }
 
+/// Whether `user_id` has a record of accepting the terms while nobody has shown that they read the
+/// mail of its address. Whoever takes the account through a link mailed there may not be who accepted
+/// them, so they are asked for the terms themselves, and the record is theirs from then on.
+pub fn accepted_unproven(connection: &Connection, user_id: Id) -> ApiResult<bool> {
+    let sql = "SELECT 1 FROM terms_acceptance a JOIN user u ON u.id = a.user_id WHERE u.id = ?1 AND u.email_proven = 0 LIMIT 1";
+    let found: Option<i64> = query_one(connection, sql, [user_id], |row| row.get(0))?;
+
+    Ok(found.is_some())
+}
+
 /// What somebody types to register.
 pub struct Registration {
     pub name: String,

@@ -344,7 +344,9 @@ account to accept them. The sign-up page has a checkbox for it, with a link to t
 every address and before the try is counted. An invitation that sets the password of an account
 takes the same (`POST /api/invitations/accept`), since that is how somebody invited gets theirs;
 whoever has an account already is asked nothing, and neither is somebody an owner made an account
-for with a typed password. The server records which version of the terms was accepted and when, and
+for with a typed password. One exception: while nobody has confirmed the address of an account, a
+stranger may have registered it, so whoever sets a new password through a link mailed there accepts
+the terms themselves, and their record replaces the one before. The server records which version of the terms was accepted and when, and
 keeps the text of that version, since the file may change: Settings → Organizations shows both by an
 account found by its address, or says there is no record, as for accounts made before the server kept
 one. A version is a digest of the texts in both languages, so changing either makes a new one; nobody

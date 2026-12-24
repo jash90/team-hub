@@ -567,8 +567,7 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
         <Field label={t('Password')} hint={t('At least 8 characters')}>
           <input className="input" type="password" autoFocus required minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" />
         </Field>
-        {/* Setting a new password makes no account: whoever has one is asked nothing. */}
-        {!reset && <AcceptTerms accepted={accepted} onChange={setAccepted} />}
+        {offer.asksTerms && <AcceptTerms accepted={accepted} onChange={setAccepted} />}
         <Button variant="primary" type="submit" disabled={busy}>
           {reset ? t('Set a new password') : t('Set a password and come in')}
         </Button>
