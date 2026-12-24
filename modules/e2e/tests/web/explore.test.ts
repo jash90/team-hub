@@ -584,6 +584,7 @@ test('a report cut to 2 MB says what it did not keep', () => {
   const said = (trimmed: { steps: number; findings: number }) =>
     render(h(ExplorationReportView, { report: { ...cut, trimmed }, run: { id: 9, explored: true, durationMs: 1000, costUsd: null } as Props['run'], results: [], project: project('viewer'), data: undefined, act: () => undefined }));
   assert.match(said({ steps: 3, findings: 0 }), /The report was over 2 MB, so the run did not keep 3 steps\./);
+  assert.match(said({ steps: 1, findings: 0 }), /the run did not keep 1 step\./);
   assert.match(said({ steps: 0, findings: 2 }), /The report was over 2 MB, so the run did not keep 2 of the least severe findings\./);
   assert.doesNotMatch(said({ steps: 3, findings: 0 }), /0 of the least severe/);
   assert.doesNotMatch(said({ steps: 0, findings: 2 }), /0 steps/);
@@ -792,6 +793,9 @@ test('a finding filed as an issue shows the issue and its status in place of the
   assert.match(editor, /Created <a[^>]*href="\/issue\/WEB-41"[^>]*>WEB-41<\/a>/);
   assert.match(editor, /href="\/issue\/WEB-42" class="issue-key issue-key-done"/);
   assert.match(editor, />To Do</);
+  // The label's class is not that of a kind of finding (`e2e-finding-issue`), whose card it would restyle (TEAM-193).
+  assert.match(editor, /<li class="e2e-finding e2e-finding-issue">/);
+  assert.doesNotMatch(editor, /<span class="e2e-finding-(?:issue|warning)"/);
   assert.match(editor, />Done</);
   // Only findings without an issue can be chosen, and "Create issues" files those.
   assert.equal(editor.match(/type="checkbox"/g)?.length, 4);

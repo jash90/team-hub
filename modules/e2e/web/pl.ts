@@ -467,8 +467,6 @@ export const polish: Record<string, string> = {
     'Żaden połączony runner biorący zadania z kolejki nie umie eksplorować aplikacji: potrafi to aktualna aplikacja desktopowa albo runner. Eksploracja poczeka, aż taki się połączy.',
   'The agent clicks freely and can change data: explore a test or staging copy, not production. The video is not masked.':
     'Agent klika swobodnie i może zmieniać dane: eksploruj kopię testową albo stagingową, nie produkcję. Nagranie wideo nie jest maskowane.',
-  '{count} issues': 'błędy: {count}',
-  '{count} warnings': 'uwagi: {count}',
   'nothing found': 'nic nie znaleziono',
   '{count} steps': 'kroki: {count}',
   'The agent covered the goal.': 'Agent zrealizował cel.',
@@ -500,9 +498,9 @@ export const polish: Record<string, string> = {
   'Steps to reproduce': 'Kroki do odtworzenia',
   steps: 'kroki',
   time: 'czas',
-  'The report was over 2 MB, so the run did not keep {steps} steps and {findings} of the least severe findings.':
-    'Raport miał ponad 2 MB, więc przebieg nie zachował kroków ({steps}) ani najmniej poważnych znalezisk ({findings}).',
-  'The report was over 2 MB, so the run did not keep {steps} steps.': 'Raport miał ponad 2 MB, więc przebieg nie zachował kroków ({steps}).',
+  'The report was over 2 MB, so the run did not keep {steps} and {findings} of the least severe findings.':
+    'Raport miał ponad 2 MB, więc w przebiegu pominięto {steps} oraz najmniej poważne znaleziska ({findings}).',
+  'The report was over 2 MB, so the run did not keep {steps}.': 'Raport miał ponad 2 MB, więc w przebiegu pominięto {steps}.',
   'The report was over 2 MB, so the run did not keep {findings} of the least severe findings.':
     'Raport miał ponad 2 MB, więc przebieg nie zachował najmniej poważnych znalezisk ({findings}).',
   'Steps of the exploration': 'Kroki eksploracji',

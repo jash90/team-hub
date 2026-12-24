@@ -1485,7 +1485,7 @@ export const pl: Record<string, string> = {
     'Znikną wszystkie projekty, zadania, strony, przebiegi testów i agentów, pliki, ustawienia i klucze organizacji, a jej połączenia z GitHubem i Atlassianem zostaną tu zapomniane. W GitHubie, Jirze ani Confluence nic nie zostanie usunięte. Przez tydzień wszyscy mogą ją jeszcze przeglądać, a każdy właściciel może ją zachować.',
 };
 
-/** Polish plural forms (one, few, many), keyed by the English singular. */
+/** Polish plural forms (one, few, many), keyed by the English singular, or by the `key` given to `countOf`. */
 export const plPlurals: Record<string, [string, string, string]> = {
   issue: ['zadanie', 'zadania', 'zadań'],
   epic: ['epik', 'epiki', 'epików'],
@@ -1496,4 +1496,7 @@ export const plPlurals: Record<string, [string, string, string]> = {
   task: ['czynność', 'czynności', 'czynności'],
   person: ['osoba', 'osoby', 'osób'],
   organization: ['organizacja', 'organizacje', 'organizacji'],
+  'issue (finding)': ['błąd', 'błędy', 'błędów'],
+  warning: ['uwaga', 'uwagi', 'uwag'],
+  step: ['krok', 'kroki', 'kroków'],
 };

@@ -18,7 +18,7 @@ import type { E2eSessionStep } from '@/bindings/E2eSessionStep.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { IssueKey } from '@/components/issue-bits.tsx';
 import { Button, Empty, ErrorNote, SkeletonRows, Tag, useBusy } from '@/components/ui.tsx';
-import { formatDateTime, t } from '@/i18n/index.ts';
+import { countOf, formatDateTime, t } from '@/i18n/index.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, type Remote } from '@/session.tsx';
 
@@ -62,8 +62,8 @@ function cost(usd: number): string {
 function FoundTags({ issues, warnings }: { issues: number; warnings: number }) {
   return (
     <>
-      {issues > 0 && <Tag tone="red">{t('{count} issues', { count: issues })}</Tag>}
-      {warnings > 0 && <Tag tone="amber">{t('{count} warnings', { count: warnings })}</Tag>}
+      {issues > 0 && <Tag tone="red">{countOf(issues, 'issue', 'issues', 'issue (finding)')}</Tag>}
+      {warnings > 0 && <Tag tone="amber">{countOf(warnings, 'warning', 'warnings')}</Tag>}
       {issues + warnings === 0 && <Tag tone="green">{t('nothing found')}</Tag>}
     </>
   );
@@ -146,7 +146,7 @@ export function FiledIssue({ issue }: { issue: E2eFindingIssue }) {
   const [before, after = ''] = t('Created {key}').split('{key}');
 
   return (
-    <span className="e2e-finding-issue" title={issue.summary}>
+    <span className="e2e-finding-filed" title={issue.summary}>
       {before}
       <IssueKey issue={issue} done={issue.category === 'done'} />
       {after}
@@ -258,11 +258,11 @@ export function recordingNote(recordings: Recording[]): string | null {
 /** What the run did not keep of a record over 2 MB, leaving out what it lost none of. */
 function trimmedText({ steps, findings }: { steps: number; findings: number }): string | null {
   if (steps > 0 && findings > 0) {
-    return t('The report was over 2 MB, so the run did not keep {steps} steps and {findings} of the least severe findings.', { steps, findings });
+    return t('The report was over 2 MB, so the run did not keep {steps} and {findings} of the least severe findings.', { steps: countOf(steps, 'step', 'steps'), findings });
   }
 
   if (steps > 0) {
-    return t('The report was over 2 MB, so the run did not keep {steps} steps.', { steps });
+    return t('The report was over 2 MB, so the run did not keep {steps}.', { steps: countOf(steps, 'step', 'steps') });
   }
 
   return findings > 0 ? t('The report was over 2 MB, so the run did not keep {findings} of the least severe findings.', { findings }) : null;
@@ -547,7 +547,7 @@ export function ExplorationRow({ item, projectKey }: { item: E2eExploration; pro
         {found && <span title={t('Repeated: an earlier exploration of the project reported it already (same title and path).')}>{t(found[0], found[1])}</span>}
       </span>
       <span className="muted e2e-explore-line">
-        {[formatDateTime(item.startedAt), ended, t('{count} steps', { count: item.steps }), item.durationMs !== null ? duration(item.durationMs) : null, item.costUsd !== null ? cost(item.costUsd) : null]
+        {[formatDateTime(item.startedAt), ended, countOf(item.steps, 'step', 'steps'), item.durationMs !== null ? duration(item.durationMs) : null, item.costUsd !== null ? cost(item.costUsd) : null]
           .filter(Boolean)
           .join(' · ')}
       </span>
