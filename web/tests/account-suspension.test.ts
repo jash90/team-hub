@@ -78,6 +78,12 @@ test('an administrator of the instance is not offered to be suspended, and the r
   assert.match(row({ operator: true }, 'pl'), /To konto administruje tą instancją, więc nie można go zawiesić/);
 });
 
+test('an address no mail goes to says so, for the letter about a suspension does not reach it', () => {
+  assert.match(row({ mailStopped: true }), /No mail goes to this address: it bounced or was reported as spam\. Tell this person about a suspension another way\./);
+  assert.match(row({ mailStopped: true, suspension }, 'pl'), /Na ten adres nie idą maile, bo się odbiły albo ktoś zgłosił je jako spam\. O zawieszeniu powiadom tę osobę w inny sposób\./);
+  assert.doesNotMatch(row({ mailStopped: false }), /No mail goes/);
+});
+
 test('suspending names only the organizations nobody else who can sign in owns', () => {
   const left = shown(h(LeftWithoutOwner, { owned }));
   assert.match(left, /Organizations left without an owner who can sign in: Other company\. Their members keep working/);

@@ -856,9 +856,16 @@ fn about_suspension(app: &App, connection: &Connection, queued: &Queued, email: 
         Some(org_id) => (words.organization_suspended(&name, &since, &reason), format!("{base}/settings/organization?org={org_id}")),
         None => (words.account_suspended(&name, &since, &reason), format!("{base}/login")),
     };
-    lines.push(words.ask_for_a_review(app.config.contact.as_deref()));
+    let contact = app.config.contact.as_deref();
+    lines.push(words.ask_for_a_review(contact));
+    let mut message = invitations::compose(&email, subject, words.hello().to_string(), lines, button, ending.to_string(), &link);
 
-    Ok(Ok(invitations::compose(&email, subject, words.hello().to_string(), lines, button, ending.to_string(), &link)))
+    // A header takes ASCII alone, and nobody replies to a page.
+    if let Some(mailbox) = contact.filter(|contact| contact.is_ascii() && !contact.starts_with("https://")) {
+        message.headers.push((mail::REPLY_TO.to_string(), mailbox.to_string()));
+    }
+
+    Ok(Ok(message))
 }
 
 /// What a person heard of since `since`, in the kinds they want in the daily summary, by issue:
@@ -1256,8 +1263,8 @@ impl Words {
         }
     }
 
-    /// How to have a suspension looked at again. Whether anybody reads the address mail comes from is
-    /// not known, so it never says to reply.
+    /// How to have a suspension looked at again. It never says to reply: a reply reaches somebody only
+    /// where the contact is a mailbox (`about_suspension`).
     fn ask_for_a_review(&self, contact: Option<&str>) -> String {
         match (self.polish, contact) {
             (true, Some(contact)) => format!("Żeby zapytać o tę decyzję albo poprosić o jej ponowne sprawdzenie, napisz do administratora: {contact}"),

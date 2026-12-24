@@ -136,10 +136,11 @@ pub fn organizations(connection: &Connection, app: &App) -> ApiResult<Vec<Instan
         .map(|organization| {
             let owners = query_all(
                 connection,
-                "SELECT u.id, u.name, u.email FROM org_member m JOIN user u ON u.id = m.user_id
+                "SELECT u.id, u.name, u.email, EXISTS (SELECT 1 FROM mail_suppression s WHERE s.email = u.email)
+                 FROM org_member m JOIN user u ON u.id = m.user_id
                  WHERE m.org_id = ?1 AND m.role = 'owner' AND m.active = 1 ORDER BY u.name COLLATE NOCASE, u.id",
                 [organization.id],
-                |row| Ok(InstanceOrgOwner { id: row.get(0)?, name: row.get(1)?, email: row.get(2)? }),
+                |row| Ok(InstanceOrgOwner { id: row.get(0)?, name: row.get(1)?, email: row.get(2)?, mail_stopped: row.get(3)? }),
             )?;
 
             Ok(InstanceOrganization {

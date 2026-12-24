@@ -144,6 +144,7 @@ async fn the_person_of_a_suspended_account_is_mailed_the_reason_and_nobody_else_
     has(&mail, "text", &["suspended the account with the address mia@other.dev", &since, &format!("Reason: {REASON}"), "write to the administrator of this TeamHub.", "https://hub.example/login\n"]);
     has(&mail, "html", &[&format!("<p style=\"white-space:pre-wrap\">Reason: {REASON_IN_HTML}</p>")]);
     assert!(mail["headers"]["List-Unsubscribe"].is_null(), "nobody chooses this mail off");
+    assert!(mail["reply_to"].is_null(), "no contact, nobody known to read a reply");
     assert!(s.mails().is_empty(), "once");
 
     // The organization knows that she is suspended; the reason is in nothing it can read, nor in the queue.
@@ -165,6 +166,8 @@ async fn the_mail_about_an_account_is_in_polish_for_whoever_reads_polish_and_nam
     let since = since(&s, "user");
     assert_eq!(mail["subject"], "Twoje konto w TeamHub zostało zawieszone");
     has(&mail, "text", &["zawiesił konto z adresem olga@other.dev", &since, &format!("Powód: {REASON}"), "napisz do administratora: kontakt@hub.dev"]);
+    assert_eq!(mail["reply_to"], "kontakt@hub.dev", "a reply reaches whoever decided");
+    assert!(mail["headers"].is_null(), "{mail}");
     has(&mail, "html", &[REASON_IN_HTML]);
 }
 
@@ -188,6 +191,7 @@ async fn the_owners_of_a_suspended_organization_are_mailed_the_reason_each_in_th
     let polish = &mails[0].1;
     assert_eq!(polish["subject"], "Organizacja „Other company” w TeamHub została zawieszona");
     has(polish, "text", &["zawiesił organizację „Other company”", &since, &format!("Powód: {REASON}"), "https://hub.dev/contact", "https://hub.example/settings/organization?org=2\n"]);
+    assert!(polish["reply_to"].is_null(), "nobody replies to a page");
     has(polish, "html", &[REASON_IN_HTML]);
     let english = &mails[1].1;
     assert_eq!(english["subject"], "The organization \u{201c}Other company\u{201d} on TeamHub is suspended");
@@ -259,10 +263,17 @@ async fn no_mail_goes_once_the_suspension_is_over_and_one_goes_about_the_next() 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_address_that_takes_no_mail_gets_none() {
     let mut s = scene().await;
-    s.exec("INSERT INTO mail_suppression (email, reason, at) VALUES ('mia@other.dev', 'bounced', '2026-01-01')");
+    s.exec("INSERT INTO mail_suppression (email, reason, at) VALUES ('mia@other.dev', 'bounced', '2026-01-01'), ('olga@other.dev', 'complained', '2026-01-01')");
     s.suspend("mia@other.dev").await;
     assert!(s.mails().is_empty());
     assert_eq!(s.given_up(), "Mail to this address bounced or was reported as spam");
+
+    // The administrator sees whom no mail tells: they have to be told another way.
+    let accounts = s.admin.get("/api/admin/accounts/suspended").await;
+    assert_eq!((accounts[0]["email"].as_str(), accounts[0]["mailStopped"].as_bool()), (Some("mia@other.dev"), Some(true)), "{accounts}");
+    let organizations = s.admin.get("/api/admin/organizations").await;
+    let owners: Vec<_> = organizations.as_array().unwrap().iter().flat_map(|org| org["owners"].as_array().unwrap()).map(|owner| (owner["email"].as_str().unwrap(), owner["mailStopped"].as_bool().unwrap())).collect();
+    assert!(owners.contains(&("olga@other.dev", true)) && owners.iter().filter(|(_, stopped)| *stopped).count() == 1, "{owners:?}");
 
     let (_, kim_id) = s.olga.member("Kim Imported", "kim@jira.invalid").await;
     join_org(&s.app, 1, kim_id);

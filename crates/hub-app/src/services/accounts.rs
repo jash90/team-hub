@@ -141,7 +141,8 @@ pub fn suspended(app: &App, connection: &Connection) -> ApiResult<Vec<InstanceAc
 /// The accounts `u` that `condition` picks, as the administrator sees them; never a deleted one.
 fn accounts(app: &App, connection: &Connection, condition: &str, params: impl rusqlite::Params) -> ApiResult<Vec<InstanceAccount>> {
     let sql = format!(
-        "SELECT u.id, u.email, u.name, u.created_at, (SELECT count(*) FROM org_member m WHERE m.user_id = u.id), u.role = 'admin', u.active, u.suspended_at, u.suspension_reason
+        "SELECT u.id, u.email, u.name, u.created_at, (SELECT count(*) FROM org_member m WHERE m.user_id = u.id), u.role = 'admin', u.active, u.suspended_at, u.suspension_reason,
+                EXISTS (SELECT 1 FROM mail_suppression s WHERE s.email = u.email)
          FROM user u WHERE u.deleted_at IS NULL AND {condition}"
     );
     let found = query_all(connection, &sql, params, |row| {
@@ -159,6 +160,7 @@ fn accounts(app: &App, connection: &Connection, condition: &str, params: impl ru
             organizations: row.get(4)?,
             owned: Vec::new(),
             operator: row.get(5)?,
+            mail_stopped: row.get(9)?,
             suspension: (!active).then_some(suspension),
             deletion: None,
         })
