@@ -18,8 +18,8 @@ use serde_json::{json, Value};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
-const REASON: &str = "Invitations <b>sent</b> to \"strangers\"";
-const REASON_IN_HTML: &str = "Invitations &lt;b&gt;sent&lt;/b&gt; to &quot;strangers&quot;";
+const REASON: &str = "Invitations <b>sent</b> to \"strangers\"\nTwice";
+const REASON_IN_HTML: &str = "Invitations &lt;b&gt;sent&lt;/b&gt; to &quot;strangers&quot;\nTwice";
 const WAITING: &str = "SELECT count(*) FROM mail_outbox WHERE kind IN ('account_suspended', 'org_suspended')";
 
 /// Organization 1, the administrator's, and organization 2, "Other company": its owner Olga, who reads
@@ -142,7 +142,7 @@ async fn the_person_of_a_suspended_account_is_mailed_the_reason_and_nobody_else_
     let since = since(&s, "user");
     assert_eq!(mail["subject"], "Your TeamHub account is suspended");
     has(&mail, "text", &["suspended the account with the address mia@other.dev", &since, &format!("Reason: {REASON}"), "write to the administrator of this TeamHub.", "https://hub.example/login\n"]);
-    has(&mail, "html", &[REASON_IN_HTML]);
+    has(&mail, "html", &[&format!("<p style=\"white-space:pre-wrap\">Reason: {REASON_IN_HTML}</p>")]);
     assert!(mail["headers"]["List-Unsubscribe"].is_null(), "nobody chooses this mail off");
     assert!(s.mails().is_empty(), "once");
 
