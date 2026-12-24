@@ -326,7 +326,7 @@ export function TimelineView() {
         <div>
           <h1>{t('Timeline')}</h1>
           <p className="muted">
-            {data?.canEdit ? t('Epics from their start date to their due date. Drag a bar to move it, drag an end to change one date.') : t('Epics from their start date to their due date.')}
+            {data?.canEdit ? t('Epics from their start date to their due date. Drag a bar with the mouse to move it, drag an end to change one date, or set the dates in the menu of a row.') : t('Epics from their start date to their due date.')}
           </p>
         </div>
       </header>

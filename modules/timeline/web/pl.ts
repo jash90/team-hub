@@ -2,7 +2,7 @@
 export const polish: Record<string, string> = {
   Timeline: 'Oś czasu',
   'Open the timeline': 'Otwórz oś czasu',
-  'Epics from their start date to their due date. Drag a bar to move it, drag an end to change one date.': 'Epiki od daty rozpoczęcia do terminu. Przeciągnij pasek, żeby go przesunąć, albo jego koniec, żeby zmienić jedną datę.',
+  'Epics from their start date to their due date. Drag a bar with the mouse to move it, drag an end to change one date, or set the dates in the menu of a row.': 'Epiki od daty rozpoczęcia do terminu. Przeciągnij pasek myszą, żeby go przesunąć, albo jego koniec, żeby zmienić jedną datę. Daty ustawisz też w menu wiersza.',
   'Epics from their start date to their due date.': 'Epiki od daty rozpoczęcia do terminu.',
 
   // the axis

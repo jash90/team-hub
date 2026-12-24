@@ -216,7 +216,8 @@ function ShapedBar({ name, settled, geometry, progress, thin, onChange }: BarPro
   const daysAt = (event: PointerEvent, from: Drag) => Math.round((event.clientX - from.x) / geometry.dayWidth);
 
   function grab(event: PointerEvent<HTMLDivElement>): void {
-    if (!draggable || event.button !== 0) {
+    // A finger or a pen scrolls the chart: a swipe over a bar must not save other dates. The row's menu changes them.
+    if (!draggable || event.button !== 0 || event.pointerType !== 'mouse') {
       return;
     }
 

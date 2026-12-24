@@ -27,6 +27,25 @@ describe('Issues', { session: 'admin' }, () => {
     await expect(screen.getByText(summary)).toHaveCount(0);
   });
 
+  test('what was typed for a new issue survives leaving the form, until it is cancelled', async ({ app, screen }) => {
+    await app.open('/p/WEB/backlog');
+    const create = screen.getByRole('banner').getByRole('button', 'Create');
+    const form = screen.getByRole('dialog', 'Create issue');
+    const summary = form.getByRole('textbox', 'Summary');
+
+    await create.tap();
+    await summary.fill('Typed and left');
+    await form.getByRole('button', 'Close').tap();
+    await expect(form).toBeHidden();
+
+    await create.tap();
+    await expect(summary).toHaveValue('Typed and left');
+    await form.getByRole('button', 'Cancel').tap();
+
+    await create.tap();
+    await expect(summary).toHaveValue('');
+  });
+
   test('WEB-16 an issue moves to In Progress and back to To Do', async ({ app, screen }) => {
     await app.open('/issue/WEB-16');
     const status = screen.getByRole('button', 'Status');

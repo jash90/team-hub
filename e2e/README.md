@@ -11,7 +11,7 @@ into that instance, where the *Tests* page of the WEB project shows it.
 | `tests/board.e2e.ts` | the board shows the active sprint; a card opens its issue (`WEB-9`) |
 | `tests/backlog-table.e2e.ts` | the backlog opens as a table with the Epics panel beside it: how many issues are ready to start, a filter for those without an estimate, and an estimate set in the cell, after which the issue leaves the filter (`WEB-22`) |
 | `tests/epics.e2e.ts` | the Epics page: an epic's progress, its issues when opened, and the epic itself beside the list (`WEB-1`); the backlog's Epics panel narrows the backlog to one epic and shows everything again in one click (`WEB-2`) |
-| `tests/issues.e2e.ts` | creating an issue (and deleting it again); moving an issue's status (`WEB-16`) |
+| `tests/issues.e2e.ts` | creating an issue (and deleting it again); what was typed stays when the form is left, and goes with *Cancel*; moving an issue's status (`WEB-16`) |
 | `tests/search.e2e.ts` | a query finds the finished bugs (`WEB-11`); a broken query explains itself |
 | `tests/knowledge-base.e2e.ts` | a knowledge base page opens; skipped when the instance has no `wiki` module |
 | `tests/intake.e2e.ts` | a description handed to the agent becomes an epic with its issues, changed before they are made; one the tracker already covers names the issue (`WEB-2`) and can be handed over again |

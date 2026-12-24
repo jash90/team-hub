@@ -523,7 +523,6 @@
 
 .timeline-bar-draggable {
   cursor: grab;
-  touch-action: pan-y;
 }
 
 .timeline-bar-dragging {
