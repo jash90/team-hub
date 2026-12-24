@@ -1315,6 +1315,7 @@ pub fn accept(
 
             signup::check_terms(tx.app(), accepts_terms)?;
             set_password(tx, Some(org_id), user_id, &email, password, mailed)?;
+            signup::record_terms(tx.app(), tx, user_id)?;
             join(tx, org_id, user_id, role)?;
 
             Ok(Accepted::SignedIn(user_id, auth::create_session_in(tx, user_id, org_id)?))

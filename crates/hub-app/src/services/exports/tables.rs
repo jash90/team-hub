@@ -148,6 +148,8 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
             "signup_join_code",
             "the code of the organization a newcomer asked to join while registering: their account's until their address is confirmed, and the organization's credential",
         ),
+        OrgTable::left("terms_acceptance", "which terms of the instance each person accepted, and when: their account's, not the organization's"),
+        OrgTable::left("terms_text", "the texts of the instance's terms that people accepted"),
         OrgTable::left("password_link", "links that set a new password: credentials of an account"),
         OrgTable::left("address_link", "links that confirm an address: credentials of an account"),
         OrgTable::left("atlassian_oauth_state", "trips to Atlassian under way: credentials"),

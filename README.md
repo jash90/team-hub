@@ -344,8 +344,11 @@ account to accept them. The sign-up page has a checkbox for it, with a link to t
 every address and before the try is counted. An invitation that sets the password of an account
 takes the same (`POST /api/invitations/accept`), since that is how somebody invited gets theirs;
 whoever has an account already is asked nothing, and neither is somebody an owner made an account
-for with a typed password. The server does not record the acceptance, so keep the earlier versions
-of your terms yourself. The privacy policy is only linked.
+for with a typed password. The server records which version of the terms was accepted and when, and
+keeps the text of that version, since the file may change: Settings → Organizations shows both by an
+account found by its address, or says there is no record, as for accounts made before the server kept
+one. A version is a digest of the texts in both languages, so changing either makes a new one; nobody
+is asked again. The record goes with the account when it is deleted. The privacy policy is only linked.
 
 Somebody who opens an organization's link (`/join#<code>`) without an account creates one on that
 page, and the request to join goes out by itself once the account may ask: at once without e-mail,
@@ -479,8 +482,8 @@ instance is never suspended.
 
 On the same tab the administrator suspends an account, found by its exact address, and restores it.
 Of somebody who owns an organization they see the name and what they own; of anybody else only that
-the account exists, since when, and in how many organizations it is. A suspended person is signed out
-everywhere at once and does not sign in, by a link to set a password neither; their API tokens,
+the account exists, since when, in how many organizations it is, and which terms it accepted and when.
+A suspended person is signed out everywhere at once and does not sign in, by a link to set a password neither; their API tokens,
 connected apps and runners stop, and their queued agent runs and test jobs wait. Restored, all of that
 works again, but they sign in anew. Where the instance sends e-mail, the reason goes to the account's
 address. Their organizations see on People and in the audit log that the administrator suspended them,
@@ -500,7 +503,8 @@ nobody brings it back. The dialog says first what becomes of each of their organ
   organization cannot go just now: while an import runs, say.
 
 What was theirs alone goes: the password, sessions, tokens, connected apps, runners, keys, the
-GitHub account they linked, and their own access to Atlassian, so that an organization reached
+GitHub account they linked, the record of the terms they accepted,
+and their own access to Atlassian, so that an organization reached
 through it, one they have left too, stops reading and writing Jira and Confluence until an owner
 connects it again. An API token for Jira or Confluence is theirs when it was entered beside the address
 their account has now; one entered beside an address they had before stays until an owner removes it, and

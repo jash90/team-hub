@@ -37,8 +37,10 @@ is told from a server built from source in the middle of December 2026.
 - **A private instance opens on its sign-in.** The page that presents TeamHub to strangers shows only
   while anybody may register, unless you say otherwise.
 - **Your own terms, privacy policy and contact.** Give the server a folder with your texts, and they are
-  linked from the sign-in and from Settings; whoever makes an account then accepts the terms. Mailed
-  invitations link the privacy policy.
+  linked from the sign-in and from Settings; whoever makes an account then accepts the terms. The server
+  records which version they accepted and when, and keeps its text: you see both by the account in
+  Settings → Organizations. Accounts made before this version have no record, and the page says so.
+  Mailed invitations link the privacy policy.
 - **A forgotten password** no longer needs you: the sign-in page mails a link to the address of the
   account. On an instance that sends no mail it names the command to run, `team-hub reset-password`.
 - **Suspending an organization.** Settings → Organizations lists every organization with its owners and
@@ -107,5 +109,6 @@ is told from a server built from source in the middle of December 2026.
   suspended organizations: they work again there. Whoever accepts an invitation to a project there joins
   the organization alone. A suspended account stays out, unless somebody sets it a new password by an
   invitation or by `team-hub reset-password`. A deleted account is listed there with the suspended ones:
-  do not restore it. To undo the upgrade whole, put back the copy from before it, which ends in
+  do not restore it. Whoever accepts your terms there leaves no record, and the record of an account
+  deleted there stays in the database. To undo the upgrade whole, put back the copy from before it, which ends in
   `-before-migrating.db`.

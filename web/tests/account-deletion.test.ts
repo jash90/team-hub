@@ -111,7 +111,7 @@ test('a deleted account is named in the language of the interface, and not as so
 });
 
 test('the administrator is offered to delete only an account nobody can sign in to', () => {
-  const account = { id: 7, email: 'mia@other.example', createdAt: '2026-12-01T10:00:00.000Z', organizations: 1, owned: [], operator: false };
+  const account = { id: 7, email: 'mia@other.example', createdAt: '2026-12-01T10:00:00.000Z', organizations: 1, owned: [], operator: false, terms: [] };
   const row = (extra: object, language: 'en' | 'pl' = 'en') => shown(h(AccountRow, { account: { ...account, ...extra } as never, onAsk: () => undefined, onDelete: () => undefined }), language);
   assert.doesNotMatch(row({}), />Delete</);
   assert.match(row({ deletion: plan([]) }), />Suspend<\/button>.*>Delete<\/button>/);

@@ -408,7 +408,9 @@ marked failed when it starts again, and one still being made after a day by the 
   (Settings → Organizations, `GET /api/admin/organizations`), so that there is somebody to write
   to, and suspends it or restores it there (above). An account they find by its exact address alone,
   to suspend it, or to delete it for somebody who cannot sign in, and see its name and organizations only when it owns one; there is no list of
-  accounts, but for the suspended ones. The operator also sees the name and storage use of
+  accounts, but for the suspended ones. They also see which versions of the terms the account accepted and
+  when (`terms_acceptance`), and the text of each as it was (`terms_text`,
+  `GET /api/admin/terms/{version}/{en|pl}`). The operator also sees the name and storage use of
   every organization and sets its quota (Settings → Storage), and the key, name, storage use and limits
   of each of its projects, and limits what costs (Settings → Limits, `services::limits`,
   `/api/admin/limits` and `/api/admin/orgs/{id}/…`):

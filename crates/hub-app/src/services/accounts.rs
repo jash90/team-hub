@@ -15,8 +15,9 @@
 //! The administrator knows an account by its exact address: there is no list of accounts and no
 //! search among them, and `suspend` takes the address, not a number that could be guessed. Of
 //! somebody who owns an organization they see what the list of organizations shows them already
-//! (`suspension::organizations`); of anybody else only that the account exists, since when, and in
-//! how many organizations it is (`InstanceAccount`).
+//! (`suspension::organizations`); of anybody else only that the account exists, since when, in how many
+//! organizations it is, and which of the instance's terms it accepted and when (`InstanceAccount`). The
+//! text of those terms, as it was then, is `terms_text`: they are the administrator's own.
 //!
 //! Every organization the person is one of the people of is told that the administrator of the
 //! instance suspended them or restored them, in its log, on its People page and by its live events,
@@ -38,7 +39,7 @@
 //! administrator opens the address again.
 
 use hmac::{Hmac, Mac};
-use hub_core::{AccountDeletionOutcome, AccountSuspension, AuditKind, Id, InstanceAccount, OwnedOrganization};
+use hub_core::{AcceptedTerms, AccountDeletionOutcome, AccountSuspension, AuditKind, Id, InstanceAccount, OwnedOrganization};
 use rusqlite::Connection;
 use serde_json::json;
 use sha2::Sha256;
@@ -159,6 +160,7 @@ fn accounts(app: &App, connection: &Connection, condition: &str, params: impl ru
             created_at: row.get(3)?,
             organizations: row.get(4)?,
             owned: Vec::new(),
+            terms: Vec::new(),
             operator: row.get(5)?,
             mail_stopped: row.get(9)?,
             suspension: (!active).then_some(suspension),
@@ -182,6 +184,13 @@ fn accounts(app: &App, connection: &Connection, condition: &str, params: impl ru
                 .map(|(id, name)| Ok(OwnedOrganization { id, name, sole_owner: orgs::other_owners(connection, id, account.id)? == 0 }))
                 .collect::<ApiResult<Vec<_>>>()?;
 
+            let terms = query_all(
+                connection,
+                "SELECT version, accepted_at FROM terms_acceptance WHERE user_id = ?1 ORDER BY accepted_at DESC, version",
+                [account.id],
+                |row| Ok(AcceptedTerms { version: row.get(0)?, accepted_at: row.get(1)? }),
+            )?;
+
             // Whom the administrator may delete, and with them only what they own: which others they
             // are in stays unknown.
             let deletion = if invitations::can_sign_in(connection, account.id)? == Some(true) {
@@ -198,9 +207,21 @@ fn accounts(app: &App, connection: &Connection, condition: &str, params: impl ru
                 Some(plan)
             };
 
-            Ok(InstanceAccount { name: account.name.filter(|_| !owned.is_empty()), owned, deletion, ..account })
+            Ok(InstanceAccount { name: account.name.filter(|_| !owned.is_empty()), owned, terms, deletion, ..account })
         })
         .collect()
+}
+
+/// The page of a version of the terms that somebody accepted, as it was then, in English (`en`) or
+/// Polish (`pl`).
+pub fn terms_text(connection: &Connection, version: &str, language: &str) -> ApiResult<Vec<u8>> {
+    let text = match language {
+        "en" => "english",
+        "pl" => "polish",
+        _ => return Err(ApiError::not_found("Page")),
+    };
+
+    query_one(connection, &format!("SELECT {text} FROM terms_text WHERE version = ?1"), [version], |row| row.get(0))?.ok_or_else(|| ApiError::not_found("Page"))
 }
 
 /// Suspends the account whose address is `email` for `reason`, which the administrators read and the
