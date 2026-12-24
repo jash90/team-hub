@@ -1,6 +1,6 @@
 //! Old data goes after fixed periods, organization by organization (TEAM-63): read and unread
-//! notifications, the GitHub delivery log, the transcripts of finished agent runs and the
-//! recordings of test runs. Issue history and events stay forever, and files are only ever removed
+//! notifications, the GitHub delivery log, GitHub App installations nobody has connected, files
+//! uploaded from Jira, the transcripts of finished agent runs and the recordings of test runs. Issue history and events stay forever, and files are only ever removed
 //! inside the data directory.
 
 mod common;
@@ -193,6 +193,73 @@ async fn the_github_delivery_log_keeps_thirty_days_and_unclaimed_deliveries_go_t
     let nobodys = report.iter().find(|(org, _)| org.is_none()).map(|(_, removed)| removed.clone()).unwrap_or_default();
     assert_eq!(removed(&nobodys, "GitHub deliveries"), (1, 0));
     assert_eq!(deliveries(&app), ["first-young", "nobodys-young"]);
+}
+
+/// Installation `id` of the GitHub App, claimed or not, on an account of GitHub with two repositories.
+fn installed(app: &App, id: i64, org: Option<i64>, claimed_by: Option<i64>, updated_at: &str) {
+    exec(
+        app,
+        "INSERT INTO gh_installation (id, account_login, account_type, claimed_by, org_id, created_at, updated_at)
+         VALUES (?1, 'acme', 'Organization', ?2, ?3, '2026-01-01T00:00:00.000Z', ?4)",
+        (id, claimed_by, org, updated_at),
+    );
+    exec(app, "INSERT INTO gh_installation_repo (installation_id, github_id, owner, name) VALUES (?1, 1, 'acme', 'web'), (?1, 2, 'acme', 'api')", [id]);
+}
+
+fn numbers(app: &App, sql: &str) -> Vec<i64> {
+    app.read(|connection| hub_app::db::query_all(connection, sql, [], |row| row.get(0))).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_github_installation_nobody_has_connected_goes_after_thirty_days() {
+    let Scene { app, admin, olga, .. } = scene().await;
+    let (old, young) = (past(retention::GITHUB_INSTALLATION_DAYS), inside(retention::GITHUB_INSTALLATION_DAYS));
+    // Connected: kept however long GitHub has said nothing about it.
+    installed(&app, 1, Some(1), Some(admin), &old);
+    // Disconnected, which keeps the organization, longer ago and lately.
+    installed(&app, 2, Some(1), None, &old);
+    installed(&app, 3, Some(1), None, &young);
+    // Connected as the whole app was removed from the instance.
+    installed(&app, 4, Some(1), Some(admin), &old);
+    exec(&app, "UPDATE gh_installation SET removed_at = updated_at WHERE id = 4", []);
+    // Never connected by anybody.
+    installed(&app, 5, None, None, &old);
+    installed(&app, 6, None, None, &young);
+    // Another organization's.
+    installed(&app, 7, Some(2), Some(olga), &old);
+    installed(&app, 8, Some(2), None, &old);
+    let left = || numbers(&app, "SELECT id FROM gh_installation ORDER BY id");
+
+    let report = retention::clean_org(&app, Some(1), now()).unwrap();
+    assert_eq!(removed(&report, "GitHub installations nobody connected"), (2, 0));
+    assert_eq!(left(), [1, 3, 5, 6, 7, 8]);
+
+    let report = retention::clean_org(&app, None, now()).unwrap();
+    assert_eq!(removed(&report, "GitHub installations nobody connected"), (1, 0));
+    assert_eq!(left(), [1, 3, 6, 7, 8]);
+
+    retention::clean(&app, now()).unwrap();
+    assert_eq!(left(), [1, 3, 6, 7]);
+    assert_eq!(numbers(&app, "SELECT DISTINCT installation_id FROM gh_installation_repo ORDER BY 1"), [1, 3, 6, 7], "with their repositories");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_uploaded_from_jira_goes_after_seven_days_without_another_upload() {
+    let Scene { app, .. } = scene().await;
+    let upload = |id: i64, org: i64, created_at: &str| {
+        exec(&app, "INSERT INTO jira_upload (id, filename, content, created_at, org_id) VALUES (?1, 'export.csv', 'Issue key', ?2, ?3)", (id, created_at, org));
+    };
+    upload(1, 1, &past(retention::JIRA_UPLOAD_DAYS));
+    upload(2, 1, &inside(retention::JIRA_UPLOAD_DAYS));
+    upload(3, 2, &past(retention::JIRA_UPLOAD_DAYS));
+    let left = || numbers(&app, "SELECT id FROM jira_upload ORDER BY id");
+
+    let report = retention::clean_org(&app, Some(1), now()).unwrap();
+    assert_eq!(removed(&report, "files uploaded from Jira"), (1, 0));
+    assert_eq!(left(), [2, 3]);
+
+    retention::clean(&app, now()).unwrap();
+    assert_eq!(left(), [2]);
 }
 
 /// A run of an agent with three steps in its transcript, all written long ago; answers its id.

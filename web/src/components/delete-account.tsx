@@ -22,7 +22,7 @@ function fate({ outcome, reason, deleteAfter }: AccountDeletionOrganization): st
     case 'refused':
       return translateServer(reason ?? '');
     case 'deleted':
-      return t('It is deleted together with the account, since nobody else can sign in to it. Access to it ends now and nobody can take that back. Its data goes for good after 7 days, and within 30 more days from the copies of the database the server makes by itself.');
+      return t('It is deleted together with the account, since nobody else can sign in to it. Access to it ends now and nobody can take that back. Its data goes for good after 7 days, and within 30 more days from the copies of the database the server makes by itself. Backup copies kept by the instance’s operator may last longer.');
     case 'leaves':
       if (deleteAfter) {
         return t('It is to be deleted after {date} already. Without this account, only another of its owners can take that back.', { date: formatDateTime(deleteAfter) });
@@ -204,7 +204,7 @@ export function DeleteAccountFields({ plan, onOpen, agreed, onAgree, password, o
         {t('What is only yours goes at once: your password, sessions, API tokens, connected apps, runners and keys, the GitHub account you linked, your mail settings, notifications and the filters nobody else sees. What you asked an agent or a test runner for and is not done yet is called off.')}
       </p>
       <p className="muted">
-        {t('Your name and e-mail address stay for a time in copies: in the audit logs of your organizations for up to a year, in the steps of agent runs for up to 90 days after a run ends, in archives of the organizations’ data for up to 7 days, in the copies of the database the server makes by itself for up to 30 days, and in mail already sent. What stays for good: the names of your runners, often the name of a computer, on the runs they did; what people and agents wrote; and what came from Jira, Confluence and GitHub.')}
+        {t('Your name and e-mail address stay for a time in copies: in the audit logs of your organizations for up to a year, in the steps of agent runs for up to 90 days after a run ends, in archives of the organizations’ data for up to 7 days, in the copies of the database the server makes by itself for up to 30 days, in backup copies kept by the instance’s operator, which may last longer, and in mail already sent. What stays for good: the names of your runners, often the name of a computer, on the runs they did; what people and agents wrote; and what came from Jira, Confluence and GitHub.')}
       </p>
       {going.length > 0 && (
         <label className="check">

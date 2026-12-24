@@ -7,6 +7,9 @@
 //! - read notifications, 90 days after they were read; unread ones a year after they came;
 //! - the entries of the audit log (`services::audit`), a year after they were written;
 //! - the GitHub delivery log, after 30 days (the github module);
+//! - the record of a GitHub App installation, 30 days after it was disconnected or uninstalled, or
+//!   after GitHub last reported one nobody has connected (the github module);
+//! - a CSV file uploaded from Jira, 7 days after the upload (the jira module);
 //! - the transcript of finished agent runs, after 90 days (the agents module); the run itself,
 //!   with its summary, stays;
 //! - the recordings of test runs, after 30 days, from disk too (the e2e module); the run, its
@@ -14,7 +17,9 @@
 //! - an archive of the organization's data that an owner asked for, 7 days after it was ready,
 //!   from disk too, and a failed one 7 days after it was asked for (`services::exports`).
 //!
-//! What belongs to no organization: the copies of the database the server makes by itself, before a
+//! What belongs to no organization: the log and the installations of GitHub that nobody has
+//! connected, as above; accounts without a password that no organization has any more, in the next
+//! round (`services::org_deletion`); and the copies of the database the server makes by itself, before a
 //! start migrates it and every day, after 30 days at the latest (`services::backups`). Each holds
 //! everything that was in the database, so data that went in any of these ways, or with its
 //! organization, may still be in a copy for up to 30 days more. A copy somebody made with
@@ -43,6 +48,11 @@ pub const READ_NOTIFICATION_DAYS: i64 = 90;
 pub const UNREAD_NOTIFICATION_DAYS: i64 = 365;
 /// The log of deliveries from GitHub (`gh_delivery`).
 pub const GITHUB_DELIVERY_DAYS: i64 = 30;
+/// The record of a GitHub App installation nobody has connected (`gh_installation`), after it was
+/// disconnected or uninstalled, or GitHub last reported it.
+pub const GITHUB_INSTALLATION_DAYS: i64 = 30;
+/// A CSV export uploaded from Jira (`jira_upload`), which waits there between its preview and its import.
+pub const JIRA_UPLOAD_DAYS: i64 = 7;
 /// What a finished agent run said and did, step by step (`agent_run_event`).
 pub const AGENT_RUN_EVENT_DAYS: i64 = 90;
 /// The recordings a test run uploaded (`e2e_artifact` of kind `video`, and the bytes on disk); an

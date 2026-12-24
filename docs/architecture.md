@@ -133,12 +133,16 @@ up is removed once it is older than a fixed period, set in one place
 (`crates/hub-app/src/services/retention.rs`) and the same for every organization: read
 notifications 90 days after they were read, unread ones after a year, the entries of an
 organization's audit log a year after they were written, the GitHub delivery log
-after 30 days, the transcript of a finished agent run 90 days after it ended (the run and its
+after 30 days, the record of a GitHub App installation 30 days after it was disconnected or uninstalled, or
+after GitHub last reported one nobody has connected, a CSV file uploaded from Jira after 7 days, the
+transcript of a finished agent run 90 days after it ended (the run and its
 summary stay), and the recordings of test runs 30 days after they were uploaded, from disk too
 (the run, its results, screenshots and other files stay; its page says the recording was
 removed), and an organization's archive 7 days after it was ready. A thread of its own looks once an hour, organization by organization, and deletes in
 batches of 500 rows, each in a transaction of its own, so it never holds the writing connection
-for long. It logs what it removed. Mail in the outbox goes 30 days after it was sent or given up.
+for long. It logs what it removed. The same thread deletes the organizations whose week is over, and after
+them the accounts without a password that no organization has any more
+(`crates/hub-app/src/services/org_deletion.rs`). Mail in the outbox goes 30 days after it was sent or given up.
 
 The server copies the database into `backups/` under the data directory by itself
 (`crates/hub-app/src/services/backups.rs`; the README's "Copies of the database"): a start that has

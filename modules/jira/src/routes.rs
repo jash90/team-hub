@@ -522,10 +522,6 @@ async fn upload_csv(State(app): State<App>, user: AuthUser, headers: HeaderMap, 
         let filename: String =
             filename.rsplit(['/', '\\']).next().unwrap_or("").chars().filter(|character| !character.is_control()).take(120).collect();
         let upload_id = app.db.write(|tx| {
-            // Files nobody came back to are not kept.
-            let stale = (chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-
-            tx.execute("DELETE FROM jira_upload WHERE created_at < ?1", [stale])?;
             tx.execute(
                 "INSERT INTO jira_upload (filename, content, uploaded_by, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5)",
                 (if filename.is_empty() { "export.csv" } else { &filename }, &content, user.id, now_iso(), user.org),
