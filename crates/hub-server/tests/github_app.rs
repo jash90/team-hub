@@ -1128,6 +1128,7 @@ fn files_request(branch: &str, as_user: Option<i64>, repo: &str) -> hub_app::Fil
         body: "Verified on a runner.".to_string(),
         files: vec![("e2e/tests/exploration-15.e2e.ts".to_string(), "test('a', async () => {});\n".to_string())],
         as_user,
+        confined: false,
     }
 }
 
@@ -1186,6 +1187,31 @@ async fn files_team_hub_wrote_are_committed_on_a_new_branch_and_opened_as_a_pull
 
     // A repository the project does not connect is not this module's to write to.
     assert_eq!(open_files(&hub, files_request("team-hub/x", Some(admin_id), "acme/elsewhere")).await.unwrap(), None);
+}
+
+/// For a confined session (TEAM-220) the person's own account counts where an installation reaches the
+/// repository, and nowhere else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_pull_request_of_files_is_the_persons_only_where_an_installation_reaches() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.claim(5).await;
+    assert_eq!(hub.link(&mut hub.admin.clone()).await, "/settings/profile?github=linked");
+    let confined = |branch: &str, repo: &str| hub_app::FilesPullRequest { confined: true, ..files_request(branch, Some(1), repo) };
+
+    hub.github.forget_calls();
+    assert!(open_files(&hub, confined("team-hub/reached", "acme/web")).await.unwrap().unwrap().as_user);
+    let calls = hub.github.calls();
+    assert!(!calls.is_empty() && calls.iter().all(|call| call.authorization == "Bearer ghu_user"), "{calls:#?}");
+
+    // acme/api is connected by its name alone.
+    hub.github.forget_calls();
+    let refused = open_files(&hub, confined("team-hub/by-name", "acme/api")).await;
+    assert_eq!(refused, Err("No GitHub App installation of this organization reaches acme/api".to_string()));
+    assert!(hub.github.calls().is_empty(), "{:?}", hub.github.calls());
+
+    // With the password it is hers there too, as before.
+    assert!(open_files(&hub, files_request("team-hub/by-name", Some(1), "acme/api")).await.unwrap().unwrap().as_user);
 }
 
 #[tokio::test(flavor = "multi_thread")]

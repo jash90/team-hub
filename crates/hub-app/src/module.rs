@@ -162,6 +162,16 @@ pub struct RepositoryBranches {
     pub truncated: bool,
 }
 
+/// Who asked for a run and holds it on a runner of their own (`Module::run_requester`): what is done
+/// for the run is done as them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunRequester {
+    pub user_id: Id,
+    /// The run or the caller is confined to the project's organization (`AuthUser::confined`): on a code
+    /// host they act as themselves only in a repository the organization reaches there.
+    pub confined: bool,
+}
+
 /// Files to commit on top of a commit of a repository connected to a project, on a branch of their
 /// own, and to open as a pull request (`Module::open_files_pull_request`): how team-hub delivers
 /// what it wrote itself, such as the e2e tests made from an exploration (TEAM-30). The branch is
@@ -186,6 +196,10 @@ pub struct FilesPullRequest {
     /// access (the GitHub App) when they have linked none. The code host refusing the person is
     /// the answer: it is not tried again as the module.
     pub as_user: Option<Id>,
+    /// A session or a job confined to the project's organization asked for it (`AuthUser::confined`):
+    /// the person's account counts only for a repository the organization reaches through the module's
+    /// own access, which is used for any other.
+    pub confined: bool,
 }
 
 /// The pull request `Module::open_files_pull_request` opened.
@@ -520,7 +534,7 @@ pub trait Module: Send + Sync + 'static {
     /// somebody else's run never acts as its requester. Work done for the run in the
     /// requester's name (a pull request) goes through here. Other modules ask through
     /// `App::run_requester`.
-    fn run_requester(&self, _app: &App, _caller: &AuthUser, _run_id: Id, _issue_id: Id) -> Option<ApiResult<Option<Id>>> {
+    fn run_requester(&self, _app: &App, _caller: &AuthUser, _run_id: Id, _issue_id: Id) -> Option<ApiResult<Option<RunRequester>>> {
         None
     }
 

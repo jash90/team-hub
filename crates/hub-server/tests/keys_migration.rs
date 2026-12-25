@@ -135,6 +135,13 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         }
     }
 
+    // Which session and organization a trip to GitHub belongs to (TEAM-220): unknown for one under way.
+    for row in dump.get_mut("gh_oauth_state").into_iter().flatten() {
+        for _ in 0..2 {
+            assert_eq!(row.pop().as_deref(), Some("NULL"), "gh_oauth_state: session_hash and org_id are empty: {row:?}");
+        }
+    }
+
     // `version` is the seventh column of `wiki_page`.
     for row in dump.get_mut("wiki_page").into_iter().flatten() {
         assert_eq!(row.pop().as_deref(), Some("NULL"), "wiki_page: no page has a reason to be locked: {row:?}");

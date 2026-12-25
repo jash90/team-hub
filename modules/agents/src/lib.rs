@@ -36,7 +36,7 @@ use hub_app::db::{placeholders, query_all};
 use hub_app::services::org_deletion;
 use hub_app::services::retention::{self, Removed};
 use hub_app::auth::OAuthOrMember;
-use hub_app::{AfterDeletion, ApiResult, App, AuthUser, Module, ModuleMeta, Tx};
+use hub_app::{AfterDeletion, ApiResult, App, AuthUser, Module, ModuleMeta, RunRequester, Tx};
 use hub_app::services::exports::{OrgTable, ORG_PROJECTS};
 use hub_core::schedule::{ScheduledTask, TaskKind, TaskStarted};
 use hub_core::{DemoLanguage, Id, IssueRow, User};
@@ -273,7 +273,7 @@ impl Module for AgentsModule {
         ]
     }
 
-    fn run_requester(&self, app: &App, caller: &AuthUser, run_id: Id, issue_id: Id) -> Option<ApiResult<Option<Id>>> {
+    fn run_requester(&self, app: &App, caller: &AuthUser, run_id: Id, issue_id: Id) -> Option<ApiResult<Option<RunRequester>>> {
         Some(app.read(|connection| runs::requester(connection, caller, run_id, issue_id)))
     }
 

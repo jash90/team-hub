@@ -422,10 +422,14 @@ marked failed when it starts again, and one still being made after a day by the 
   for somebody who is in no other. API tokens, desktop apps, connected apps and scheduled tasks made in it are
   confined as it is. A runner gets the person's own GitHub token only when neither the session that asked for
   the run or test job nor the one the runner works in is confined, otherwise a token for its repository alone;
+  with that account a confined session, run or test job comments, reviews and opens pull requests only in a
+  repository an installation of the organization reaches (`client::as_person_fits` of the GitHub module);
   a shared runner gets their model key for a confined run only while they are in no other organization
   (`agent_run.confined`, `e2e_job.confined`). Who runs the instance is not let in this way, nor from the moment
   they are given the role. Checked with the row `authenticate` reads anyway, so it costs no query. Nothing makes
   such a session yet.
+- A trip to GitHub or Atlassian and back is finished only in the browser session it was started in, while that
+  acts in the same organization (`auth::session_hash`, `gh_oauth_state`, `atlassian_oauth_state`).
 - Tokens of other systems (GitHub, Confluence) are encrypted at rest with the instance key and
   never returned by any route; forms show a hint and treat a blank field as "keep it".
 - Webhooks are only read when signed with the configured secret, and each delivery once.

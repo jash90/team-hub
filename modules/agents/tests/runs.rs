@@ -24,7 +24,7 @@ use hub_app::services::search::search;
 use hub_app::services::sprints::{create_sprint, SprintInput};
 use hub_app::services::users::{create_token, create_token_let_in, create_user, update_user, NewUser, UserPatch};
 use hub_app::{
-    Actor, ApiError, ApiResult, App, AuthUser, Config, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, RepositoryToken, Tx, UserToken,
+    Actor, ApiError, ApiResult, App, AuthUser, Config, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, RepositoryToken, RunRequester, Tx, UserToken,
 };
 use hub_core::schedule::TaskSlot;
 use hub_core::{Id, IssuePatch, NewIssue, ProjectRole, Role};
@@ -2132,7 +2132,7 @@ async fn a_service_of_ones_own_works_on_github_as_its_owner_and_on_anybody_elses
     // Whose the run is, for what is done in the requester's name: only for the holder, and only
     // for the run's own issue.
     let (web1, web2) = (issue_id(&world, "WEB-1"), issue_id(&world, "WEB-2"));
-    assert_eq!(world.app.run_requester(&world.admin, own_id, web1).unwrap(), Some(world.admin.id));
+    assert_eq!(world.app.run_requester(&world.admin, own_id, web1).unwrap(), Some(RunRequester { user_id: world.admin.id, confined: false }));
     assert_eq!(world.app.run_requester(&world.admin, own_id, web2).unwrap(), None, "another issue");
     assert_eq!(world.app.run_requester(&piotr, own_id, web1).unwrap(), None, "not the holder");
 
@@ -2189,13 +2189,17 @@ async fn renewed(world: &World, token: &str, id: i64) -> Value {
 
 /// The identity provider of an organization can act as the person there, and their own GitHub token
 /// reaches further than that organization: it is handed out only for a run that no session of the
-/// provider's asked for, took or steers. Every other gets the token for its repository.
+/// provider's asked for, took or steers. Every other gets the token for its repository. Whoever does
+/// something for the run in its requester's name is told the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_confined_session_never_gets_the_persons_own_github_token_through_a_run() {
     let world = world_with(vec![Arc::new(CodeHost::default())]);
     let (mia, own) = person(&world.app, "Mia Member", "mia@example.com", Role::Member);
     let inside = let_in(&world, &mia);
     let (hers, the_repositorys) = (json!(format!("ghu_{}", mia.id)), json!("ghs_acme/shop"));
+    let provider = AuthUser { confined: true, ..mia.clone() };
+    let web1 = issue_id(&world, "WEB-1");
+    let requester_of = |caller: &AuthUser, id: Id| world.app.run_requester(caller, id, web1).unwrap();
 
     // A runner of hers made with her password, and one the provider's session connects as her.
     for (token, runner) in [(&own, "box"), (&inside, "planted")] {
@@ -2215,7 +2219,11 @@ async fn a_confined_session_never_gets_the_persons_own_github_token_through_a_ru
         let taken = claim(&world, holder, runner, json!(["implement"])).await;
         assert_eq!(taken["run"]["id"], run["id"], "{case}");
         assert_eq!(&taken["credentials"]["githubToken"], expected, "{case}");
-        assert_eq!(&renewed(&world, holder, run["id"].as_i64().unwrap()).await, expected, "{case}, renewed");
+        let id = run["id"].as_i64().unwrap();
+        let confined = expected == &the_repositorys;
+        assert_eq!(requester_of(&mia, id), Some(RunRequester { user_id: mia.id, confined }), "{case}");
+        assert_eq!(requester_of(&provider, id), Some(RunRequester { user_id: mia.id, confined: true }), "{case}: the session itself");
+        assert_eq!(&renewed(&world, holder, id).await, expected, "{case}, renewed");
     }
 
     // The last run is her runner's own. The provider's session is the same person to it, and asks for

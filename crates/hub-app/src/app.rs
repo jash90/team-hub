@@ -645,7 +645,7 @@ impl App {
 
     /// The person who requested a run, when that is `caller`, they hold it on a runner of their
     /// own, and it is for issue `issue_id` (`Module::run_requester`); `None` otherwise.
-    pub fn run_requester(&self, caller: &crate::auth::AuthUser, run_id: Id, issue_id: Id) -> ApiResult<Option<Id>> {
+    pub fn run_requester(&self, caller: &crate::auth::AuthUser, run_id: Id, issue_id: Id) -> ApiResult<Option<crate::module::RunRequester>> {
         for module in self.enabled_modules() {
             if let Some(requester) = module.run_requester(self, caller, run_id, issue_id) {
                 return requester;

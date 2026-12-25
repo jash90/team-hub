@@ -20,7 +20,7 @@ use sha2::Sha256;
 
 use crate::actions::run_actions;
 use crate::app_routes;
-use crate::client::{api_url, can_call, clean_api_url, sync_and_record, GithubClient, NewPullRequest, API_URL_SETTING};
+use crate::client::{api_url, as_person_fits, can_call, clean_api_url, sync_and_record, GithubClient, NewPullRequest, API_URL_SETTING};
 use crate::conversation;
 use crate::drift::{recompute_drift, recompute_project};
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
@@ -800,12 +800,16 @@ struct PullRequestInput {
 
 /// Who opens a pull request: the requester of agent run `run_id`, when the caller is that
 /// requester, owns the runner holding it for this issue, and linked their GitHub account; the
-/// GitHub App otherwise, also for a run of somebody else's that the caller's runner holds. GitHub refusing the requester is an answer: it is not retried as the App.
+/// GitHub App otherwise, also for a run of somebody else's that the caller's runner holds, and for a
+/// confined run or caller where no installation reaches (`as_person_fits`). GitHub refusing the requester
+/// is an answer: it is not retried as the App.
 fn pull_request_client(app: &App, caller: &AuthUser, run_id: Option<Id>, issue_id: Id, repo: &crate::model::GithubRepo) -> ApiResult<GithubClient> {
     if let Some(run_id) = run_id {
         if let Some(requester) = app.run_requester(caller, run_id, issue_id)? {
-            if let Some(token) = app.user_token(requester)? {
-                return GithubClient::for_user(app, requester, token.token);
+            if as_person_fits(app, requester.confined, repo)? {
+                if let Some(token) = app.user_token(requester.user_id)? {
+                    return GithubClient::for_user(app, requester.user_id, token.token);
+                }
             }
         }
     }

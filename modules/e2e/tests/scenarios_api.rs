@@ -494,6 +494,50 @@ async fn a_confined_sessions_tests_are_verified_without_the_persons_own_github_t
     }
 }
 
+/// The pull request of those tests says that it is confined, so that the code host opens it as the person
+/// only where the organization's installation reaches: when a confined session asked for the tests, and
+/// when one opens the pull request again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pull_request_of_the_tests_is_confined_when_a_confined_session_asked_for_them_or_opens_it_again() {
+    let Hub { app, host, dev, runner, viewer, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    let confined = |person: &Client| {
+        let token = app.db.write(|tx| create_token_let_in(tx, person.user.id, person.user.org, "let in", true)).expect("a confined token");
+
+        Client { bearer: Some(token), ..person.clone() }
+    };
+    let (inside, colleague) = (confined(&dev), confined(&runner));
+
+    for (nth, (requester, again, expected, case)) in [
+        (&dev, None, false, "asked for with the password"),
+        (&inside, None, true, "asked for in a confined session"),
+        (&dev, Some(&dev), false, "opened again with the password"),
+        (&dev, Some(&inside), true, "opened again by the requester's confined session"),
+        (&dev, Some(&colleague), true, "opened again by a colleague's confined session"),
+        (&inside, Some(&dev), true, "asked for in a confined session, opened again with the password"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // Each job of an exploration writes a file of its own.
+        let file = if nth == 0 { format!("tests/exploration-{run}.e2e.ts") } else { format!("tests/exploration-{run}-{}.e2e.ts", nth + 1) };
+        *host.refusal.lock().unwrap() = again.map(|_| "GitHub answered 403 to POST /repos/acme/shop/git/trees: no".to_string());
+        let id = verified(requester, &runner, run, &file).await;
+        runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
+        let ended = delivered(&viewer, id).await;
+
+        if let Some(editor) = again {
+            assert_eq!(ended["pullRequestState"], "failed", "{case}: {ended}");
+            *host.refusal.lock().unwrap() = None;
+            editor.post(&format!("/jobs/{id}/scenarios/pull-request"), json!({})).await;
+            assert_eq!(delivered(&viewer, id).await["pullRequestState"], "opened", "{case}");
+        }
+
+        let last = opened(&host).pop().expect("a pull request");
+        assert_eq!((last.as_user, last.confined), (Some(dev.user.id), expected), "{case}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_commits_full_id_from_the_runner_goes_to_github_as_the_parent() {
     let Hub { host, dev, runner, viewer, .. } = hub().await;

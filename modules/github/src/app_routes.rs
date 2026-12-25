@@ -10,7 +10,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use hub_app::app::set_setting;
-use hub_app::auth::MaybeUser;
+use hub_app::auth::{session_hash, MaybeUser};
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::secrets::{clear_secret, get_secret, secret_hint, set_secret};
 use hub_app::services::audit::{self, Target};
@@ -173,8 +173,15 @@ pub struct ManifestInput {
 }
 
 /// What the browser posts to GitHub to register the app: GitHub's form address and the manifest.
-pub async fn create_manifest(State(app): State<App>, user: AuthUser, Json(input): Json<ManifestInput>) -> Reply<Value> {
+pub async fn create_manifest(State(app): State<App>, user: AuthUser, headers: HeaderMap, Json(input): Json<ManifestInput>) -> Reply<Value> {
     require_operator(&user)?;
+
+    // It is finished in the browser session that started it.
+    if user.via_token {
+        return Err(ApiError::forbidden("The GitHub App is registered in the browser, signed in, not with an API token"));
+    }
+
+    let session = session_hash(&headers);
 
     app.run(move |app| {
         if !base_url_usable(app) {
@@ -221,7 +228,7 @@ pub async fn create_manifest(State(app): State<App>, user: AuthUser, Json(input)
         })?;
 
         let web = web_url(app)?;
-        let state = app.db.write(|tx| new_state(tx, user.id, "manifest", None, &now_iso()))?;
+        let state = app.db.write(|tx| new_state(tx, &user, session.as_deref(), "manifest", None, &now_iso()))?;
         let action = match &organization {
             Some(name) => format!("{web}/organizations/{name}/settings/apps/new?state={state}"),
             None => format!("{web}/settings/apps/new?state={state}"),
@@ -340,7 +347,9 @@ pub async fn disconnect_installation(State(app): State<App>, user: AuthUser, Pat
 }
 
 /// GitHub sends the operator back here after registering the app from the manifest.
-pub async fn app_created(State(app): State<App>, user: MaybeUser, Query(query): Query<HashMap<String, String>>) -> Response {
+pub async fn app_created(State(app): State<App>, user: MaybeUser, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
+    let session = session_hash(&headers);
+
     finish(
         app.run(move |app| {
             let user = signed_in(user)?;
@@ -349,7 +358,7 @@ pub async fn app_created(State(app): State<App>, user: MaybeUser, Query(query): 
                 return Err(ApiError::bad_request("GitHub did not send the app back"));
             };
 
-            if app.db.write(|tx| take_state(tx, given, user.id, "manifest"))?.is_none() {
+            if app.db.write(|tx| take_state(tx, given, &user, session.as_deref(), "manifest"))?.is_none() {
                 return Err(ApiError::forbidden("This registration did not start here, or took over an hour; start it again"));
             }
 
@@ -398,7 +407,9 @@ const LINK_FIRST: &str =
 /// the address can be forged, so it is only noted, and the person is sent to authorize the
 /// app; the GitHub account they linked then shows whether they manage that installation. Without
 /// a linked account they are told to link one first, and the note stays for finishing later.
-pub async fn app_setup(State(app): State<App>, user: MaybeUser, Query(query): Query<HashMap<String, String>>) -> Response {
+pub async fn app_setup(State(app): State<App>, user: MaybeUser, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
+    let session = session_hash(&headers);
+
     finish(
         app.run(move |app| {
             let user = connecting_owner(user)?;
@@ -429,7 +440,7 @@ pub async fn app_setup(State(app): State<App>, user: MaybeUser, Query(query): Qu
                         return Ok(None);
                     }
 
-                    new_state(tx, user.id, "install", Some(installation), &now_iso()).map(Some)
+                    new_state(tx, &user, session.as_deref(), "install", Some(installation), &now_iso()).map(Some)
                 })?
                 .ok_or_else(|| ApiError::forbidden(LINK_FIRST))?;
             Ok(redirect(authorize_url(app, &registration.client_id, &state)?))
@@ -446,11 +457,12 @@ pub async fn app_setup(State(app): State<App>, user: MaybeUser, Query(query): Qu
 /// in a session with single sign-on, which the token stored with the link may not have been. A
 /// person who links their own account comes back here too (the app has one callback address),
 /// and is told apart by the kind of the trip before anybody needs to be an administrator.
-pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query): Query<HashMap<String, String>>) -> Response {
+pub async fn app_authorized(State(app): State<App>, user: MaybeUser, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
+    let session = session_hash(&headers);
     let state = query.get("state").cloned();
 
     if app.run(move |app| app.read(|connection| crate::link::is_link(connection, state.as_deref()))).await.unwrap_or(false) {
-        return crate::link::authorized(app, user, query).await;
+        return crate::link::authorized(app, user, session, query).await;
     }
 
     finish(
@@ -459,7 +471,7 @@ pub async fn app_authorized(State(app): State<App>, user: MaybeUser, Query(query
             let given = query.get("state").ok_or_else(|| ApiError::bad_request("GitHub did not send the sign-in back"))?;
             let installation = app
                 .db
-                .write(|tx| take_state(tx, given, user.id, "install"))?
+                .write(|tx| take_state(tx, given, &user, session.as_deref(), "install"))?
                 .flatten()
                 .ok_or_else(|| ApiError::forbidden("This connection did not start here, or took over an hour; connect again"))?;
 

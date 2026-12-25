@@ -266,4 +266,15 @@ ALTER TABLE gh_repo_next RENAME TO gh_repo;
 -- indexes and triggers come back here
 CREATE UNIQUE INDEX gh_repo_github ON gh_repo (owner, name) WHERE host = 'github';
 "#,
+    r#"
+-- A trip to GitHub and back (claiming an installation, linking an account, registering the app) belongs
+-- to the browser session that started it, kept as a digest, and to the organization that session acted
+-- in (TEAM-220), as `atlassian_oauth_state` does. Both stay empty for a trip under way during the
+-- update: it finishes in no session, and is started again.
+--
+-- Rolling back: the version before starts trips without them and finishes any its person started, in
+-- every session of theirs. Nothing has to be changed for it.
+ALTER TABLE gh_oauth_state ADD COLUMN session_hash TEXT;
+ALTER TABLE gh_oauth_state ADD COLUMN org_id INTEGER REFERENCES organization (id) ON DELETE CASCADE;
+"#,
 ];

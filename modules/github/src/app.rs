@@ -502,32 +502,35 @@ pub fn any_active_installation(connection: &Connection) -> ApiResult<bool> {
     Ok(found.is_some())
 }
 
-/// Stores a one-use value for a trip to GitHub and back.
-pub fn new_state(connection: &Connection, user_id: Id, kind: &str, installation: Option<i64>, now: &str) -> ApiResult<String> {
+/// Stores a one-use value for a trip to GitHub and back, which ends where it starts: with the person, in
+/// their browser session (`auth::session_hash`) and in the organization it acts in.
+pub fn new_state(connection: &Connection, user: &AuthUser, session: Option<&str>, kind: &str, installation: Option<i64>, now: &str) -> ApiResult<String> {
+    let session = session.ok_or_else(ApiError::unauthorized)?;
     let state = hub_app::auth::random_token()?;
     let cutoff = (Utc::now() - ChronoDuration::minutes(STATE_MINUTES)).to_rfc3339_opts(SecondsFormat::Millis, true);
 
     connection.execute("DELETE FROM gh_oauth_state WHERE created_at < ?1", [&cutoff])?;
     connection.execute(
-        "INSERT INTO gh_oauth_state (state, user_id, kind, installation_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-        (&state, user_id, kind, installation, now),
+        "INSERT INTO gh_oauth_state (state, user_id, kind, installation_id, created_at, session_hash, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        (&state, user.id, kind, installation, now, session, user.org),
     )?;
 
     Ok(state)
 }
 
-/// Uses up a value handed to GitHub. It counts only for the person it was made for, for the
-/// same kind of trip, within the hour. `Some(installation)` when it was found.
-pub fn take_state(connection: &Connection, state: &str, user_id: Id, kind: &str) -> ApiResult<Option<Option<i64>>> {
+/// Uses up a value handed to GitHub. It counts only for the person it was made for, in the browser
+/// session that started the trip and while that acts in the same organization, for the same kind of
+/// trip, within the hour. `Some(installation)` when it was found.
+pub fn take_state(connection: &Connection, state: &str, user: &AuthUser, session: Option<&str>, kind: &str) -> ApiResult<Option<Option<i64>>> {
     let found: Option<(Option<i64>, String)> = query_one(
         connection,
-        "SELECT installation_id, created_at FROM gh_oauth_state WHERE state = ?1 AND user_id = ?2 AND kind = ?3",
-        (state, user_id, kind),
+        "SELECT installation_id, created_at FROM gh_oauth_state WHERE state = ?1 AND user_id = ?2 AND kind = ?3 AND session_hash = ?4 AND org_id = ?5",
+        (state, user.id, kind, session, user.org),
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let Some((installation, created)) = found else { return Ok(None) };
 
-    // Only its owner uses it up: someone else presenting it cannot spend it for them.
+    // Only where it was started is it used up: anybody else, or the person elsewhere, cannot spend it.
     connection.execute("DELETE FROM gh_oauth_state WHERE state = ?1", [state])?;
     let fresh = DateTime::parse_from_rfc3339(&created)
         .map(|at| Utc::now() - at.with_timezone(&Utc) < ChronoDuration::minutes(STATE_MINUTES))
