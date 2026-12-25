@@ -32,20 +32,23 @@
 }
 
 .agents-tool {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
+  padding: 0 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   min-width: 0;
 }
 
-.agents-tool header {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+.agents-tool[open] {
+  padding-bottom: 12px;
+}
+
+.agents-tool summary {
+  padding: 11px 0;
+  cursor: pointer;
+}
+
+.agents-tool summary .tag {
+  margin-left: 4px;
 }
 
 .agents-tool-name {
@@ -54,6 +57,7 @@
 }
 
 .agents-tool p {
+  margin-bottom: 6px;
   overflow-wrap: anywhere;
 }
 
@@ -119,6 +123,7 @@
 }
 
 .agents-run {
+  container: agents-run / inline-size;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
@@ -194,10 +199,53 @@
   white-space: nowrap;
 }
 
-.agents-run-meta span:first-child {
+.agents-run-runner {
   max-width: 190px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* In a narrow card (a phone, also held sideways) the state, the issue and the kind of work take the
+   first lines whole; the time, who asked and the buttons stand under them. */
+@container agents-run (max-width: 600px) {
+  .agents-run-head {
+    flex-wrap: wrap;
+    gap: 0 8px;
+  }
+
+  .agents-run-toggle {
+    position: relative;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    align-content: center;
+    gap: 4px 8px;
+    min-height: 44px;
+    padding-left: 26px;
+  }
+
+  .agents-run-toggle > .icon {
+    position: absolute;
+    top: 15px;
+    left: 4px;
+  }
+
+  .agents-run-toggle > .agents-run-summary {
+    flex: 1 1 100%;
+  }
+
+  /* An open card says it again just below, as a link. */
+  .agents-run-toggle[aria-expanded='true'] > .agents-run-summary {
+    display: none;
+  }
+
+  .agents-run-meta {
+    flex: 1;
+    padding-left: 26px;
+  }
+
+  .agents-run-runner {
+    display: none;
+  }
 }
 
 .agents-run-body {
@@ -546,6 +594,11 @@
   gap: 4px 8px;
 }
 
+/* The name breaks beside its dot, not under it. */
+.agents-runner strong {
+  max-width: calc(100% - 20px);
+}
+
 .agents-runner-kind {
   padding: 0 6px;
   border: 1px solid var(--line);
@@ -670,6 +723,7 @@
 }
 
 .agents-waiting-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -680,6 +734,13 @@
 
 .agents-waiting-row:last-child {
   border-bottom: 0;
+}
+
+/* The whole row opens what its link does. */
+.agents-waiting-row > a::after {
+  content: '';
+  position: absolute;
+  inset: 0;
 }
 
 .agents-waiting-row > .icon {
@@ -719,24 +780,6 @@
   background: var(--surface);
   color: var(--ink);
   box-shadow: 0 1px 2px rgb(16 24 40 / 14%);
-}
-
-@media (max-width: 760px) {
-  .agents-run-head {
-    flex-wrap: wrap;
-  }
-
-  .agents-run-meta span:first-child {
-    display: none;
-  }
-
-  .agents-decide {
-    flex-wrap: wrap;
-  }
-
-  .agents-decide .input {
-    flex-basis: 100%;
-  }
 }
 
 /* What a run's thread committed: the block a person reads before approving a push. */
@@ -1111,4 +1154,138 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* Phones. Last in the file: these rules change some of all those above. */
+@media (max-width: 760px) {
+  .agents-decide {
+    flex-wrap: wrap;
+  }
+
+  .agents-decide .input {
+    flex-basis: 100%;
+  }
+
+  .agents-waiting-row {
+    flex-wrap: wrap;
+    gap: 2px 8px;
+    min-height: 44px;
+  }
+
+  /* Two lines: the issue and the kind of work, then its title and what it waits for. */
+  .agents-waiting-row > strong,
+  .agents-waiting-row > .agents-run-summary {
+    flex: 1 1 50%;
+  }
+
+  .agents-waiting-row > .agents-run-summary {
+    padding-left: 23px;
+  }
+
+  .agents-group-panel > .agents-run {
+    margin: 8px 6px;
+  }
+
+  .agents-switch button,
+  .model-picker-sort {
+    min-height: 44px;
+  }
+
+  .agents-kinds {
+    gap: 0;
+  }
+
+  .agents-kinds .check {
+    min-height: 44px;
+  }
+
+  /* The path of a file on a line of its own, what became of it below. */
+  .agents-files tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 12px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .agents-files td {
+    padding: 0;
+    border-bottom: 0;
+  }
+
+  .agents-files td:first-child {
+    flex: 1 1 100%;
+    overflow-wrap: anywhere;
+  }
+
+  /* What a proposed change is about over its text, which gets the whole width. */
+  .agents-changes,
+  .agents-changes tbody,
+  .agents-changes tr,
+  .agents-changes th,
+  .agents-changes td {
+    display: block;
+    width: auto;
+  }
+
+  .agents-changes th {
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  .agents-changes td {
+    padding-left: 0;
+  }
+
+  /* A proposed issue: its number and its remove button on one line, the fields below both. */
+  .agents-subtask {
+    flex-wrap: wrap;
+  }
+
+  .agents-subtask-number {
+    width: auto;
+  }
+
+  .agents-subtask > .agents-subtask-fields {
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .agents-subtask > :last-child {
+    margin-left: auto;
+  }
+
+  .agents-tree-epic {
+    padding-left: 0;
+  }
+
+  .model-picker-value {
+    flex-wrap: wrap;
+    gap: 0 10px;
+  }
+
+  .model-picker-value > * {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .agents-engines > .agents-where {
+    flex-basis: 100%;
+  }
+
+  /* The form's buttons stay at the bottom of the dialog, over the padding of its body (18px). */
+  form > .agents-intake-actions {
+    position: sticky;
+    bottom: -18px;
+    margin: 0 -18px -18px;
+    padding: 12px 18px;
+    border-top: 1px solid var(--line);
+    border-radius: 0 0 12px 12px;
+    background: var(--surface);
+  }
+
+  .dialog-body:has(form > .agents-intake-actions) {
+    scroll-padding-bottom: 80px;
+  }
 }

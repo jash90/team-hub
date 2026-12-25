@@ -4699,6 +4699,12 @@ td > .picker-field {
   color: var(--ink);
 }
 
+/* The name breaks beside its dot, not under it. */
+.runner-head h3,
+.runner-work-line strong {
+  max-width: calc(100% - 20px);
+}
+
 .runner-id {
   font-size: 11px;
   color: var(--muted);
@@ -5017,6 +5023,21 @@ td > .picker-field {
   .schedule .view-head-side {
     flex-wrap: wrap;
     justify-content: flex-start;
+  }
+
+  .schedule-group-head .filter-spacer {
+    display: none;
+  }
+
+  /* What the agent is told, whole: a phone has no pointer to hover for the rest. */
+  .task-what {
+    display: block;
+    line-clamp: none;
+  }
+
+  .task-kind-chosen {
+    flex-direction: column;
+    gap: 6px;
   }
 
   .task-query {

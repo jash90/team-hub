@@ -84,11 +84,11 @@ function Tool({ tool }: { tool: AgentToolInfo }) {
   const fields = argumentsOf(tool.inputSchema);
 
   return (
-    <article className="agents-tool">
-      <header>
-        <code className="agents-tool-name">{tool.name}</code>
+    <details className="agents-tool">
+      <summary>
+        <code className="agents-tool-name">{tool.name}</code>{' '}
         {tool.readOnly ? <Tag title={t('Calling it changes nothing')}>{t('read-only')}</Tag> : <Tag tone="amber" title={t('Calling it changes data, as the person whose token the agent uses')}>{t('writes')}</Tag>}
-      </header>
+      </summary>
       <p>{tool.description}</p>
       {fields.length === 0 ? (
         <p className="muted">{t('Takes no arguments.')}</p>
@@ -115,7 +115,7 @@ function Tool({ tool }: { tool: AgentToolInfo }) {
           </tbody>
         </table>
       )}
-    </article>
+    </details>
   );
 }
 
@@ -314,7 +314,7 @@ function ServerSettings() {
               provider={active.id}
               models={onlyAllowed(offered.models, allowedModels(data, active.id))}
               value={active.defaultModel}
-              onChange={(defaultModel) => defaultModel !== null && void saveProvider({ defaultModel })}
+              onChange={(defaultModel) => defaultModel !== null && void saveProvider({ defaultModel }, t('Saved'))}
               onRefresh={offered.refresh}
               refreshing={offered.refreshing}
               refreshNote={offered.note}
@@ -334,7 +334,7 @@ function ServerSettings() {
                   type="checkbox"
                   checked={data.serverKinds.includes(kind)}
                   disabled={busy}
-                  onChange={(event) => void save({ serverKinds: SERVER_KINDS.filter((other) => (other === kind ? event.target.checked : data.serverKinds.includes(other))) })}
+                  onChange={(event) => void save({ serverKinds: SERVER_KINDS.filter((other) => (other === kind ? event.target.checked : data.serverKinds.includes(other))) }, t('Saved'))}
                 />
                 <span>{kindLabel(kind)}</span>
               </label>
@@ -636,9 +636,10 @@ export function ProjectTrust({ project }: { project: Project }) {
                 type="checkbox"
                 checked={kinds.includes(kind)}
                 onChange={(event) =>
-                  void attempt(() => api.put<AgentTrust>(`${BASE}/projects/${project.key}/trust`, { kinds: TRUSTABLE.filter((other) => (other === kind ? event.target.checked : kinds.includes(other))) })).then(
-                    (saved) => saved && trust.set(saved),
-                  )
+                  void attempt(
+                    () => api.put<AgentTrust>(`${BASE}/projects/${project.key}/trust`, { kinds: TRUSTABLE.filter((other) => (other === kind ? event.target.checked : kinds.includes(other))) }),
+                    t('Saved'),
+                  ).then((saved) => saved && trust.set(saved))
                 }
               />
               <span>{proposalLabel(kind)}</span>

@@ -7,17 +7,31 @@ import { canEdit } from '@/components/issue-bits.tsx';
 import { NoProjects, useCurrentProjects } from '@/components/no-projects.tsx';
 import { Button, Empty, ErrorNote, Picker, SkeletonRows } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
+import { usePhone } from '@/phone.ts';
 import { useRemote, useSession, useStored } from '@/session.tsx';
 
 import { serverState } from './activities.ts';
 import { IntakeDialog, type IntakeStart } from './intake.tsx';
-import { BASE, RunCard, RunnerLine, isFinished, needsPerson, useAgentSettings, useRuns } from './runs.tsx';
+import { BASE, RunCard, RunnerLine, isFinished, needsPerson, startsFolded, useAgentSettings, useRuns } from './runs.tsx';
+import { SettingsMessage } from './settings-link.tsx';
 
 const RECENT = 20;
+
+/** Said in place of the runs when there are none: how to start one, or that the filter hides them. */
+export function NoRuns({ filtered }: { filtered: boolean }) {
+  return filtered ? (
+    <Empty icon="bot" title={t('Nothing matches the filter.')} />
+  ) : (
+    <Empty icon="bot" title={t('No agent has been given work yet')}>
+      {t('Open an issue and use the “AI agent” section: refine its description, break it down, or delegate the implementation. Or describe new work with “New from description”, and the agent proposes the issues.')}
+    </Empty>
+  );
+}
 
 /** Everything agents are doing across the projects the viewer can see. */
 export function AgentsPage() {
   const { boot, userById } = useSession();
+  const phone = usePhone();
   const current = useCurrentProjects();
   const settings = useAgentSettings();
   const [project, setProject] = useStored<string | null>('agents-project', null);
@@ -38,8 +52,8 @@ export function AgentsPage() {
   const all = runs.data ?? [];
   const needing = all.filter(needsPerson);
   const rest = all.filter((run) => !needsPerson(run));
-  const groups: { id: string; title: string; runs: AgentRun[]; empty?: string; open?: boolean }[] = [
-    { id: 'needs', title: t('Needs you'), runs: needing, empty: t('Nothing is waiting for a decision or an answer.'), open: true },
+  const groups: { id: string; title: string; runs: AgentRun[]; empty?: string }[] = [
+    { id: 'needs', title: t('Needs you'), runs: needing, empty: t('Nothing is waiting for a decision or an answer.') },
     { id: 'running', title: t('Working'), runs: rest.filter((run) => run.state === 'claimed' || run.state === 'running' || run.state === 'waiting') },
     { id: 'queued', title: t('Queued'), runs: rest.filter((run) => run.state === 'queued') },
     { id: 'recent', title: t('Recent'), runs: rest.filter((run) => isFinished(run.state)).slice(0, RECENT) },
@@ -77,11 +91,7 @@ export function AgentsPage() {
       {runs.error && !runs.data && <ErrorNote message={runs.error} />}
       {!runs.data && !runs.error && <SkeletonRows rows={6} />}
       {runs.data && all.length === 0 && current.length === 0 && <NoProjects />}
-      {runs.data && all.length === 0 && current.length > 0 && (
-        <Empty icon="bot" title={t('No agent has been given work yet')}>
-          {t('Open an issue and use the “AI agent” section: refine its description, break it down, or delegate the implementation. Or describe new work with “New from description”, and the agent proposes the issues.')}
-        </Empty>
-      )}
+      {runs.data && all.length === 0 && current.length > 0 && <NoRuns filtered={project !== null || mine} />}
       {runs.data &&
         all.length > 0 &&
         groups.map(
@@ -99,7 +109,7 @@ export function AgentsPage() {
                     run={run}
                     canDecide={mayDecide(run)}
                     settings={settings.data}
-                    open={group.open}
+                    folded={startsFolded(run, all, phone)}
                     showIssue
                     onChange={() => void runs.reload()}
                     onRedo={(again) => setIntake({ projectKey: run.projectKey, ...again })}
@@ -119,11 +129,13 @@ export function AgentsPage() {
               <span className={serverState(settings.data) === 'ready' ? 'agents-dot agents-dot-on' : 'agents-dot'} />
               <strong>{t('Server')}</strong>
               <span className="muted">
-                {serverState(settings.data) === 'ready'
-                  ? settings.data.serverKinds.join(', ')
-                  : serverState(settings.data) === 'no_key'
-                    ? t('no model key is set (Settings → AI agents)')
-                    : t('this month’s spending cap is used up')}
+                {serverState(settings.data) === 'ready' ? (
+                  settings.data.serverKinds.join(', ')
+                ) : serverState(settings.data) === 'no_key' ? (
+                  <SettingsMessage text={t('no model key is set (Settings → AI agents)')} />
+                ) : (
+                  t('this month’s spending cap is used up')
+                )}
               </span>
             </div>
           )}

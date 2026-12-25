@@ -14,6 +14,7 @@ import { useRemote, useSession } from '@/session.tsx';
 import { activityProvider } from './activities.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { BASE, RunCard, useAgentSettings, useProviderModels } from './runs.tsx';
+import { SettingsMessage } from './settings-link.tsx';
 
 const MAX_TEXT = 8000;
 
@@ -98,6 +99,12 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
   return (
     <form className="form" onSubmit={submit}>
       <p className="muted">{t('The agent looks for issues that already cover it, then proposes an epic with its issues, or a single issue. Nothing is created until you approve it, and you can change it first.')}</p>
+      {refusal && (
+        <p className="agents-hold">
+          <Icon name="alert" size={14} />
+          <SettingsMessage text={refusal} beside />
+        </p>
+      )}
       <div className="form-row">
         <Field label={t('Project')}>
           <Picker
@@ -144,12 +151,6 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
           />
           {offered.error && <ErrorNote message={offered.error} />}
         </Field>
-      )}
-      {refusal && (
-        <p className="agents-hold">
-          <Icon name="alert" size={14} />
-          {refusal}
-        </p>
       )}
       <div className="agents-intake-actions">
         <Button onClick={onClose}>{t('Cancel')}</Button>

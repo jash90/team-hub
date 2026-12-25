@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 
 import { api } from '../api.ts';
 import type { Runner } from '../bindings/Runner.ts';
+import type { RunnerActive } from '../bindings/RunnerActive.ts';
 import type { RunnerWork } from '../bindings/RunnerWork.ts';
 import { Icon } from '../components/icon.tsx';
 import { Empty, ErrorNote, SkeletonRows, Tag } from '../components/ui.tsx';
@@ -124,9 +125,13 @@ export function RunnerCard({ runner, owner }: { runner: Runner; owner: string | 
   );
 }
 
+const sameWork = (one: RunnerActive, other: RunnerActive) => one.href === other.href && one.title === other.title;
+
 function WorkLine({ work }: { work: RunnerWork }) {
   const modules = useModules();
   const described = modules.find((module) => module.id === work.module)?.runnerWork?.(work) ?? `${work.module}: ${work.what.join(', ')}`;
+  // Several runs of one issue have the same link and title: listed once, with their number.
+  const active = work.active.filter((one, index) => work.active.findIndex((other) => sameWork(one, other)) === index);
 
   return (
     <div className="runner-work">
@@ -137,14 +142,19 @@ function WorkLine({ work }: { work: RunnerWork }) {
           {[work.projects === null ? t('any project') : work.projects.join(', '), work.pinnedOnly ? t('only what is sent to it by name') : null].filter(Boolean).join(' · ')}
         </span>
       </div>
-      {work.active.length > 0 && (
+      {active.length > 0 && (
         <ul className="runner-active">
-          {work.active.map((active) => (
-            <li key={active.href + active.title}>
-              <Icon name="play" size={12} />
-              <Link href={active.href}>{active.title}</Link>
-            </li>
-          ))}
+          {active.map((one) => {
+            const count = work.active.filter((other) => sameWork(one, other)).length;
+
+            return (
+              <li key={one.href + one.title}>
+                <Icon name="play" size={12} />
+                <Link href={one.href}>{one.title}</Link>
+                {count > 1 && <span className="muted">×&nbsp;{count}</span>}
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>
