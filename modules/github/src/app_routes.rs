@@ -43,8 +43,8 @@ fn base(app: &App) -> String {
     app.config.base_url.trim_end_matches('/').to_string()
 }
 
-/// GitHub delivers events and sends people back only to an address it can reach.
-fn base_url_usable(app: &App) -> bool {
+/// GitHub delivers events and sends people back only to an address it can reach; so does GitLab.
+pub fn base_url_usable(app: &App) -> bool {
     let base = base(app);
     let host = base.strip_prefix("https://").unwrap_or("");
     let host = host.split(['/', ':']).next().unwrap_or("");

@@ -83,11 +83,11 @@ is told from a server built from source in the middle of December 2026.
   as before. You choose in Settings → E-mail and send yourself a test; the settings of the other one stay
   stored. [How to set it up](https://github.com/jash90/team-hub#e-mail).
 - **Your company's own certificate authority.** Name a file with it in `TEAM_HUB_CA`, and TeamHub connects
-  to servers whose certificates your company issued itself: Jira, Confluence, GitHub Enterprise Server, an AI
+  to servers whose certificates your company issued itself: Jira, Confluence, GitHub Enterprise Server, GitLab, an AI
   provider or a mail server. The public authorities count as before.
   [How to set it](https://github.com/jash90/team-hub/blob/main/docs/self-hosting.md#settings).
 - **Out through a proxy.** Where an HTTP proxy is the only way out of your network, name it in `HTTPS_PROXY`, and
-  TeamHub reaches GitHub, Jira, Confluence, the AI providers and Resend through it. An SMTP server and storage
+  TeamHub reaches GitHub, GitLab, Jira, Confluence, the AI providers and Resend through it. An SMTP server and storage
   nodes it still reaches directly.
   [How to set it, and what the proxy has to refuse](https://github.com/jash90/team-hub/blob/main/docs/self-hosting.md#a-proxy-on-the-way-out).
 - **Why mail stands still.** When Resend or the SMTP server refuses the sign-in or the sender, or cannot
@@ -113,6 +113,12 @@ is told from a server built from source in the middle of December 2026.
   itself when it is created, moves, changes or gets a comment: a rule sets its status, assignee, priority or
   labels, or adds a comment. The module is on from the start and does nothing until somebody makes a rule;
   switch it off in Settings → Modules.
+- **Code on GitLab**, on gitlab.com or a GitLab of your own. Its branches, commits and merge requests appear on the
+  issues they mention and move them by the project's rules, as those of GitHub do; the tab GitHub in a project's
+  settings is now called Code. The module is off until you switch it on in Settings → Modules, and teamhub.pl does
+  not offer it. It has been tried only against a stand-in, never against a real GitLab. Agent runs in code, test
+  jobs, the page of a pull request and accounts people link work with GitHub alone.
+  [How to connect it](https://github.com/jash90/team-hub/blob/main/docs/self-hosting.md#gitlab).
 
 ### Before you upgrade
 

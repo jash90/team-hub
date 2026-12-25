@@ -1,5 +1,6 @@
 //! What the routes answer with and take; exported to TypeScript by `cargo test`.
 
+use hub_core::Id;
 use hub_mod_github::model::GithubRepo;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -23,6 +24,8 @@ pub struct GitlabConnection {
     pub held_until: Option<String>,
     /// How many projects of GitLab the organization's projects have connected.
     pub projects: i64,
+    /// Told once, when the token was removed: the projects whose webhook may have stayed in GitLab.
+    pub webhooks_left: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -43,6 +46,31 @@ pub struct GitlabProjects {
     /// Why GitLab is not read now.
     pub error: Option<String>,
     pub repos: Vec<GithubRepo>,
+    /// One for each of them; none while GitLab is not read.
+    pub webhooks: Vec<GitlabWebhook>,
+}
+
+/// Whether GitLab says at once that something happened in a connected project. Every project is read on a
+/// timer as well.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GitlabWebhook {
+    pub repo_id: Id,
+    pub live: bool,
+    /// When something last came through the webhook.
+    pub seen_at: Option<String>,
+    /// Why nothing does.
+    pub error: Option<String>,
+}
+
+/// What came of disconnecting a project.
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GitlabRemoved {
+    /// Team-hub's webhook may have stayed in GitLab.
+    pub webhook_left: bool,
 }
 
 /// A project on GitLab that can be connected.

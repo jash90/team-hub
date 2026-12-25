@@ -1566,6 +1566,8 @@ export const pl: Record<string, string> = {
   'Delete organization': 'Usuń organizację',
   '{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good, and within 30 more days from the copies of the database the server makes by itself. Backup copies kept by the instance’s operator may last longer.':
     '{name} zażądał(a) usunięcia organizacji. Do {date} jej dane można tylko przeglądać; potem zostanie usunięta na dobre, a w ciągu kolejnych 30 dni także z kopii bazy danych, które serwer robi sam. Kopie zapasowe, które trzyma operator instancji, mogą zostać dłużej.',
+  'The webhooks team-hub added to projects on GitLab are removed there. GitLab may refuse that; to learn which ones stay, remove the token in Settings → GitLab first.':
+    'Webhooki, które team-hub dodał do projektów w GitLabie, zostaną z niego usunięte. GitLab może na to nie pozwolić; aby się dowiedzieć, które zostają, najpierw usuń token w Ustawienia → GitLab.',
   'Every project, issue, page, test and agent run, file, setting and key of the organization goes, and its connections to GitHub and Atlassian are forgotten here. Nothing is deleted in GitHub, Jira or Confluence. For a week everybody can still read it, and any owner can keep it.':
     'Znikną wszystkie projekty, zadania, strony, przebiegi testów i agentów, pliki, ustawienia i klucze organizacji, a jej połączenia z GitHubem i Atlassianem zostaną tu zapomniane. W GitHubie, Jirze ani Confluence nic nie zostanie usunięte. Przez tydzień wszyscy mogą ją jeszcze przeglądać, a każdy właściciel może ją zachować.',
 };

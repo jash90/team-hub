@@ -40,7 +40,7 @@ use serde_json::json;
 use crate::answers::{Branch, Commit, MergeRequest, Pipeline, Project};
 use crate::client::{unreadable, Answer, Fault, Gitlab, Limits, Listed};
 use crate::connection::{self, connected, Connected};
-use crate::ID;
+use crate::{webhook, ID};
 
 /// How far back the commits of the first read go.
 const FIRST_DAYS: i64 = 30;
@@ -53,6 +53,8 @@ const COMMIT_PAGES: usize = 10;
 const ONE_BY_ONE: usize = 100;
 /// After a longer break than this, what happened meanwhile is stored and moves no issue.
 const BREAK_HOURS: i64 = 24;
+/// How long a project is left alone after its last read began, however often GitLab sends word of it.
+const REST_SECONDS: i64 = 30;
 
 /// A project of GitLab connected to a project here.
 #[derive(Debug, Clone)]
@@ -91,7 +93,7 @@ pub fn repo(connection: &Connection, id: Id) -> ApiResult<Option<Repo>> {
 
 /// A condition for the projects (`r.project_id`) GitLab is read for: both modules are on, this one to read
 /// and `github` to show it, and the organization is neither to be deleted nor suspended.
-fn may_be_read() -> String {
+pub fn may_be_read() -> String {
     format!(
         "{} AND {} AND l.org_id IN {WORKING_ORGS}",
         on_in_project(ID, "r.project_id"),
@@ -100,7 +102,7 @@ fn may_be_read() -> String {
 }
 
 /// Whether what a read of `repo` began with still holds.
-fn going_on(app: &App, connection: &Connection, repo: &Repo, stamp: &str) -> ApiResult<bool> {
+pub fn going_on(app: &App, connection: &Connection, repo: &Repo, stamp: &str) -> ApiResult<bool> {
     if !app.module_enabled(ID) {
         return Ok(false);
     }
@@ -899,10 +901,9 @@ pub fn confirmed<T>(app: &App, org_id: Id, stamp: &str, gitlab: &Gitlab, outcome
     }
 }
 
-/// Reads the connected project `id`, does to the issues what follows from it, and notes on the project why
-/// that failed.
+/// Reads the connected project `id`, which the caller has claimed, does to the issues what follows from it, and
+/// notes on the project why that failed.
 fn read_and_record(app: &App, id: Id, limits: Limits) -> ApiResult<GithubSyncReport> {
-    let _claim = Claim::take(app, Claimed::Project(id)).ok_or_else(|| ApiError::conflict("This repository is being read right now; try again in a moment"))?;
     let repo = app.read(|connection| repo(connection, id))?.ok_or_else(|| ApiError::not_found("Repository"))?;
     let Connected { base_url, token, stamp } = app.read(|connection| connected(connection, &app.config.secret_key, repo.org_id))?;
     let go_on = || app.read(|connection| going_on(app, connection, &repo, &stamp));
@@ -949,33 +950,83 @@ fn read_and_record(app: &App, id: Id, limits: Limits) -> ApiResult<GithubSyncRep
 pub fn by_hand(app: &App, org_id: Id, id: Id) -> ApiResult<GithubSyncReport> {
     let _claim = Claim::take(app, Claimed::ByHand(org_id))
         .ok_or_else(|| ApiError::conflict("GitLab is being read for somebody right now; try again in a moment"))?;
+    let _project = Claim::take(app, Claimed::Project(id)).ok_or_else(|| ApiError::conflict("This repository is being read right now; try again in a moment"))?;
+    let report = read_and_record(app, id, Limits::SHORT)?;
 
-    read_and_record(app, id, Limits::SHORT)
+    // They may just have put right on GitLab what kept the webhook from working: it is not left for a day.
+    app.write(Actor::system("GitLab"), |tx| Ok(tx.execute("UPDATE gl_project SET hook_checked_at = NULL WHERE repo_id = ?1 AND hook_error IS NOT NULL", [id])?))?;
+    webhook::keep(app, id, Limits::SHORT);
+
+    Ok(report)
 }
 
 /// Reads the projects just connected in an organization, without anybody waiting.
 pub fn start_first(app: &App, org_id: Id) {
     let app = app.clone();
-    let spawned = std::thread::Builder::new().name("gitlab-first".to_string()).spawn(move || read_organization(&app, org_id, None, Limits::LONG));
+    let spawned = std::thread::Builder::new().name("gitlab-first".to_string()).spawn(move || read_organization(&app, org_id, Turn::New, Limits::LONG));
 
     if let Err(error) = spawned {
         tracing::error!("could not start reading GitLab: {error}");
     }
 }
 
-/// Reads every connected project once: a few organizations side by side, the projects of one after another.
-/// An organization whose GitLab is slow holds up the others for `limits.time` and its last read, no longer.
+/// Which projects are read, one after another; those never tried always are.
+#[derive(Clone, Copy)]
+enum Turn<'a> {
+    New,
+    /// All that were not tried since then.
+    All(&'a str),
+    /// Those GitLab sent word of, unless they were tried since then.
+    Wanted(&'a str),
+}
+
+impl Turn<'_> {
+    /// A condition for the projects (`l`) of this turn, with its time as `?1`.
+    fn condition(self) -> &'static str {
+        match self {
+            Self::New => "l.tried_at IS NULL AND ?1 IS NULL",
+            Self::All(_) => "(l.tried_at IS NULL OR l.tried_at < ?1)",
+            Self::Wanted(_) => "(l.tried_at IS NULL OR (l.wanted = 1 AND l.tried_at < ?1))",
+        }
+    }
+
+    fn before(self) -> Option<String> {
+        match self {
+            Self::New => None,
+            Self::All(before) | Self::Wanted(before) => Some(before.to_string()),
+        }
+    }
+}
+
+/// Reads every connected project once.
 pub fn poll(app: &App, limits: Limits) {
+    read_all(app, Turn::All(&now_iso()), limits);
+}
+
+/// Reads the projects GitLab sent word of. Whatever comes while one is read, or within `REST_SECONDS` of the
+/// beginning of its last read, makes one more read of it together.
+pub fn read_wanted(app: &App, limits: Limits) {
+    let rested = Utc::now() - ChronoDuration::seconds(REST_SECONDS);
+
+    read_all(app, Turn::Wanted(&rested.to_rfc3339_opts(SecondsFormat::Millis, true)), limits);
+}
+
+/// Reads the projects of a turn: a few organizations side by side, the projects of one after another. An
+/// organization whose GitLab is slow holds up the others for `limits.time` and its last read, no longer.
+fn read_all(app: &App, turn: Turn, limits: Limits) {
     if !app.module_enabled(ID) {
         return;
     }
 
-    let began = now_iso();
     let organizations: ApiResult<Vec<Id>> = app.read(|connection| {
         query_all(
             connection,
-            &format!("SELECT DISTINCT l.org_id FROM gl_project l JOIN gh_repo r ON r.id = l.repo_id WHERE {} ORDER BY l.org_id", may_be_read()),
-            [],
+            &format!(
+                "SELECT DISTINCT l.org_id FROM gl_project l JOIN gh_repo r ON r.id = l.repo_id WHERE {} AND {} ORDER BY l.org_id",
+                turn.condition(),
+                may_be_read()
+            ),
+            [turn.before()],
             |row| row.get(0),
         )
     });
@@ -989,7 +1040,7 @@ pub fn poll(app: &App, limits: Limits) {
     std::thread::scope(|scope| {
         let work = || {
             while let Some(org_id) = next() {
-                read_organization(app, org_id, Some(&began), limits);
+                read_organization(app, org_id, turn, limits);
             }
         };
         let readers: Vec<_> = (0..limits.at_once).map(|_| scope.spawn(work)).collect();
@@ -1001,9 +1052,8 @@ pub fn poll(app: &App, limits: Limits) {
     });
 }
 
-/// The project of an organization to read next: one never tried, or else the one tried longest ago, when
-/// that was before `began`.
-fn next_project(app: &App, org_id: Id, began: Option<&str>) -> ApiResult<Option<Repo>> {
+/// The project of an organization to read next: one never tried, or else the one of this turn tried longest ago.
+fn next_project(app: &App, org_id: Id, turn: Turn) -> ApiResult<Option<Repo>> {
     if !app.module_enabled(ID) {
         return Ok(None);
     }
@@ -1012,24 +1062,24 @@ fn next_project(app: &App, org_id: Id, began: Option<&str>) -> ApiResult<Option<
         query_one(
             connection,
             &format!(
-                "{REPO_SELECT} WHERE l.org_id = ?1 AND (l.tried_at IS NULL OR l.tried_at < ?2) AND {}
-                 ORDER BY l.tried_at, l.repo_id LIMIT 1",
+                "{REPO_SELECT} WHERE l.org_id = ?2 AND {} AND {} ORDER BY l.tried_at, l.repo_id LIMIT 1",
+                turn.condition(),
                 may_be_read()
             ),
-            (org_id, began),
+            (turn.before(), org_id),
             map_repo,
         )
     })
 }
 
-/// Reads the projects of an organization one after another: those never tried, and with `began` all that were
-/// not tried since then. It ends when none is left, or after `limits.time`; then the timer goes on with the
-/// rest. Where somebody reads the organization already, nothing is done: they come to the new ones too.
-fn read_organization(app: &App, org_id: Id, began: Option<&str>, limits: Limits) {
+/// Reads the projects of an organization one after another. It ends when none is left, or after `limits.time`;
+/// then the timer goes on with the rest. Where somebody reads the organization already, nothing is done: they
+/// come to the new ones too.
+fn read_organization(app: &App, org_id: Id, turn: Turn, limits: Limits) {
     let until = Instant::now() + limits.time;
     let read = || -> ApiResult<()> {
         // It looks again after its turn: one connected just before the turn was over was left to it.
-        while take_turn(app, org_id, began, until, limits)? && next_project(app, org_id, began)?.is_some() {}
+        while take_turn(app, org_id, turn, until, limits)? && next_project(app, org_id, turn)?.is_some() {}
 
         Ok(())
     };
@@ -1040,25 +1090,34 @@ fn read_organization(app: &App, org_id: Id, began: Option<&str>, limits: Limits)
 }
 
 /// Whether it came to the end of the projects, and not of its time or of what the token may do.
-fn take_turn(app: &App, org_id: Id, began: Option<&str>, until: Instant, limits: Limits) -> ApiResult<bool> {
+fn take_turn(app: &App, org_id: Id, turn: Turn, until: Instant, limits: Limits) -> ApiResult<bool> {
     let Some(_claim) = Claim::take(app, Claimed::Organization(org_id)) else { return Ok(false) };
 
     while Instant::now() < until {
-        let Some(repo) = next_project(app, org_id, began)? else { return Ok(true) };
+        let Some(repo) = next_project(app, org_id, turn)? else { return Ok(true) };
 
         // Asked for each: the token may have been rejected, or GitLab asked to wait, at the one before.
         if app.read(|connection| connected(connection, &app.config.secret_key, org_id)).is_err() {
             break;
         }
 
+        let claim = Claim::take(app, Claimed::Project(repo.id));
+
         app.write(Actor::system("GitLab"), |tx| {
-            tx.execute("UPDATE gl_project SET tried_at = ?1 WHERE repo_id = ?2", (&tx.now, repo.id))?;
+            // Word that comes from now on is of something this read may miss, and so is word that came while
+            // somebody reads the project by hand: that one is kept for the next turn.
+            tx.execute("UPDATE gl_project SET tried_at = ?1, wanted = wanted AND ?2 WHERE repo_id = ?3", (&tx.now, claim.is_none(), repo.id))?;
 
             Ok(())
         })?;
 
-        if let Err(error) = read_and_record(app, repo.id, limits) {
-            tracing::warn!("sync of {}: {}", repo.full_name, error.message);
+        let Some(_claim) = claim else { continue };
+
+        match read_and_record(app, repo.id, limits) {
+            Ok(_) => webhook::keep(app, repo.id, limits),
+            // Left to the timer, also when GitLab sent word: one that is down would otherwise be asked twice a
+            // minute for each project, without an end.
+            Err(error) => tracing::warn!("sync of {}: {}", repo.full_name, error.message),
         }
     }
 

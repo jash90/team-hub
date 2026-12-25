@@ -9,7 +9,7 @@ certificate and renews it. Everything the server keeps is in one Docker volume, 
 that start them are in [`deploy/`](../deploy).
 
 - [What you need](#what-you-need)
-- [Install](#install), [the first visit](#the-first-visit) and [mail](#mail)
+- [Install](#install), [the first visit](#the-first-visit), [mail](#mail) and [GitLab](#gitlab)
 - [Settings](#settings), [a name only your network knows](#a-name-only-your-network-knows),
   [another proxy in front](#another-proxy-in-front) and [a proxy on the way out](#a-proxy-on-the-way-out)
 - [Upgrade](#upgrade) and [go back to the older version](#go-back-to-the-older-version)
@@ -84,7 +84,7 @@ Then, in this order:
 
 1. [Mail](#mail), or decide to do without.
 2. People: Settings → Organization, [as described here](../README.md#inviting-people).
-3. The code: Settings → GitHub makes a GitHub App for this instance.
+3. The code: Settings → GitHub makes a GitHub App for this instance. Or [GitLab](#gitlab).
 4. [A backup](#back-up) that runs by itself.
 
 ## Mail
@@ -97,6 +97,32 @@ links over yourself, and print a link for a forgotten password:
 ```bash
 docker compose exec team-hub team-hub reset-password anna@example.com
 ```
+
+## GitLab
+
+For code on gitlab.com or on a GitLab of your own. It is off until you switch it on, and while it is off the
+server connects to no GitLab. teamhub.pl does not offer it. It has been tried only against a stand-in, never
+against a real GitLab, and [some things work with GitHub alone](../README.md#what-it-does-not-do-yet).
+
+1. You switch GitLab on in Settings → Modules.
+2. An owner of an organization enters its address and an access token in Settings → GitLab. Make the token for an
+   account of its own, a member only of the projects you want to show.
+3. An administrator of a project connects its projects of GitLab in Project settings → GitLab. What then moves the
+   issues is set in Project settings → Code.
+
+With the scope `read_api` each project is read every ten minutes. With the scope `api`, and the role Maintainer in
+the project, TeamHub adds a webhook there, and changes arrive at once. The project says which of the two it is, and
+why. Once you have put right what it names, press Sync now on the project's page Code; by itself TeamHub tries
+again within a day. The webhook is all that TeamHub writes to GitLab.
+
+**A GitLab in your own network**: name its host in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`. It sends webhooks into that
+network only once its administrator allows them, in Admin → Settings → Network → Outbound requests. It also has
+to reach the `https://` address of this server, and to trust its certificate.
+
+**Webhooks that stay**: TeamHub removes its webhook when somebody disconnects the project of GitLab or the
+organization from GitLab, and with an organization that is deleted. When GitLab does not let it, the page says so.
+Deleting a project of TeamHub leaves the webhook in GitLab, so disconnect its projects of GitLab first. What such
+a webhook sends does nothing here; remove it on GitLab, in the project's Settings → Webhooks.
 
 ## Settings
 
@@ -127,8 +153,8 @@ TEAM_HUB_LEGAL_DIR=/legal
 TEAM_HUB_CA=/ca.pem
 ```
 
-`TEAM_HUB_CA` is for servers whose certificates your company issued itself: your Jira, Confluence or GitHub
-Enterprise Server, say, or your mail server. The public authorities count as before.
+`TEAM_HUB_CA` is for servers whose certificates your company issued itself: your Jira, Confluence, GitLab or
+GitHub Enterprise Server, say, or your mail server. The public authorities count as before.
 
 When `docker compose up` says that it cannot create the network with IPv6, as it may where the kernel of the
 machine has none, switch IPv6 off in the same file:
@@ -462,6 +488,7 @@ teamhub.pl. It connects only to what you or the owners of an organization set up
 |---|---|
 | `api.resend.com`, or your SMTP server | mail is set up |
 | `api.github.com` and `github.com`, or your GitHub Enterprise Server | the GitHub App is set up |
+| `gitlab.com`, or the address of your GitLab | you switch the module on and an organization connects it |
 | `auth.atlassian.com`, `api.atlassian.com`, or the address of your Jira or Confluence | an organization connects them |
 | `api.anthropic.com`, `api.openai.com`, `openrouter.ai`, `api.z.ai`, or an address of your own | an organization sets up a model |
 | a storage node, over SSH | you add one in Settings → Storage |
@@ -473,8 +500,8 @@ a storage node.
 Beside the server, Caddy asks Let's Encrypt or ZeroSSL for the certificate, Docker fetches images from
 `ghcr.io` and Docker Hub, and a runner connects to [more](cloud-runner.md).
 
-GitHub and Jira send their events to the address of your server. At one the internet does not reach none
-arrive, and TeamHub asks them instead: GitHub every ten minutes, Jira every five.
+GitHub, GitLab and Jira send their events to the address of your server. At one they do not reach none
+arrive, and TeamHub asks them instead: GitHub and GitLab every ten minutes, Jira every five.
 
 ## Limits
 

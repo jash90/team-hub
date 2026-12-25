@@ -4,6 +4,8 @@ import { api, errorMessage } from '@/api.ts';
 import type { GitlabAvailable } from '@/bindings/GitlabAvailable.ts';
 import type { GitlabConnection } from '@/bindings/GitlabConnection.ts';
 import type { GitlabProjects } from '@/bindings/GitlabProjects.ts';
+import type { GitlabRemoved } from '@/bindings/GitlabRemoved.ts';
+import type { GitlabWebhook } from '@/bindings/GitlabWebhook.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
 import { SuggestionInput } from '@/components/suggestion-input.tsx';
@@ -36,12 +38,16 @@ function Connection({ connection, onChanged }: { connection: GitlabConnection; o
   return (
     <SettingsCard
       title={t('Connection')}
-      lead={t('Merge requests, branches and commits are read every 10 minutes. They are shown on the issues they mention and move them by the rules of each project. Nothing is written to GitLab.')}
+      lead={t('Merge requests, branches and commits are read every 10 minutes, and at once where GitLab may tell team-hub of a change. They are shown on the issues they mention and move them by the rules of each project.')}
     >
       <div className="form">
         {connection.connected && <State connection={connection} />}
+        {connection.webhooksLeft.length > 0 && <WebhooksLeft names={connection.webhooksLeft} />}
         <p>
           {t('An administrator of any project here can connect every GitLab project this token reaches, and everybody in their project then sees its merge requests, branches and commits. Use the token of an account made for this, a member only of the projects you want to show.')}
+        </p>
+        <p>
+          {t('With the scope read_api, projects are read every 10 minutes. With the scope api and the role Maintainer in a project, team-hub also adds a webhook there, so that changes arrive at once. That webhook is all it writes to GitLab, but a token with the scope api can change everything its account can.')}
         </p>
         <form
           className="form"
@@ -62,7 +68,7 @@ function Connection({ connection, onChanged }: { connection: GitlabConnection; o
             hint={
               connection.tokenHint
                 ? t('A token ending in {hint} is stored, encrypted. Enter a new one to replace it.', { hint: connection.tokenHint })
-                : t('With the scope read_api. It is kept encrypted and never shown again. GitLab’s tokens expire, usually after a year at most; enter a new one here before that.')
+                : t('It is kept encrypted and never shown again. GitLab’s tokens expire, usually after a year at most; enter a new one here before that.')
             }
           >
             <input className="input input-mono" type="password" autoComplete="off" value={form.token} onChange={(event) => setForm({ ...form, token: event.target.value })} />
@@ -77,7 +83,7 @@ function Connection({ connection, onChanged }: { connection: GitlabConnection; o
                 disabled={busy}
                 question={{
                   title: t('Remove the GitLab token?'),
-                  body: t('GitLab is no longer read. What was read so far stays, and so do the connected projects, until somebody disconnects them.'),
+                  body: t('GitLab is no longer read, and team-hub removes its webhooks there. What was read so far stays, and so do the connected projects, until somebody disconnects them.'),
                   confirm: t('Remove token'),
                 }}
                 onConfirm={async () => onChanged(await api.del<GitlabConnection>(CONNECTION))}
@@ -112,6 +118,16 @@ function State({ connection }: { connection: GitlabConnection }) {
   );
 }
 
+/** The webhooks GitLab did not let team-hub remove. */
+function WebhooksLeft({ names }: { names: string[] }) {
+  return (
+    <p className="drift-note" role="status">
+      <Icon name="alert" size={14} />
+      {t('These webhooks may still be in GitLab: {names}. What they send does nothing here. To remove one, open the project on GitLab, then Settings → Webhooks.', { names: names.join(', ') })}
+    </p>
+  );
+}
+
 function ProjectSettings({ project }: { project: Project }) {
   const admin = project.role === 'admin';
 
@@ -121,6 +137,7 @@ function ProjectSettings({ project }: { project: Project }) {
 
 function Repositories({ project }: { project: Project }) {
   const { boot } = useSession();
+  const [left, setLeft] = useState<string[]>([]);
   const base = `/api/m/gitlab/projects/${project.key}`;
   const list = useRemote(
     () => api.get<GitlabProjects>(`${base}/repositories`),
@@ -132,13 +149,13 @@ function Repositories({ project }: { project: Project }) {
     return list.error ? <ErrorNote message={list.error} /> : <SkeletonForm fields={2} />;
   }
 
-  const { connected, error, repos } = list.data;
+  const { connected, error, repos, webhooks } = list.data;
 
   return (
     <div className="settings-body">
       <SettingsCard
         title={t('Projects on GitLab')}
-        lead={t('Their merge requests, branches and commits are linked to issues by key: {key}-12 in a branch name, a commit message or a merge request title. They are read every 10 minutes, and what happens after a project is connected moves issues by the rules in Project settings → Code.', { key: project.key })}
+        lead={t('Their merge requests, branches and commits are linked to issues by key: {key}-12 in a branch name, a commit message or a merge request title. What happens after a project is connected moves issues by the rules in Project settings → Code.', { key: project.key })}
       >
         {error && (
           <p className="drift-note" role="status">
@@ -146,6 +163,7 @@ function Repositories({ project }: { project: Project }) {
             {translateServer(error)}
           </p>
         )}
+        {left.length > 0 && <WebhooksLeft names={left} />}
         <table className="table table-plain settings-rows">
           <tbody>
             {repos.map((repo) => (
@@ -161,6 +179,7 @@ function Repositories({ project }: { project: Project }) {
                 <td className="muted">
                   {repo.lastSyncedAt ? t('synced {when}', { when: timeAgo(repo.lastSyncedAt) }) : !repo.syncError && t('being read for the first time')}
                   {repo.syncError && <span className="drift-note"> {translateServer(repo.syncError)}</span>}
+                  {repo.lastSyncedAt && <Webhook webhook={webhooks.find((webhook) => webhook.repoId === repo.id)} />}
                 </td>
                 <td className="cell-actions">
                   <AskButton
@@ -170,11 +189,12 @@ function Repositories({ project }: { project: Project }) {
                     aria-label={t('Disconnect {name}', { name: repo.fullName })}
                     question={{
                       title: t('Disconnect {name}?', { name: repo.fullName }),
-                      body: t('Its branches, commits and merge requests disappear from this project and its issues. Nothing changes on GitLab.'),
+                      body: t('Its branches, commits and merge requests disappear from this project and its issues. On GitLab only team-hub’s webhook is removed.'),
                       confirm: t('Disconnect'),
                     }}
                     onConfirm={async () => {
-                      await api.del(`/api/m/gitlab/repositories/${repo.id}`);
+                      const { webhookLeft } = await api.del<GitlabRemoved>(`/api/m/gitlab/repositories/${repo.id}`);
+                      setLeft((before) => (webhookLeft ? [...before, repo.fullName] : before));
                       void list.reload();
                     }}
                   />
@@ -200,6 +220,19 @@ function Repositories({ project }: { project: Project }) {
       </SettingsCard>
     </div>
   );
+}
+
+/** How a project's changes get here, and why not at once. */
+function Webhook({ webhook }: { webhook: GitlabWebhook | undefined }) {
+  if (!webhook) {
+    return null;
+  }
+
+  if (webhook.live) {
+    return <div>{t('changes arrive at once, the last {when}', { when: timeAgo(webhook.seenAt ?? '') })}</div>;
+  }
+
+  return <div>{webhook.error ? `${t('read every 10 minutes')}: ${translateServer(webhook.error)}` : t('read every 10 minutes; nothing has come through the webhook yet')}</div>;
 }
 
 /** Finds a project among those the organization's token reaches: GitLab is asked for each text typed. */

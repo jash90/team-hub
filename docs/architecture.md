@@ -256,8 +256,8 @@ Organizations, `POST /api/admin/organizations/{id}/suspend` `{ reason }` and
 is (`services::org_deletion::is_frozen` knows both causes, and work in the background picks from
 `WORKING_ORGS`): its people read everything and see the reason at the top of every page, its owners
 are mailed it too, every write answers 423 `org_frozen` (the browser, API tokens and the tools of the
-agents' endpoint alike), its runners are given nothing, its schedule and its syncs with Jira, GitHub
-and Confluence stop, webhooks are acknowledged and ignored, and nobody joins it. Each person still
+agents' endpoint alike), its runners are given nothing, its schedule and its syncs with Jira, GitHub,
+GitLab and Confluence stop, webhooks are acknowledged and ignored, and nobody joins it. Each person still
 changes their own account and leaves, and its owners still download an archive of its data and ask
 for its deletion; a deletion asked for before goes on, and is touched neither by the suspension nor
 by restoring.
@@ -430,9 +430,19 @@ marked failed when it starts again, and one still being made after a day by the 
   such a session yet.
 - A trip to GitHub or Atlassian and back is finished only in the browser session it was started in, while that
   acts in the same organization (`auth::session_hash`, `gh_oauth_state`, `atlassian_oauth_state`).
-- Tokens of other systems (GitHub, Confluence) are encrypted at rest with the instance key and
+- Tokens of other systems (GitHub, GitLab, Confluence) are encrypted at rest with the instance key and
   never returned by any route; forms show a hint and treat a blank field as "keep it".
 - Webhooks are only read when signed with the configured secret, and each delivery once.
+- The webhook of a GitLab project (`modules/gitlab/src/webhook.rs`) only wakes a read: nothing in the body it sends
+  is stored or acted on, not even once its signature held, and what changed is asked of GitLab. Its signing key
+  is made from a secret of the organization's (encrypted like the tokens above), the repository's id and the
+  project's number on GitLab, so it is stored nowhere and is good for that one project. A GitLab older than 19.0
+  does not sign; it sends a token made the same way. A delivery that does not hold (no signature, a wrong one, one
+  more than five minutes old) gets the same 401 as one for a project that does not exist. However many hold, the
+  project is read at most once in 30 seconds.
+- The module `gitlab` is off until the instance's administrator switches it on (`default_enabled: false`), and while
+  it is off, for the instance, an organization or a project, no request goes to any GitLab, not even to remove a
+  webhook.
 - The instance's GitHub App (Settings → GitHub) is registered from a manifest; its private key,
   webhook secret and client secret are stored like the tokens above, and installation tokens
   live only in memory, for at most an hour. An installation number GitHub puts in a browser

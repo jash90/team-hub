@@ -159,6 +159,17 @@ pub struct Commit {
     pub committed_date: Option<String>,
 }
 
+/// A webhook of a project. GitLab never answers with its tokens.
+#[derive(Deserialize)]
+pub struct Hook {
+    pub id: i64,
+    pub url: Option<String>,
+    /// `executable`, or how it stopped after failures.
+    pub alert_status: Option<String>,
+    #[serde(default)]
+    pub signing_token_present: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

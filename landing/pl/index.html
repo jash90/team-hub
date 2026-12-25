@@ -322,8 +322,8 @@
                     szyfrowane są sekrety. Serwer sam robi tam kopię bazy, codziennie i&nbsp;zanim
                     zmieni ją nowa wersja. O&nbsp;pliki, klucz i&nbsp;kopię na innym komputerze
                     dbasz Ty; od Ciebie zależy też, kto ma dostęp do tego dysku. Serwer łączy się
-                    z&nbsp;usługami, które podłączysz: GitHubem, Atlassianem, dostawcą modelu oraz
-                    Twoim serwerem SMTP albo Resend.
+                    z&nbsp;usługami, które podłączysz: GitHubem, GitLabem, Atlassianem, dostawcą modelu
+                    oraz Twoim serwerem SMTP albo Resend.
                   </dd>
                 </div>
                 <div>
@@ -340,7 +340,8 @@
                     Komputer z&nbsp;Dockerem, a&nbsp;do dostępu z&nbsp;zewnątrz nazwę w&nbsp;DNS;
                     o&nbsp;HTTPS dba plik compose. Poza tym to, co chcesz podłączyć: do poczty
                     serwer SMTP albo konto w&nbsp;Resend, własną aplikację GitHub, którą
-                    rejestrujesz z&nbsp;Ustawień, do Jiry albo Confluence adres i&nbsp;token API lub
+                    rejestrujesz z&nbsp;Ustawień, albo token dostępu do GitLaba (jego moduł
+                    włączasz w&nbsp;Ustawieniach), do Jiry albo Confluence adres i&nbsp;token API lub
                     własną aplikację w&nbsp;Atlassianie, a&nbsp;do AI klucz do dostawcy modelu.
                   </dd>
                 </div>
@@ -583,7 +584,7 @@
                 />
               </a>
               <figcaption>
-                Ustawienia projektu → GitHub: co dzieje się z&nbsp;zadaniem, gdy coś dzieje się
+                Ustawienia projektu → Kod: co dzieje się z&nbsp;zadaniem, gdy coś dzieje się
                 z&nbsp;jego kodem.
               </figcaption>
             </figure>
@@ -1669,21 +1670,23 @@ cf.severity = High AND cf.cost > 1000     <span class="c">-- własne pola projek
               </p>
             </div>
             <div class="notyet">
-              <h3>Brakuje; każda z&nbsp;tych rzeczy ma przyjść jako moduł</h3>
+              <h3>Brakuje; ma przyjść jako moduł</h3>
               <ul>
-                <li>
-                  GitLab jako drugi hosting kodu
-                  <span>(reguły rozjazdu i&nbsp;oznaczenia już nie zależą od hostingu)</span>
-                </li>
                 <li>Logowanie jednokrotne (SSO)</li>
               </ul>
               <h3>Znane braki w&nbsp;tym, co już jest</h3>
               <ul>
                 <li>
                   Testowane tylko na lokalnych atrapach, nigdy na prawdziwych systemach: projekty
-                  Jiry zarządzane przez firmę, Jira Server i&nbsp;Data Center oraz Confluence
+                  Jiry zarządzane przez firmę, Jira Server i&nbsp;Data Center, Confluence oraz GitLab
                   <span>(na prawdziwym systemie sprawdzono Jira Cloud z&nbsp;projektami zarządzanymi
                   przez zespół)</span>.
+                </li>
+                <li>
+                  GitLab działa tylko na własnym serwerze, gdy włączy go administrator, a&nbsp;na
+                  teamhub.pl go nie ma. Nie działają z&nbsp;nim praca agentów w&nbsp;kodzie, zlecenia
+                  testów, dostarczanie sprawdzonych testów, strona merge requesta ani łączenie kont
+                  osób.
                 </li>
                 <li>
                   Na Windows nikt jeszcze nie używał aplikacji desktopowej, a&nbsp;instalatorów dla

@@ -1,20 +1,25 @@
 //! A stand-in GitLab for the GitLab module's tests: its projects with their merge requests, pipelines,
-//! branches and commits, paged as GitLab pages them, and an instance that is connected to it.
+//! branches and commits, paged as GitLab pages them, and its webhooks; and an instance that is connected to it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
-use hub_app::App;
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use hmac::{Hmac, Mac};
+use hub_app::{App, Config};
 use hub_mod_gitlab::Limits;
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
+use sha2::Sha256;
 
-use super::{test_app, Client};
+use super::{test_app_with, Client};
 
 /// The one token the stand-in takes.
 pub const TOKEN: &str = "glpat-secret-of-acme-1234";
@@ -22,6 +27,7 @@ pub const TOKEN: &str = "glpat-secret-of-acme-1234";
 /// One request, as the stand-in received it.
 #[derive(Clone, Debug)]
 pub struct Call {
+    pub method: String,
     /// Below `/api/v4`, as it was sent: `/projects/7/repository/branches/feature%2Fx`.
     pub path: String,
     pub query: String,
@@ -111,7 +117,36 @@ pub fn commit(sha: &str, message: &str) -> Value {
             "web_url": "https://elsewhere.example.com/c" })
 }
 
-type Hook = (String, Box<dyn FnOnce() + Send>);
+/// A webhook of a project.
+#[derive(Clone)]
+pub struct Webhook {
+    pub project: i64,
+    /// What it was made with, its tokens too, which no answer repeats.
+    pub made: Value,
+    pub alert_status: String,
+}
+
+/// The headers of a delivery of `body`, by GitLab's documentation of its signing tokens. Before version 19.0
+/// it does not sign (`signs`) and sends neither `webhook-id` nor a time.
+pub fn headers(made: &Value, signs: bool, id: &str, at: i64, body: &str) -> Vec<(&'static str, String)> {
+    let mut headers = vec![
+        ("x-gitlab-event", "Push Hook".to_string()),
+        ("x-gitlab-token", made["token"].as_str().unwrap().to_string()),
+        ("idempotency-key", id.to_string()),
+    ];
+
+    if signs {
+        let key = STANDARD.decode(made["signing_token"].as_str().unwrap().strip_prefix("whsec_").unwrap()).unwrap();
+        assert_eq!(key.len(), 32, "GitLab takes a key of 32 bytes only");
+        let mac = Hmac::<Sha256>::new_from_slice(&key).unwrap().chain_update(format!("{id}.{at}.{body}"));
+        let signature = STANDARD.encode(mac.finalize().into_bytes());
+        headers.extend([("webhook-id", id.to_string()), ("webhook-timestamp", at.to_string()), ("webhook-signature", format!("v1,{signature}"))]);
+    }
+
+    headers
+}
+
+type Before = (String, Box<dyn FnOnce() + Send>);
 
 pub struct GitlabState {
     /// `GET /user`.
@@ -123,13 +158,20 @@ pub struct GitlabState {
     /// Where the next page of any list is said to be, in place of the stand-in's own address.
     pub next_page_at: Option<String>,
     /// Answers by the path of the request, below `/api/v4`, or by it and one pair of its query:
-    /// `/projects/7/merge_requests?page=2`.
+    /// `/projects/7/merge_requests?page=2`; or for one method alone: `POST /projects/7/hooks`.
     pub instead: Vec<(String, Instead)>,
     /// How long the answers take, by the beginning of the path.
     pub slow: Vec<(String, Duration)>,
-    /// Done once, before the first request for this path is answered.
-    pub before: Option<Hook>,
+    /// Done once, before the first request for this path (written as in `instead`) is answered.
+    pub before: Option<Before>,
     pub calls: Vec<Call>,
+    pub webhooks: BTreeMap<i64, Webhook>,
+    /// How many webhooks were ever made.
+    pub webhooks_made: i64,
+    /// Whether it is new enough to sign what it sends.
+    pub signs: bool,
+    /// Where its webhooks arrive; nowhere when it cannot reach the instance.
+    pub hub: Option<Router>,
 }
 
 #[derive(Clone)]
@@ -151,6 +193,10 @@ impl FakeGitlab {
             slow: Vec::new(),
             before: None,
             calls: Vec::new(),
+            webhooks: BTreeMap::new(),
+            webhooks_made: 0,
+            signs: true,
+            hub: None,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gitlab = Self { url: format!("http://{}", listener.local_addr().unwrap()), state: Arc::new(Mutex::new(state)) };
@@ -185,17 +231,111 @@ impl FakeGitlab {
     pub fn instead(&self, path: &str, answer: Instead) {
         self.state().instead.push((path.to_string(), answer));
     }
+
+    /// The webhooks of a project.
+    pub fn webhooks(&self, project: i64) -> Vec<Webhook> {
+        self.state().webhooks.values().filter(|webhook| webhook.project == project).cloned().collect()
+    }
+
+    pub fn add_webhook(&self, project: i64, made: Value) -> i64 {
+        let mut state = self.state();
+        state.webhooks_made += 1;
+        let id = 70 + state.webhooks_made;
+        state.webhooks.insert(id, Webhook { project, made, alert_status: "executable".to_string() });
+
+        id
+    }
+
+    /// Sends `body` through a webhook, sent at `at`; answers what came back, none when nothing did.
+    pub async fn deliver(&self, webhook: &Webhook, id: &str, at: i64, body: &str) -> Option<StatusCode> {
+        let (hub, signs) = {
+            let state = self.state();
+            (state.hub.clone()?, state.signs)
+        };
+        let path = Uri::try_from(webhook.made["url"].as_str().unwrap()).unwrap().path().to_string();
+
+        Some(Client::new(hub).send_raw(&path, &headers(&webhook.made, signs, id, at, body), body.as_bytes().to_vec()).await.0)
+    }
+
+    async fn answer_hooks(&self, method: Method, project: i64, rest: &[&str], sent: &Bytes) -> Response {
+        let shown = |id: i64, webhook: &Webhook, signs: bool| {
+            json!({ "id": id, "project_id": webhook.project, "url": webhook.made["url"], "name": webhook.made["name"], "alert_status": webhook.alert_status,
+                    "push_events": webhook.made["push_events"], "token_present": true, "signing_token_present": signs })
+        };
+        let missing = || (StatusCode::NOT_FOUND, Json(json!({ "message": "404 Not found" }))).into_response();
+        let may_write = self.state().token["scopes"].as_array().is_some_and(|scopes| scopes.contains(&json!("api")));
+
+        if method != Method::GET && !may_write {
+            return (StatusCode::FORBIDDEN, Json(json!({ "error": "insufficient_scope" }))).into_response();
+        }
+
+        let known = |id: &str| self.state().webhooks.get(&id.parse().unwrap()).filter(|webhook| webhook.project == project).cloned();
+
+        match (method, rest) {
+            (Method::GET, []) => {
+                let state = self.state();
+                let hooks = state.webhooks.iter().filter(|(_, webhook)| webhook.project == project);
+
+                Json(hooks.map(|(id, webhook)| shown(*id, webhook, state.signs)).collect::<Vec<_>>()).into_response()
+            }
+            (Method::POST, []) => {
+                let id = self.add_webhook(project, serde_json::from_slice(sent).unwrap());
+                let state = self.state();
+
+                (StatusCode::CREATED, Json(shown(id, &state.webhooks[&id], state.signs))).into_response()
+            }
+            (Method::DELETE, [id]) => match known(id) {
+                Some(_) => {
+                    self.state().webhooks.remove(&id.parse().unwrap());
+                    StatusCode::NO_CONTENT.into_response()
+                }
+                None => missing(),
+            },
+            (Method::POST, [id, "test", "push_events"]) => match known(id) {
+                Some(webhook) => {
+                    let answered = self.deliver(&webhook, &format!("test-{}", ago(0)), chrono::Utc::now().timestamp(), "{\"object_kind\":\"push\"}").await;
+
+                    if answered.is_some_and(|status| status.is_success()) {
+                        self.state().webhooks.get_mut(&id.parse().unwrap()).unwrap().alert_status = "executable".to_string();
+                        return (StatusCode::CREATED, Json(json!({ "message": "201 Created" }))).into_response();
+                    }
+
+                    (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "message": "Hook execution failed" }))).into_response()
+                }
+                None => missing(),
+            },
+            (method, _) => panic!("team-hub does not ask this of GitLab: {method} {rest:?}"),
+        }
+    }
 }
 
-async fn answer(State(gitlab): State<FakeGitlab>, method: Method, uri: Uri, Query(query): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
-    assert_eq!(method, Method::GET, "nothing is written to GitLab: {uri}");
+async fn answer(
+    State(gitlab): State<FakeGitlab>,
+    method: Method,
+    uri: Uri,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    sent: Bytes,
+) -> Response {
     let authorization = headers.get(header::AUTHORIZATION).and_then(|value| value.to_str().ok()).unwrap_or("").to_string();
     let path = uri.path().strip_prefix("/api/v4").unwrap_or(uri.path()).to_string();
+    let asked = |of: &str| {
+        let of = match of.split_once(' ') {
+            Some((only, of)) if only == method.as_str() => of,
+            Some(_) => return false,
+            None => of,
+        };
+
+        match of.split_once('?') {
+            Some((of, pair)) => of == path && pair.split_once('=').is_some_and(|(name, value)| query.get(name).is_some_and(|given| given == value)),
+            None => of == path,
+        }
+    };
     let (hook, slow) = {
         let mut state = gitlab.state();
-        state.calls.push(Call { path: path.clone(), query: uri.query().unwrap_or("").to_string(), authorization: authorization.clone() });
+        state.calls.push(Call { method: method.to_string(), path: path.clone(), query: uri.query().unwrap_or("").to_string(), authorization: authorization.clone() });
 
-        (state.before.take_if(|(at, _)| *at == path), state.slow.iter().find(|(of, _)| path.starts_with(of)).map(|(_, time)| *time))
+        (state.before.take_if(|(at, _)| asked(at)), state.slow.iter().find(|(of, _)| path.starts_with(of)).map(|(_, time)| *time))
     };
 
     // The hook may ask the application, which may not wait for the stand-in's own lock.
@@ -207,20 +347,14 @@ async fn answer(State(gitlab): State<FakeGitlab>, method: Method, uri: Uri, Quer
         tokio::time::sleep(time).await;
     }
 
-    let mut state = gitlab.state();
+    let instead = {
+        let mut state = gitlab.state();
+        let at = state.instead.iter().position(|(of, _)| asked(of));
 
-    let asked = |of: &str| match of.split_once('?') {
-        Some((of, pair)) => of == path && pair.split_once('=').is_some_and(|(name, value)| query.get(name).is_some_and(|given| given == value)),
-        None => of == path,
+        at.map(|at| if state.instead[at].1.once { state.instead.remove(at).1 } else { state.instead[at].1.clone() })
     };
 
-    if let Some(at) = state.instead.iter().position(|(of, _)| asked(of)) {
-        let instead = state.instead[at].1.clone();
-
-        if instead.once {
-            state.instead.remove(at);
-        }
-
+    if let Some(instead) = instead {
         let mut response = (StatusCode::from_u16(instead.status).unwrap(), Json(json!({ "message": "not this time" }))).into_response();
         response.headers_mut().extend(instead.retry_after.map(|seconds| (header::RETRY_AFTER, seconds.into())));
         response.headers_mut().extend(instead.location.map(|location| (header::LOCATION, location.parse().unwrap())));
@@ -234,6 +368,13 @@ async fn answer(State(gitlab): State<FakeGitlab>, method: Method, uri: Uri, Quer
 
     let decoded: Vec<String> = path.split('/').skip(1).map(|part| part.replace("%2F", "/")).collect();
     let segments: Vec<&str> = decoded.iter().map(String::as_str).collect();
+
+    if let ["projects", project, "hooks", ref rest @ ..] = segments[..] {
+        return gitlab.answer_hooks(method, project.parse().unwrap(), rest, &sent).await;
+    }
+
+    assert_eq!(method, Method::GET, "nothing but webhooks is written to GitLab: {uri}");
+    let state = gitlab.state();
     let changed = |items: &[Value]| -> Vec<Value> {
         let after = query.get("updated_after").map_or("", String::as_str);
         let before = query.get("updated_before").map_or("~", String::as_str);
@@ -329,10 +470,26 @@ pub struct Lab {
 }
 
 impl Lab {
-    /// With the projects WEB and API, and the issues WEB-1 and WEB-2.
+    /// With the projects WEB and API, and the issues WEB-1 and WEB-2. No GitLab can reach it.
     pub async fn start() -> Self {
+        Self::start_at("http://localhost").await
+    }
+
+    /// The same at an address the stand-in reaches, and with a token that may add webhooks.
+    pub async fn reachable() -> Self {
+        let lab = Self::start_at("https://hub.example/").await;
+        {
+            let mut state = lab.gitlab.state();
+            state.token["scopes"] = json!(["api"]);
+            state.hub = Some(lab.admin.router.clone());
+        }
+
+        lab
+    }
+
+    async fn start_at(base_url: &str) -> Self {
         let gitlab = FakeGitlab::start().await;
-        let app = test_app(modules());
+        let app = test_app_with(modules(), |config| Config { base_url: base_url.to_string(), ..config });
         let mut admin = Client::new(build_router(app.clone()));
         admin.setup(false).await;
 
@@ -355,11 +512,14 @@ impl Lab {
 
     /// Connected to the stand-in, and project 7 to WEB, read once.
     pub async fn connected() -> Self {
-        let mut lab = Self::start().await;
-        lab.admin.put("/api/m/gitlab/connection", lab.connection()).await;
-        lab.connect("WEB", 7).await;
+        Self::start().await.with_project().await
+    }
 
-        lab
+    pub async fn with_project(mut self) -> Self {
+        self.admin.put("/api/m/gitlab/connection", self.connection()).await;
+        self.connect("WEB", 7).await;
+
+        self
     }
 
     /// Connects project `remote` of GitLab to `project` and waits until it was read; answers its id here.
@@ -412,6 +572,12 @@ impl Lab {
     pub async fn poll_within(&self, limits: Limits) {
         let app = self.app.clone();
         tokio::task::spawn_blocking(move || hub_mod_gitlab::poll(&app, limits)).await.unwrap();
+    }
+
+    /// Reads the projects GitLab sent word of, as the module does every few seconds.
+    pub async fn read_wanted(&self) {
+        let app = self.app.clone();
+        tokio::task::spawn_blocking(move || hub_mod_gitlab::read_wanted(&app, Limits::LONG)).await.unwrap();
     }
 
     pub async fn code(&mut self, project: &str) -> Value {
