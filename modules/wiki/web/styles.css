@@ -291,12 +291,6 @@ span.wiki-node-fold:hover {
   max-width: 86ch;
 }
 
-/* Cells keep their words whole; a table wider than the page scrolls sideways. */
-.wiki-body .markdown th,
-.wiki-body .markdown td {
-  overflow-wrap: break-word;
-}
-
 .wiki-toc {
   position: sticky;
   top: 0;

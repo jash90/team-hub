@@ -1257,9 +1257,9 @@ a.issue-key:hover {
 
 .dialog-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 14px 18px 0;
 }
 
@@ -1267,6 +1267,10 @@ a.issue-key:hover {
   min-width: 0;
   font-size: 17px;
   overflow-wrap: break-word;
+}
+
+.dialog-head > .button {
+  flex: none;
 }
 
 .dialog-body {
@@ -1744,10 +1748,12 @@ td > .picker-field {
   overflow-x: auto;
 }
 
+/* Cells keep their words whole; a table wider than its place scrolls sideways. */
 .markdown th,
 .markdown td {
   padding: 5px 10px;
   border: 1px solid var(--line);
+  overflow-wrap: break-word;
   text-align: left;
 }
 
@@ -2016,7 +2022,8 @@ td > .picker-field {
 
 .quick-icon {
   position: absolute;
-  top: 8px;
+  top: 50%;
+  transform: translateY(-50%);
   left: 10px;
   color: var(--muted);
 }
@@ -2188,7 +2195,8 @@ td > .picker-field {
 
 .filter-search .icon {
   position: absolute;
-  top: 8px;
+  top: 50%;
+  transform: translateY(-50%);
   left: 9px;
   color: var(--muted);
 }
@@ -5591,8 +5599,23 @@ td > .picker-field {
     padding: 12px 14px;
   }
 
-  .menu-item {
+  .menu-item,
+  .picker-option {
     min-height: 44px;
+  }
+
+  /* A long name ends in an ellipsis, which a flex box does not draw; its gap comes back as a margin. */
+  .picker-value .with-avatar,
+  .picker-option-body .with-avatar {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .picker-value .with-avatar > :first-child,
+  .picker-option-body .with-avatar > :first-child {
+    margin-right: 7px;
+    vertical-align: middle;
   }
 
   .segmented button {
@@ -5640,7 +5663,7 @@ td > .picker-field {
 
   .toaster {
     right: 12px;
-    bottom: calc(12px + env(safe-area-inset-bottom));
+    bottom: calc(12px + var(--lift, 0px) + env(safe-area-inset-bottom));
     left: 12px;
   }
 
