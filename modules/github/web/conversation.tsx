@@ -171,6 +171,7 @@ function Reply({
         aria-label={t('Comment')}
         onChange={(event) => setDraft(event.target.value || null)}
       />
+      {noVerdict && <p className="muted">{noVerdict}</p>}
       <div className="pr-reply-actions">
         <Button disabled={!linked || busy || empty} onClick={() => send(`/api/m/github/pulls/${pr.id}/comments`, { body }, t('Comment sent'), false)}>
           {t('Comment')}

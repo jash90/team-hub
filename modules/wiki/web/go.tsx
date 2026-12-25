@@ -7,10 +7,11 @@ import { Icon } from '@/components/icon.tsx';
 import { Button, Empty, ErrorNote, Picker, Tag } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 import { Link, navigate, useSearchParams } from '@/router.tsx';
-import { useRemote, useStored } from '@/session.tsx';
+import { useRemote } from '@/session.tsx';
 
 import { NewPageDialog } from './dialogs.tsx';
 import { BASE, fold, pagePath } from './lib.ts';
+import { useTreeHidden } from './parts.tsx';
 import { SpaceSkeleton } from './placeholders.tsx';
 
 type Match = { spaceKey: string; spaceName: string; pageId: number; title: string };
@@ -49,7 +50,7 @@ export function GoView() {
   const found = useRemote(() => lookUp(title, spaceKey), [title, spaceKey]);
   const [target, setTarget] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [treeHidden] = useStored('wiki-tree-hidden', false);
+  const [treeHidden] = useTreeHidden(null);
   const only = found.data?.matches.length === 1 ? found.data.matches[0] : null;
 
   useEffect(() => {

@@ -1124,6 +1124,11 @@ a.issue-key:hover {
   color: var(--muted);
 }
 
+/* Centred, and no wider than their box. */
+.empty > * {
+  max-width: 100%;
+}
+
 .empty-text {
   max-width: 46ch;
   margin: 0 auto;
@@ -1774,12 +1779,14 @@ td > .picker-field {
 }
 
 .markdown li > input[type='checkbox'] {
+  margin-left: -23px;
   margin-right: 6px;
 }
 
+/* Room for the boxes, so that an item's next line starts under its words. */
 .markdown .contains-task-list {
   list-style: none;
-  padding-left: 4px;
+  padding-left: 31px;
 }
 
 .markdown code {
@@ -4683,6 +4690,11 @@ td .inline-field > .input {
   margin: 6px 0 0;
 }
 
+/* A column of states lines up in a list; here the next word follows. */
+.pr-meta .pr-state {
+  min-width: 0;
+}
+
 .pr-section {
   margin-bottom: 16px;
 }
@@ -4933,6 +4945,143 @@ td .inline-field > .input {
 
   .issue-side {
     position: static;
+  }
+
+  /* Under the title now, so they start where it does. */
+  .pr-head-actions {
+    justify-content: flex-start;
+    max-width: none;
+  }
+
+  .pr-blocked {
+    text-align: left;
+  }
+}
+
+/* Phones: pull requests, commits and changed files, and tables whose rows stack. */
+@media (max-width: 640px) {
+  /* The title first, whole and across; what else is known of a pull request under it. */
+  .pr-row:has(> .pr-external) > :is(.pr-state, .pr-ref, .pr-branches, .pr-tags) {
+    order: 1;
+  }
+
+  .pr-row:has(> .pr-external) > .pr-title {
+    flex: 1 1 calc(100% - 60px);
+    padding: 6px 0;
+    white-space: normal;
+  }
+
+  .pr-external {
+    padding: 12px 8px;
+  }
+
+  .pr-back {
+    min-height: 44px;
+    margin-block: -12px -5px;
+  }
+
+  .pr-reply-actions > .button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  /* A commit's message whole, then who and when. */
+  .pr-commit-row {
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    padding: 8px 14px;
+  }
+
+  .pr-commit-message {
+    order: -1;
+    flex: 1 0 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* The end of a path is the file's name. */
+  .pr-file-head {
+    min-height: 44px;
+  }
+
+  .pr-file-path {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* One column of line numbers: the old one beside what went, the new one everywhere else. */
+  .diff-line:not(.diff-del) > .diff-num:first-child,
+  .diff-del > .diff-num:nth-child(2) {
+    display: none;
+  }
+
+  .diff-num {
+    width: auto;
+    min-width: 34px;
+    padding: 0 5px;
+  }
+
+  .diff-hunk .diff-text {
+    padding-left: 10px;
+  }
+}
+
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  /* Rows that stack: no heads, each row's cells one after another, a value that needs it with the
+     name of its column (data-label) before it. */
+  .table-stack,
+  .table-stack tbody,
+  .table-stack td {
+    display: block;
+  }
+
+  .table-stack thead,
+  .table-stack td:empty {
+    display: none;
+  }
+
+  .table-stack tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 10px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .table-stack tr:last-child {
+    border-bottom: 0;
+  }
+
+  .table-stack td {
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+  }
+
+  .table-stack .cell-actions {
+    margin-left: auto;
+    white-space: normal;
+  }
+
+  .table-stack td[data-label]::before {
+    content: attr(data-label) ' ';
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 400;
+  }
+
+  /* A field stands under the name of its column, as in a form, and the row's own name over them. */
+  .table-stack td:has(> .input, > .picker) {
+    flex: 1 1 130px;
+  }
+
+  .table-stack td:has(> .input, > .picker)::before {
+    display: block;
+  }
+
+  .table-stack tr:has(.input, .picker) > td:first-child {
+    flex: 1 0 100%;
   }
 }
 
@@ -6597,7 +6746,7 @@ td .inline-field > .input {
     flex-wrap: wrap;
   }
 
-  .crumb-current {
+  .issue-head .crumb-current {
     white-space: nowrap;
   }
 
