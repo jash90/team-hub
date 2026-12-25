@@ -44,6 +44,14 @@ pub fn installation_of(connection: &rusqlite::Connection, repo: &GithubRepo) -> 
     crate::app::installation_for(connection, org_id, owner, name)
 }
 
+/// Whether a person's own GitHub token may be used in the repository for a caller, a run or a job that is
+/// `confined` to its organization (`AuthUser::confined`, TEAM-220): the token reaches everything the
+/// person has on GitHub, so only where an installation of that organization reaches too. Always for one
+/// that is not confined.
+pub fn as_person_fits(app: &App, confined: bool, repo: &GithubRepo) -> ApiResult<bool> {
+    Ok(!confined || app.read(|connection| can_call(connection, repo))?)
+}
+
 const ATTEMPTS: u32 = 3;
 /// A call sent once got no answer, or GitHub failed while answering it.
 const UNCONFIRMED: &str = "GitHub did not confirm it took this, but it may have; look at the conversation before sending it again";

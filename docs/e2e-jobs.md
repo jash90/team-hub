@@ -1324,7 +1324,9 @@ pull request in the requester's name.
   GitHub then refuses the pull request), and
   the pull request into the base, titled "e2e scenarios from exploration run <run> (<goal, 60
   characters>)": no `#<run>`, which GitHub would link to an issue or pull request of the repository. It is opened in the requester's name when their GitHub account is linked, else by the
-  App; GitHub refusing the requester is the answer, not tried again as the App. The description names
+  App; GitHub refusing the requester is the answer, not tried again as the App. For a confined job, or
+  opened again in a confined session (`AuthUser::confined`), it is in the requester's name only where an
+  installation of the organization reaches the repository. The description names
   the exploration and the job, lists the regression tests (with their steps) and the repro tests
   (with their findings and the issues filed from them), what was left out and why, and how to run them
   (`npx e2e run <files>`, `npx e2e run --exclude-tag bugbash`); an `@` from the record starts no

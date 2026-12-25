@@ -789,6 +789,7 @@ export const exact: Record<string, string> = {
   'Sign in to TeamHub as an administrator, then try again': 'Zaloguj się do TeamHub jako administrator i spróbuj ponownie',
   'A GitHub organization name has only letters, digits and dashes': 'Nazwa organizacji GitHub składa się tylko z liter, cyfr i myślników',
   'A GitHub App is already registered; remove it before registering another': 'Aplikacja GitHub jest już zarejestrowana; usuń ją, zanim zarejestrujesz kolejną',
+  'The GitHub App is registered in the browser, signed in, not with an API token': 'Aplikację GitHub rejestruje się w przeglądarce, po zalogowaniu, a nie tokenem API',
   'GitHub did not send the app back': 'GitHub nie odesłał aplikacji',
   'This registration did not start here, or took over an hour; start it again': 'Ta rejestracja nie zaczęła się tutaj albo trwała ponad godzinę; zacznij ją od nowa',
   "GitHub did not send the app's id": 'GitHub nie przesłał identyfikatora aplikacji',
@@ -1479,6 +1480,8 @@ export const patterns: Record<string, string> = {
   'Someone is resolving a conflict of a page in the space {space} with Confluence; try again once that is done':
     'Ktoś właśnie rozwiązuje konflikt strony z Confluence w przestrzeni {space}; spróbuj ponownie, gdy to się skończy',
   'No GitHub App installation of this organization reaches {repo}': 'Żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}',
+  'You signed in through your organization, and no GitHub App installation of it reaches {repo}, so comments and reviews there are not sent as you; sign in with a password to send them':
+    'Zalogowano Cię przez Twoją organizację, a żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}, więc komentarze i recenzje nie są tam wysyłane w Twoim imieniu; żeby je wysłać, zaloguj się hasłem',
 
   // ---- Jira: sending changes ----
   "Jira's answer could not be read ({error})": 'Nie udało się odczytać odpowiedzi Jiry ({error})',

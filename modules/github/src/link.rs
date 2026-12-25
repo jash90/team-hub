@@ -7,10 +7,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use hub_app::auth::{EvenFrozen, MaybeUser};
+use hub_app::auth::{session_hash, EvenFrozen, MaybeUser};
 use hub_app::db::{now_iso, query_one};
 use hub_app::secrets::{clear_secret, get_secret, set_secret};
 use hub_app::services::{accounts, orgs};
@@ -235,11 +236,13 @@ pub async fn get_link(State(app): State<App>, user: AuthUser) -> ApiResult<Json<
 
 /// Where the browser goes to link the person's GitHub account. Also while their organization is to
 /// be deleted (TEAM-63), as the way back from GitHub ([`authorized`]) is: the link is the account's.
-pub async fn start_link(State(app): State<App>, EvenFrozen(user): EvenFrozen) -> ApiResult<Json<Value>> {
+pub async fn start_link(State(app): State<App>, EvenFrozen(user): EvenFrozen, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    let session = session_hash(&headers);
+
     app.run(move |app| {
         in_person(app, &user)?;
         let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
-        let state = app.db.write(|tx| new_state(tx, user.id, LINK_STATE, None, &now_iso()))?;
+        let state = app.db.write(|tx| new_state(tx, &user, session.as_deref(), LINK_STATE, None, &now_iso()))?;
 
         Ok(json!({ "url": authorize_url(app, &registration.client_id, &state)? }))
     })
@@ -310,13 +313,13 @@ pub fn unlink_everyone(connection: &Connection) -> ApiResult<()> {
 
 /// GitHub sends the person back here, through the app's one callback address, once they have
 /// authorized the app to link their account. It neither makes nor claims an installation.
-pub async fn authorized(app: App, user: MaybeUser, query: HashMap<String, String>) -> Response {
+pub async fn authorized(app: App, user: MaybeUser, session: Option<String>, query: HashMap<String, String>) -> Response {
     app.run(move |app| {
         let user = user.user.ok_or_else(|| ApiError::forbidden("Sign in to TeamHub, then link your GitHub account again"))?;
         in_person(app, &user)?;
         let given = query.get("state").ok_or_else(|| ApiError::bad_request("GitHub did not send the sign-in back"))?;
 
-        if app.db.write(|tx| take_state(tx, given, user.id, LINK_STATE))?.is_none() {
+        if app.db.write(|tx| take_state(tx, given, &user, session.as_deref(), LINK_STATE))?.is_none() {
             return Err(ApiError::forbidden("This link did not start here, or took over an hour; link your account again"));
         }
 

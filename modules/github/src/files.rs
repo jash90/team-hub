@@ -2,14 +2,15 @@
 //! pull request (`Module::open_files_pull_request`): the e2e tests made from an exploration
 //! (TEAM-30). Through GitHub's Git database, with nothing cloned: a tree on top of the parent's, a
 //! commit of it, a branch at that commit, and the pull request. In the person's name with the
-//! account they linked, else with the GitHub App's installation that reaches the repository.
+//! account they linked, else with the GitHub App's installation that reaches the repository; for a
+//! confined session (`FilesPullRequest::confined`) in their name only where one does.
 
 use hub_app::{ApiError, ApiResult, App, FilesPullRequest, OpenedFilesPullRequest};
 use hub_core::dev::CodeHost;
 use hub_core::Id;
 use serde_json::{json, Value};
 
-use crate::client::{refused, GithubClient};
+use crate::client::{as_person_fits, refused, GithubClient};
 use crate::model::project_repos;
 
 /// GitHub took the pull request but its answer did not say which: it is open. The e2e module
@@ -34,8 +35,8 @@ fn open_in(app: &App, repo: &crate::model::GithubRepo, request: &FilesPullReques
 
     // The person's own account when they linked one: GitHub refusing it is the answer.
     let linked = match request.as_user {
-        Some(user_id) => app.user_token(user_id)?.map(|token| (user_id, token.token)),
-        None => None,
+        Some(user_id) if as_person_fits(app, request.confined, repo)? => app.user_token(user_id)?.map(|token| (user_id, token.token)),
+        _ => None,
     };
     let as_user = linked.is_some();
     let client = match linked {

@@ -2,7 +2,8 @@
 //! approves it, asks for changes or only comments. Both are sent with the GitHub account the
 //! person linked in Settings → Profile (`App::user_token`), so on GitHub they are that person's
 //! own. Someone who linked no account is refused: nothing is ever sent as the GitHub App in
-//! their place. Comments on lines of the diff are not sent from here.
+//! their place. A confined session (`AuthUser::confined`) is refused where no installation of the
+//! organization reaches the repository. Comments on lines of the diff are not sent from here.
 
 use axum::extract::{Path, State};
 use axum::Json;
@@ -13,10 +14,10 @@ use hub_core::Id;
 use serde_json::{json, Value};
 
 use crate::actions::run_actions;
-use crate::client::{Answer, GithubClient};
+use crate::client::{as_person_fits, Answer, GithubClient};
 use crate::conversation::{entry, review_kind};
 use crate::ingest::ingest;
-use crate::model::{CommentInput, ConversationKind, GithubPrConversationEntry, ReviewEvent, ReviewInput};
+use crate::model::{CommentInput, ConversationKind, GithubPrConversationEntry, GithubRepo, ReviewEvent, ReviewInput};
 use crate::routes::{pull_for_action, record_pull, StoredPull};
 
 const NOT_LINKED: &str =
@@ -26,9 +27,17 @@ const NOT_OPEN: &str = "Only an open pull request can be approved or have change
 /// The longest comment or review summary GitHub takes.
 const MAX_BODY: usize = 65_536;
 
-/// A client acting as the caller on GitHub, with the login of their account; refused when they
-/// linked none. GitHub is asked nothing but, when the token is about to expire, its renewal.
-fn as_person(app: &App, user: &AuthUser) -> ApiResult<(GithubClient, String)> {
+/// A client acting as the caller on GitHub in `repo`, with the login of their account; refused when they
+/// linked none, and for a confined session where no installation reaches (`as_person_fits`). GitHub is
+/// asked nothing but, when the token is about to expire, its renewal.
+fn as_person(app: &App, user: &AuthUser, repo: &GithubRepo) -> ApiResult<(GithubClient, String)> {
+    if !as_person_fits(app, user.confined, repo)? {
+        return Err(ApiError::forbidden(format!(
+            "You signed in through your organization, and no GitHub App installation of it reaches {}, so comments and reviews there are not sent as you; sign in with a password to send them",
+            repo.full_name
+        )));
+    }
+
     let token = app.user_token(user.id)?.ok_or_else(|| ApiError::conflict(NOT_LINKED))?;
 
     Ok((GithubClient::for_user(app, user.id, token.token)?, token.login))
@@ -104,7 +113,7 @@ pub async fn comment_on_pull(State(app): State<App>, user: AuthUser, Path(id): P
 
     let worker = app.clone();
     tokio::task::spawn_blocking(move || {
-        let (client, login) = as_person(&worker, &user)?;
+        let (client, login) = as_person(&worker, &user, &stored.repo)?;
         let full_name = &stored.repo.full_name;
         let path = format!("/repos/{full_name}/issues/{}/comments", stored.number);
         let comment = answered_as(&login, full_name, client.send_once("POST", &path, Some(&json!({ "body": input.body })))?)?;
@@ -142,7 +151,7 @@ pub async fn review_pull(State(app): State<App>, user: AuthUser, Path(id): Path<
     let worker = app.clone();
     let person = user.clone();
     let (stored, pull, review) = tokio::task::spawn_blocking(move || -> ApiResult<(StoredPull, Value, Value)> {
-        let (client, login) = as_person(&worker, &person)?;
+        let (client, login) = as_person(&worker, &person, &stored.repo)?;
         refuse_own(event, stored.author.as_deref(), &login)?;
 
         // As GitHub has it now, not as stored: it may have been closed, or got commits, since.

@@ -1053,8 +1053,8 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
         return Ok(None);
     }
 
-    let (suite, scaffolded): (Option<String>, bool) =
-        connection.query_row("SELECT scenario_suite, scenario_scaffold FROM e2e_job WHERE id = ?1", [job.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let (suite, scaffolded, confined): (Option<String>, bool, bool) =
+        connection.query_row("SELECT scenario_suite, scenario_scaffold, confined FROM e2e_job WHERE id = ?1", [job.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
     let suite = suite.ok_or_else(|| ApiError::conflict(NO_SUITE))?;
     let parent = job.commit.clone().ok_or_else(|| ApiError::conflict(NO_COMMIT))?;
 
@@ -1182,6 +1182,7 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
         body: body.chars().take(60_000).collect(),
         files,
         as_user: Some(job.requested_by),
+        confined,
     }))
 }
 
@@ -1252,8 +1253,10 @@ enum Claim {
 /// marked `opening` in the same write that finds it unclaimed (`Claim::First`: none yet; or
 /// `Claim::Again`: failed), so two callers never both open it. Without anything to open, what
 /// came of it is kept at once: `none` when no test was verified, `failed` when what it needs is
-/// missing. Only the database: `open` asks GitHub, never inside a write.
-fn claim(tx: &Tx, job_id: Id, which: Claim) -> ApiResult<Option<Delivery>> {
+/// missing. Only the database: `open` asks GitHub, never inside a write. The pull request is confined
+/// (`FilesPullRequest::confined`) when the job is, or whoever opens it again (`confined`), for that
+/// attempt alone.
+fn claim(tx: &Tx, job_id: Id, which: Claim, confined: bool) -> ApiResult<Option<Delivery>> {
     // Marked before the claim is written: `recover_deliveries` never sees it `opening` and unmarked.
     let marked = Opening::start(tx.app(), job_id);
     let unclaimed = match which {
@@ -1271,7 +1274,7 @@ fn claim(tx: &Tx, job_id: Id, which: Claim) -> ApiResult<Option<Delivery>> {
 
     let held = jobs::held(tx, job_id)?;
     let planned = match pull_request_of(tx, tx.app(), &held.job, held.project_id) {
-        Ok(Some(request)) => Some(request),
+        Ok(Some(request)) => Some(FilesPullRequest { confined: request.confined || confined, ..request }),
         Ok(None) => {
             tx.execute("UPDATE e2e_job SET pull_request_state = 'none', pull_request_error = ?1 WHERE id = ?2", (NONE_VERIFIED, job_id))?;
             None
@@ -1291,7 +1294,7 @@ fn claim(tx: &Tx, job_id: Id, which: Claim) -> ApiResult<Option<Delivery>> {
 /// succeeds (`jobs::finish_job`): the caller hands it to `open_in_background` once the write is
 /// done, and the job is answered `opening` without waiting for GitHub.
 pub fn claim_first(tx: &Tx, job_id: Id) -> ApiResult<Option<Delivery>> {
-    claim(tx, job_id, Claim::First)
+    claim(tx, job_id, Claim::First, false)
 }
 
 /// Asks GitHub for the pull request `delivery` planned: in the name of whoever asked for it when
@@ -1342,7 +1345,7 @@ pub fn open_in_background(app: &App, delivery: Delivery) {
 /// and nobody claimed it (`claim`, then `open`), for `recover_deliveries`: only once, since it is
 /// claimed first, so a second call does nothing.
 pub fn deliver(app: &App, job_id: Id) {
-    match app.write(Actor::system("Tests"), |tx| claim(tx, job_id, Claim::First)) {
+    match app.write(Actor::system("Tests"), |tx| claim(tx, job_id, Claim::First, false)) {
         Ok(Some(delivery)) => open(app, delivery),
         Ok(None) => {}
         Err(error) => tracing::warn!("the pull request of test job {job_id} could not be planned: {}", error.message),
@@ -1423,7 +1426,7 @@ fn claim_again(tx: &Tx, user: &AuthUser, job_id: Id) -> ApiResult<(E2eScenarioJo
         return Err(ApiError::conflict(MAY_EXIST));
     }
 
-    let delivery = claim(tx, job_id, Claim::Again)?;
+    let delivery = claim(tx, job_id, Claim::Again, user.confined)?;
 
     Ok((scenario_job(tx, job_id)?, delivery))
 }

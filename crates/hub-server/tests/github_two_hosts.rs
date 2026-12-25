@@ -335,6 +335,7 @@ async fn nothing_is_written_to_github_for_a_repository_on_another_host() {
         body: "Verified on a runner.".to_string(),
         files: vec![("e2e/tests/a.e2e.ts".to_string(), "test('a', async () => {});\n".to_string())],
         as_user: Some(admin),
+        confined: false,
     };
     let (app, project) = (hub.app.clone(), hub.project("LAB"));
     let opened = tokio::task::spawn_blocking(move || app.open_files_pull_request(project, &request).map_err(|error| error.message)).await.unwrap();
