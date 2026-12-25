@@ -588,6 +588,7 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
         app,
         &format!(
             "INSERT INTO org_former_member (org_id, user_id, left_at) VALUES ({org}, {user}, {at});
+             INSERT INTO user_identity (org_id, user_id, issuer, subject, created_at) VALUES ({org}, {user}, 'https://login.example', 'subject-{tag}', {at});
              INSERT INTO org_join_request (org_id, user_id, created_at) VALUES ({org}, {user}, {at});
              INSERT INTO org_setting (org_id, key, value) VALUES ({org}, 'test:{tag}', '\"x\"');
              INSERT INTO invitation (org_id, user_id, token_hash, email, sent_at, expires_at) VALUES ({org}, {user}, 'digest-{tag}', 'x@{tag}.example', {at}, {at});

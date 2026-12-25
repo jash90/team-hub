@@ -54,7 +54,7 @@ const SELECT: &str =
               AND (n.id = r.on_runner OR (r.on_runner IS NULL AND NOT n.pinned_only AND (n.shared OR n.user_id = r.requested_by OR r.shared)
                 AND EXISTS (SELECT 1 FROM json_each(n.kinds) k WHERE k.value = r.kind)
                 AND (coalesce(json_array_length(n.projects), 0) = 0 OR EXISTS (SELECT 1 FROM json_each(n.projects) j WHERE trim(j.value) = p.key COLLATE NOCASE))))
-        ) ELSE 0 END
+        ) ELSE 0 END, r.confined
     FROM agent_run r LEFT JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = r.project_id";
 // `SELECT` counts a runner as connected for `ONLINE_FOR_SECONDS`, written out there, and as
 // serving a run only when `claim` would hand it the run: sent to it by name, or offered to it
@@ -81,6 +81,9 @@ pub struct RunRow {
     /// The provider the run asked its engine to use; none: the engine's default. Not the
     /// server's choice, which `run.provider` shows for a run the server carried out.
     pub engine_provider: Option<AgentProvider>,
+    /// The requester asked for the run, or answered for the runner holding it, in a confined session
+    /// (`AuthUser::confined`).
+    pub confined: bool,
 }
 
 impl RunRow {
@@ -212,6 +215,7 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
         project_id: row.get(26)?,
         runner_user_id: row.get(27)?,
         engine_provider,
+        confined: row.get(37)?,
     })
 }
 
@@ -407,7 +411,7 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
     let wanted = (engine, engine_provider.unwrap_or_else(|| engine.default_provider()));
 
     tx.execute(
-        "INSERT INTO agent_run (issue_id, project_id, kind, instructions, requested_by, shared, model, repo, created_at, engine, engine_provider) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO agent_run (issue_id, project_id, kind, instructions, requested_by, shared, model, repo, created_at, engine, engine_provider, confined) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         (
             issue_id,
             access.id,
@@ -420,6 +424,7 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
             &tx.now,
             engine.as_str(),
             engine_provider.map(AgentProvider::as_str),
+            user.confined,
         ),
     )?;
     let id = tx.last_insert_rowid();
@@ -446,9 +451,9 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
             require_sign_in_runner(wanted, interactive, shared)?;
 
             if shared {
-                require_model_key(tx, user.id, wanted.1)?;
+                require_model_key(tx, user, wanted.1)?;
             }
-            hold(tx, id, runner, &name, Some(user.id))?;
+            hold(tx, id, runner, &name, Some(user))?;
         }
         (None, Some(runner)) => {
             let name = pinnable(tx, user, runner_id(runner)?, new.kind, &access.key, wanted)?;
@@ -507,8 +512,8 @@ pub fn create_for_project(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> 
         new.parent_key.as_deref().map(str::trim).filter(|key| !key.is_empty()).map(|key| proposals::epic_key(tx, access.id, key)).transpose()?;
 
     tx.execute(
-        "INSERT INTO agent_run (issue_id, project_id, kind, instructions, requested_by, model, parent_key, created_at) VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        (access.id, new.kind.as_str(), instructions, user.id, optional(new.model.as_deref(), "model", 80)?, parent_key, &tx.now),
+        "INSERT INTO agent_run (issue_id, project_id, kind, instructions, requested_by, model, parent_key, created_at, confined) VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        (access.id, new.kind.as_str(), instructions, user.id, optional(new.model.as_deref(), "model", 80)?, parent_key, &tx.now, user.confined),
     )?;
     let id = tx.last_insert_rowid();
     announce(tx, id)?;
@@ -678,7 +683,8 @@ pub fn holder(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<RunRow> {
     Ok(row)
 }
 
-/// The run, for the runner that claimed it; nobody else may write to it.
+/// The run, for the runner that claimed it; nobody else may write to it. The runner is known by its
+/// person alone, so a confined session of theirs passes for it, and confines a run of theirs (`git_access`).
 pub fn held(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<RunRow> {
     let row = holder(tx, user, id)?;
 
@@ -686,7 +692,10 @@ pub fn held(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<RunRow> {
         return Err(ApiError::conflict("The run has already ended"));
     }
 
-    tx.execute("UPDATE agent_run SET runner_seen_at = ?1 WHERE id = ?2", (&tx.now, id))?;
+    tx.execute(
+        "UPDATE agent_run SET runner_seen_at = ?1, confined = confined OR (?3 AND requested_by = ?4) WHERE id = ?2",
+        (&tx.now, id, user.confined, user.id),
+    )?;
 
     Ok(row)
 }
@@ -962,13 +971,26 @@ fn announced_pairs(engines: &[AnnouncedEngine], own_sign_in: bool) -> Vec<String
 pub const MODEL_KEY: &str = AgentProvider::Anthropic.personal_key();
 
 /// Refuses work for a shared runner when the requester has not stored their key for the run's
-/// provider: a shared runner has no model key of its own (docs/runners.md).
-fn require_model_key(connection: &Connection, user_id: Id, provider: AgentProvider) -> ApiResult<()> {
-    if personal_keys::has(connection, user_id, provider.personal_key())? {
+/// provider: a shared runner has no model key of its own (docs/runners.md). Nor when it would not be
+/// given theirs (`refuse_shared_key`).
+fn require_model_key(connection: &Connection, user: &AuthUser, provider: AgentProvider) -> ApiResult<()> {
+    refuse_shared_key(connection, user.confined, user.org, user.id)?;
+
+    if personal_keys::has(connection, user.id, provider.personal_key())? {
         return Ok(());
     }
 
     Err(ApiError::conflict(no_model_key(provider)))
+}
+
+/// A person's model key serves all their organizations, so for a confined run it goes to a shared runner
+/// only while they belong to no other than `org_id`, as they change it then (`orgs::refuse_shared`).
+fn refuse_shared_key(connection: &Connection, confined: bool, org_id: Id, user_id: Id) -> ApiResult<()> {
+    if confined && orgs::belongs_elsewhere(connection, org_id, user_id)? {
+        return Err(ApiError::conflict(KEY_KEPT));
+    }
+
+    Ok(())
 }
 
 /// What a person is told when a shared runner cannot work on their run without their key.
@@ -1085,7 +1107,7 @@ fn pinnable(tx: &Tx, user: &AuthUser, runner: &str, kind: AgentRunKind, project_
 
     // After the engine: a runner that cannot run the pair at all is no reason to add a key.
     if shared {
-        require_model_key(tx, user.id, wanted.1)?;
+        require_model_key(tx, user, wanted.1)?;
     }
 
     Ok(name)
@@ -1205,7 +1227,7 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
     };
     let name = owner.unwrap_or_else(|| runner.to_string());
 
-    hold(tx, row.run.id, runner, &name, Some(user.id))?;
+    hold(tx, row.run.id, runner, &name, Some(user))?;
     name_the_model(tx, &row)?;
 
     Ok(Some(row.run.id))
@@ -1263,6 +1285,7 @@ fn holder_of(connection: &Connection, id: Id) -> ApiResult<Option<Holder>> {
 }
 
 const NOT_LINKED: &str = "This run is on your own runner, which works on GitHub as you, but your GitHub account is not linked; link it in Settings → Profile, then start the run again";
+const KEY_KEPT: &str = "You signed in through your organization, and a shared runner does not get your own model key that way; sign in with a password, or use your own computer";
 const NO_REPOSITORY: &str =
     "This run names no repository, and only the requester's own runner works without one; nothing can be given to this runner for git";
 
@@ -1293,11 +1316,16 @@ pub fn credentials(app: &App, id: Id) -> ApiResult<Option<Value>> {
 /// `modelKey: { provider, apiKey, baseUrl? }`, `baseUrl` where the run's engine reaches that
 /// provider when it is not the engine's default (`AgentEngine::base_url`). For Anthropic also
 /// `anthropicApiKey`, which runners from before TEAM-34 read. Another provider's key is never
-/// sent. Without the key, an error that says where to set it: the run cannot be worked on.
+/// sent. Without the key, an error that says where to set it: the run cannot be worked on; nor can a
+/// confined one whose requester's key is not this organization's alone (`refuse_shared_key`).
 fn model_key(app: &App, row: &RunRow) -> ApiResult<serde_json::Map<String, Value>> {
     let (engine, provider) = row.engine();
     let value = app
-        .read(|connection| personal_keys::reveal(app, connection, row.run.requested_by, provider.personal_key()))?
+        .read(|connection| {
+            refuse_shared_key(connection, row.confined, orgs::project_org(connection, row.project_id)?, row.run.requested_by)?;
+
+            personal_keys::reveal(app, connection, row.run.requested_by, provider.personal_key())
+        })?
         .ok_or_else(|| ApiError::conflict(no_model_key(provider)))?;
     let mut keys = serde_json::Map::new();
 
@@ -1331,14 +1359,15 @@ pub fn renewed_git_token(app: &App, id: Id) -> ApiResult<Value> {
 
 /// `githubToken` for a run and `gitBase`, where its repository is cloned from. On the
 /// requester's own runner that is not shared, their own GitHub token (`App::user_token`), so
-/// what the agent pushes is theirs; on any other runner a token that reaches only the run's
-/// repository (`App::repository_token`): the requester's token never reaches somebody else's
-/// machine. Either may expire (`githubTokenExpiresAt`) and is renewed through
+/// what the agent pushes is theirs; on any other runner, and for a confined run, a token that
+/// reaches only the run's repository (`App::repository_token`): the requester's token never reaches
+/// somebody else's machine, nor whoever signs people in to one organization, which their GitHub
+/// account is not limited to. Either may expire (`githubTokenExpiresAt`) and is renewed through
 /// `renewed_git_token`. There is no other key: without one of these the runner gets nothing,
 /// and the error says why.
 fn git_access(app: &App, row: &RunRow, holder: &Holder) -> ApiResult<serde_json::Map<String, Value>> {
     let mut keys = serde_json::Map::new();
-    let (token, expires_at) = if !holder.shared && holder.owner == Some(row.run.requested_by) {
+    let (token, expires_at) = if !holder.shared && holder.owner == Some(row.run.requested_by) && !row.confined {
         let token = app.user_token(row.run.requested_by)?.ok_or_else(|| ApiError::conflict(NOT_LINKED))?;
 
         (token.token, token.expires_at)
@@ -1403,11 +1432,12 @@ pub fn requester(connection: &Connection, caller: &AuthUser, id: Id, issue_id: I
     Ok(held_for_caller.flatten())
 }
 
-/// Marks a queued run as taken by a runner.
-pub fn hold(tx: &Tx, id: Id, runner: &str, name: &str, user_id: Option<Id>) -> ApiResult<()> {
+/// Marks a queued run as taken by a runner of `user`, none for the server's. A run of their own is
+/// confined with them.
+pub fn hold(tx: &Tx, id: Id, runner: &str, name: &str, user: Option<&AuthUser>) -> ApiResult<()> {
     tx.execute(
-        "UPDATE agent_run SET state = 'claimed', runner_id = ?1, runner_name = ?2, runner_user_id = ?3, runner_seen_at = ?4 WHERE id = ?5",
-        (runner, name, user_id, &tx.now, id),
+        "UPDATE agent_run SET state = 'claimed', runner_id = ?1, runner_name = ?2, runner_user_id = ?3, runner_seen_at = ?4, confined = confined OR (?6 AND requested_by = ?3) WHERE id = ?5",
+        (runner, name, user.map(|user| user.id), &tx.now, id, user.is_some_and(|user| user.confined)),
     )?;
 
     // A runner asks no provider of the server's (`provider`), and its engine uses the provider the

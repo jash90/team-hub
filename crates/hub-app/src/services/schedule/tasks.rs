@@ -15,7 +15,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::{project_modules, search};
 
 const SELECT: &str = "SELECT t.id, p.key, t.kind, t.name, t.config, t.slot, t.enabled, t.run_as, t.state, t.last_started_at, t.last_finished_at,
-        t.last_error, t.progress, t.result_at, t.result_summary, t.result_link, t.project_id
+        t.last_error, t.progress, t.result_at, t.result_summary, t.result_link, t.project_id, t.confined
     FROM scheduled_task t JOIN project p ON p.id = t.project_id";
 const MAX_NAME: usize = 120;
 const MAX_TEXT: usize = 8000;
@@ -24,6 +24,9 @@ const MAX_TEXT: usize = 8000;
 pub struct TaskRow {
     pub task: ScheduledTask,
     pub project_id: Id,
+    /// Whoever saved its settings last did so in a confined session (`AuthUser::confined`): the task
+    /// reaches no further than that.
+    pub confined: bool,
 }
 
 fn map_row(row: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
@@ -55,6 +58,7 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
             kind_available: false,
         },
         project_id: row.get(16)?,
+        confined: row.get(17)?,
     })
 }
 
@@ -264,7 +268,7 @@ pub fn create(app: &App, tx: &Tx, user: &AuthUser, access: &ProjectAccess, new: 
     let config = clean_config(app, tx, user, access, &kind, &new.config)?;
 
     tx.execute(
-        "INSERT INTO scheduled_task (project_id, kind, name, config, slot, enabled, run_as, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO scheduled_task (project_id, kind, name, config, slot, enabled, run_as, created_at, confined) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         (
             access.id,
             &kind.id,
@@ -274,6 +278,7 @@ pub fn create(app: &App, tx: &Tx, user: &AuthUser, access: &ProjectAccess, new: 
             new.enabled.unwrap_or(true),
             user.id,
             &tx.now,
+            user.confined,
         ),
     )?;
     let id = tx.last_insert_rowid();
@@ -305,7 +310,10 @@ pub fn update(app: &App, tx: &Tx, user: &AuthUser, id: Id, patch: &TaskPatch) ->
         let kind = kind_in_project(app, tx, row.project_id, &row.task.kind)?;
         let config = clean_config(app, tx, user, &access, &kind, config)?;
 
-        tx.execute("UPDATE scheduled_task SET config = ?1, run_as = ?2 WHERE id = ?3", (Value::Object(config).to_string(), user.id, id))?;
+        tx.execute(
+            "UPDATE scheduled_task SET config = ?1, run_as = ?2, confined = ?4 WHERE id = ?3",
+            (Value::Object(config).to_string(), user.id, id, user.confined),
+        )?;
     }
 
     if let Some(slot) = patch.slot {

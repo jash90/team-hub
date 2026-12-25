@@ -397,8 +397,8 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
 
     tx.execute(
         "INSERT INTO e2e_job (project_id, state, repo, git_ref, filter, video, trace, requested_by, task_id, on_runner, on_runner_name, created_at, kind, branch, suite,
-                             goal, app_url, model, session, own_suite, without_brief, max_steps, timeout_ms, model_source)
-         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                             goal, app_url, model, session, own_suite, without_brief, max_steps, timeout_ms, model_source, confined)
+         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
         rusqlite::params![
             access.id,
             repo.unwrap_or_default(),
@@ -422,7 +422,8 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             new.kind == E2eJobKind::Explore && new.without_brief,
             max_steps,
             timeout_ms,
-            source.stored()
+            source.stored(),
+            user.confined
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -872,8 +873,9 @@ struct RunnerSettings {
 }
 
 /// What the runner that claimed a job clones with, for that job only (`docs/runners.md`): the
-/// requester's own GitHub token on their own runner that is not shared, otherwise a token for
-/// the job's repository alone. Either may expire (`githubTokenExpiresAt`). Made when the
+/// requester's own GitHub token on their own runner that is not shared, otherwise, and whenever a
+/// confined session (`AuthUser::confined`) asked for the job or claimed it, a token for the job's
+/// repository alone. Either may expire (`githubTokenExpiresAt`). Made when the
 /// claim is answered and kept nowhere else.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -890,10 +892,12 @@ struct Credentials {
 const NOT_LINKED: &str = "This test job is on your own runner, which works on GitHub as you, but your GitHub account is not linked; link it in Settings → Profile, then run the tests again";
 
 /// It may ask GitHub, so it is never called inside a write. The requester's token goes only to
-/// a runner of theirs that is not shared: never to somebody else's machine. An error means the
+/// a runner of theirs that is not shared: never to somebody else's machine, nor to whoever signs
+/// people in to one organization, which their GitHub account is not limited to. An error means the
 /// runner can get nothing to clone with: the caller ends the job.
-fn credentials(app: &App, project_id: Id, job: &E2eJob, runner: &Presence, owner: Id) -> ApiResult<Credentials> {
-    let (token, token_expires_at) = if !runner.shared && owner == job.requested_by {
+fn credentials(app: &App, project_id: Id, job: &E2eJob, runner: &Presence, user: &AuthUser) -> ApiResult<Credentials> {
+    let asked_by_confined = || app.read(|connection| Ok(connection.query_row("SELECT confined FROM e2e_job WHERE id = ?1", [job.id], |row| row.get::<_, bool>(0))?));
+    let (token, token_expires_at) = if !runner.shared && user.id == job.requested_by && !user.confined && !asked_by_confined()? {
         let token = app.user_token(job.requested_by)?.ok_or_else(|| ApiError::conflict(NOT_LINKED))?;
 
         (token.token, token.expires_at)
@@ -1258,7 +1262,7 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
 
         // An exploration of a project without a repository clones nothing.
         if !runner.interactive && !claimed.job.repo.is_empty() {
-            match credentials(app, project_id, &claimed.job, &runner, user.id) {
+            match credentials(app, project_id, &claimed.job, &runner, &user) {
                 Ok(credentials) => claimed.credentials = Some(credentials),
                 // Left claimed it would come back to this runner on every claim.
                 Err(error) => {

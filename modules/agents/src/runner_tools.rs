@@ -126,7 +126,7 @@ fn mine(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<RunRow> {
             )));
         }
 
-        runs::hold(tx, id, &runs::mcp_runner(user.id), &format!("{} · {}", runs::MCP_RUNNER, user.name), Some(user.id))?;
+        runs::hold(tx, id, &runs::mcp_runner(user.id), &format!("{} · {}", runs::MCP_RUNNER, user.name), Some(user))?;
     }
 
     runs::held(tx, user, id)

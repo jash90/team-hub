@@ -75,7 +75,7 @@ pub fn person_in(app: &App, org: i64, name: &str, role: Role) -> Client {
     let user = app.db.write(|tx| create_user(tx, org, if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, &new)).expect("a user");
     let token = app.db.write(|tx| create_token(tx, user.id, org, "tests")).expect("a token");
 
-    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, org, org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, via_token: true, through: Vec::new() } }
+    Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, org, org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, via_token: true, confined: false, through: Vec::new() } }
 }
 
 /// The administrator of organization 2, another company.

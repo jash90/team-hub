@@ -651,6 +651,8 @@ pub fn found(app: &App, caller: &Account, name: &str, client: &ClientIp, session
         return Err(ApiError::forbidden("Organizations are founded in the browser, signed in, not with an API token"));
     }
 
+    caller.refuse_confined()?;
+
     let name = orgs::clean_name(name)?.to_string();
     let user_id = caller.id();
     let founded = || ApiError::conflict("You have founded an organization already; an account founds one");

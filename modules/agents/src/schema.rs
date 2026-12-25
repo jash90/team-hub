@@ -263,4 +263,12 @@ SELECT id, issue_id, project_id, kind, instructions, state, requested_by, shared
 DROP TABLE agent_run;
 ALTER TABLE agent_run_next RENAME TO agent_run;
 "#,
+    r#"
+-- A run its requester asked for in a confined session (TEAM-220, `AuthUser::confined`), or answered for the
+-- runner of: that runner is given nothing of theirs that reaches beyond the organization (`runs::credentials`).
+-- Rolling back: the previous version ignores the column and starts, but gives such a run what it gives any
+-- other. Before it starts, once single sign-on was switched on:
+-- UPDATE agent_run SET state = 'cancelled', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE confined = 1 AND finished_at IS NULL;
+ALTER TABLE agent_run ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
+"#,
 ];

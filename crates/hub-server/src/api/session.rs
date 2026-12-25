@@ -62,7 +62,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                     })
                 })
                 .transpose()?;
-            let member_founds = signed_in.map(|user| signup::can_found(app, connection, user.id, user.is_operator())).transpose()?.unwrap_or(false);
+            let member_founds = signed_in.filter(|user| !user.confined).map(|user| signup::can_found(app, connection, user.id, user.is_operator())).transpose()?.unwrap_or(false);
 
             Ok(Bootstrap {
                 setup_required,
@@ -84,7 +84,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 web_build: web_build::served(&app.config.web_dir),
                 unread_notifications: signed_in.map(|user| notifications::unread_count(connection, user)).transpose()?.unwrap_or(0),
                 org: signed_in.map(|user| orgs::organization(connection, user.org)).transpose()?,
-                orgs: signed_in.map(|user| orgs::memberships(connection, user.id)).transpose()?.unwrap_or_default(),
+                orgs: signed_in.map(|user| orgs::memberships(connection, user)).transpose()?.unwrap_or_default(),
                 lobby,
                 new_org_quota_bytes: member_founds.then(|| storage::default_quota(connection, &app.config)).transpose()?,
                 user,
@@ -332,7 +332,7 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> ApiResult<Respons
 }
 
 async fn list_tokens(State(app): State<App>, user: AuthUser) -> Reply<Vec<ApiToken>> {
-    app.run(move |app| app.read(|connection| users::list_tokens(connection, user.id))).await.map(Json)
+    app.run(move |app| app.read(|connection| users::list_tokens(connection, &user))).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -341,14 +341,14 @@ struct NameRequest {
 }
 
 async fn create_token(State(app): State<App>, user: AuthUser, Json(request): Json<NameRequest>) -> Reply<Value> {
-    let token = app.run(move |app| app.db.write(|tx| users::create_token(tx, user.id, user.org, &request.name))).await?;
+    let token = app.run(move |app| app.db.write(|tx| users::create_token_let_in(tx, user.id, user.org, &request.name, user.confined))).await?;
 
     Ok(Json(json!({ "token": token })))
 }
 
 /// Revoking a token takes access away, which an organization that is to be deleted allows too (TEAM-63).
 async fn delete_token(State(app): State<App>, EvenFrozen(user): EvenFrozen, Path(id): Path<Id>) -> Reply<Value> {
-    app.run(move |app| app.db.write(|tx| users::delete_token(tx, user.id, id))).await?;
+    app.run(move |app| app.db.write(|tx| users::delete_token(tx, &user, id))).await?;
 
     Ok(OK)
 }

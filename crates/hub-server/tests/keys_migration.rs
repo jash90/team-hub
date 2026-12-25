@@ -124,6 +124,17 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         assert_eq!(row.pop().as_deref(), Some("0"), "no address counts as proven: {row:?}");
     }
 
+    // Single sign-on (TEAM-220): no session was let in by an identity provider, and nothing is confined.
+    for row in dump.get_mut("session").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("NULL"), "session: sso_org_id is empty: {row:?}");
+    }
+
+    for table in ["api_token", "desktop_pairing", "scheduled_task", "agent_run", "e2e_job"] {
+        for row in dump.get_mut(table).into_iter().flatten() {
+            assert_eq!(row.pop().as_deref(), Some("0"), "{table}: confined is 0: {row:?}");
+        }
+    }
+
     // `version` is the seventh column of `wiki_page`.
     for row in dump.get_mut("wiki_page").into_iter().flatten() {
         assert_eq!(row.pop().as_deref(), Some("NULL"), "wiki_page: no page has a reason to be locked: {row:?}");
@@ -654,6 +665,8 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // The grants of apps connected through OAuth (TEAM-83): found by person and by app.
     expected.insert("oauth_grant_by_user".to_string(), "CREATE INDEX oauth_grant_by_user ON oauth_grant (user_id, org_id)".to_string());
     expected.insert("oauth_grant_by_client".to_string(), "CREATE INDEX oauth_grant_by_client ON oauth_grant (client_id)".to_string());
+    // The identities of an account at identity providers (TEAM-220): found by the account.
+    expected.insert("user_identity_by_user".to_string(), "CREATE INDEX user_identity_by_user ON user_identity (user_id)".to_string());
     // An exploration's job found by its run, and the issues findings were filed as (TEAM-28 follow-up).
     expected.insert("e2e_job_by_run".to_string(), "CREATE INDEX e2e_job_by_run ON e2e_job (run_id) WHERE run_id IS NOT NULL".to_string());
     expected.insert("e2e_finding_issue_by_issue".to_string(), "CREATE INDEX e2e_finding_issue_by_issue ON e2e_finding_issue (issue_id)".to_string());

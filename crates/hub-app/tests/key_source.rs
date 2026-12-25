@@ -135,6 +135,7 @@ fn hub() -> Hub {
                     org: hub_app::services::orgs::FIRST_ORG,
                     org_role: hub_app::services::orgs::OrgRole::Owner,
                     via_token: false,
+                    confined: false,
                     through: Vec::new(),
                 };
                 let new =

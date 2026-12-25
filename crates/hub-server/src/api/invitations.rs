@@ -165,8 +165,13 @@ async fn withdraw_pending(State(app): State<App>, user: AuthUser, Path(email): P
     Ok(OK)
 }
 
-/// The caller's own invitations into other organizations.
+/// The caller's own invitations into other organizations. A confined caller, who answers none of
+/// them, is told of none.
 async fn received(State(app): State<App>, user: AuthUser) -> Reply<Vec<ReceivedInvitation>> {
+    if user.confined {
+        return Ok(Json(Vec::new()));
+    }
+
     app.run(move |app| app.read(|connection| invitations::received(connection, user.id))).await.map(Json)
 }
 

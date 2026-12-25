@@ -1224,4 +1224,41 @@ ALTER TABLE mail_outbox_next RENAME TO mail_outbox;
 CREATE INDEX mail_outbox_due ON mail_outbox (next_attempt_at) WHERE sent_at IS NULL AND given_up_at IS NULL;
 CREATE UNIQUE INDEX mail_outbox_message ON mail_outbox (message_id, user_id) WHERE message_id IS NOT NULL;
 "#,
+    r#"
+-- Who a person is at the identity provider of an organization (TEAM-220): `issuer` and `subject` name them
+-- there, and the account is found by them, never by its address. An account with an identity is claimed, as
+-- one with a password is (`services::membership::CLAIMED`). The row outlives the membership, so that nobody
+-- else is handed the account of somebody who left; it goes with the organization and with the account.
+-- `session.sso_org_id` is the organization whose identity provider let the session in: it acts in no other,
+-- and for no administrator of the instance (`auth`). `confined` marks the API tokens, connected apps and
+-- desktop apps such a session made, which reach no further than it does, and the scheduled tasks it saved.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and takes such a
+-- session, token or app for any other, and an account with an identity alone for one nobody claimed, which an
+-- invitation link gives away. Nothing makes these rows before single sign-on is switched on. After it was, run
+-- this before the previous version starts; '!' fits no password, and may stay once this version is back:
+-- DELETE FROM session WHERE sso_org_id IS NOT NULL;
+-- DELETE FROM api_token WHERE confined = 1;
+-- DELETE FROM oauth_grant WHERE confined = 1;
+-- DELETE FROM oauth_request WHERE confined = 1;
+-- DELETE FROM desktop_pairing WHERE confined = 1;
+-- UPDATE scheduled_task SET enabled = 0 WHERE confined = 1;
+-- UPDATE user SET password_hash = '!' WHERE password_hash IS NULL AND id IN (SELECT user_id FROM user_identity);
+CREATE TABLE user_identity (
+    id INTEGER PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    issuer TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (org_id, issuer, subject),
+    UNIQUE (org_id, issuer, user_id)
+);
+CREATE INDEX user_identity_by_user ON user_identity (user_id);
+ALTER TABLE session ADD COLUMN sso_org_id INTEGER REFERENCES organization (id) ON DELETE CASCADE;
+ALTER TABLE api_token ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE desktop_pairing ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scheduled_task ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE oauth_request ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE oauth_grant ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
+"#,
 ];

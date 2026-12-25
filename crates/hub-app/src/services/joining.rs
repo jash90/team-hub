@@ -73,13 +73,14 @@ impl JoinLimits {
 }
 
 /// Requests to join are made and withdrawn by the person in their browser: a token that leaked
-/// must not knock on other organizations' doors in their name.
+/// must not knock on other organizations' doors in their name, nor a session confined to one
+/// organization (`AuthUser::confined`).
 pub fn in_person(caller: &Account) -> ApiResult<()> {
     if caller.via_token() {
         return Err(ApiError::forbidden("Requests to join are made in the browser, signed in, not with an API token"));
     }
 
-    Ok(())
+    caller.refuse_confined()
 }
 
 /// The code out of what the person typed or pasted: the code itself, or a link that ends in

@@ -19,12 +19,14 @@ use hub_app::services::issues::{create_issue, issue_access, issue_detail, update
 use hub_app::services::overview::dashboard;
 use hub_app::services::personal_keys;
 use hub_app::services::projects::{create_project, set_member, NewProject};
+use hub_app::services::schedule::{self, NewTask, TaskPatch};
 use hub_app::services::search::search;
 use hub_app::services::sprints::{create_sprint, SprintInput};
-use hub_app::services::users::{create_token, create_user, update_user, NewUser, UserPatch};
+use hub_app::services::users::{create_token, create_token_let_in, create_user, update_user, NewUser, UserPatch};
 use hub_app::{
     Actor, ApiError, ApiResult, App, AuthUser, Config, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, RepositoryToken, Tx, UserToken,
 };
+use hub_core::schedule::TaskSlot;
 use hub_core::{Id, IssuePatch, NewIssue, ProjectRole, Role};
 use hub_mod_agents::model::RETRY_BASE_MS;
 use hub_mod_agents::types::{AgentProposalKind, AgentProposalState};
@@ -463,6 +465,7 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) 
             org: hub_app::services::orgs::FIRST_ORG,
             org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member },
             via_token: true,
+            confined: false,
             through: Vec::new(),
         },
         token,
@@ -948,7 +951,7 @@ fn other_organization(world: &World) -> String {
             Ok((user, token))
         })
         .unwrap();
-    let olga = AuthUser { id: olga.id, name: olga.name, email: olga.email, role: Role::Admin, org: 2, org_role: hub_app::services::orgs::OrgRole::Owner, via_token: true, through: Vec::new() };
+    let olga = AuthUser { id: olga.id, name: olga.name, email: olga.email, role: Role::Admin, org: 2, org_role: hub_app::services::orgs::OrgRole::Owner, via_token: true, confined: false, through: Vec::new() };
     let other = NewProject {
         key: "OPS".to_string(),
         name: "Ops".to_string(),
@@ -2168,6 +2171,175 @@ async fn a_service_of_ones_own_works_on_github_as_its_owner_and_on_anybody_elses
     assert_eq!(claim(&world, &world.token, "box", json!(["implement"])).await, Value::Null);
     let (status, _) = renew(&world.token, own_id).await;
     assert_eq!(status, StatusCode::CONFLICT, "nor is a token renewed for somebody no longer linked");
+}
+
+/// An API token of `user` made in a session the identity provider of organization 1 let in (TEAM-220):
+/// confined, as that session is.
+fn let_in(world: &World, user: &AuthUser) -> String {
+    world.app.db.write(|tx| create_token_let_in(tx, user.id, hub_app::services::orgs::FIRST_ORG, "let in", true)).expect("a confined token")
+}
+
+/// The run's git token as `token` renews it.
+async fn renewed(world: &World, token: &str, id: i64) -> Value {
+    let (status, renewed) = world.send(token, Method::POST, &format!("/runs/{id}/git-token"), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{renewed}");
+
+    renewed["githubToken"].clone()
+}
+
+/// The identity provider of an organization can act as the person there, and their own GitHub token
+/// reaches further than that organization: it is handed out only for a run that no session of the
+/// provider's asked for, took or steers. Every other gets the token for its repository.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_session_never_gets_the_persons_own_github_token_through_a_run() {
+    let world = world_with(vec![Arc::new(CodeHost::default())]);
+    let (mia, own) = person(&world.app, "Mia Member", "mia@example.com", Role::Member);
+    let inside = let_in(&world, &mia);
+    let (hers, the_repositorys) = (json!(format!("ghu_{}", mia.id)), json!("ghs_acme/shop"));
+
+    // A runner of hers made with her password, and one the provider's session connects as her.
+    for (token, runner) in [(&own, "box"), (&inside, "planted")] {
+        let beat = json!({ "runnerId": runner, "name": runner, "kinds": ["implement"], "version": "1", "interactive": false, "shared": false });
+        assert_eq!(world.send(token, Method::POST, "/runners/heartbeat", Some(beat)).await.0, StatusCode::OK);
+    }
+
+    for (requester, holder, runner, expected, case) in [
+        (&inside, &inside, "planted", &the_repositorys, "asked for and taken by the provider's session"),
+        (&own, &inside, "planted", &the_repositorys, "taken by it"),
+        (&inside, &own, "box", &the_repositorys, "asked for by it"),
+        (&own, &own, "box", &hers, "neither: as before"),
+    ] {
+        let (status, run) =
+            world.send(requester, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "implement", "onRunner": runner, "repo": "acme/shop" }))).await;
+        assert_eq!(status, StatusCode::OK, "{case}: {run}");
+        let taken = claim(&world, holder, runner, json!(["implement"])).await;
+        assert_eq!(taken["run"]["id"], run["id"], "{case}");
+        assert_eq!(&taken["credentials"]["githubToken"], expected, "{case}");
+        assert_eq!(&renewed(&world, holder, run["id"].as_i64().unwrap()).await, expected, "{case}, renewed");
+    }
+
+    // The last run is her runner's own. The provider's session is the same person to it, and asks for
+    // a new token of the run: not hers, and from then on the run has none of hers.
+    let last = world.send(&own, Method::GET, "/issues/WEB-1/runs", None).await.1[0]["id"].as_i64().unwrap();
+    assert_eq!(renewed(&world, &inside, last).await, the_repositorys);
+    assert_eq!(renewed(&world, &own, last).await, the_repositorys);
+
+    // A colleague's run her confined runner takes is the colleague's as before.
+    let (_, adas) = person(&world.app, "Ada Other", "ada@example.com", Role::Member);
+    let run = world.send(&adas, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "implement", "shared": true, "repo": "acme/shop" }))).await.1;
+    assert_eq!(claim(&world, &inside, "planted", json!(["implement"])).await["run"]["id"], run["id"], "{run}");
+    let confined: bool = world.app.read(|db| Ok(db.query_row("SELECT confined FROM agent_run WHERE id = ?1", [run["id"].as_i64()], |row| row.get(0))?)).unwrap();
+    assert!(!confined);
+}
+
+/// A scheduled task acts as whoever saved its settings last, and no further than they could: what a
+/// confined session saved starts confined work, until somebody saves it signed in with a password.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_task_reaches_no_further_than_the_session_that_saved_it() {
+    let world = world_with(vec![Arc::new(CodeHost::default())]);
+    let (mia, own) = person(&world.app, "Mia Member", "mia@example.com", Role::Member);
+    let provider = AuthUser { confined: true, ..mia.clone() };
+    let hers = format!("ghu_{}", mia.id);
+    let beat = json!({ "runnerId": "box", "name": "Mia's box", "kinds": ["implement"], "version": "1", "interactive": false });
+    assert_eq!(world.send(&own, Method::POST, "/runners/heartbeat", Some(beat)).await.0, StatusCode::OK);
+    world.app.write(world.admin.actor(), |tx| set_member(tx, &project_access(tx, &world.admin, "WEB")?, mia.id, Some(ProjectRole::Admin))).unwrap();
+
+    for number in 3..=5 {
+        issue(&world, "WEB", &format!("Issue {number}"), "");
+    }
+
+    let config = |key: &str| json!({ "query": format!("key = {key}"), "kind": "implement", "repo": "acme/shop", "onRunner": "box" }).as_object().unwrap().clone();
+    let save = |who: &AuthUser, id: Id, patch: TaskPatch| world.app.write(who.actor(), |tx| schedule::update(&world.app, tx, who, id, &patch)).expect("a saved task");
+    let with = |key: &str| TaskPatch { config: Some(config(key)), ..Default::default() };
+    let new = NewTask { kind: "agents.run".to_string(), name: "Nightly".to_string(), config: config("WEB-1"), slot: TaskSlot::OnDemand, enabled: None };
+    let id = world.app.write(provider.actor(), |tx| schedule::create(&world.app, tx, &provider, &project_access(tx, &provider, "WEB")?, &new)).expect("a task").id;
+
+    // The token her runner gets for the run the task starts on `key`, whoever presses its button.
+    let handed = async |key: &str| {
+        assert!(schedule::run_task(&world.app, &mia, id).is_ok(), "{key}: the task ran before");
+
+        for _ in 0..200 {
+            let taken = claim(&world, &own, "box", json!(["implement"])).await;
+
+            if !taken.is_null() {
+                assert_eq!(taken["run"]["issueKey"], key);
+
+                return taken["credentials"]["githubToken"].as_str().unwrap().to_string();
+            }
+
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        panic!("the task started no run on {key}");
+    };
+
+    assert_eq!(handed("WEB-1").await, "ghs_acme/shop", "made by the provider's session");
+    save(&mia, id, TaskPatch { name: Some("Every night".to_string()), ..Default::default() });
+    save(&provider, id, with("WEB-2"));
+    assert_eq!(handed("WEB-2").await, "ghs_acme/shop", "saved by it");
+    save(&mia, id, with("WEB-3"));
+    assert_eq!(handed("WEB-3").await, hers, "saved with a password");
+    save(&provider, id, TaskPatch { name: Some("Nightly".to_string()), ..Default::default() });
+    save(&mia, id, with("WEB-4"));
+    assert_eq!(handed("WEB-4").await, hers);
+    save(&provider, id, with("WEB-5"));
+    assert_eq!(handed("WEB-5").await, "ghs_acme/shop", "saved by the provider's session again");
+}
+
+/// The model key a person stored serves all their organizations. A shared runner gets it for a run of a
+/// confined session only while there is no organization of theirs but this one, and never otherwise; on
+/// their own computer, which brings its own sign-ins, such a run works all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shared_runner_gets_the_model_key_for_a_confined_run_only_of_somebody_in_one_organization() {
+    const REFUSED: &str = "You signed in through your organization, and a shared runner does not get your own model key that way; sign in with a password, or use your own computer";
+    let world = world_with(vec![Arc::new(CodeHost::default())]);
+    let (mia, own) = person(&world.app, "Mia Member", "mia@example.com", Role::Member);
+    let inside = let_in(&world, &mia);
+    store_key(&world, &mia, "anthropic_api_key", "sk-ant-mia-0001");
+    world
+        .post("/runners/heartbeat", json!({ "runnerId": "cloud", "name": "Cloud", "kinds": ["implement"], "version": "1", "interactive": false, "shared": true }))
+        .await;
+    let start = async |token: &str, runner: Option<&str>| {
+        world.send(token, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "implement", "onRunner": runner, "repo": "acme/shop" }))).await
+    };
+    let key_handed = async || claim(&world, &world.token, "cloud", json!(["implement"])).await["credentials"]["modelKey"]["apiKey"].clone();
+
+    // In this organization alone: as anybody.
+    assert_eq!(start(&inside, Some("cloud")).await.0, StatusCode::OK);
+    assert_eq!(key_handed().await, "sk-ant-mia-0001");
+
+    // Sent while that was so, and taken after she joined another: checked when the key would go out.
+    let (_, waiting) = start(&inside, Some("cloud")).await;
+    other_organization(&world);
+    world
+        .app
+        .db
+        .write(|tx| Ok(tx.execute("INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (2, ?1, 'member', 1, '2026-01-01')", [mia.id])?))
+        .unwrap();
+    let (_, unnamed) = start(&inside, None).await;
+
+    for run in [waiting, unnamed] {
+        let (status, refused) = world.send(&world.token, Method::POST, "/runs/claim", Some(json!({ "runnerId": "cloud", "kinds": ["implement"] }))).await;
+        assert_eq!((status, refused["error"]["message"].as_str()), (StatusCode::CONFLICT, Some(REFUSED)), "{refused}");
+        assert!(!refused.to_string().contains("sk-ant"), "{refused}");
+        let ended = world.run(run["id"].as_i64().unwrap()).await;
+        assert_eq!((&ended["run"]["state"], &ended["run"]["summary"]), (&json!("failed"), &json!(REFUSED)));
+    }
+
+    // Sent to it by name she is told at once.
+    let (status, refused) = start(&inside, Some("cloud")).await;
+    assert_eq!((status, refused["error"]["message"].as_str()), (StatusCode::CONFLICT, Some(REFUSED)), "{refused}");
+
+    // The way out it names: her own computer, connected from the same session, is handed nothing and works.
+    let laptop = json!({ "runnerId": "laptop", "name": "Mia's laptop", "kinds": ["implement"], "version": "1", "interactive": true });
+    assert_eq!(world.send(&inside, Method::POST, "/runners/heartbeat", Some(laptop)).await.0, StatusCode::OK);
+    let (_, here) = start(&inside, Some("laptop")).await;
+    let taken = claim(&world, &inside, "laptop", json!(["implement"])).await;
+    assert_eq!((&taken["run"]["id"], taken.get("credentials")), (&here["id"], None), "{taken}");
+
+    // And with a password, as before.
+    assert_eq!(start(&own, Some("cloud")).await.0, StatusCode::OK);
+    assert_eq!(key_handed().await, "sk-ant-mia-0001");
 }
 
 #[tokio::test(flavor = "multi_thread")]

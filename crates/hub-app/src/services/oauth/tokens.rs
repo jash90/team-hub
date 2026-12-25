@@ -96,6 +96,8 @@ struct Approved {
     expires_at: String,
     user_id: Id,
     org_id: Id,
+    /// The session that said yes was confined to `org_id` (`AuthUser::confined`): so is the app.
+    confined: bool,
 }
 
 fn exchange(app: &App, caller: &ClientAuth, client_name: &str, request: &TokenRequest) -> OAuthResult<Tokens> {
@@ -105,7 +107,7 @@ fn exchange(app: &App, caller: &ClientAuth, client_name: &str, request: &TokenRe
     let approved = app.db.write(|tx| {
         let approved = query_one(
             tx,
-            "SELECT client_id, redirect_uri, code_challenge, resource, scope, expires_at, user_id, org_id FROM oauth_request
+            "SELECT client_id, redirect_uri, code_challenge, resource, scope, expires_at, user_id, org_id, confined FROM oauth_request
              WHERE code_hash = ?1 AND user_id IS NOT NULL AND org_id IS NOT NULL",
             [&code_hash],
             |row| {
@@ -118,6 +120,7 @@ fn exchange(app: &App, caller: &ClientAuth, client_name: &str, request: &TokenRe
                     expires_at: row.get(5)?,
                     user_id: row.get(6)?,
                     org_id: row.get(7)?,
+                    confined: row.get(8)?,
                 })
             },
         )?;
@@ -152,14 +155,15 @@ fn exchange(app: &App, caller: &ClientAuth, client_name: &str, request: &TokenRe
 
     let granted = app.db.write(|tx| {
         // The person may have left the organization, or been switched off, in the meantime.
-        if auth::acting_in(tx, approved.user_id, approved.org_id)?.is_none() {
+        if auth::acting_as_let_in(tx, approved.user_id, approved.org_id, approved.confined)?.is_none() {
             return Ok(false);
         }
 
         tx.execute("DELETE FROM oauth_grant WHERE refresh_expires_at < ?1", [now_iso()])?;
         tx.execute(
-            "INSERT INTO oauth_grant (client_id, user_id, org_id, scope, resource, access_hash, access_expires_at, refresh_hash, refresh_expires_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO oauth_grant
+                 (client_id, user_id, org_id, scope, resource, access_hash, access_expires_at, refresh_hash, refresh_expires_at, created_at, confined)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             (
                 &approved.client_id,
                 approved.user_id,
@@ -171,6 +175,7 @@ fn exchange(app: &App, caller: &ClientAuth, client_name: &str, request: &TokenRe
                 &fresh.refresh_hash,
                 &fresh.refresh_expires_at,
                 now_iso(),
+                approved.confined,
             ),
         )?;
         let grant_id = tx.last_insert_rowid();
@@ -192,15 +197,15 @@ fn exchange(app: &App, caller: &ClientAuth, client_name: &str, request: &TokenRe
 fn refresh(app: &App, caller: &ClientAuth, request: &TokenRequest) -> OAuthResult<Tokens> {
     let token = request.refresh_token.as_deref().filter(|token| !token.is_empty()).ok_or_else(|| OAuthError::invalid_request("Send the refresh_token"))?;
     let hash = auth::digest(token);
-    let found: Option<(Id, String, String, String, Id, Id)> = app.read(|connection| {
+    let found: Option<(Id, String, String, String, Id, Id, bool)> = app.read(|connection| {
         query_one(
             connection,
-            "SELECT id, client_id, scope, resource, user_id, org_id FROM oauth_grant WHERE refresh_hash = ?1 AND refresh_expires_at > ?2",
+            "SELECT id, client_id, scope, resource, user_id, org_id, confined FROM oauth_grant WHERE refresh_hash = ?1 AND refresh_expires_at > ?2",
             (&hash, now_iso()),
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
         )
     })?;
-    let Some((grant_id, client_id, scope, resource, user_id, org_id)) = found else {
+    let Some((grant_id, client_id, scope, resource, user_id, org_id, confined)) = found else {
         return Err(OAuthError::invalid_grant("The refresh token is wrong, used, expired or revoked"));
     };
 
@@ -212,7 +217,7 @@ fn refresh(app: &App, caller: &ClientAuth, request: &TokenRequest) -> OAuthResul
 
     let fresh = fresh(scope)?;
     let replaced = app.db.write(|tx| {
-        if auth::acting_in(tx, user_id, org_id)?.is_none() {
+        if auth::acting_as_let_in(tx, user_id, org_id, confined)?.is_none() {
             return Ok(0);
         }
 
@@ -258,23 +263,33 @@ pub fn revoke(app: &App, caller: &ClientAuth, token: &str) -> OAuthResult<()> {
 }
 
 /// The person an access token acts as, at `resource`: `None` when the token is unknown, expired,
-/// given for another resource, or its person is no longer an active member of its organization.
+/// given for another resource, or its person is no longer an active member of its organization, or
+/// administers the instance while the app is confined (`AuthUser::confined`).
 pub fn user_for_access_token(app: &App, token: &str, resource: &str) -> ApiResult<Option<AuthUser>> {
     let found = app.read(|connection| {
         query_one(
             connection,
-            "SELECT g.user_id, g.org_id, g.id, g.resource, g.last_used_at FROM oauth_grant g WHERE g.access_hash = ?1 AND g.access_expires_at > ?2",
+            "SELECT g.user_id, g.org_id, g.id, g.resource, g.last_used_at, g.confined FROM oauth_grant g WHERE g.access_hash = ?1 AND g.access_expires_at > ?2",
             (auth::digest(token), now_iso()),
-            |row| Ok((row.get::<_, Id>(0)?, row.get::<_, Id>(1)?, row.get::<_, Id>(2)?, row.get::<_, String>(3)?, row.get::<_, Option<String>>(4)?)),
+            |row| {
+                Ok((
+                    row.get::<_, Id>(0)?,
+                    row.get::<_, Id>(1)?,
+                    row.get::<_, Id>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, bool>(5)?,
+                ))
+            },
         )
     })?;
-    let Some((user_id, org_id, grant_id, granted, last_used)) = found else { return Ok(None) };
+    let Some((user_id, org_id, grant_id, granted, last_used, confined)) = found else { return Ok(None) };
 
     if granted != canonical_resource(resource) {
         return Ok(None);
     }
 
-    let Some(user) = app.read(|connection| auth::acting_in(connection, user_id, org_id))? else { return Ok(None) };
+    let Some(user) = app.read(|connection| auth::acting_as_let_in(connection, user_id, org_id, confined))? else { return Ok(None) };
     let today = now_iso()[..10].to_string();
 
     if last_used.is_none_or(|at| !at.starts_with(&today)) {
@@ -300,12 +315,13 @@ pub fn connected_apps(connection: &Connection, user: &AuthUser) -> ApiResult<Vec
     )
 }
 
-/// The person disconnects an app: its tokens stop acting at once.
+/// The person disconnects an app: its tokens stop acting at once. A confined caller finds only those of
+/// the organization they are in.
 pub fn disconnect(connection: &Connection, user: &AuthUser, grant_id: Id) -> ApiResult<()> {
     let found: Option<(Id, String)> = query_one(
         connection,
-        "SELECT g.org_id, c.name FROM oauth_grant g JOIN oauth_client c ON c.id = g.client_id WHERE g.id = ?1 AND g.user_id = ?2",
-        (grant_id, user.id),
+        "SELECT g.org_id, c.name FROM oauth_grant g JOIN oauth_client c ON c.id = g.client_id WHERE g.id = ?1 AND g.user_id = ?2 AND (?3 IS NULL OR g.org_id = ?3)",
+        (grant_id, user.id, user.only_org()),
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let Some((org_id, name)) = found else { return Err(ApiError::not_found("App")) };

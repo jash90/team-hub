@@ -56,9 +56,9 @@ async fn found(State(app): State<App>, caller: Account, client: ClientIp, header
     Ok(Json(json!({ "organization": founded.organization, "csrf": founded.csrf })))
 }
 
-/// The organizations the caller is an active member of, with their role in each.
+/// The organizations the caller is an active member of, with their role in each (`orgs::memberships`).
 async fn mine(State(app): State<App>, user: AuthUser) -> Reply<Vec<MyOrganization>> {
-    app.run(move |app| app.read(|connection| orgs::memberships(connection, user.id))).await.map(Json)
+    app.run(move |app| app.read(|connection| orgs::memberships(connection, &user))).await.map(Json)
 }
 
 /// The organization the request acts in.

@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
 use common::{bare_app, connect_repo, events, member, person, project, switch_module, test_app, test_app_with, Client, CodeHost};
-use hub_app::{App, Module};
+use hub_app::services::users::create_token_let_in;
+use hub_app::{App, AuthUser, Module};
 use hub_core::{Id, ProjectRole, Role};
 use hub_mod_e2e::{artifacts, jobs, E2eModule};
 use serde_json::{json, Value};
@@ -803,6 +804,29 @@ async fn a_service_of_ones_own_clones_as_its_owner_and_anybody_elses_job_with_a_
     assert_eq!(ended["job"]["state"], "failed");
     assert!(ended["job"]["error"].as_str().unwrap().contains("Settings → Profile"), "{ended}");
     assert_eq!(admin.post("/jobs/claim", service).await, Value::Null);
+}
+
+/// As with agent runs (TEAM-220): a job that a session of the organization's identity provider asked for
+/// or took is cloned with a token for its repository, never the person's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_session_never_gets_the_persons_own_github_token_through_a_job() {
+    let Hub { app, dev, .. } = hub().await;
+    let token = app.db.write(|tx| create_token_let_in(tx, dev.user.id, dev.user.org, "let in", true)).expect("a confined token");
+    let inside = Client { bearer: Some(token), user: AuthUser { confined: true, ..dev.user.clone() }, ..dev.clone() };
+    let hers = format!("ghu_{}", dev.user.id);
+
+    for (requester, holder, runner, expected, case) in [
+        (&inside, &inside, "planted", "ghs_acme/shop", "asked for and taken by the provider's session"),
+        (&dev, &inside, "planted", "ghs_acme/shop", "taken by it"),
+        (&dev, &inside, "darias-box", "ghs_acme/shop", "taken by it for her own runner"),
+        (&inside, &dev, "darias-box", "ghs_acme/shop", "asked for by it"),
+        (&dev, &dev, "darias-box", hers.as_str(), "neither: as before"),
+    ] {
+        let job = requester.post("/projects/WEB/jobs", json!({})).await;
+        let claimed = holder.post("/jobs/claim", json!({ "runnerId": runner, "interactive": false, "shared": false })).await;
+        assert_eq!(claimed["job"]["id"], job["id"], "{case}");
+        assert_eq!(claimed["credentials"]["githubToken"], expected, "{case}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

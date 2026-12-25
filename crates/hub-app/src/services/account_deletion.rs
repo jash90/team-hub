@@ -62,8 +62,9 @@ pub const THEIR_ORGS: &str = "SELECT org_id FROM org_member WHERE user_id = ?1 U
 /// The tables whose rows of a person (`user_id`) are theirs alone and go with the account. What a
 /// module keeps is its own to delete (`Module::account_deleting`); `org_member` and what depends on it go
 /// with `membership::remove`.
-const OWN: [&str; 18] = [
+const OWN: [&str; 19] = [
     "session",
+    "user_identity",
     "api_token",
     "desktop_pairing",
     "oauth_grant",
@@ -89,17 +90,20 @@ pub fn is_deleted(connection: &Connection, user_id: Id) -> ApiResult<bool> {
 
 /// What deleting the account `user_id` does to each of its organizations, by name, and what refuses it.
 pub fn plan(app: &App, connection: &Connection, user_id: Id) -> ApiResult<AccountDeletion> {
-    let operator = format!("SELECT u.role = 'admin' AND {} FROM user u WHERE u.id = ?1", membership::CAN_SIGN_IN);
+    let operator = format!("SELECT {} FROM user u WHERE u.id = ?1", membership::OPERATES);
     let operates: bool = connection.query_row(&operator, [user_id], |row| row.get(0))?;
     let mut reached = atlassian::connected_by(connection, user_id)?;
     reached.extend(atlassian::tokens_of(connection, user_id)?.into_iter().filter(|(_, _, token)| *token).map(|(org_id, _, _)| org_id));
     // Somebody suspended counts among the others: restored, they would find their work gone.
     let found: Vec<(Id, String, bool, Option<String>, bool)> = query_all(
         connection,
-        "SELECT o.id, o.name, m.role = 'owner' AND m.active = 1, o.delete_after,
-                EXISTS (SELECT 1 FROM org_member w JOIN user u ON u.id = w.user_id
-                        WHERE w.org_id = o.id AND w.user_id != ?1 AND w.active = 1 AND u.password_hash IS NOT NULL)
-         FROM org_member m JOIN organization o ON o.id = m.org_id WHERE m.user_id = ?1 ORDER BY o.name COLLATE NOCASE, o.id",
+        &format!(
+            "SELECT o.id, o.name, m.role = 'owner' AND m.active = 1, o.delete_after,
+                    EXISTS (SELECT 1 FROM org_member w JOIN user u ON u.id = w.user_id
+                            WHERE w.org_id = o.id AND w.user_id != ?1 AND w.active = 1 AND {})
+             FROM org_member m JOIN organization o ON o.id = m.org_id WHERE m.user_id = ?1 ORDER BY o.name COLLATE NOCASE, o.id",
+            membership::CLAIMED
+        ),
         [user_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
     )?;
@@ -177,7 +181,8 @@ fn in_person(caller: &Account) -> ApiResult<()> {
         return Err(ApiError::forbidden("An account is deleted in the browser, signed in, not with an API token"));
     }
 
-    Ok(())
+    // It goes from every organization the person is in.
+    caller.refuse_confined()
 }
 
 /// The signed-in `caller` deletes their account, with their `password`, and with it the organizations

@@ -78,7 +78,7 @@ pub fn person_in(app: &App, org: Id, name: &str, owner: bool) -> Client {
     Client {
         router: router(app),
         bearer: token,
-        user: AuthUser { id: user.id, name: user.name, email, role, org, org_role, via_token: true, through: Vec::new() },
+        user: AuthUser { id: user.id, name: user.name, email, role, org, org_role, via_token: true, confined: false, through: Vec::new() },
     }
 }
 

@@ -142,7 +142,7 @@ removed), the log of a project's automation rules 30 days after each run, and an
 after it was ready. A thread of its own looks once an hour, organization by organization, and deletes in
 batches of 500 rows, each in a transaction of its own, so it never holds the writing connection
 for long. It logs what it removed. The same thread deletes the organizations whose week is over, and after
-them the accounts without a password that no organization has any more
+them the accounts nobody has claimed ("Sign-in and safety") that no organization has any more
 (`crates/hub-app/src/services/org_deletion.rs`). Mail in the outbox goes 30 days after it was sent or given up.
 
 The server copies the database into `backups/` under the data directory by itself
@@ -408,6 +408,24 @@ marked failed when it starts again, and one still being made after a day by the 
 - Browser sessions are an HttpOnly cookie plus a CSRF token required on every write; API
   tokens are Bearer tokens, stored hashed and shown once.
 - Passwords are hashed with Argon2; sign-in attempts are rate limited.
+- An account is claimed once it has a password, or an identity at the identity provider of an
+  organization (`user_identity`, found by issuer and subject, never by address): one rule,
+  `membership::CLAIMED`. A link handed to an owner sets no password of a claimed account, an invitation
+  does not move its address, and it is never dropped as one nobody came for. Without a password a person
+  sets the first one through a link to their own address alone. When the organization with the identity is
+  deleted the account stays its owner's, with a hash that fits no password.
+- A session the identity provider of an organization let in (`session.sso_org_id`) is confined to that
+  organization, since the provider vouches for the person there alone (`AuthUser::confined`): it acts in no
+  other, founds and joins none, sees none of the person's others with their invitations, requests, tokens and
+  apps, and changes neither the address nor the password, nor deletes the account. The name, the person's own
+  keys, their choices of mail and their GitHub account serve all their organizations, so it changes them only
+  for somebody who is in no other. API tokens, desktop apps, connected apps and scheduled tasks made in it are
+  confined as it is. A runner gets the person's own GitHub token only when neither the session that asked for
+  the run or test job nor the one the runner works in is confined, otherwise a token for its repository alone;
+  a shared runner gets their model key for a confined run only while they are in no other organization
+  (`agent_run.confined`, `e2e_job.confined`). Who runs the instance is not let in this way, nor from the moment
+  they are given the role. Checked with the row `authenticate` reads anyway, so it costs no query. Nothing makes
+  such a session yet.
 - Tokens of other systems (GitHub, Confluence) are encrypted at rest with the instance key and
   never returned by any route; forms show a hint and treat a blank field as "keep it".
 - Webhooks are only read when signed with the configured secret, and each delivery once.

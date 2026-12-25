@@ -97,8 +97,13 @@ async fn decide(app: App, user: AuthUser, id: Id, approve: Option<OrgRole>) -> R
     Ok(OK)
 }
 
-/// The caller's own requests still waiting, a newcomer's too.
+/// The caller's own requests still waiting, a newcomer's too. A confined caller, who answers for
+/// one organization alone, is told of none.
 async fn own(State(app): State<App>, user: Account) -> Reply<Vec<OwnJoinRequest>> {
+    if user.refuse_confined().is_err() {
+        return Ok(Json(Vec::new()));
+    }
+
     app.run(move |app| app.read(|connection| joining::own(connection, user.id()))).await.map(Json)
 }
 

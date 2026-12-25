@@ -19,10 +19,30 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
 use crate::services::{invitations, limits, oauth, orgs};
 
-/// Whether the person `u` can sign in: an active account with a password, and an active
-/// membership in some organization for a session to act in.
+/// The text of [`CLAIMED`], for the constants built on it.
+macro_rules! claimed {
+    () => {
+        "(u.password_hash IS NOT NULL OR EXISTS (SELECT 1 FROM user_identity c WHERE c.user_id = u.id))"
+    };
+}
+pub(crate) use claimed;
+
+/// Whether somebody has claimed the account `u` (TEAM-220): it has a password, or an identity its
+/// owner signs in with at an organization's identity provider (`user_identity`), whether or not
+/// anybody can sign in that way now. A link handed over never gives such an account away, no
+/// invitation moves its address, and it is never dropped as an account nobody came for. What only a
+/// password gives (signing in with it, running the instance, being a newcomer) asks for the password.
+pub const CLAIMED: &str = claimed!();
+
+/// Whether the person `u` can sign in: an active account somebody has claimed (`CLAIMED`), and an
+/// active membership in some organization for a session to act in.
 pub const CAN_SIGN_IN: &str =
-    "u.active = 1 AND u.password_hash IS NOT NULL AND EXISTS (SELECT 1 FROM org_member a WHERE a.user_id = u.id AND a.active = 1)";
+    concat!("u.active = 1 AND ", claimed!(), " AND EXISTS (SELECT 1 FROM org_member a WHERE a.user_id = u.id AND a.active = 1)");
+
+/// Whether the person `u` administers the instance and can sign in to do it: with a password, since
+/// a session from an organization's identity provider never acts for an administrator (`auth`).
+pub const OPERATES: &str = "u.role = 'admin' AND u.active = 1 AND u.password_hash IS NOT NULL
+    AND EXISTS (SELECT 1 FROM org_member a WHERE a.user_id = u.id AND a.active = 1)";
 
 /// Whether the person `u` is a newcomer (TEAM-64): an active account with a password that has
 /// never been one of any organization's people. Its session acts in no organization (`auth`)
@@ -39,9 +59,9 @@ pub fn is_newcomer(connection: &Connection, user_id: Id) -> ApiResult<bool> {
     Ok(found.unwrap_or(false))
 }
 
-/// How many administrators of the instance there are besides `user_id` who can sign in.
+/// How many administrators of the instance there are besides `user_id` who can sign in (`OPERATES`).
 pub fn other_operators(connection: &Connection, user_id: Id) -> ApiResult<i64> {
-    let sql = format!("SELECT count(*) FROM user u WHERE u.id != ?1 AND u.role = 'admin' AND {CAN_SIGN_IN}");
+    let sql = format!("SELECT count(*) FROM user u WHERE u.id != ?1 AND {OPERATES}");
 
     Ok(connection.query_row(&sql, [user_id], |row| row.get(0))?)
 }
@@ -106,13 +126,15 @@ pub fn may_depart(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult
 
 /// The sessions of `user_id` acting in `org_id`, which they are no longer active in: each moves
 /// to another organization they are active in, or ends when there is none. Their sessions in
-/// other organizations stay as they are.
+/// other organizations stay as they are. One confined to `org_id` (`auth::AuthUser::confined`) ends.
 ///
 /// A moved session gets a new CSRF token: a page still open on the organization it left would
 /// otherwise send its writes, by keys such as `WEB-5`, to the same keys of the other one. Its
 /// writes are refused until it loads again (`auth`: "reload the page"), and the web reloads the
 /// whole page once its bootstrap brings another token.
 pub fn move_sessions(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
+    connection.execute("DELETE FROM session WHERE user_id = ?1 AND sso_org_id = ?2", (user_id, org_id))?;
+
     match active_elsewhere(connection, org_id, user_id)? {
         Some(other) => connection.execute(
             "UPDATE session SET org_id = ?1, csrf = lower(hex(randomblob(32))) WHERE user_id = ?2 AND org_id = ?3",
