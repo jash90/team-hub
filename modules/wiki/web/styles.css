@@ -689,6 +689,7 @@ span.wiki-node-fold:hover {
 .wiki-go-create .picker {
   width: auto;
   min-width: 220px;
+  max-width: 100%;
 }
 
 /* ---------- the panel on an issue ---------- */
@@ -866,9 +867,59 @@ span.wiki-node-fold:hover {
     min-height: 40px;
   }
 
+  /* Where one is across the screen; the button for the tree and the search share the next line. */
+  .wiki-bar .crumbs {
+    order: -1;
+    flex: 1 0 100%;
+  }
+
+  .wiki-bar .filter-spacer,
+  .wiki-tree .panel-head .filter-spacer,
+  .wiki-version-note .filter-spacer {
+    display: none;
+  }
+
+  .wiki-bar .wiki-space-search {
+    flex: 1;
+    width: auto;
+  }
+
+  .wiki-tree .panel-head {
+    flex-wrap: nowrap;
+  }
+
+  .wiki-tree-name {
+    flex: 1;
+  }
+
+  /* The words wrap beside their icon, not under it. */
+  :is(.wiki-tasks-bar, .wiki-version-note) > .icon {
+    flex: none;
+  }
+
+  :is(.wiki-tasks-bar, .wiki-version-note) > .icon + span {
+    flex: 1 1 200px;
+    min-width: 0;
+  }
+
   .wiki-node-fold,
   .wiki-node-add {
     width: 36px;
     height: 36px;
+  }
+}
+
+@media (max-width: 640px) {
+  .wiki-compare .picker {
+    flex: 1 1 120px;
+  }
+
+  .wiki-editor-foot .field {
+    flex: 1 0 100%;
+  }
+
+  .wiki-editor-foot > .button {
+    flex: 1;
+    justify-content: center;
   }
 }

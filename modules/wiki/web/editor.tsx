@@ -164,6 +164,8 @@ export function Editor({ page, titles, spaceKeys, reload, onSaved }: Props) {
         </div>
       </div>
 
+      {stale && <p className="muted">{t('Decide above what to do with the newer version first')}</p>}
+
       <div className="wiki-editor-foot">
         <label className="field">
           <span className="field-label">{t('What changed (optional)')}</span>

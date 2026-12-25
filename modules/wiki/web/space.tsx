@@ -13,7 +13,7 @@ import { useShellProject } from '@/shell.ts';
 import { NewPageDialog, SpaceSettingsDialog } from './dialogs.tsx';
 import { BASE, isPageEvent, pagePath, titleIndex, useSpaces } from './lib.ts';
 import { PageArea, type PageMode } from './page.tsx';
-import { LockIcon } from './parts.tsx';
+import { LockIcon, useTreeHidden } from './parts.tsx';
 import { SpaceSkeleton } from './placeholders.tsx';
 
 type TreeProps = {
@@ -26,6 +26,9 @@ type TreeProps = {
 
 /** Where a dragged page would land relative to the page under the pointer. */
 type Drop = { targetId: number; place: 'before' | 'inside' | 'after' };
+
+/** The open page's row, when the tree is longer than its box. */
+const showCurrent = (row: HTMLElement | null) => row?.scrollIntoView({ block: 'nearest' });
 
 /** The dragged page and everything under it, which it cannot be dropped into. */
 function branch(nodes: WikiTreeNode[], rootId: number): Set<number> {
@@ -132,6 +135,7 @@ function Tree({ space, nodes, currentId, onAdd, onMoved }: TreeProps) {
         return (
           <div
             key={node.id}
+            ref={node.id === currentId ? showCurrent : undefined}
             className={[
               'wiki-node',
               node.id === currentId ? 'wiki-node-current' : '',
@@ -227,7 +231,7 @@ export function SpaceView({ spaceKey, pageId, mode }: { spaceKey: string; pageId
   const space = useRemote(() => api.get<WikiSpace>(`${BASE}/spaces/${encodeURIComponent(key)}`), [key], (event) => isPageEvent(event, key) || event.kind === 'confluence.imported' || event.kind === 'confluence.released');
   const tree = useRemote(() => api.get<WikiTreeNode[]>(`${BASE}/spaces/${encodeURIComponent(key)}/tree`), [key], (event) => isPageEvent(event, key) || event.kind === 'confluence.imported' || event.kind === 'confluence.released');
   const spaces = useSpaces();
-  const [treeHidden, setTreeHidden] = useStored('wiki-tree-hidden', false);
+  const [treeHidden, setTreeHidden] = useTreeHidden(pageId);
   const [adding, setAdding] = useState<{ parent: WikiTreeNode | null } | null>(null);
   const [settings, setSettings] = useState(false);
   const nodes = tree.data ?? [];

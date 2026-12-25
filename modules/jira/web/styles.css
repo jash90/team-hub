@@ -320,3 +320,21 @@
   flex-direction: column;
   gap: 12px;
 }
+
+/* Phones: the rows of the tables stack (.table-stack), so a cell is as wide as its text. */
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  .jira-map-wrap .table td {
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    padding-left: 0;
+  }
+
+  .jira-map-wrap :is(.jira-sample, .jira-side) {
+    flex: 1 0 100%;
+  }
+
+  .jira-side::before {
+    display: block;
+  }
+}
