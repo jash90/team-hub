@@ -1,17 +1,15 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 
-import { api, query } from '../../api.ts';
+import { api } from '../../api.ts';
 import type { Project } from '../../bindings/Project.ts';
-import type { QueryFieldInfo } from '../../bindings/QueryFieldInfo.ts';
 import type { ScheduleSettings } from '../../bindings/ScheduleSettings.ts';
 import type { ScheduledTask } from '../../bindings/ScheduledTask.ts';
-import type { SearchResult } from '../../bindings/SearchResult.ts';
 import type { TaskField } from '../../bindings/TaskField.ts';
 import type { TaskKind } from '../../bindings/TaskKind.ts';
 import type { TaskOption } from '../../bindings/TaskOption.ts';
 import type { TaskSlot } from '../../bindings/TaskSlot.ts';
 import { ProjectRepositoryPicker } from '../../components/project-repository-picker.tsx';
-import { QueryHints, withClause } from '../../components/query-hints.tsx';
+import { QueryInput } from '../../components/query-input.tsx';
 import { Button, Dialog, Field, Picker, useBusy } from '../../components/ui.tsx';
 import { t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
@@ -40,53 +38,6 @@ function toConfig(kind: TaskKind, values: Values): Values {
 
       return [field.name, field.type === 'number' ? (String(value ?? '').trim() === '' ? null : Number(value)) : value];
     }),
-  );
-}
-
-/**
- * A query, written the way the search view writes one: the same list of fields to pick
- * from, and the server's word on whether it understands the text, while it is typed.
- */
-function QueryInput({ value, onChange, required }: { value: string; onChange: (value: string) => void; required: boolean }) {
-  const fields = useRemote(() => api.get<QueryFieldInfo[]>('/api/search/fields'), []);
-  const [hints, setHints] = useState<HTMLElement | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!value.trim()) {
-      setProblem(null);
-
-      return undefined;
-    }
-
-    const timer = window.setTimeout(() => {
-      api
-        .get<SearchResult>(`/api/search${query({ q: value, limit: 1 })}`)
-        .then((result) => setProblem(result.error ? `${translateServer(result.error.message)} (${t('at character {position}', { position: result.error.position + 1 })})` : null))
-        .catch(() => setProblem(null));
-    }, 350);
-
-    return () => window.clearTimeout(timer);
-  }, [value]);
-
-  return (
-    <>
-      <span className="task-query">
-        <input
-          className={problem ? 'input input-mono input-error' : 'input input-mono'}
-          spellCheck={false}
-          required={required}
-          value={value}
-          placeholder='status = "To Do" AND created >= -1d ORDER BY priority'
-          onChange={(event) => onChange(event.target.value)}
-        />
-        <Button icon="info" onClick={(event) => setHints(hints ? null : event.currentTarget.parentElement)}>
-          {t('Fields')}
-        </Button>
-      </span>
-      {problem && <span className="field-hint task-field-problem">{problem}</span>}
-      {hints && fields.data && <QueryHints anchor={hints} fields={fields.data} onPick={(example) => onChange(withClause(value, example))} onClose={() => setHints(null)} />}
-    </>
   );
 }
 

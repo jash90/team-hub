@@ -1,5 +1,5 @@
-//! The automation rules in the whole server: switched on over HTTP and carried out by their own
-//! worker, and beside the Jira module, whose changes they leave alone and which hears of theirs.
+//! The automation rules in the whole server: made over HTTP and carried out by their own worker,
+//! and beside the Jira module, whose changes they leave alone and which hears of theirs.
 
 mod common;
 
@@ -18,6 +18,8 @@ fn count(app: &App, sql: &str) -> i64 {
     app.read(|connection| Ok(connection.query_row(sql, [], |row| row.get(0))?)).unwrap_or_else(|error| panic!("{sql}: {}", error.message))
 }
 
+/// The module is on from the start, but nothing starts its worker here: the tests carry the rules out
+/// themselves (`run_due`), at a moment they choose.
 async fn server() -> (App, Client) {
     let app = test_app(modules());
     let mut admin = Client::new(build_router(app.clone()));
@@ -27,28 +29,14 @@ async fn server() -> (App, Client) {
     (app, admin)
 }
 
-/// With the module switched on. That starts its worker, which is stopped again: these tests carry the
-/// rules out themselves (`run_due`), at a moment they choose.
-async fn switched_on() -> (App, Client) {
-    let (app, mut admin) = server().await;
-    admin.put("/api/admin/modules/automation", json!({ "enabled": true })).await;
-    app.stop_modules(Duration::from_secs(10));
-
-    (app, admin)
-}
-
 fn welcome(kind: &str) -> Value {
     json!({ "name": "Welcome", "trigger": { "kind": kind }, "actions": [{ "kind": "setPriority", "priority": 1 }, { "kind": "addComment", "body": "Welcome" }] })
 }
 
-/// Until the module has its screen it is off, routes and all, unless somebody switches it on.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_module_is_off_until_switched_on_and_then_its_worker_acts() {
+async fn the_module_is_on_from_the_start_and_its_worker_acts() {
     let (app, mut admin) = server().await;
     app.start_modules();
-    assert_eq!(admin.refused(Method::GET, "/api/m/automation/projects/WEB/rules", None).await, StatusCode::NOT_FOUND);
-
-    admin.put("/api/admin/modules/automation", json!({ "enabled": true })).await;
     admin.post("/api/m/automation/projects/WEB/rules", welcome("issueCreated")).await;
     admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Checkout fails" })).await;
 
@@ -87,7 +75,7 @@ fn in_jira(app: &App) -> i64 {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_automatic_change_goes_to_jira_like_any_other() {
-    let (app, mut admin) = switched_on().await;
+    let (app, mut admin) = server().await;
     admin.post("/api/m/automation/projects/WEB/rules", welcome("issueCreated")).await;
     admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Checkout fails" })).await;
     in_jira(&app);
@@ -102,7 +90,7 @@ async fn an_automatic_change_goes_to_jira_like_any_other() {
 /// What the Jira module writes when it reads an issue: the issue, its history and its comments.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_that_came_from_jira_sets_off_no_rule() {
-    let (app, mut admin) = switched_on().await;
+    let (app, mut admin) = server().await;
     let web = in_jira(&app);
     let kinds = ["issueCreated", "commentAdded"].map(|kind| json!({ "kind": kind }));
     let changes = [json!({ "kind": "statusChanged", "to": null }), json!({ "kind": "fieldChanged", "fields": ["summary", "priority"] })];
@@ -147,7 +135,7 @@ async fn a_change_that_came_from_jira_sets_off_no_rule() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_rules_of_two_companies_with_the_same_project_key_keep_apart() {
-    let (app, mut first) = switched_on().await;
+    let (app, mut first) = server().await;
     let (mut second, _) = other_org(&app, &mut first, "Olga Other", "olga@other.example").await;
     second.post("/api/projects", json!({ "key": "WEB", "name": "Other shop" })).await;
     let ours = first.post("/api/m/automation/projects/WEB/rules", welcome("issueCreated")).await["id"].clone();

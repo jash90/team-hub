@@ -32,8 +32,7 @@ impl Module for AutomationModule {
             description: "Rules that change an issue by themselves when it is created, moves, changes or gets a comment.",
             version: env!("CARGO_PKG_VERSION"),
             depends_on: &[],
-            // Until the module has its screen (TEAM-218).
-            default_enabled: false,
+            default_enabled: true,
         }
     }
 

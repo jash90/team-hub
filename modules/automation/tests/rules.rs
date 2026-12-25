@@ -65,23 +65,25 @@ async fn a_rule_that_could_not_work_is_refused() {
     let stranger = person_in(&app, OTHER_ORG, "Eve", true);
     let long = "x".repeat(101);
     let cases = [
-        ("name", json!(" "), "The rule needs a name"),
-        ("name", json!(long), "The name is longer than 100 characters"),
-        ("trigger", Value::Null, "The rule needs a trigger"),
-        ("trigger", json!({ "kind": "statusChanged", "to": foreign }), "That status does not belong to this project"),
-        ("trigger", json!({ "kind": "fieldChanged", "fields": [] }), "Choose at least one field for the rule to wait for"),
-        ("actions", json!([]), "The rule needs at least one action"),
-        ("actions", json!([{ "kind": "setStatus", "statusId": foreign }]), "That status does not belong to this project"),
-        ("actions", json!([{ "kind": "assign", "userId": stranger.user.id }]), "That person does not exist or is no longer active"),
-        ("actions", json!([{ "kind": "setPriority", "priority": 9 }]), "Priority goes from 1 (highest) to 5 (lowest)"),
-        ("actions", json!([{ "kind": "removeLabels", "labels": [" "] }]), "Name at least one label"),
-        ("actions", json!([{ "kind": "addComment", "body": " " }]), "The comment is empty"),
-        ("actions", json!([{ "kind": "unassign" }, { "kind": "assignReporter" }]), "A rule can set each thing only once"),
+        ("name", json!(" "), "rule_name", "The rule needs a name"),
+        ("name", json!(long), "rule_name", "The name is longer than 100 characters"),
+        ("trigger", Value::Null, "rule_trigger", "The rule needs a trigger"),
+        ("trigger", json!({ "kind": "statusChanged", "to": foreign }), "rule_trigger", "That status does not belong to this project"),
+        ("trigger", json!({ "kind": "fieldChanged", "fields": [] }), "rule_trigger", "Choose at least one field for the rule to wait for"),
+        ("actions", json!([]), "rule_actions", "The rule needs at least one action"),
+        ("actions", json!([{ "kind": "setStatus", "statusId": foreign }]), "rule_status", "That status does not belong to this project"),
+        ("actions", json!([{ "kind": "assign", "userId": stranger.user.id }]), "rule_assignee", "That person does not exist or is no longer active"),
+        ("actions", json!([{ "kind": "setPriority", "priority": 9 }]), "rule_priority", "Priority goes from 1 (highest) to 5 (lowest)"),
+        ("actions", json!([{ "kind": "addLabels", "labels": [] }]), "rule_add_labels", "Name at least one label"),
+        ("actions", json!([{ "kind": "removeLabels", "labels": [" "] }]), "rule_remove_labels", "Name at least one label"),
+        ("actions", json!([{ "kind": "addComment", "body": " " }]), "rule_comment", "The comment is empty"),
+        ("actions", json!([{ "kind": "unassign" }, { "kind": "assignReporter" }]), "rule_actions", "A rule can set each thing only once"),
     ];
 
-    for (field, value, message) in cases {
-        let refused = ada.refused(Method::POST, "/projects/WEB/rules", Some(with(&input, field, value.clone()))).await;
-        assert_eq!(refused, (StatusCode::BAD_REQUEST, message.to_string()), "{field} = {value}");
+    // The code names the part of the rule that is wrong: the form shows the message there.
+    for (field, value, code, message) in cases {
+        let (status, refused) = ada.send(Method::POST, "/projects/WEB/rules", Some(with(&input, field, value.clone()))).await;
+        assert_eq!((status, &refused["error"]["code"], &refused["error"]["message"]), (StatusCode::BAD_REQUEST, &json!(code), &json!(message)), "{field} = {value}");
     }
 
     assert_eq!(ada.get("/projects/WEB/rules").await, json!([]));
@@ -90,10 +92,10 @@ async fn a_rule_that_could_not_work_is_refused() {
 #[tokio::test]
 async fn a_condition_that_cannot_be_understood_says_where() {
     let (_, ada, input) = scene();
-    let refused = ada.refused(Method::POST, "/projects/WEB/rules", Some(with(&input, "condition", json!("priority = 1 AND colour = red")))).await;
+    let (status, refused) = ada.send(Method::POST, "/projects/WEB/rules", Some(with(&input, "condition", json!("priority = 1 AND colour = red")))).await;
 
-    assert_eq!(refused.0, StatusCode::BAD_REQUEST);
-    assert!(refused.1.starts_with("The condition cannot be understood at character 18: "), "{}", refused.1);
+    assert_eq!((status, &refused["error"]["code"]), (StatusCode::BAD_REQUEST, &json!("rule_condition")));
+    assert!(refused["error"]["message"].as_str().is_some_and(|message| message.starts_with("The condition cannot be understood at character 18: ")), "{refused}");
 
     // A date out of reach (TEAM-217).
     let refused = ada.refused(Method::POST, "/projects/WEB/rules", Some(with(&input, "condition", json!("due > 99999999999999999w")))).await;

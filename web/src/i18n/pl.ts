@@ -1569,6 +1569,7 @@ export const pl: Record<string, string> = {
 
 /** Polish plural forms (one, few, many), keyed by the English singular, or by the `key` given to `countOf`. */
 export const plPlurals: Record<string, [string, string, string]> = {
+  'failed run in a row': ['nieudane uruchomienie z rzędu', 'nieudane uruchomienia z rzędu', 'nieudanych uruchomień z rzędu'],
   issue: ['zadanie', 'zadania', 'zadań'],
   epic: ['epik', 'epiki', 'epików'],
   'open issue': ['otwarte zadanie', 'otwarte zadania', 'otwartych zadań'],

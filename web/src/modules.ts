@@ -100,6 +100,7 @@ const SCREENS: Record<string, Screens> = {
   reports: () => import('../../modules/reports/web/index.tsx'),
   e2e: () => import('../../modules/e2e/web/index.tsx'),
   agents: () => import('../../modules/agents/web/index.tsx'),
+  automation: () => import('../../modules/automation/web/index.tsx'),
 };
 
 const loaded = new Map<string, WebModule>();
