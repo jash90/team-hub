@@ -1108,6 +1108,11 @@ export const pl: Record<string, string> = {
   'Switched a module for the whole instance: {target}': 'Przełączono moduł w całej instancji: {target}',
   'Switched a module for this organization: {target}': 'Przełączono moduł dla tej organizacji: {target}',
   'Changed the limits of the organization: {target}': 'Zmieniono limity organizacji: {target}',
+  'Changed the identity provider of the organization: {target}': 'Zmieniono dostawcę tożsamości organizacji: {target}',
+  'Removed the identity provider of the organization: {target}': 'Usunięto dostawcę tożsamości organizacji: {target}',
+  'Tested the identity provider of the organization: {target}': 'Sprawdzono dostawcę tożsamości organizacji: {target}',
+  'Proved a domain of the organization: {target}': 'Potwierdzono domenę organizacji: {target}',
+  'Gave up a domain of the organization: {target}': 'Zrezygnowano z domeny organizacji: {target}',
   // limits set by the instance's operator
   'Agent runs at once': 'Zlecenia agentów naraz',
   'How many runs the server’s own agent carries out at the same time, for every organization together.':

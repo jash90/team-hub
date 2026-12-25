@@ -258,6 +258,7 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
         .write(|tx| {
             hub_app::secrets::set_org_secret(tx, &app.config.secret_key, 1, "jira.token", "org-jira-token-value-4711")?;
             hub_app::secrets::set_org_secret(tx, &app.config.secret_key, 1, "gitlab.token", "org-gitlab-token-value-4711")?;
+            hub_app::secrets::set_org_secret(tx, &app.config.secret_key, 1, "sso.client_secret", "org-sso-secret-value-4711")?;
             hub_app::secrets::set_secret(tx, &app.config.secret_key, "user:1:anthropic_key", "personal-key-value-4711")?;
             Ok(())
         })
@@ -275,6 +276,10 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
              VALUES (1, 1, 'Cloud', 'runner-4711', 'runner-credential-digest-4711', '…4711', '2026-01-01');
          INSERT INTO atlassian_oauth_state (state_hash, org_id, user_id, session_hash, created_at) VALUES ('atlassian-state-4711', 1, 1, 'atlassian-session-4711', '2026-01-01');
          INSERT INTO gh_oauth_state (state, user_id, kind, created_at) VALUES ('github-state-4711', 1, 'link', '2026-01-01');
+         INSERT INTO org_sso (org_id, issuer, client_id, updated_at) VALUES (1, 'https://login.example', 'team-hub', '2026-01-01');
+         INSERT INTO org_domain (org_id, domain, proof_token) VALUES (1, 'acme.example', 'domain-proof-4711');
+         INSERT INTO sso_state (state_hash, org_id, user_id, session_hash, nonce, verifier, created_at)
+             VALUES ('sso-state-4711', 1, 1, 'sso-session-4711', 'sso-nonce-4711', 'sso-verifier-4711', '2026-01-01');
          INSERT INTO signup_join_code (user_id, code, created_at) VALUES (1, 'signup-join-code-4711', '2026-01-01');",
     );
 
@@ -287,6 +292,7 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
         "e2e-account-password-4711",
         "org-jira-token-value-4711",
         "org-gitlab-token-value-4711",
+        "org-sso-secret-value-4711",
         "jira-api-token-value-4711",
         "signup-join-code-4711",
         "personal-key-value-4711",
@@ -298,6 +304,11 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
         "atlassian-state-4711",
         "atlassian-session-4711",
         "github-state-4711",
+        "domain-proof-4711",
+        "sso-state-4711",
+        "sso-session-4711",
+        "sso-nonce-4711",
+        "sso-verifier-4711",
         "$argon2",
     ]
     .iter()
@@ -336,13 +347,15 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
 
     // The tables that hold only such things are left out, and say why.
     let manifest: Value = serde_json::from_slice(&entries["manifest.json"]).unwrap();
-    for left in ["session", "api_token", "org_secret", "secret", "password_link", "address_link", "signup_join_code", "desktop_pairing", "atlassian_oauth_state", "gh_oauth_state"] {
+    for left in ["session", "api_token", "org_secret", "secret", "password_link", "address_link", "signup_join_code", "desktop_pairing", "atlassian_oauth_state", "gh_oauth_state", "sso_state"] {
         assert!(manifest["leftOut"][left].is_string(), "{left} is left out: {manifest}");
         assert!(!entries.contains_key(&format!("data/{left}.json")), "{left}");
     }
     // An invitation goes, without its digest; the audit log goes whole, and it named the token,
     // the keys and the new join code, never what they are.
     assert_eq!(table(&entries, "invitation").len(), 1);
+    // And the settings of single sign-on, which are the organization's own.
+    assert_eq!([table(&entries, "org_sso").len(), table(&entries, "org_domain").len()], [1, 1]);
     let kinds: BTreeSet<String> = table(&entries, "org_audit").iter().map(|entry| entry["kind"].as_str().unwrap().to_string()).collect();
     for kind in ["api_token.created", "secret.set", "join_code.renewed"] {
         assert!(kinds.contains(kind), "{kind} is in the archived log: {kinds:?}");
@@ -639,6 +652,9 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO gl_connection (org_id, base_url, connected_at) VALUES ({org}, 'https://gitlab.example', {at});
              INSERT INTO gl_project (repo_id, org_id, remote_id) SELECT id, {org}, 7 FROM gh_repo WHERE project_id = {project};
              INSERT INTO gl_left (repo_id, kind, name) SELECT id, 'pr', '7' FROM gh_repo WHERE project_id = {project};
+
+             INSERT INTO org_sso (org_id, issuer, client_id, updated_at) VALUES ({org}, 'https://login.example', 'c', {at});
+             INSERT INTO org_domain (org_id, domain, proof_token) VALUES ({org}, 'acme.example', 'p');
 
              INSERT INTO jira_project (project_id, remote_key) VALUES ({project}, 'R{tag}');
              INSERT INTO jira_issue (issue_id, remote_id, remote_key, imported_at) VALUES ({issue}, '1', 'R-1', {at});

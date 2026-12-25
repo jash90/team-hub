@@ -2194,7 +2194,7 @@ async fn renewed(world: &World, token: &str, id: i64) -> Value {
 /// something for the run in its requester's name is told the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_confined_session_never_gets_the_persons_own_github_token_through_a_run() {
-    let world = world_with(vec![Arc::new(CodeHost::default())]);
+    let world = world_configured(vec![Arc::new(CodeHost::default())], |config| Config { sso: true, ..config });
     let (mia, own) = person(&world.app, "Mia Member", "mia@example.com", Role::Member);
     let inside = let_in(&world, &mia);
     let (hers, the_repositorys) = (json!(format!("ghu_{}", mia.id)), json!("ghs_acme/shop"));
@@ -2301,7 +2301,7 @@ async fn a_scheduled_task_reaches_no_further_than_the_session_that_saved_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shared_runner_gets_the_model_key_for_a_confined_run_only_of_somebody_in_one_organization() {
     const REFUSED: &str = "You signed in through your organization, and a shared runner does not get your own model key that way; sign in with a password, or use your own computer";
-    let world = world_with(vec![Arc::new(CodeHost::default())]);
+    let world = world_configured(vec![Arc::new(CodeHost::default())], |config| Config { sso: true, ..config });
     let (mia, own) = person(&world.app, "Mia Member", "mia@example.com", Role::Member);
     let inside = let_in(&world, &mia);
     store_key(&world, &mia, "anthropic_api_key", "sk-ant-mia-0001");
