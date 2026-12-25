@@ -648,11 +648,16 @@ impl<'a> Story<'a> {
             _ => None,
         };
         let created = verdict.pull.created_at.as_deref().map(normalize_time);
-        let at = match verdict.approved_at.as_deref().filter(|_| verdict.review == "approved") {
-            Some(at) => Some(at).filter(|at| approved.is_none_or(|before| **at > *before)),
+        let approved_at = verdict.approved_at.as_deref().filter(|_| verdict.review == "approved");
+        let since = since.filter(|since| self.counts(since));
+        let at = match approved_at {
+            // One given beside a request for changes counts from when that was withdrawn, after the last read.
+            Some(at) => Some(at)
+                .filter(|at| approved.is_none_or(|before| **at > *before))
+                .map(|at| since.filter(|_| review.as_deref() == Some("changes_requested")).map_or(at, |since| at.max(since))),
             // GitLab does not say when: only that the reviews were others at the last read, or that there was no
             // merge request before.
-            None => match (since.filter(|since| self.counts(since)), review) {
+            None => match (since, review) {
                 (Some(since), Some(before)) => (before != verdict.review).then_some(since),
                 _ => created.as_deref(),
             },
@@ -664,7 +669,7 @@ impl<'a> Story<'a> {
 
         tx.execute(
             "UPDATE gh_pr SET review = ?1, review_at = coalesce(?2, review_at), commented = ?3, checks = ?4 WHERE id = ?5",
-            (verdict.review, &verdict.approved_at, verdict.commented, verdict.checks, stored.id),
+            (verdict.review, approved_at, verdict.commented, verdict.checks, stored.id),
         )?;
 
         Ok(())

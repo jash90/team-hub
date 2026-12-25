@@ -35,6 +35,7 @@ fn written(sha: &str, message: &str, name: &str, email: &str) -> Value {
 trait OnGitlab {
     fn opens(&self, request: Value);
     fn pushes(&self, name: &str, from: &str, to: &str, commits: Vec<Value>);
+    fn reviewed(&self, approved: Value, state: &str);
     fn earlier(&self, minutes: i64);
     fn moves(&self, key: &str) -> String;
     async fn by_hand(&mut self, key: &str, status: &str);
@@ -54,6 +55,17 @@ impl OnGitlab for Lab {
         project.branches.retain(|branch| branch["name"] != name);
         project.branches.push(json!({ "name": name, "commit": { "id": to, "committed_date": ago(0) } }));
         project.ranges.insert(format!("{from}..{to}"), commits);
+    }
+
+    /// Merge request 8 with these approvals, and a reviewer who is at `state` with it.
+    fn reviewed(&self, approved: Value, state: &str) {
+        {
+            let mut gitlab = self.gitlab.state();
+            let project = gitlab.projects.get_mut(&7).unwrap();
+            project.approved_by.insert(8, approved);
+            project.reviewers.insert(8, json!([{ "state": state }]));
+        }
+        self.gitlab.change(7, 8, json!({}));
     }
 
     /// As if the project had been connected ten hours ago and read last so many minutes ago.
@@ -188,23 +200,15 @@ async fn a_verdict_of_a_review_counts_once() {
     lab.rules(&[("pr_opened", "In Review"), ("changes_requested", "In Progress"), ("pr_approved", "Done")]).await;
     lab.opens(request(8, &format!("{key} Cart"), json!({})));
     lab.poll().await;
-    let review = |lab: &Lab, approved: Value, state: &str| {
-        let mut state_of = lab.gitlab.state();
-        let project = state_of.projects.get_mut(&7).unwrap();
-        project.approved_by.insert(8, approved);
-        project.reviewers.insert(8, json!([{ "state": state }]));
-        drop(state_of);
-        lab.gitlab.change(7, 8, json!({}));
-    };
 
-    review(&lab, json!([]), "requested_changes");
+    lab.reviewed(json!([]), "requested_changes");
     lab.poll().await;
     lab.gitlab.change(7, 8, json!({}));
     lab.poll().await;
     assert_eq!(lab.moves(&key), "GitLab > In Review, GitLab > In Progress");
 
     let first = json!({ "user": { "username": "ada" }, "approved_at": ago(0) });
-    review(&lab, json!([first]), "approved");
+    lab.reviewed(json!([first]), "approved");
     lab.poll().await;
     assert_eq!(lab.moves(&key), "GitLab > In Review, GitLab > In Progress, GitLab > Done");
 
@@ -212,14 +216,37 @@ async fn a_verdict_of_a_review_counts_once() {
     // person's is a new one, as on GitHub.
     lab.by_hand(&key, "In Review").await;
     lab.rules(&[("pr_approved", "Done")]).await;
-    review(&lab, json!([first]), "requested_changes");
+    lab.reviewed(json!([first]), "requested_changes");
     lab.poll().await;
-    review(&lab, json!([first]), "approved");
+    lab.reviewed(json!([first]), "approved");
     lab.poll().await;
     assert!(lab.moves(&key).ends_with("GitLab > Done, Bartek Admin > In Review"), "{}", lab.moves(&key));
-    review(&lab, json!([first, { "user": { "username": "eve" }, "approved_at": ago(0) }]), "approved");
+    lab.reviewed(json!([first, { "user": { "username": "eve" }, "approved_at": ago(0) }]), "approved");
     lab.poll().await;
     assert!(lab.moves(&key).ends_with("Bartek Admin > In Review, GitLab > Done"), "{}", lab.moves(&key));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_beside_a_request_for_changes_counts_once_when_that_is_withdrawn() {
+    let mut lab = Lab::connected().await;
+    let key = lab.issue("Cart").await;
+    lab.rules(&[("changes_requested", "In Progress"), ("pr_approved", "Done")]).await;
+    lab.opens(request(8, &format!("{key} Cart"), json!({})));
+    lab.poll().await;
+
+    let approved = json!([{ "user": { "username": "ada" }, "approved_at": ago(0) }]);
+    lab.reviewed(approved.clone(), "requested_changes");
+    lab.poll().await;
+    assert_eq!(lab.moves(&key), "GitLab > In Progress");
+
+    lab.reviewed(approved.clone(), "unreviewed");
+    lab.poll().await;
+    assert_eq!(lab.moves(&key), "GitLab > In Progress, GitLab > Done");
+
+    lab.by_hand(&key, "To Do").await;
+    lab.reviewed(approved, "unreviewed");
+    lab.poll().await;
+    assert_eq!(lab.moves(&key), "GitLab > In Progress, GitLab > Done, Bartek Admin > To Do");
 }
 
 #[tokio::test(flavor = "multi_thread")]
