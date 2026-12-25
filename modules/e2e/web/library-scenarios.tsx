@@ -22,6 +22,7 @@ import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, SkeletonRows, StandingToast, Tag, nameShown, toast, useBusy } from '@/components/ui.tsx';
 import { hereRunner } from '@/desktop.ts';
+import { keepDraft, keptDraft } from '@/drafts.ts';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
@@ -341,7 +342,9 @@ function StepPicker({ library, accounts, testFiles, onAdd }: { library: E2eLibra
 /** One scenario: its name, description and steps for those who edit it, its test, its runs. */
 export function ScenarioEditor({ project, scenario, data, library, onDeleted }: { project: Project; scenario: E2eLibraryScenario; data: E2eLibraryScenarios; library: E2eLibraryStep[]; onDeleted: () => void }) {
   const saved = draftOf(scenario);
-  const [draft, setDraft] = useState<Draft>(saved);
+  const draftKey = `scenario:${scenario.id}`;
+  const [kept] = useState(() => keptDraft<{ draft: Draft; began: Draft }>(draftKey));
+  const [draft, setDraft] = useState<Draft>(kept?.draft ?? saved);
   const [running, setRunning] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [busy, run] = useBusy();
@@ -355,7 +358,7 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
   const written = secretsInScenarioText(draft);
 
   // What the draft began from: what the server held, or what was last sent to it from here.
-  const began = useRef(saved);
+  const began = useRef(kept?.began ?? saved);
   // Saved elsewhere while somebody edits it here: their draft stays, and they are told (TEAM-195).
   const [newer, setNewer] = useState(false);
 
@@ -377,6 +380,10 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedAt]);
+
+  useEffect(() => {
+    keepDraft(draftKey, isChanged(draft, began.current) ? { draft, began: began.current } : null);
+  }, [draftKey, draft]);
 
   const setSteps = (steps: Draft['steps']) => setDraft({ ...draft, steps });
   const moveStep = (index: number, by: -1 | 1) => setDraft({ ...draft, steps: moved(draft.steps, index, by), downloadPosition: downloadAfterMove(draft.downloadPosition, index, by, draft.steps.length) });
@@ -400,6 +407,11 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
       } catch (error) {
         began.current = before;
         throw error;
+      }
+
+      // Left for another page meanwhile, or changed again: only what was saved here is let go.
+      if (keptDraft<{ draft: Draft }>(draftKey)?.draft === draft) {
+        keepDraft(draftKey, null);
       }
     }, t('Scenario saved'));
   }
@@ -573,6 +585,7 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
           danger
           onConfirm={async () => {
             await api.del(`${BASE}/library/scenarios/${scenario.id}`);
+            keepDraft(draftKey, null);
             setDeleting(false);
             onDeleted();
           }}
@@ -620,6 +633,13 @@ function NewScenarioDialog({ project, onCreated, onClose }: { project: Project; 
   );
 }
 
+/** On a phone the scenario stands under the whole list, past the end of the screen. */
+function showScenario(): void {
+  if (window.matchMedia('(max-width: 760px)').matches) {
+    requestAnimationFrame(() => document.querySelector('.e2e-composer')?.scrollIntoView({ behavior: 'smooth' }));
+  }
+}
+
 /** The project's scenarios composed of the steps of its library, and the one picked. */
 export function LibraryScenariosView({ project }: { project: Project }) {
   const live = libraryEvent(project.id);
@@ -627,6 +647,8 @@ export function LibraryScenariosView({ project }: { project: Project }) {
   const library = useRemote(() => api.get<E2eLibrary>(stepsPath(project.key)), [project.key], live);
   const [picked, setPicked] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
+  // Created here, and not yet in the list: it is shown once it has come.
+  const made = useRef<number | null>(null);
   // The first of the list is open until another is picked, and stays so when a newer one comes before it.
   const first = scenarios.data?.scenarios[0]?.id;
 
@@ -635,6 +657,13 @@ export function LibraryScenariosView({ project }: { project: Project }) {
       setPicked(first);
     }
   }, [picked, first]);
+
+  useEffect(() => {
+    if (scenarios.data?.scenarios.some((scenario) => scenario.id === made.current)) {
+      made.current = null;
+      showScenario();
+    }
+  }, [scenarios.data, picked]);
 
   if (!scenarios.data || !library.data) {
     const error = scenarios.error ?? library.error;
@@ -669,11 +698,7 @@ export function LibraryScenariosView({ project }: { project: Project }) {
                   className={scenario.id === current?.id ? 'e2e-scenarios-lib-item e2e-scenarios-lib-item-on' : 'e2e-scenarios-lib-item'}
                   onClick={() => {
                     setPicked(scenario.id);
-
-                    // On a phone the scenario stands under the whole list, past the end of the screen.
-                    if (window.matchMedia('(max-width: 760px)').matches) {
-                      requestAnimationFrame(() => document.querySelector('.e2e-composer')?.scrollIntoView({ behavior: 'smooth' }));
-                    }
+                    showScenario();
                   }}
                 >
                   <strong>{scenario.name}</strong>
@@ -691,6 +716,7 @@ export function LibraryScenariosView({ project }: { project: Project }) {
         <NewScenarioDialog
           project={project}
           onCreated={(id) => {
+            made.current = id;
             setPicked(id);
             toast(t('Scenario created'));
           }}

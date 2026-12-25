@@ -5,7 +5,7 @@ import type { Project } from '../../bindings/Project.ts';
 import type { SavedFilter } from '../../bindings/SavedFilter.ts';
 import type { TypeLevel } from '../../bindings/TypeLevel.ts';
 import { PRIORITIES, UserPicker } from '../../components/issue-bits.tsx';
-import { Button, Dialog, Field, Picker, attempt, toast, useBusy } from '../../components/ui.tsx';
+import { AskButton, Button, Dialog, Field, Picker, toast, useBusy } from '../../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../../epics.ts';
 import { countOf, t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
@@ -56,7 +56,17 @@ export function SaveFilterDialog({ query, existing, onClose, onDone }: { query: 
             {existing.map((filter) => (
               <div key={filter.id} className="list-row">
                 <span>{filter.name}</span>
-                <Button size="sm" variant="ghost" icon="trash" aria-label={t('Delete')} onClick={() => void attempt(() => api.del(`/api/filters/${filter.id}`)).then(onDone)} />
+                <AskButton
+                  size="sm"
+                  variant="ghost"
+                  icon="trash"
+                  aria-label={t('Delete')}
+                  question={{ title: t('Delete “{name}”?', { name: filter.name }), body: t('The filter is removed for good, also for those it is shared with. The issues it finds stay.'), confirm: t('Delete') }}
+                  onConfirm={async () => {
+                    await api.del(`/api/filters/${filter.id}`);
+                    onDone();
+                  }}
+                />
               </div>
             ))}
           </div>

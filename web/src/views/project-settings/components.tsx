@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { api } from '../../api.ts';
 import type { Project } from '../../bindings/Project.ts';
 import { UserPicker } from '../../components/issue-bits.tsx';
-import { Button, InlineEdit } from '../../components/ui.tsx';
+import { AskButton, Button, InlineEdit } from '../../components/ui.tsx';
 import { t } from '../../i18n/index.ts';
 import { Card, useChange } from './parts.tsx';
 
@@ -25,7 +25,14 @@ export function Components({ project }: { project: Project }) {
                 <UserPicker value={component.leadId} variant="inline" onChange={(leadId) => void change(() => api.patch(`${base}/${component.id}`, { leadId }))} />
               </td>
               <td className="cell-actions">
-                <Button size="sm" variant="ghost" icon="trash" aria-label={t('Delete')} onClick={() => void change(() => api.del(`${base}/${component.id}`))} />
+                <AskButton
+                  size="sm"
+                  variant="ghost"
+                  icon="trash"
+                  aria-label={t('Delete')}
+                  question={{ title: t('Delete “{name}”?', { name: component.name }), body: t('Issues that have this component stay, without it.'), confirm: t('Delete') }}
+                  onConfirm={() => change(() => api.del(`${base}/${component.id}`))}
+                />
               </td>
             </tr>
           ))}

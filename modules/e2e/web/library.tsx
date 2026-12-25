@@ -176,7 +176,7 @@ function StepHistory({ step, canEdit, onClose }: { step: E2eLibraryStep; canEdit
   }
 
   return (
-    <Dialog title={t('History of “{title}”', { title: step.title })} wide onClose={onClose}>
+    <Dialog title={t('History of “{title}”', { title: step.title })} wide onClose={onClose} losesNothing>
       {revisions.error && <ErrorNote message={revisions.error} />}
       {!revisions.data && !revisions.error && <SkeletonRows rows={3} />}
       <ol className="e2e-library-history">

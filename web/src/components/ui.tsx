@@ -1,6 +1,7 @@
 // The interface's building blocks, one file each under `ui/`. Everything, modules included,
 // imports them from here.
 
+export { AskButton } from './ui/ask-button.tsx';
 export { Avatar, nameShown, personName } from './ui/avatar.tsx';
 export { Button } from './ui/button.tsx';
 export { copyText } from './ui/clipboard.ts';

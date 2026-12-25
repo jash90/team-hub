@@ -8,6 +8,7 @@ import { GoneNotice } from '@/components/gone-notice.tsx';
 import { Icon } from '@/components/icon.tsx';
 import { IssueLine } from '@/components/issue-bits.tsx';
 import { Button, ConfirmDialog, ErrorNote, Menu, StandingToast, Tag, attempt, copyText, type MenuItem } from '@/components/ui.tsx';
+import { keepDraft } from '@/drafts.ts';
 import { useHeld } from '@/held.ts';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
@@ -15,7 +16,7 @@ import { withOrg } from '@/links.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
 
-import { LinkIssueDialog, MoveDialog, TasksDialog } from './dialogs.tsx';
+import { LinkIssueDialog, MoveDialog, TasksDialog, subtree } from './dialogs.tsx';
 import { Editor } from './editor.tsx';
 import { SyncConflict } from './conflict.tsx';
 import { HistoryView } from './history.tsx';
@@ -102,7 +103,7 @@ function useHeadings(body: string): [RefObject<HTMLDivElement | null>, Heading[]
 }
 
 /** Asks before deleting a page; in a space synced both ways with Confluence, also whether to move it to Confluence's trash. */
-function DeleteDialog({ page, onClose }: { page: WikiPageDetail; onClose: () => void }) {
+function DeleteDialog({ page, nodes, onClose }: { page: WikiPageDetail; nodes: WikiTreeNode[]; onClose: () => void }) {
   const [trash, setTrash] = useState(false);
   const below = page.children.length > 0;
 
@@ -138,6 +139,7 @@ function DeleteDialog({ page, onClose }: { page: WikiPageDetail; onClose: () => 
       onClose={onClose}
       onConfirm={async () => {
         await api.del(`${BASE}/pages/${page.id}?recursive=${below}${trash ? '&trash=true' : ''}`);
+        subtree(nodes, page.id).forEach((id) => keepDraft(`wiki:${id}`, null));
         navigate(page.parentId !== null ? pagePath(page.spaceKey, page.parentId) : `/wiki/${page.spaceKey}`);
       }}
     />
@@ -401,7 +403,7 @@ function PageView({ page, nodes, titles, spaceKeys, onAdd, onChanged, reload, re
           }}
         />
       )}
-      {dialog === 'delete' && <DeleteDialog page={page} onClose={() => setDialog(null)} />}
+      {dialog === 'delete' && <DeleteDialog page={page} nodes={nodes} onClose={() => setDialog(null)} />}
     </article>
   );
 }

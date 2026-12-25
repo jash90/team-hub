@@ -10,14 +10,14 @@ import type { TimelineProject } from '@/bindings/TimelineProject.ts';
 import type { TimelineStatus } from '@/bindings/TimelineStatus.ts';
 import { Icon } from '@/components/icon.tsx';
 import { IssueKey, openIssue } from '@/components/issue-bits.tsx';
-import { Button, Empty, ErrorNote, Menu, ProgressBar, Skeleton, SkeletonGroup, toast } from '@/components/ui.tsx';
+import { Button, Empty, ErrorNote, Menu, ProgressBar, Skeleton, SkeletonGroup, attempt, toast } from '@/components/ui.tsx';
 import { countOf, t } from '@/i18n/index.ts';
 import { useProject, useRemote, useStored, type LiveEvent } from '@/session.tsx';
 import { CreateIssueDialog } from '@/views/lazy.ts';
 
 import { Axis, Backdrop, Bar } from './chart.tsx';
 import { daysOf, geometryFor, header, today, ZOOMS, type Geometry, type Zoom } from './dates.ts';
-import { DatesDialog, type DatesTarget } from './dialog.tsx';
+import { DatesDialog, ownDates, type DatesTarget } from './dialog.tsx';
 
 const NO_ESTIMATE = { start: false, due: false };
 
@@ -68,7 +68,7 @@ type RowProps = {
 };
 
 function RowMenu({ target, editable, onEdit, onDates }: { target: DatesTarget } & Pick<RowProps, 'editable' | 'onEdit' | 'onDates'>) {
-  const own = (target.start !== null && !target.derived?.start) || (target.due !== null && !target.derived?.due);
+  const own = ownDates(target);
 
   if (!editable) {
     return null;
@@ -79,7 +79,7 @@ function RowMenu({ target, editable, onEdit, onDates }: { target: DatesTarget } 
       label={t('Actions for {key}', { key: target.key })}
       items={[
         { label: t('Set dates…'), icon: 'calendar', onSelect: () => onEdit(target) },
-        { label: t('Clear dates'), icon: 'x', disabled: !own, onSelect: () => onDates(target.key, null, null) },
+        { label: t('Clear dates'), icon: 'x', disabled: own.start === null && own.due === null, onSelect: () => onDates(target.key, null, null) },
       ]}
     />
   );
@@ -308,6 +308,7 @@ export function TimelineView() {
       return;
     }
 
+    const before = data.epics.flatMap((epic): DatesTarget[] => [epic, ...epic.children]).find((row) => row.key === key);
     remote.set(withDates(data, key, start, due));
 
     try {
@@ -318,6 +319,13 @@ export function TimelineView() {
       } else {
         // A child's dates can move what is estimated for its epic.
         void remote.reload();
+      }
+
+      if (before && start === null && due === null) {
+        toast(t('The dates of {key} are cleared', { key }), 'info', {
+          label: t('Undo'),
+          run: () => void attempt(() => api.put(`${base}/issues/${key}/span`, ownDates(before))).then(() => remote.reload()),
+        });
       }
     } catch (error) {
       remote.set(data);

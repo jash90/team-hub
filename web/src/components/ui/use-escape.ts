@@ -1,7 +1,9 @@
 import { useEffect, useRef } from 'react';
 
+type Open = { close: () => void; back: boolean };
+
 /** What Escape closes, outermost first: a drawer, the dialog over it, the popover in that. */
-const open: { close: () => void }[] = [];
+const open: Open[] = [];
 
 window.addEventListener(
   'keydown',
@@ -16,12 +18,27 @@ window.addEventListener(
   true,
 );
 
+/** Puts something on top of what is open; the result takes it away. */
+export function opens(entry: Open): () => void {
+  open.push(entry);
+
+  return () => void open.splice(open.indexOf(entry), 1);
+}
+
+/** Closes what Back closes instead of leaving the page: the innermost of what is open. Null when Back is to leave. */
+export function closeForBack(): (() => void) | null {
+  const innermost = open[open.length - 1];
+
+  return innermost?.back ? innermost.close : null;
+}
+
 /**
  * Calls `onEscape` when Escape is pressed, before anything underneath sees the key. Of the
  * things that are open at once, only the innermost hears it: Escape in a list of choices
- * closes the list, not the dialog whose form it belongs to.
+ * closes the list, not the dialog whose form it belongs to. The browser's Back does the same
+ * (`router.tsx`), unless `back` is false: for what has an address of its own, which Back leaves anyway.
  */
-export function useEscape(onEscape: () => void, active = true): void {
+export function useEscape(onEscape: () => void, active = true, back = true): void {
   const latest = useRef(onEscape);
   latest.current = onEscape;
 
@@ -31,11 +48,6 @@ export function useEscape(onEscape: () => void, active = true): void {
     }
 
     // Its place is decided when it opens; a new `onEscape` on a later render does not move it.
-    const entry = { close: () => latest.current() };
-    open.push(entry);
-
-    return () => {
-      open.splice(open.indexOf(entry), 1);
-    };
-  }, [active]);
+    return opens({ close: () => latest.current(), back });
+  }, [active, back]);
 }

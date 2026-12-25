@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { api } from '../../api.ts';
 import type { Change } from '../../bindings/Change.ts';
 import type { Comment } from '../../bindings/Comment.ts';
 import type { Issue } from '../../bindings/Issue.ts';
 import { Markdown, MarkdownEditor } from '../../components/markdown.tsx';
-import { Avatar, Button, Tabs, attempt, nameShown, personName, useBusy } from '../../components/ui.tsx';
+import { AskButton, Avatar, Button, Tabs, attempt, nameShown, personName, useBusy } from '../../components/ui.tsx';
+import { useDraft } from '../../drafts.ts';
 import { formatDate, formatDateTime, formatMinutes, t, timeAgo } from '../../i18n/index.ts';
 import { useSession, useStored } from '../../session.tsx';
 
@@ -32,8 +33,8 @@ const FIELD_NAMES: Record<string, string> = {
 export function Activity({ issue, editable, reload }: { issue: Issue; editable: boolean; reload: () => void }) {
   const { user, userById } = useSession();
   const [tab, setTab] = useStored('issue-activity', 'comments');
-  const [draft, setDraft] = useState('');
-  const [editing, setEditing] = useState<{ id: number; body: string } | null>(null);
+  const [kept, setKept] = useDraft<string>(`comment-new:${issue.id}`);
+  const draft = kept ?? '';
   const [busy, run] = useBusy();
 
   function send(): void {
@@ -43,7 +44,7 @@ export function Activity({ issue, editable, reload }: { issue: Issue; editable: 
 
     void run(async () => {
       await api.post(`/api/issues/${issue.key}/comments`, { body: draft });
-      setDraft('');
+      setKept(null);
       reload();
     });
   }
@@ -81,47 +82,11 @@ export function Activity({ issue, editable, reload }: { issue: Issue; editable: 
       {tab === 'comments' && (
         <div className="comments">
           {issue.comments.map((comment) => (
-            <article key={comment.id} className="comment">
-              <header>
-                {author(comment, comment.authorId, comment.authorLabel)}
-                {comment.updatedAt !== comment.createdAt && <span className="muted">· {t('edited')}</span>}
-                {comment.authorId === user.id && editing?.id !== comment.id && (
-                  <span className="comment-actions">
-                    <Button size="sm" variant="ghost" icon="edit" aria-label={t('Edit')} onClick={() => setEditing({ id: comment.id, body: comment.body })} />
-                    <Button size="sm" variant="ghost" icon="trash" aria-label={t('Delete')} onClick={() => void attempt(() => api.del(`/api/comments/${comment.id}`)).then(reload)} />
-                  </span>
-                )}
-              </header>
-              {editing?.id === comment.id ? (
-                <>
-                  <MarkdownEditor value={editing.body} onChange={(body) => setEditing({ id: comment.id, body })} rows={4} autoFocus />
-                  <div className="row-end">
-                    <Button onClick={() => setEditing(null)}>{t('Cancel')}</Button>
-                    <Button
-                      variant="primary"
-                      onClick={() =>
-                        void attempt(() => api.patch(`/api/comments/${comment.id}`, { body: editing.body })).then((saved) => {
-                          // One the server refuses stays in the editor, for another try.
-                          if (saved !== undefined) {
-                            setEditing(null);
-                          }
-
-                          reload();
-                        })
-                      }
-                    >
-                      {t('Save')}
-                    </Button>
-                  </div>
-                </>
-              ) : (
-                <Markdown text={comment.body} />
-              )}
-            </article>
+            <CommentItem key={comment.id} comment={comment} author={author(comment, comment.authorId, comment.authorLabel)} own={comment.authorId === user.id} reload={reload} />
           ))}
           {editable && (
             <div className="composer">
-              <MarkdownEditor value={draft} onChange={setDraft} rows={3} placeholder={t('Add a comment… @name mentions someone, WEB-12 links an issue')} onSubmit={send} />
+              <MarkdownEditor value={draft} onChange={(value) => setKept(value || null)} rows={3} placeholder={t('Add a comment… @name mentions someone, WEB-12 links an issue')} onSubmit={send} />
               <div className="row-end">
                 <span className="muted">{t('Ctrl+Enter sends')}</span>
                 <Button variant="primary" disabled={busy || !draft.trim()} onClick={send}>
@@ -162,11 +127,90 @@ export function Activity({ issue, editable, reload }: { issue: Issue; editable: 
               <span className="history-what">
                 <strong>{formatMinutes(worklog.minutes)}</strong> {worklog.note}
               </span>
-              {worklog.userId === user.id && <Button size="sm" variant="ghost" icon="trash" aria-label={t('Delete')} onClick={() => void attempt(() => api.del(`/api/worklogs/${worklog.id}`)).then(reload)} />}
+              {worklog.userId === user.id && (
+                <AskButton
+                  size="sm"
+                  variant="ghost"
+                  icon="trash"
+                  aria-label={t('Delete')}
+                  question={{
+                    title: t('Delete the logged time?'),
+                    body: t('{time} of {date} no longer counts as time spent on {key}.', { time: formatMinutes(worklog.minutes), date: formatDate(worklog.startedAt), key: issue.key }),
+                    confirm: t('Delete'),
+                  }}
+                  onConfirm={async () => {
+                    await api.del(`/api/worklogs/${worklog.id}`);
+                    reload();
+                  }}
+                />
+              )}
             </div>
           ))}
         </div>
       )}
     </section>
+  );
+}
+
+/** One comment; its author edits it in place. */
+function CommentItem({ comment, author, own, reload }: { comment: Comment; author: ReactNode; own: boolean; reload: () => void }) {
+  const [draft, setDraft] = useDraft<string>(`comment:${comment.id}`);
+  // An editor with a text left here earlier takes no focus: that would scroll to it and open the keyboard.
+  const [editor, setEditor] = useState<'kept' | 'opened' | null>(draft === null ? null : 'kept');
+  const body = draft ?? comment.body;
+
+  function close(): void {
+    setDraft(null);
+    setEditor(null);
+  }
+
+  return (
+    <article className="comment">
+      <header>
+        {author}
+        {comment.updatedAt !== comment.createdAt && <span className="muted">· {t('edited')}</span>}
+        {own && !editor && (
+          <span className="comment-actions">
+            <Button size="sm" variant="ghost" icon="edit" aria-label={t('Edit')} onClick={() => setEditor('opened')} />
+            <AskButton
+              size="sm"
+              variant="ghost"
+              icon="trash"
+              aria-label={t('Delete')}
+              question={{ title: t('Delete the comment?'), body: t('Your comment of {when} is removed for good.', { when: formatDateTime(comment.createdAt) }), confirm: t('Delete') }}
+              onConfirm={async () => {
+                await api.del(`/api/comments/${comment.id}`);
+                reload();
+              }}
+            />
+          </span>
+        )}
+      </header>
+      {editor ? (
+        <>
+          <MarkdownEditor value={body} onChange={(value) => setDraft(value === comment.body ? null : value)} rows={4} autoFocus={editor === 'opened'} />
+          <div className="row-end">
+            <Button onClick={close}>{t('Cancel')}</Button>
+            <Button
+              variant="primary"
+              onClick={() =>
+                void attempt(() => api.patch(`/api/comments/${comment.id}`, { body })).then((saved) => {
+                  // One the server refuses stays in the editor, for another try.
+                  if (saved !== undefined) {
+                    close();
+                  }
+
+                  reload();
+                })
+              }
+            >
+              {t('Save')}
+            </Button>
+          </div>
+        </>
+      ) : (
+        <Markdown text={comment.body} />
+      )}
+    </article>
   );
 }

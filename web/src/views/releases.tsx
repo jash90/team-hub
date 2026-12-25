@@ -5,7 +5,7 @@ import type { IssueRow } from '../bindings/IssueRow.ts';
 import type { Version } from '../bindings/Version.ts';
 import { IssueLine, canEdit } from '../components/issue-bits.tsx';
 import { Markdown } from '../components/markdown.tsx';
-import { Button, ConfirmDialog, Dialog, Empty, Field, Menu, ErrorNote, Picker, ProgressBar, SkeletonRows, SkeletonText, Tag, attempt, copyText, useBusy } from '../components/ui.tsx';
+import { Button, ConfirmDialog, Dialog, Empty, Field, Menu, ErrorNote, Picker, ProgressBar, SkeletonRows, SkeletonText, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
 import { countOf, formatDate, t } from '../i18n/index.ts';
 import { ISSUES_PACE, changesIssues, useLivePace, useProject, useProjectReload, useRemote, useStored } from '../session.tsx';
 import { DEFAULT_RELEASE_SORT, readReleaseSort, sortVersions, type ReleaseSort, type ReleaseSortKey } from './releases-sort.ts';
@@ -26,6 +26,18 @@ export function ReleasesView() {
     sort,
   );
   useFreshCounts(project.id, reload);
+
+  /** An archived version leaves this page, and no other shows it: the way back is here. */
+  async function archive(version: Version): Promise<void> {
+    const set = (archived: boolean) => attempt(() => api.patch(`/api/versions/${version.id}`, { archived }));
+
+    if ((await set(true)) !== undefined) {
+      toast(t('“{name}” is archived', { name: version.name }), 'info', { label: t('Undo'), run: () => void set(false).then(reload) });
+    }
+
+    await reload();
+  }
+
   const today = new Date().toISOString().slice(0, 10);
 
   return (
@@ -101,7 +113,7 @@ export function ReleasesView() {
                     ...(version.released
                       ? [{ label: t('Mark as unreleased'), icon: 'refresh' as const, onSelect: () => void attempt(() => api.post(`/api/versions/${version.id}/release`, { released: false })).then(reload) }]
                       : []),
-                    { label: t('Archive'), icon: 'folder', onSelect: () => void attempt(() => api.patch(`/api/versions/${version.id}`, { archived: true })).then(reload) },
+                    { label: t('Archive'), icon: 'folder', onSelect: () => void archive(version) },
                     { label: t('Delete'), icon: 'trash', danger: true, onSelect: () => setDialog({ kind: 'delete', version }) },
                   ]}
                 />

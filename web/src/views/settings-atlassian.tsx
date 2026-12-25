@@ -7,6 +7,7 @@ import type { AtlassianSite } from '../bindings/AtlassianSite.ts';
 import { Icon } from '../components/icon.tsx';
 import { Button, ErrorNote, Field, SettingsCard, SkeletonCard, SkeletonForm, Tag, copyText, useBusy } from '../components/ui.tsx';
 import { t, timeAgo } from '../i18n/index.ts';
+import { navigate } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
 
 /** Atlassian Cloud (TEAM-56): the organization's connection, which its owners make, and the
@@ -85,7 +86,7 @@ function ConnectionCard() {
 
   useEffect(() => {
     if (window.location.search) {
-      window.history.replaceState(null, '', window.location.pathname);
+      navigate(window.location.pathname, { replace: true });
     }
   }, []);
 

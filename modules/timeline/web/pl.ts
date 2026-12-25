@@ -34,6 +34,7 @@ export const polish: Record<string, string> = {
   'Set dates…': 'Ustaw daty…',
   'Set dates': 'Ustaw daty',
   'Clear dates': 'Wyczyść daty',
+  'The dates of {key} are cleared': 'Daty {key} wyczyszczone',
   'No dates': 'Brak dat',
   estimated: 'szacowane',
   'start estimated': 'początek szacowany',

@@ -8,7 +8,7 @@ import type { WikiSearchHit } from '@/bindings/WikiSearchHit.ts';
 import type { WikiSpace } from '@/bindings/WikiSpace.ts';
 import type { WikiTemplate } from '@/bindings/WikiTemplate.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, Dialog, ErrorNote, Field, Picker, SkeletonForm, Tag, attempt, useBusy } from '@/components/ui.tsx';
+import { AskButton, Button, Dialog, ErrorNote, Field, Picker, SkeletonForm, Tag, useBusy } from '@/components/ui.tsx';
 import { t, timeAgo } from '@/i18n/index.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
@@ -50,13 +50,17 @@ export function IssuePanel({ issue, reload }: { issue: Issue; reload: () => void
             {page.relation === 'documents' ? <Tag tone="blue">{t('linked')}</Tag> : <Tag title={t('The text of the page mentions this issue')}>{t('mentions')}</Tag>}
             <span className="muted">{timeAgo(page.updatedAt)}</span>
             {page.relation === 'documents' && (
-              <Button
+              <AskButton
                 size="sm"
                 variant="ghost"
                 icon="x"
                 aria-label={t('Remove the link to “{title}”', { title: page.title })}
                 title={t('Remove the link to “{title}”', { title: page.title })}
-                onClick={() => void attempt(() => api.del(`${BASE}/pages/${page.pageId}/issues/${issue.key}`)).then(reload)}
+                question={{ title: t('Remove the link to “{title}”?', { title: page.title }), body: t('The page and the issue stay, only the link between them goes.'), confirm: t('Remove') }}
+                onConfirm={async () => {
+                  await api.del(`${BASE}/pages/${page.pageId}/issues/${issue.key}`);
+                  reload();
+                }}
               />
             )}
           </span>
@@ -100,7 +104,7 @@ function LinkPageDialog({ issue, panel, onClose, onDone }: { issue: Issue; panel
   }
 
   return (
-    <Dialog title={t('Link a page to {key}', { key: issue.key })} onClose={onClose}>
+    <Dialog title={t('Link a page to {key}', { key: issue.key })} onClose={onClose} losesNothing>
       <div className="form">
         <Field label={t('Page')} hint={t('Type words from the title or the text of the page.')}>
           <input className="input" autoFocus value={text} onChange={(event) => setText(event.target.value)} />

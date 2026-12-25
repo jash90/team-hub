@@ -1,5 +1,3 @@
-import { useState } from 'react';
-
 import { api } from '@/api.ts';
 import type { ConversationKind } from '@/bindings/ConversationKind.ts';
 import type { GithubPr } from '@/bindings/GithubPr.ts';
@@ -8,6 +6,7 @@ import type { GithubPrConversationEntry } from '@/bindings/GithubPrConversationE
 import type { ReviewEvent } from '@/bindings/ReviewEvent.ts';
 import { Markdown } from '@/components/markdown.tsx';
 import { Button, Skeleton, SkeletonGroup, SkeletonText, Tag, useBusy } from '@/components/ui.tsx';
+import { useDraft } from '@/drafts.ts';
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
@@ -132,7 +131,8 @@ function Reply({
   onSent: (review: boolean) => void;
   onFailed: () => void;
 }) {
-  const [body, setBody] = useState('');
+  const [draft, setDraft] = useDraft<string>(`reply:${pr.id}`);
+  const body = draft ?? '';
   const [busy, run] = useBusy();
   const linked = login !== null;
   const empty = body.trim() === '';
@@ -150,7 +150,7 @@ function Reply({
         throw error;
       }
 
-      setBody('');
+      setDraft(null);
       onSent(review);
     }, done);
   const review = (event: ReviewEvent, done: string) => send(`/api/m/github/pulls/${pr.id}/reviews`, { event, body, headSha }, done, true);
@@ -169,7 +169,7 @@ function Reply({
         disabled={!linked || busy}
         placeholder={login !== null ? t('Leave a comment as {login}', { login }) : undefined}
         aria-label={t('Comment')}
-        onChange={(event) => setBody(event.target.value)}
+        onChange={(event) => setDraft(event.target.value || null)}
       />
       <div className="pr-reply-actions">
         <Button disabled={!linked || busy || empty} onClick={() => send(`/api/m/github/pulls/${pr.id}/comments`, { body }, t('Comment sent'), false)}>

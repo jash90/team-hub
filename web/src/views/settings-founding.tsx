@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
 import { Button, SettingsCard, useBusy } from '../components/ui.tsx';
+import { changeSession } from '../drafts.ts';
 import { formatSize, t } from '../i18n/index.ts';
 import { useSession } from '../session.tsx';
 import { ConfirmAddressNote, addressUnconfirmed } from './auth.tsx';
@@ -55,7 +56,9 @@ function FoundForm() {
     event.preventDefault();
     void run(async () => {
       try {
-        await api.post('/api/orgs', { name });
+        if (!(await changeSession(() => api.post('/api/orgs', { name })))) {
+          return;
+        }
       } catch (caught) {
         if (!addressUnconfirmed(caught)) {
           throw caught;

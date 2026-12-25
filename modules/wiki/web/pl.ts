@@ -186,9 +186,7 @@ export const polish: Record<string, string> = {
   'What changed (optional)': 'Co się zmieniło (opcjonalnie)',
   'Shown in the page history': 'Widoczne w historii strony',
   'Saving…': 'Zapisuję…',
-  'Discard your changes?': 'Porzucić zmiany?',
   'What you changed on this page since you opened the editor is lost.': 'To, co zmieniono na tej stronie od otwarcia edytora, przepadnie.',
-  Discard: 'Porzuć',
   '{name} saved version {version} {when}, while you were editing.': '{name} zapisał(a) wersję {version} {when}, kiedy trwała Twoja edycja.',
   'Your text is still here and nothing was overwritten. Compare the two, then keep yours or take theirs.':
     'Twój tekst nadal tu jest i nic nie zostało nadpisane. Porównaj obie wersje, a potem zachowaj swoją albo weź tamtą.',
@@ -250,6 +248,8 @@ export const polish: Record<string, string> = {
   'Create a page': 'Utwórz stronę',
   'No page talks about this issue yet. A page that mentions {key} shows up here by itself.': 'Żadna strona nie mówi jeszcze o tym zadaniu. Strona, która wspomni {key}, pojawi się tu sama.',
   'Remove the link to “{title}”': 'Usuń powiązanie z „{title}”',
+  'Remove the link to “{title}”?': 'Usunąć powiązanie z „{title}”?',
+  'The page and the issue stay, only the link between them goes.': 'Strona i zadanie zostaną, zniknie tylko powiązanie między nimi.',
   'Page linked': 'Strona powiązana',
   'Link a page to {key}': 'Powiąż stronę z {key}',
   Page: 'Strona',

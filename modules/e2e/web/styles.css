@@ -3677,13 +3677,14 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
     justify-self: start;
   }
 
+  /* A title too long to stand beside its tag goes whole under it; one with no tag stays beside its
+     number, and its buttons go under it. */
   .e2e-composer-step .e2e-library-step-title {
-    flex: 1 1 120px;
+    flex: 1 1 auto;
   }
 
-  /* A title too long to stand beside its tag goes whole under it. */
-  .e2e-composer-step .tag + .e2e-library-step-title {
-    flex-basis: auto;
+  .e2e-composer-step .e2e-explore-step-number + .e2e-library-step-title {
+    max-width: calc(100% - 30px);
   }
 
   .e2e-composer-step .e2e-composer-account,

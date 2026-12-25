@@ -849,6 +849,8 @@ export const polish: Record<string, string> = {
   'Switch on': 'Włącz',
   Deleted: 'Usunięto',
   'A node that holds recordings cannot be deleted; switch it off instead.': 'Węzła z nagraniami nie można usunąć; zamiast tego go wyłącz.',
+  'Its key is deleted with it: to use this node again you add it anew, with a new key or the old one pasted again.':
+    'Razem z nim zniknie jego klucz: żeby znów użyć tego węzła, trzeba dodać go od nowa, z nowym kluczem albo z wklejonym jeszcze raz starym.',
   'The node works.': 'Węzeł działa.',
   'The node works; {free} free.': 'Węzeł działa; wolne: {free}.',
   'The node does not work: {error}': 'Węzeł nie działa: {error}',
