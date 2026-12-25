@@ -13,7 +13,7 @@ use crate::access::visible_projects;
 use crate::app::App;
 use crate::auth::AuthUser;
 use crate::db::query_all;
-use crate::error::ApiResult;
+use crate::error::{ApiError, ApiResult};
 use crate::module::QueryScope;
 use crate::services::issues::load_rows;
 use crate::services::project_modules;
@@ -35,6 +35,70 @@ struct Compiler<'a> {
 enum DateValue {
     Instant(DateTime<Utc>),
     Day(NaiveDate),
+}
+
+/// What a clause's value stands for: a day, an instant, an offset from now or a function.
+fn date_value(clause: &Clause, now: DateTime<Utc>) -> Result<DateValue, QueryError> {
+    let invalid = || QueryError::new(format!("\"{}\" needs a date such as 2026-11-30, -7d or startOfWeek()", clause.field), clause.position);
+    let today = now.date_naive();
+
+    match clause.values.first().ok_or_else(invalid)? {
+        QueryValue::Func(name) => match name.as_str() {
+            "now" => Ok(DateValue::Instant(now)),
+            "startofday" => Ok(DateValue::Day(today)),
+            "startofweek" => Ok(DateValue::Day(today - Duration::days(today.weekday().num_days_from_monday() as i64))),
+            "startofmonth" => Ok(DateValue::Day(today.with_day(1).unwrap_or(today))),
+            _ => Err(QueryError::new(format!("Unknown function {name}()"), clause.position)),
+        },
+        QueryValue::Number(_) => Err(invalid()),
+        QueryValue::Text(text) => {
+            let value = if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+                DateValue::Day(day)
+            } else if let Ok(instant) = DateTime::parse_from_rfc3339(text) {
+                DateValue::Instant(instant.with_timezone(&Utc))
+            } else {
+                DateValue::Instant(offset(text, now).ok_or_else(invalid)?)
+            };
+            let year = match &value {
+                DateValue::Day(day) => day.year(),
+                DateValue::Instant(instant) => instant.year(),
+            };
+
+            // Dates are compared as text, and a year past four digits is written with a sign: +12000
+            // would come before 2026.
+            if (0..=9999).contains(&year) { Ok(value) } else { Err(invalid()) }
+        }
+    }
+}
+
+/// The time `text` is away from `now`, such as `-7d` or `2w`; none for another text and for a time
+/// too far to be counted.
+fn offset(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let (sign, rest) = match text.strip_prefix('-') {
+        Some(rest) => (-1, rest),
+        None => (1, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let unit = rest.chars().last()?;
+    let amount: i64 = rest[..rest.len() - unit.len_utf8()].parse().ok()?;
+    let delta = match unit {
+        'm' => Duration::try_minutes(amount),
+        'h' => Duration::try_hours(amount),
+        'd' => Duration::try_days(amount),
+        'w' => Duration::try_weeks(amount),
+        _ => None,
+    }?;
+
+    now.checked_add_signed(delta * sign)
+}
+
+/// The day a clause's value stands for, for a module's field that holds a day: read as the core
+/// reads `due`, so that an instant counts as its day.
+pub fn day_value(clause: &Clause, now: DateTime<Utc>) -> ApiResult<NaiveDate> {
+    match date_value(clause, now) {
+        Ok(DateValue::Day(day)) => Ok(day),
+        Ok(DateValue::Instant(instant)) => Ok(instant.date_naive()),
+        Err(error) => Err(ApiError::bad_request(error.message)),
+    }
 }
 
 fn canonical(field: &str) -> String {
@@ -299,48 +363,6 @@ impl Compiler<'_> {
         }
     }
 
-    fn date_value(&self, clause: &Clause) -> Result<DateValue, QueryError> {
-        let invalid = || QueryError::new(format!("\"{}\" needs a date such as 2026-11-30, -7d or startOfWeek()", clause.field), clause.position);
-        let now = self.scope.now;
-        let today = now.date_naive();
-
-        match clause.values.first().ok_or_else(invalid)? {
-            QueryValue::Func(name) => match name.as_str() {
-                "now" => Ok(DateValue::Instant(now)),
-                "startofday" => Ok(DateValue::Day(today)),
-                "startofweek" => Ok(DateValue::Day(today - Duration::days(today.weekday().num_days_from_monday() as i64))),
-                "startofmonth" => Ok(DateValue::Day(today.with_day(1).unwrap_or(today))),
-                _ => Err(QueryError::new(format!("Unknown function {name}()"), clause.position)),
-            },
-            QueryValue::Number(_) => Err(invalid()),
-            QueryValue::Text(text) => {
-                if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
-                    return Ok(DateValue::Day(day));
-                }
-
-                if let Ok(instant) = DateTime::parse_from_rfc3339(text) {
-                    return Ok(DateValue::Instant(instant.with_timezone(&Utc)));
-                }
-
-                let (sign, rest) = match text.strip_prefix('-') {
-                    Some(rest) => (-1, rest),
-                    None => (1, text.strip_prefix('+').unwrap_or(text)),
-                };
-                let unit = rest.chars().last().ok_or_else(invalid)?;
-                let amount: i64 = rest[..rest.len() - unit.len_utf8()].parse().map_err(|_| invalid())?;
-                let delta = match unit {
-                    'm' => Duration::minutes(amount),
-                    'h' => Duration::hours(amount),
-                    'd' => Duration::days(amount),
-                    'w' => Duration::weeks(amount),
-                    _ => return Err(invalid()),
-                };
-
-                Ok(DateValue::Instant(now + delta * sign))
-            }
-        }
-    }
-
     fn date_condition(&mut self, clause: &Clause, column: &str, day_only: bool) -> Result<String, QueryError> {
         match clause.op {
             ClauseOp::IsEmpty => return Ok(format!("{column} IS NULL")),
@@ -349,7 +371,7 @@ impl Compiler<'_> {
             _ => {}
         }
 
-        let value = match self.date_value(clause)? {
+        let value = match date_value(clause, self.scope.now)? {
             DateValue::Instant(instant) if day_only => DateValue::Day(instant.date_naive()),
             other => other,
         };
@@ -676,8 +698,8 @@ pub fn search(app: &App, user: &AuthUser, query: &str, limit: i64, offset: i64) 
     Ok(SearchResult { issues: issues?, total: total?, error: None })
 }
 
-/// The fields a query may use: the core's and those of every enabled module.
-pub fn query_fields(app: &App) -> Vec<QueryFieldInfo> {
+/// The fields a query may use, as `viewer` is offered them: the core's and those of every enabled module.
+pub fn query_fields(app: &App, connection: &Connection, viewer: &AuthUser) -> ApiResult<Vec<QueryFieldInfo>> {
     let mut fields = vec![
         QueryFieldInfo::new("project", &[], "project", "project = WEB"),
         QueryFieldInfo::new("key", &["issue", "id"], "issue", "key in (WEB-1, WEB-2)"),
@@ -705,8 +727,57 @@ pub fn query_fields(app: &App) -> Vec<QueryFieldInfo> {
     ];
 
     for module in app.enabled_modules() {
-        fields.extend(module.query_fields());
+        fields.extend(module.query_fields_for(connection, &viewer.through(module.meta().id))?);
     }
 
-    fields
+    Ok(fields)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn day_of(value: QueryValue) -> String {
+        // A Wednesday.
+        let now = DateTime::parse_from_rfc3339("2026-11-18T15:30:00Z").expect("an instant").with_timezone(&Utc);
+        let clause = Clause { field: "start".to_string(), op: ClauseOp::Eq, values: vec![value], position: 0 };
+
+        day_value(&clause, now).map(|day| day.to_string()).unwrap_or_else(|error| error.message)
+    }
+
+    fn text(value: &str) -> QueryValue {
+        QueryValue::Text(value.to_string())
+    }
+
+    fn function(name: &str) -> QueryValue {
+        QueryValue::Func(name.to_string())
+    }
+
+    #[test]
+    fn a_date_is_a_day_an_offset_from_now_or_a_function() {
+        assert_eq!(day_of(text("2026-01-05")), "2026-01-05");
+        assert_eq!(day_of(text("2026-01-05T23:30:00+02:00")), "2026-01-05");
+        assert_eq!(day_of(text("-7d")), "2026-11-11");
+        assert_eq!(day_of(text("2w")), "2026-12-02");
+        assert_eq!(day_of(text("-16h")), "2026-11-17", "an instant counts as its day");
+        assert_eq!(day_of(function("now")), "2026-11-18");
+        assert_eq!(day_of(function("startofweek")), "2026-11-16");
+        assert_eq!(day_of(function("startofmonth")), "2026-11-01");
+        assert_eq!(day_of(function("opensprints")), "Unknown function opensprints()");
+        assert_eq!(day_of(text("soon")), "\"start\" needs a date such as 2026-11-30, -7d or startOfWeek()");
+        assert_eq!(day_of(QueryValue::Number(7.0)), "\"start\" needs a date such as 2026-11-30, -7d or startOfWeek()");
+
+        // Too large for a duration, for a date, and for a year of four digits.
+        for amount in ["9223372036854775807", "99999999999999999", "5000000000"] {
+            for unit in ["m", "h", "d", "w"] {
+                for sign in ["", "+", "-"] {
+                    let far = format!("{sign}{amount}{unit}");
+                    assert_eq!(day_of(text(&far)), "\"start\" needs a date such as 2026-11-30, -7d or startOfWeek()", "{far}");
+                }
+            }
+        }
+
+        assert_eq!(day_of(text("+12000-01-01")), "\"start\" needs a date such as 2026-11-30, -7d or startOfWeek()");
+        assert_eq!(day_of(text("9999-12-31")), "9999-12-31");
+    }
 }

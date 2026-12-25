@@ -11,6 +11,7 @@ mod create;
 mod current;
 mod delete;
 mod detail;
+mod ext;
 mod fields;
 mod import;
 mod index;

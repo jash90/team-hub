@@ -1251,6 +1251,9 @@ export const patterns: Record<string, string> = {
   // ---- issues, projects, sprints ----
   'Enable the "{module}" module first': 'Najpierw włącz moduł „{module}”',
   'The "{module}" module depends on this one': 'Od tego modułu zależy moduł „{module}”',
+  'There is no module "{module}"': 'Nie ma modułu „{module}”',
+  'The "{module}" module is switched off in this project': 'Moduł „{module}” jest wyłączony w tym projekcie',
+  'The "{module}" module has nothing to set on an issue': 'Moduł „{module}” nie ma nic do ustawienia w zadaniu',
   '"{text}" is not a date (expected YYYY-MM-DD)': '„{text}” nie jest datą (oczekiwany format: RRRR-MM-DD)',
   'The summary is longer than {max} characters': 'Tytuł ma więcej niż {max} znaków',
   '{key} does not exist': 'Zadanie {key} nie istnieje',

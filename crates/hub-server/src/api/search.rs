@@ -18,6 +18,6 @@ async fn run_search(State(app): State<App>, user: AuthUser, Query(query): Query<
     app.run(move |app| search::search(app, &user, &query.q, query.limit.unwrap_or(50), query.offset.unwrap_or(0))).await.map(Json)
 }
 
-async fn search_fields(State(app): State<App>, _user: AuthUser) -> Reply<Vec<QueryFieldInfo>> {
-    Ok(Json(search::query_fields(&app)))
+async fn search_fields(State(app): State<App>, user: AuthUser) -> Reply<Vec<QueryFieldInfo>> {
+    app.run(move |app| app.read(|connection| search::query_fields(app, connection, &user))).await.map(Json)
 }

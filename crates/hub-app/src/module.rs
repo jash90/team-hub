@@ -53,6 +53,16 @@ pub struct QueryScope<'a> {
     pub now: DateTime<Utc>,
 }
 
+/// A value of its own a module changed on an issue (`Module::write_issue`), as a person reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModuleChange {
+    /// What the value is called. The issue's history has it as `ext:<name>`, so that a name people
+    /// chose never reads as a field of the core's, such as `status`.
+    pub name: String,
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
 /// An issue about to be created in a project whose keys another system gives out: what that
 /// system is to be told of it, as the module wrote it down.
 #[derive(Debug, Clone, PartialEq)]
@@ -579,6 +589,13 @@ pub trait Module: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// The same as `viewer` is offered them, for a module whose fields depend on the projects a
+    /// person sees. `viewer` acts through this module, so the usual access checks leave out a project
+    /// that has switched it off.
+    fn query_fields_for(&self, _connection: &Connection, _viewer: &AuthUser) -> ApiResult<Vec<QueryFieldInfo>> {
+        Ok(self.query_fields())
+    }
+
     /// SQL for a clause on one of this module's fields; none when the field is not the module's.
     fn compile_field(&self, _connection: &Connection, _clause: &Clause, _scope: &QueryScope) -> Option<ApiResult<FieldSql>> {
         None
@@ -588,6 +605,18 @@ pub trait Module: Send + Sync + 'static {
     /// drops the entry again for rows of a project where the module is switched off.
     fn decorate_issues(&self, _connection: &Connection, _rows: &mut [IssueRow]) -> ApiResult<()> {
         Ok(())
+    }
+
+    /// Writes what a request sent for this module with an issue (`IssuePatch::ext`, under the module's
+    /// id), in the transaction that creates or changes the issue, after the core's own fields. Asked
+    /// only where the module is on in the project, for somebody who may edit the issue. What `value`
+    /// means, null included, is the module's. Answers what changed, and nothing for a value that stays
+    /// as it was: when an issue is changed the core writes it into the history and announces it with the
+    /// rest, so the module emits no event. An error refuses the whole change. Nothing is done outside
+    /// the transaction: a new issue may be written twice, first as a rehearsal that is taken back
+    /// (`App::write_creating`).
+    fn write_issue(&self, _tx: &Tx, _project_id: Id, _issue_id: Id, _value: &serde_json::Value) -> ApiResult<Vec<ModuleChange>> {
+        Err(ApiError::bad_request(format!("The \"{}\" module has nothing to set on an issue", self.meta().id)))
     }
 
     /// Data for the module's panel on an issue's page. Not asked for issues of a project
