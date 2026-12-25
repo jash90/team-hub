@@ -12,6 +12,7 @@ import { ProjectExamples } from './components/project-examples.tsx';
 import { ReloadNotice, StaleNotice, type Stale } from './components/reload-notices.tsx';
 import { Avatar, Button, Drawer, Empty, ErrorNote, Menu, Popover, SkeletonPage, SkeletonRows, Toaster, attempt, toast } from './components/ui.tsx';
 import { useEscape } from './components/ui/use-escape.ts';
+import { changeSession } from './drafts.ts';
 import { currentLanguage, setLanguage, t, timeAgo } from './i18n/index.ts';
 import { translateServer } from './i18n/server.ts';
 import { whenIdle } from './lazy.tsx';
@@ -573,7 +574,7 @@ function Shell() {
             items={[
               { label: t('Profile and tokens'), icon: 'user', onSelect: () => navigate('/settings/profile') },
               { label: currentLanguage() === 'pl' ? 'English' : 'Polski', icon: 'globe', onSelect: () => setLanguage(currentLanguage() === 'pl' ? 'en' : 'pl') },
-              { label: t('Sign out'), icon: 'logout', onSelect: () => void api.post('/api/logout').then(() => window.location.assign('/')) },
+              { label: t('Sign out'), icon: 'logout', onSelect: () => void changeSession(() => api.post('/api/logout')).then((gone) => gone && window.location.assign('/')) },
             ]}
           >
             <Avatar user={boot.users.find((candidate) => candidate.id === user.id)} size={28} />
@@ -609,6 +610,10 @@ function useLinkedOrg(param: string | null): 'here' | 'switching' | 'elsewhere' 
 
   useEffect(() => {
     if (wanted === null) {
+      // The same link may be followed again, once the text that kept the person here is sent.
+      started.current = false;
+      setFailed(false);
+
       return;
     }
 
@@ -620,7 +625,7 @@ function useLinkedOrg(param: string | null): 'here' | 'switching' | 'elsewhere' 
       search.delete('org');
       const rest = search.toString();
 
-      switchOrg(wanted, window.location.pathname + (rest ? `?${rest}` : '')).catch(() => setFailed(true));
+      switchOrg(wanted, window.location.pathname + (rest ? `?${rest}` : '')).then((gone) => gone || setFailed(true), () => setFailed(true));
     }
   }, [wanted, current, known]);
 

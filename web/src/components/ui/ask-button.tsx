@@ -13,9 +13,10 @@ type AskButtonProps = Omit<ComponentProps<typeof Button>, 'onClick'> & {
 export function AskButton({ question, onConfirm, ...button }: AskButtonProps) {
   const [asking, setAsking] = useState(false);
 
+  // It opens a dialog of its own, which in a dialog around it counts as no change (`dialog-changes.ts`).
   return (
     <>
-      <Button {...button} onClick={() => setAsking(true)} />
+      <Button {...button} aria-haspopup="dialog" onClick={() => setAsking(true)} />
       {asking && <ConfirmDialog {...question} danger onConfirm={onConfirm} onClose={() => setAsking(false)} />}
     </>
   );

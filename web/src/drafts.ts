@@ -2,6 +2,8 @@
 // none of them. In the page's memory only: they are not left behind on a shared computer.
 import { useSyncExternalStore } from 'react';
 
+import { t } from './i18n/index.ts';
+
 const drafts = new Map<string, unknown>();
 const listeners = new Set<() => void>();
 
@@ -31,6 +33,23 @@ export function keepDraft(key: string, draft: unknown): void {
   for (const listener of listeners) {
     listener();
   }
+}
+
+/**
+ * Runs `change`, after which the person is signed out or in another organization and the page loads
+ * anew. With drafts it asks before, while they can still be sent, and the browser then does not ask
+ * again. False when the person stays: nothing has changed.
+ */
+export async function changeSession(change: () => Promise<unknown>): Promise<boolean> {
+  if (drafts.size > 0 && !window.confirm(t('What you typed and have not sent yet will be lost. Continue?'))) {
+    return false;
+  }
+
+  await change();
+  drafts.clear();
+  window.removeEventListener('beforeunload', warn);
+
+  return true;
 }
 
 function subscribe(listener: () => void): () => void {

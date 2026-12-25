@@ -40,6 +40,7 @@ export const pl: Record<string, string> = {
   'Discard your changes?': 'Porzucić zmiany?',
   'What you entered here is lost.': 'To, co tu wpisano, przepadnie.',
   Discard: 'Porzuć',
+  'What you typed and have not sent yet will be lost. Continue?': 'To, co wpisano, a jeszcze nie wysłano, przepadnie. Kontynuować?',
   'Choose…': 'Wybierz…',
   'Filter…': 'Filtruj…',
   'Nothing matches': 'Nic nie pasuje',
@@ -474,7 +475,7 @@ export const pl: Record<string, string> = {
   'The filter is removed for good, also for those it is shared with. The issues it finds stay.':
     'Filtr zostanie usunięty na stałe, także u osób, którym jest udostępniony. Zadania, które znajduje, zostaną.',
   'Issues that have this component stay, without it.': 'Zadania z tym komponentem zostaną, ale już bez niego.',
-  'Remove {name} from the project?': 'Usunąć {name} z projektu?',
+  'Remove {name} from the project?': 'Usunąć osobę {name} z projektu?',
   'They no longer see this project, unless they lead it or own the organization.':
     'Ta osoba przestanie widzieć ten projekt, chyba że go prowadzi albo jest właścicielem organizacji.',
   'They lose the role given here, but can still work in the project, like everyone signed in.':
@@ -783,7 +784,7 @@ export const pl: Record<string, string> = {
     'Przestajesz należeć do jej ludzi: jej projekty, tokeny i runnery nie są już Twoje. Konto zostaje, a Twoje zadania nadal pokazują Twoje nazwisko. Bez innej organizacji nie zalogujesz się, dopóki któraś Cię nie przyjmie.',
   'Remove instance administrator': 'Odbierz rolę administratora instancji',
   'Make instance administrator': 'Nadaj rolę administratora instancji',
-  'Make {name} an instance administrator?': 'Nadać {name} rolę administratora instancji?',
+  'Make {name} an instance administrator?': 'Nadać osobie {name} rolę administratora instancji?',
   'They will run the whole instance: every organization, its limits and its e-mail.':
     'Ta osoba będzie zarządzać całą instancją: wszystkimi organizacjami, ich limitami i wysyłką e-maili.',
   'Set up e-mail': 'Skonfiguruj e-mail',

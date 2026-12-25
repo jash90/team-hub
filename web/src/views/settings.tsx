@@ -10,6 +10,7 @@ import { DeleteAccountCard } from '../components/delete-account.tsx';
 import { LegalLinks } from '../components/legal.tsx';
 import { ServerVersion } from '../components/server-version.tsx';
 import { AskButton, Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
+import { changeSession } from '../drafts.ts';
 import { currentLanguage, formatDate, setLanguage, t, timeAgo } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
 import { useModules } from '../modules.ts';
@@ -199,10 +200,11 @@ function Profile() {
             onClick={() => {
               if (window.confirm(t('Leave this organization?'))) {
                 void run(async () => {
-                  await api.post('/api/org/leave', {});
-                  // The session now acts in another organization, or has ended: the whole page,
-                  // its live stream too, starts again there.
-                  window.location.assign('/');
+                  if (await changeSession(() => api.post('/api/org/leave', {}))) {
+                    // The session now acts in another organization, or has ended: the whole page,
+                    // its live stream too, starts again there.
+                    window.location.assign('/');
+                  }
                 });
               }
             }}
@@ -245,9 +247,10 @@ function ReceivedInvitations() {
                   disabled={busy}
                   onClick={() =>
                     void run(async () => {
-                      await api.post(`/api/me/invitations/${invitation.orgId}/accept`, {});
-                      // This browser acts in the organization it joined from now on.
-                      window.location.assign('/');
+                      if (await changeSession(() => api.post(`/api/me/invitations/${invitation.orgId}/accept`, {}))) {
+                        // This browser acts in the organization it joined from now on.
+                        window.location.assign('/');
+                      }
                     })
                   }
                 >

@@ -4,6 +4,7 @@ import { ApiError, ORG_CHANGED, api, errorMessage, passing, setCsrf, setShownOrg
 import type { Bootstrap } from './bindings/Bootstrap.ts';
 import type { Project } from './bindings/Project.ts';
 import type { User } from './bindings/User.ts';
+import { changeSession } from './drafts.ts';
 import { currentLanguage, t } from './i18n/index.ts';
 import { setLegal } from './legal.ts';
 import { onSite } from './links.ts';
@@ -149,11 +150,16 @@ export async function loadBootstrap(stay = false): Promise<Bootstrap | null> {
  * member, and loads `to` there: the whole page, its live stream too, starts again in it. Other
  * tabs of this browser still showing the old one load again on their next request (`X-Org`).
  * `to` is a page of this site; one that would lead to another site (`//evil.example`, from a
- * crafted link) loads the start page.
+ * crafted link) loads the start page. False when the person stays, for the sake of a text not sent yet.
  */
-export async function switchOrg(orgId: number, to = '/'): Promise<void> {
-  await api.post('/api/session/org', { orgId });
-  window.location.replace(onSite(to, window.location.origin));
+export async function switchOrg(orgId: number, to = '/'): Promise<boolean> {
+  const gone = await changeSession(() => api.post('/api/session/org', { orgId }));
+
+  if (gone) {
+    window.location.replace(onSite(to, window.location.origin));
+  }
+
+  return gone;
 }
 
 // ---------- live changes ----------

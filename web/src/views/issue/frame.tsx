@@ -305,6 +305,7 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
             // What was being written about it has nowhere to go any more.
             keepDraft(`description:${issue.id}`, null);
             keepDraft(`comment-new:${issue.id}`, null);
+            issue.comments.forEach((comment) => keepDraft(`comment:${comment.id}`, null));
 
             if (mode === 'drawer') {
               setParam('issue', null);

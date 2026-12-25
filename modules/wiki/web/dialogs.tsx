@@ -318,7 +318,8 @@ export function NewPageDialog({ spaceKey, parent, title, onClose }: { spaceKey: 
   );
 }
 
-function subtree(nodes: WikiTreeNode[], rootId: number): Set<number> {
+/** The page and every page under it. */
+export function subtree(nodes: WikiTreeNode[], rootId: number): Set<number> {
   const inside = new Set([rootId]);
 
   // The list is in reading order, so a parent always comes before its children.

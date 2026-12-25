@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api, errorMessage } from '../api.ts';
 import type { AccountDeletion } from '../bindings/AccountDeletion.ts';
 import type { AccountDeletionOrganization } from '../bindings/AccountDeletionOrganization.ts';
+import { changeSession } from '../drafts.ts';
 import { formatDateTime, t } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
 import { navigate } from '../router.tsx';
@@ -141,7 +142,9 @@ function DeleteAccountForm({ plan, onOpen, onRefused, onClose }: { plan: Account
 
     void run(async () => {
       try {
-        await api.post('/api/me/deletion', { password, organizations: going.map((organization) => organization.id) });
+        if (!(await changeSession(() => api.post('/api/me/deletion', { password, organizations: going.map((organization) => organization.id) })))) {
+          return;
+        }
       } catch (caught) {
         onRefused();
         throw caught;
