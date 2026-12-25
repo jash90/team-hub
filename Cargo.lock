@@ -1867,6 +1867,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-mod-fields"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "hub-app",
+ "hub-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
 name = "hub-mod-github"
 version = "0.1.0"
 dependencies = [
@@ -1987,6 +2001,7 @@ dependencies = [
  "hub-mod-automation",
  "hub-mod-confluence",
  "hub-mod-e2e",
+ "hub-mod-fields",
  "hub-mod-github",
  "hub-mod-jira",
  "hub-mod-reports",
