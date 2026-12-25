@@ -119,9 +119,9 @@ docker exec --user job "$name" sh -c 'ls /data/agent-runtime || touch /data/agen
 ok 'the user job does not get into /data/agent-runtime'
 stops
 
-# The next start, without a network. A sandbox needs namespaces that Docker's own profile refuses:
-# with them the runner has Codex as well.
-start "$name" none --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined
+# The next start, without a network. Codex needs the sandbox, and that the namespaces Docker refuses a
+# container by default: this one has them, so the runner announces both.
+start "$name" none --privileged
 says 'nothing to download'
 says 'Engines announced: claude-code, codex.'
 
