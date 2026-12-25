@@ -282,6 +282,7 @@ struct Talk {
     recipient: Address,
     letter: Vec<u8>,
     outbound: Outbound,
+    /// The authority for the SMTP server alone, beside the one `outbound` knows.
     ca: Option<Certificate>,
     /// Who the server is told it talks to.
     name: ClientId,
@@ -376,7 +377,7 @@ impl Talk {
         })?;
         let mut encryption = TlsParameters::builder(host.clone());
 
-        if let Some(ca) = &self.ca {
+        for ca in [self.outbound.ca(), self.ca.as_ref()].into_iter().flatten() {
             encryption = encryption.add_root_certificate(ca.clone());
         }
 

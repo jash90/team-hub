@@ -126,10 +126,8 @@ struct Refusal {
     description: String,
 }
 
-fn agent() -> ureq::Agent {
-    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build();
-
-    ureq::Agent::new_with_config(config)
+fn agent(app: &App) -> ureq::Agent {
+    app.config.outbound.unguarded_agent(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false))
 }
 
 fn encode(text: &str) -> String {
@@ -224,7 +222,7 @@ fn token_grant(app: &App, mut body: Value) -> ApiResult<Result<Grant, Refusal>> 
     let (client_id, secret) = credentials(app)?;
     body["client_id"] = json!(client_id);
     body["client_secret"] = json!(secret);
-    let mut response = agent().post(format!("{}/oauth/token", auth_url(app))).header("Accept", "application/json").send_json(body).map_err(|error| {
+    let mut response = agent(app).post(format!("{}/oauth/token", auth_url(app))).header("Accept", "application/json").send_json(body).map_err(|error| {
         tracing::warn!("Atlassian's token endpoint is unreachable: {error}");
         ApiError::upstream(UNREACHABLE)
     })?;
@@ -291,7 +289,7 @@ fn clean_site_url(url: &str) -> Option<String> {
 /// The sites an access token reaches. Atlassian may list a site once for each product the app
 /// reaches there; it is one site, by its cloud id.
 fn accessible_sites(app: &App, access_token: &str) -> ApiResult<Vec<AtlassianSite>> {
-    let mut response = agent()
+    let mut response = agent(app)
         .get(format!("{}/oauth/token/accessible-resources", api_url(app)))
         .header("Authorization", format!("Bearer {access_token}"))
         .header("Accept", "application/json")

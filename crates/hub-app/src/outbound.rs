@@ -1,3 +1,7 @@
+//! What the server connects to, and whose certificates it takes there. Every HTTP client of the
+//! server is built here (`boundaries.rs` in hub-server's tests looks for others), so what holds for
+//! one holds for all of them.
+//!
 //! Requests to addresses that an organization or the instance's administrator sets: Jira,
 //! Confluence, the AI provider, GitHub, the SMTP server. Such a request carries a token or a
 //! password, so it must never reach the server's own network: this machine, a private or shared
@@ -17,15 +21,25 @@
 //! with `TEAM_HUB_ALLOWED_PRIVATE_HOSTS` (read into [`crate::Config`]); nothing an organization
 //! enters changes it. Tests allow this machine ([`Outbound::for_tests`]), where their stand-ins
 //! listen.
+//!
+//! Resend's address and that of Atlassian's sign-in are the operator's own, from the environment.
+//! Requests there are not judged ([`Outbound::unguarded_agent`]).
+//!
+//! A server has to show a certificate that an authority everybody knows vouches for, or one of the
+//! company's own, which the operator names in `TEAM_HUB_CA` ([`Outbound::trusting`]). Nothing
+//! switches this check off.
 
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::path::Path;
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
+use lettre::transport::smtp::client::{Certificate, TlsParameters};
 use ureq::config::ConfigBuilder;
 use ureq::http::Uri;
+use ureq::tls::{parse_pem, PemItem, RootCerts, TlsConfig};
 use ureq::typestate::AgentScope;
 use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
@@ -34,6 +48,9 @@ use crate::error::{ApiError, ApiResult};
 
 /// The variable the operator lists allowed hosts and ranges in, separated by commas.
 pub const ALLOWED_PRIVATE_HOSTS_VAR: &str = "TEAM_HUB_ALLOWED_PRIVATE_HOSTS";
+
+/// The variable that names the file with the company's own certificate authorities.
+pub const CA_VAR: &str = "TEAM_HUB_CA";
 
 /// What an owner is told when an address leads to the server's own network, on saving it and
 /// when a request is refused.
@@ -161,12 +178,17 @@ pub(crate) enum Unresolved {
 }
 
 /// Where outgoing requests to configured addresses may go: nowhere internal, except the hosts
-/// and ranges the operator allows. Also how names are looked up, which tests replace.
+/// and ranges the operator allows. Also how names are looked up, which tests replace, and which
+/// certificate authorities count.
 #[derive(Clone)]
 pub struct Outbound {
     hosts: Arc<[String]>,
     ranges: Arc<[Range]>,
     lookup: Arc<LookupFn>,
+    /// Whose certificates HTTP clients take.
+    tls: TlsConfig,
+    /// The company's own authorities among those, as the mail library takes them.
+    ca: Option<Certificate>,
 }
 
 impl fmt::Debug for Outbound {
@@ -188,7 +210,7 @@ fn system_lookup(name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
 impl Outbound {
     /// Nothing internal is allowed.
     pub fn strict() -> Self {
-        Self { hosts: Arc::from(Vec::new()), ranges: Arc::from(Vec::new()), lookup: Arc::new(system_lookup) }
+        Self { hosts: Arc::from(Vec::new()), ranges: Arc::from(Vec::new()), lookup: Arc::new(system_lookup), tls: TlsConfig::default(), ca: None }
     }
 
     /// The operator's list (`TEAM_HUB_ALLOWED_PRIVATE_HOSTS`): host names (`jira.corp.local`),
@@ -218,7 +240,7 @@ impl Outbound {
             hosts.push(name);
         }
 
-        Ok(Self { hosts: Arc::from(hosts), ranges: Arc::from(ranges), lookup: Arc::new(system_lookup) })
+        Ok(Self { hosts: Arc::from(hosts), ranges: Arc::from(ranges), ..Self::strict() })
     }
 
     /// This machine is allowed, where tests run their stand-ins for Jira, GitHub and the rest.
@@ -234,6 +256,26 @@ impl Outbound {
     pub fn with_lookup(mut self, lookup: impl Fn(&str, u16) -> io::Result<Vec<SocketAddr>> + Send + Sync + 'static) -> Self {
         self.lookup = Arc::new(lookup);
         self
+    }
+
+    /// The same rules, and the certificate authorities in the PEM `file` that `TEAM_HUB_CA` names
+    /// count beside those everybody knows. Read once, at the start: every client shares them.
+    pub fn trusting(mut self, file: &Path) -> ApiResult<Self> {
+        let (ca, pem) = authorities(CA_VAR, file)?;
+        // `authorities` has refused a file with anything in it that cannot be read.
+        let own = parse_pem(&pem).filter_map(|item| match item {
+            Ok(PemItem::Certificate(certificate)) => Some(certificate),
+            _ => None,
+        });
+        self.tls = TlsConfig::builder().root_certs(RootCerts::from(public_authorities().chain(own))).build();
+        self.ca = Some(ca);
+
+        Ok(self)
+    }
+
+    /// The authorities [`Outbound::trusting`] added, for mail through an SMTP server.
+    pub(crate) fn ca(&self) -> Option<&Certificate> {
+        self.ca.as_ref()
     }
 
     /// Whether the operator lets requests to `host` (as compared by [`host_key`]) reach `ip`.
@@ -299,8 +341,37 @@ impl Outbound {
     /// An agent with `config` whose every connection, redirects included, is checked against
     /// these rules when the name is looked up. It ignores proxies from the environment.
     pub fn agent(&self, config: ConfigBuilder<AgentScope>) -> ureq::Agent {
-        ureq::Agent::with_parts(config.proxy(None).build(), DefaultConnector::default(), Guard(self.clone()))
+        ureq::Agent::with_parts(config.proxy(None).tls_config(self.tls.clone()).build(), DefaultConnector::default(), Guard(self.clone()))
     }
+
+    /// An agent with `config` for an address only the operator sets, in the environment: it goes
+    /// wherever that leads, by the proxy the environment names if it names one.
+    pub fn unguarded_agent(&self, config: ConfigBuilder<AgentScope>) -> ureq::Agent {
+        ureq::Agent::new_with_config(config.tls_config(self.tls.clone()).build())
+    }
+}
+
+/// The certificate authorities in the PEM `file` that `variable` names, as the mail library takes
+/// them, and the file itself. An error for a file that cannot be read or has no certificate that can
+/// vouch for a server.
+pub(crate) fn authorities(variable: &str, file: &Path) -> ApiResult<(Certificate, Vec<u8>)> {
+    let refused = |why: &dyn fmt::Display| ApiError::internal(format!("{variable}: {}: {why}", file.display()));
+    let pem = std::fs::read(file).map_err(|error| refused(&error))?;
+    let ca = Certificate::from_pem(&pem).map_err(|error| refused(&error))?;
+    TlsParameters::builder("localhost".to_string()).add_root_certificate(ca.clone()).build().map_err(|error| refused(&error))?;
+
+    Ok((ca, pem))
+}
+
+/// The authorities everybody knows, which ureq trusts by itself (`webpki_roots`) only as long as it is
+/// given no others. It takes whole certificates, and those do not say what Mozilla lets an authority
+/// vouch for: one that is limited to certain names (TUBITAK, to `.tr`) would vouch for every name
+/// here, so it is left out.
+fn public_authorities() -> impl Iterator<Item = ureq::tls::Certificate<'static>> {
+    webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .filter(|certificate| webpki::anchor_from_trusted_cert(certificate).is_ok_and(|anchor| webpki_roots::TLS_SERVER_ROOTS.contains(&anchor)))
+        .map(|certificate| ureq::tls::Certificate::from_der(certificate))
 }
 
 /// The resolver of [`Outbound::agent`].
@@ -603,5 +674,69 @@ mod tests {
         let nowhere = Outbound::strict().with_lookup(names(&[]));
         let error = agent(&nowhere).get("https://jira.example.com/").call().unwrap_err();
         assert!(matches!(error, ureq::Error::HostNotFound), "{error}");
+    }
+
+    /// The authority of the stand-ins in hub-server's tests (`crates/hub-server/tests/company_ca.rs`).
+    fn trusting(outbound: Outbound) -> Outbound {
+        outbound.trusting(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../hub-server/tests/fixtures/smtp-test-authority.pem")).unwrap()
+    }
+
+    #[test]
+    fn without_a_companys_authority_every_client_trusts_what_ureq_trusts_by_itself() {
+        let outbound = Outbound::parse("jira.corp.local").unwrap();
+
+        for agent in [agent(&outbound), outbound.unguarded_agent(ureq::Agent::config_builder())] {
+            assert!(matches!(agent.config().tls_config().root_certs(), RootCerts::WebPki));
+        }
+
+        assert!(outbound.ca().is_none());
+    }
+
+    #[test]
+    fn the_companys_authority_counts_beside_every_public_one_and_all_clients_share_the_list() {
+        let outbound = trusting(Outbound::strict());
+        let lists = [agent(&outbound), agent(&outbound.clone()), outbound.unguarded_agent(ureq::Agent::config_builder())].map(|agent| {
+            assert!(!agent.config().tls_config().disable_verification());
+
+            match agent.config().tls_config().root_certs() {
+                RootCerts::Specific(list) => list.clone(),
+                other => panic!("{other:?}"),
+            }
+        });
+        assert!(Arc::ptr_eq(&lists[0], &lists[1]) && Arc::ptr_eq(&lists[0], &lists[2]), "the list was made once");
+
+        let ders: Vec<_> = lists[0].iter().map(|certificate| certificate.der().into()).collect();
+        let anchors: Vec<_> = ders.iter().map(|der| webpki::anchor_from_trusted_cert(der).unwrap()).collect();
+        let (known, own): (Vec<_>, Vec<_>) = anchors.iter().partition(|anchor| webpki_roots::TLS_SERVER_ROOTS.contains(anchor));
+        assert_eq!(own.len(), 1, "the company's own");
+
+        // An update of either list of public ones that brings them apart shows here.
+        let missing: Vec<_> = webpki_roots::TLS_SERVER_ROOTS.iter().filter(|root| !known.contains(root)).collect();
+        assert!(matches!(missing[..], [limited] if limited.name_constraints.is_some()), "only the one that may vouch for .tr alone: {missing:?}");
+    }
+
+    #[test]
+    fn a_companys_authority_opens_no_way_into_the_servers_own_network() {
+        let (listener, port) = untouched();
+        let outbound = trusting(Outbound::strict());
+
+        assert!(outbound.check_url(&format!("https://127.0.0.1:{port}")).is_err());
+        let error = agent(&outbound).get(format!("https://127.0.0.1:{port}/")).call().unwrap_err();
+        assert!(refusal(&error).is_some(), "{error}");
+        assert!(!reached(&listener));
+
+        let port = redirecting("http://169.254.169.254/latest/meta-data/".to_string());
+        let error = agent(&trusting(Outbound::for_tests())).get(format!("http://127.0.0.1:{port}/")).call().unwrap_err();
+        assert!(refusal(&error).is_some(), "{error}");
+    }
+
+    #[test]
+    fn an_unguarded_agent_keeps_the_settings_it_is_given_the_proxy_among_them() {
+        let proxy = ureq::Proxy::new("http://proxy.example.com:3128").unwrap();
+        let config = ureq::Agent::config_builder().proxy(Some(proxy)).timeout_global(Some(Duration::from_secs(5))).max_redirects(0).user_agent("team-hub");
+        let agent = Outbound::strict().unguarded_agent(config);
+
+        assert_eq!(agent.config().proxy().map(|proxy| proxy.host().to_string()).as_deref(), Some("proxy.example.com"));
+        assert_eq!((agent.config().timeouts().global, agent.config().max_redirects()), (Some(Duration::from_secs(5)), 0));
     }
 }

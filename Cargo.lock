@@ -1718,6 +1718,7 @@ dependencies = [
  "regex",
  "rusqlite",
  "rustix",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1727,6 +1728,8 @@ dependencies = [
  "ts-rs",
  "ureq",
  "url",
+ "webpki-root-certs",
+ "webpki-roots",
  "zip",
 ]
 
