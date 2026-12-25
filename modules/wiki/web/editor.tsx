@@ -5,6 +5,7 @@ import type { WikiPageDetail } from '@/bindings/WikiPageDetail.ts';
 import { Icon } from '@/components/icon.tsx';
 import { MarkdownEditor } from '@/components/markdown.tsx';
 import { Button, ConfirmDialog, toast } from '@/components/ui.tsx';
+import { keepDraft, keptDraft } from '@/drafts.ts';
 import { t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { navigate } from '@/router.tsx';
@@ -21,36 +22,39 @@ type Props = {
   onSaved: (page: WikiPageDetail) => void;
 };
 
+/** What was being written, with the version it is based on and the text it began from. */
+type Kept = { base: number; title: string; body: string; message: string; started: { title: string; body: string } };
+
 /**
  * Edits title and body. The draft is based on one version of the page; when the page moves
  * on meanwhile, the draft stays and the person decides what to do with the two.
  */
 export function Editor({ page, titles, spaceKeys, reload, onSaved }: Props) {
   const authorName = useAuthorName();
-  const [base, setBase] = useState(page.version);
-  const [title, setTitle] = useState(page.title);
-  const [body, setBody] = useState(page.body);
-  const [message, setMessage] = useState('');
+  const draftKey = `wiki:${page.id}`;
+  const [kept] = useState(() => keptDraft<Kept>(draftKey));
+  const [base, setBase] = useState(kept?.base ?? page.version);
+  const [title, setTitle] = useState(kept?.title ?? page.title);
+  const [body, setBody] = useState(kept?.body ?? page.body);
+  const [message, setMessage] = useState(kept?.message ?? '');
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [comparing, setComparing] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const started = useRef({ title: page.title, body: page.body });
+  const started = useRef(kept?.started ?? { title: page.title, body: page.body });
   const stale = page.version !== base;
   const dirty = title !== started.current.title || body !== started.current.body;
   const back = pagePath(page.spaceKey, page.id);
   const difference = useMemo(() => (comparing ? diffLines(page.body, body) : []), [comparing, page.body, body]);
 
   useEffect(() => {
-    if (!dirty) {
-      return undefined;
-    }
+    keepDraft(draftKey, dirty ? ({ base, title, body, message, started: started.current } satisfies Kept) : null);
+  }, [draftKey, dirty, base, title, body, message]);
 
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener('beforeunload', warn);
-
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  function leave(): void {
+    keepDraft(draftKey, null);
+    navigate(back);
+  }
 
   async function save(baseVersion: number): Promise<void> {
     setSaving(true);
@@ -59,7 +63,7 @@ export function Editor({ page, titles, spaceKeys, reload, onSaved }: Props) {
     try {
       onSaved(await api.patch<WikiPageDetail>(`${BASE}/pages/${page.id}`, { title, body, baseVersion, message }));
       toast(t('Saved'));
-      navigate(back);
+      leave();
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         // Either somebody saved in between or the page was locked; the fresh page tells which.
@@ -165,7 +169,7 @@ export function Editor({ page, titles, spaceKeys, reload, onSaved }: Props) {
           <span className="field-label">{t('What changed (optional)')}</span>
           <input className="input" maxLength={200} value={message} placeholder={t('Shown in the page history')} onChange={(event) => setMessage(event.target.value)} />
         </label>
-        <Button onClick={() => (dirty ? setLeaving(true) : navigate(back))}>{t('Cancel')}</Button>
+        <Button onClick={() => (dirty ? setLeaving(true) : leave())}>{t('Cancel')}</Button>
         <Button variant="primary" disabled={saving || !title.trim() || page.locked || stale} title={stale ? t('Decide above what to do with the newer version first') : undefined} onClick={() => void save(base)}>
           {saving ? t('Saving…') : t('Save')}
         </Button>
@@ -178,7 +182,7 @@ export function Editor({ page, titles, spaceKeys, reload, onSaved }: Props) {
           confirm={t('Discard')}
           danger
           onClose={() => setLeaving(false)}
-          onConfirm={() => navigate(back)}
+          onConfirm={leave}
         />
       )}
     </div>

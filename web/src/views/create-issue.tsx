@@ -124,6 +124,7 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
       title={t('Create issue')}
       onClose={onClose}
       wide
+      losesNothing
       footer={
         mode ? undefined : (
           <>

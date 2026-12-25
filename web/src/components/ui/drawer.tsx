@@ -4,7 +4,8 @@ import { createPortal } from 'react-dom';
 import { useEscape } from './use-escape.ts';
 
 export function Drawer({ onClose, children, label }: { onClose: () => void; children: ReactNode; label: string }) {
-  useEscape(onClose);
+  // It is in the address (`?issue=`): Back takes it out of there.
+  useEscape(onClose, true, false);
 
   return createPortal(
     <div className="overlay overlay-side" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>

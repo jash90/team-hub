@@ -1,7 +1,7 @@
 import { api } from '../api.ts';
 import type { AgentInfo } from '../bindings/AgentInfo.ts';
 import type { ConnectedApp } from '../bindings/ConnectedApp.ts';
-import { Button, SettingsCard, attempt, copyText } from '../components/ui.tsx';
+import { AskButton, Button, SettingsCard, copyText, toast } from '../components/ui.tsx';
 import { formatDate, t, timeAgo } from '../i18n/index.ts';
 import { useRemote } from '../session.tsx';
 
@@ -40,12 +40,17 @@ export function ConnectedAppsCard() {
                 {app.lastUsedAt ? ` · ${t('last used {when}', { when: timeAgo(app.lastUsedAt) })}` : ` · ${t('never used')}`}
               </td>
               <td className="cell-actions">
-                <Button
+                <AskButton
                   size="sm"
                   variant="ghost"
                   icon="trash"
                   aria-label={t('Disconnect')}
-                  onClick={() => void attempt(() => api.del(`/api/me/apps/${app.id}`), t('App disconnected')).then(() => apps.reload())}
+                  question={{ title: t('Disconnect {name}?', { name: app.name }), body: t('It can no longer act as you, until you connect it again.'), confirm: t('Disconnect') }}
+                  onConfirm={async () => {
+                    await api.del(`/api/me/apps/${app.id}`);
+                    toast(t('App disconnected'));
+                    void apps.reload();
+                  }}
                 />
               </td>
             </tr>

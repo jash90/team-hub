@@ -5,7 +5,7 @@ import type { Invitation } from '../bindings/Invitation.ts';
 import type { PendingInvitation } from '../bindings/PendingInvitation.ts';
 import type { PersonAccess } from '../bindings/PersonAccess.ts';
 import type { User } from '../bindings/User.ts';
-import { Avatar, Button, Dialog, Field, Menu, Picker, SettingsCard, Tag, attempt, toast, useBusy, type MenuItem } from '../components/ui.tsx';
+import { Avatar, Button, ConfirmDialog, Dialog, Field, Menu, Picker, SettingsCard, Tag, attempt, toast, useBusy, type MenuItem } from '../components/ui.tsx';
 import { currentLanguage, formatDate, t, timeAgo } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
@@ -23,6 +23,7 @@ export function People() {
   const [inviting, setInviting] = useState<User | null>(null);
   const [resetting, setResetting] = useState<User | null>(null);
   const [handover, setHandover] = useState<Invited | null>(null);
+  const [asking, setAsking] = useState<{ user: User; about: 'deactivate' | 'administrator' } | null>(null);
   // Again when the instance's administrator suspends or restores somebody here (TEAM-181).
   const access = useRemote(() => api.get<PersonAccess[]>('/api/admin/access'), [], (event) => event.kind === 'member.suspension');
   // Invitations sent to addresses: what was typed, until the person accepts and joins.
@@ -143,12 +144,12 @@ export function People() {
                         ? [{ label: invitation ? t('Send password link again') : t('Send password link'), disabled: !ready, onSelect: () => setResetting(user) }]
                         : []),
                       ...(invitation ? [{ label: t('Withdraw'), onSelect: () => void withdraw(user) }] : []),
-                      ...(user.id !== me.id && !pending && !suspended ? [{ label: user.active ? t('Deactivate') : t('Reactivate'), onSelect: () => void change(user, { active: !user.active }) }] : []),
+                      ...(user.id !== me.id && !pending && !suspended ? [{ label: user.active ? t('Deactivate') : t('Reactivate'), onSelect: () => (user.active ? setAsking({ user, about: 'deactivate' }) : void change(user, { active: true })) }] : []),
                       ...(operator && user.id !== me.id && !suspended
                         ? [
                             {
                               label: user.role === 'admin' ? t('Remove instance administrator') : t('Make instance administrator'),
-                              onSelect: () => void change(user, { role: user.role === 'admin' ? 'member' : 'admin' }),
+                              onSelect: () => (user.role === 'admin' ? void change(user, { role: 'member' }) : setAsking({ user, about: 'administrator' })),
                             },
                           ]
                         : []),
@@ -169,6 +170,26 @@ export function People() {
           role={(invitation) => (invitation.orgRole === 'owner' ? t('Owner') : t('Member'))}
           again={async ({ name, email, orgRole }) => invited(await api.post<Invited>('/api/invitations', { name, email, orgRole, language: currentLanguage() }))}
           onChanged={pending.reload}
+        />
+      )}
+      {asking?.about === 'deactivate' && (
+        <ConfirmDialog
+          title={t('Deactivate {name}?', { name: asking.user.name })}
+          body={t('They can no longer open this organization, until you reactivate them. Their issues and comments stay.')}
+          confirm={t('Deactivate')}
+          danger
+          onConfirm={() => change(asking.user, { active: false })}
+          onClose={() => setAsking(null)}
+        />
+      )}
+      {asking?.about === 'administrator' && (
+        <ConfirmDialog
+          title={t('Make {name} an instance administrator?', { name: asking.user.name })}
+          body={t('They will run the whole instance: every organization, its limits and its e-mail.')}
+          confirm={t('Make instance administrator')}
+          danger
+          onConfirm={() => change(asking.user, { role: 'admin' })}
+          onClose={() => setAsking(null)}
         />
       )}
       {adding && (

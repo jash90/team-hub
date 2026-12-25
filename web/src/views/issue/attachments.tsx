@@ -10,7 +10,7 @@ import type { OpenPdf } from './pdf.ts';
 
 import type { Attachment } from '../../bindings/Attachment.ts';
 import { Icon, type IconName } from '../../components/icon.tsx';
-import { Button } from '../../components/ui.tsx';
+import { AskButton, Button } from '../../components/ui.tsx';
 import { Skeleton } from '../../components/ui/skeleton.tsx';
 import { useEscape } from '../../components/ui/use-escape.ts';
 import { countOf, formatSize, t, timeAgo } from '../../i18n/index.ts';
@@ -243,7 +243,7 @@ function Thumb({ attachment }: { attachment: Attachment }) {
 }
 
 /** The grid of an issue's attachments; a click on one opens the preview on it. */
-export function AttachmentGrid({ attachments, uploaderName, onDelete }: { attachments: Attachment[]; uploaderName: (id: number | null) => string; onDelete?: (attachment: Attachment) => void }) {
+export function AttachmentGrid({ attachments, uploaderName, onDelete }: { attachments: Attachment[]; uploaderName: (id: number | null) => string; onDelete?: (attachment: Attachment) => Promise<void> }) {
   const [openId, setOpenId] = useState<number | null>(null);
   const buttons = useRef(new Map<number, HTMLButtonElement>());
   const opener = useRef<number | null>(null);
@@ -294,7 +294,17 @@ export function AttachmentGrid({ attachments, uploaderName, onDelete }: { attach
                 {formatSize(attachment.size)} · {timeAgo(attachment.createdAt)}
               </span>
             </button>
-            {onDelete && <Button className="attachment-delete" size="sm" variant="ghost" icon="trash" aria-label={t('Delete {name}', { name: attachment.filename })} onClick={() => onDelete(attachment)} />}
+            {onDelete && (
+              <AskButton
+                className="attachment-delete"
+                size="sm"
+                variant="ghost"
+                icon="trash"
+                aria-label={t('Delete {name}', { name: attachment.filename })}
+                question={{ title: t('Delete “{name}”?', { name: attachment.filename }), body: t('The file is removed for good.'), confirm: t('Delete') }}
+                onConfirm={() => onDelete(attachment)}
+              />
+            )}
           </li>
         ))}
       </ul>

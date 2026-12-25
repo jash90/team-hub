@@ -88,6 +88,8 @@ export const polish: Record<string, string> = {
   'Branches, commits and pull requests of these repositories are linked to issues by key: {key}-12 in a branch name, a commit message or a pull request title.':
     'Gałęzie, commity i pull requesty z tych repozytoriów są łączone z zadaniami po kluczu: {key}-12 w nazwie gałęzi, opisie commita albo tytule pull requesta.',
   Disconnect: 'Odłącz',
+  'Its branches, commits and pull requests disappear from this project and its issues. Nothing changes on GitHub.':
+    'Jego gałęzie, commity i pull requesty znikną z tego projektu i z jego zadań. Na GitHubie nic się nie zmieni.',
   'No repository connected yet.': 'Nie podłączono jeszcze repozytorium.',
   'Repository connected': 'Repozytorium podłączone',
   Connect: 'Podłącz',

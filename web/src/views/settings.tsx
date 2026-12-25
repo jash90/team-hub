@@ -9,7 +9,7 @@ import type { Runner } from '../bindings/Runner.ts';
 import { DeleteAccountCard } from '../components/delete-account.tsx';
 import { LegalLinks } from '../components/legal.tsx';
 import { ServerVersion } from '../components/server-version.tsx';
-import { Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
+import { AskButton, Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
 import { currentLanguage, formatDate, setLanguage, t, timeAgo } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
 import { useModules } from '../modules.ts';
@@ -342,9 +342,23 @@ function KeyRow({ state, onChanged }: { state: PersonalKeyState; onChanged: () =
           {state.set ? t('Replace') : t('Save')}
         </Button>
         {state.set && (
-          <Button variant="ghost" icon="trash" disabled={busy} onClick={() => void run(() => api.del(path), t('Key removed')).then(onChanged)}>
+          <AskButton
+            variant="ghost"
+            icon="trash"
+            disabled={busy}
+            question={{
+              title: t('Remove the key “{name}”?', { name: translateServer(state.label) }),
+              body: t('Shared runners can no longer do your agent runs with it. You can paste a new one at any time.'),
+              confirm: t('Remove'),
+            }}
+            onConfirm={async () => {
+              await api.del(path);
+              toast(t('Key removed'));
+              onChanged();
+            }}
+          >
             {t('Remove')}
-          </Button>
+          </AskButton>
         )}
       </form>
     </div>
@@ -374,7 +388,18 @@ function Tokens() {
                 {token.lastUsedAt ? ` · ${t('last used {when}', { when: timeAgo(token.lastUsedAt) })}` : ` · ${t('never used')}`}
               </td>
               <td className="cell-actions">
-                <Button size="sm" variant="ghost" icon="trash" aria-label={t('Revoke')} onClick={() => void attempt(() => api.del(`/api/me/tokens/${token.id}`), t('Token revoked')).then(() => tokens.reload())} />
+                <AskButton
+                  size="sm"
+                  variant="ghost"
+                  icon="trash"
+                  aria-label={t('Revoke')}
+                  question={{ title: t('Revoke the token “{name}”?', { name: token.name }), body: t('Whatever uses it loses access at once. This cannot be undone.'), confirm: t('Revoke') }}
+                  onConfirm={async () => {
+                    await api.del(`/api/me/tokens/${token.id}`);
+                    toast(t('Token revoked'));
+                    void tokens.reload();
+                  }}
+                />
               </td>
             </tr>
           ))}

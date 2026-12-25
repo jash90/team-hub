@@ -538,7 +538,7 @@ export function LinkIssueDialog({ page, onClose, onDone }: { page: WikiPageDetai
   }
 
   return (
-    <Dialog title={t('Link an issue to this page')} onClose={onClose}>
+    <Dialog title={t('Link an issue to this page')} onClose={onClose} losesNothing>
       <div className="form">
         <Field label={t('Issue')} hint={t('Type a key such as WEB-12, or words from the summary.')}>
           <input className="input" autoFocus value={text} onChange={(event) => setText(event.target.value)} />

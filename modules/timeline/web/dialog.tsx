@@ -7,6 +7,11 @@ import { formatDate, t } from '@/i18n/index.ts';
 /** An issue whose dates are being set. Children carry no estimates, so `derived` is theirs to leave out. */
 export type DatesTarget = { key: string; summary: string; start: string | null; due: string | null; derived?: TimelineDerived };
 
+/** The dates somebody set, without those estimated from the epic's issues. */
+export function ownDates({ start, due, derived }: DatesTarget): { start: string | null; due: string | null } {
+  return { start: derived?.start ? null : start, due: derived?.due ? null : due };
+}
+
 type DatesDialogProps = {
   target: DatesTarget;
   /** Called with the dates to store; null clears one. */
@@ -19,7 +24,7 @@ type DatesDialogProps = {
  * is shown as a hint, not as the field's value, so saving does not turn an estimate into a plan.
  */
 export function DatesDialog({ target, onSave, onClose }: DatesDialogProps) {
-  const own = { start: target.derived?.start ? null : target.start, due: target.derived?.due ? null : target.due };
+  const own = ownDates(target);
   const [start, setStart] = useState(own.start ?? '');
   const [due, setDue] = useState(own.due ?? '');
   const backwards = start !== '' && due !== '' && start > due;

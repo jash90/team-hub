@@ -30,10 +30,13 @@ export type HeldText<T> = {
   writing: (text: string) => void;
 };
 
-/** Holds on to the version of the document `id` that is on screen while newer ones arrive as `latest`. */
-export function useHeld<T>(id: number, latest: T, textOf: (value: T) => string, editing = false): HeldText<T> {
+/**
+ * Holds on to the version of the document `id` that is on screen while newer ones arrive as `latest`.
+ * `start` is the version a draft kept from an earlier visit began from.
+ */
+export function useHeld<T>(id: number, latest: T, textOf: (value: T) => string, editing = false, start?: T): HeldText<T> {
   // Nothing, before the latest is taken.
-  const [held, setHeld] = useState<Held<T> | null>(null);
+  const [held, setHeld] = useState<Held<T> | null>(start === undefined ? null : { id, value: start });
   const [written, setWritten] = useState<string | null>(null);
   const [closed, setClosed] = useState<string | null>(null);
   const next = held ? heldOr(held, id, latest, textOf, written, editing) : { id, value: latest };

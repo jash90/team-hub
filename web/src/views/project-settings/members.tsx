@@ -4,7 +4,7 @@ import { api } from '../../api.ts';
 import type { PendingInvitation } from '../../bindings/PendingInvitation.ts';
 import type { Project } from '../../bindings/Project.ts';
 import type { ProjectRole } from '../../bindings/ProjectRole.ts';
-import { Avatar, Button, Picker, Tag, toast, useBusy } from '../../components/ui.tsx';
+import { AskButton, Avatar, Button, Picker, Tag, toast, useBusy } from '../../components/ui.tsx';
 import { currentLanguage, t } from '../../i18n/index.ts';
 import { useRemote, useSession } from '../../session.tsx';
 import { HandoverDialog, PendingInvitations, type Invited } from '../settings-people.tsx';
@@ -46,7 +46,18 @@ export function Members({ project }: { project: Project }) {
                   <Picker value={member.role} options={ROLES.map((role) => ({ value: role.value, label: t(role.label) }))} onChange={(role) => void change(() => api.put(`${base}/${member.userId}`, { role }))} />
                 </td>
                 <td className="cell-actions">
-                  <Button size="sm" variant="ghost" icon="x" aria-label={t('Remove')} onClick={() => void change(() => api.put(`${base}/${member.userId}`, { role: null }))} />
+                  <AskButton
+                    size="sm"
+                    variant="ghost"
+                    icon="x"
+                    aria-label={t('Remove')}
+                    question={{
+                      title: t('Remove {name} from the project?', { name: person?.name ?? '?' }),
+                      body: project.isPrivate ? t('They no longer see this project, unless they lead it or own the organization.') : t('They lose the role given here, but can still work in the project, like everyone signed in.'),
+                      confirm: t('Remove'),
+                    }}
+                    onConfirm={() => change(() => api.put(`${base}/${member.userId}`, { role: null }))}
+                  />
                 </td>
               </tr>
             );

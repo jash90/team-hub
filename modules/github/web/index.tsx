@@ -20,11 +20,11 @@ import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
 import { IssueKey, IssueLine, canEdit } from '@/components/issue-bits.tsx';
 import { RepositoryInput } from '@/components/repository-input.tsx';
-import { Button, Dialog, Empty, ErrorNote, Field, Picker, SettingsCard, Skeleton, SkeletonCard, SkeletonCards, SkeletonForm, SkeletonGroup, SkeletonRows, Tabs, Tag, attempt, copyText, nameShown, toast, useBusy } from '@/components/ui.tsx';
+import { AskButton, Button, Dialog, Empty, ErrorNote, Field, Picker, SettingsCard, Skeleton, SkeletonCard, SkeletonCards, SkeletonForm, SkeletonGroup, SkeletonRows, Tabs, Tag, attempt, copyText, nameShown, toast, useBusy } from '@/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import type { WebModule } from '@/modules.ts';
-import { Link } from '@/router.tsx';
+import { Link, navigate } from '@/router.tsx';
 import { useProject, useRemote, useSession, useStored } from '@/session.tsx';
 
 import { polish } from './pl.ts';
@@ -515,7 +515,21 @@ function ProjectSettings({ project }: { project: Project }) {
                   {repo.syncError && <span className="drift-note"> {translateServer(repo.syncError)}</span>}
                 </td>
                 <td className="cell-actions">
-                  <Button size="sm" variant="ghost" icon="trash" aria-label={t('Disconnect')} onClick={() => void attempt(() => api.del(`/api/m/github/repos/${repo.id}`)).then(() => code.reload())} />
+                  <AskButton
+                    size="sm"
+                    variant="ghost"
+                    icon="trash"
+                    aria-label={t('Disconnect')}
+                    question={{
+                      title: t('Disconnect {name}?', { name: repo.fullName }),
+                      body: t('Its branches, commits and pull requests disappear from this project and its issues. Nothing changes on GitHub.'),
+                      confirm: t('Disconnect'),
+                    }}
+                    onConfirm={async () => {
+                      await api.del(`/api/m/github/repos/${repo.id}`);
+                      void code.reload();
+                    }}
+                  />
                 </td>
               </tr>
             ))}
@@ -709,7 +723,7 @@ function GithubAccountCard() {
 
   useEffect(() => {
     if (window.location.search) {
-      window.history.replaceState(null, '', window.location.pathname);
+      navigate(window.location.pathname, { replace: true });
     }
   }, []);
 
@@ -793,7 +807,7 @@ function AppCard() {
 
   useEffect(() => {
     if (window.location.search) {
-      window.history.replaceState(null, '', window.location.pathname);
+      navigate(window.location.pathname, { replace: true });
     }
   }, []);
 
