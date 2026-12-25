@@ -19,6 +19,9 @@ import { ResultsTable, useProjects } from './results.tsx';
 
 const PAGE = 50;
 
+/** How many rows the last list was opened to: Back returns to a place among them. */
+let shown = { query: '', limit: PAGE };
+
 export function SearchView({ scoped }: { scoped?: boolean }) {
   const { boot, user, userById } = useSession();
   const path = usePath();
@@ -31,16 +34,28 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
   const [advanced, setAdvanced] = useState(params.get('q') !== null);
   const [chips, setChips] = useState<Chips>(startChips);
   const [words, setWords] = useState('');
-  const [limit, setLimit] = useState(PAGE);
+  const [limit, setLimit] = useState(() => (shown.query === initial ? shown.limit : PAGE));
   const [selected, setSelected] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [bulk, setBulk] = useState(false);
 
-  const result = useRemote(() => api.get<SearchResult>(`/api/search${toQuery({ q: ran, limit })}`), [ran, limit], changesIssues, ISSUES_PACE);
+  const result = useRemote(() => api.get<SearchResult>(`/api/search${toQuery({ q: ran, limit })}`), [ran], changesIssues, ISSUES_PACE);
   const fields = useRemote(() => api.get<QueryFieldInfo[]>('/api/search/fields'), []);
   const filters = useRemote(() => api.get<SavedFilter[]>('/api/filters'), []);
   const issues = result.data?.issues ?? [];
   const projects = useProjects(useMemo(() => Array.from(new Set(issues.map((issue) => issue.projectId))), [issues]));
+
+  // More rows are added under those on the screen. As a dependency the limit would clear the list first
+  // and leave the reader at its top.
+  useEffect(() => {
+    const more = limit > PAGE && (shown.query !== ran || shown.limit !== limit);
+    shown = { query: ran, limit };
+
+    if (more) {
+      void result.reload();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [limit]);
 
   // A link to this page with another query (a saved filter, the quick search) takes over.
   useEffect(() => {
@@ -99,7 +114,7 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
   const error = result.data?.error ?? null;
 
   return (
-    <div className="view">
+    <div className={selected.length > 0 ? 'view view-selecting' : 'view'}>
       <header className="view-head">
         <div>
           <h1>{scoped ? t('Issues') : t('Search')}</h1>
@@ -133,15 +148,18 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
         <>
           <div className="result-bar">
             <span className="muted">{countOf(result.data.total, 'issue', 'issues')}</span>
-            {selected.length > 0 && (
-              <>
-                <strong>{t('{count} selected', { count: selected.length })}</strong>
-                <Button size="sm" onClick={() => setBulk(true)}>
-                  {t('Change selected…')}
-                </Button>
-              </>
-            )}
           </div>
+          {selected.length > 0 && (
+            <div className="selection-bar" role="region" aria-label={t('Selected issues')}>
+              <strong>{t('{count} selected', { count: selected.length })}</strong>
+              <Button size="sm" variant="primary" onClick={() => setBulk(true)}>
+                {t('Change selected…')}
+              </Button>
+              <Button size="sm" variant="ghost" icon="x" onClick={() => setSelected([])}>
+                {t('Clear selection')}
+              </Button>
+            </div>
+          )}
           {issues.length === 0 && boot.projects.length === 0 && <NoProjects />}
           {issues.length === 0 && boot.projects.length > 0 && <Empty icon="search" title={t('No issues match')} />}
           {issues.length > 0 && (

@@ -363,7 +363,7 @@ export const pl: Record<string, string> = {
 
   // dashboard
   'Hello, {name}': 'Cześć, {name}',
-  'assigned to you': 'przypisanych do Ciebie',
+  'Show all {count}': 'Pokaż wszystkie ({count})',
   'No projects yet': 'Nie ma jeszcze projektów',
   'ends {when}': 'koniec {when}',
   'Nothing in progress. Pick something from below.': 'Nic w toku. Wybierz coś z listy poniżej.',
@@ -1572,6 +1572,7 @@ export const plPlurals: Record<string, [string, string, string]> = {
   issue: ['zadanie', 'zadania', 'zadań'],
   epic: ['epik', 'epiki', 'epików'],
   'open issue': ['otwarte zadanie', 'otwarte zadania', 'otwartych zadań'],
+  'open issue assigned to you': ['otwarte zadanie przypisane do Ciebie', 'otwarte zadania przypisane do Ciebie', 'otwartych zadań przypisanych do Ciebie'],
   page: ['strona', 'strony', 'stron'],
   commit: ['commit', 'commity', 'commitów'],
   day: ['dzień', 'dni', 'dni'],
