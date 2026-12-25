@@ -695,7 +695,8 @@ pub trait Module: Send + Sync + 'static {
         None
     }
 
-    /// Background work; called once the application is up.
+    /// Background work; called once: when the application is up, or when the module is switched on
+    /// after that. It asks itself whether the module is still on.
     fn start(&self, _app: &App) {}
 
     /// The process is asked to stop: the background work `start` began takes nothing new and

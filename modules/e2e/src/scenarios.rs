@@ -87,7 +87,7 @@ const UNCONFIRMED_BY_GITHUB: &str = "GitHub did not confirm it took this, but it
 /// How it says that GitHub took the pull request but did not say which (`files.rs`, `OPENED_UNSAID`):
 /// it is open.
 const OPENED_UNSAID: &str = "GitHub did not say which pull request it opened";
-const NO_REPOSITORY: &str = "Tests made from an exploration go to the project's repository as a pull request, and this project has none: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub";
+const NO_REPOSITORY: &str = "Tests made from an exploration go to the project's repository as a pull request, and this project has none: a project administrator sets it in Project settings → Tests, or connects one in Project settings → Code";
 /// How long after its job ended a pull request may still be `opening`: `deliver` asks GitHub a few
 /// times, each within the client's 20 seconds. One left `opening` longer was cut short.
 const OPENING_MINUTES: i64 = 15;

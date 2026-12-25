@@ -94,6 +94,7 @@ type Screens = () => Promise<{ default: WebModule }>;
 const SCREENS: Record<string, Screens> = {
   fields: () => import('../../modules/fields/web/index.tsx'),
   github: () => import('../../modules/github/web/index.tsx'),
+  gitlab: () => import('../../modules/gitlab/web/index.tsx'),
   wiki: () => import('../../modules/wiki/web/index.tsx'),
   confluence: () => import('../../modules/confluence/web/index.tsx'),
   jira: () => import('../../modules/jira/web/index.tsx'),

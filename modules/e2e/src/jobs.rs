@@ -262,7 +262,7 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     // the repository"). Everything else checks a repository out.
     if repo.is_none() && new.kind != E2eJobKind::Explore {
         return Err(ApiError::conflict(
-            "This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub",
+            "This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → Code",
         ));
     }
 

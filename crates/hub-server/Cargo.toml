@@ -15,7 +15,7 @@ path = "src/main.rs"
 # and the features of the modules it depends on. `cargo build --no-default-features` builds
 # the tracker alone; `--no-default-features --features github,wiki` picks modules.
 [features]
-default = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents", "automation", "fields"]
+default = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents", "automation", "fields", "gitlab"]
 github = ["dep:hub-mod-github"]
 wiki = ["dep:hub-mod-wiki"]
 confluence = ["dep:hub-mod-confluence", "wiki"]
@@ -26,6 +26,7 @@ e2e = ["dep:hub-mod-e2e"]
 agents = ["dep:hub-mod-agents"]
 automation = ["dep:hub-mod-automation"]
 fields = ["dep:hub-mod-fields"]
+gitlab = ["dep:hub-mod-gitlab", "github"]
 
 [dependencies]
 hub-core.workspace = true
@@ -40,6 +41,7 @@ hub-mod-e2e = { path = "../../modules/e2e", optional = true }
 hub-mod-agents = { path = "../../modules/agents", optional = true }
 hub-mod-automation = { path = "../../modules/automation", optional = true }
 hub-mod-fields = { path = "../../modules/fields", optional = true }
+hub-mod-gitlab = { path = "../../modules/gitlab", optional = true }
 axum.workspace = true
 chrono.workspace = true
 rayon.workspace = true
@@ -79,6 +81,10 @@ name = "fields"
 required-features = ["jira", "agents", "fields"]
 
 [[test]]
+name = "gitlab"
+required-features = ["gitlab"]
+
+[[test]]
 name = "schedule_agents"
 required-features = ["agents"]
 
@@ -108,7 +114,7 @@ required-features = ["jira", "automation"]
 
 [[test]]
 name = "org_export"
-required-features = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents", "automation", "fields"]
+required-features = ["github", "gitlab", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents", "automation", "fields"]
 
 [dev-dependencies]
 rusqlite.workspace = true
@@ -124,7 +130,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 
 [[test]]
 name = "private_addresses"
-required-features = ["github", "jira", "confluence", "agents"]
+required-features = ["github", "gitlab", "jira", "confluence", "agents"]
 
 [[test]]
 name = "operator_limits"

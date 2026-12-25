@@ -159,6 +159,9 @@ export const exact: Record<string, string> = {
   GitHub: 'GitHub',
   'Pull requests, branches and commits on issues; workflow rules driven by code; drift between status and code.':
     'Pull requesty, gałęzie i commity przy zadaniach; reguły workflow sterowane kodem; rozbieżności między statusem a kodem.',
+  GitLab: 'GitLab',
+  "Merge requests, branches and commits from GitLab, linked to issues and shown next to GitHub's.":
+    'Merge requesty, gałęzie i commity z GitLaba, połączone z zadaniami i pokazywane obok tych z GitHuba.',
   'Jira import': 'Import z Jiry',
   'Brings projects over from Jira with their issue keys, history, comments, sprints and versions.': 'Przenosi projekty z Jiry razem z kluczami zadań, historią, komentarzami, sprintami i wersjami.',
   Reports: 'Raporty',
@@ -715,6 +718,37 @@ export const exact: Record<string, string> = {
   'The signature does not match': 'Podpis się nie zgadza',
   'The payload is not JSON': 'Treść nie jest poprawnym JSON-em',
 
+  // ---- GitLab ----
+  'That does not look like a GitLab address, e.g. https://gitlab.com': 'To nie wygląda na adres GitLaba, np. https://gitlab.com',
+  'The GitLab address must start with https://': 'Adres GitLaba musi zaczynać się od https://',
+  'There is no GitLab at this address': 'Pod tym adresem nie ma GitLaba',
+  'Enter an access token from GitLab': 'Wpisz token dostępu z GitLaba',
+  'The token needs the scope read_api (or api) to read merge requests': 'Token musi mieć zakres read_api (albo api), aby odczytywać merge requesty',
+  'GitLab is not connected; an owner of the organization connects it in Settings → GitLab':
+    'GitLab nie jest połączony; łączy go właściciel organizacji w Ustawienia → GitLab',
+  'Projects of the GitLab at the current address are connected; disconnect them before you change the address':
+    'Podłączone są projekty z GitLaba pod obecnym adresem; odłącz je, zanim zmienisz adres',
+  'GitLab was connected anew meanwhile; try again': 'W tym czasie połączono GitLaba na nowo; spróbuj ponownie',
+  'The GitHub module shows merge requests too, and it is switched off in this project; switch it on first':
+    'Merge requesty pokazuje moduł GitHub, a jest w tym projekcie wyłączony; najpierw go włącz',
+  'GitLab rejected the token: it is wrong, expired or revoked': 'GitLab odrzucił token: jest błędny, wygasł albo został unieważniony',
+  'GitLab does not let the token read this; it needs the scope read_api and at least the role Reporter in the project':
+    'GitLab nie pozwala tokenowi tego odczytać; potrzebny jest zakres read_api i co najmniej rola Reporter w projekcie',
+  "GitLab does not have this project, or does not show it to the token's account": 'GitLab nie ma tego projektu albo nie pokazuje go kontu, do którego należy token',
+  'GitLab sent the request on to another address, and team-hub does not follow it with the token; check the GitLab address':
+    'GitLab przekierował żądanie pod inny adres, a team-hub nie idzie tam z tokenem; sprawdź adres GitLaba',
+  "GitLab's list goes on at another address, and team-hub does not follow it with the token; check the GitLab address":
+    'Dalszy ciąg listy z GitLaba jest pod innym adresem, a team-hub nie idzie tam z tokenem; sprawdź adres GitLaba',
+  'GitLab sent an answer team-hub cannot read; check the GitLab address': 'GitLab przysłał odpowiedź, której team-hub nie potrafi odczytać; sprawdź adres GitLaba',
+  'GitLab sent more than team-hub reads at once, so nothing was read; check the GitLab address':
+    'GitLab przysłał więcej, niż team-hub odczytuje za jednym razem, więc nic nie odczytano; sprawdź adres GitLaba',
+  'GitLab answers too slowly, so nothing was read; team-hub tries again later':
+    'GitLab odpowiada zbyt wolno, więc nic nie odczytano; team-hub spróbuje ponownie później',
+  'GitLab is being read for somebody right now; try again in a moment': 'Ktoś właśnie odczytuje dane z GitLaba; spróbuj za chwilę',
+  'GitLab is asked too often now and wants team-hub to wait; try again later': 'GitLab dostaje teraz za dużo zapytań i każe team-hubowi czekać; spróbuj później',
+  'GitLab was switched off or disconnected meanwhile, so nothing was read': 'W tym czasie GitLab wyłączono albo odłączono, więc nic nie odczytano',
+  'This repository is being read right now; try again in a moment': 'To repozytorium jest właśnie odczytywane; spróbuj za chwilę',
+
   // ---- Atlassian Cloud: the instance's OAuth app and an organization's connection ----
   "That is not a client id: copy it from the app's settings in Atlassian's developer console":
     'To nie jest identyfikator klienta: skopiuj go z ustawień aplikacji w konsoli deweloperskiej Atlassiana',
@@ -839,8 +873,8 @@ export const exact: Record<string, string> = {
   Job: 'uruchomienie testów',
   Result: 'wynik testu',
   Artifact: 'plik przebiegu',
-  'This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub':
-    'Ten projekt nie ma repozytorium do testowania: administrator projektu ustawia je w Ustawienia projektu → Testy albo podłącza w Ustawienia projektu → GitHub',
+  'This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → Code':
+    'Ten projekt nie ma repozytorium do testowania: administrator projektu ustawia je w Ustawienia projektu → Testy albo podłącza w Ustawienia projektu → Kod',
   'The filter must be one line: test files, or a --grep pattern': 'Filtr musi mieścić się w jednym wierszu: pliki testów albo wzorzec --grep',
   'Only the runner that claimed this job can write to it': 'Do tego uruchomienia może pisać tylko runner, który je podjął',
   '"runnerId" is required: a name that stays the same for this runner': 'Pole "runnerId" jest wymagane: nazwa, która dla tego runnera się nie zmienia',
@@ -1002,8 +1036,8 @@ export const exact: Record<string, string> = {
     'Ten runner pochodzi ze starszej aplikacji desktopowej albo starszego runnera: nie przetestuje tego projektu bez zestawu e2e w repozytorium. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
   "team-hub's own suite goes into the folder its job was handed, and the runner named another":
     'Własny zestaw team-hub trafia do folderu wskazanego w zadaniu, a runner podał inny',
-  "Tests made from an exploration go to the project's repository as a pull request, and this project has none: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub":
-    'Testy z eksploracji trafiają do repozytorium projektu jako pull request, a ten projekt go nie ma: administrator projektu ustawia je w Ustawienia projektu → Testy albo podłącza w Ustawienia projektu → GitHub',
+  "Tests made from an exploration go to the project's repository as a pull request, and this project has none: a project administrator sets it in Project settings → Tests, or connects one in Project settings → Code":
+    'Testy z eksploracji trafiają do repozytorium projektu jako pull request, a ten projekt go nie ma: administrator projektu ustawia je w Ustawienia projektu → Testy albo podłącza w Ustawienia projektu → Kod',
   'This job was made from an exploration that has since been deleted': 'To zadanie powstało z eksploracji, która została już usunięta',
   'Only a job that verifies tests made from an exploration sends their report here': 'Tutaj raport wysyła tylko zadanie, które sprawdza testy z eksploracji',
   'The suite of the tests is a folder of the repository that is not hidden': 'Zestaw testów to folder repozytorium, który nie jest ukryty',
@@ -1494,6 +1528,8 @@ export const patterns: Record<string, string> = {
   'Jira sent an answer that is not JSON ({error}); check the address': 'Jira przysłała odpowiedź, która nie jest JSON-em ({error}); sprawdź adres',
   'Jira answered: {message}': 'Jira odpowiedziała: {t:message}',
   'Jira answered with status {status}': 'Jira odpowiedziała kodem {status}',
+  'Could not reach GitLab: {error}': 'Nie udało się połączyć z GitLabem: {error}',
+  'GitLab answered with status {status}': 'GitLab odpowiedział kodem {status}',
   'Jira kept answering with status {status}; try again later': 'Jira wciąż odpowiadała kodem {status}; spróbuj ponownie później',
   '"{projectKey}" cannot be a project key here (2 to 10 letters and digits, starting with a letter), and issue keys must stay as they are':
     '„{projectKey}” nie może być tutaj kluczem projektu (od 2 do 10 liter i cyfr, zaczyna się od litery), a klucze zadań muszą pozostać bez zmian',
