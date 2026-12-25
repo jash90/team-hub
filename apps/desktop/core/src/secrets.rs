@@ -17,6 +17,9 @@ pub const TOKEN_ID_ENTRY: &str = "api-token-id";
 pub const CACHE_KEY_ENTRY: &str = "cache-key";
 /// For machines without a keychain (CI, a container): the token for this process only.
 pub const TOKEN_VARIABLE: &str = "TEAM_HUB_TOKEN";
+/// What a shared runner's own credential starts with (docs/runners.md); a person's API token
+/// starts with `th_`.
+const RUNNER_CREDENTIAL_PREFIX: &str = "thr_";
 
 const SERVICE: &str = "team-hub-desktop";
 const NONCE_LENGTH: usize = 12;
@@ -33,6 +36,11 @@ impl Secret {
 
     pub fn expose(&self) -> &str {
         &self.0
+    }
+
+    /// Whether this signs in a shared runner as itself, and not a person.
+    pub fn is_runner_credential(&self) -> bool {
+        self.0.starts_with(RUNNER_CREDENTIAL_PREFIX)
     }
 }
 

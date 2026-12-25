@@ -303,8 +303,8 @@ on again; what was not sent waits, and a new issue still gets its key from Jira.
 from Jira is read in the name of another owner who imported it or connected the organization to
 Atlassian, and not at all while there is none. Its Jira settings say why in either case. A request of the
 person to join an organization is withdrawn. Restored, the person signs in again, their tokens, apps and
-runners work, and what waited goes on. A password changed in the profile leaves the tokens and apps as
-they are; one set through a link ("Forgot your password?", "Send password link",
+runners work, and what waited goes on. A password changed in the profile leaves the tokens, apps and
+runners' credentials as they are; one set through a link ("Forgot your password?", "Send password link",
 `team-hub reset-password`) ends them, which is what an account somebody else got into needs once it is
 restored.
 

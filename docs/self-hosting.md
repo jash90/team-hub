@@ -335,8 +335,8 @@ tar --exclude=./backup --exclude=./secret.key --exclude=./runner.env -cf backup/
 All of it works while people do. When a file comes or goes meanwhile, `tar` says so and ends with 1. That is no
 failure: the copy of the database, made before, does not know the new file, and a deleted one is only missing.
 The last line takes what is in this folder: `.env`, `Caddyfile` and what you added, the private key of your
-company's certificate too. It leaves out `runner.env`: the token of [a runner](#a-runner) is an
-administrator's, and quickly made again.
+company's certificate too. It leaves out `runner.env`: what [a runner](#a-runner) signs in with is
+quickly made again.
 
 Put these lines into a script that starts with `set -e` and a `cd` to this folder, have `cron` run it every
 night, and send the folder `backup` to another machine with the tool you use for that. After the line that
@@ -377,7 +377,7 @@ On a new machine, or after the volume is gone. When it is only to try it out, an
 
    If you kept `.env` apart because the key is in it, put it back here too. There is no `secret.key` then: leave
    out the line with it below.
-2. If `.env` has the line `COMPOSE_PROFILES=runner`, delete it: the runner's token is not in the backup. Once
+2. If `.env` has the line `COMPOSE_PROFILES=runner`, delete it: what the runner signs in with is not in the backup. Once
    the server works, make a new one in place of the old, and do steps 2 and 3 of [a runner](#a-runner) again.
 3. Make the containers without starting them, fill the volume, and start:
 
@@ -424,7 +424,8 @@ start:
    open again.
 4. **Ask the owners** of organizations to look through their people: whoever was removed since is back. An
    organization they deleted since is back too.
-5. **Ask everybody** to look at Settings → API tokens: what they revoked since works again. Whoever changed a
+5. **Ask everybody** to look at Settings → API tokens, and owners at the credentials on the Runners page:
+   what they revoked since works again. Whoever changed a
    leaked password has the leaked one again, so send them a link for a new one.
 6. **Connect to Atlassian again** where Settings → Atlassian says so.
 
@@ -454,15 +455,15 @@ Refining, summarising and triage run in the server. Agents that change code, and
 [runner](runners.md). The first one is the desktop app on somebody's computer, which needs nothing here. A
 runner that works for everybody, day and night, is a third container of this file:
 
-1. Make an account for it alone, make it an instance administrator (Settings → Organization), sign in as it
-   and make an API token in Settings → API tokens. It has to be an administrator's: such a runner is handed
-   the model key of whoever asks for a run, so the server gives it to nobody else
-   ([who can run what](runners.md#who-can-run-what)). It works for the organization the token was made in.
-2. Write the token into `runner.env` beside `compose.yml`, with any other
+1. On the Runners page make a credential for it, as an owner of the organization, and let it take agent runs,
+   which only the instance's administrator can: such a runner is handed the model key of whoever asks for a
+   run. It works for that organization alone and in nobody's name
+   ([what a credential does](runners.md#a-shared-runners-own-credential)).
+2. Write the credential into `runner.env` beside `compose.yml`, with any other
    [setting of the runner](cloud-runner.md#configuration-environment):
 
    ```
-   TEAM_HUB_TOKEN=th_…
+   TEAM_HUB_TOKEN=thr_…
    ```
 
    ```bash
@@ -478,7 +479,11 @@ runner that works for everybody, day and night, is a third container of this fil
    a shell, and it takes no Codex runs: [both need a sandbox](cloud-runner.md#engines) that Docker does not allow
    by default.
 
-It runs the code of your repositories, so it belongs on a machine you trust with that, and with the token.
+A runner that signs in with an administrator's API token goes on working. To give it a credential, update it
+first and switch it while it carries out nothing: it becomes a new runner
+([the steps](runners.md#a-shared-runners-own-credential)).
+
+It runs the code of your repositories, so it belongs on a machine you trust with that, and with the credential.
 That need not be this one: [a runner elsewhere](../apps/runner/README.md#anywhere-else) does the same.
 
 A `compose.yml` with `build:` under `runner` is from before the image was published, and builds the runner on

@@ -178,6 +178,11 @@ pub struct HubState {
     pub sessions: i64,
     /// The User-Agent of every `GET /api/bootstrap`, in order.
     pub user_agents: Vec<String>,
+    /// What `GET /api/runner` says of a runner that signs in with a credential of its own; null:
+    /// a server from before those, which answers 404.
+    pub signed_runner: Value,
+    /// How often it was asked.
+    pub signed_runner_asked: usize,
     pub(crate) next_id: i64,
     pub(crate) live: broadcast::Sender<String>,
 }
@@ -502,6 +507,22 @@ async fn bootstrap(State(state): Shared, headers: HeaderMap) -> Response {
         new_org_quota_bytes: None,
     })
     .into_response()
+}
+
+async fn signed_runner(State(state): Shared, headers: HeaderMap) -> Response {
+    let mut state = lock(&state);
+
+    state.signed_runner_asked += 1;
+
+    if state.signed_runner.is_null() {
+        return error(StatusCode::NOT_FOUND, "No such endpoint");
+    }
+
+    if let Err(refused) = state.authorised(&headers) {
+        return *refused;
+    }
+
+    Json(state.signed_runner.clone()).into_response()
 }
 
 async fn start_pairing(State(state): Shared, Json(body): Json<Value>) -> Response {
@@ -1196,6 +1217,8 @@ impl FakeHub {
             made_tokens: Vec::new(),
             sessions: 0,
             user_agents: Vec::new(),
+            signed_runner: Value::Null,
+            signed_runner_asked: 0,
             next_id: 100,
             live,
         }));
@@ -1217,6 +1240,7 @@ impl FakeHub {
             .route("/proposals/{id}/result", post(cloud::report_result));
         let api = Router::new()
             .route("/bootstrap", get(bootstrap))
+            .route("/runner", get(signed_runner))
             .route("/desktop/pairings", post(start_pairing))
             .route("/desktop/pairings/{id}/token", post(claim_pairing))
             .route("/me/tokens/{id}", axum::routing::delete(revoke_token))

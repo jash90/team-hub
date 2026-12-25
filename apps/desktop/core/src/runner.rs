@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use tokio::sync::watch;
 
+use crate::api::SignedRunner;
 use crate::app::{Desktop, OpenOptions};
 use crate::claude_code;
 use crate::error::CoreResult;
@@ -105,14 +106,19 @@ pub async fn attended(desktop: &Desktop, once: bool) -> CoreResult<()> {
     Ok(())
 }
 
-/// A runner that lacks its address or its token stays up and says so, instead of ending and
-/// being started again in a loop by whatever runs it.
+/// A runner that lacks its address or its token, or whose settings contradict each other, stays
+/// up and says so, instead of ending and being started again in a loop by whatever runs it.
 async fn wait_unconfigured(env: &RunnerEnv) {
-    loop {
-        say(&format!(
+    let line = match &env.contradiction {
+        Some(contradiction) => format!("Not started: {contradiction}."),
+        None => format!(
             "Not configured: set {}. The runner does nothing until then (docs/cloud-runner.md lists every variable).",
             env.missing().join(" and ")
-        ));
+        ),
+    };
+
+    loop {
+        say(&line);
 
         tokio::select! {
             () = asked_to_stop() => return,
@@ -121,13 +127,29 @@ async fn wait_unconfigured(env: &RunnerEnv) {
     }
 }
 
-fn status_line(desktop: &Desktop) -> String {
-    let status = desktop.core().status();
+/// What a runner with a credential of its own is there for, for its log.
+fn signed_in_line(url: &str, runner: &SignedRunner, test_jobs: bool) -> String {
+    let work = match (test_jobs, runner.agent_runs) {
+        (true, true) => "It takes test jobs and agent runs.",
+        (false, true) => "It takes agent runs.",
+        (true, false) => "It takes test jobs alone: for agent runs the instance's administrator changes the credential on the Runners page.",
+        (false, false) => {
+            "It takes nothing: the credential is for test jobs alone, and RUNNER_TEST_JOBS=0 leaves those out. Remove RUNNER_TEST_JOBS, or have the instance's administrator let the credential take agent runs (Runners page)."
+        }
+    };
 
-    match (&status.user, status.online, status.error.or(status.runner.error)) {
-        (_, _, Some(error)) => format!("Server: {error}"),
-        (Some(user), true, None) => format!("Connected to {} as {}.", status.server_url.unwrap_or_default(), user.name),
-        (_, _, None) => format!("{} cannot be reached; trying again.", status.server_url.unwrap_or_default()),
+    format!("Connected to {url} as runner {} of {}. {work}", runner.id, runner.organization.name)
+}
+
+fn status_line(desktop: &Desktop, test_jobs: bool) -> String {
+    let status = desktop.core().status();
+    let url = status.server_url.unwrap_or_default();
+
+    match (&status.user, status.online, status.error.or(status.runner.error), desktop.core().signed_runner()) {
+        (_, _, Some(error), _) => format!("Server: {error}"),
+        (_, true, None, Some(runner)) => signed_in_line(&url, &runner, test_jobs),
+        (Some(user), true, None, None) => format!("Connected to {url} as {}.", user.name),
+        (_, _, None, _) => format!("{url} cannot be reached; trying again."),
     }
 }
 
@@ -159,9 +181,14 @@ pub async fn headless(env: &RunnerEnv, adjust: impl FnOnce(&mut OpenOptions, &mu
     let desktop = Desktop::open(options)?;
     let _ = desktop.run(|core| Ok(core.reconnect())).await;
     let status = desktop.core().status();
-    let mut last_status = status_line(&desktop);
+    let mut last_status = status_line(&desktop, env.test_jobs);
 
-    say(&format!("Runner \"{}\" ({}), data in {}.", status.runner.name, status.runner.id, env.data_dir.display()));
+    match status.runner.id.as_str() {
+        // It has a credential, and the server has not said which runner that is.
+        "" => say(&format!("Runner \"{}\", data in {}.", status.runner.name, env.data_dir.display())),
+        id => say(&format!("Runner \"{}\" ({id}), data in {}.", status.runner.name, env.data_dir.display())),
+    }
+
     say(&last_status);
     say(match (status.sandbox, env.allow_shell) {
         (SandboxState::Available, _) => "Agent threads get a shell inside the operating system's sandbox.",
@@ -199,18 +226,24 @@ pub async fn headless(env: &RunnerEnv, adjust: impl FnOnce(&mut OpenOptions, &mu
             event = events.recv() => match event {
                 Ok(AppEvent::ThreadEvent { thread_id, event }) if matches!(event.kind, EventKind::Status | EventKind::Error | EventKind::Question) => {
                     say(&format!("#{thread_id} {}", line_of(&event).trim_start()));
+                    continue;
                 }
-                Ok(AppEvent::Notify { title, .. }) => say(&title),
-                _ => {}
+                Ok(AppEvent::Notify { title, .. }) => {
+                    say(&title);
+                    continue;
+                }
+                // What a credential may do changes while the runner works: said when it happens.
+                Ok(AppEvent::Connection { .. }) if env.signs_in_as_itself() => {}
+                _ => continue,
             },
-            () = tokio::time::sleep(STATUS_EVERY) => {
-                let now = status_line(&desktop);
+            () = tokio::time::sleep(STATUS_EVERY) => {}
+        }
 
-                if now != last_status {
-                    say(&now);
-                    last_status = now;
-                }
-            }
+        let now = status_line(&desktop, env.test_jobs);
+
+        if now != last_status {
+            say(&now);
+            last_status = now;
         }
     }
 

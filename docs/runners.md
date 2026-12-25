@@ -2,8 +2,8 @@
 
 Two kinds of work need a repository on disk: **agent runs** that work in code
 (`docs/agent-runs.md`) and **test jobs** (`docs/e2e-jobs.md`). The server never does either.
-A **runner** does: a machine that has signed in with somebody's API token, holds the
-repositories, and asks the server for work.
+A **runner** does: a machine that has signed in with somebody's API token, or, when it is
+shared, with a credential of its own, holds the repositories, and asks the server for work.
 
 | Runner | What it is | `interactive` | Whose resources |
 |---|---|---|---|
@@ -20,13 +20,13 @@ The Runners page guides each person to what they can run (TEAM-172, `web/src/run
 the desktop app first, then a container, which differs for the instance's administrator, an owner
 of the organization and a member.
 
-| Runner | Whose API token | Agent runs it takes | Test jobs it takes | Model key of agent runs |
+| Runner | Signs in with | Agent runs it takes | Test jobs it takes | Model key of agent runs |
 |---|---|---|---|---|
-| The desktop app | anybody's | its person's, and anybody's marked as shared, in projects it has a clone of | those sent to it by name; the queue's once its person turns that on | none: its person's own sign-in to Claude or Codex |
-| A container with `RUNNER_SHARED=0` and `ANTHROPIC_API_KEY` | anybody's | its person's, and anybody's sent to it by name or marked as shared; Claude Code with Anthropic alone | any not sent to another runner, in projects its person can edit (an owner's: every project), except those on somebody's own sign-in | the container's, for everybody's |
-| The same without `ANTHROPIC_API_KEY` | anybody's | none | the same | |
-| A shared container | an owner of the organization | none (403) | anybody's, as above | |
-| A shared container | the instance's administrator | anybody's whose requester stored the key of the run's provider | anybody's, as above | the requester's (Settings → My keys) |
+| The desktop app | anybody's API token | its person's, and anybody's marked as shared, in projects it has a clone of | those sent to it by name; the queue's once its person turns that on | none: its person's own sign-in to Claude or Codex |
+| A container with `RUNNER_SHARED=0` and `ANTHROPIC_API_KEY` | anybody's API token | its person's, and anybody's sent to it by name or marked as shared; Claude Code with Anthropic alone | any not sent to another runner, in projects its person can edit (an owner's: every project), except those on somebody's own sign-in | the container's, for everybody's |
+| The same without `ANTHROPIC_API_KEY` | anybody's API token | none | the same | |
+| A shared container | a credential of its own (below), or the API token of an owner of the organization | none (403) | anybody's, as above | |
+| A shared container | a credential the instance's administrator lets take agent runs, or that administrator's API token | anybody's whose requester stored the key of the run's provider | anybody's, as above | the requester's (Settings → My keys) |
 
 - An organization on somebody else's instance therefore runs a container of its own with
   `RUNNER_SHARED=0`. That one never sees a personal key, but its queue is not everybody's: a run of
@@ -128,14 +128,15 @@ app".
 are online, of the organization you are signed in to. Modules contribute what they know
 (`Module::runners`); the core merges by id.
 
-**A runner works for one organization:** the one of the API token it signs in with. It is
+**A runner works for one organization:** the one of the token it signs in with. It is
 listed, can be named in `onRunner`, and counts as able to list a project's tests only in that
 organization; elsewhere, naming it in `onRunner` answers like naming a runner that never
 connected. Its claims are offered work in that organization's projects only. **A runner id is
 its organization's** (TEAM-62): two organizations may each have a runner called `ci`, and one
 machine that signs in with a token of each is a runner in each, under the same id. Within one
 organization an id belongs to the person whose token used it first; anybody else using it there
-is refused (409). Runners that were connected before keep their ids, in the organization they
+is refused (409). A runner with a credential of its own is given its id by the server, which nobody
+else's token may use, and refused any other (409). Runners that were connected before keep their ids, in the organization they
 last worked for, and need no new version. When a person leaves an organization or is removed
 from it, their runners there go with their membership (and their API tokens there with it);
 their runners elsewhere stay. A
@@ -144,7 +145,8 @@ organization on somebody else's instance).
 
 ```ts
 type Runner = {
-  id: string; name: string; userId: number;
+  id: string; name: string;
+  userId: number | null;        // whose it is; null for one with a credential of its own
   interactive: boolean;         // somebody's computer (true) or a service (false)
   shared: boolean;              // a service that works for everyone, with each person's own keys
   online: boolean; lastSeenAt: string; version: string | null;
@@ -332,18 +334,20 @@ is the owner's own run once they unlinked their account.
 /api/m/github/issues/{key}/pull-request` with the run's `runId`) are opened in the name of
 the person who requested the run when their GitHub account is linked: the server uses their
 user token, which stays on the server. Without a linked account, or without `runId`, the
-App's installation token opens it.
+App's installation token opens it. A runner with a credential of its own opens one only for
+a run it holds, and always as the App.
 
 **A shared runner** is one that says `shared: true` when it announces itself (heartbeat,
 and the test-job claim) and is not `interactive`. Who may run one depends on what its work
 hands it:
 
-- **Test jobs:** a token of an owner of the runner's organization, or of the instance's
-  administrator. A test job hands the runner the project's secrets, the logins and passwords of
+- **Test jobs:** a credential of its own (below), or a token of an owner of the runner's
+  organization or of the instance's administrator. A test job hands the runner the project's secrets, the logins and passwords of
   its test accounts (as `E2E_USER_<NAME>_USERNAME`/`_PASSWORD`, TEAM-89) and an installation token
   of the organization's GitHub App, which its owners hold anyway, and nobody's own key. It is
   checked on every claim, so a runner stops being shared once its person stops owning.
-- **Agent runs:** only the instance's administrator's token (`user.role`), not an owner's. An
+- **Agent runs:** a credential the instance's administrator lets take them, or that
+  administrator's own token (`user.role`), not an owner's. An
   agent run hands the runner the requester's own model key for the run's provider, which a person keeps on
   their account for every organization they are in, and the model's address is the runner's to
   choose: an owner's shared runner could collect the keys of everybody in the organization.
@@ -396,9 +400,45 @@ word to `RunnerWork.what`: an older runner still takes every other exploration, 
 for an updated one. Such a job may take longer than the project's `timeoutMinutes`: its runner stops
 it at the exploration's time limit in whole minutes and 15 more, when that is longer.
 
-Not built: a runner identity of its own. A shared runner signs in with a person's API token
-(an owner's for test jobs only, the instance administrator's for agent runs too), so that token
-should be one made for it and for nothing else.
+## A shared runner's own credential
+
+A shared runner signs in with a credential of its own (TEAM-221): `thr_…` in its `TEAM_HUB_TOKEN`,
+so nobody makes an account for it or hands it a person's API token. An owner of the organization
+makes it on the Runners page, in a signed-in browser session. It is shown once, and only its hash
+is stored. API tokens (`th_…`) go on working as before, and a runner of somebody's own has only them.
+
+- **It works for one organization and in nobody's name.** It reaches every project there, on the
+  routes a runner needs and no others (401, as for an unknown token), and changes only the runs and
+  jobs it holds. The server's MCP endpoint offers its agents the tools that read. Git access and pull
+  requests go through the GitHub App, also for work asked for by whoever made the credential.
+- **For test jobs alone, until the instance's administrator lets it take agent runs too**, because a
+  run hands the runner its requester's own model key. One for test jobs alone is never handed a
+  person's key; the organization's own it is, with an exploration, as an owner's shared runner is (above).
+- **`GET /api/runner` says who it is**: `{ id, name, agentRuns, organization: { id, name } }`. The
+  runner asks at every start and every half minute, goes by the id in the answer and keeps it in
+  memory only; the id on its volume waits for a person's token. So what the credential may do changes
+  while the runner works, without a restart.
+- **It gets no live stream**, which is a person's: it looks for work every few seconds.
+- **It works while whoever made it is an active owner.** From the next request on it is refused when
+  they no longer are, when they set a new password through a link, when it is revoked, and when the
+  organization is suspended or waits for its deletion. The runner then says so once in its log, stops
+  its threads and its test job without sending a result, forgets the keys it was handed, and asks again
+  every half minute. A run it held goes back to the queue after ten minutes, a job it held fails, and
+  what was sent to it by name waits until somebody cancels it. When only agent runs are taken back, it
+  stops those threads and goes on with test jobs.
+
+**Switching a runner that signs in with an API token.** It becomes a new runner, so do it while it
+carries out nothing:
+
+1. Update the server, then the runner. An older runner is refused with a credential, and an older
+   server does not know them: the runner's log then says to update the server.
+2. Make the credential, and let it take agent runs if the runner took them.
+3. Set `TEAM_HUB_TOKEN` to it, remove `RUNNER_SHARED` if it is there, and start the runner again on the
+   same volume. Its clones stay; its id is new.
+4. Send again what was sent to the old one by name, after cancelling it, and choose the new one in the
+   scheduled tasks that name the old. A run it was still working on goes back to the queue after ten
+   minutes.
+5. Revoke the API token, and remove the account if it was made for the runner alone.
 
 ## What the desktop app does with this
 

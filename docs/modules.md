@@ -60,7 +60,7 @@ interface fetches the screens of those only, so one built `web/dist` serves any 
 | Need | Use |
 |---|---|
 | Tables | `fn migrations()`: SQL strings, applied once each, in order. Prefix tables with the module id. Only ever append. |
-| Routes for signed-in people | `fn routes() -> Router<App>`, mounted at `/api/m/<id>`. Take `AuthUser` as an extractor. |
+| Routes for signed-in people | `fn routes() -> Router<App>`, mounted at `/api/m/<id>`. Take `AuthUser` as an extractor. A route a shared runner calls with a credential of its own (`docs/runners.md`) takes `RunnerOrMember` instead, says itself what of the organization that runner reaches there, and is listed in `crates/hub-server/tests/runner_routes.rs`; every other one answers 401 to it. |
 | Routes other systems call | `fn hooks()`, mounted at `/hooks/<id>`. The module authenticates the caller (signature, token). |
 | Reacting to changes | `fn on_event(&App, &Event)`, called after the transaction committed. |
 | A project being deleted | `fn project_deleting(&Tx, project_id)`, in its transaction. Rows with a foreign key to the project go by themselves; this is for the rest, or to refuse. |

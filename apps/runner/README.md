@@ -26,10 +26,10 @@ The ones a deployment usually sets:
 | Variable | Meaning |
 |---|---|
 | `TEAM_HUB_URL` | The server: its private address (`http://team-hub.railway.internal:8080`) or the public one |
-| `TEAM_HUB_TOKEN` | An API token the runner signs in with (team-hub → Settings → API tokens), made for the runner alone. For a shared runner that takes agent runs: the instance administrator's |
+| `TEAM_HUB_TOKEN` | What the runner signs in with. A shared one: a credential of its own (`thr_…`, team-hub → Runners). Somebody's own: their API token (`th_…`, team-hub → Settings → API tokens), made for the runner alone |
 | `RUNNER_NAME` | Shown on runs, jobs and the Runners list; default `Cloud runner` |
 | `RUNNER_ENGINES` | The agent engines it announces, comma-separated (`claude-code`, `codex`); default: every one it can run here (below) |
-| `RUNNER_SHARED` | `1`: the team's runner (below); the default when no model key is set. `0`: somebody's own, the only one that takes agent runs without an administrator's token |
+| `RUNNER_SHARED` | `1`: the team's runner (below); the default when no model key is set, and with a credential always. `0`: somebody's own, the only one that takes agent runs without the instance's administrator |
 | `ANTHROPIC_API_KEY` | Only for a runner that is not shared (`RUNNER_SHARED=0`): its own model key |
 
 A runner needs only `TEAM_HUB_URL`, `TEAM_HUB_TOKEN` and a volume at `/data`. It has no GitHub token of its
@@ -39,7 +39,7 @@ any more: one left in the environment is removed from it all the same, and the l
 remove it.
 
 With `TEAM_HUB_URL` or `TEAM_HUB_TOKEN` missing the runner stays up, says once a minute what
-is missing and does nothing else. A value it cannot use (a number that is not one, a kind it
+is missing and does nothing else; a credential beside `RUNNER_SHARED=0` is said the same way. A value it cannot use (a number that is not one, a kind it
 does not carry out) is replaced by the default and named in the log.
 
 ## Engines
@@ -67,9 +67,15 @@ runner kind). It uses them for that work only: the model key in the environment 
 helper process, the token for that work's git commands. It writes neither to disk; they are
 dropped when the work is over.
 
-- The server gives a shared runner agent runs only with the token of the **instance's
-  administrator**. With another one it answers 403; the runner says so in its log and asks again
-  with each heartbeat. With the token of an owner of the organization it still takes test jobs.
+- It signs in with **a credential of its own**, which an owner of the organization makes on the Runners
+  page. With it the runner works in nobody's name, in every project of that organization. It takes
+  test jobs, and agent runs once the **instance's administrator** lets the credential take them. When it
+  is revoked the runner says so and stops what it is doing
+  ([`docs/runners.md`](../../docs/runners.md) → A shared runner's own credential).
+- An API token still works: the administrator's for both kinds of work, an owner's for test jobs alone
+  (agent runs answer 403; the runner says so in its log and asks again with each heartbeat). To give such
+  a runner a credential, update it first and switch it while it carries out nothing, as it becomes a new
+  runner: [the steps](../../docs/runners.md#a-shared-runners-own-credential).
 - Clones are shared between people. Before each use the runner fetches with the token that
   came with the work, and when that token cannot read the repository the work fails with the
   reason; an older clone is not used instead. The thread's working tree is made after one more
@@ -85,7 +91,8 @@ dropped when the work is over.
 - When the runner restarts, the keys it held are gone. A run it was working on fails with
   "the runner restarted and no longer holds your keys; start the run again".
 - Two runners side by side are two services, each with a volume and a `RUNNER_NAME` of its
-  own ("Cloud runner 1", "Cloud runner 2"). A runner's id is made once and kept on its volume.
+  own ("Cloud runner 1", "Cloud runner 2"). A runner's id is made once and kept on its volume; one
+  with a credential has the id the server gave that credential, so each needs its own.
 
 **Not shared** (`RUNNER_SHARED=0`, or `ANTHROPIC_API_KEY` set): the runner is its owner's,
 takes their runs and those marked as shared, and uses `ANTHROPIC_API_KEY` from its
@@ -107,26 +114,26 @@ asks team-hub for a new git token for each.
    again, and forgets the threads it was working on.
 4. Service → **Variables**: `TEAM_HUB_URL=http://${{team-hub.RAILWAY_PRIVATE_DOMAIN}}:8080`
    (the server's service name in place of `team-hub`; the port is the one the server listens
-   on) and `TEAM_HUB_TOKEN` (an administrator's, for a shared runner), plus `RUNNER_NAME` and
+   on) and `TEAM_HUB_TOKEN` (for a shared runner a credential from the Runners page), plus `RUNNER_NAME` and
    whatever else from the table in `docs/cloud-runner.md`. `ANTHROPIC_API_KEY` only for a runner that is not shared;
    no `GITHUB_TOKEN`.
    Private networking keeps the traffic inside the project; the public address works too.
 5. No domain and no port: the runner listens on nothing. One replica: two would share
    nothing and each be a runner of its own, which is fine, but each then needs its own volume.
 
-The token is a person's: the runner sees and may edit what that person may. Make an account
-for the runner alone (an administrator, for a shared one) and a token for nothing else. For
+An API token is a person's: a runner with one sees and may edit what that person may, so make one
+for the runner and for nothing else. A credential is nobody's. For
 GitHub nothing goes in the runner's environment: the instance's GitHub App has to reach the
 repositories and they have to be connected to their projects (Settings → GitHub). Pull
 requests are opened by the server, in the name of the person who requested the run when
-their GitHub account is linked, and through the App otherwise.
+their GitHub account is linked, and through the App otherwise and always for a runner with a credential.
 
 ## For one organization on somebody else's instance
 
 A runner works for the organization of its token and for no other (`docs/runners.md` → The
-list), and only the instance's administrator can run a shared one that takes agent runs. An
+list), and only the instance's administrator lets a shared one take agent runs. An
 organization on an instance that somebody else administers therefore runs a container of its own,
-not shared, with its own model key. Nothing of it is shared with another organization's. The
+not shared, with its own model key. For test jobs alone a shared one will do (step 4). Nothing of it is shared with another organization's. The
 Runners page shows the same steps, with the server's address filled in.
 
 1. **An API token** of an owner of the organization, made for the runner alone (Settings → API
@@ -147,6 +154,14 @@ Runners page shows the same steps, with the server's address filled in.
    TEAM_HUB_TOKEN=th_…
    RUNNER_SHARED=0
    ANTHROPIC_API_KEY=sk-ant-…
+   ```
+
+   For test jobs alone, a shared runner works in nobody's name. An owner makes a credential for it on the
+   Runners page, step 1 falls away and so does the linked account of step 2, and the file is:
+
+   ```
+   TEAM_HUB_URL=https://hub.example.com
+   TEAM_HUB_TOKEN=thr_…
    ```
 
    The file keeps the token and the key out of the shell's history. Whoever may use Docker on
@@ -195,8 +210,8 @@ server gives them to another runner if it stays away for ten minutes).
 ```bash
 (cd apps/desktop/sidecar && npm ci --omit=dev)
 cargo build --release -p hub-desktop-core --bin hub-runner
-TEAM_HUB_URL=http://localhost:8080 TEAM_HUB_TOKEN=th_… \
-RUNNER_DATA_DIR=$HOME/.team-hub-runner target/release/hub-runner        # shared; or with a model key of its own:
+TEAM_HUB_URL=http://localhost:8080 TEAM_HUB_TOKEN=thr_… \
+RUNNER_DATA_DIR=$HOME/.team-hub-runner target/release/hub-runner        # shared; or with an API token (th_…) and a model key of its own:
 # ANTHROPIC_API_KEY=sk-ant-… (then RUNNER_SHARED is 0 by itself)
 ```
 

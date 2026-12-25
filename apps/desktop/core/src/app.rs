@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, watch, Notify};
 
-use crate::api::{AnnouncedEngine, HubClient, LiveEvent, PairingStarted, ProjectRepository, RunnerIdentity, WebSession};
+use crate::api::{AnnouncedEngine, HubClient, LiveEvent, PairingStarted, ProjectRepository, RunnerIdentity, SignedRunner, WebSession};
 use crate::claude_login::ClaudeLogin;
 use crate::codex_login::CodexSignIn;
 use crate::config::{self, Paths};
@@ -54,6 +54,9 @@ const RECORDED: &str = "A person will decide; do not wait for the decision.";
 /// command it is wanted for takes.
 const TOKEN_RENEWAL_MINUTES: i64 = 10;
 const LOST_KEYS: &str = "The runner restarted and no longer holds your keys; start the run again.";
+const CREDENTIAL_REFUSED: &str = "The server does not accept this runner's credential (TEAM_HUB_TOKEN): it is mistyped or was revoked, whoever made it no longer owns the organization, or the organization is suspended. The runner does no work until the server accepts it again. An owner of the organization can make a new one on the Runners page.";
+const NO_RUNNER_CREDENTIALS: &str = "This server does not know runner credentials (TEAM_HUB_TOKEN=thr_…): update the server first, or set TEAM_HUB_TOKEN to a person's API token. Trying again.";
+const NOT_FOR_A_PERSON: &str = "This is the credential of a shared runner (thr_…), which signs in no person. Connect with an API token of yours: create one in TeamHub under Settings → API tokens";
 
 /// How the core is opened. Tests and the command line replace the keychain and the helper.
 pub struct OpenOptions {
@@ -144,8 +147,26 @@ struct RunnerState {
     announced_claude: Option<bool>,
 }
 
+/// What the server says about a runner that signs in with a credential of its own
+/// (`TEAM_HUB_TOKEN=thr_…`, docs/runners.md). Asked for and never kept on disk, so a runner
+/// given another credential, or a person's token again, does not go by the wrong id.
+#[derive(Default)]
+struct Credential {
+    /// None until the server has said it: until then nothing is announced, claimed or told.
+    runner: Option<SignedRunner>,
+    /// When the server last answered; none: it is asked on the next round.
+    asked: Option<Instant>,
+    /// The server does not take the credential (any more). It is asked again all the same: an
+    /// organization that was suspended comes back.
+    refused: bool,
+    /// Why the runner cannot work with it, for the log.
+    trouble: Option<String>,
+}
+
 /// What a runner nobody sits at keeps beside the rest.
 struct HeadlessState {
+    /// None: it signs in with a person's API token.
+    credential: Option<Mutex<Credential>>,
     /// The team's runner: every run comes with its requester's keys, held here in memory
     /// for as long as the run lives and written nowhere.
     shared: bool,
@@ -515,6 +536,8 @@ impl Core {
 
             session.online = online;
             session.error = match &result {
+                // Whether it is the credential that was refused is asked, and then said once.
+                Err(error) if online && self.doubt_credential(error) => None,
                 Err(error) if !online || error.is_unauthorized() => Some(error.to_string()),
                 _ => None,
             };
@@ -539,11 +562,11 @@ impl Core {
             online: session.online,
             user: session.user.clone(),
             server_version: session.version.clone(),
-            error: session.error.clone(),
+            error: self.credential().and_then(|credential| lock(credential).trouble.clone()).or_else(|| session.error.clone()),
             cache: if self.cache_key.persistent { CacheMode::Encrypted } else { CacheMode::MemoryOnly },
             sandbox: self.sandbox,
             runner: RunnerStatus {
-                id: settings.runner_id.clone(),
+                id: self.runner_id().unwrap_or_default(),
                 name: settings.runner_name.clone(),
                 enabled: settings.runner_enabled,
                 runs_api: runner.runs_api,
@@ -575,6 +598,10 @@ impl Core {
 
         if token.expose().is_empty() {
             return Err(CoreError::not_possible("An API token is needed: create one in TeamHub under Settings → API tokens"));
+        }
+
+        if token.is_runner_credential() {
+            return Err(CoreError::not_possible(NOT_FOR_A_PERSON));
         }
 
         let client = HubClient::new(&url, token.clone());
@@ -992,6 +1019,14 @@ impl Core {
         let token = secrets::load_token(self.keychain.as_ref());
 
         match (url, token) {
+            (Some(url), Ok(Some(token))) if token.is_runner_credential() => {
+                if self.credential().is_some() {
+                    self.adopt_session(HubClient::new(&url, token), None);
+                    self.ask_who();
+                } else {
+                    self.session.write().unwrap_or_else(|poisoned| poisoned.into_inner()).error = Some(NOT_FOR_A_PERSON.to_string());
+                }
+            }
             (Some(url), Ok(Some(token))) => {
                 let client = HubClient::new(&url, token);
                 let boot = self.seen(client.bootstrap());
@@ -2387,7 +2422,7 @@ impl Core {
                 .collect();
 
             return Ok(RunnerIdentity {
-                id: settings.runner_id,
+                id: self.runner_id()?,
                 name: settings.runner_name,
                 kinds: headless.kinds.clone(),
                 projects: headless.projects.clone(),
@@ -2485,7 +2520,8 @@ impl Core {
             }
             // Only the instance administrator's token may run a shared runner that takes agent runs;
             // an owner's still takes test jobs. Asked again with the next heartbeat.
-            Err(CoreError::Api { status: 403, message, .. }) if self.headless.as_ref().is_some_and(|headless| headless.shared) => {
+            // One with a credential of its own is asked who it is instead (`seen`).
+            Err(CoreError::Api { status: 403, message, .. }) if self.credential().is_none() && self.headless.as_ref().is_some_and(|headless| headless.shared) => {
                 runner.error = Some(format!(
                     "The server gives this shared runner no agent runs: {message}. For agent runs set RUNNER_SHARED=0 and a model key of its own (ANTHROPIC_API_KEY); a shared runner takes them only with the API token of the instance's administrator (TEAM_HUB_TOKEN), and with an organization owner's it takes test jobs alone. Trying again."
                 ));
@@ -2497,6 +2533,10 @@ impl Core {
     /// Takes queued runs from the server: first the ones this app created for its own
     /// threads, then delegated ones while a slot is free. Returns how many were taken.
     pub fn claim_runs(&self) -> usize {
+        if !self.takes_agent_runs() {
+            return 0;
+        }
+
         let Ok(client) = self.client() else { return 0 };
         let Ok(identity) = self.identity() else { return 0 };
         let settings = self.settings();
@@ -2905,6 +2945,14 @@ impl Core {
         let mut to_stop = Vec::new();
 
         if full {
+            self.ask_who_when_due();
+        }
+
+        if !self.takes_agent_runs() {
+            return self.let_go_of_runs();
+        }
+
+        if full {
             self.heartbeat(&client);
         }
 
@@ -2961,6 +3009,146 @@ impl Core {
 
         self.data_changed(scope, key);
         self.wake.notify_one();
+    }
+}
+
+// ---------- a shared runner that signs in with a credential of its own: docs/runners.md ----------
+
+impl Core {
+    fn credential(&self) -> Option<&Mutex<Credential>> {
+        self.headless.as_ref()?.credential.as_ref()
+    }
+
+    /// Who the server last said this runner is; none for one that signs in with a person's token.
+    pub fn signed_runner(&self) -> Option<SignedRunner> {
+        self.credential().and_then(|credential| lock(credential).runner.clone())
+    }
+
+    /// The id this runner goes by at the server: the one its credential stands for, else the
+    /// installation's own.
+    fn runner_id(&self) -> CoreResult<String> {
+        match self.credential() {
+            Some(_) => self.signed_runner().map(|runner| runner.id).ok_or_else(|| CoreError::not_possible("The server has not said yet who this runner is")),
+            None => Ok(self.settings().runner_id),
+        }
+    }
+
+    /// Whether agent runs are this runner's work: with a credential only while the server takes
+    /// it and says it is for agent runs too.
+    fn takes_agent_runs(&self) -> bool {
+        self.credential().is_none_or(|credential| {
+            let credential = lock(credential);
+
+            !credential.refused && credential.runner.as_ref().is_some_and(|runner| runner.agent_runs)
+        })
+    }
+
+    /// Asks the server who this runner is, and notes what the answer changes.
+    fn ask_who(&self) {
+        let (Some(credential), Ok(client)) = (self.credential(), self.client()) else { return };
+        let answer = client.signed_runner();
+        let changed = {
+            let mut credential = lock(credential);
+            let before = (credential.runner.clone(), credential.refused, credential.trouble.clone());
+
+            match &answer {
+                Ok(runner) => {
+                    *credential = Credential { runner: Some(runner.clone()), asked: Some(Instant::now()), refused: false, trouble: None };
+                }
+                // What is known still holds, and the next round asks again.
+                Err(error) if error.is_offline() => {}
+                Err(error) => {
+                    credential.asked = Some(Instant::now());
+                    credential.refused = error.is_unauthorized();
+                    credential.trouble = Some(match error {
+                        error if error.is_unauthorized() => CREDENTIAL_REFUSED.to_string(),
+                        // One that has answered before is not older: something on the way says 404.
+                        error if error.is_not_found() && credential.runner.is_none() => NO_RUNNER_CREDENTIALS.to_string(),
+                        error => error.to_string(),
+                    });
+                }
+            }
+
+            before != (credential.runner.clone(), credential.refused, credential.trouble.clone())
+        };
+        let online = !answer.as_ref().is_err_and(CoreError::is_offline);
+        let _ = self.seen(answer);
+
+        // What the last heartbeat said, and how it went, is from before this answer.
+        if changed {
+            {
+                let mut runner = lock(&self.runner);
+
+                runner.last_beat = None;
+                runner.error = None;
+            }
+
+            self.emit(AppEvent::Connection { online });
+        }
+    }
+
+    /// `ask_who` at every heartbeat's distance, because what the credential may do is changed
+    /// while the runner works, and sooner when it is in doubt.
+    fn ask_who_when_due(&self) {
+        let due = |credential: &Mutex<Credential>| lock(credential).asked.is_none_or(|at| at.elapsed() >= HEARTBEAT_EVERY);
+
+        if self.credential().is_some_and(due) {
+            self.ask_who();
+        }
+    }
+
+    /// Notes that a call was refused, so that the next round asks who this runner is. Says whether
+    /// that is the way to find out: a person's token is not asked about.
+    fn doubt_credential(&self, error: &CoreError) -> bool {
+        let refused = error.is_unauthorized() || matches!(error, CoreError::Api { status: 403, .. });
+        let Some(credential) = self.credential().filter(|_| refused) else { return false };
+        let mut credential = lock(credential);
+
+        // One that is known to be refused is asked about at its own pace.
+        if !credential.refused {
+            credential.asked = None;
+        }
+
+        true
+    }
+
+    /// Whether the server refuses this runner's credential, asked right away: for work that was
+    /// just answered 401 and must not be finished if so.
+    pub(crate) fn credential_is_refused(&self) -> bool {
+        self.ask_who();
+        self.credential().is_some_and(|credential| lock(credential).refused)
+    }
+
+    /// Stops the threads that work for runs this runner may no longer carry out: its credential
+    /// was refused, or takes test jobs alone now. The server would take nothing more of theirs
+    /// and gives the runs to another runner. The keys that came with them are forgotten.
+    /// Nothing is stopped while the server has not said who this runner is.
+    fn let_go_of_runs(&self) -> Vec<i64> {
+        let Some(headless) = &self.headless else { return Vec::new() };
+        let why = match headless.credential.as_ref().map(lock) {
+            Some(credential) if credential.refused => "The server does not accept this runner's credential any more: this thread is stopped.",
+            Some(credential) if credential.runner.is_some() => "This runner's credential takes no agent runs any more: this thread is stopped.",
+            _ => return Vec::new(),
+        };
+        let mut to_stop = Vec::new();
+
+        lock(&headless.keys).clear();
+
+        for thread in self.store.threads().unwrap_or_default() {
+            if thread.run_id.is_none() || !matches!(thread.state, ThreadState::Queued | ThreadState::Running | ThreadState::Waiting) {
+                continue;
+            }
+
+            let _ = self.store.set_run(thread.id, None);
+
+            if let Ok(event) = self.store.add_event(thread.id, EventKind::Error, why, &Value::Null, true) {
+                self.emit(AppEvent::ThreadEvent { thread_id: thread.id, event });
+            }
+
+            to_stop.push(thread.id);
+        }
+
+        to_stop
     }
 }
 
@@ -3023,9 +3211,17 @@ impl Core {
         }
     }
 
-    /// Whether this runner takes test jobs now. The desktop app can be told not to.
+    /// Whether this runner takes test jobs now. The desktop app can be told not to, and one with
+    /// a credential of its own takes none before the server has said who it is, or once it is refused.
     pub fn takes_test_jobs(&self) -> bool {
-        self.headless.is_some() || self.settings().test_jobs
+        match self.credential() {
+            Some(credential) => {
+                let credential = lock(credential);
+
+                credential.runner.is_some() && !credential.refused
+            }
+            None => self.headless.is_some() || self.settings().test_jobs,
+        }
     }
 
     /// How this runner announces itself when it asks for a test job: the same id and name
@@ -3441,8 +3637,7 @@ impl Core {
     /// that was cancelled is told so by the ordinary round. Runs this runner holds without
     /// a thread (it stopped while cloning for them) are taken up again.
     fn continue_interrupted(&self, client: &HubClient) {
-        let Some(headless) = &self.headless else { return };
-        let runner_id = self.settings().runner_id;
+        let (Some(headless), Ok(runner_id)) = (&self.headless, self.runner_id()) else { return };
         let waiting = lock(&headless.interrupted).clone();
         let settled = |thread_id: i64| lock(&headless.interrupted).retain(|id| *id != thread_id);
 
@@ -3607,6 +3802,7 @@ impl Desktop {
         // An exploration the person asks for on their Codex sign-in explores on it (TEAM-134).
         let job_options = JobOptions { codex_sign_in: codex_sign_in.clone(), claude_login: claude_login.clone(), ..JobOptions::for_desktop(&options.paths, sandbox) };
         let headless = options.headless.map(|headless| HeadlessState {
+            credential: headless.credential.then(Mutex::default),
             shared: headless.shared,
             keys: Mutex::new(HashMap::new()),
             kinds: headless.kinds,
@@ -3789,6 +3985,12 @@ impl Desktop {
                 let _ = desktop.tick(full).await;
             }
         });
+
+        // The live stream is a person's: a runner with a credential of its own looks every
+        // `poll_every` instead.
+        if self.core.credential().is_some() {
+            return;
+        }
 
         let core = Arc::clone(&self.core);
         let silence = self.stream_silence;

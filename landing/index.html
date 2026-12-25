@@ -895,10 +895,10 @@
                 App. The container an organization at teamhub.pl runs for itself is not a shared one:
                 it works on the Anthropic key it was started with.
               </p>
-              <p class="honest">
-                A runner that takes everybody’s agent runs signs in with an API token of the
-                instance’s administrator; for test jobs alone, an organization owner’s is enough.
-                It has no identity of its own with narrower rights.
+              <p>
+                A shared runner signs in with a credential of its own, which an owner of the
+                organization makes. It works in that organization alone and in nobody’s name. The
+                instance’s administrator decides whether it takes agent runs as well as test jobs.
               </p>
             </div>
           </div>
@@ -1653,11 +1653,6 @@ cf.severity = High AND cf.cost > 1000     <span class="c">-- a project’s own f
                   No person has used the desktop app on Windows, and the installers for Intel Macs
                   and for Linux were not tried by a person. On macOS the sandbox of an agent’s
                   shell, the tray and the system notifications are unverified.
-                </li>
-                <li>
-                  A runner that takes everybody’s agent runs signs in with an API token of the
-                  instance’s administrator <span>(for test jobs alone, an organization owner’s is
-                  enough)</span>: it has no identity of its own with narrower rights.
                 </li>
                 <li>
                   The published image of the cloud runner has no Claude Code in it: the runner fetches

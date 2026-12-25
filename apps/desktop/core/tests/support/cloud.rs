@@ -806,8 +806,13 @@ async fn serve_git(State((root, requests)): State<(PathBuf, GitRequests)>, reque
     let (parts, body) = request.into_parts();
     let header = |name: &str| parts.headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default().to_string();
     let sent = header("authorization");
-    let authorised =
-        [GITHUB_TOKEN, PERSON_GITHUB_TOKEN].iter().any(|token| sent == format!("Basic {}", base64(format!("x-access-token:{token}").as_bytes())));
+    // The stand-in GitHub of the server's own tests hands out ghs_1, ghs_2 and on (real_server.rs).
+    let minted = (1..100).map(|number| format!("ghs_{number}"));
+    let authorised = [GITHUB_TOKEN, PERSON_GITHUB_TOKEN]
+        .map(String::from)
+        .into_iter()
+        .chain(minted)
+        .any(|token| sent == format!("Basic {}", base64(format!("x-access-token:{token}").as_bytes())));
     let query = parts.uri.query().unwrap_or_default().to_string();
 
     requests.lock().unwrap().push((format!("{}?{query}", parts.uri.path()), authorised));
@@ -911,7 +916,46 @@ impl GitHost {
     pub fn authorised_requests(&self) -> usize {
         self.requests.lock().unwrap().iter().filter(|(_, authorised)| *authorised).count()
     }
+
+    /// Puts the smallest suite a test job can run into `e2e/` on `main`: its `e2e` writes a report of one
+    /// passed test, or works until it is stopped (`SUITE_MODE=slow`). Answers the settings that run it.
+    pub fn commit_suite(&self, mode: &str) -> Value {
+        let seed = self.seed();
+
+        write(&seed, "e2e/package.json", "{ \"name\": \"small-suite\", \"private\": true }\n");
+        write(&seed, "e2e/e2e.config.ts", "import { defineConfig } from 'e2e';\n\nexport default defineConfig({});\n");
+        write(&seed, "e2e/install.sh", "mkdir -p node_modules/.bin && ln -sf ../../tools/e2e.js node_modules/.bin/e2e\n");
+        write(&seed, "e2e/tools/e2e.js", SMALL_E2E);
+        git(&seed, &["add", "--all"]);
+        git(&seed, &["update-index", "--chmod=+x", "e2e/tools/e2e.js"]);
+        git(&seed, &["commit", "-m", "A suite"]);
+        git(&seed, &["push", "origin", "HEAD:main"]);
+
+        json!({
+            "repo": "acme/web", "ref": "main", "directory": "e2e", "installCommand": "sh install.sh", "runArgs": "", "video": "off", "trace": "off",
+            // A suite with a browser of its own has none installed for it.
+            "env": { "CHROMIUM_EXECUTABLE": "/opt/chromium", "SUITE_MODE": mode }, "timeoutMinutes": 30,
+        })
+    }
 }
+
+/// The `e2e` of `GitHost::commit_suite`; its report says which variables it was started with.
+const SMALL_E2E: &str = r#"#!/usr/bin/env node
+const fs = require('node:fs');
+console.log(`pid ${process.pid}`);
+if (process.env.SUITE_MODE === 'slow') {
+  setInterval(() => console.log('still running'), 100);
+} else {
+  const result = { testId: 'cart.e2e.ts::adds a product', titlePath: ['adds a product'], file: 'cart.e2e.ts', source: { file: 'cart.e2e.ts', line: 5, column: 1 },
+    targetId: 'chromium', agent: 'default', repeat: 0, tags: [], selected: true, status: 'passed', skip: null,
+    attempts: [{ index: 0, status: 'passed', durationMs: 1200, steps: [], error: null }] };
+  fs.mkdirSync('.e2e', { recursive: true });
+  fs.writeFileSync('.e2e/report.json', JSON.stringify({ schemaVersion: 'report-1', run: { id: 'run-1', runner: { name: 'e2e', version: '0.23.0' }, status: 'passed',
+    startedAt: '2026-12-01T10:00:00Z', finishedAt: '2026-12-01T10:00:01Z', vcs: { commit: '0123456789abcdef0123456789abcdef01234567', branch: 'main' },
+    serialGroups: [], errors: [], results: [result] }, variables: Object.keys(process.env) }));
+  console.log('1 test, report written');
+}
+"#;
 
 // ---------- the headless core, wired for tests ----------
 
