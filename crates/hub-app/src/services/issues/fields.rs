@@ -25,7 +25,7 @@ pub(super) fn clean_summary(summary: &str) -> ApiResult<String> {
     Ok(summary)
 }
 
-pub(super) fn clean_priority(priority: i64) -> ApiResult<i64> {
+pub fn clean_priority(priority: i64) -> ApiResult<i64> {
     if (1..=5).contains(&priority) {
         Ok(priority)
     } else {
@@ -40,7 +40,7 @@ pub(super) fn clean_points(points: Option<f64>) -> ApiResult<Option<f64>> {
     }
 }
 
-pub(super) fn clean_labels(labels: &[String]) -> Vec<String> {
+pub fn clean_labels(labels: &[String]) -> Vec<String> {
     let mut cleaned: Vec<String> = Vec::new();
 
     for label in labels {
@@ -56,7 +56,7 @@ pub(super) fn clean_labels(labels: &[String]) -> Vec<String> {
 
 /// Refuses somebody who is not an active member of the project's organization in the words used
 /// for nobody at all, so that the people of another organization stay unknown.
-pub(super) fn require_user(connection: &Connection, id: Id, project_id: Id) -> ApiResult<()> {
+pub fn require_user(connection: &Connection, id: Id, project_id: Id) -> ApiResult<()> {
     let found: Option<Id> = query_one(
         connection,
         "SELECT u.id FROM user u JOIN org_member m ON m.user_id = u.id AND m.active = 1

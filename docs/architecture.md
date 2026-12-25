@@ -138,7 +138,8 @@ after GitHub last reported one nobody has connected, a CSV file uploaded from Ji
 transcript of a finished agent run 90 days after it ended (the run and its
 summary stay), and the recordings of test runs 30 days after they were uploaded, from disk too
 (the run, its results, screenshots and other files stay; its page says the recording was
-removed), and an organization's archive 7 days after it was ready. A thread of its own looks once an hour, organization by organization, and deletes in
+removed), the log of a project's automation rules 30 days after each run, and an organization's archive 7 days
+after it was ready. A thread of its own looks once an hour, organization by organization, and deletes in
 batches of 500 rows, each in a transaction of its own, so it never holds the writing connection
 for long. It logs what it removed. The same thread deletes the organizations whose week is over, and after
 them the accounts without a password that no organization has any more

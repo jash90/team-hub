@@ -14,6 +14,7 @@
 //!   with its summary, stays;
 //! - the recordings of test runs, after 30 days, from disk too (the e2e module); the run, its
 //!   results, its screenshots and its other files stay;
+//! - the log of the automation rules, 30 days after each run (the automation module);
 //! - an archive of the organization's data that an owner asked for, 7 days after it was ready,
 //!   from disk too, and a failed one 7 days after it was asked for (`services::exports`).
 //!
@@ -58,6 +59,8 @@ pub const AGENT_RUN_EVENT_DAYS: i64 = 90;
 /// The recordings a test run uploaded (`e2e_artifact` of kind `video`, and the bytes on disk); an
 /// exploration's stay as long as its run (TEAM-161).
 pub const RECORDING_DAYS: i64 = 30;
+/// What the rules of a project did, run by run (`automation_run`).
+pub const AUTOMATION_RUN_DAYS: i64 = 30;
 /// The entries of an organization's audit log (`org_audit`).
 pub const AUDIT_DAYS: i64 = 365;
 

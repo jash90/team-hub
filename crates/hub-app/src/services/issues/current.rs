@@ -70,7 +70,7 @@ pub(super) fn type_level(connection: &Connection, type_id: Id, project_id: Id) -
     level.as_deref().and_then(TypeLevel::parse).ok_or_else(|| ApiError::bad_request("That issue type does not belong to this project"))
 }
 
-pub(super) fn status_category(connection: &Connection, status_id: Id, project_id: Id) -> ApiResult<StatusCategory> {
+pub fn status_category(connection: &Connection, status_id: Id, project_id: Id) -> ApiResult<StatusCategory> {
     let category: Option<String> =
         query_one(connection, "SELECT category FROM status WHERE id = ?1 AND project_id = ?2", (status_id, project_id), |row| row.get(0))?;
 

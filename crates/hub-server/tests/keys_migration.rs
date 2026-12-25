@@ -69,7 +69,9 @@ fn agents_rebuild() -> usize {
     agents.migrations().iter().position(|sql| rebuilds(sql)).expect("the migration that rebuilds agent_run") + 1
 }
 
-/// A module as it was before its migrations that rebuild a table, or count its files.
+/// A module as it was before its migrations that rebuild a table, or count its files. The automation
+/// rules (TEAM-218) came long after the rebuild: nothing of them is in the old database, and their
+/// triggers name columns of `organization` that only later core migrations add.
 struct Before(Arc<dyn Module>);
 
 impl Module for Before {
@@ -78,6 +80,10 @@ impl Module for Before {
     }
 
     fn migrations(&self) -> &'static [&'static str] {
+        if self.0.meta().id == "automation" {
+            return &[];
+        }
+
         let migrations = self.0.migrations();
         let rebuild = migrations.iter().position(|sql| rebuilds(sql) || counts_files(sql)).unwrap_or(migrations.len());
 
@@ -510,8 +516,10 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // comes empty.
     // The agents module's rebuild of `agent_run` that never gives a run's id again (TEAM-125), and
     // what comes after it, runs too: it copies every run as it was.
+    // The automation module's first migration (TEAM-218) runs whole.
     let expected: Vec<String> = (agents_rebuild()..=agents_migrations())
         .map(|version| format!("agents {version}"))
+        .chain(["automation 1".to_string()])
         .chain((core_rebuild() + 1..=MIGRATIONS.len()).map(|version| format!("core {version}")))
         .chain((e2e_counting()..=e2e_migrations()).map(|version| format!("e2e {version}")))
         .chain(["wiki 4".to_string(), "wiki 5".to_string(), "wiki 6".to_string(), "wiki 7".to_string()])
@@ -708,6 +716,28 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     ] {
         let sql = attached(&connection).remove(name).unwrap_or_else(|| panic!("the trigger {name}"));
         assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")) && sql.contains("e2e_project_storage"), "{sql}");
+        expected.insert(name.to_string(), sql);
+    }
+    // The automation rules (TEAM-218): found by project, their log by rule, age and issue, and the
+    // triggers that keep a rule from catching up on what happened while it did not act.
+    for (name, sql) in [
+        ("automation_rule_by_project", "CREATE INDEX automation_rule_by_project ON automation_rule (project_id, id)"),
+        ("automation_run_by_rule", "CREATE INDEX automation_run_by_rule ON automation_run (rule_id, at)"),
+        ("automation_run_by_issue", "CREATE INDEX automation_run_by_issue ON automation_run (issue_id)"),
+    ] {
+        expected.insert(name.to_string(), sql.to_string());
+    }
+    for name in [
+        "automation_on_in_project",
+        "automation_on_in_org",
+        "automation_all_on_in_org",
+        "automation_on_in_instance",
+        "automation_project_unarchived",
+        "automation_org_unfrozen",
+        "automation_newest_event_gone",
+    ] {
+        let sql = attached(&connection).remove(name).unwrap_or_else(|| panic!("the trigger {name}"));
+        assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")) && sql.contains("UPDATE automation_rule SET seen_event"), "{sql}");
         expected.insert(name.to_string(), sql);
     }
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");

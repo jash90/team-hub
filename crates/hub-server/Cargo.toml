@@ -15,7 +15,7 @@ path = "src/main.rs"
 # and the features of the modules it depends on. `cargo build --no-default-features` builds
 # the tracker alone; `--no-default-features --features github,wiki` picks modules.
 [features]
-default = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents"]
+default = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents", "automation"]
 github = ["dep:hub-mod-github"]
 wiki = ["dep:hub-mod-wiki"]
 confluence = ["dep:hub-mod-confluence", "wiki"]
@@ -24,6 +24,7 @@ timeline = ["dep:hub-mod-timeline"]
 reports = ["dep:hub-mod-reports"]
 e2e = ["dep:hub-mod-e2e"]
 agents = ["dep:hub-mod-agents"]
+automation = ["dep:hub-mod-automation"]
 
 [dependencies]
 hub-core.workspace = true
@@ -36,6 +37,7 @@ hub-mod-timeline = { path = "../../modules/timeline", optional = true }
 hub-mod-reports = { path = "../../modules/reports", optional = true }
 hub-mod-e2e = { path = "../../modules/e2e", optional = true }
 hub-mod-agents = { path = "../../modules/agents", optional = true }
+hub-mod-automation = { path = "../../modules/automation", optional = true }
 axum.workspace = true
 chrono.workspace = true
 rayon.workspace = true
@@ -76,7 +78,7 @@ required-features = ["agents"]
 
 [[test]]
 name = "keys_migration"
-required-features = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents"]
+required-features = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents", "automation"]
 
 [[test]]
 name = "keys_per_org"
@@ -92,11 +94,15 @@ required-features = ["e2e"]
 
 [[test]]
 name = "retention"
-required-features = ["github", "e2e", "agents"]
+required-features = ["github", "e2e", "agents", "automation"]
+
+[[test]]
+name = "automation"
+required-features = ["jira", "automation"]
 
 [[test]]
 name = "org_export"
-required-features = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents"]
+required-features = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents", "automation"]
 
 [dev-dependencies]
 rusqlite.workspace = true
