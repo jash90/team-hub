@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } 
 import { api } from '@/api.ts';
 import type { WikiSpace } from '@/bindings/WikiSpace.ts';
 import type { WikiTreeNode } from '@/bindings/WikiTreeNode.ts';
+import { afterDragStart } from '@/components/dnd.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Button, Empty, ErrorNote, Menu, Tag, attempt } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
@@ -53,6 +54,7 @@ function Tree({ space, nodes, currentId, onAdd, onMoved }: TreeProps) {
   const [open, setOpen] = useStored<Record<string, boolean>>(`wiki-open:${space.key}`, {});
   const [dragged, setDragged] = useState<number | null>(null);
   const [drop, setDrop] = useState<Drop | null>(null);
+  const underway = useRef<number | null>(null);
   const carried = useMemo(() => (dragged === null ? new Set<number>() : branch(nodes, dragged)), [nodes, dragged]);
 
   function dropAt(event: DragEvent<HTMLElement>, node: WikiTreeNode): Drop | null {
@@ -147,11 +149,17 @@ function Tree({ space, nodes, currentId, onAdd, onMoved }: TreeProps) {
             style={{ paddingLeft: 6 + level * 16 }}
             draggable={space.canEdit && !node.locked && !node.mirrored}
             onDragStart={(event) => {
-              setDragged(node.id);
+              underway.current = node.id;
               event.dataTransfer.effectAllowed = 'move';
               event.dataTransfer.setData('text/plain', node.title);
+              afterDragStart(() => {
+                if (underway.current === node.id) {
+                  setDragged(node.id);
+                }
+              });
             }}
             onDragEnd={() => {
+              underway.current = null;
               setDragged(null);
               setDrop(null);
             }}
