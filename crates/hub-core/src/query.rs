@@ -8,7 +8,12 @@ use ts_rs::TS;
 #[derive(Debug, Clone, PartialEq)]
 pub enum QueryValue {
     Text(String),
-    Number(f64),
+    /// Digits without quotes. A name can be made of them too, and `1.10` and `1.1` are two names of one
+    /// number: what is compared with a name takes `word`, as it was typed.
+    Number {
+        value: f64,
+        word: String,
+    },
     Func(String),
 }
 
@@ -408,7 +413,7 @@ impl Parser {
                 }
 
                 match word.parse::<f64>() {
-                    Ok(number) if word.chars().all(|character| character.is_ascii_digit() || character == '.') => Ok(QueryValue::Number(number)),
+                    Ok(value) if word.chars().all(|character| character.is_ascii_digit() || character == '.') => Ok(QueryValue::Number { value, word }),
                     _ => Ok(QueryValue::Text(word)),
                 }
             }
@@ -516,7 +521,20 @@ mod tests {
         assert_eq!(clause(&items[0]).op, ClauseOp::IsEmpty);
         assert_eq!(clause(&items[1]).op, ClauseOp::NotIn);
         assert_eq!(clause(&items[2]).values, vec![QueryValue::Text("-7d".into())]);
-        assert_eq!(clause(&items[3]).values, vec![QueryValue::Number(3.0)]);
+        assert_eq!(clause(&items[3]).values, vec![QueryValue::Number { value: 3.0, word: "3".into() }]);
+    }
+
+    #[test]
+    fn a_number_keeps_the_word_it_was_typed_as() {
+        let typed = |query: &str| {
+            let QueryNode::Clause(clause) = parse_query(query).unwrap().filter.unwrap() else { panic!("expected a clause") };
+            clause.values
+        };
+        let number = |value: f64, word: &str| QueryValue::Number { value, word: word.into() };
+
+        assert_eq!(typed("version in (1.1, 1.10, 2.0, 007)"), vec![number(1.1, "1.1"), number(1.1, "1.10"), number(2.0, "2.0"), number(7.0, "007")]);
+        assert_eq!(typed("version = \"1.10\""), vec![QueryValue::Text("1.10".into())]);
+        assert_eq!(typed("version = 1.10.2"), vec![QueryValue::Text("1.10.2".into())]);
     }
 
     #[test]

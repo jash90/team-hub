@@ -661,6 +661,29 @@ async fn a_query_finds_issues_by_each_type_of_field() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_value_made_of_digits_is_found_as_it_was_typed() {
+    let mut hub = defined().await;
+    hub.define("WEB", json!({ "name": "Release", "type": "select", "options": [{ "name": "1.1" }, { "name": "1.10" }] })).await;
+    hub.set("WEB-1", json!({ "release": "1.1", "client": "7", "cost": 1.1 })).await;
+    hub.set("WEB-2", json!({ "release": "1.10", "client": "007", "cost": 7 })).await;
+
+    for (query, found) in [
+        ("cf.release = 1.1", "WEB-1"),
+        ("cf.release = 1.10", "WEB-2"),
+        ("cf.client = 7", "WEB-1"),
+        ("cf.client = 007", "WEB-2"),
+        ("cf.client ~ 00", "WEB-2"),
+        // A number is compared as one, however it is written.
+        ("cf.cost = 1.10", "WEB-1"),
+        ("cf.cost = 007", "WEB-2"),
+    ] {
+        assert_eq!(hub.admin.search_keys(query).await, [found], "{query}");
+    }
+
+    assert_eq!(hub.query_error("cf.release = 1.100").await, "There is no option called \"1.100\"");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn one_key_in_several_projects_is_asked_by_each_project_s_type() {
     let mut hub = defined().await;
     hub.project("OPS", false, 2).await;
