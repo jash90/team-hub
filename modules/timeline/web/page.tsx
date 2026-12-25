@@ -58,6 +58,9 @@ function Title({ issue }: { issue: { key: string; summary: string; status: Timel
   );
 }
 
+/** A finger scrolls the chart and cannot drag a bar. */
+const noMouse = (): boolean => window.matchMedia('(hover: none)').matches;
+
 type RowProps = {
   geometry: Geometry;
   editable: boolean;
@@ -151,6 +154,7 @@ function EpicRow({ epic, open, onToggle, geometry, editable, onDates, onEdit }: 
             geometry={geometry}
             progress={counts.total > 0 ? counts.done / counts.total : 0}
             onChange={editable ? (start, due) => onDates(epic.key, start, due) : undefined}
+            onTap={editable && noMouse() ? () => onEdit(epic) : undefined}
           />
           {!dated &&
             (editable ? (
@@ -339,7 +343,7 @@ export function TimelineView() {
         <div>
           <h1>{t('Timeline')}</h1>
           <p className="muted">
-            {data?.canEdit ? t('Epics from their start date to their due date. Drag a bar with the mouse to move it, drag an end to change one date, or set the dates in the menu of a row.') : t('Epics from their start date to their due date.')}
+            {data?.canEdit && !noMouse() ? t('Epics from their start date to their due date. Drag a bar with the mouse to move it, drag an end to change one date, or set the dates in the menu of a row.') : t('Epics from their start date to their due date.')}
           </p>
         </div>
       </header>

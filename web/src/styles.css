@@ -1712,6 +1712,11 @@ td > .picker-field {
   box-shadow: var(--shadow);
 }
 
+/* A name without a space must not push the buttons out. */
+.toast > span {
+  overflow-wrap: anywhere;
+}
+
 .toast-error {
   background: var(--red);
   color: #fff;
@@ -3763,6 +3768,8 @@ html:has(.lightbox) {
 }
 
 .release-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 16px;
 }
 
@@ -3775,6 +3782,47 @@ html:has(.lightbox) {
 
 .release-issues {
   border-top: 1px solid var(--line);
+}
+
+/* Phones: a version's name, state and date in the first line, then its description, then progress and buttons. */
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  .releases-view .view-head-side > .button-primary {
+    order: -1;
+  }
+
+  .release > .release-head > .fold {
+    min-height: 44px;
+    margin: -8px 0;
+    text-align: left;
+  }
+
+  .release > .release-head > :is(.release-description, .release-progress, .button-sm) {
+    order: 1;
+  }
+
+  /* Empty too, it is the break between the lines. */
+  .release > .release-head > .release-description {
+    flex: 1 0 100%;
+    white-space: normal;
+  }
+
+  .release > .release-head > .release-progress {
+    flex: 1;
+  }
+
+  .release > .release-head .progress {
+    flex: 1;
+    width: auto;
+    min-width: 40px;
+  }
+
+  .release > .release-head > .filter-spacer {
+    display: none;
+  }
+
+  .release > .release-head > .button-icon {
+    margin: -8px -10px -8px auto;
+  }
 }
 
 /* One line per epic: the summary takes the free width (so most of the row opens it) and gives
