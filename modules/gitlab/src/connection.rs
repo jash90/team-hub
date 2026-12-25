@@ -14,7 +14,7 @@ use serde_json::json;
 
 use crate::client::{clean_base_url, Fault, Gitlab, Limits, TOKEN_REJECTED};
 use crate::types::{GitlabConnection, GitlabConnectionInput};
-use crate::ID;
+use crate::{webhook, ID};
 
 const TOKEN_SECRET: &str = "gitlab.token";
 const DEFAULT_BASE_URL: &str = "https://gitlab.com";
@@ -97,6 +97,7 @@ fn read_connection(connection: &Connection, org_id: Id) -> ApiResult<GitlabConne
                 error: row.get(4)?,
                 held_until: row.get::<_, Option<String>>(5)?.filter(|until| *until > now),
                 projects,
+                webhooks_left: Vec::new(),
             })
         },
     )?;
@@ -110,6 +111,7 @@ fn read_connection(connection: &Connection, org_id: Id) -> ApiResult<GitlabConne
         error: None,
         held_until: None,
         projects,
+        webhooks_left: Vec::new(),
     }))
 }
 
@@ -193,8 +195,9 @@ pub async fn put_connection(State(app): State<App>, user: AuthUser, Json(input):
                     expires_at = excluded.expires_at, connected_at = excluded.connected_at, error = NULL, held_until = NULL",
                 (user.org, &base_url, &username, &about.expires_at, &tx.now),
             )?;
-            // What the token before could not read is tried again.
+            // What the token before could not do is tried again.
             projects_failed(tx, user.org, None)?;
+            tx.execute("UPDATE gl_project SET hook_checked_at = NULL WHERE org_id = ?1", [user.org])?;
             audit_address(tx, user.org, stored.as_deref(), Some(&base_url))?;
             audit::settings_changed(tx, &user.actor(), user.org, before)?;
 
@@ -206,14 +209,27 @@ pub async fn put_connection(State(app): State<App>, user: AuthUser, Json(input):
 }
 
 /// Removes the token, and with it the reading. What was read stays with the projects it was read for; as
-/// long as one has a GitLab project connected, the address stays too.
+/// long as one has a GitLab project connected, the address stays too. The webhooks go from GitLab first, as
+/// long as there is a token to remove them with, and the answer names the projects where one may have stayed.
 pub async fn delete_connection(State(app): State<App>, user: AuthUser) -> ApiResult<Json<GitlabConnection>> {
     user.require_owner()?;
 
-    app.run(move |app| {
+    app.run_blocking(move |app| {
+        let removed = webhook::take_down(app, user.org, "org_id", user.org)?;
+
         app.write(user.actor(), |tx| {
+            let left = webhook::left(tx, "org_id", user.org, &removed)?;
             let before = audit::Snapshot::take(tx, user.org, ID)?;
             clear_org_secret(tx, user.org, TOKEN_SECRET)?;
+            clear_org_secret(tx, user.org, webhook::SECRET)?;
+            // Where a webhook stayed, its address does too: connected again, it is found there and replaced.
+            let kept: Vec<Id> = left.iter().map(|hook| hook.repo_id).collect();
+            tx.execute(
+                "UPDATE gl_project SET hook_id = NULL, hook_seen_at = NULL, hook_error = NULL, hook_checked_at = NULL, wanted = 0,
+                    hook_url = CASE WHEN repo_id IN (SELECT value FROM json_each(?2)) THEN hook_url END
+                 WHERE org_id = ?1",
+                (user.org, json!(kept).to_string()),
+            )?;
             let gone: Option<String> = query_one(
                 tx,
                 "DELETE FROM gl_connection WHERE org_id = ?1 AND NOT EXISTS (SELECT 1 FROM gl_project WHERE org_id = ?1) RETURNING base_url",
@@ -227,7 +243,7 @@ pub async fn delete_connection(State(app): State<App>, user: AuthUser) -> ApiRes
             audit_address(tx, user.org, gone.as_deref(), None)?;
             audit::settings_changed(tx, &user.actor(), user.org, before)?;
 
-            read_connection(tx, user.org)
+            Ok(GitlabConnection { webhooks_left: left.into_iter().map(|hook| hook.full_name).collect(), ..read_connection(tx, user.org)? })
         })
     })
     .await

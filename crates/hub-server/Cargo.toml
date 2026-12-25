@@ -85,6 +85,10 @@ name = "gitlab"
 required-features = ["gitlab"]
 
 [[test]]
+name = "gitlab_webhooks"
+required-features = ["gitlab"]
+
+[[test]]
 name = "gitlab_rules"
 required-features = ["github", "gitlab", "jira", "automation"]
 

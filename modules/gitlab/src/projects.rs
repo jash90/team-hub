@@ -14,22 +14,26 @@ use hub_mod_github::model::{project_repos, GithubSyncReport};
 use hub_mod_github::routes::{audit_code, default_rules, forget_repo, rules_by_name};
 use rusqlite::Connection;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::json;
 
 use crate::client::{unreadable, Gitlab, Limits};
 use crate::connection::{connected, Connected};
 use crate::read::{self, Repo};
-use crate::types::{GitlabAvailable, GitlabProjectInput, GitlabProjects};
-use crate::ID;
+use crate::types::{GitlabAvailable, GitlabProjectInput, GitlabProjects, GitlabRemoved};
+use crate::{webhook, ID};
 
 fn listed(app: &App, connection: &Connection, access: &ProjectAccess, org_id: Id) -> ApiResult<GitlabProjects> {
     let known: bool =
         connection.query_row("SELECT EXISTS (SELECT 1 FROM gl_connection WHERE org_id = ?1 AND connected_at IS NOT NULL)", [org_id], |row| row.get(0))?;
 
+    let error = connected(connection, &app.config.secret_key, org_id).err().filter(|_| known).map(|error| error.message);
+    let read = known && error.is_none();
+
     Ok(GitlabProjects {
         connected: known,
-        error: connected(connection, &app.config.secret_key, org_id).err().filter(|_| known).map(|error| error.message),
+        error,
         repos: project_repos(connection, access.id)?.into_iter().filter(|repo| repo.host == CodeHost::Gitlab).collect(),
+        webhooks: if read { webhook::states(app, connection, access.id)? } else { Vec::new() },
     })
 }
 
@@ -168,19 +172,25 @@ fn announce(tx: &Tx, access: &ProjectAccess, what: &str, full_name: &str) -> Api
     tx.emit("github.synced", Some(access.id), None, json!({ "repo": full_name }))
 }
 
-pub async fn remove(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> ApiResult<Json<Value>> {
-    app.run(move |app| {
+/// Disconnects a project. Its webhook goes from GitLab first, as far as GitLab lets it; the project goes
+/// either way, and the answer says when the webhook may have stayed.
+pub async fn remove(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> ApiResult<Json<GitlabRemoved>> {
+    app.run_blocking(move |app| {
+        app.read(|connection| of_caller(connection, &user, id)?.1.require_admin())?;
+        let gone = webhook::take_down(app, user.org, "repo_id", id)?;
+
         app.write(user.actor(), |tx| {
             let (repo, access) = of_caller(tx, &user, id)?;
             access.require_admin()?;
+            let webhook_left = !webhook::left(tx, "repo_id", id, &gone)?.is_empty();
             forget_repo(tx, id)?;
+            announce(tx, &access, "removed", &repo.full_name)?;
 
-            announce(tx, &access, "removed", &repo.full_name)
+            Ok(GitlabRemoved { webhook_left })
         })
     })
-    .await?;
-
-    Ok(Json(Value::Null))
+    .await
+    .map(Json)
 }
 
 pub async fn sync(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> ApiResult<Json<GithubSyncReport>> {

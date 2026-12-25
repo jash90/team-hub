@@ -129,7 +129,7 @@ function PendingDeletion({ deletion }: { deletion: OrgDeletion }) {
 
 // The name has to be typed: a week later this cannot be taken back.
 function DeleteOrganizationDialog({ name, onClose }: { name: string; onClose: () => void }) {
-  const { refresh } = useSession();
+  const { refresh, moduleOnInstance } = useSession();
   const [typed, setTyped] = useState('');
   const [busy, run] = useBusy();
 
@@ -160,6 +160,11 @@ function DeleteOrganizationDialog({ name, onClose }: { name: string; onClose: ()
         <p>
           {t('Every project, issue, page, test and agent run, file, setting and key of the organization goes, and its connections to GitHub and Atlassian are forgotten here. Nothing is deleted in GitHub, Jira or Confluence. For a week everybody can still read it, and any owner can keep it.')}
         </p>
+        {moduleOnInstance('gitlab') && (
+          <p>
+            {t('The webhooks team-hub added to projects on GitLab are removed there. GitLab may refuse that; to learn which ones stay, remove the token in Settings → GitLab first.')}
+          </p>
+        )}
         <Field label={t('Type {key} to confirm', { key: name })}>
           <input className="input" autoFocus value={typed} onChange={(event) => setTyped(event.target.value)} />
         </Field>

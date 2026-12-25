@@ -748,6 +748,12 @@ export const exact: Record<string, string> = {
     'GitLab przysłał więcej, niż team-hub odczytuje za jednym razem; sprawdź adres GitLaba',
   'GitLab answers too slowly, so nothing was read; team-hub tries again later':
     'GitLab odpowiada zbyt wolno, więc nic nie odczytano; team-hub spróbuje ponownie później',
+  'GitLab does not let the token add a webhook; it needs the scope api and at least the role Maintainer in the project':
+    'GitLab nie pozwala tokenowi dodać webhooka; potrzebny jest zakres api i co najmniej rola Maintainer w projekcie',
+  "GitLab does not take the webhook; if it and this instance are in one network, GitLab's administrator allows that in Admin → Settings → Network → Outbound requests":
+    'GitLab nie przyjmuje webhooka; jeśli działa w tej samej sieci co ta instancja, pozwala na to jego administrator w Admin → Settings → Network → Outbound requests',
+  'GitLab tried its webhook and nothing arrived here; check that GitLab can reach the address of this instance':
+    'GitLab wypróbował webhook, ale nic tu nie dotarło; sprawdź, czy GitLab może połączyć się z adresem tej instancji',
   'GitLab is being read for somebody right now; try again in a moment': 'Ktoś właśnie odczytuje dane z GitLaba; spróbuj za chwilę',
   'GitLab is asked too often now and wants team-hub to wait; try again later': 'GitLab dostaje teraz za dużo zapytań i każe team-hubowi czekać; spróbuj później',
   'GitLab was switched off or disconnected meanwhile, so nothing was read': 'W tym czasie GitLab wyłączono albo odłączono, więc nic nie odczytano',
@@ -1537,6 +1543,8 @@ export const patterns: Record<string, string> = {
   'Jira answered with status {status}': 'Jira odpowiedziała kodem {status}',
   'Could not reach GitLab: {error}': 'Nie udało się połączyć z GitLabem: {error}',
   'GitLab answered with status {status}': 'GitLab odpowiedział kodem {status}',
+  'GitLab cannot reach {url}: the administrator of this instance sets TEAM_HUB_BASE_URL to its public https address':
+    'GitLab nie może połączyć się z {url}: administrator tej instancji ustawia w TEAM_HUB_BASE_URL jej publiczny adres https',
   'Not everything could be read; team-hub asks for the rest again: {error}':
     'Nie wszystko udało się odczytać; o resztę team-hub zapyta ponownie: {t:error}',
   'Jira kept answering with status {status}; try again later': 'Jira wciąż odpowiadała kodem {status}; spróbuj ponownie później',

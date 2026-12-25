@@ -27,4 +27,8 @@ heldUntil: string | null,
 /**
  * How many projects of GitLab the organization's projects have connected.
  */
-projects: number, };
+projects: number, 
+/**
+ * Told once, when the token was removed: the projects whose webhook may have stayed in GitLab.
+ */
+webhooksLeft: Array<string>, };

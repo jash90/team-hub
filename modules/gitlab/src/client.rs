@@ -1,4 +1,5 @@
-//! Requests to the GitLab of one organization, through its REST API (version 4). Everything here reads.
+//! Requests to the GitLab of one organization, through its REST API (version 4). They read, but for those
+//! that make, try and remove team-hub's own webhook in a connected project.
 //!
 //! The token goes with every request, so a request leaves only for the address an owner entered: through
 //! `Outbound::agent`, following no redirect, and going to the next page of a list only when it is under the
@@ -14,9 +15,10 @@ use std::time::{Duration, Instant};
 use hub_app::outbound::{self, Outbound};
 use hub_app::{ApiError, ApiResult};
 use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
 use url::{Host, Url};
 
-use crate::answers::{Account, Approvals, Branch, Commit, MergeRequest, Page, Pipeline, Project, Reviewer, Token};
+use crate::answers::{Account, Approvals, Branch, Commit, Hook, MergeRequest, Page, Pipeline, Project, Reviewer, Token};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ANSWER_BYTES: u64 = 32 * 1024 * 1024;
@@ -47,6 +49,8 @@ pub enum Fault {
     Forbidden,
     /// 404: not there, or not shown to the token.
     Missing,
+    /// 400 or 422: GitLab does not take what it was sent.
+    Refused(u16),
     /// GitLab asked to wait this long, which is longer than this read waits.
     Held(Duration),
     /// The time of this read is over.
@@ -68,6 +72,7 @@ impl From<Fault> for ApiError {
             Fault::Rejected => ApiError::upstream(TOKEN_REJECTED),
             Fault::Forbidden => ApiError::upstream(NO_ACCESS),
             Fault::Missing => ApiError::upstream(NOT_THERE),
+            Fault::Refused(status) => ApiError::upstream(format!("GitLab answered with status {status}")),
             Fault::Held(_) => ApiError::upstream("GitLab is asked too often now and wants team-hub to wait; try again later"),
             Fault::Late => ApiError::upstream("GitLab answers too slowly, so nothing was read; team-hub tries again later"),
             Fault::Stopped => ApiError::conflict("GitLab was switched off or disconnected meanwhile, so nothing was read"),
@@ -94,6 +99,14 @@ impl Limits {
     pub const LONG: Self = Self { bytes: 128 * 1024 * 1024, time: Duration::from_secs(300), wait: Duration::from_secs(120), at_once: 4 };
     /// Somebody does.
     pub const SHORT: Self = Self { time: Duration::from_secs(60), wait: Duration::from_secs(10), ..Self::LONG };
+}
+
+/// One request to GitLab.
+enum Ask<'a> {
+    Get,
+    /// Without a body when there is none.
+    Post(Option<&'a Value>),
+    Delete,
 }
 
 pub struct Gitlab<'a> {
@@ -269,6 +282,16 @@ impl<'a> Gitlab<'a> {
 
     /// The answer, and the address of the next page when it is a list that goes on.
     fn send<T: DeserializeOwned>(&self, url: &Url) -> Result<(T, Option<Url>), Fault> {
+        let (body, next) = self.ask(&Ask::Get, url)?;
+
+        Ok((serde_json::from_slice(&body).map_err(|_| unreadable())?, next))
+    }
+
+    fn signed<B>(&self, request: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> {
+        request.header("Authorization", format!("Bearer {}", self.token)).header("Accept", "application/json")
+    }
+
+    fn ask(&self, ask: &Ask, url: &Url) -> Result<(Vec<u8>, Option<Url>), Fault> {
         loop {
             if !(self.go_on)()? {
                 return Err(Fault::Stopped);
@@ -278,13 +301,14 @@ impl<'a> Gitlab<'a> {
                 return Err(Fault::Late);
             }
 
-            let mut response = self
-                .agent
-                .get(url.as_str())
-                .header("Authorization", format!("Bearer {}", self.token))
-                .header("Accept", "application/json")
-                .call()
-                .map_err(|error| outbound::refusal(&error).unwrap_or_else(|| ApiError::upstream(format!("Could not reach GitLab: {error}"))))?;
+            let answer = match ask {
+                Ask::Get => self.signed(self.agent.get(url.as_str())).call(),
+                Ask::Post(Some(body)) => self.signed(self.agent.post(url.as_str())).send_json(body),
+                Ask::Post(None) => self.signed(self.agent.post(url.as_str())).send_empty(),
+                Ask::Delete => self.signed(self.agent.delete(url.as_str())).call(),
+            };
+            let mut response =
+                answer.map_err(|error| outbound::refusal(&error).unwrap_or_else(|| ApiError::upstream(format!("Could not reach GitLab: {error}"))))?;
             let status = response.status().as_u16();
             let header = |name: &str| response.headers().get(name).and_then(|value| value.to_str().ok());
 
@@ -301,12 +325,13 @@ impl<'a> Gitlab<'a> {
                         _ => unreadable(),
                     })?;
 
-                    return Ok((serde_json::from_slice(&body).map_err(|_| unreadable())?, next));
+                    return Ok((body, next));
                 }
                 300..=399 => return Err(ApiError::upstream(REDIRECTED).into()),
                 401 => return Err(Fault::Rejected),
                 403 => return Err(Fault::Forbidden),
                 404 => return Err(Fault::Missing),
+                400 | 422 => return Err(Fault::Refused(status)),
                 429 | 503 => {
                     let asked = header("retry-after").and_then(|value| value.trim().parse().ok()).map(Duration::from_secs);
                     let wait = match (status, asked) {
@@ -444,6 +469,46 @@ impl<'a> Gitlab<'a> {
         query.extend(since.map(|since| ("since", since)));
 
         Ok(self.list(&["projects", &id.to_string(), "repository", "commits"], &query, max_pages, false)?.items)
+    }
+
+    /// The webhooks of a project, also those others made. Only a Maintainer's token may see them.
+    pub fn hooks(&self, id: i64) -> Result<Vec<Hook>, Fault> {
+        Ok(self.list(&["projects", &id.to_string(), "hooks"], &[], MAX_PAGES, false)?.items)
+    }
+
+    /// Makes a webhook that sends what happens to branches, merge requests and pipelines to `url`. GitLab
+    /// signs with `signing_token` since version 19.0; an older one leaves it out of its answer and only sends
+    /// `token` along.
+    pub fn create_hook(&self, id: i64, url: &str, signing_token: &str, token: &str) -> Result<Hook, Fault> {
+        let hook = json!({
+            "url": url,
+            "name": "team-hub",
+            "signing_token": signing_token,
+            "token": token,
+            "push_events": true,
+            "merge_requests_events": true,
+            "pipeline_events": true,
+            "enable_ssl_verification": true,
+        });
+        let (answer, _) = self.ask(&Ask::Post(Some(&hook)), &self.url(&["projects", &id.to_string(), "hooks"], &[]))?;
+
+        Ok(serde_json::from_slice(&answer).map_err(|_| unreadable())?)
+    }
+
+    /// Has GitLab send something through a webhook now, also through one it stopped using after failures. It
+    /// answers `Refused` when that did not arrive; versions before 16.11 cannot do it (`Missing`).
+    pub fn try_hook(&self, id: i64, hook: i64) -> Result<(), Fault> {
+        let url = self.url(&["projects", &id.to_string(), "hooks", &hook.to_string(), "test", "push_events"], &[]);
+
+        self.ask(&Ask::Post(None), &url).map(|_| ())
+    }
+
+    pub fn delete_hook(&self, id: i64, hook: i64) -> Result<(), Fault> {
+        match self.ask(&Ask::Delete, &self.url(&["projects", &id.to_string(), "hooks", &hook.to_string()], &[])) {
+            // Somebody was faster.
+            Ok(_) | Err(Fault::Missing) => Ok(()),
+            Err(fault) => Err(fault),
+        }
     }
 }
 

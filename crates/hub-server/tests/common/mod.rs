@@ -22,10 +22,14 @@ use tower::ServiceExt;
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 pub fn test_app(modules: Vec<Arc<dyn Module>>) -> App {
+    test_app_with(modules, |config| config)
+}
+
+pub fn test_app_with(modules: Vec<Arc<dyn Module>>, change: impl FnOnce(Config) -> Config) -> App {
     let directory = std::env::temp_dir().join(format!("team-hub-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
 
-    App::new(Config::for_tests(directory), modules).expect("the test application starts")
+    App::new(change(Config::for_tests(directory)), modules).expect("the test application starts")
 }
 
 /// A browser, more or less: keeps the session cookie and sends the CSRF token.

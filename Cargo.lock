@@ -1913,13 +1913,16 @@ name = "hub-mod-gitlab"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64",
  "chrono",
+ "hmac 0.12.1",
  "hub-app",
  "hub-core",
  "hub-mod-github",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
  "ts-rs",

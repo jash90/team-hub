@@ -56,4 +56,31 @@ CREATE TABLE gl_left (
 -- Rolling back: the version before never reads the column; it can stay.
 ALTER TABLE gl_project ADD COLUMN moves_from TEXT;
 "#,
+    r#"
+-- The webhook by which GitLab says at once that something happened in a project. `hook_url` is where it sends,
+-- noted before GitLab is asked to make it; `hook_id` is its number there once it is made, and `hook_signed`
+-- whether GitLab signs what it sends. `hook_seen_at` is when something last came through it, `hook_error` why
+-- nothing does, `hook_checked_at` when it was last looked after. `wanted` is set by a delivery and cleared
+-- when the next read begins.
+--
+-- Rolling back: the version before never reads the columns; they can stay. It answers the deliveries with 404
+-- until somebody removes the webhooks in GitLab.
+ALTER TABLE gl_project ADD COLUMN hook_id INTEGER;
+ALTER TABLE gl_project ADD COLUMN hook_url TEXT;
+ALTER TABLE gl_project ADD COLUMN hook_signed INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE gl_project ADD COLUMN hook_seen_at TEXT;
+ALTER TABLE gl_project ADD COLUMN hook_error TEXT;
+ALTER TABLE gl_project ADD COLUMN hook_checked_at TEXT;
+ALTER TABLE gl_project ADD COLUMN wanted INTEGER NOT NULL DEFAULT 0;
+-- The deliveries of the last minutes, by GitLab's id: one that comes again does nothing. An older one is
+-- refused for its time.
+--
+-- Rolling back: the version before never reads the table; it can stay.
+CREATE TABLE gl_delivery (
+    repo_id INTEGER NOT NULL REFERENCES gl_project (repo_id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (repo_id, id)
+);
+"#,
 ];

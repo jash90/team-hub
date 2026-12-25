@@ -319,8 +319,8 @@
                     encrypts secrets. The server copies the database there by itself, every day and
                     before a new version changes it. The files, the key and a copy on another
                     machine are up to you, and so is who can reach that disk. The server connects to
-                    the services you set up: GitHub, Atlassian, a model provider, and your SMTP
-                    server or Resend for mail.
+                    the services you set up: GitHub, GitLab, Atlassian, a model provider, and your
+                    SMTP server or Resend for mail.
                   </dd>
                 </div>
                 <div>
@@ -336,9 +336,10 @@
                   <dd>
                     A machine with Docker and, to reach it from outside, a name in DNS; HTTPS comes
                     with the compose file. Then what you want to connect: an SMTP server or a Resend
-                    account for mail, a GitHub App of your own, registered from Settings, an address
-                    and an API token or an Atlassian app of your own for Jira or Confluence, and a
-                    model provider’s key for AI.
+                    account for mail, a GitHub App of your own, registered from Settings, or an access
+                    token for GitLab, which you switch on there, an address and an API token or an
+                    Atlassian app of your own for Jira or Confluence, and a model provider’s key for
+                    AI.
                   </dd>
                 </div>
                 <div>
@@ -576,7 +577,7 @@
                 />
               </a>
               <figcaption>
-                Project settings → GitHub: what happens to an issue when something happens to its
+                Project settings → Code: what happens to an issue when something happens to its
                 code.
               </figcaption>
             </figure>
@@ -1631,20 +1632,22 @@ cf.severity = High AND cf.cost > 1000     <span class="c">-- a project’s own f
               </p>
             </div>
             <div class="notyet">
-              <h3>Missing, each meant to arrive as a module</h3>
+              <h3>Missing, and meant to arrive as a module</h3>
               <ul>
-                <li>
-                  GitLab as a second code host
-                  <span>(the drift rules and badges are host-neutral already)</span>
-                </li>
                 <li>Single sign-on</li>
               </ul>
               <h3>Known gaps in what is there</h3>
               <ul>
                 <li>
                   Tested only against local fakes, never against the real thing: company-managed
-                  Jira projects, Jira Server and Data Center, and Confluence
+                  Jira projects, Jira Server and Data Center, Confluence, and GitLab
                   <span>(the real Jira Cloud has been tried with team-managed projects)</span>.
+                </li>
+                <li>
+                  GitLab works only on your own server, once its administrator switches it on, and
+                  not at teamhub.pl. With it there are no agent runs in code, no test jobs, no
+                  delivery of verified tests, no page of a merge request and no accounts people
+                  link.
                 </li>
                 <li>
                   No person has used the desktop app on Windows, and the installers for Intel Macs
