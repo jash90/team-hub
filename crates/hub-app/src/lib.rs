@@ -21,6 +21,6 @@ pub use config::Config;
 pub use error::{ApiError, ApiResult};
 pub use module::{
     AfterDeletion,
-    FieldSql, FilesPullRequest, IssueDraft, IssueTicket, KeySource, KnownModel, ModelPrices, Module, ModuleMeta, OpenedFilesPullRequest, OrgModel, ProjectRepository,
+    FieldSql, FilesPullRequest, IssueDraft, IssueTicket, KeySource, KnownModel, ModelPrices, Module, ModuleChange, ModuleMeta, OpenedFilesPullRequest, OrgModel, ProjectRepository,
     QueryScope, RepositoryBranch, RepositoryBranches, RepositoryToken, ToolSpec, UserToken,
 };

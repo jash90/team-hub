@@ -8,7 +8,7 @@ use hub_app::config::Config;
 use hub_app::db::query_all;
 use hub_app::services::projects::{self, NewProject};
 use hub_app::services::{issues, users};
-use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, Tx};
+use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, IssueDraft, IssueTicket, KeySource, Module, ModuleChange, ModuleMeta, Tx};
 use hub_core::{Id, IssuePatch, NewIssue, Role};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -41,6 +41,17 @@ impl Module for Fake {
 
     fn on_event(&self, _app: &App, event: &Event) {
         self.0.heard.lock().unwrap().push(event.kind.clone());
+    }
+
+    fn migrations(&self) -> &'static [&'static str] {
+        &["CREATE TABLE fake_note (issue_id INTEGER NOT NULL REFERENCES issue (id) ON DELETE CASCADE, note TEXT NOT NULL);"]
+    }
+
+    fn write_issue(&self, tx: &Tx, _project_id: Id, issue_id: Id, value: &Value) -> ApiResult<Vec<ModuleChange>> {
+        let note = value.as_str().ok_or_else(|| ApiError::bad_request("not a note"))?;
+        tx.execute("INSERT INTO fake_note (issue_id, note) VALUES (?1, ?2)", (issue_id, note))?;
+
+        Ok(vec![ModuleChange { name: "note".into(), old: None, new: Some(note.into()) }])
     }
 }
 
@@ -209,6 +220,28 @@ fn work_that_is_refused_here_is_never_asked_of_the_other_system() {
 
     assert!(hub.app.write_creating(hub.actor(), |tx| issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new("WEB", "  "))).is_err());
     assert_eq!((hub.keys().len(), hub.created()), (0, 0));
+}
+
+#[test]
+fn what_a_module_keeps_on_an_issue_is_written_once_and_refused_before_the_other_system_is_asked() {
+    let hub = hub();
+    let with_note = |note: Value| {
+        let mut new = new("WEB", "One");
+        new.fields.ext = Some([("fake".to_string(), note)].into());
+
+        hub.app.write_creating(hub.actor(), |tx| issues::create_issue(tx, hub_app::services::orgs::FIRST_ORG, &new))
+    };
+
+    assert_eq!(with_note(json!(7)).unwrap_err().message, "not a note");
+    assert_eq!((hub.keys().len(), hub.created()), (0, 0));
+
+    let id = with_note(json!("mine")).unwrap();
+    let notes: Vec<(Id, String)> = hub
+        .app
+        .read(|connection| query_all(connection, "SELECT issue_id, note FROM fake_note", [], |row| Ok((row.get(0)?, row.get(1)?))))
+        .unwrap();
+    assert_eq!((hub.keys(), hub.created()), (vec!["WEB-100".to_string()], 1));
+    assert_eq!(notes, [(id, "mine".to_string())], "the rehearsal left nothing");
 }
 
 #[test]
