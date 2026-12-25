@@ -73,12 +73,12 @@ function Container({ kind }: { kind: GuideKind }) {
   if (kind === 'operator') {
     return (
       <ul>
-        <li>{t('It takes everybody’s agent runs and test jobs, in the organization its token is from and the projects the token’s person can edit.')}</li>
+        <li>{t('It takes everybody’s agent runs and test jobs, in every project of this organization, and works in nobody’s name.')}</li>
         <li>
           {t('An agent run uses the model key of the person who started it. Without that key it waits.')} <Link href="/settings/keys">{t('Settings → My keys')}</Link>
         </li>
         <li>
-          {t('Make an API token for this runner alone, as an administrator of this instance: with anybody else’s, a shared runner gets no agent runs.')} <TokensLink />
+          {t('It signs in with a credential of its own. An owner of the organization makes it under “Runner credentials” on this page, and you, as the administrator of this instance, let it take agent runs; until then it takes test jobs alone.')}
         </li>
         <li>{t('TEAM_HUB_URL has to be an address the container can reach: next to the server that is its private address, never localhost.')}</li>
         <li>
@@ -102,8 +102,13 @@ function Container({ kind }: { kind: GuideKind }) {
         {t('Agent runs there are Claude Code with Anthropic, on the key in the container, whoever started them. TeamHub neither sees that key nor counts its cost toward the monthly cap: set a limit in the Claude Console.')}
       </li>
       <li>
-        {t('Make an API token for this runner alone. It works as you, in this organization.')} <TokensLink />
+        {t('Make an API token for this runner alone. It works as you, in this organization.')} <Link href="/settings/tokens">{t('Settings → API tokens')}</Link>
       </li>
+      {kind === 'owner' && (
+        <li>
+          {t('For test jobs alone, a shared runner is better, as it works in nobody’s name: make a credential under “Runner credentials” on this page, give it as TEAM_HUB_TOKEN, and leave RUNNER_SHARED and ANTHROPIC_API_KEY out of the file.')}
+        </li>
+      )}
       <li>
         {t('Your own runs and test jobs use your GitHub account, so link it first.')} <Link href="/settings/profile">{t('Settings → Profile')}</Link>
       </li>
@@ -116,10 +121,6 @@ function Container({ kind }: { kind: GuideKind }) {
       )}
     </ul>
   );
-}
-
-function TokensLink() {
-  return <Link href="/settings/tokens">{t('Settings → API tokens')}</Link>;
 }
 
 function GitHubLink() {

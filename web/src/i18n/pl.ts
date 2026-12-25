@@ -1417,11 +1417,11 @@ export const pl: Record<string, string> = {
   '2. A shared runner for the organization, in a container': '2. Wspólny runner organizacji w kontenerze',
   '2. Your organization’s own container': '2. Własny kontener organizacji',
   '2. A container of your own': '2. Twój własny kontener',
-  'It takes everybody’s agent runs and test jobs, in the organization its token is from and the projects the token’s person can edit.':
-    'Bierze zadania agentów i testów wszystkich osób, w organizacji, z której pochodzi jego token, i w projektach, które może edytować właściciel tokena.',
+  'It takes everybody’s agent runs and test jobs, in every project of this organization, and works in nobody’s name.':
+    'Bierze zadania agentów i testów wszystkich osób, w każdym projekcie tej organizacji, i nie działa w niczyim imieniu.',
   'An agent run uses the model key of the person who started it. Without that key it waits.': 'Zadanie agenta korzysta z klucza modelu osoby, która je zleciła. Bez tego klucza czeka.',
-  'Make an API token for this runner alone, as an administrator of this instance: with anybody else’s, a shared runner gets no agent runs.':
-    'Utwórz token API tylko dla tego runnera, jako administrator tej instancji: z tokenem kogokolwiek innego wspólny runner nie dostanie zadań agentów.',
+  'It signs in with a credential of its own. An owner of the organization makes it under “Runner credentials” on this page, and you, as the administrator of this instance, let it take agent runs; until then it takes test jobs alone.':
+    'Loguje się własnym tokenem runnera. Tworzy go właściciel organizacji w części „Tokeny runnerów” na tej stronie, a Ty, jako administrator instancji, pozwalasz mu brać zadania agentów; do tego czasu bierze tylko zadania testów.',
   'TEAM_HUB_URL has to be an address the container can reach: next to the server that is its private address, never localhost.':
     'TEAM_HUB_URL musi być adresem osiągalnym z kontenera: obok serwera jest to jego adres prywatny, nigdy localhost.',
   'The GitHub App has to be installed on the repositories, and each repository connected to its project.':
@@ -1435,6 +1435,8 @@ export const pl: Record<string, string> = {
   'Agent runs there are Claude Code with Anthropic, on the key in the container, whoever started them. TeamHub neither sees that key nor counts its cost toward the monthly cap: set a limit in the Claude Console.':
     'Zadania agentów wykonuje tam Claude Code z Anthropic, na kluczu z kontenera, niezależnie od tego, kto je zlecił. TeamHub nie widzi tego klucza i nie wlicza jego kosztu do miesięcznego limitu: ustaw limit w Claude Console.',
   'Make an API token for this runner alone. It works as you, in this organization.': 'Utwórz token API tylko dla tego runnera. Runner działa z nim jako Ty, w tej organizacji.',
+  'For test jobs alone, a shared runner is better, as it works in nobody’s name: make a credential under “Runner credentials” on this page, give it as TEAM_HUB_TOKEN, and leave RUNNER_SHARED and ANTHROPIC_API_KEY out of the file.':
+    'Do samych testów lepszy jest wspólny runner, bo nie działa w niczyim imieniu: utwórz token w części „Tokeny runnerów” na tej stronie, podaj go jako TEAM_HUB_TOKEN, a RUNNER_SHARED i ANTHROPIC_API_KEY pomiń w pliku.',
   'Your own runs and test jobs use your GitHub account, so link it first.': 'Twoje własne zadania agentów i testów korzystają z Twojego konta GitHub, więc najpierw je połącz.',
   'Other people’s use the GitHub App: it has to be installed on your repositories, and each repository connected to its project.':
     'Zadania innych osób korzystają z aplikacji GitHub: musi być zainstalowana na Waszych repozytoriach, a każde repozytorium podłączone do swojego projektu.',
@@ -1452,8 +1454,6 @@ export const pl: Record<string, string> = {
   'Runner credentials': 'Tokeny runnerów',
   'With a credential a shared runner signs in to this organization alone, without a person’s API token. It acts for nobody: it changes only the runs and test jobs it carries out, and reaches GitHub only through the GitHub App. It stops working when whoever made it no longer owns the organization.':
     'Z takim tokenem wspólny runner loguje się tylko do tej organizacji, bez tokena API żadnej osoby. Nie działa w niczyim imieniu: zmienia tylko zadania agentów i testów, które sam wykonuje, a do GitHuba sięga wyłącznie przez aplikację GitHub. Token przestaje działać, gdy osoba, która go utworzyła, nie jest już właścicielem organizacji.',
-  'No runner can use one yet: that takes a newer version of the runner than today’s. Until it is out, connect a shared runner with an API token, as “Connect a runner” says.':
-    'Żaden runner jeszcze z nich nie korzysta: potrzebna jest wersja runnera nowsza niż dzisiejsza. Do czasu jej wydania podłączaj wspólny runner z tokenem API, jak opisuje „Podłącz runnera”.',
   'No runner credentials yet.': 'Nie ma jeszcze tokenów runnerów.',
   'test jobs and agent runs': 'zadania testów i agentów',
   'test jobs only': 'tylko zadania testów',
@@ -1481,6 +1481,8 @@ export const pl: Record<string, string> = {
   'It takes agent runs too': 'Pozwól też na zadania agentów',
   'Create credential': 'Utwórz token',
   'The new runner credential': 'Nowy token runnera',
+  'Give it to the runner as TEAM_HUB_TOKEN. Update a runner that signs in with an API token today before you give it this one, and switch it while it does nothing: it becomes a new runner, so what was sent to the old one by name has to be sent again.':
+    'Podaj go runnerowi jako TEAM_HUB_TOKEN. Runnera, który dziś loguje się tokenem API, najpierw zaktualizuj, a token zmień, gdy nic nie robi: stanie się nowym runnerem, więc to, co wysłano imiennie do starego, trzeba wysłać jeszcze raz.',
 
   // the schedule ("task" is "czynność": "zadanie" is taken by issues)
   Schedule: 'Harmonogram',

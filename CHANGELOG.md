@@ -102,9 +102,11 @@ is told from a server built from source in the middle of December 2026.
 - **A guide to runners.** The Runners page tells you, an organization's owner and a member each which
   runner they can use, and gives the commands to start it.
 - **Credentials for shared runners.** On the Runners page an organization's owner makes a credential that
-  signs a shared runner in to that organization alone, without anybody's API token. The administrator of the
-  instance decides whether it takes agent runs as well as test jobs. No runner uses one yet: that comes with a
-  newer version of the runner, and until then a runner connects with an API token as before.
+  signs a shared runner in to that organization alone, in nobody's name and without anybody's API token. The
+  administrator of the instance decides whether it takes agent runs as well as test jobs. Runners that sign in
+  with an API token work as before. To switch one, update it first, and do it while it carries out nothing: it
+  becomes a new runner, so what was sent to it by name has to be sent again.
+  [How to switch a runner](https://github.com/jash90/team-hub/blob/main/docs/runners.md#a-shared-runners-own-credential).
 - **An open tab keeps up by itself.** After the server was restarted, or the network was gone, whatever
   is on screen catches up without a reload; until now such a tab could go quiet for good. An issue's page
   also follows its subtasks, linked issues and changes made to many issues at once. A description or a wiki

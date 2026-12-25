@@ -583,9 +583,9 @@ begins with who founded it. Like the first organization, and unlike those people
 its owners may type a password for somebody they add, also while the instance sends e-mail.
 
 Once they have left, the administrator sees of it what they see of every other organization, and comes
-back only if one of its owners lets them in. A runner that takes everybody's agent runs needs the
-administrator's token, made in that organization ([docs/runners.md](docs/runners.md)): stay a member
-where there is to be one.
+back only if one of its owners lets them in. Whether a shared runner's credential takes everybody's
+agent runs is the administrator's to say, on that organization's Runners page
+([docs/runners.md](docs/runners.md)): where there is to be one, say so before you leave.
 
 While registration is open, a member founds an organization of their own as well, under Settings →
 Profile, once.
@@ -785,7 +785,7 @@ volume:
 What was written since the copy is lost, and **what was undone since is back**. Check these right
 after the start:
 
-- **Sessions and API tokens** that were signed out or revoked work again, those of runners and of the
+- **Sessions, API tokens and runners' credentials** that were signed out or revoked work again, those of the
   desktop app too, and so do links to set a password or to join that were used or replaced, until
   they run out.
 - **Passwords** are the ones from then. Somebody who changed theirs because it leaked has the leaked
@@ -880,9 +880,6 @@ Known gaps in what is there:
 - No person has used the desktop app on Windows, and the installers for Intel Macs and for
   Linux were not tried by a person. On macOS the sandbox of an agent's shell, the tray and
   the system notifications are unverified.
-- A runner that takes everybody's agent runs signs in with an API token of the instance's
-  administrator (for test jobs alone, an organization owner's is enough): it has no identity
-  of its own with narrower rights.
 - The published image of the cloud runner has no Claude Code in it: the runner fetches it from the
   npm registry on its first start. An image you build from the repository has it.
 - Only HTTP goes out through a proxy (`HTTPS_PROXY`): the server reaches an SMTP server, and storage nodes

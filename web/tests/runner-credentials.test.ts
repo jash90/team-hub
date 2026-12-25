@@ -45,11 +45,8 @@ test('an owner and the instance’s administrator see the credentials on the Run
   assert.doesNotMatch(as(person('member', 'member'), h(RunnersView)), /credential/);
 });
 
-test('the page says that no runner can use one yet, before the form that makes one', () => {
-  const html = as(person('member', 'owner'), h(RunnerCredentials));
-
-  assert.match(html, /No runner can use one yet: that takes a newer version of the runner than today’s/);
-  assert.ok(html.indexOf('No runner can use one yet') < html.indexOf('<form'));
+test('the page no longer says that runners cannot use one', () => {
+  assert.doesNotMatch(as(person('member', 'owner'), h(RunnersView)), /No runner can use one yet|newer version/);
 });
 
 test('only an owner makes one, and only the administrator lets it take agent runs', () => {

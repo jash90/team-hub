@@ -215,7 +215,8 @@ never a key, its hint or the address it goes to. The instance-wide limits on a r
 
 ## For runners
 
-A runner authenticates with an API token and acts as that person.
+A runner authenticates with an API token and acts as that person, or, when it is shared, with a
+credential of its own and acts as nobody (docs/runners.md → "A shared runner's own credential").
 
 | Request | Answer |
 |---|---|

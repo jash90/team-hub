@@ -55,7 +55,7 @@ services:
     restart: unless-stopped
     stop_grace_period: 15s
     depends_on: [caddy]
-    # The runner's API token, which the server has no use for.
+    # What the runner signs in with, which the server has no use for.
     env_file: runner.env
     environment:
       TEAM_HUB_URL: http://caddy:8080

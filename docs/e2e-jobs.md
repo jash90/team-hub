@@ -131,7 +131,9 @@ file announces `e2e.artifact` `{ runId, artifactId, path }`, saved settings `e2e
 
 ## Jobs, for runners
 
-A runner is whoever's API token it sends; it must be able to edit the project.
+A runner is whoever's API token it sends; it must be able to edit the project. A shared runner with a
+credential of its own is nobody, and takes the jobs of every project of its organization
+(`docs/runners.md` → "A shared runner's own credential").
 
 | Request | Answer |
 |---|---|
@@ -226,9 +228,9 @@ so it does not get them. `GET /api/runners` then lists `"scenarios-claude-login"
 too, which is what "Create scenarios" goes by.
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
-runners, people's own keys and git access"). It is accepted only from an instance
-administrator's token and with `interactive: false`: 403 "Only an administrator's runner can
-be shared" otherwise. The answer to the claim of any runner that is not `interactive`
+runners, people's own keys and git access"). It is accepted only with `interactive: false` and from a
+runner's own credential or the token of an owner or of the instance's administrator: 403
+otherwise. The answer to the claim of any runner that is not `interactive`
 carries `credentials: { githubToken, githubTokenExpiresAt?, gitBase? }` for that job's clone
 and fetch only (`docs/runners.md` → "Git access per runner kind"): on a shared runner, and
 for anybody else's job on a runner of somebody's own, a token of the GitHub App for the

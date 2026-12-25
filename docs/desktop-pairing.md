@@ -79,7 +79,8 @@ app need.
   addresses. Nothing is exposed by that, and the app still connects with a pasted token
   (**Advanced** on its first screen).
 - **A shared runner.** `hub-runner` and machines without a window still take their token
-  from `TEAM_HUB_TOKEN` or `hub connect`: there is nobody there to say yes to.
+  from `TEAM_HUB_TOKEN` or `hub connect`: there is nobody there to say yes to. (A shared one's
+  is a credential of its own, `docs/runners.md`.)
 
 ## Where the code is
 

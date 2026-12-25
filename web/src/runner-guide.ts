@@ -19,7 +19,7 @@ export const RUNNER_README = 'https://github.com/jash90/team-hub/blob/main/apps/
  */
 export const RUN_COMMAND = 'docker run -d --name team-hub-runner --restart unless-stopped --env-file runner.env -v team-hub-runner:/data ghcr.io/jash90/team-hub-runner';
 
-/** The instance's administrator may run the shared runner; an owner's container reaches every project of their organization, a member's only theirs. */
+/** The instance's administrator lets a shared runner take agent runs; an owner's container reaches every project of their organization, a member's only theirs. */
 export function guideFor(user: Pick<User, 'role' | 'orgRole'>): GuideKind {
   if (user.role === 'admin') {
     return 'operator';
@@ -30,13 +30,13 @@ export function guideFor(user: Pick<User, 'role' | 'orgRole'>): GuideKind {
 
 /**
  * The file `docker run --env-file` reads, for a server at `origin`. Docker takes a value as it is
- * written, so there are no quotes and no comments. Only the administrator's runner is shared: with
- * anybody else's token the server refuses to hand a shared runner agent runs.
+ * written, so there are no quotes and no comments. The administrator's is the shared runner, which
+ * signs in with a credential of its own (TEAM-221); anybody else's is theirs, with an API token.
  */
 export function containerSettings(kind: GuideKind, origin: string): string {
-  const agentRuns = kind === 'operator' ? ['RUNNER_SHARED=1'] : ['RUNNER_SHARED=0', 'ANTHROPIC_API_KEY=sk-ant-…'];
+  const signsIn = kind === 'operator' ? ['TEAM_HUB_TOKEN=thr_…'] : ['TEAM_HUB_TOKEN=th_…', 'RUNNER_SHARED=0', 'ANTHROPIC_API_KEY=sk-ant-…'];
 
-  return [`TEAM_HUB_URL=${origin}`, 'TEAM_HUB_TOKEN=th_…', ...agentRuns].join('\n');
+  return [`TEAM_HUB_URL=${origin}`, ...signsIn].join('\n');
 }
 
 /**

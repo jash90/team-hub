@@ -464,3 +464,90 @@ async fn a_run_interrupted_by_a_new_image_waits_for_claude_code_and_fails_plainl
     assert!(hub.run(run_id).to_string().contains("the npm registry could not be reached"), "{}", hub.run(run_id));
     runner.terminate();
 }
+
+/// With a credential of its own (`thr_…`, docs/runners.md) the log says which runner it is, what it may do
+/// and, once, that the server does not take it any more; the credential itself is nowhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_with_a_credential_says_who_it_is_and_once_that_it_is_refused() {
+    let credential = "thr_binary_0123456789abcdef";
+    let id = "runner-00c0ffee00c0ffee";
+    let hub = FakeHub::start().await;
+    let host = github("binary-signed").await;
+    let data = TempDir::new("binary-signed");
+    let mut variables: Vec<(String, String)> = runner_variables(&hub, &host, data.path()).into_iter().filter(|(name, _)| name != "ANTHROPIC_API_KEY").collect();
+
+    variables.iter_mut().filter(|(name, _)| name == "TEAM_HUB_TOKEN").for_each(|(_, value)| *value = credential.to_string());
+    variables.push(("TEAM_HUB_SIDECAR".to_string(), env!("CARGO_BIN_EXE_hub-fake-agent").to_string()));
+
+    {
+        let mut state = hub.state();
+
+        state.token = credential.to_string();
+        state.signed_runner = serde_json::json!({ "id": id, "name": "Build server", "agentRuns": true, "organization": { "id": 1, "name": "Acme" } });
+    }
+
+    // Two settings that cannot both hold: it says what to change, and stays up.
+    let contradicted = start(&[&variables[..], &[("RUNNER_SHARED".to_string(), "0".to_string())]].concat());
+
+    eventually("the contradiction is said", &contradicted, || contradicted.said("Not started: TEAM_HUB_TOKEN is the credential of a shared runner")).await;
+    assert!(contradicted.said("Remove RUNNER_SHARED"));
+    assert_eq!(hub.state().requests, 0);
+    assert_eq!(contradicted.terminate().1, Some(0));
+
+    let runner = start(&variables);
+
+    eventually("a heartbeat", &runner, || !hub.state().runners.is_empty()).await;
+    assert_eq!(hub.state().runners[0]["runnerId"], id);
+    eventually("who it is", &runner, || {
+        runner.said(&format!("Connected to {} as runner {id} of Acme. It takes test jobs and agent runs.", hub.url)) && runner.said(&format!("Runner \"Cloud runner\" ({id})"))
+    })
+    .await;
+
+    #[cfg(target_os = "linux")]
+    {
+        let shown = std::fs::read(format!("/proc/{}/environ", runner.child.id())).unwrap_or_default();
+
+        assert!(!String::from_utf8_lossy(&shown).contains(credential));
+    }
+
+    hub.state().token = "somebody else's".to_string();
+
+    let refused = || runner.lines.lock().unwrap().iter().filter(|line| line.contains("does not accept this runner's credential")).count();
+
+    eventually("it is refused", &runner, || refused() > 0).await;
+
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(refused(), 1, "{:#?}", runner.lines.lock().unwrap());
+    assert!(!runner.said("Sign in first") && !runner.said(credential), "{:#?}", runner.lines.lock().unwrap());
+    assert_eq!(runner.terminate().1, Some(0));
+}
+
+/// The published image's Claude Code comes after the start (TEAM-222): a runner with a credential offers it
+/// then, under the id the server gave it, and npm never sees the credential.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_with_a_credential_announces_claude_code_once_it_is_fetched() {
+    let credential = "thr_fetching_0123456789abcdef";
+    let id = "runner-00c0ffee00c0ffee";
+    let hub = FakeHub::start().await;
+    let host = github("fetch-signed").await;
+    let container = Container::new("fetch-signed");
+
+    {
+        let mut state = hub.state();
+
+        state.token = credential.to_string();
+        state.signed_runner = serde_json::json!({ "id": id, "name": "Build server", "agentRuns": true, "organization": { "id": 1, "name": "Acme" } });
+    }
+
+    container.npm(&format!("env > \"$OUT/environment\"\n{WAITS}\n{INSTALLS}"));
+
+    let runner = container.start(&hub, &host, &[("TEAM_HUB_TOKEN", credential), SHARED[1]]);
+
+    eventually("Codex alone is announced", &runner, || announced(&hub) == ["codex"]).await;
+    eventually("npm is called", &runner, || container.calls() == 1).await;
+    container.release();
+    eventually("Claude Code is announced too", &runner, || announced(&hub) == ["claude-code", "codex"]).await;
+    assert!(hub.state().runners.iter().all(|runner| runner["runnerId"] == id));
+    assert!(!std::fs::read_to_string(container.folder.path().join("environment")).unwrap().contains(credential));
+    runner.terminate();
+}

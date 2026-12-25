@@ -12,7 +12,7 @@ use crate::model::PushFinding;
 static SECRET_TEXT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-        r"|\bth_[A-Za-z0-9]{24,}",
+        r"|\bthr?_[A-Za-z0-9]{24,}",
         r"|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}",
         r"|glpat-[A-Za-z0-9_-]{20}",
         r"|xox[abpr]-[A-Za-z0-9-]{10,}",
@@ -202,6 +202,14 @@ mod tests {
         with_message.message = "use password = \"hunter2hunter2\" for now".to_string();
 
         assert_eq!(kinds(&review(&[with_message])), vec!["secret"]);
+
+        // TeamHub's own: a person's API token and a runner's credential.
+        for prefix in ["th", "thr"] {
+            let mut with_token = reading(String::new(), "");
+            with_token.message = format!("signs in with {prefix}_{}", "a1B2".repeat(8));
+
+            assert_eq!(kinds(&review(&[with_token])), vec!["secret"], "{prefix}");
+        }
     }
 
     #[test]

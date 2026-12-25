@@ -2,7 +2,6 @@ import { useState } from 'react';
 
 import { api } from '../api.ts';
 import type { RunnerCredential } from '../bindings/RunnerCredential.ts';
-import { Icon } from '../components/icon.tsx';
 import { AskButton, Button, Dialog, ErrorNote, Field, SkeletonRows, Tag, copyText, toast, useBusy } from '../components/ui.tsx';
 import { formatDate, t, timeAgo } from '../i18n/index.ts';
 import { useRemote, useSession } from '../session.tsx';
@@ -21,10 +20,6 @@ export function RunnerCredentials() {
       <p className="muted">
         {t('With a credential a shared runner signs in to this organization alone, without a person’s API token. It acts for nobody: it changes only the runs and test jobs it carries out, and reaches GitHub only through the GitHub App. It stops working when whoever made it no longer owns the organization.')}
       </p>
-      <div className="note">
-        <Icon name="info" />
-        <span>{t('No runner can use one yet: that takes a newer version of the runner than today’s. Until it is out, connect a shared runner with an API token, as “Connect a runner” says.')}</span>
-      </div>
       {credentials.error && <ErrorNote message={credentials.error} />}
       {!credentials.data && !credentials.error && <SkeletonRows rows={2} />}
       {credentials.data?.map((credential) => (
@@ -171,6 +166,9 @@ function NewCredential({ operator, onMade }: { operator: boolean; onMade: () => 
           <div className="form">
             <p>{t('Copy it now. It is shown only this once; afterwards only its last characters are visible.')}</p>
             <code className="code-block">{fresh}</code>
+            <p>
+              {t('Give it to the runner as TEAM_HUB_TOKEN. Update a runner that signs in with an API token today before you give it this one, and switch it while it does nothing: it becomes a new runner, so what was sent to the old one by name has to be sent again.')}
+            </p>
           </div>
         </Dialog>
       )}

@@ -48,8 +48,8 @@ test('the administrator of the instance, an owner and a member each get their ow
   assert.equal(guideFor({ role: 'member' }), 'member');
 });
 
-test('only the administrator’s container is shared, and only one that is not shared has a model key', () => {
-  assert.equal(containerSettings('operator', origin), 'TEAM_HUB_URL=https://hub.example\nTEAM_HUB_TOKEN=th_…\nRUNNER_SHARED=1');
+test('the administrator’s container is shared and has a credential of its own; anybody else’s has an API token and a model key', () => {
+  assert.equal(containerSettings('operator', origin), 'TEAM_HUB_URL=https://hub.example\nTEAM_HUB_TOKEN=thr_…');
 
   for (const kind of ['owner', 'member'] as const) {
     assert.equal(containerSettings(kind, origin), 'TEAM_HUB_URL=https://hub.example\nTEAM_HUB_TOKEN=th_…\nRUNNER_SHARED=0\nANTHROPIC_API_KEY=sk-ant-…');
@@ -71,19 +71,34 @@ test('the command starts the published image of the runner, as its README says',
 
   assert.ok(release.includes(`  RUNNER_IMAGE: ${image}\n`));
   assert.ok(readme.includes(RUN_COMMAND) && guide('member').includes(RUN_COMMAND));
-  assert.ok(containerSettings('owner', 'https://hub.example.com').split('\n').every((line) => readme.includes(`   ${line}\n`)));
+
+  for (const kind of ['operator', 'owner'] as const) {
+    assert.ok(containerSettings(kind, 'https://hub.example.com').split('\n').every((line) => readme.includes(`   ${line}\n`)), kind);
+  }
 });
 
-test('an owner and a member are never sent to a shared runner or an administrator’s token', () => {
+test('a shared runner is set up with a credential, and one’s own with an API token', () => {
+  assert.match(guide('operator'), /An owner of the organization makes it under “Runner credentials” on this page, and you, as the administrator of this instance, let it take agent runs/);
+  assert.doesNotMatch(guide('operator'), /API token|\/settings\/tokens|RUNNER_SHARED/);
+
+  for (const kind of ['owner', 'member'] as const) {
+    assert.match(guide(kind), /Make an API token for this runner alone.*href="\/settings\/tokens"/);
+  }
+
+  // An owner can make a credential, for test jobs alone; a member cannot, and is not told to.
+  assert.match(guide('owner'), /For test jobs alone, a shared runner is better.*“Runner credentials” on this page/);
+  assert.doesNotMatch(guide('member'), /credential/);
+});
+
+test('an owner and a member are never sent to an administrator’s token', () => {
   for (const kind of ['owner', 'member'] as const) {
     const html = guide(kind);
 
-    assert.doesNotMatch(html, /administrator|RUNNER_SHARED=1/);
+    assert.doesNotMatch(html, /administrator/);
     assert.match(html, /TeamHub does not run runners for organizations/);
     assert.match(html, /href="\/settings\/profile"/);
   }
 
-  assert.match(guide('operator'), /RUNNER_SHARED=1/);
   assert.doesNotMatch(guide('operator'), /does not run runners|ANTHROPIC_API_KEY/);
 });
 

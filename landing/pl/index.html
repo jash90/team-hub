@@ -909,10 +909,10 @@
                 dla siebie, nie jest wspólnym runnerem: korzysta z&nbsp;klucza Anthropic,
                 z&nbsp;którym go uruchomiono.
               </p>
-              <p class="honest">
-                Runner, który przyjmuje zlecenia dla agentów od wszystkich, loguje się tokenem API
-                administratora instancji; do samych testów wystarczy token właściciela organizacji.
-                Runner nie ma własnej tożsamości z&nbsp;węższymi uprawnieniami.
+              <p>
+                Wspólny runner loguje się własnym tokenem, który tworzy właściciel organizacji. Działa
+                tylko w&nbsp;tej organizacji i&nbsp;nie występuje w&nbsp;niczyim imieniu. O&nbsp;tym, czy
+                oprócz testów przyjmuje też zlecenia dla agentów, decyduje administrator instancji.
               </p>
             </div>
           </div>
@@ -1692,11 +1692,6 @@ cf.severity = High AND cf.cost > 1000     <span class="c">-- własne pola projek
                   Na Windows nikt jeszcze nie używał aplikacji desktopowej, a&nbsp;instalatorów dla
                   Maców z&nbsp;procesorem Intel i&nbsp;dla Linuksa nikt nie wypróbował. Na macOS nie
                   sprawdzono piaskownicy dla powłoki agenta, zasobnika ani powiadomień systemowych.
-                </li>
-                <li>
-                  Runner, który przyjmuje zlecenia dla agentów od wszystkich, loguje się tokenem API
-                  administratora instancji <span>(do samych testów wystarczy token właściciela
-                  organizacji)</span>: nie ma własnej tożsamości z&nbsp;węższymi uprawnieniami.
                 </li>
                 <li>
                   Gotowy obraz runnera w&nbsp;chmurze nie zawiera Claude Code: runner pobiera go

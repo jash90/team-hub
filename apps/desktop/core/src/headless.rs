@@ -97,6 +97,9 @@ pub struct Headless {
     /// The team's runner: it holds no model key of its own and is given each person's with
     /// their work (docs/runners.md § Shared runners).
     pub shared: bool,
+    /// It signs in with a credential of its own, not with a person's API token: the server says
+    /// which id it goes by and what it may do.
+    pub credential: bool,
     /// Where `owner/name` is cloned from.
     pub git_base: String,
     pub folders: Folders,
@@ -141,6 +144,8 @@ pub struct RunnerEnv {
     pub engines: Option<Vec<String>>,
     /// Values that could not be used as written, each with what is used instead.
     pub remarks: Vec<String>,
+    /// Settings that cannot both hold, and what to change: the runner does not start with them.
+    pub contradiction: Option<String>,
 }
 
 fn list(text: &str) -> Vec<String> {
@@ -219,13 +224,24 @@ impl RunnerEnv {
 
             CLOUD_ENGINES.iter().filter(|engine| named.iter().any(|name| name == *engine)).map(|engine| engine.to_string()).collect::<Vec<_>>()
         });
+        let token = secret(TOKEN_VARIABLE);
         let model_key = secret(MODEL_KEY_VARIABLE);
-        // Shared unless it was given a model key of its own, or told otherwise.
-        let shared = text("RUNNER_SHARED").map_or(model_key.is_none(), |value| switched_on(&value));
+        let credential = token.as_ref().is_some_and(Secret::is_runner_credential);
+        // Shared unless it was given a model key of its own, or told otherwise. A credential is
+        // a shared runner's, so it says so by itself.
+        let shared = text("RUNNER_SHARED").map_or(credential || model_key.is_none(), |value| switched_on(&value));
 
         if shared && model_key.is_some() {
-            remarks.push(format!("RUNNER_SHARED=1: {MODEL_KEY_VARIABLE} is not used; a shared runner works with each person's own key"));
+            let why = if credential { format!("{TOKEN_VARIABLE} is a shared runner's credential") } else { "RUNNER_SHARED=1".to_string() };
+
+            remarks.push(format!("{why}: {MODEL_KEY_VARIABLE} is not used; a shared runner works with each person's own key"));
         }
+
+        let contradiction = (credential && !shared).then(|| {
+            format!(
+                "{TOKEN_VARIABLE} is the credential of a shared runner, and RUNNER_SHARED=0 asks for a runner of somebody's own. Remove RUNNER_SHARED, or set {TOKEN_VARIABLE} to the API token of the person whose runner this is (th_…)"
+            )
+        });
 
         if secret(GITHUB_TOKEN_VARIABLE).is_some() {
             remarks.push(format!(
@@ -235,7 +251,7 @@ impl RunnerEnv {
 
         Self {
             url,
-            token: secret(TOKEN_VARIABLE),
+            token,
             model_key: model_key.filter(|_| !shared),
             shared,
             name: text("RUNNER_NAME").unwrap_or_else(|| DEFAULT_NAME.to_string()),
@@ -249,6 +265,7 @@ impl RunnerEnv {
             job_user: text("RUNNER_JOB_USER").unwrap_or_else(|| DEFAULT_JOB_USER.to_string()),
             engines,
             remarks,
+            contradiction,
         }
     }
 
@@ -265,7 +282,11 @@ impl RunnerEnv {
     pub fn limits(&self) -> Vec<String> {
         let mut limits = Vec::new();
 
-        if self.shared {
+        if self.signs_in_as_itself() {
+            limits.push(
+                "A shared runner with a credential of its own: it takes test jobs, and agent runs when the instance's administrator lets the credential take them (Runners page), each with the model key its person stores in TeamHub (Settings → My keys)".to_string(),
+            );
+        } else if self.shared {
             limits.push(format!(
                 "A shared runner: it takes agent runs, each with the model key its person stores in TeamHub (Settings → My keys), only when {TOKEN_VARIABLE} is of the instance's administrator; with an organization owner's it takes test jobs alone. A runner of your own takes agent runs with RUNNER_SHARED=0 and a model key of its own ({MODEL_KEY_VARIABLE})"
             ));
@@ -280,6 +301,11 @@ impl RunnerEnv {
         limits
     }
 
+    /// Whether the token is a shared runner's own credential (`thr_…`), not a person's API token.
+    pub fn signs_in_as_itself(&self) -> bool {
+        self.token.as_ref().is_some_and(Secret::is_runner_credential)
+    }
+
     pub fn paths(&self) -> Paths {
         Paths::under(&self.data_dir)
     }
@@ -288,8 +314,12 @@ impl RunnerEnv {
         Folders::under(&self.data_dir)
     }
 
-    /// How to open the core, once the address and the token are there.
+    /// How to open the core, once the address and the token are there and nothing contradicts them.
     pub fn open_options(&self) -> Option<OpenOptions> {
+        if self.contradiction.is_some() {
+            return None;
+        }
+
         let (url, token) = (self.url.clone()?, self.token.clone()?);
         let mut options = OpenOptions::new(self.paths(), Arc::new(MemoryKeychain::with_token(token.expose())));
 
@@ -305,6 +335,7 @@ impl RunnerEnv {
             allow_shell: self.allow_shell,
             model_key: self.model_key.clone(),
             shared: self.shared,
+            credential: self.signs_in_as_itself(),
             git_base: self.git_base.clone(),
             folders: self.folders(),
             engines: self.engines.clone(),
@@ -528,6 +559,42 @@ mod tests {
         assert!(old.shared);
         assert!(old.remarks.len() == 1 && old.remarks[0].contains("GITHUB_TOKEN is not used"), "{:?}", old.remarks);
         assert!(!format!("{old:?}").contains("ghp_x"));
+    }
+
+    #[test]
+    fn a_credential_of_its_own_makes_the_runner_shared_and_nothing_else() {
+        let base = [("TEAM_HUB_URL", "https://hub.example.com"), ("TEAM_HUB_TOKEN", "thr_abc")];
+        let with = |more: &[(&'static str, &'static str)]| env(&[&base[..], more].concat());
+        let plain = with(&[]);
+        let headless = plain.open_options().unwrap().headless.unwrap();
+
+        assert!(plain.signs_in_as_itself() && headless.credential && headless.shared);
+        assert!(plain.contradiction.is_none() && plain.remarks.is_empty());
+        // What it may do is said where that is decided, not by whose API token it is.
+        assert!(plain.limits()[0].contains("Runners page") && !plain.limits()[0].contains("RUNNER_SHARED"), "{:?}", plain.limits());
+        assert!(!format!("{plain:?} {headless:?}").contains("thr_abc"));
+
+        // A model key left in the environment does not make it somebody's, and is said to be useless.
+        let key = with(&[("ANTHROPIC_API_KEY", "sk-ant-x")]);
+
+        assert!(key.shared && key.model_key.is_none() && key.contradiction.is_none());
+        assert!(key.remarks.len() == 1 && key.remarks[0].contains("ANTHROPIC_API_KEY is not used"), "{:?}", key.remarks);
+        assert!(with(&[("RUNNER_SHARED", "1")]).open_options().is_some());
+
+        // Told to be somebody's own, it is told what to change instead of starting.
+        for more in [&[("RUNNER_SHARED", "0")][..], &[("RUNNER_SHARED", "0"), ("ANTHROPIC_API_KEY", "sk-ant-x")]] {
+            let contradicted = with(more);
+            let why = contradicted.contradiction.clone().unwrap();
+
+            assert!(contradicted.open_options().is_none() && contradicted.missing().is_empty());
+            assert!(why.contains("Remove RUNNER_SHARED") && why.contains("API token of the person") && !why.contains("thr_abc"), "{why}");
+        }
+
+        // A person's token is what it was.
+        let person = env(&[("TEAM_HUB_URL", "https://hub.example.com"), ("TEAM_HUB_TOKEN", "th_abc"), ("RUNNER_SHARED", "0")]);
+
+        assert!(!person.signs_in_as_itself() && person.contradiction.is_none());
+        assert!(!person.open_options().unwrap().headless.unwrap().credential);
     }
 
     #[test]

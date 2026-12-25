@@ -64,6 +64,23 @@ pub struct LiveEvent {
     pub payload: Value,
 }
 
+/// Who a runner that signs in with a credential of its own is, as `GET /api/runner` says.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedRunner {
+    /// The id it goes by in every claim and heartbeat; the server takes no other from it.
+    pub id: String,
+    /// Whether it takes agent runs beside test jobs.
+    pub agent_runs: bool,
+    pub organization: RunnerOrganization,
+}
+
+/// The one organization a runner's credential is for.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RunnerOrganization {
+    pub name: String,
+}
+
 /// What the runner says about itself on every heartbeat and claim.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunnerIdentity {
@@ -462,6 +479,11 @@ impl HubClient {
 
     pub fn bootstrap(&self) -> CoreResult<Bootstrap> {
         self.get("/api/bootstrap")
+    }
+
+    /// Who the server takes this runner for. Servers from before runner credentials answer 404.
+    pub fn signed_runner(&self) -> CoreResult<SignedRunner> {
+        self.get("/api/runner")
     }
 
     pub fn dashboard(&self) -> CoreResult<Dashboard> {

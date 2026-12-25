@@ -72,3 +72,15 @@ keyring = { version = "3", features = ["async-secret-service", "tokio", "crypto-
 [dev-dependencies]
 axum.workspace = true
 tokio-stream = { version = "0.1", features = ["sync"] }
+
+# The server itself, for tests/real_server.rs, and what the server's own test support uses.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+hub-app.workspace = true
+hub-server = { path = "../../../crates/hub-server" }
+base64 = "0.23"
+hex.workspace = true
+hmac.workspace = true
+http-body-util = "0.1"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tower = { version = "0.5", features = ["util"] }
