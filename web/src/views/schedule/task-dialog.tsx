@@ -80,7 +80,7 @@ function QueryInput({ value, onChange, required }: { value: string; onChange: (v
           placeholder='status = "To Do" AND created >= -1d ORDER BY priority'
           onChange={(event) => onChange(event.target.value)}
         />
-        <Button icon="info" onClick={(event) => setHints(hints ? null : event.currentTarget)}>
+        <Button icon="info" onClick={(event) => setHints(hints ? null : event.currentTarget.parentElement)}>
           {t('Fields')}
         </Button>
       </span>

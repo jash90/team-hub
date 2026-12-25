@@ -35,6 +35,7 @@ import { EngineFields, PairReasonNote } from './engine-fields.tsx';
 import { asksEngine, choiceBody, choiceLine, engineLabel, engineLine, engineProvider, enginesText, pairDefaultModel, pairOptions, pickablePairs, retryBody, samePair, seedChoice, showsEngine, skippedPhrase, worksOn } from './engines.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { catalogError, catalogSource, providerLabel, readCatalog, refreshPhrase } from './models.ts';
+import { SettingsMessage } from './settings-link.tsx';
 
 export const BASE = '/api/m/agents';
 const SERVER_KINDS: AgentRunKind[] = ['refine', 'breakdown', 'summarize', 'triage', 'custom'];
@@ -362,7 +363,7 @@ function QueueNote({ run, settings }: { run: AgentRun; settings: AgentSettings |
     return (
       <p className="agents-hold">
         <Icon name="alert" size={14} />
-        {t('It stays queued because the server has no model key yet. An administrator sets one in Settings → AI agents.')}
+        <SettingsMessage text={t('It stays queued because the server has no model key yet. An administrator sets one in Settings → AI agents.')} />
       </p>
     );
   }
@@ -371,7 +372,7 @@ function QueueNote({ run, settings }: { run: AgentRun; settings: AgentSettings |
     return (
       <p className="agents-hold">
         <Icon name="alert" size={14} />
-        {t('It stays queued because this month’s spending cap for the server’s agent is used up. It goes on next month, or once an administrator raises the cap in Settings → AI agents.')}
+        <SettingsMessage text={t('It stays queued because this month’s spending cap for the server’s agent is used up. It goes on next month, or once an administrator raises the cap in Settings → AI agents.')} />
       </p>
     );
   }
@@ -1005,8 +1006,10 @@ type RunCardProps = {
   run: AgentRun;
   canDecide: boolean;
   settings: AgentSettings | undefined;
-  /** Whether the card starts open; a run that needs someone always does. */
+  /** Whether the card starts open; a run that needs someone or is not finished does anyway. */
   open?: boolean;
+  /** Starts closed for all that, unless the person has opened it (`startsFolded`). */
+  folded?: boolean;
   /** Shown before the kind, where runs of several issues are listed together. */
   showIssue?: boolean;
   /** Something was done to the run; `decided` when that was a decision on what it proposes. */
@@ -1015,10 +1018,18 @@ type RunCardProps = {
   onRedo?: (start: { instructions: string; parentKey: string | null }) => void;
 };
 
+/** On a phone only the first run that waits for someone starts open: several open cards are screens of text to scroll by. */
+export function startsFolded(run: AgentRun, runs: AgentRun[], phone: boolean): boolean {
+  return phone && run.id !== runs.find(needsPerson)?.id;
+}
+
+/** Runs whose card the person opened or did something in: a run that moves to another group gets a new card, open as well. */
+const opened = new Set<number>();
+
 /** One run: who works on it, what was said, what it asks and proposes, and how it ended. */
-export function RunCard({ run: listed, canDecide, settings, open = false, showIssue = false, onChange, onRedo }: RunCardProps) {
+export function RunCard({ run: listed, canDecide, settings, open = false, folded = false, showIssue = false, onChange, onRedo }: RunCardProps) {
   const { userById } = useSession();
-  const [expanded, setExpanded] = useState(open || needsPerson(listed) || !isFinished(listed.state));
+  const [expanded, setExpanded] = useState(open || (folded ? opened.has(listed.id) : needsPerson(listed) || !isFinished(listed.state)));
   const detail = useRemote(
     () => (expanded ? api.get<AgentRunDetail>(`${BASE}/runs/${listed.id}`) : Promise.resolve(undefined)),
     [listed.id, expanded],
@@ -1032,12 +1043,24 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
   const madeNothing = run.kind === 'intake' && isFinished(run.state) && detail.data !== undefined && detail.data.proposals.length === 0;
   const named = madeNothing ? (detail.data?.events.map(duplicatesOf).find((found) => found !== null) ?? null) : null;
 
+  function toggle(): void {
+    if (expanded) {
+      opened.delete(listed.id);
+    } else {
+      opened.add(listed.id);
+    }
+
+    setExpanded(!expanded);
+  }
+
   function changed(next: AgentRunDetail): void {
+    opened.add(listed.id);
     detail.set(next);
     onChange?.(true);
   }
 
   async function act(path: string, body: unknown): Promise<void> {
+    opened.add(listed.id);
     await api.post(`${BASE}${path}`, body);
     await detail.reload();
     onChange?.();
@@ -1045,6 +1068,8 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
 
   // Whole subtask lists go through as proposed here; edit one by approving it on its own.
   async function approveAll(): Promise<void> {
+    opened.add(listed.id);
+
     for (const proposal of pending) {
       await api.post(`${BASE}/proposals/${proposal.id}/decide`, { approve: true });
     }
@@ -1056,7 +1081,7 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
   return (
     <section className={needsPerson(run) ? 'agents-run agents-run-waiting' : 'agents-run'}>
       <header className="agents-run-head">
-        <button type="button" className="agents-run-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        <button type="button" className="agents-run-toggle" aria-expanded={expanded} onClick={toggle}>
           <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={14} />
           <StateTag run={run} />
           {showIssue && <span className="agents-run-issue">{run.issueKey ?? run.projectKey}</span>}
@@ -1064,7 +1089,11 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
           {showIssue && <span className="agents-run-summary">{run.issueSummary}</span>}
         </button>
         <span className="agents-run-meta muted">
-          {run.runnerName && <span title={run.model ?? undefined}>{run.runnerId === 'server' ? t('Server') : run.runnerName}</span>}
+          {run.runnerName && (
+            <span className="agents-run-runner" title={run.model ?? undefined}>
+              {run.runnerId === 'server' ? t('Server') : run.runnerName}
+            </span>
+          )}
           <span title={formatDateTime(run.createdAt)}>{timeAgo(run.createdAt)}</span>
           <Avatar user={userById(run.requestedBy)} size={18} label={t('Asked by {name}', { name: userById(run.requestedBy)?.name ?? '?' })} />
         </span>
@@ -1414,9 +1443,14 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
             {settings.data && asks && !asks.ready && (
               <p className="agents-hold">
                 <Icon name="alert" size={14} />
-                {!asks.provider.keyConfigured
-                  ? t('The server has no model key yet, so the run will wait in the queue. An administrator sets one in Settings → AI agents.')
-                  : t('This month’s spending cap is used up, so the run will wait in the queue until next month, or until an administrator raises the cap in Settings → AI agents.')}
+                <SettingsMessage
+                  beside
+                  text={
+                    !asks.provider.keyConfigured
+                      ? t('The server has no model key yet, so the run will wait in the queue. An administrator sets one in Settings → AI agents.')
+                      : t('This month’s spending cap is used up, so the run will wait in the queue until next month, or until an administrator raises the cap in Settings → AI agents.')
+                  }
+                />
               </p>
             )}
           </>

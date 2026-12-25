@@ -8,10 +8,13 @@ import { Icon } from '@/components/icon.tsx';
 import { IssueKey, canEdit } from '@/components/issue-bits.tsx';
 import { Button } from '@/components/ui.tsx';
 import { countOf, t } from '@/i18n/index.ts';
+import { usePhone } from '@/phone.ts';
+import { Link } from '@/router.tsx';
 import { useSession } from '@/session.tsx';
 
 import { serverState } from './activities.ts';
-import { RunCard, StartDialog, needsPerson, useAgentSettings, useRuns, type StartPreset } from './runs.tsx';
+import { RunCard, StartDialog, kindLabel, needsPerson, startsFolded, useAgentSettings, useRuns, type StartPreset } from './runs.tsx';
+import { SettingsMessage } from './settings-link.tsx';
 
 function presets(): StartPreset[] {
   return [
@@ -33,6 +36,7 @@ function presets(): StartPreset[] {
 /** The "AI agent" section of the issue page: hand work to an agent, and follow what it does. */
 export function IssuePanel({ issue, reload, reloadText }: { issue: Issue; reload: () => void; reloadText: () => void }) {
   const { boot } = useSession();
+  const phone = usePhone();
   const settings = useAgentSettings();
   const [preset, setPreset] = useState<StartPreset | null>(null);
   const runs = useRuns(`/issues/${issue.key}/runs`, [issue.key], (issueId) => issueId === issue.id);
@@ -59,7 +63,7 @@ export function IssuePanel({ issue, reload, reloadText }: { issue: Issue; reload
       {editable && settings.data && serverState(settings.data) === 'cap_reached' && (
         <p className="agents-hold">
           <Icon name="alert" size={14} />
-          {t('This month’s spending cap for the server’s agent is used up. What the server carries out waits in the queue until next month, or until an administrator raises the cap in Settings → AI agents.')}
+          <SettingsMessage text={t('This month’s spending cap for the server’s agent is used up. What the server carries out waits in the queue until next month, or until an administrator raises the cap in Settings → AI agents.')} />
         </p>
       )}
       {editable ? (
@@ -74,7 +78,15 @@ export function IssuePanel({ issue, reload, reloadText }: { issue: Issue; reload
         listed.length === 0 && <p className="muted">{t('Nobody has handed this issue to an agent.')}</p>
       )}
       {listed.map((run, index) => (
-        <RunCard key={run.id} run={run} canDecide={editable} settings={settings.data} open={index === 0 && listed.length === 1} onChange={changed} />
+        <RunCard
+          key={run.id}
+          run={run}
+          canDecide={editable}
+          settings={settings.data}
+          open={index === 0 && listed.length === 1}
+          folded={startsFolded(run, listed, phone)}
+          onChange={changed}
+        />
       ))}
       {preset && <StartDialog issueKey={issue.key} projectKey={issue.projectKey} preset={preset} repo={repo} onClose={() => setPreset(null)} onStarted={() => changed()} />}
     </section>
@@ -117,7 +129,9 @@ export function DashboardPart({ data }: { data: unknown }) {
       {waiting.map((run) => (
         <div key={run.id} className="agents-waiting-row">
           <Icon name="bot" size={15} />
-          {run.issueKey ? <IssueKey issue={{ key: run.issueKey }} /> : <span>{run.projectKey}</span>}
+          {/* One link, as large as the row (styles.css); a run without an issue is on the agents' page. */}
+          {run.issueKey ? <IssueKey issue={{ key: run.issueKey }} /> : <Link href="/agents">{run.projectKey}</Link>}
+          <strong>{kindLabel(run.kind)}</strong>
           <span className="agents-run-summary">{run.issueSummary}</span>
           <span className="muted">{run.pendingQuestion ? t('asks a question') : countOf(run.pendingProposals, 'proposal', 'proposals')}</span>
         </div>

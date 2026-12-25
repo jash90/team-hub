@@ -26,7 +26,16 @@ export function QueryHints({ anchor, fields, onPick, onClose }: { anchor: HTMLEl
   );
 }
 
-/** The query with one more clause in front, as clicking an example adds it. */
+/**
+ * The query with one more clause in front, as clicking an example adds it. A clause the query already
+ * asks for is not added again; beside an OR or a NOT (…) the same words may ask for something else.
+ */
 export function withClause(query: string, example: string): string {
+  const [clauses] = query.split(/\sORDER BY\s/i);
+
+  if (!/\bOR\b|\bNOT\s*\(/i.test(clauses) && clauses.split(/\sAND\s/i).some((clause) => clause.trim() === example)) {
+    return query;
+  }
+
   return query.trim() ? `${example} AND ${query}` : example;
 }

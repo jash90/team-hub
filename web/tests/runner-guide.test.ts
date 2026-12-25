@@ -18,6 +18,7 @@ Object.assign((globalThis as unknown as { window: object }).window, {
 const { BUILD_COMMAND, RUN_COMMAND, containerSettings, guideFor, sharesAgentRuns } = await import('../src/runner-guide.ts');
 const { RunnerGuide } = await import('../src/views/runner-guide.tsx');
 const { RunnerCard } = await import('../src/views/runners.tsx');
+const { SessionProvider } = await import('../src/session.tsx');
 const { pl } = await import('../src/i18n/pl.ts');
 
 type Kind = ReturnType<typeof guideFor>;
@@ -130,4 +131,13 @@ test('Settings → My keys says that nothing uses the keys in this organization 
 
   assert.match(note, /nothing here uses these keys\. They belong to your account: .+ another organization of yours/);
   assert.ok(note in pl);
+});
+
+test('several runs of one issue on a runner are one link with their number', () => {
+  const same = { title: 'WEB-35 Refund', href: '/issue/WEB-35' };
+  const other = { title: 'WEB-36 Invoice', href: '/issue/WEB-36' };
+  const card = h(RunnerCard, { runner: runner({ work: [{ ...work('agents'), active: [same, other, same, same] }] }), owner: null });
+  const html = render(h(SessionProvider, { boot: { user: { id: 7 }, users: [], modules: [] } as never, refresh: async () => undefined }, card));
+
+  assert.deepEqual([...html.matchAll(/<li>.*?<\/li>/g)].map(([row]) => row.replace(/<[^>]+>/g, '')), ['WEB-35 Refund×\u00a03', 'WEB-36 Invoice']);
 });

@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useMemo, useState } from 'react';
 
 import { api } from '@/api.ts';
 import type { E2eBadge } from '@/bindings/E2eBadge.ts';
@@ -19,6 +19,7 @@ import { Button, Empty, ErrorNote, Field, Menu, SettingsCard, SkeletonForm, Skel
 import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { lazyView } from '@/lazy.tsx';
 import type { WebModule } from '@/modules.ts';
+import { usePhone } from '@/phone.ts';
 import { Link, useSearchParams } from '@/router.tsx';
 import { useProject, useStored } from '@/session.tsx';
 
@@ -305,18 +306,6 @@ function RunList({ data }: { data: E2eProjectTests }) {
       </div>
     </section>
   );
-}
-
-function followWidth(changed: () => void): () => void {
-  const phone = window.matchMedia('(max-width: 760px)');
-  phone.addEventListener('change', changed);
-
-  return () => phone.removeEventListener('change', changed);
-}
-
-/** Whether the window is a phone's: the width of the phone rules in styles.css. */
-function usePhone(): boolean {
-  return useSyncExternalStore(followWidth, () => window.matchMedia('(max-width: 760px)').matches);
 }
 
 /**

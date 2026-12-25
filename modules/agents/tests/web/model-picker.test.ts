@@ -304,7 +304,7 @@ test('the AI settings, the run dialog and the intake form all pick the model wit
   const card = settings.slice(settings.indexOf('<ModelPicker'), settings.indexOf('/>', settings.indexOf('<ModelPicker')));
   assert.match(card, /provider=\{active\.id\}/);
   assert.match(card, /value=\{active\.defaultModel\}/);
-  assert.match(card, /saveProvider\(\{ defaultModel \}\)/);
+  assert.match(card, /saveProvider\(\{ defaultModel \}, t\('Saved'\)\)/);
   assert.doesNotMatch(card, /orgDefault/);
 
   // The run dialog and the intake form: null is the activity's model (TEAM-12: its own, else the
