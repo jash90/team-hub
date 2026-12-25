@@ -53,6 +53,8 @@ pub fn asked_to_stop() -> impl Future<Output = ()> {
 
         (signal(SignalKind::interrupt()), signal(SignalKind::terminate()))
     };
+    #[cfg(windows)]
+    let interrupt = tokio::signal::windows::ctrl_c();
 
     async move {
         #[cfg(unix)]
@@ -61,6 +63,13 @@ pub fn asked_to_stop() -> impl Future<Output = ()> {
                 _ = interrupt.recv() => {}
                 _ = terminate.recv() => {}
             }
+
+            return;
+        }
+
+        #[cfg(windows)]
+        if let Ok(mut interrupt) = interrupt {
+            interrupt.recv().await;
 
             return;
         }
