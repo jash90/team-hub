@@ -1906,6 +1906,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-mod-gitlab"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "hub-app",
+ "hub-core",
+ "hub-mod-github",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "ts-rs",
+ "ureq",
+ "url",
+]
+
+[[package]]
 name = "hub-mod-jira"
 version = "0.1.0"
 dependencies = [
@@ -2003,6 +2022,7 @@ dependencies = [
  "hub-mod-e2e",
  "hub-mod-fields",
  "hub-mod-github",
+ "hub-mod-gitlab",
  "hub-mod-jira",
  "hub-mod-reports",
  "hub-mod-timeline",

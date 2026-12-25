@@ -1,5 +1,5 @@
 //! The addresses an organization or the instance's administrator sets for Jira, Confluence, the AI
-//! provider, GitHub and the SMTP server cannot lead to the server's own network (TEAM-90): such an address is
+//! provider, GitHub, GitLab and the SMTP server cannot lead to the server's own network (TEAM-90): such an address is
 //! refused when it is saved, and a request is refused when its name leads there by the time it is
 //! sent. Only the operator allows hosts or ranges, with `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`.
 
@@ -25,7 +25,7 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 fn lookup(name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     let address = match name {
         "localhost" => "127.0.0.1",
-        "jira.example.com" | "wiki.example.com" | "ai.example.com" | "ghes.example.com" => "93.184.215.14",
+        "jira.example.com" | "wiki.example.com" | "ai.example.com" | "ghes.example.com" | "gitlab.example.com" => "93.184.215.14",
         "jira.corp.local" => "10.20.1.5",
         "metadata.example.com" => "169.254.169.254",
         _ => return Err(io::Error::new(io::ErrorKind::NotFound, "no such name")),
@@ -135,6 +135,22 @@ async fn github_addresses_on_the_servers_network_are_refused_when_saved() {
 
     admin.put("/api/m/github/settings", json!({ "apiUrl": "https://ghes.example.com/api/v3" })).await;
     assert_eq!(admin.get("/api/m/github/settings").await["apiUrl"], "https://ghes.example.com/api/v3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gitlab_on_the_servers_network_is_refused_when_saved() {
+    let mut admin = signed_in(strict()).await;
+    let path = "/api/m/gitlab/connection";
+    // The module is off until the instance's administrator switches it on.
+    admin.put("/api/admin/modules/gitlab", json!({ "enabled": true })).await;
+
+    for url in INTERNAL {
+        let (status, body) = save(&mut admin, Method::PUT, path, json!({ "baseUrl": url, "token": "secret-token" })).await;
+        assert_internal(path, url, status, &body);
+    }
+
+    let kept = admin.get(path).await;
+    assert_eq!((&kept["baseUrl"], &kept["tokenHint"]), (&json!("https://gitlab.com"), &Value::Null), "nothing refused was stored");
 }
 
 #[tokio::test(flavor = "multi_thread")]

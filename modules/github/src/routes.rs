@@ -547,6 +547,29 @@ async fn add_repo(State(app): State<App>, user: AuthUser, Path(key): Path<String
     app.run(move |app| app.read(|connection| load_project_code(app, connection, &user, &key))).await.map(Json)
 }
 
+/// Takes a repository of either host out, with everything read from it: its pull requests, branches and
+/// commits, their links to issues, and what those said about the issues' statuses. The caller has
+/// checked who asks and announces it.
+pub fn forget_repo(tx: &Tx, id: Id) -> ApiResult<()> {
+    let issues: Vec<Id> = query_all(
+        tx,
+        "SELECT DISTINCT issue_id FROM gh_ref WHERE (kind = 'pr' AND ref_id IN (SELECT id FROM gh_pr WHERE repo_id = ?1))
+            OR (kind = 'branch' AND ref_id IN (SELECT id FROM gh_branch WHERE repo_id = ?1))
+            OR (kind = 'commit' AND ref_id IN (SELECT id FROM gh_commit WHERE repo_id = ?1))",
+        [id],
+        |row| row.get(0),
+    )?;
+
+    for (kind, table) in [("pr", "gh_pr"), ("branch", "gh_branch"), ("commit", "gh_commit")] {
+        tx.execute(&format!("DELETE FROM gh_ref WHERE kind = ?1 AND ref_id IN (SELECT id FROM {table} WHERE repo_id = ?2)"), (kind, id))?;
+    }
+
+    tx.execute("DELETE FROM gh_repo WHERE id = ?1", [id])?;
+    tx.execute(&format!("DELETE FROM gh_drift WHERE issue_id IN ({})", id_list(&issues)), [])?;
+
+    recompute_drift(tx, &issues)
+}
+
 async fn remove_repo(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
     app.run(move |app| {
         app.write(user.actor(), |tx| {
@@ -555,22 +578,7 @@ async fn remove_repo(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
             access.require_admin()?;
             let rules = rules_by_name(tx, access.id)?;
 
-            let issues: Vec<Id> = query_all(
-                tx,
-                "SELECT DISTINCT issue_id FROM gh_ref WHERE (kind = 'pr' AND ref_id IN (SELECT id FROM gh_pr WHERE repo_id = ?1))
-                    OR (kind = 'branch' AND ref_id IN (SELECT id FROM gh_branch WHERE repo_id = ?1))
-                    OR (kind = 'commit' AND ref_id IN (SELECT id FROM gh_commit WHERE repo_id = ?1))",
-                [id],
-                |row| row.get(0),
-            )?;
-
-            for (kind, table) in [("pr", "gh_pr"), ("branch", "gh_branch"), ("commit", "gh_commit")] {
-                tx.execute(&format!("DELETE FROM gh_ref WHERE kind = ?1 AND ref_id IN (SELECT id FROM {table} WHERE repo_id = ?2)"), (kind, id))?;
-            }
-
-            tx.execute("DELETE FROM gh_repo WHERE id = ?1", [id])?;
-            tx.execute(&format!("DELETE FROM gh_drift WHERE issue_id IN ({})", id_list(&issues)), [])?;
-            recompute_drift(tx, &issues)?;
+            forget_repo(tx, id)?;
             audit_code(tx, &access, Some(("removed", &repo.full_name)), &rules)?;
             tx.emit("github.synced", Some(repo.project_id), None, json!({ "repo": repo.full_name }))?;
             tx.emit("project.repositories", Some(repo.project_id), None, json!({}))
@@ -667,6 +675,9 @@ pub fn issue_panel(app: &App, connection: &Connection, issue: &IssueRow) -> ApiR
     }
 
     let type_name: String = connection.query_row("SELECT name FROM issue_type WHERE id = ?1", [issue.type_id], |row| row.get(0))?;
+    // `project_repos` puts those on GitHub first.
+    let mut hosts: Vec<_> = repos.iter().map(|repo| repo.host).collect();
+    hosts.dedup();
     // What the panel offers to do goes through GitHub.
     let repos: Vec<_> = repos.into_iter().filter(|repo| repo.host == CodeHost::Github).collect();
     let can_create_branch = repos.iter().map(|repo| can_call(connection, repo)).collect::<ApiResult<Vec<_>>>()?.contains(&true);
@@ -678,6 +689,7 @@ pub fn issue_panel(app: &App, connection: &Connection, issue: &IssueRow) -> ApiR
         fix: status_fixes(connection, &[issue.id])?.remove(&issue.id),
         suggested_branch: branch_name(&branch_pattern(connection, issue.project_id)?, &issue.key, &issue.summary, &type_name),
         can_create_branch,
+        hosts,
         repos: repos.into_iter().map(|repo| GithubRepoRef { id: repo.id, full_name: repo.full_name }).collect(),
         branches,
         commits,

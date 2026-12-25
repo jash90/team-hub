@@ -59,6 +59,8 @@ pub struct GithubRepo {
     pub project_id: Id,
     pub host: CodeHost,
     pub full_name: String,
+    /// Its page on the host.
+    pub url: String,
     pub default_branch: String,
     pub last_synced_at: Option<String>,
     pub last_event_at: Option<String>,
@@ -397,6 +399,8 @@ pub struct GithubIssuePanel {
     pub suggested_branch: String,
     /// Repositories on GitHub a branch for this issue can be created in.
     pub repos: Vec<GithubRepoRef>,
+    /// Where the project's repositories are, each host once.
+    pub hosts: Vec<CodeHost>,
     pub can_create_branch: bool,
 }
 
@@ -542,7 +546,8 @@ fn host_at(row: &rusqlite::Row, index: usize) -> rusqlite::Result<CodeHost> {
 
 const REPO_SELECT: &str = "SELECT r.id, r.project_id, r.owner || '/' || r.name, r.default_branch, r.last_synced_at, r.last_event_at, r.sync_error,
         (SELECT count(*) FROM gh_pr p WHERE p.repo_id = r.id AND p.state = 'open'),
-        (SELECT count(*) FROM gh_branch b WHERE b.repo_id = r.id AND b.deleted = 0), r.host
+        (SELECT count(*) FROM gh_branch b WHERE b.repo_id = r.id AND b.deleted = 0), r.host,
+        coalesce(r.web_url, 'https://github.com/' || r.owner || '/' || r.name)
     FROM gh_repo r";
 
 fn map_repo(row: &rusqlite::Row) -> rusqlite::Result<GithubRepo> {
@@ -551,6 +556,7 @@ fn map_repo(row: &rusqlite::Row) -> rusqlite::Result<GithubRepo> {
         project_id: row.get(1)?,
         host: host_at(row, 9)?,
         full_name: row.get(2)?,
+        url: row.get(10)?,
         default_branch: row.get(3)?,
         last_synced_at: row.get(4)?,
         last_event_at: row.get(5)?,

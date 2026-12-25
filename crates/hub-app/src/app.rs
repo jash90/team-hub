@@ -2,10 +2,10 @@
 //! `run` (move a request onto the Rayon pool) and `write` (a transaction that emits events).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use hub_core::{Id, ModuleInfo};
 use rusqlite::Connection;
@@ -207,6 +207,8 @@ pub struct AppInner {
     pub config: Config,
     pub modules: Vec<Arc<dyn Module>>,
     enabled: RwLock<HashMap<String, bool>>,
+    /// The modules whose background work has begun; none until `start_modules`.
+    started: Mutex<Option<HashSet<&'static str>>>,
     stream: broadcast::Sender<Event>,
     /// Tries at joining an organization with a code, per account and per address.
     pub join_limits: crate::services::joining::JoinLimits,
@@ -258,7 +260,7 @@ impl App {
 
         let (stream, _) = broadcast::channel(256);
 
-        Ok(Self(Arc::new(AppInner { db, config, modules, enabled: RwLock::new(enabled), stream, join_limits: Default::default(), invitation_limits: Default::default(), sign_in_limits: Default::default(), signup_limits: Default::default() })))
+        Ok(Self(Arc::new(AppInner { db, config, modules, enabled: RwLock::new(enabled), started: Default::default(), stream, join_limits: Default::default(), invitation_limits: Default::default(), sign_in_limits: Default::default(), signup_limits: Default::default() })))
     }
 
     /// Runs request work off the async runtime, on one of Tokio's blocking threads. A panic
@@ -764,11 +766,29 @@ impl App {
             map.insert(id.to_string(), enabled);
         }
 
+        if enabled {
+            self.start_module(module);
+        }
+
         Ok(())
     }
 
+    /// Begins the background work of the modules that are switched on. One switched on later begins
+    /// its own then (`set_module_enabled`).
     pub fn start_modules(&self) {
+        self.started.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default();
+
         for module in self.enabled_modules() {
+            self.start_module(module);
+        }
+    }
+
+    /// Begins the background work of a module, once in the life of the process: its work asks itself
+    /// whether the module is still on.
+    fn start_module(&self, module: &Arc<dyn Module>) {
+        let first = self.started.lock().unwrap_or_else(PoisonError::into_inner).as_mut().is_some_and(|started| started.insert(module.meta().id));
+
+        if first {
             module.start(self);
         }
     }

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 
 import { api } from '@/api.ts';
+import type { CodeHost } from '@/bindings/CodeHost.ts';
 import type { DevSummary } from '@/bindings/DevSummary.ts';
 import type { DriftKind } from '@/bindings/DriftKind.ts';
 import type { GithubAppState } from '@/bindings/GithubAppState.ts';
@@ -10,6 +11,7 @@ import type { GithubLink } from '@/bindings/GithubLink.ts';
 import type { GithubIssuePanel } from '@/bindings/GithubIssuePanel.ts';
 import type { GithubPr } from '@/bindings/GithubPr.ts';
 import type { GithubProjectCode } from '@/bindings/GithubProjectCode.ts';
+import type { GithubRepo } from '@/bindings/GithubRepo.ts';
 import type { GithubSettings } from '@/bindings/GithubSettings.ts';
 import type { GithubStatusFix } from '@/bindings/GithubStatusFix.ts';
 import type { GithubSyncReport } from '@/bindings/GithubSyncReport.ts';
@@ -29,8 +31,19 @@ import { useProject, useRemote, useSession, useStored } from '@/session.tsx';
 
 import { polish } from './pl.ts';
 import { ChecksTag, ReviewTag, STATE_ICON, checkMark } from './pr-bits.tsx';
-import { chipLinks, pullPage } from './pr-links.ts';
+import { chipLinks, inHostWords, pullName, pullPage } from './pr-links.ts';
 import { PullView } from './pull.tsx';
+
+/** A translated text about pull requests, in the words of the hosts it is about. */
+const said = (text: string, hosts: CodeHost[]) => inHostWords(text, hosts, t('or'));
+
+/** The hosts a text is about when neither a request nor a repository says it: GitLab too once the organization has its module. */
+function useHosts(): CodeHost[] {
+  return useSession().moduleEnabled('gitlab') ? ['github', 'gitlab'] : ['github'];
+}
+
+/** The hosts of requests or repositories, or `otherwise` when there are none. */
+const hostsOf = (items: { host: CodeHost }[], otherwise: CodeHost[]) => (items.length > 0 ? items.map((item) => item.host) : otherwise);
 
 const DRIFT_TEXT: Record<DriftKind, string> = {
   done_with_open_pr: 'Done, but a pull request is still open',
@@ -46,20 +59,20 @@ const DRIFT_TEXT: Record<DriftKind, string> = {
 };
 
 /** The ways status and code disagree; a partly delivered issue also says what is left. */
-function DriftList({ kinds, remaining = [] }: { kinds: DriftKind[]; remaining?: string[] }) {
+function DriftList({ kinds, hosts, remaining = [] }: { kinds: DriftKind[]; hosts: CodeHost[]; remaining?: string[] }) {
   return (
     <>
       {kinds.map((kind) =>
         kind === 'partially_delivered' ? (
           <span key={kind} className="drift-note drift-note-soft">
             <Icon name="info" size={14} />
-            {t(DRIFT_TEXT[kind])}
+            {said(t(DRIFT_TEXT[kind]), hosts)}
             {remaining.length > 0 && <span className="drift-remaining">{remaining.join(' · ')}</span>}
           </span>
         ) : (
           <span key={kind} className="drift-note">
             <Icon name="alert" size={14} />
-            {t(DRIFT_TEXT[kind])}
+            {said(t(DRIFT_TEXT[kind]), hosts)}
           </span>
         ),
       )}
@@ -103,6 +116,7 @@ function FixStatus({ issue, fix, onDone }: { issue: { key: string; projectId: nu
 function Badges({ issue }: { issue: IssueRow }) {
   const dev = issue.ext.github as DevSummary | undefined;
   const { boot } = useSession();
+  const someHosts = useHosts();
 
   if (!dev) {
     return null;
@@ -112,7 +126,7 @@ function Badges({ issue }: { issue: IssueRow }) {
     <>
       {dev.prs.slice(0, 2).map((pr) => {
         const links = chipLinks(pr, boot.projects);
-        const onGithub = t('Open {pr} on GitHub', { pr: links.name });
+        const onHost = t(pr.host === 'gitlab' ? 'Open {pr} on GitLab' : 'Open {pr} on GitHub', { pr: links.name });
         const chip = {
           className: `pr-chip pr-${pr.draft && pr.state === 'open' ? 'draft' : pr.state} ${pr.checks === 'failing' ? 'pr-failing' : ''}`,
           title: `${links.name}: ${pr.title}`,
@@ -128,7 +142,8 @@ function Badges({ issue }: { issue: IssueRow }) {
 
         // Board cards are buttons that open the issue: a click on either link is its own. `Link`
         // keeps a plain left click in the app and leaves the others (new tab) to the browser. A
-        // page the viewer cannot open (its repository's project) leaves the number to GitHub.
+        // page the viewer cannot open (its repository's project), or that is only on GitLab, leaves
+        // the number to the host.
         return (
           <span key={links.name} className="pr-pair">
             {links.page ? (
@@ -136,20 +151,20 @@ function Badges({ issue }: { issue: IssueRow }) {
                 {number}
               </Link>
             ) : (
-              <a href={links.github} target="_blank" rel="noreferrer" {...chip}>
+              <a href={links.external} target="_blank" rel="noreferrer" {...chip}>
                 {number}
               </a>
             )}
             <a
-              href={links.github}
+              href={links.external}
               target="_blank"
               rel="noreferrer"
               className="pr-github"
-              title={onGithub}
-              aria-label={onGithub}
+              title={onHost}
+              aria-label={onHost}
               onClick={(event) => event.stopPropagation()}
             >
-              <Icon name="github" size={12} />
+              <Icon name={pr.host === 'gitlab' ? 'gitlab' : 'github'} size={12} />
             </a>
           </span>
         );
@@ -162,7 +177,7 @@ function Badges({ issue }: { issue: IssueRow }) {
       {dev.drift.length > 0 && (
         <span
           className={dev.drift.every((kind) => kind === 'partially_delivered') ? 'drift-mark drift-mark-soft' : 'drift-mark'}
-          title={dev.drift.map((kind) => t(DRIFT_TEXT[kind])).join('\n')}
+          title={dev.drift.map((kind) => said(t(DRIFT_TEXT[kind]), hostsOf(dev.prs, someHosts))).join('\n')}
         >
           <Icon name={dev.drift.every((kind) => kind === 'partially_delivered') ? 'info' : 'alert'} size={13} />
         </span>
@@ -173,6 +188,7 @@ function Badges({ issue }: { issue: IssueRow }) {
 
 function PullRow({ pr, showIssues }: { pr: GithubPr; showIssues?: boolean }) {
   const page = pullPage(pr, useSession().boot.projects);
+  const onHost = pr.host === 'gitlab' ? t('Open on GitLab') : t('Open on GitHub');
 
   return (
     <div className="pr-row">
@@ -189,11 +205,11 @@ function PullRow({ pr, showIssues }: { pr: GithubPr; showIssues?: boolean }) {
           {pr.title}
         </a>
       )}
-      <a href={pr.url} target="_blank" rel="noreferrer" className="pr-external" title={t('Open on GitHub')} aria-label={t('Open on GitHub')}>
+      <a href={pr.url} target="_blank" rel="noreferrer" className="pr-external" title={onHost} aria-label={onHost}>
         <Icon name="external" size={12} />
       </a>
       <span className="muted pr-ref">
-        {pr.repo}#{pr.number}
+        {pullName(pr)}
         {pr.author && ` · ${pr.author}`}
       </span>
       <span className="muted mono pr-branches" title={t('{head} into {base}', { head: pr.headRef, base: pr.baseRef })}>
@@ -238,13 +254,13 @@ function IssuePanel({ issue, reload }: { issue: Issue; reload: () => void }) {
       </div>
       {panel.drift.length > 0 && (
         <div className="drift-box">
-          <DriftList kinds={panel.drift} remaining={panel.remaining} />
+          <DriftList kinds={panel.drift} hosts={hostsOf(panel.prs, panel.hosts)} remaining={panel.remaining} />
           <FixStatus issue={issue} fix={panel.fix} onDone={reload} />
         </div>
       )}
       {nothing && (
         <p className="muted">
-          {t('Nothing linked yet. Put {key} in a branch name, commit message or pull request title and it shows up here.', { key: issue.key })}
+          {said(t('Nothing linked yet. Put {key} in a branch name, commit message or pull request title and it shows up here.', { key: issue.key }), panel.hosts)}
         </p>
       )}
       {panel.prs.map((pr) => (
@@ -336,25 +352,54 @@ function useCode(project: Project) {
   );
 }
 
+/** Whether the project can have projects of GitLab connected and read. */
+function useGitlab(project: Project): boolean {
+  return useSession().moduleEnabled('gitlab') && !project.disabledModules.includes('gitlab');
+}
+
+/** When GitHub last told of a repository. GitLab is asked instead. */
+function lastEvent(repo: GithubRepo): string | null {
+  if (repo.host === 'gitlab') {
+    return null;
+  }
+
+  return repo.lastEventAt ? t('last event {when}', { when: timeAgo(repo.lastEventAt) }) : t('no events from GitHub yet');
+}
+
+function lastSync(repo: GithubRepo): string | null {
+  if (repo.lastSyncedAt) {
+    return t('synced {when}', { when: timeAgo(repo.lastSyncedAt) });
+  }
+
+  return repo.host === 'gitlab' && !repo.syncError ? t('being read for the first time') : null;
+}
+
 function CodeView() {
   const project = useProject();
   const code = useCode(project);
   const [tab, setTab] = useStored(`code-tab:${project.key}`, 'open');
   const [syncing, setSyncing] = useState<number | null>(null);
+  const someHosts = useHosts();
+  const gitlab = useGitlab(project);
 
   if (code.error && !code.data) {
     return <ErrorNote message={code.error} />;
   }
 
+  const hosts = hostsOf(code.data?.repos ?? [], someHosts);
+  const head = (
+    <header className="view-head">
+      <div>
+        <h1>{t('Code')}</h1>
+        <p className="muted">{said(t('Pull requests of this project, and where issue statuses and code disagree.'), hosts)}</p>
+      </div>
+    </header>
+  );
+
   if (!code.data) {
     return (
       <SkeletonGroup className="view">
-        <header className="view-head">
-          <div>
-            <h1>{t('Code')}</h1>
-            <p className="muted">{t('Pull requests of this project, and where issue statuses and code disagree.')}</p>
-          </div>
-        </header>
+        {head}
         <SkeletonCards count={2} lines={2} />
         <section className="panel">
           <header className="panel-head">
@@ -374,15 +419,15 @@ function CodeView() {
   const byTab: Record<string, GithubPr[]> = { open, merged, closed, unlinked, all: data.pulls };
   const shown = byTab[tab] ?? open;
 
-  async function sync(repoId: number): Promise<void> {
-    setSyncing(repoId);
-    const report = await attempt(() => api.post<GithubSyncReport>(`/api/m/github/repos/${repoId}/sync`, {}));
+  async function sync(repo: GithubRepo): Promise<void> {
+    setSyncing(repo.id);
+    const report = await attempt(() => api.post<GithubSyncReport>(repo.host === 'gitlab' ? `/api/m/gitlab/repositories/${repo.id}/sync` : `/api/m/github/repos/${repo.id}/sync`, {}));
     setSyncing(null);
 
     if (report) {
       toast(
         t('Synced: {pulls}, {branches}, {commits}', {
-          pulls: countOf(report.pulls, 'pull request', 'pull requests'),
+          pulls: said(countOf(report.pulls, 'pull request', 'pull requests'), [repo.host]),
           branches: countOf(report.branches, 'branch', 'branches'),
           commits: countOf(report.commits, 'new commit', 'new commits'),
         }),
@@ -394,16 +439,13 @@ function CodeView() {
 
   return (
     <div className="view">
-      <header className="view-head">
-        <div>
-          <h1>{t('Code')}</h1>
-          <p className="muted">{t('Pull requests of this project, and where issue statuses and code disagree.')}</p>
-        </div>
-      </header>
+      {head}
 
       {data.repos.length === 0 ? (
         <Empty icon="branch" title={t('No repository connected')}>
-          {t('Connect one in Project settings → GitHub; branches, commits and pull requests that mention an issue key then appear on the issue.')}
+          {gitlab
+            ? t('Connect one in Project settings → Code, or → GitLab; branches, commits and pull or merge requests that mention an issue key then appear on the issue.')
+            : t('Connect one in Project settings → Code; branches, commits and pull requests that mention an issue key then appear on the issue.')}
         </Empty>
       ) : (
         <>
@@ -411,21 +453,18 @@ function CodeView() {
             {data.repos.map((repo) => (
               <div key={repo.id} className="panel repo-card">
                 <span className="repo-name">
-                  <Icon name="branch" />
-                  <a href={`https://github.com/${repo.fullName}`} target="_blank" rel="noreferrer">
+                  <Icon name={repo.host === 'gitlab' ? 'gitlab' : 'branch'} />
+                  <a href={repo.url} target="_blank" rel="noreferrer">
                     {repo.fullName}
                   </a>
                 </span>
                 <span className="muted">
-                  {countOf(repo.openPrs, 'open pull request', 'open pull requests')} · {countOf(repo.branches, 'branch', 'branches')}
+                  {said(countOf(repo.openPrs, 'open pull request', 'open pull requests'), [repo.host])} · {countOf(repo.branches, 'branch', 'branches')}
                 </span>
-                <span className="muted">
-                  {repo.lastEventAt ? t('last event {when}', { when: timeAgo(repo.lastEventAt) }) : t('no events from GitHub yet')}
-                  {repo.lastSyncedAt && ` · ${t('synced {when}', { when: timeAgo(repo.lastSyncedAt) })}`}
-                </span>
+                <span className="muted">{[lastEvent(repo), lastSync(repo)].filter(Boolean).join(' · ')}</span>
                 {repo.syncError && <span className="drift-note">{translateServer(repo.syncError)}</span>}
-                {data.canSync && canEdit(project) && (
-                  <Button size="sm" icon="refresh" disabled={syncing !== null} onClick={() => void sync(repo.id)}>
+                {(repo.host === 'gitlab' ? gitlab : data.canSync) && canEdit(project) && (
+                  <Button size="sm" icon="refresh" disabled={syncing !== null} onClick={() => void sync(repo)}>
                     {syncing === repo.id ? t('Syncing…') : t('Sync now')}
                   </Button>
                 )}
@@ -445,7 +484,7 @@ function CodeView() {
                 <div key={item.issue.id} className="drift-row">
                   <IssueLine issue={item.issue} project={project} />
                   <div className="drift-kinds">
-                    <DriftList kinds={item.kinds} remaining={item.remaining} />
+                    <DriftList kinds={item.kinds} hosts={hosts} remaining={item.remaining} />
                     <FixStatus issue={item.issue} fix={item.fix} onDone={() => void code.reload()} />
                   </div>
                 </div>
@@ -455,7 +494,7 @@ function CodeView() {
 
           <section className="panel">
             <header className="panel-head">
-              <h2>{t('Pull requests')}</h2>
+              <h2>{said(t('Pull requests'), hosts)}</h2>
             </header>
             <Tabs
               tabs={[
@@ -489,47 +528,54 @@ function ProjectSettings({ project }: { project: Project }) {
   const [name, setName] = useState('');
   const [busy, run] = useBusy();
   const admin = project.role === 'admin';
+  const gitlab = useGitlab(project);
 
   if (!code.data) {
     return code.error ? <ErrorNote message={code.error} /> : <SkeletonForm fields={3} />;
   }
 
   const data = code.data;
+  const hosts = hostsOf(data.repos, ['github']);
   const base = `/api/m/github/projects/${project.key}`;
 
   return (
     <fieldset className="settings-body" disabled={!admin}>
-      <SettingsCard title={t('Repositories')} lead={t('Branches, commits and pull requests of these repositories are linked to issues by key: {key}-12 in a branch name, a commit message or a pull request title.', { key: project.key })}>
-        <table className="table table-plain">
+      <SettingsCard title={t('Repositories')} lead={said(t('Branches, commits and pull requests of these repositories are linked to issues by key: {key}-12 in a branch name, a commit message or a pull request title.', { key: project.key }), hosts)}>
+        {/* The long paths of GitLab need the rows that stack on a phone. */}
+        <table className={hosts.includes('gitlab') ? 'table table-plain settings-rows' : 'table table-plain'}>
           <tbody>
             {data.repos.map((repo) => (
               <tr key={repo.id}>
                 <td>
                   <span className="with-avatar">
-                    <Icon name="branch" />
-                    <strong>{repo.fullName}</strong>
+                    <Icon name={repo.host === 'gitlab' ? 'gitlab' : 'branch'} />
+                    <strong className={repo.host === 'gitlab' ? 'repo-path' : undefined}>{repo.fullName}</strong>
                   </span>
                 </td>
                 <td className="muted">
-                  {repo.lastEventAt ? t('last event {when}', { when: timeAgo(repo.lastEventAt) }) : t('no events from GitHub yet')}
+                  {lastEvent(repo) ?? lastSync(repo)}
                   {repo.syncError && <span className="drift-note"> {translateServer(repo.syncError)}</span>}
                 </td>
                 <td className="cell-actions">
-                  <AskButton
-                    size="sm"
-                    variant="ghost"
-                    icon="trash"
-                    aria-label={t('Disconnect')}
-                    question={{
-                      title: t('Disconnect {name}?', { name: repo.fullName }),
-                      body: t('Its branches, commits and pull requests disappear from this project and its issues. Nothing changes on GitHub.'),
-                      confirm: t('Disconnect'),
-                    }}
-                    onConfirm={async () => {
-                      await api.del(`/api/m/github/repos/${repo.id}`);
-                      void code.reload();
-                    }}
-                  />
+                  {repo.host === 'gitlab' ? (
+                    gitlab && <Link href={`/p/${project.key}/settings/gitlab`}>GitLab</Link>
+                  ) : (
+                    <AskButton
+                      size="sm"
+                      variant="ghost"
+                      icon="trash"
+                      aria-label={t('Disconnect')}
+                      question={{
+                        title: t('Disconnect {name}?', { name: repo.fullName }),
+                        body: t('Its branches, commits and pull requests disappear from this project and its issues. Nothing changes on GitHub.'),
+                        confirm: t('Disconnect'),
+                      }}
+                      onConfirm={async () => {
+                        await api.del(`/api/m/github/repos/${repo.id}`);
+                        void code.reload();
+                      }}
+                    />
+                  )}
                 </td>
               </tr>
             ))}
@@ -552,7 +598,7 @@ function ProjectSettings({ project }: { project: Project }) {
         >
           <RepositoryInput projectKey={project.key} value={name} onChange={setName} exclude={data.repos.filter((repo) => repo.host === 'github').map((repo) => repo.fullName)} />
           <Button type="submit" icon="plus" disabled={busy || !name.includes('/')}>
-            {t('Connect')}
+            {gitlab ? t('Connect from GitHub') : t('Connect')}
           </Button>
         </form>
       </SettingsCard>
@@ -581,6 +627,7 @@ function ProjectSettings({ project }: { project: Project }) {
             ))}
           </tbody>
         </table>
+        {hosts.includes('gitlab') && <p className="muted settings-lead">{t('These rules work for repositories on GitHub. A merge request on GitLab is only shown and changes no issue.')}</p>}
         <p className="muted settings-lead">
           {t('Commit messages can act too:')} <code>{project.key}-12 #comment fixed the redirect #time 1h 30m #in-review</code>. {t('A pull request that says “Fixes {key}-12” finishes the issue when merged, even without a rule.', { key: project.key })}
         </p>
@@ -949,6 +996,7 @@ type DashboardData = { pulls: GithubPr[]; drift: { key: string; summary: string;
 function DashboardPart({ data }: { data: unknown }) {
   const { pulls, drift } = data as DashboardData;
   const { user } = useSession();
+  const hosts = useHosts();
 
   return (
     <>
@@ -965,7 +1013,7 @@ function DashboardPart({ data }: { data: unknown }) {
                 <span className="issue-line-summary">{item.summary}</span>
               </div>
               <div className="drift-kinds">
-                <DriftList kinds={item.kinds} remaining={item.remaining} />
+                <DriftList kinds={item.kinds} hosts={hosts} remaining={item.remaining} />
               </div>
             </div>
           ))}
@@ -996,7 +1044,7 @@ const githubModule: WebModule = {
   badges: Badges,
   issuePanel: IssuePanel,
   dashboard: DashboardPart,
-  projectSettings: [{ id: 'github', label: () => 'GitHub', render: (project) => <ProjectSettings project={project} /> }],
+  projectSettings: [{ id: 'github', label: () => t('Code'), render: (project) => <ProjectSettings project={project} /> }],
   profile: () => <GithubAccountCard />,
   settings: [{ id: 'github', label: () => 'GitHub', adminOnly: true, operator: true, render: () => <AdminSettings /> }],
   polish,

@@ -1643,6 +1643,11 @@ td > .picker-field {
   font-weight: 600;
 }
 
+/* The end of a path names the project, so a long one takes more lines instead of losing it. */
+.suggest-option .repo-path {
+  white-space: normal;
+}
+
 .inline-edit {
   display: block;
   width: 100%;
@@ -4912,8 +4917,16 @@ td .inline-field > .input {
   white-space: nowrap;
 }
 
+/* The path of a project on GitLab can name many groups, so it breaks where it has to. */
+.pr-ref,
+.repo-name > a,
+.repo-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .pr-ref {
-  flex: none;
+  flex: 0 1 auto;
   font-size: 12.5px;
 }
 

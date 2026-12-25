@@ -76,6 +76,8 @@ test('pull request rows, the epics beside the backlog and agent activities fit a
   assert.match(rule(app, '.pr-row'), /flex-wrap: wrap;/);
   assert.match(rule(app, '.pr-tags'), /flex: 0 1 auto;/);
   assert.match(rule(app, '.pr-title'), /flex: 1 1 12em;/);
+  // A project on GitLab can lie many groups deep, and its path has no spaces.
+  assert.match(app, /\.pr-ref,\n\.repo-name > a,\n\.repo-path \{\s*min-width: 0;\s*overflow-wrap: anywhere;/);
   // Above the backlog on a narrow screen, the epics stay one under another, never side by side.
   assert.doesNotMatch(block(app, '@media (max-width: 960px)'), /flex-direction: row|flex-wrap: wrap/);
   assert.match(rule(agents, '.agents-activity'), /grid-template-columns: minmax\(140px, 220px\) minmax\(0, 1fr\);/);

@@ -48,6 +48,8 @@ pub fn modules() -> Vec<Arc<dyn Module>> {
     modules.push(Arc::new(hub_mod_automation::AutomationModule));
     #[cfg(feature = "fields")]
     modules.push(Arc::new(hub_mod_fields::FieldsModule));
+    #[cfg(feature = "gitlab")]
+    modules.push(Arc::new(hub_mod_gitlab::GitlabModule));
 
     modules
 }

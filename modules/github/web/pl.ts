@@ -66,12 +66,15 @@ export const polish: Record<string, string> = {
   Code: 'Kod',
   'Pull requests of this project, and where issue statuses and code disagree.': 'Pull requesty tego projektu oraz miejsca, w których status zadania nie zgadza się z kodem.',
   'No repository connected': 'Nie podłączono repozytorium',
-  'Connect one in Project settings → GitHub; branches, commits and pull requests that mention an issue key then appear on the issue.':
-    'Podłącz je w Ustawienia projektu → GitHub; gałęzie, commity i pull requesty z kluczem zadania pojawią się wtedy na zadaniu.',
+  'Connect one in Project settings → Code; branches, commits and pull requests that mention an issue key then appear on the issue.':
+    'Podłącz je w Ustawienia projektu → Kod; gałęzie, commity i pull requesty z kluczem zadania pojawią się wtedy na zadaniu.',
+  'Connect one in Project settings → Code, or → GitLab; branches, commits and pull or merge requests that mention an issue key then appear on the issue.':
+    'Podłącz je w Ustawienia projektu → Kod albo → GitLab; gałęzie, commity i pull lub merge requesty z kluczem zadania pojawią się wtedy na zadaniu.',
   'last event {when}': 'ostatnie zdarzenie {when}',
   'no webhook events yet': 'brak zdarzeń z webhooka',
   'no events from GitHub yet': 'brak zdarzeń z GitHuba',
   'synced {when}': 'synchronizacja {when}',
+  'being read for the first time': 'pierwszy odczyt w toku',
   'Syncing…': 'Synchronizuję…',
   'Sync now': 'Synchronizuj teraz',
   'Status and code disagree': 'Status nie zgadza się z kodem',
@@ -93,6 +96,7 @@ export const polish: Record<string, string> = {
   'No repository connected yet.': 'Nie podłączono jeszcze repozytorium.',
   'Repository connected': 'Repozytorium podłączone',
   Connect: 'Podłącz',
+  'Connect from GitHub': 'Podłącz z GitHuba',
   'Workflow rules': 'Reguły workflow',
   'What happens to an issue when something happens to its code. Finished work is never reopened, and a merge finishes an issue only when none of its pull requests is still open.':
     'Co dzieje się z zadaniem, gdy coś dzieje się z jego kodem. Ukończona praca nie jest otwierana ponownie, a merge kończy zadanie dopiero wtedy, gdy żaden jego pull request nie jest już otwarty.',
@@ -100,11 +104,15 @@ export const polish: Record<string, string> = {
   'Commit messages can act too:': 'Opisy commitów też mogą działać:',
   'A pull request that says “Fixes {key}-12” finishes the issue when merged, even without a rule.':
     'Pull request z tekstem „Fixes {key}-12” kończy zadanie po zmergowaniu, nawet bez reguły.',
+  'These rules work for repositories on GitHub. A merge request on GitLab is only shown and changes no issue.':
+    'Te reguły działają dla repozytoriów na GitHubie. Merge request z GitLaba jest tylko pokazywany i nie zmienia zadań.',
   'Only for GitHub Enterprise Server. Currently {url}': 'Tylko dla GitHub Enterprise Server. Obecnie {url}',
   'Recent deliveries': 'Ostatnie dostawy',
   Refresh: 'Odśwież',
   'Nothing has arrived yet.': 'Jeszcze nic nie dotarło.',
   'My pull requests': 'Moje pull requesty',
+  // between the two names of a request, where a text is about both hosts: "pull or merge requests"
+  or: 'lub',
 
   'Done, but a pull request is still open': 'Gotowe, a pull request nadal otwarty',
   'Merged, but the issue is not done': 'Zmergowane, a zadanie nie jest gotowe',
@@ -173,6 +181,8 @@ export const polish: Record<string, string> = {
   // the page of one pull request
   'Open on GitHub': 'Otwórz na GitHubie',
   'Open {pr} on GitHub': 'Otwórz {pr} na GitHubie',
+  'Open on GitLab': 'Otwórz na GitLabie',
+  'Open {pr} on GitLab': 'Otwórz {pr} na GitLabie',
   'No description.': 'Brak opisu.',
   Conversation: 'Dyskusja',
   'No comments or reviews yet.': 'Nie ma jeszcze komentarzy ani recenzji.',

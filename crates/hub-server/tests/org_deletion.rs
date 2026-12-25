@@ -687,6 +687,9 @@ fn first_org_module_rows(app: &App) -> Vec<(&'static str, i64)> {
         ("gh_pr", format!("repo_id IN {repos}")),
         ("gh_commit", format!("repo_id IN {repos}")),
         ("gh_branch", format!("repo_id IN {repos}")),
+        ("gl_connection", "org_id = 1".to_string()),
+        ("gl_project", format!("repo_id IN {repos}")),
+        ("org_secret", "org_id = 1 AND name = 'gitlab.token'".to_string()),
         ("wiki_page", format!("id IN {pages}")),
         ("wiki_fts", format!("rowid IN {pages}")),
     ]
@@ -723,6 +726,13 @@ async fn what_the_modules_keep_of_another_organization_stays() {
         exec(&app, "INSERT INTO agent_proposal (run_id, kind, payload, created_at) VALUES (?1, 'comment', '{}', '2027-01-01')", [run]);
     }
     exec(&app, "INSERT INTO gh_repo (project_id, owner, name, created_at) SELECT id, 'other-co', 'things', '2027-01-01' FROM project WHERE key = 'OTH'", []);
+    // The same project of the same GitLab, connected in both organizations.
+    for (org, key) in [(1, "WEB"), (2, "OTH")] {
+        exec(&app, "INSERT INTO gl_connection (org_id, base_url, connected_at) VALUES (?1, 'https://gitlab.example', '2027-01-01')", [org]);
+        exec(&app, "INSERT INTO gh_repo (project_id, owner, name, created_at, host) SELECT id, 'group/sub', 'shop', '2027-01-01', 'gitlab' FROM project WHERE key = ?1", [key]);
+        exec(&app, "INSERT INTO gl_project (repo_id, org_id, remote_id) SELECT max(id), ?1, 7 FROM gh_repo", [org]);
+        app.db.write(|tx| hub_app::secrets::set_org_secret(tx, &app.config.secret_key, org, "gitlab.token", "a-token")).unwrap();
+    }
     let first_run = count(&app, "SELECT max(id) FROM e2e_run WHERE project_id IN (SELECT id FROM project WHERE org_id = 1)", []);
     exec(&app, "INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) VALUES (?1, 'video.webm', 'video', 9, 'a1.webm', '2027-01-01')", [first_run]);
     let first_dir = app.config.data_dir.join("e2e-artifacts").join(first_run.to_string());

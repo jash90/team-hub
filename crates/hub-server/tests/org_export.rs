@@ -257,6 +257,7 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
     app.db
         .write(|tx| {
             hub_app::secrets::set_org_secret(tx, &app.config.secret_key, 1, "jira.token", "org-jira-token-value-4711")?;
+            hub_app::secrets::set_org_secret(tx, &app.config.secret_key, 1, "gitlab.token", "org-gitlab-token-value-4711")?;
             hub_app::secrets::set_secret(tx, &app.config.secret_key, "user:1:anthropic_key", "personal-key-value-4711")?;
             Ok(())
         })
@@ -283,6 +284,7 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
         "e2e-secret-value-4711",
         "e2e-account-password-4711",
         "org-jira-token-value-4711",
+        "org-gitlab-token-value-4711",
         "jira-api-token-value-4711",
         "signup-join-code-4711",
         "personal-key-value-4711",
@@ -630,6 +632,8 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO gh_installation (id, account_login, account_type, claimed_by, created_at, updated_at, org_id) VALUES ({n}, 'acct-{tag}', 'Organization', {user}, {at}, {at}, {org});
              INSERT INTO gh_installation_repo (installation_id, github_id, owner, name) VALUES ({n}, {n}, 'acme', 'r');
              INSERT INTO gh_unfinished_installation (installation_id, org_id, started_at) VALUES ({n}, {org}, {at});
+             INSERT INTO gl_connection (org_id, base_url, connected_at) VALUES ({org}, 'https://gitlab.example', {at});
+             INSERT INTO gl_project (repo_id, org_id, remote_id) SELECT id, {org}, 7 FROM gh_repo WHERE project_id = {project};
 
              INSERT INTO jira_project (project_id, remote_key) VALUES ({project}, 'R{tag}');
              INSERT INTO jira_issue (issue_id, remote_id, remote_key, imported_at) VALUES ({issue}, '1', 'R-1', {at});
