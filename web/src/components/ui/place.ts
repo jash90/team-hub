@@ -27,11 +27,11 @@ export function whileMoving(panel: Node, place: () => void, view: Window = windo
   };
 
   // A scroll event does not bubble: only capture hears the boxes inside the page.
-  view.addEventListener('scroll', onScroll, true);
+  view.addEventListener('scroll', onScroll, { capture: true });
   view.addEventListener('resize', place);
 
   return () => {
-    view.removeEventListener('scroll', onScroll, true);
+    view.removeEventListener('scroll', onScroll, { capture: true });
     view.removeEventListener('resize', place);
   };
 }

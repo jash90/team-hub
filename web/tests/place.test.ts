@@ -60,7 +60,7 @@ test('a scroll of a box inside the page is heard too: it does not bubble, so it 
   const window = { addEventListener: (type: string, _: unknown, capture?: unknown) => heard.push([type, capture]), removeEventListener: () => undefined };
 
   whileMoving({} as Node, () => undefined, window as unknown as Window);
-  assert.deepEqual(heard, [['scroll', true], ['resize', undefined]]);
+  assert.deepEqual(heard, [['scroll', { capture: true }], ['resize', undefined]]);
 });
 
 test('a notice rises over the buttons at the bottom, and stays where there is room for it under them', () => {
