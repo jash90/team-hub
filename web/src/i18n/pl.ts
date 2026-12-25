@@ -384,6 +384,7 @@ export const pl: Record<string, string> = {
   'created version': 'utworzył(a) wersję',
   'created project': 'utworzył(a) projekt',
   'pull request': 'pull request',
+  'merge request': 'merge request',
   'created page': 'utworzył(a) stronę',
   'edited page': 'edytował(a) stronę',
   opened: 'otwarty',

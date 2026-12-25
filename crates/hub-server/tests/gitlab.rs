@@ -451,13 +451,14 @@ async fn the_first_read_links_everything_and_moves_no_issue() {
     assert_eq!((&panel["prs"][0]["number"], &panel["branches"][0]["name"], &panel["commits"][0]["sha"]), (&json!(5), &json!("feature/WEB-1-sync"), &json!("c1")));
     assert_eq!(lab.admin.get("/api/issues/WEB-2").await["panels"]["github"]["prs"][0]["state"], "merged");
 
-    // Neither the merge that fixes WEB-2, nor the open request of WEB-1, nor "#done" in a commit.
+    // Neither the merge that fixes WEB-2, nor the open request of WEB-1, nor "#done" in a commit. Nor does a
+    // later read that sees them again.
     assert_eq!((lab.status("WEB-1").await, lab.status("WEB-2").await), (one.clone(), two.clone()));
-    lab.gitlab.change(7, 5, json!({ "state": "merged" }));
+    lab.gitlab.change(7, 5, json!({ "title": "WEB-1 Sync me again" }));
+    lab.gitlab.change(7, 4, json!({ "title": "WEB-2 Older work" }));
     lab.poll().await;
-    assert_eq!(lab.text("SELECT state FROM gh_pr WHERE number = 5"), "merged");
-    assert_eq!((lab.status("WEB-1").await, lab.status("WEB-2").await), (one, two), "nor does a later read");
-    assert_eq!(lab.one("SELECT count(*) FROM gh_pr WHERE rules_ran = 'merged'"), 2, "and none of them is left for the rules to find later");
+    assert_eq!(lab.one("SELECT count(*) FROM gh_pr WHERE title LIKE '%again' OR title LIKE '%Older work'"), 2);
+    assert_eq!((lab.status("WEB-1").await, lab.status("WEB-2").await), (one, two));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -695,7 +696,8 @@ async fn a_read_told_to_wait_half_way_keeps_what_it_has_and_finds_the_rest_later
         lab.poll().await;
         assert_eq!(lab.gitlab.take_paths().last().unwrap(), at, "nothing is asked after that");
         assert_eq!(lab.text("SELECT title FROM gh_pr WHERE number = 5"), "WEB-1 Renamed", "{at}");
-        assert_eq!(lab.text("SELECT review FROM gh_pr WHERE number = 5"), "", "{at}: its reviews are not known");
+        assert_eq!(lab.text("SELECT review FROM gh_pr WHERE number = 5"), "pending", "{at}: as they were at the read before");
+        assert_eq!(lab.text("SELECT sync_error FROM gh_repo"), "", "{at}: that is no fault of the project");
         assert_eq!(lab.text("SELECT sha FROM gh_branch WHERE name LIKE 'feature/%'"), head, "{at}");
         assert_ne!(lab.text("SELECT held_until FROM gl_connection"), "", "{at}");
 
@@ -710,6 +712,166 @@ async fn a_read_told_to_wait_half_way_keeps_what_it_has_and_finds_the_rest_later
         assert_eq!(lab.text("SELECT sha FROM gh_branch WHERE name LIKE 'feature/%'"), "s6", "{at}");
         assert_eq!(lab.one("SELECT count(*) FROM gh_commit WHERE sha = 'c2'"), 1, "{at}");
     }
+}
+
+/// What a project shows about its last read, without the part that is always the same.
+fn not_read(lab: &Lab) -> String {
+    let error = lab.text("SELECT sync_error FROM gh_repo");
+
+    error.strip_prefix("Not everything could be read; team-hub asks for the rest again: ").map_or(error.clone(), String::from)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_gitlab_fails_to_answer_once_is_read_the_next_time() {
+    let commits = "/projects/7/repository/commits?ref_name=s5..s6";
+    let ways = [
+        (commits, Instead::status(500), "GitLab answered with status 500", "s5", "approved"),
+        (commits, Instead::status(200), "GitLab sent an answer team-hub cannot read; check the GitLab address", "s5", "approved"),
+        ("/projects/7/merge_requests/5/approvals", Instead::status(502), "GitLab answered with status 502", "s6", "pending"),
+        ("/projects/7/merge_requests/5", Instead::status(403), "GitLab does not let the token read this; it needs the scope read_api and at least the role Reporter in the project", "s6", "pending"),
+        ("/projects/7/merge_requests/5/reviewers", Instead::status(401), "GitLab does not let the token read this; it needs the scope read_api and at least the role Reporter in the project", "s6", "pending"),
+    ];
+
+    for (at, answer, reason, head, review) in ways {
+        let mut lab = Lab::connected().await;
+        {
+            let mut state = lab.gitlab.state();
+            let project = state.projects.get_mut(&7).unwrap();
+            project.merge_requests[0]["title"] = json!("WEB-1 Renamed");
+            project.merge_requests[0]["updated_at"] = json!(ago(0));
+            project.approved_by.insert(5, json!([{ "user": { "username": "ada" } }]));
+            project.branches[1] = branch("feature/WEB-1-sync", "s6");
+            project.branches.push(branch("other", "t2"));
+            project.ranges.insert("s5..s6".to_string(), vec![commit("c2", "WEB-1 more")]);
+            project.ranges.insert("t1..t2".to_string(), vec![commit("c3", "WEB-2 other")]);
+            state.instead.push((at.to_string(), answer.once()));
+        }
+        let shown = |lab: &Lab| {
+            let of = |sql: &str| lab.text(sql);
+
+            (of("SELECT sha FROM gh_branch WHERE name LIKE 'feature/%'"), of("SELECT review FROM gh_pr WHERE number = 5"), of("SELECT title FROM gh_pr WHERE number = 5"))
+        };
+
+        lab.poll().await;
+        assert_eq!(not_read(&lab), reason, "{at}: the project shows it");
+        assert_ne!(lab.text("SELECT sync_error FROM gh_repo"), reason);
+        assert_eq!(shown(&lab), (head.to_string(), review.to_string(), "WEB-1 Renamed".to_string()), "{at}: the rest is stored");
+        assert_eq!(lab.one("SELECT count(*) FROM gh_commit WHERE sha = 'c3'"), 1, "{at}");
+        assert_eq!(lab.admin.get(CONNECTION).await["error"], Value::Null, "{at}: the connection works");
+
+        lab.poll().await;
+        assert_eq!(shown(&lab), ("s6".to_string(), "approved".to_string(), "WEB-1 Renamed".to_string()), "{at}");
+        assert_eq!(lab.one("SELECT count(*) FROM gh_commit WHERE sha IN ('c2', 'c3')"), 2, "{at}");
+        assert_eq!((not_read(&lab).as_str(), lab.one("SELECT count(*) FROM gl_left")), ("", 0), "{at}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_gitlab_never_answers_takes_nobodys_place() {
+    let lab = Lab::connected().await;
+    // More of them than one read puts up with, before one that works and an old one still to come.
+    {
+        let mut state = lab.gitlab.state();
+        let project = state.projects.get_mut(&7).unwrap();
+        let open = |number: i64| json!({ "iid": number, "title": format!("WEB-1 Part {number}"), "state": "opened", "created_at": ago(1), "updated_at": ago(0) });
+        project.merge_requests = (11..=18).map(open).collect();
+        project.merge_requests.push(json!({ "iid": 3, "title": "WEB-2 Older", "state": "merged", "created_at": ago(900), "updated_at": ago(800) }));
+        project.approved_by.insert(18, json!([{ "user": { "username": "ada" } }]));
+        state.instead.extend((11..=17).map(|number| (format!("/projects/7/merge_requests/{number}/approvals"), Instead::status(500))));
+        state.calls.clear();
+    }
+    lab.exec(&format!("UPDATE gl_project SET older_than = '{}'", ago(700)));
+    let asked = |lab: &Lab| -> Vec<i64> {
+        let paths = lab.gitlab.take_paths();
+
+        paths.iter().filter_map(|path| path.strip_prefix("/projects/7/merge_requests/")?.strip_suffix("/approvals")?.parse().ok()).collect()
+    };
+    let review = |lab: &Lab, number: i64| lab.text(&format!("SELECT review FROM gh_pr WHERE number = {number}"));
+
+    lab.poll().await;
+    assert_eq!(asked(&lab), [11, 12, 13, 14, 15], "then GitLab is asked nothing more");
+    assert_eq!(lab.one("SELECT count(*) FROM gh_pr WHERE number BETWEEN 11 AND 18"), 8, "what the list says is stored");
+    assert_eq!(not_read(&lab), "GitLab answered with status 500");
+
+    // From the next read on they come last, each in its turn.
+    lab.poll().await;
+    assert_eq!(asked(&lab), [16, 17, 18, 11, 12, 13]);
+    assert_eq!(review(&lab, 18), "approved");
+    assert_eq!((lab.one("SELECT count(*) FROM gh_pr WHERE number = 3"), lab.text("SELECT older_than FROM gl_project")), (1, String::new()));
+    lab.poll().await;
+    // 18 changed lately, so it is looked at again; then the ones that wait longest.
+    assert_eq!(asked(&lab), [18, 14, 15, 11, 12, 13]);
+    assert_eq!(not_read(&lab), "GitLab answered with status 500", "it stays to be seen");
+    assert_ne!(lab.text("SELECT last_synced_at FROM gh_repo"), "");
+
+    // One that is over is asked about no more.
+    lab.gitlab.change(7, 11, json!({ "state": "closed" }));
+    lab.poll().await;
+    assert_eq!(lab.one("SELECT count(*) FROM gl_left WHERE name = '11'"), 0);
+
+    lab.gitlab.state().instead.clear();
+    lab.poll().await;
+    assert_eq!((lab.one("SELECT count(*) FROM gl_left"), not_read(&lab).as_str(), review(&lab, 17).as_str()), (0, "", "pending"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gitlab_that_fails_at_everything_after_the_first_pages_is_not_asked_on_and_on() {
+    let lab = Lab::connected().await;
+    {
+        let mut state = lab.gitlab.state();
+        state.page_size = 20;
+        let project = state.projects.get_mut(&7).unwrap();
+        project.merge_requests = (11..=50)
+            .map(|number| json!({ "iid": number, "title": format!("WEB-1 Part {number}"), "state": "opened", "created_at": ago(1), "updated_at": ago(0) }))
+            .collect();
+        project.branches[1] = branch("feature/WEB-1-sync", "s6");
+        project.ranges.insert("s5..s6".to_string(), vec![commit("c2", "WEB-1 more")]);
+        state.instead.extend((11..=50).map(|number| (format!("/projects/7/merge_requests/{number}"), Instead::status(500))));
+        state.instead.extend(["/projects/7/merge_requests?page=2", "/projects/7/repository/commits"].map(|path| (path.to_string(), Instead::status(500))));
+        state.calls.clear();
+    }
+    let kept = lab.text("SELECT last_synced_at FROM gh_repo");
+
+    lab.poll().await;
+    let paths = lab.gitlab.take_paths();
+    assert_eq!(paths[..4], ["/projects/7", "/projects/7/repository/branches", "/projects/7/pipelines", "/projects/7/merge_requests"]);
+    assert_eq!(paths[4..], ["merge_requests", "repository/commits", "merge_requests/11", "merge_requests/12", "merge_requests/13"].map(|path| format!("/projects/7/{path}")));
+    assert_eq!(lab.one("SELECT count(*) FROM gh_pr WHERE number > 10"), 20, "the first page is stored");
+    assert_eq!(lab.text("SELECT sha FROM gh_branch WHERE name LIKE 'feature/%'"), "s5");
+    assert_eq!(not_read(&lab), "GitLab answered with status 500");
+    assert!(lab.text("SELECT last_synced_at FROM gh_repo") > kept);
+
+    lab.gitlab.state().instead.clear();
+    lab.poll().await;
+    assert_eq!(lab.one("SELECT count(*) FROM gh_pr WHERE number > 10"), 40, "nothing is lost");
+    assert_eq!(lab.text("SELECT sha FROM gh_branch WHERE name LIKE 'feature/%'"), "s6");
+    lab.poll().await;
+    assert_eq!((lab.one("SELECT count(*) FROM gh_pr WHERE number > 10 AND review IS NULL"), not_read(&lab).as_str()), (0, ""));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rejected_token_and_a_module_switched_off_end_a_read_in_its_middle() {
+    let lab = Lab::connected().await;
+    let repo = lab.repo(7);
+    let kept = stored(&lab, repo);
+    let at = "/projects/7/merge_requests/5/approvals";
+    lab.gitlab.change(7, 5, json!({ "title": "WEB-1 Changed" }));
+    lab.gitlab.take_paths();
+
+    let app = lab.app.clone();
+    lab.gitlab.state().before = Some((at.to_string(), Box::new(move || app.set_module_enabled(&Actor::system("test"), "gitlab", false).unwrap())));
+    lab.poll().await;
+    assert_eq!(lab.gitlab.take_paths().last().unwrap(), at, "nothing is asked after that");
+    assert_eq!(stored(&lab, repo), kept);
+
+    lab.app.set_module_enabled(&Actor::system("test"), "gitlab", true).unwrap();
+    lab.gitlab.instead(at, Instead::status(401));
+    lab.gitlab.instead("/user", Instead::status(401));
+    lab.poll().await;
+    assert_eq!(lab.gitlab.take_paths().last().unwrap(), "/user");
+    assert_eq!((lab.text("SELECT error FROM gl_connection"), lab.text("SELECT sync_error FROM gh_repo")), (REJECTED.to_string(), REJECTED.to_string()));
+    lab.exec("UPDATE gh_repo SET sync_error = NULL");
+    assert_eq!(stored(&lab, repo), kept);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -727,7 +889,7 @@ async fn a_list_larger_than_a_read_may_be_ends_it_and_stores_nothing() {
     }
 
     lab.poll_within(Limits { bytes: 20_000, ..Limits::LONG }).await;
-    let error = "GitLab sent more than team-hub reads at once, so nothing was read; check the GitLab address";
+    let error = "GitLab sent more than team-hub reads at once; check the GitLab address";
     assert_eq!(lab.text(&format!("SELECT sync_error FROM gh_repo WHERE id = {repo}")), error);
     lab.exec("UPDATE gh_repo SET sync_error = NULL");
     assert_eq!(stored(&lab, repo), kept, "no branch is gone, and the time of the last read stays");

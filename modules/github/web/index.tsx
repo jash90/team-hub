@@ -603,12 +603,12 @@ function ProjectSettings({ project }: { project: Project }) {
         </form>
       </SettingsCard>
 
-      <SettingsCard title={t('Workflow rules')} lead={t('What happens to an issue when something happens to its code. Finished work is never reopened, and a merge finishes an issue only when none of its pull requests is still open.')}>
+      <SettingsCard title={t('Workflow rules')} lead={said(t('What happens to an issue when something happens to its code. Finished work is never reopened, and a merge finishes an issue only when none of its pull requests is still open.'), hosts)}>
         <table className="table table-plain">
           <tbody>
             {data.rules.map((rule) => (
               <tr key={rule.trigger}>
-                <td>{t(TRIGGER_TEXT[rule.trigger])}</td>
+                <td>{said(t(TRIGGER_TEXT[rule.trigger]), hosts)}</td>
                 <td>
                   <Picker
                     value={rule.statusId}
@@ -627,9 +627,8 @@ function ProjectSettings({ project }: { project: Project }) {
             ))}
           </tbody>
         </table>
-        {hosts.includes('gitlab') && <p className="muted settings-lead">{t('These rules work for repositories on GitHub. A merge request on GitLab is only shown and changes no issue.')}</p>}
         <p className="muted settings-lead">
-          {t('Commit messages can act too:')} <code>{project.key}-12 #comment fixed the redirect #time 1h 30m #in-review</code>. {t('A pull request that says “Fixes {key}-12” finishes the issue when merged, even without a rule.', { key: project.key })}
+          {t('Commit messages can act too:')} <code>{project.key}-12 #comment fixed the redirect #time 1h 30m #in-review</code>. {said(t('A pull request that says “Fixes {key}-12” finishes the issue when merged, even without a rule.', { key: project.key }), hosts)}
         </p>
       </SettingsCard>
     </fieldset>

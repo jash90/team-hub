@@ -689,6 +689,7 @@ fn first_org_module_rows(app: &App) -> Vec<(&'static str, i64)> {
         ("gh_branch", format!("repo_id IN {repos}")),
         ("gl_connection", "org_id = 1".to_string()),
         ("gl_project", format!("repo_id IN {repos}")),
+        ("gl_left", format!("repo_id IN {repos}")),
         ("org_secret", "org_id = 1 AND name = 'gitlab.token'".to_string()),
         ("wiki_page", format!("id IN {pages}")),
         ("wiki_fts", format!("rowid IN {pages}")),
@@ -731,6 +732,7 @@ async fn what_the_modules_keep_of_another_organization_stays() {
         exec(&app, "INSERT INTO gl_connection (org_id, base_url, connected_at) VALUES (?1, 'https://gitlab.example', '2027-01-01')", [org]);
         exec(&app, "INSERT INTO gh_repo (project_id, owner, name, created_at, host) SELECT id, 'group/sub', 'shop', '2027-01-01', 'gitlab' FROM project WHERE key = ?1", [key]);
         exec(&app, "INSERT INTO gl_project (repo_id, org_id, remote_id) SELECT max(id), ?1, 7 FROM gh_repo", [org]);
+        exec(&app, "INSERT INTO gl_left (repo_id, kind, name) SELECT max(id), 'branch', 'feature/x' FROM gh_repo", []);
         app.db.write(|tx| hub_app::secrets::set_org_secret(tx, &app.config.secret_key, org, "gitlab.token", "a-token")).unwrap();
     }
     let first_run = count(&app, "SELECT max(id) FROM e2e_run WHERE project_id IN (SELECT id FROM project WHERE org_id = 1)", []);

@@ -1,7 +1,10 @@
 //! Reading the connected projects: what is new since the last read goes into the code tables of the
 //! `github` module, which links it to issues.
 //!
-//! Nothing read here moves an issue: a merge request read is marked as one whose rules have run.
+//! What happened on GitLab since the read before then moves issues by their projects' rules and by the
+//! commands in commit messages, as it does on GitHub (`Story`). A read only says how things are now, so each
+//! event is given the earliest time it can have: a status somebody changed after that stays. The first read
+//! of a project moves nothing, and neither does one after a long break (`Repo::moves_from`).
 //!
 //! Everything is asked before the transaction that stores it, and before every request and again in that
 //! transaction it is checked that GitLab may still be read (`going_on`): that the module is on, and the
@@ -9,9 +12,11 @@
 //!
 //! A read has limits of time and of bytes. What it cannot do without is asked first (`read`), and when that
 //! goes over a limit, nothing is stored. The rest ends early without an error: what was read by then is
-//! stored, and the next read goes on from there.
+//! stored, and the next read goes on from there. A question GitLab fails to answer is left to it as well,
+//! and the project shows why.
 
 use std::collections::{HashMap, HashSet};
+use std::mem::{discriminant, Discriminant};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -21,16 +26,19 @@ use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::services::org_deletion::WORKING_ORGS;
 use hub_app::services::project_modules::on_in_project;
 use hub_app::{Actor, ApiError, ApiResult, App, Tx};
-use hub_core::dev::PrState;
+use hub_core::dev::{CodeHost, PrState};
 use hub_core::Id;
+use hub_mod_github::actions::{run_late_actions, Moment};
 use hub_mod_github::drift::recompute_drift;
-use hub_mod_github::ingest::{normalize_time, project_keys, upsert_branch, upsert_commits, upsert_pr, CommitAuthor, NewCommit, NewPull};
-use hub_mod_github::model::GithubSyncReport;
+use hub_mod_github::ingest::{
+    normalize_time, project_keys, upsert_branch, upsert_commits, upsert_pr, Action, CommitAuthor, NewCommit, NewPull, UpsertedPr,
+};
+use hub_mod_github::model::{GithubSyncReport, GithubTrigger};
 use rusqlite::Connection;
 use serde_json::json;
 
 use crate::answers::{Branch, Commit, MergeRequest, Pipeline, Project};
-use crate::client::{unreadable, Fault, Gitlab, Limits, Listed};
+use crate::client::{unreadable, Answer, Fault, Gitlab, Limits, Listed};
 use crate::connection::{self, connected, Connected};
 use crate::ID;
 
@@ -43,6 +51,8 @@ const COMMIT_PAGES: usize = 10;
 /// How many merge requests, branches with new commits and vanished branches one read asks about one by one.
 /// The rest is left to the next read, which finds them again.
 const ONE_BY_ONE: usize = 100;
+/// After a longer break than this, what happened meanwhile is stored and moves no issue.
+const BREAK_HOURS: i64 = 24;
 
 /// A project of GitLab connected to a project here.
 #[derive(Debug, Clone)]
@@ -55,9 +65,11 @@ pub struct Repo {
     pub last_synced_at: Option<String>,
     /// The merge requests changed until then are still to be read.
     older_than: Option<String>,
+    /// What happened on GitLab from then on moves issues; nothing does while it is not set.
+    moves_from: Option<String>,
 }
 
-const REPO_SELECT: &str = "SELECT r.id, r.project_id, l.org_id, l.remote_id, r.owner || '/' || r.name, r.last_synced_at, l.older_than
+const REPO_SELECT: &str = "SELECT r.id, r.project_id, l.org_id, l.remote_id, r.owner || '/' || r.name, r.last_synced_at, l.older_than, l.moves_from
     FROM gl_project l JOIN gh_repo r ON r.id = l.repo_id";
 
 fn map_repo(row: &rusqlite::Row) -> rusqlite::Result<Repo> {
@@ -69,6 +81,7 @@ fn map_repo(row: &rusqlite::Row) -> rusqlite::Result<Repo> {
         full_name: row.get(4)?,
         last_synced_at: row.get(5)?,
         older_than: row.get(6)?,
+        moves_from: row.get(7)?,
     })
 }
 
@@ -181,10 +194,17 @@ fn checks_of(status: &str) -> &'static str {
     }
 }
 
+/// When the commit was last written: a rebase makes it anew.
+fn written(commit: &Commit) -> Option<String> {
+    commit.committed_date.as_ref().or(commit.authored_date.as_ref()).map(|at| normalize_time(at))
+}
+
 /// An open merge request asked about on its own.
 struct Verdict {
     pull: MergeRequest,
     review: &'static str,
+    /// When the last of its approvals was given.
+    approved_at: Option<String>,
     commented: bool,
     checks: Option<&'static str>,
 }
@@ -206,40 +226,82 @@ fn verdict(gitlab: &Gitlab, project: i64, number: i64) -> Result<Option<Verdict>
     let reviewers = if_shown(gitlab.reviewers(project, number))?;
     let any = |state: &str| reviewers.iter().any(|reviewer| reviewer.state.as_deref() == Some(state));
     // `approved` alone is also true of a project that asks for no approvals.
-    let approved = approvals.approved_by.is_some_and(|people| !people.is_empty());
+    let approved_by = approvals.approved_by.unwrap_or_default();
     let commented = any("reviewed");
 
     Ok(Some(Verdict {
         review: match () {
             _ if any("requested_changes") => "changes_requested",
-            _ if approved => "approved",
+            _ if !approved_by.is_empty() => "approved",
             _ if commented => "commented",
             _ => "pending",
         },
+        approved_at: approved_by.iter().filter_map(|approval| approval.approved_at.as_deref()).map(normalize_time).max(),
         commented,
         checks: pull.head_pipeline.as_ref().and_then(|pipeline| pipeline.status.as_deref()).map(checks_of),
         pull,
     }))
 }
 
+/// What is asked about one by one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Item {
+    /// The reviews and checks of an open merge request.
+    Pull(i64),
+    /// A branch that has a new head, or is not in the list of them any more.
+    Branch(String),
+}
+
+/// What a read did not get to, or GitLab failed to answer; see `gl_left`.
+#[derive(Default)]
+struct Left {
+    since: Option<String>,
+    failed_at: Option<String>,
+    error: Option<String>,
+}
+
 /// What is known of a project from the reads before.
+#[derive(Default)]
 struct Known {
-    /// Open merge requests: number, head, and whether their reviews are known.
+    /// Open merge requests: number, head, and whether the last read knew their reviews.
     open: Vec<(i64, Option<String>, bool)>,
     /// Every branch with its head, when it was last seen to change, and whether it is gone.
     branches: HashMap<String, (Option<String>, String, bool)>,
+    left: HashMap<Item, Left>,
+}
+
+impl Known {
+    /// When the last read began that knew how `item` was; none did in the first one.
+    fn since<'a>(&'a self, repo: &'a Repo, item: &Item) -> Option<&'a str> {
+        self.left.get(item).map_or(repo.last_synced_at.as_deref(), |left| left.since.as_deref())
+    }
 }
 
 fn known(connection: &Connection, repo: Id) -> ApiResult<Known> {
+    let left: HashMap<Item, Left> =
+        query_all(connection, "SELECT kind, name, since, failed_at, error FROM gl_left WHERE repo_id = ?1", [repo], |row| {
+            let item = match row.get_ref(0)?.as_str()? {
+                "pr" => Item::Pull(row.get::<_, String>(1)?.parse().unwrap_or_default()),
+                _ => Item::Branch(row.get(1)?),
+            };
+
+            Ok((item, Left { since: row.get(2)?, failed_at: row.get(3)?, error: row.get(4)? }))
+        })?
+        .into_iter()
+        .collect();
+
     Ok(Known {
         open: query_all(connection, "SELECT number, head_sha, review IS NOT NULL FROM gh_pr WHERE repo_id = ?1 AND state = 'open'", [repo], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            let number = row.get(0)?;
+
+            Ok((number, row.get(1)?, row.get(2)? && !left.contains_key(&Item::Pull(number))))
         })?,
         branches: query_all(connection, "SELECT name, sha, updated_at, deleted FROM gh_branch WHERE repo_id = ?1", [repo], |row| {
             Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?)))
         })?
         .into_iter()
         .collect(),
+        left,
     })
 }
 
@@ -290,79 +352,71 @@ struct Heads {
     /// Name, head, and when the head was committed.
     seen: Vec<(String, String, Option<String>)>,
     gone: Vec<String>,
-    commits: Vec<Commit>,
+    /// Newest first, as GitLab lists them, with when the last read began that knew the branch; none in the
+    /// first read.
+    commits: Vec<(Option<String>, Vec<Commit>)>,
 }
 
-/// What became of the branches since the read before this one, which began after `since`. One left out for
-/// lack of room keeps its old head, and is found to have moved again next time.
-fn heads(gitlab: &Gitlab, project: i64, listed: Listed<Branch>, default_branch: &str, since: Option<&str>, known: &Known) -> Result<Heads, Fault> {
+/// One question that can wait for the next read.
+enum Question {
+    /// The reviews and checks of this open merge request.
+    Verdict(i64),
+    /// Whether this branch, which is not in the list, is gone.
+    Vanished(String),
+    /// The commits that came with a branch's new head: from this one on.
+    Moved { name: String, sha: String, at: Option<String>, from: String },
+}
+
+impl Question {
+    fn item(&self) -> Item {
+        match self {
+            Self::Verdict(number) => Item::Pull(*number),
+            Self::Vanished(name) | Self::Moved { name, .. } => Item::Branch(name.clone()),
+        }
+    }
+}
+
+/// What the list of a project's branches says about them, and what GitLab is still to be asked. The first
+/// read has the commits of all branches already.
+fn heads(listed: Listed<Branch>, default_branch: &str, first: bool, known: &Known) -> (Heads, Vec<Question>) {
     let mut heads = Heads::default();
     let branches: Vec<(String, String, Option<String>)> =
         listed.items.into_iter().map(|branch| (branch.name, branch.commit.id, branch.commit.committed_date.as_deref().map(normalize_time))).collect();
     let names: HashSet<&str> = branches.iter().map(|(name, _, _)| name.as_str()).collect();
-    let vanished: Vec<&String> =
-        known.branches.iter().filter(|(name, (_, _, deleted))| !deleted && !names.contains(name.as_str())).map(|(name, _)| name).collect();
+    let vanished = known.branches.iter().filter(|(name, (_, _, deleted))| !deleted && !names.contains(name.as_str())).map(|(name, _)| name.clone());
+    let mut questions = Vec::new();
 
     // Only a list read to its end says that a branch is gone. One of several pages may have skipped a
     // branch while others were being deleted, so then GitLab is asked for each.
     if listed.complete && listed.pages <= 1 {
-        heads.gone = vanished.into_iter().cloned().collect();
+        heads.gone = vanished.collect();
     } else if listed.complete {
-        for name in vanished.into_iter().take(ONE_BY_ONE) {
-            let gone = gitlab.if_room(|| match gitlab.branch(project, name) {
-                Err(Fault::Missing) => Ok(true),
-                answer => answer.map(|_| false),
-            })?;
-
-            if gone == Some(true) {
-                heads.gone.push(name.clone());
-            }
-        }
+        questions.extend(vanished.map(Question::Vanished));
     }
 
-    // The first read has the commits of all branches already.
-    let Some(since) = since else {
-        heads.seen = branches;
-
-        return Ok(heads);
-    };
     let trunk = branches.iter().find(|(name, _, _)| name == default_branch).map(|(_, sha, _)| sha.clone());
-    let mut asked = 0;
 
     for (name, sha, at) in branches {
         let stored = known.branches.get(&name).and_then(|(sha, _, _)| sha.as_ref());
         // A new branch brings what the default branch does not have.
-        let from = stored.or(trunk.as_ref()).filter(|from| **from != sha);
+        let from = stored.or(trunk.as_ref()).filter(|from| **from != sha && !first).cloned();
 
-        if let Some(from) = from {
-            if asked == ONE_BY_ONE {
-                continue;
-            }
-
-            asked += 1;
-            let new = gitlab.if_room(|| match gitlab.commits(project, Some(&format!("{from}..{sha}")), None, COMMIT_PAGES) {
-                // The old head is gone from the repository after a forced push.
-                Err(Fault::Missing) => if_shown(gitlab.commits(project, Some(&sha), Some(since), COMMIT_PAGES)),
-                answer => answer,
-            })?;
-
-            let Some(new) = new else { continue };
-            heads.commits.extend(new);
+        match from {
+            Some(from) => questions.push(Question::Moved { name, sha, at, from }),
+            None => heads.seen.push((name, sha, at)),
         }
-
-        heads.seen.push((name, sha, at));
     }
 
-    Ok(heads)
+    (heads, questions)
 }
 
 fn days_ago(days: i64) -> String {
     (Utc::now() - ChronoDuration::days(days)).to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
-/// Where a read begins: some time before the last one did; none for the first.
-fn since(repo: &Repo) -> Option<String> {
-    let last = DateTime::parse_from_rfc3339(repo.last_synced_at.as_deref()?).ok()?;
+/// Where a read begins that follows the one of `last`: some time before it.
+fn behind(last: &str) -> Option<String> {
+    let last = DateTime::parse_from_rfc3339(last).ok()?;
 
     Some((last.with_timezone(&Utc) - ChronoDuration::minutes(OVERLAP_MINUTES)).to_rfc3339_opts(SecondsFormat::Secs, true))
 }
@@ -375,17 +429,71 @@ struct Reading {
     /// See `Repo`.
     older_than: Option<String>,
     verdicts: Vec<Verdict>,
-    /// Merge requests whose reviews and checks are left to the next read.
-    unanswered: Vec<i64>,
     heads: Heads,
+    /// What is left to the next read, and why GitLab did not answer where it was asked.
+    left: Vec<(Item, Option<String>)>,
     known: Known,
+    /// How many questions of each kind were asked.
+    asked: HashMap<Discriminant<Question>, usize>,
     held: Option<Duration>,
+    /// Why GitLab failed to answer something.
+    failure: Option<String>,
+}
+
+impl Reading {
+    /// Asks GitLab a question, or leaves what it is about to the next read: a merge request keeps the reviews
+    /// and checks known of it, a branch its old head, and is found to have moved again next time.
+    fn ask(&mut self, gitlab: &Gitlab, repo: &Repo, question: Question) -> Result<(), Fault> {
+        let project = repo.remote_id;
+        let item = question.item();
+        let since = self.known.since(repo, &item).map(String::from);
+        let asked = self.asked.entry(discriminant(&question)).or_default();
+        *asked += 1;
+
+        if *asked > ONE_BY_ONE {
+            self.left.push((item, None));
+
+            return Ok(());
+        }
+
+        let left = match question {
+            Question::Verdict(number) => gitlab.if_room(|| verdict(gitlab, project, number))?.map(|verdict| self.verdicts.extend(verdict)),
+            Question::Vanished(name) => {
+                let gone = gitlab.if_room(|| match gitlab.branch(project, &name) {
+                    Err(Fault::Missing) => Ok(true),
+                    answer => answer.map(|_| false),
+                })?;
+
+                gone.map(|gone| self.heads.gone.extend(gone.then_some(name)))
+            }
+            Question::Moved { name, sha, at, from } => {
+                let new = gitlab.if_room(|| match gitlab.commits(project, Some(&format!("{from}..{sha}")), None, COMMIT_PAGES) {
+                    // The old head is gone from the repository after a forced push.
+                    Err(Fault::Missing) => if_shown(gitlab.commits(project, Some(&sha), since.as_deref().and_then(behind).as_deref(), COMMIT_PAGES)),
+                    answer => answer,
+                })?;
+
+                new.map(|new| {
+                    self.heads.commits.push((since, new));
+                    self.heads.seen.push((name, sha, at));
+                })
+            }
+        };
+
+        match left {
+            Answer::Here(()) => {}
+            Answer::Later => self.left.push((item, None)),
+            Answer::Failed(error) => self.left.push((item, Some(error))),
+        }
+
+        Ok(())
+    }
 }
 
 fn read(app: &App, gitlab: &Gitlab, base_url: &str, repo: &Repo) -> Result<Reading, Fault> {
     let began = now_iso();
     let project = repo.remote_id;
-    let since = since(repo);
+    let since = repo.last_synced_at.as_deref().and_then(behind);
     let about = gitlab.project(project)?;
     let place = place(&about, base_url).ok_or_else(unreadable)?;
     let known = app.read(|connection| known(connection, repo.id))?;
@@ -410,78 +518,259 @@ fn read(app: &App, gitlab: &Gitlab, base_url: &str, repo: &Repo) -> Result<Readi
         false => Listed::none(),
     };
 
-    // From here on, what there is no room for is left to the next read.
-    let mut older_than = if changed.complete { repo.older_than.clone() } else { rest(&changed, None) };
-    let mut heads = match branches {
-        Some(listed) => heads(gitlab, project, listed, &place.default_branch, since.as_deref(), &known)?,
-        None => Heads::default(),
+    // From here on, what there is no room for, or no answer to, is left to the next read.
+    let older_than = if changed.complete { repo.older_than.clone() } else { rest(&changed, None) };
+    let (mut heads, mut questions) = match branches {
+        Some(listed) => heads(listed, &place.default_branch, since.is_none(), &known),
+        None => Default::default(),
     };
-    heads.commits.extend(recent);
+    heads.commits.push((None, recent));
+    questions.extend(to_ask(&changed.items, &pipelines, &known).into_iter().map(Question::Verdict));
 
-    let asked = to_ask(&changed.items, &pipelines, &known);
-    let (now, later) = asked.split_at(asked.len().min(ONE_BY_ONE));
-    let mut verdicts = Vec::new();
-    let mut unanswered = later.to_vec();
+    let failed_at = |question: &Question| known.left.get(&question.item()).and_then(|left| left.failed_at.clone());
+    let (mut failed, fresh): (Vec<Question>, Vec<Question>) = questions.into_iter().partition(|question| failed_at(question).is_some());
+    failed.sort_by_cached_key(failed_at);
 
-    for number in now {
-        match gitlab.if_room(|| verdict(gitlab, project, *number))? {
-            Some(verdict) => verdicts.extend(verdict),
-            None => unanswered.push(*number),
-        }
+    let mut reading = Reading {
+        began,
+        place,
+        pulls: changed.items,
+        older_than,
+        verdicts: Vec::new(),
+        heads,
+        left: Vec::new(),
+        known,
+        asked: HashMap::new(),
+        held: None,
+        failure: None,
+    };
+
+    for question in fresh {
+        reading.ask(gitlab, repo, question)?;
     }
-
-    let mut pulls = changed.items;
 
     // The older ones that the reads before did not get to. Their reviews are the next read's.
-    if let Some(before) = older_than.clone().filter(|_| changed.complete && about.has_merge_requests()) {
-        if let Some(older) = gitlab.if_room(|| gitlab.merge_requests(project, None, Some(&before)))? {
-            older_than = rest(&older, Some(&before));
-            pulls.extend(older.items);
+    if let Some(before) = reading.older_than.clone().filter(|_| changed.complete && about.has_merge_requests()) {
+        if let Answer::Here(older) = gitlab.if_room(|| gitlab.merge_requests(project, None, Some(&before)))? {
+            reading.older_than = rest(&older, Some(&before));
+            reading.pulls.extend(older.items);
         }
     }
 
-    Ok(Reading { began, place, pulls, older_than, verdicts, unanswered, heads, known, held: gitlab.held() })
+    // Last what GitLab failed to answer before, so that it takes nobody's place.
+    for question in failed {
+        reading.ask(gitlab, repo, question)?;
+    }
+
+    Ok(Reading { held: gitlab.held(), failure: gitlab.failure(), ..reading })
 }
 
-fn store(tx: &Tx, repo: &Repo, reading: &Reading) -> ApiResult<GithubSyncReport> {
+/// What happened on GitLab since the last read, for the rules and commands to act on.
+struct Story<'a> {
+    /// From when on something counts; nothing does without it.
+    from: Option<&'a str>,
+    /// When the last read began, and when this one did.
+    last: Option<&'a str>,
+    began: &'a str,
+    events: Vec<(Moment, Action)>,
+}
+
+impl<'a> Story<'a> {
+    fn new(repo: &'a Repo, began: &'a str) -> Self {
+        let recent = (Utc::now() - ChronoDuration::hours(BREAK_HOURS)).to_rfc3339_opts(SecondsFormat::Millis, true);
+        let last = repo.last_synced_at.as_deref();
+
+        Self { from: repo.moves_from.as_deref().filter(|_| last.is_some_and(|last| *last >= *recent)), last, began, events: Vec::new() }
+    }
+
+    fn counts(&self, at: &str) -> bool {
+        self.from.is_some_and(|from| at >= from)
+    }
+
+    fn tell(&mut self, at: &str, action: Action) {
+        // What an earlier read left may be older than what moved the issue since.
+        let own_until = self.last.filter(|last| at < *last).map(|_| self.began.to_string());
+
+        self.events.push((Moment { at: at.min(self.began).to_string(), own_until }, action));
+    }
+
+    fn rule(&mut self, at: &str, trigger: GithubTrigger, issues: &[Id]) {
+        for issue_id in issues {
+            self.tell(at, Action::Rule { issue_id: *issue_id, trigger, closes: false });
+        }
+    }
+
+    /// Whether a merge request was opened, made ready or reopened, and whether it was merged. `rules_ran` says
+    /// what of it the reads before knew.
+    fn pull(&mut self, tx: &Tx, full_name: &str, pull: &NewPull, stored: &UpsertedPr) -> ApiResult<()> {
+        let before = stored.rules_ran.as_deref();
+        let now = match pull.state {
+            PrState::Merged => Some("merged"),
+            PrState::Open if !pull.draft => Some("opened"),
+            _ => None,
+        };
+        // GitLab does not say when a draft was made ready, nor when one was reopened.
+        let opened = match stored.is_new {
+            true => pull.created_at.as_deref(),
+            false => [pull.updated_at.as_deref(), self.last].into_iter().flatten().min(),
+        };
+        let merged = pull.merged_at.as_deref().or(pull.updated_at.as_deref());
+        let events = [
+            (GithubTrigger::PrOpened, "opened", opened.filter(|_| now.is_some() && before.is_none())),
+            (GithubTrigger::PrMerged, "merged", merged.filter(|_| now == Some("merged") && before != Some("merged"))),
+        ];
+
+        for (trigger, action, at) in events {
+            let Some(at) = at.filter(|at| self.counts(at)) else { continue };
+
+            for issue_id in &stored.issues {
+                if trigger != GithubTrigger::PrMerged || !stored.partly.contains(issue_id) {
+                    self.tell(at, Action::Rule { issue_id: *issue_id, trigger, closes: stored.closes.contains(issue_id) });
+                }
+
+                announce(tx, *issue_id, action, full_name, stored.id)?;
+            }
+        }
+
+        tx.execute("UPDATE gh_pr SET rules_ran = ?1 WHERE id = ?2", (now, stored.id))?;
+
+        Ok(())
+    }
+
+    /// Stores what the reviews of a merge request say, and tells of a new verdict. `since` is when the last read
+    /// began that knew them.
+    fn review(&mut self, tx: &Tx, verdict: &Verdict, stored: &UpsertedPr, since: Option<&str>) -> ApiResult<()> {
+        let (review, approved): (Option<String>, Option<String>) =
+            tx.query_row("SELECT review, review_at FROM gh_pr WHERE id = ?1", [stored.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let trigger = match verdict.review {
+            "approved" => Some(GithubTrigger::PrApproved),
+            "changes_requested" => Some(GithubTrigger::ChangesRequested),
+            _ => None,
+        };
+        let created = verdict.pull.created_at.as_deref().map(normalize_time);
+        let approved_at = verdict.approved_at.as_deref().filter(|_| verdict.review == "approved");
+        let since = since.filter(|since| self.counts(since));
+        let at = match approved_at {
+            // One given beside a request for changes counts from when that was withdrawn, after the last read.
+            Some(at) => Some(at)
+                .filter(|at| approved.is_none_or(|before| **at > *before))
+                .map(|at| since.filter(|_| review.as_deref() == Some("changes_requested")).map_or(at, |since| at.max(since))),
+            // GitLab does not say when: only that the reviews were others at the last read, or that there was no
+            // merge request before.
+            None => match (since, review) {
+                (Some(since), Some(before)) => (before != verdict.review).then_some(since),
+                _ => created.as_deref(),
+            },
+        };
+
+        if let (Some(trigger), Some(at)) = (trigger, at.filter(|at| self.counts(at))) {
+            self.rule(at, trigger, &stored.issues);
+        }
+
+        tx.execute(
+            "UPDATE gh_pr SET review = ?1, review_at = coalesce(?2, review_at), commented = ?3, checks = ?4 WHERE id = ?5",
+            (verdict.review, approved_at, verdict.commented, verdict.checks, stored.id),
+        )?;
+
+        Ok(())
+    }
+
+    /// The events in their order, and at the same moment in the order of the work.
+    fn in_order(mut self) -> Vec<(Moment, Action)> {
+        self.events.sort_by_cached_key(|(moment, action)| {
+            let step = match action {
+                Action::Rule { trigger: GithubTrigger::BranchCreated, .. } => 0,
+                Action::Smart { .. } => 1,
+                Action::Rule { trigger: GithubTrigger::PrOpened, .. } => 2,
+                Action::Rule { trigger: GithubTrigger::PrApproved | GithubTrigger::ChangesRequested, .. } => 3,
+                Action::Rule { trigger: GithubTrigger::PrMerged, .. } => 4,
+            };
+
+            (moment.at.clone(), step)
+        });
+
+        self.events
+    }
+}
+
+/// Puts a merge request on the dashboard's list of what happened, as a delivery of GitHub does.
+fn announce(tx: &Tx, issue_id: Id, action: &str, full_name: &str, id: Id) -> ApiResult<()> {
+    let project_id: Id = tx.query_row("SELECT project_id FROM issue WHERE id = ?1", [issue_id], |row| row.get(0))?;
+    let about = tx.query_row("SELECT number, title, url FROM gh_pr WHERE id = ?1", [id], |row| {
+        Ok(json!({
+            "action": action,
+            "repo": full_name,
+            "number": row.get::<_, i64>(0)?,
+            "title": row.get::<_, String>(1)?,
+            "url": row.get::<_, String>(2)?,
+            "host": CodeHost::Gitlab,
+        }))
+    })?;
+
+    tx.emit("github.pr", Some(project_id), Some(issue_id), about)
+}
+
+/// Notes what a read left to the next one, and answers what the project is to show about it: why GitLab
+/// failed to answer something, now or when it was last asked.
+fn leave(tx: &Tx, repo: &Repo, reading: &Reading) -> ApiResult<Option<String>> {
+    let mut failure = reading.failure.clone();
+    tx.execute("DELETE FROM gl_left WHERE repo_id = ?1", [repo.id])?;
+
+    for (item, error) in &reading.left {
+        let (kind, name) = match item {
+            Item::Pull(number) => ("pr", number.to_string()),
+            Item::Branch(name) => ("branch", name.clone()),
+        };
+        let before = reading.known.left.get(item);
+        let (failed_at, error) = match error {
+            Some(error) => (Some(&reading.began), Some(error)),
+            None => (before.and_then(|left| left.failed_at.as_ref()), before.and_then(|left| left.error.as_ref())),
+        };
+
+        failure = failure.or_else(|| error.cloned());
+        tx.execute(
+            "INSERT OR REPLACE INTO gl_left (repo_id, kind, name, since, failed_at, error) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            (repo.id, kind, name, reading.known.since(repo, item), failed_at, error),
+        )?;
+    }
+
+    Ok(failure.map(|error| format!("Not everything could be read; team-hub asks for the rest again: {error}")))
+}
+
+/// Stores what was read, and answers with it what the rules and commands are to do.
+fn store(tx: &Tx, repo: &Repo, reading: &Reading) -> ApiResult<(GithubSyncReport, Vec<(Moment, Action)>)> {
     let Reading { place, known, .. } = reading;
     let full_name = format!("{}/{}", place.owner, place.name);
     let projects = project_keys(tx, repo.org_id)?;
+    let error = leave(tx, repo, reading)?;
+    let mut story = Story::new(repo, &reading.began);
     let mut pulls: HashSet<i64> = HashSet::new();
     let mut touched: Vec<Id> = Vec::new();
 
     // First, as the addresses of what follows are made from the project's. A project that was renamed or
     // moved to another group is the same one.
     tx.execute(
-        "UPDATE gh_repo SET owner = ?1, name = ?2, web_url = ?3, default_branch = ?4, last_synced_at = ?5, sync_error = NULL, pulls_backfilled = 1
-         WHERE id = ?6",
-        (&place.owner, &place.name, &place.url, &place.default_branch, &reading.began, repo.id),
+        "UPDATE gh_repo SET owner = ?1, name = ?2, web_url = ?3, default_branch = ?4, last_synced_at = ?5, sync_error = ?6, pulls_backfilled = 1
+         WHERE id = ?7",
+        (&place.owner, &place.name, &place.url, &place.default_branch, &reading.began, error, repo.id),
     )?;
-    tx.execute("UPDATE gl_project SET older_than = ?1 WHERE repo_id = ?2", (&reading.older_than, repo.id))?;
-
-    for pull in reading.pulls.iter().chain(reading.verdicts.iter().map(|verdict| &verdict.pull)).map(new_pull) {
-        pulls.insert(pull.number);
-        touched.extend(upsert_pr(tx, repo.id, &full_name, &pull, &projects)?.issues);
-    }
-
-    for verdict in &reading.verdicts {
-        tx.execute(
-            "UPDATE gh_pr SET review = ?1, commented = ?2, checks = ?3 WHERE repo_id = ?4 AND number = ?5",
-            (verdict.review, verdict.commented, verdict.checks, repo.id, verdict.pull.iid),
-        )?;
-    }
-
-    for number in &reading.unanswered {
-        tx.execute("UPDATE gh_pr SET review = NULL WHERE repo_id = ?1 AND number = ?2", (repo.id, number))?;
-    }
-
-    // Reading moves no issue. The rules count as run for what a merge request is now, so that nothing read
-    // before they apply to GitLab moves an issue once they do.
     tx.execute(
-        "UPDATE gh_pr SET rules_ran = iif(state = 'merged', 'merged', 'opened')
-         WHERE repo_id = ?1 AND state != 'closed' AND rules_ran IS NOT iif(state = 'merged', 'merged', 'opened')",
-        [repo.id],
+        "UPDATE gl_project SET older_than = ?1, moves_from = ?2 WHERE repo_id = ?3",
+        (&reading.older_than, story.from.unwrap_or(&reading.began), repo.id),
     )?;
+
+    for (pull, verdict) in reading.pulls.iter().map(|pull| (pull, None)).chain(reading.verdicts.iter().map(|verdict| (&verdict.pull, Some(verdict)))) {
+        let pull = new_pull(pull);
+        let stored = upsert_pr(tx, repo.id, &full_name, &pull, &projects)?;
+        story.pull(tx, &full_name, &pull, &stored)?;
+
+        if let Some(verdict) = verdict {
+            story.review(tx, verdict, &stored, known.since(repo, &Item::Pull(pull.number)))?;
+        }
+
+        pulls.insert(pull.number);
+        touched.extend(stored.issues);
+    }
 
     for (name, sha, committed_at) in &reading.heads.seen {
         let at = match known.branches.get(name) {
@@ -490,7 +779,15 @@ fn store(tx: &Tx, repo: &Repo, reading: &Reading) -> ApiResult<GithubSyncReport>
             _ => &tx.now,
         };
 
-        touched.extend(upsert_branch(tx, repo.id, &full_name, name, Some(sha), at, &projects)?.0);
+        let (issues, is_new) = upsert_branch(tx, repo.id, &full_name, name, Some(sha), at, &projects)?;
+        let since = known.since(repo, &Item::Branch(name.clone())).filter(|since| story.counts(since));
+
+        // Where no branch was known, GitLab may only have begun to show them.
+        if let Some(since) = since.filter(|_| is_new && !known.branches.is_empty()) {
+            story.rule(committed_at.as_deref().map_or(since, |at| at.max(since)), GithubTrigger::BranchCreated, &issues);
+        }
+
+        touched.extend(issues);
     }
 
     for name in &reading.heads.gone {
@@ -503,21 +800,42 @@ fn store(tx: &Tx, repo: &Repo, reading: &Reading) -> ApiResult<GithubSyncReport>
         )?);
     }
 
-    let commits: Vec<NewCommit> = reading.heads.commits.iter().map(new_commit).collect();
-    // The commands in the messages are not run.
-    let (issues, _, stored) = upsert_commits(tx, repo.id, &full_name, &commits, &projects)?;
+    // Oldest first. One that may hold commands is stored alone, to know when each was given.
+    let (mut silent, mut speaking) = (Vec::new(), Vec::new());
+
+    for (since, commits) in &reading.heads.commits {
+        for commit in commits.iter().rev() {
+            match written(commit).filter(|at| story.counts(at) && commit.message.as_ref().is_some_and(|message| message.contains('#'))) {
+                Some(at) => speaking.push((since.clone().map_or(at.clone(), |since| since.max(at)), new_commit(commit))),
+                None => silent.push(new_commit(commit)),
+            }
+        }
+    }
+
+    let (issues, _, mut stored) = upsert_commits(tx, repo.id, &full_name, &silent, &projects)?;
     touched.extend(issues);
+
+    for (at, commit) in speaking {
+        let (issues, commands, new) = upsert_commits(tx, repo.id, &full_name, std::slice::from_ref(&commit), &projects)?;
+
+        commands.into_iter().for_each(|command| story.tell(&at, command));
+        touched.extend(issues);
+        stored += new;
+    }
+
     touched.sort_unstable();
     touched.dedup();
     recompute_drift(tx, &touched)?;
     tx.emit("github.synced", Some(repo.project_id), None, json!({ "repo": full_name }))?;
 
-    Ok(GithubSyncReport {
+    let report = GithubSyncReport {
         pulls: pulls.len() as i64,
         branches: reading.heads.seen.len() as i64,
         commits: stored,
         linked_issues: touched.len() as i64,
-    })
+    };
+
+    Ok((report, story.in_order()))
 }
 
 /// What is being read right now, of every application in this process.
@@ -567,7 +885,7 @@ pub fn at_work(app: &App) -> bool {
 /// answers where the token may not look, is not the token's.
 pub fn confirmed<T>(app: &App, org_id: Id, stamp: &str, gitlab: &Gitlab, outcome: Result<T, Fault>) -> ApiResult<T> {
     match outcome {
-        Err(Fault::Rejected) if !matches!(gitlab.user(), Err(Fault::Rejected)) => Err(Fault::Forbidden.into()),
+        Err(Fault::Rejected) if !gitlab.rejects_token() => Err(Fault::Forbidden.into()),
         Err(fault) => {
             let noted = app.write(Actor::system("GitLab"), |tx| match &fault {
                 Fault::Rejected => connection::reject(tx, org_id, stamp),
@@ -581,7 +899,8 @@ pub fn confirmed<T>(app: &App, org_id: Id, stamp: &str, gitlab: &Gitlab, outcome
     }
 }
 
-/// Reads the connected project `id` and notes on it why that failed.
+/// Reads the connected project `id`, does to the issues what follows from it, and notes on the project why
+/// that failed.
 fn read_and_record(app: &App, id: Id, limits: Limits) -> ApiResult<GithubSyncReport> {
     let _claim = Claim::take(app, Claimed::Project(id)).ok_or_else(|| ApiError::conflict("This repository is being read right now; try again in a moment"))?;
     let repo = app.read(|connection| repo(connection, id))?.ok_or_else(|| ApiError::not_found("Repository"))?;
@@ -601,7 +920,13 @@ fn read_and_record(app: &App, id: Id, limits: Limits) -> ApiResult<GithubSyncRep
             false => Ok(None),
         })?;
 
-        stored.ok_or(Fault::Stopped)
+        let (report, events) = stored.ok_or(Fault::Stopped)?;
+
+        for note in run_late_actions(app, CodeHost::Gitlab, events) {
+            tracing::info!("{}: {note}", repo.full_name);
+        }
+
+        Ok(report)
     });
     // That GitLab asked to wait, or was switched off, is no fault of the project.
     let fault = !matches!(outcome, Ok(_) | Err(Fault::Held(_) | Fault::Stopped));
@@ -798,7 +1123,7 @@ mod tests {
                 (4, Some("ddd".into()), false),
                 (5, Some("eee".into()), true),
             ],
-            branches: HashMap::new(),
+            ..Known::default()
         };
         let pulls: Vec<MergeRequest> = answer(json!([{ "iid": 5, "title": "a", "state": "merged" }, { "iid": 6, "title": "b", "state": "opened" }]));
         let pipelines: Vec<Pipeline> =

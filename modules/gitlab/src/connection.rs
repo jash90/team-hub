@@ -180,6 +180,12 @@ pub async fn put_connection(State(app): State<App>, user: AuthUser, Json(input):
         app.write(user.actor(), |tx| {
             let stored = address_now(tx, user.org, &base_url)?;
             let before = audit::Snapshot::take(tx, user.org, ID)?;
+            // Connected again: what happened on GitLab while there was no token moves no issue.
+            tx.execute(
+                "UPDATE gl_project SET moves_from = NULL
+                 WHERE org_id = ?1 AND EXISTS (SELECT 1 FROM gl_connection WHERE org_id = ?1 AND connected_at IS NULL)",
+                [user.org],
+            )?;
             set_org_secret(tx, &app.config.secret_key, user.org, TOKEN_SECRET, &token)?;
             tx.execute(
                 "INSERT INTO gl_connection (org_id, base_url, username, expires_at, connected_at) VALUES (?1, ?2, ?3, ?4, ?5)

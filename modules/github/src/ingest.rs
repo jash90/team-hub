@@ -461,7 +461,13 @@ pub fn upsert_commits(
 
         stored += 1;
 
-        for smart in parse_smart_commits(commit.message, projects) {
+        let commands = parse_smart_commits(commit.message, projects);
+
+        if commands.is_empty() || mirrored(connection, repo, place.org_id, commit.sha)? {
+            continue;
+        }
+
+        for smart in commands {
             let Some(issue_id) = issue_by_key(connection, place.org_id, &smart.key)? else { continue };
 
             for command in smart.commands {
@@ -471,6 +477,20 @@ pub fn upsert_commits(
     }
 
     Ok((touched, actions, stored))
+}
+
+/// Whether a commit came to another repository of the organization first, where its commands ran. Between two
+/// repositories on GitHub that is not asked.
+fn mirrored(connection: &Connection, repo: Id, org_id: Id, sha: &str) -> ApiResult<bool> {
+    let found = query_one(
+        connection,
+        "SELECT 1 FROM gh_repo here, gh_repo r JOIN project p ON p.id = r.project_id JOIN gh_commit c ON c.repo_id = r.id AND c.sha = ?2
+         WHERE here.id = ?1 AND r.id != here.id AND p.org_id = ?3 AND 'gitlab' IN (here.host, r.host) LIMIT 1",
+        (repo, sha, org_id),
+        |_| Ok(()),
+    )?;
+
+    Ok(found.is_some())
 }
 
 fn check_state(status: Option<&str>, conclusion: Option<&str>) -> Option<&'static str> {

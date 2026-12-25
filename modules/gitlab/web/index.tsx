@@ -36,7 +36,7 @@ function Connection({ connection, onChanged }: { connection: GitlabConnection; o
   return (
     <SettingsCard
       title={t('Connection')}
-      lead={t('Merge requests, branches and commits are read every 10 minutes and shown on the issues they mention. Nothing is written to GitLab.')}
+      lead={t('Merge requests, branches and commits are read every 10 minutes. They are shown on the issues they mention and move them by the rules of each project. Nothing is written to GitLab.')}
     >
       <div className="form">
         {connection.connected && <State connection={connection} />}
@@ -138,7 +138,7 @@ function Repositories({ project }: { project: Project }) {
     <div className="settings-body">
       <SettingsCard
         title={t('Projects on GitLab')}
-        lead={t('Their merge requests, branches and commits are linked to issues by key: {key}-12 in a branch name, a commit message or a merge request title. They are read every 10 minutes and change no issue.', { key: project.key })}
+        lead={t('Their merge requests, branches and commits are linked to issues by key: {key}-12 in a branch name, a commit message or a merge request title. They are read every 10 minutes, and what happens after a project is connected moves issues by the rules in Project settings → Code.', { key: project.key })}
       >
         {error && (
           <p className="drift-note" role="status">
