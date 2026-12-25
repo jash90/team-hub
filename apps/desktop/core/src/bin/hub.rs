@@ -671,6 +671,11 @@ async fn run(cli: Cli, desktop: &Desktop) -> CoreResult<ExitCode> {
                 }
 
                 let new = hub_desktop_core::model::NewTestJob { project_key: project, reference, filter, on_runner };
+                // From before the job exists: a Ctrl-C while the server makes it cancels it too.
+                let stop_asked = runner::asked_to_stop();
+
+                tokio::pin!(stop_asked);
+
                 let job = desktop.run(move |core| core.start_test_job(&new)).await?;
                 let id = job["id"].as_i64().unwrap_or_default();
                 let working = runner.map(|runner| tokio::spawn(async move { runner.run(stopped).await }));
@@ -692,7 +697,8 @@ async fn run(cli: Cli, desktop: &Desktop) -> CoreResult<ExitCode> {
 
                     tokio::select! {
                         () = tokio::time::sleep(Duration::from_secs(1)) => {}
-                        () = runner::asked_to_stop() => {
+                        () = &mut stop_asked => {
+                            stop_asked.set(runner::asked_to_stop());
                             desktop.run(move |core| core.cancel_test_job(id)).await?;
                         }
                     }
