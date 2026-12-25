@@ -44,6 +44,8 @@ pub fn modules() -> Vec<Arc<dyn Module>> {
     modules.push(Arc::new(hub_mod_e2e::E2eModule));
     #[cfg(feature = "agents")]
     modules.push(Arc::new(hub_mod_agents::AgentsModule));
+    #[cfg(feature = "automation")]
+    modules.push(Arc::new(hub_mod_automation::AutomationModule));
 
     modules
 }

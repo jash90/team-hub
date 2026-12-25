@@ -1,6 +1,6 @@
 // Counters agree with their number (TEAM-196): "1 test", "5 tests", and the three forms of Polish.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 
 import './render.ts';
@@ -56,7 +56,9 @@ test('a counter takes the singular for 1 alone in English, and one of three form
 
 test('every noun counted on the web and in the desktop app has its Polish forms', () => {
   const root = new URL('../../', import.meta.url);
-  const folders = ['web/src/', 'apps/desktop/ui/src/', ...readdirSync(new URL('modules/', root)).map((name) => `modules/${name}/web/`)];
+  // A module may have no screens.
+  const screens = readdirSync(new URL('modules/', root)).map((name) => `modules/${name}/web/`).filter((folder) => existsSync(new URL(folder, root)));
+  const folders = ['web/src/', 'apps/desktop/ui/src/', ...screens];
   const nouns = folders.flatMap((folder) =>
     readdirSync(new URL(folder, root), { recursive: true, encoding: 'utf8' })
       .filter((name) => /\.tsx?$/.test(name))

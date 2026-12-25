@@ -126,6 +126,7 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
             "to": new.as_ref().map(|(_, name)| name),
             "fromCategory": old_category.as_str(),
             "toCategory": category.as_str(),
+            "toId": status_id,
         }));
         let moved = format!("{} moved to {}: {}", current.key, new.as_ref().map(|(_, name)| name.as_str()).unwrap_or("?"), current.summary);
         let news = News { topic: "status", excerpt: new.as_ref().map(|(_, name)| name.as_str()).unwrap_or("?") };

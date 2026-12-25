@@ -1793,6 +1793,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "hub-mod-automation"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "http-body-util",
+ "hub-app",
+ "hub-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "ts-rs",
+]
+
+[[package]]
 name = "hub-mod-confluence"
 version = "0.1.0"
 dependencies = [
@@ -1966,6 +1984,7 @@ dependencies = [
  "hub-app",
  "hub-core",
  "hub-mod-agents",
+ "hub-mod-automation",
  "hub-mod-confluence",
  "hub-mod-e2e",
  "hub-mod-github",
