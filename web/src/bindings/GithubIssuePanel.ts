@@ -11,7 +11,7 @@ import type { GithubStatusFix } from "./GithubStatusFix";
  */
 export type GithubIssuePanel = { branches: Array<GithubBranch>, commits: Array<GithubCommit>, prs: Array<GithubPr>, drift: Array<DriftKind>, 
 /**
- * What is left, from the pull requests that deliver only part of the issue ("#12: the export").
+ * What is left, from the pull requests that deliver only part of the issue ("#12: the export", "!12: …" on GitLab).
  */
 remaining: Array<string>, 
 /**
@@ -19,6 +19,6 @@ remaining: Array<string>,
  */
 fix: GithubStatusFix | null, suggestedBranch: string, 
 /**
- * Repositories a branch for this issue can be created in.
+ * Repositories on GitHub a branch for this issue can be created in.
  */
 repos: Array<GithubRepoRef>, canCreateBranch: boolean, };

@@ -9,7 +9,7 @@ use hub_app::services::audit::{self, Target};
 use hub_app::services::issues::{issue_access, rows_by_ids};
 use hub_app::services::projects::branch_pattern;
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
-use hub_core::dev::PrState;
+use hub_core::dev::{CodeHost, PrState};
 use hub_core::keys::branch_name;
 use hub_core::templates::REVIEW_STATUS;
 use hub_core::{AuditKind, Id, IssueRow};
@@ -329,7 +329,7 @@ pub(crate) fn record_pull(app: &App, user: &AuthUser, repo: &GithubRepo, action:
     let delivery = json!({ "action": action, "repository": { "full_name": repo.full_name }, "pull_request": pull });
     let ingested = app.write(user.actor(), |tx| ingest(tx, user.org, "pull_request", &delivery))?;
 
-    run_actions(app, ingested.actions);
+    run_actions(app, CodeHost::Github, ingested.actions);
 
     Ok(())
 }
@@ -417,7 +417,8 @@ async fn repo_suggestions(State(app): State<App>, user: AuthUser, Path(key): Pat
             let access = project_access(connection, &user, &key)?;
             let mut names: Vec<String> = query_all(
                 connection,
-                "SELECT owner || '/' || name FROM gh_repo WHERE project_id = ?1 ORDER BY owner COLLATE NOCASE, name COLLATE NOCASE",
+                "SELECT owner || '/' || name FROM gh_repo WHERE project_id = ?1 AND host = 'github'
+                 ORDER BY owner COLLATE NOCASE, name COLLATE NOCASE",
                 [access.id],
                 |row| row.get(0),
             )?;
@@ -472,7 +473,7 @@ pub fn default_rules(connection: &Connection, project_id: Id) -> ApiResult<()> {
     Ok(())
 }
 
-/// Connects `owner/name` to a project. A repository belongs to one project; when it is taken,
+/// Connects `owner/name` on GitHub to a project. A repository belongs to one project; when it is taken,
 /// the other project is named only to someone who may open it.
 pub fn connect_repo(connection: &Connection, user: Option<&AuthUser>, project_id: Id, full_name: &str) -> ApiResult<Id> {
     let valid_part = |part: &str| !part.is_empty() && part.chars().all(|character| character.is_ascii_alphanumeric() || "-_.".contains(character));
@@ -483,7 +484,7 @@ pub fn connect_repo(connection: &Connection, user: Option<&AuthUser>, project_id
         .ok_or_else(|| ApiError::bad_request("A repository is written owner/name, for example acme/web-shop"))?;
     let taken: Option<(Id, String)> = query_one(
         connection,
-        "SELECT p.id, p.key FROM gh_repo r JOIN project p ON p.id = r.project_id WHERE r.owner = ?1 AND r.name = ?2",
+        "SELECT p.id, p.key FROM gh_repo r JOIN project p ON p.id = r.project_id WHERE r.host = 'github' AND r.owner = ?1 AND r.name = ?2",
         (owner, name),
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
@@ -666,6 +667,8 @@ pub fn issue_panel(app: &App, connection: &Connection, issue: &IssueRow) -> ApiR
     }
 
     let type_name: String = connection.query_row("SELECT name FROM issue_type WHERE id = ?1", [issue.type_id], |row| row.get(0))?;
+    // What the panel offers to do goes through GitHub.
+    let repos: Vec<_> = repos.into_iter().filter(|repo| repo.host == CodeHost::Github).collect();
     let can_create_branch = repos.iter().map(|repo| can_call(connection, repo)).collect::<ApiResult<Vec<_>>>()?.contains(&true);
     let _ = app;
 
@@ -756,7 +759,7 @@ async fn create_branch(
         })?;
 
         if created {
-            run_actions(app, vec![Action::Rule { issue_id: issue.id, trigger: GithubTrigger::BranchCreated, closes: false }]);
+            run_actions(app, CodeHost::Github, vec![Action::Rule { issue_id: issue.id, trigger: GithubTrigger::BranchCreated, closes: false }]);
         }
 
         app.read(|connection| issue_panel(app, connection, &issue))
@@ -874,7 +877,7 @@ async fn create_pull_request(
         let delivery = json!({ "action": "opened", "repository": { "full_name": repo.full_name }, "pull_request": opened });
         let ingested = app.write(user.actor(), |tx| ingest(tx, user.org, "pull_request", &delivery))?;
 
-        run_actions(app, ingested.actions);
+        run_actions(app, CodeHost::Github, ingested.actions);
 
         let panel = app.read(|connection| issue_panel(app, connection, &issue))?;
 

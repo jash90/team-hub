@@ -8,6 +8,7 @@ use axum::extract::{Path, State};
 use axum::Json;
 use hub_app::db::now_iso;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
+use hub_core::dev::CodeHost;
 use hub_core::Id;
 use serde_json::{json, Value};
 
@@ -191,7 +192,7 @@ pub async fn review_pull(State(app): State<App>, user: AuthUser, Path(id): Path<
             json!({ "action": "submitted", "repository": { "full_name": stored.repo.full_name }, "pull_request": pull, "review": review });
         let ingested = app.write(user.actor(), |tx| ingest(tx, user.org, "pull_request_review", &delivery))?;
 
-        run_actions(app, ingested.actions);
+        run_actions(app, CodeHost::Github, ingested.actions);
 
         Ok(sent_entry(review_kind(&review).unwrap_or(ConversationKind::Commented), &review, "submitted_at"))
     })

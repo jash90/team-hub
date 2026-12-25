@@ -250,14 +250,17 @@ impl Module for GithubModule {
         Some(routes::routes())
     }
 
-    /// The repositories connected in the project's GitHub settings, in the order they were,
+    /// The repositories on GitHub connected in the project's settings, in the order they were,
     /// with the address the app was made on (as `git_base` gives runners) when there is one.
     fn project_repositories(&self, connection: &Connection, project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
         let git_base = hub_app::app::get_setting::<String>(connection, app::WEB_URL_SETTING)?;
 
-        query_all(connection, "SELECT owner || '/' || name, default_branch FROM gh_repo WHERE project_id = ?1 ORDER BY id", [project_id], |row| {
-            Ok(ProjectRepository { full_name: row.get(0)?, default_branch: row.get(1)?, git_base: git_base.clone() })
-        })
+        query_all(
+            connection,
+            "SELECT owner || '/' || name, default_branch FROM gh_repo WHERE project_id = ?1 AND host = 'github' ORDER BY id",
+            [project_id],
+            |row| Ok(ProjectRepository { full_name: row.get(0)?, default_branch: row.get(1)?, git_base: git_base.clone() }),
+        )
     }
 
     fn repository_token(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<hub_app::RepositoryToken>> {
@@ -418,7 +421,10 @@ impl Module for GithubModule {
         let login: Option<String> = connection.query_row("SELECT github_login FROM user WHERE id = ?1", [viewer.id], |row| row.get(0))?;
         let pulls = match login.filter(|login| login.chars().all(|character| character.is_ascii_alphanumeric() || character == '-')) {
             Some(login) => {
-                pulls_where(connection, &format!("p.state = 'open' AND p.author = '{login}' COLLATE NOCASE AND {}", on("r.project_id")), 20)?
+                // The same login on another host may be somebody else.
+                let mine = format!("p.state = 'open' AND r.host = 'github' AND p.author = '{login}' COLLATE NOCASE AND {}", on("r.project_id"));
+
+                pulls_where(connection, &mine, 20)?
             }
             None => Vec::new(),
         };

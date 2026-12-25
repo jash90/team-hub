@@ -7,6 +7,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::{org_deletion, suspension};
 use hub_app::{ApiError, ApiResult, Tx};
+use hub_core::dev::{CodeHost, PrState};
 use hub_core::keys::{extract_issue_keys, extract_issue_keys_many, KeyCase};
 use hub_core::smart_commits::{closing_keys, parse_smart_commits, partial_keys, SmartCommand};
 use hub_core::Id;
@@ -16,7 +17,7 @@ use serde_json::{json, Value};
 use crate::drift::recompute_drift;
 use crate::model::GithubTrigger;
 
-/// Who wrote a commit, as far as GitHub told us.
+/// Who wrote a commit, as far as its host told us.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CommitAuthor {
     pub name: Option<String>,
@@ -116,6 +117,55 @@ pub fn repo_org(connection: &Connection, repo: Id) -> ApiResult<Id> {
         .ok_or_else(|| ApiError::not_found("Repository"))
 }
 
+/// Whose a connected repository is, and where its pages are.
+struct Place {
+    org_id: Id,
+    host: CodeHost,
+    /// The address of the repository itself.
+    url: String,
+}
+
+impl Place {
+    fn of(connection: &Connection, repo: Id, repo_name: &str) -> ApiResult<Self> {
+        query_one(
+            connection,
+            "SELECT p.org_id, r.host, r.web_url FROM gh_repo r JOIN project p ON p.id = r.project_id WHERE r.id = ?1",
+            [repo],
+            |row| {
+                let web_url: Option<String> = row.get(2)?;
+
+                Ok(Self {
+                    org_id: row.get(0)?,
+                    host: CodeHost::parse(&row.get::<_, String>(1)?).unwrap_or_default(),
+                    url: web_url.unwrap_or_else(|| format!("https://github.com/{repo_name}")),
+                })
+            },
+        )?
+        .ok_or_else(|| ApiError::not_found("Repository"))
+    }
+
+    fn pull(&self, number: i64) -> String {
+        match self.host {
+            CodeHost::Github => format!("{}/pull/{number}", self.url),
+            CodeHost::Gitlab => format!("{}/-/merge_requests/{number}", self.url),
+        }
+    }
+
+    fn branch(&self, name: &str) -> String {
+        match self.host {
+            CodeHost::Github => format!("{}/tree/{name}", self.url),
+            CodeHost::Gitlab => format!("{}/-/tree/{name}", self.url),
+        }
+    }
+
+    fn commit(&self, sha: &str) -> String {
+        match self.host {
+            CodeHost::Github => format!("{}/commit/{sha}", self.url),
+            CodeHost::Gitlab => format!("{}/-/commit/{sha}", self.url),
+        }
+    }
+}
+
 /// The issue of `org_id` with this key, if there is one.
 fn issue_by_key(connection: &Connection, org_id: Id, key: &str) -> ApiResult<Option<Id>> {
     query_one(
@@ -126,8 +176,9 @@ fn issue_by_key(connection: &Connection, org_id: Id, key: &str) -> ApiResult<Opt
     )
 }
 
-/// The repository `full_name` connected to a project of `org_id`. A delivery about a repository
-/// another organization connected is, for this one, about a repository that is not connected.
+/// The repository `full_name` on GitHub connected to a project of `org_id`. A delivery about a repository
+/// another organization connected is, for this one, about a repository that is not connected, and
+/// one of the same name on another host is not the one GitHub speaks of.
 pub fn repo_id(connection: &Connection, org_id: Id, full_name: &str) -> ApiResult<Option<Id>> {
     let Some((owner, name)) = full_name.split_once('/') else { return Ok(None) };
 
@@ -136,7 +187,10 @@ pub fn repo_id(connection: &Connection, org_id: Id, full_name: &str) -> ApiResul
 
     query_one(
         connection,
-        &format!("SELECT r.id FROM gh_repo r JOIN project p ON p.id = r.project_id WHERE r.owner = ?1 AND r.name = ?2 AND p.org_id = ?3 AND {on}"),
+        &format!(
+            "SELECT r.id FROM gh_repo r JOIN project p ON p.id = r.project_id
+             WHERE r.host = 'github' AND r.owner = ?1 AND r.name = ?2 AND p.org_id = ?3 AND {on}"
+        ),
         (owner, name, org_id),
         |row| row.get(0),
     )
@@ -179,21 +233,65 @@ pub struct UpsertedPr {
     pub rules_ran: Option<String>,
 }
 
-/// Stores a pull request as the API or a webhook describes it and links it to the issues
+/// A pull request as its host describes it, whichever host that is.
+pub struct NewPull<'a> {
+    pub number: i64,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub state: PrState,
+    pub draft: bool,
+    pub author: Option<&'a str>,
+    pub head_ref: &'a str,
+    pub head_sha: Option<&'a str>,
+    pub base_ref: &'a str,
+    /// Its page on the host; without one, the address is made from the repository's.
+    pub url: Option<&'a str>,
+    pub additions: Option<i64>,
+    pub deletions: Option<i64>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub merged_at: Option<String>,
+    pub closed_at: Option<String>,
+}
+
+impl<'a> NewPull<'a> {
+    /// As GitHub's API and its webhooks write it; nothing when the number or the title is missing.
+    pub fn from_github(pr: &'a Value) -> Option<Self> {
+        let merged = pr.get("merged").and_then(Value::as_bool).unwrap_or(false) || text(pr, &["merged_at"]).is_some();
+        let time = |path: &[&str]| text(pr, path).map(normalize_time);
+
+        Some(Self {
+            number: pr.get("number").and_then(Value::as_i64)?,
+            title: text(pr, &["title"])?,
+            body: text(pr, &["body"]).unwrap_or(""),
+            state: match (merged, text(pr, &["state"])) {
+                (true, _) => PrState::Merged,
+                (false, Some("closed")) => PrState::Closed,
+                _ => PrState::Open,
+            },
+            draft: pr.get("draft").and_then(Value::as_bool).unwrap_or(false),
+            author: text(pr, &["user", "login"]),
+            head_ref: text(pr, &["head", "ref"]).unwrap_or(""),
+            head_sha: text(pr, &["head", "sha"]),
+            base_ref: text(pr, &["base", "ref"]).unwrap_or(""),
+            url: text(pr, &["html_url"]),
+            additions: pr.get("additions").and_then(Value::as_i64),
+            deletions: pr.get("deletions").and_then(Value::as_i64),
+            created_at: time(&["created_at"]),
+            updated_at: time(&["updated_at"]),
+            merged_at: time(&["merged_at"]),
+            closed_at: time(&["closed_at"]),
+        })
+    }
+}
+
+/// Stores a pull request as its host describes it and links it to the issues
 /// named in its title, its branch, or a closing phrase in its description. A `Partial: KEY — …`
 /// line in the description links the issue too and records that only part of it is delivered.
-pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value, projects: &HashSet<String>) -> ApiResult<Option<UpsertedPr>> {
-    let (Some(number), Some(title)) = (pr.get("number").and_then(Value::as_i64), text(pr, &["title"])) else { return Ok(None) };
-    let body = text(pr, &["body"]).unwrap_or("");
-    let head_ref = text(pr, &["head", "ref"]).unwrap_or("");
-    let merged = pr.get("merged").and_then(Value::as_bool).unwrap_or(false) || text(pr, &["merged_at"]).is_some();
-    let state = match (merged, text(pr, &["state"])) {
-        (true, _) => "merged",
-        (false, Some("closed")) => "closed",
-        _ => "open",
-    };
-    let time = |path: &[&str]| text(pr, path).map(normalize_time);
-    let url = owned(pr, &["html_url"]).unwrap_or_else(|| format!("https://github.com/{repo_name}/pull/{number}"));
+pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &NewPull, projects: &HashSet<String>) -> ApiResult<UpsertedPr> {
+    let NewPull { number, title, body, head_ref, .. } = *pr;
+    let place = Place::of(connection, repo, repo_name)?;
+    let url = pr.url.map(String::from).unwrap_or_else(|| place.pull(number));
     let previous: Option<(Id, String, Option<String>)> =
         query_one(connection, "SELECT id, state, rules_ran FROM gh_pr WHERE repo_id = ?1 AND number = ?2", (repo, number), |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
@@ -216,19 +314,19 @@ pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value,
             number,
             title,
             body,
-            state,
-            pr.get("draft").and_then(Value::as_bool).unwrap_or(false),
-            text(pr, &["user", "login"]),
+            pr.state.as_str(),
+            pr.draft,
+            pr.author,
             head_ref,
-            text(pr, &["head", "sha"]),
-            text(pr, &["base", "ref"]).unwrap_or(""),
+            pr.head_sha,
+            pr.base_ref,
             url,
-            pr.get("additions").and_then(Value::as_i64),
-            pr.get("deletions").and_then(Value::as_i64),
-            time(&["created_at"]),
-            time(&["updated_at"]).unwrap_or_else(hub_app::db::now_iso),
-            time(&["merged_at"]),
-            time(&["closed_at"]),
+            pr.additions,
+            pr.deletions,
+            pr.created_at,
+            pr.updated_at.clone().unwrap_or_else(hub_app::db::now_iso),
+            pr.merged_at,
+            pr.closed_at,
         ],
     )?;
     let id: Id = connection.query_row("SELECT id FROM gh_pr WHERE repo_id = ?1 AND number = ?2", (repo, number), |row| row.get(0))?;
@@ -249,12 +347,11 @@ pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value,
         }
     }
 
-    let org_id = repo_org(connection, repo)?;
-    let issues = set_refs(connection, org_id, "pr", id, &keys)?;
+    let issues = set_refs(connection, place.org_id, "pr", id, &keys)?;
     let mut partly = Vec::new();
 
     for (key, left) in &partial {
-        if let Some(issue_id) = issue_by_key(connection, org_id, key)? {
+        if let Some(issue_id) = issue_by_key(connection, place.org_id, key)? {
             connection.execute("UPDATE gh_ref SET partial = ?3 WHERE kind = 'pr' AND ref_id = ?1 AND issue_id = ?2", (id, issue_id, left))?;
             partly.push(issue_id);
         }
@@ -263,7 +360,7 @@ pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value,
     let mut closes = Vec::new();
 
     for key in &closing {
-        if let Some(issue_id) = issue_by_key(connection, org_id, key)? {
+        if let Some(issue_id) = issue_by_key(connection, place.org_id, key)? {
             closes.push(issue_id);
         }
     }
@@ -272,7 +369,7 @@ pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value,
     // opening rule again.
     connection.execute("UPDATE gh_pr SET rules_ran = NULL WHERE id = ?1 AND state = 'closed'", [id])?;
 
-    Ok(Some(UpsertedPr {
+    Ok(UpsertedPr {
         id,
         issues,
         closes,
@@ -280,7 +377,7 @@ pub fn upsert_pr(connection: &Connection, repo: Id, repo_name: &str, pr: &Value,
         was_open: previous.as_ref().is_some_and(|(_, state, _)| state == "open"),
         is_new: previous.is_none(),
         rules_ran: previous.and_then(|(_, _, ran)| ran),
-    }))
+    })
 }
 
 /// Stores a branch and links it to the issues its name mentions. Returns the linked issues
@@ -298,15 +395,15 @@ pub fn upsert_branch(
         query_one(connection, "SELECT id, deleted FROM gh_branch WHERE repo_id = ?1 AND name = ?2", (repo, name), |row| {
             Ok((row.get(0)?, row.get(1)?))
         })?;
-    let url = format!("https://github.com/{repo_name}/tree/{name}");
+    let place = Place::of(connection, repo, repo_name)?;
 
     connection.execute(
         "INSERT INTO gh_branch (repo_id, name, sha, url, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (repo_id, name) DO UPDATE SET sha = coalesce(excluded.sha, gh_branch.sha), updated_at = excluded.updated_at, deleted = 0",
-        (repo, name, sha, url, at),
+        (repo, name, sha, place.branch(name), at),
     )?;
     let id: Id = connection.query_row("SELECT id FROM gh_branch WHERE repo_id = ?1 AND name = ?2", (repo, name), |row| row.get(0))?;
-    let issues = set_refs(connection, repo_org(connection, repo)?, "branch", id, &extract_issue_keys(name, projects, KeyCase::Any))?;
+    let issues = set_refs(connection, place.org_id, "branch", id, &extract_issue_keys(name, projects, KeyCase::Any))?;
 
     Ok((issues, existing.is_none_or(|(_, deleted)| deleted)))
 }
@@ -331,7 +428,7 @@ pub fn upsert_commits(
 ) -> ApiResult<(Vec<Id>, Vec<Action>, i64)> {
     let messages: Vec<&str> = commits.iter().map(|commit| commit.message).collect();
     let keys = extract_issue_keys_many(&messages, projects, KeyCase::Exact);
-    let org_id = repo_org(connection, repo)?;
+    let place = Place::of(connection, repo, repo_name)?;
     let mut touched = Vec::new();
     let mut actions = Vec::new();
     let mut stored = 0;
@@ -343,7 +440,7 @@ pub fn upsert_commits(
 
         let known: Option<Id> =
             query_one(connection, "SELECT id FROM gh_commit WHERE repo_id = ?1 AND sha = ?2", (repo, commit.sha), |row| row.get(0))?;
-        let url = commit.url.map(String::from).unwrap_or_else(|| format!("https://github.com/{repo_name}/commit/{}", commit.sha));
+        let url = commit.url.map(String::from).unwrap_or_else(|| place.commit(commit.sha));
 
         connection.execute(
             "INSERT OR IGNORE INTO gh_commit (repo_id, sha, message, author_name, author_login, author_email, url, committed_at)
@@ -352,7 +449,7 @@ pub fn upsert_commits(
         )?;
         let id: Id = connection.query_row("SELECT id FROM gh_commit WHERE repo_id = ?1 AND sha = ?2", (repo, commit.sha), |row| row.get(0))?;
 
-        for issue_id in set_refs(connection, org_id, "commit", id, &keys)? {
+        for issue_id in set_refs(connection, place.org_id, "commit", id, &keys)? {
             if !touched.contains(&issue_id) {
                 touched.push(issue_id);
             }
@@ -365,7 +462,7 @@ pub fn upsert_commits(
         stored += 1;
 
         for smart in parse_smart_commits(commit.message, projects) {
-            let Some(issue_id) = issue_by_key(connection, org_id, &smart.key)? else { continue };
+            let Some(issue_id) = issue_by_key(connection, place.org_id, &smart.key)? else { continue };
 
             for command in smart.commands {
                 actions.push(Action::Smart { issue_id, command, author: commit.author.clone() });
@@ -528,7 +625,8 @@ pub fn ingest(tx: &Tx, org_id: Id, event: &str, payload: &Value) -> ApiResult<In
         "pull_request" => {
             let action = text(payload, &["action"]).unwrap_or("");
             let Some(pr) = payload.get("pull_request") else { return Ok(Ingested::ignored("no pull request in the payload")) };
-            let Some(stored) = upsert_pr(tx, repo, repo_name, pr, &projects)? else { return Ok(Ingested::ignored("incomplete pull request")) };
+            let Some(new) = NewPull::from_github(pr) else { return Ok(Ingested::ignored("incomplete pull request")) };
+            let stored = upsert_pr(tx, repo, repo_name, &new, &projects)?;
             let merged = pr.get("merged").and_then(Value::as_bool).unwrap_or(false);
             let draft = pr.get("draft").and_then(Value::as_bool).unwrap_or(false);
             // A rule runs once per opening and once per merge: team-hub records what it did itself
@@ -567,7 +665,8 @@ pub fn ingest(tx: &Tx, org_id: Id, event: &str, payload: &Value) -> ApiResult<In
         }
         "pull_request_review" => {
             let Some(pr) = payload.get("pull_request") else { return Ok(Ingested::ignored("no pull request in the payload")) };
-            let Some(stored) = upsert_pr(tx, repo, repo_name, pr, &projects)? else { return Ok(Ingested::ignored("incomplete pull request")) };
+            let Some(new) = NewPull::from_github(pr) else { return Ok(Ingested::ignored("incomplete pull request")) };
+            let stored = upsert_pr(tx, repo, repo_name, &new, &projects)?;
             result.touch(&stored.issues);
             result.outcome = "review recorded".to_string();
 

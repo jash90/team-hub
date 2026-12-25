@@ -2160,7 +2160,8 @@ impl Core {
         self.client().ok()?.issue(&thread.issue_key).ok()?.panels.get("github").cloned()
     }
 
-    /// The pull request of this thread's branch that the server already knows, if any.
+    /// The pull request of this thread's branch that the server already knows on GitHub, where the
+    /// app opens them, if any.
     fn known_pull_request(code: Option<&Value>, thread: &Thread) -> Option<String> {
         let branch = thread.branch.as_deref()?;
 
@@ -2168,7 +2169,7 @@ impl Core {
             .get("prs")?
             .as_array()?
             .iter()
-            .find(|pr| pr["headRef"].as_str() == Some(branch) && pr["state"].as_str() == Some("open"))
+            .find(|pr| pr["headRef"].as_str() == Some(branch) && pr["state"].as_str() == Some("open") && pr["host"].as_str() != Some("gitlab"))
             .and_then(|pr| pr["url"].as_str().map(String::from))
     }
 

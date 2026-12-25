@@ -13,12 +13,12 @@ use hub_app::outbound::{self, Outbound};
 use hub_app::services::org_deletion::{self, FROZEN};
 use hub_app::services::orgs::project_org;
 use hub_app::{Actor, ApiError, ApiResult, App};
-use hub_core::dev::CheckState;
+use hub_core::dev::{CheckState, CodeHost};
 use hub_core::Id;
 use serde_json::{json, Value};
 
 use crate::drift::recompute_all;
-use crate::ingest::{normalize_time, project_keys, upsert_branch, upsert_commits, upsert_pr, CommitAuthor, NewCommit};
+use crate::ingest::{normalize_time, project_keys, upsert_branch, upsert_commits, upsert_pr, CommitAuthor, NewCommit, NewPull};
 use crate::model::{
     DiffOmission, FileChange, GithubCheckRun, GithubPrActions, GithubPrCommit, GithubPrFile, GithubPrFiles, GithubRepo, GithubSyncReport, MergeMethod,
 };
@@ -31,8 +31,13 @@ pub fn can_call(connection: &rusqlite::Connection, repo: &GithubRepo) -> ApiResu
     Ok(installation_of(connection, repo)?.is_some())
 }
 
-/// The installation of the repository's organization that reaches it, if one does.
+/// The installation of the repository's organization that reaches it, if one does. None reaches a
+/// repository on another host, whatever GitHub has under the same name.
 pub fn installation_of(connection: &rusqlite::Connection, repo: &GithubRepo) -> ApiResult<Option<i64>> {
+    if repo.host != CodeHost::Github {
+        return Ok(None);
+    }
+
     let org_id = project_org(connection, repo.project_id)?;
     let (owner, name) = repo.full_name.split_once('/').unwrap_or_default();
 
@@ -704,10 +709,10 @@ impl GithubClient {
             let mut touched: Vec<i64> = Vec::new();
 
             for pull in &pulls {
-                if let Some(stored) = upsert_pr(tx, repo.id, full_name, pull, &projects)? {
-                    report.pulls += 1;
-                    touched.extend(stored.issues);
-                }
+                let Some(pull) = NewPull::from_github(pull) else { continue };
+
+                report.pulls += 1;
+                touched.extend(upsert_pr(tx, repo.id, full_name, &pull, &projects)?.issues);
             }
 
             for (number, (review, commented), checks) in &verdicts {
