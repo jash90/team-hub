@@ -901,10 +901,9 @@ pub fn confirmed<T>(app: &App, org_id: Id, stamp: &str, gitlab: &Gitlab, outcome
     }
 }
 
-/// Reads the connected project `id`, does to the issues what follows from it, and notes on the project why
-/// that failed.
+/// Reads the connected project `id`, which the caller has claimed, does to the issues what follows from it, and
+/// notes on the project why that failed.
 fn read_and_record(app: &App, id: Id, limits: Limits) -> ApiResult<GithubSyncReport> {
-    let _claim = Claim::take(app, Claimed::Project(id)).ok_or_else(|| ApiError::conflict("This repository is being read right now; try again in a moment"))?;
     let repo = app.read(|connection| repo(connection, id))?.ok_or_else(|| ApiError::not_found("Repository"))?;
     let Connected { base_url, token, stamp } = app.read(|connection| connected(connection, &app.config.secret_key, repo.org_id))?;
     let go_on = || app.read(|connection| going_on(app, connection, &repo, &stamp));
@@ -951,8 +950,14 @@ fn read_and_record(app: &App, id: Id, limits: Limits) -> ApiResult<GithubSyncRep
 pub fn by_hand(app: &App, org_id: Id, id: Id) -> ApiResult<GithubSyncReport> {
     let _claim = Claim::take(app, Claimed::ByHand(org_id))
         .ok_or_else(|| ApiError::conflict("GitLab is being read for somebody right now; try again in a moment"))?;
+    let _project = Claim::take(app, Claimed::Project(id)).ok_or_else(|| ApiError::conflict("This repository is being read right now; try again in a moment"))?;
+    let report = read_and_record(app, id, Limits::SHORT)?;
 
-    read_and_record(app, id, Limits::SHORT)
+    // They may just have put right on GitLab what kept the webhook from working: it is not left for a day.
+    app.write(Actor::system("GitLab"), |tx| Ok(tx.execute("UPDATE gl_project SET hook_checked_at = NULL WHERE repo_id = ?1 AND hook_error IS NOT NULL", [id])?))?;
+    webhook::keep(app, id, Limits::SHORT);
+
+    Ok(report)
 }
 
 /// Reads the projects just connected in an organization, without anybody waiting.
@@ -1096,15 +1101,22 @@ fn take_turn(app: &App, org_id: Id, turn: Turn, until: Instant, limits: Limits) 
             break;
         }
 
+        let claim = Claim::take(app, Claimed::Project(repo.id));
+
         app.write(Actor::system("GitLab"), |tx| {
-            // Word that comes from now on is of something this read may miss.
-            tx.execute("UPDATE gl_project SET tried_at = ?1, wanted = 0 WHERE repo_id = ?2", (&tx.now, repo.id))?;
+            // Word that comes from now on is of something this read may miss, and so is word that came while
+            // somebody reads the project by hand: that one is kept for the next turn.
+            tx.execute("UPDATE gl_project SET tried_at = ?1, wanted = wanted AND ?2 WHERE repo_id = ?3", (&tx.now, claim.is_none(), repo.id))?;
 
             Ok(())
         })?;
 
+        let Some(_claim) = claim else { continue };
+
         match read_and_record(app, repo.id, limits) {
             Ok(_) => webhook::keep(app, repo.id, limits),
+            // Left to the timer, also when GitLab sent word: one that is down would otherwise be asked twice a
+            // minute for each project, without an end.
             Err(error) => tracing::warn!("sync of {}: {}", repo.full_name, error.message),
         }
     }

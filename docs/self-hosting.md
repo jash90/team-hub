@@ -112,7 +112,8 @@ against a real GitLab, and [some things work with GitHub alone](../README.md#wha
 
 With the scope `read_api` each project is read every ten minutes. With the scope `api`, and the role Maintainer in
 the project, TeamHub adds a webhook there, and changes arrive at once. The project says which of the two it is, and
-why. The webhook is all that TeamHub writes to GitLab.
+why. Once you have put right what it names, press Sync now on the project's page Code; by itself TeamHub tries
+again within a day. The webhook is all that TeamHub writes to GitLab.
 
 **A GitLab in your own network**: name its host in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`. It sends webhooks into that
 network only once its administrator allows them, in Admin → Settings → Network → Outbound requests. It also has

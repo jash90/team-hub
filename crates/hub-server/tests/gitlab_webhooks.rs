@@ -27,6 +27,7 @@ trait Webhooks {
     fn a_day_later(&self);
     fn reads(&self) -> usize;
     fn noted(&self) -> String;
+    fn sync(&self) -> String;
     async fn told(&mut self) -> Value;
     async fn elsewhere(&mut self, projects: &[(&str, i64)]) -> Client;
     async fn delete_elsewhere(&self) -> Vec<i64>;
@@ -63,6 +64,11 @@ impl Webhooks for Lab {
                                (SELECT json_group_array(json_array(repo_id, number, title, state)) FROM gh_pr), (SELECT json_group_array(sha) FROM gh_commit),
                                (SELECT json_group_array(json_array(repo_id, id)) FROM gl_delivery))",
         )
+    }
+
+    /// Where project 7 is read by hand.
+    fn sync(&self) -> String {
+        format!("/api/m/gitlab/repositories/{}/sync", self.repo(7))
     }
 
     /// What project WEB says of its webhook.
@@ -148,6 +154,38 @@ async fn a_delivery_while_its_project_is_read_makes_one_more_read() {
     lab.rested();
     lab.read_wanted().await;
     assert_eq!((lab.reads(), lab.one("SELECT wanted FROM gl_project")), (1, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delivery_while_somebody_reads_the_project_by_hand_is_kept_but_one_whose_read_fails_is_left_to_the_timer() {
+    let mut lab = Lab::reachable().await.with_project().await;
+    let sync = lab.sync();
+    lab.gitlab.take_paths();
+    // GitLab sends word, and the look at what is wanted comes round, while a read by hand is under way.
+    let (gitlab, webhook, runtime, app) = (lab.gitlab.clone(), lab.webhook(), tokio::runtime::Handle::current(), lab.app.clone());
+    lab.gitlab.state().before = Some((
+        "/projects/7/merge_requests".to_string(),
+        Box::new(move || {
+            assert_eq!(runtime.block_on(gitlab.deliver(&webhook, "during", now(), BODY)), Some(StatusCode::NO_CONTENT));
+            app.db.write(|tx| Ok(tx.execute("UPDATE gl_project SET tried_at = ?1", [ago(1)])?)).unwrap();
+            hub_mod_gitlab::read_wanted(&app, hub_mod_gitlab::Limits::LONG);
+        }),
+    ));
+    lab.admin.post(&sync, json!({})).await;
+    assert_eq!((lab.reads(), lab.one("SELECT wanted FROM gl_project")), (1, 1));
+
+    // It is read after its rest, not at once.
+    lab.read_wanted().await;
+    assert_eq!(lab.reads(), 0);
+    lab.rested();
+    lab.gitlab.instead("/projects/7", Instead::status(502));
+    lab.read_wanted().await;
+    assert_eq!((lab.reads(), lab.one("SELECT wanted FROM gl_project")), (1, 0));
+
+    // A GitLab that is down is not asked again for it.
+    lab.rested();
+    lab.read_wanted().await;
+    assert_eq!(lab.reads(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -429,6 +467,34 @@ async fn an_address_gitlab_cannot_reach_is_told_and_the_timer_goes_on() {
     lab.gitlab.deliver(&lab.webhook(), "first", now(), BODY).await;
     let told = lab.told().await;
     assert_eq!((&told["live"], &told["error"]), (&json!(true), &json!(null)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_by_hand_tries_a_webhook_that_did_not_work_at_once() {
+    // GitLab did not take the address, and then its administrator allowed it.
+    let refused = Lab::reachable().await;
+    refused.gitlab.instead("POST /projects/7/hooks", Instead::status(422).once());
+    // The token might not add one, and then its account became a Maintainer.
+    let forbidden = Lab::reachable().await;
+    forbidden.gitlab.instead("POST /projects/7/hooks", Instead::status(403).once());
+
+    for (lab, why) in [(refused, "Outbound requests"), (forbidden, "Maintainer")] {
+        let mut lab = lab.with_project().await;
+        lab.poll().await;
+        let told = lab.told().await;
+        assert!(told["live"] == false && told["error"].as_str().unwrap().contains(why), "{told}");
+
+        let sync = lab.sync();
+        lab.admin.post(&sync, json!({})).await;
+        let told = lab.told().await;
+        assert_eq!((&told["live"], &told["error"]), (&json!(true), &json!(null)), "{why}");
+        lab.webhook();
+
+        // One that works is not asked about with every read.
+        lab.gitlab.take_paths();
+        lab.admin.post(&sync, json!({})).await;
+        assert!(lab.gitlab.take_paths().iter().all(|path| !path.contains("/hooks")));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
