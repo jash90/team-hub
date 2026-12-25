@@ -1261,4 +1261,27 @@ ALTER TABLE scheduled_task ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE oauth_request ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE oauth_grant ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- What a shared runner signs in with (TEAM-221): a credential for one organization, which acts as the runner
+-- `runner_id` and as no person. `user_id` is the owner who made it: it works while they own the organization
+-- (`services::runner_credentials`). `agent_runs_by` is the instance's administrator who let it take agent
+-- runs, with the model keys of whoever asks for one; NULL: test jobs alone. `confined` as in `api_token`.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and refuses these
+-- credentials as unknown tokens, so their runners stop until this version is back or they are given an API token.
+CREATE TABLE runner_credential (
+    id INTEGER PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    runner_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    hint TEXT NOT NULL,
+    agent_runs_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    confined INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    UNIQUE (org_id, runner_id)
+);
+CREATE INDEX runner_credential_by_user ON runner_credential (user_id);
+"#,
 ];

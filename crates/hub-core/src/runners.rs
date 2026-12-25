@@ -49,7 +49,8 @@ pub struct Runner {
     /// Stable per installation; the same for every kind of work it does.
     pub id: String,
     pub name: String,
-    pub user_id: Id,
+    /// Whose it is; null for a runner that signs in with a credential of its own (TEAM-221), which is nobody's.
+    pub user_id: Option<Id>,
     /// Somebody's computer with the person at it (true), or a service (false).
     pub interactive: bool,
     /// A service that works for everyone, on each person's work with that person's own keys.
@@ -123,7 +124,7 @@ mod tests {
         Runner {
             id: id.into(),
             name: name.into(),
-            user_id: 1,
+            user_id: Some(1),
             interactive: true,
             shared: false,
             online,
@@ -165,7 +166,7 @@ mod tests {
     #[test]
     fn the_same_id_under_two_people_stays_two_runners() {
         let mut other = runner("laptop", "Theirs", "e2e", "2026-01-01T10:00:00Z", true);
-        other.user_id = 2;
+        other.user_id = Some(2);
 
         assert_eq!(merge(vec![runner("laptop", "Mine", "agents", "2026-01-01T10:00:00Z", true), other]).len(), 2);
     }

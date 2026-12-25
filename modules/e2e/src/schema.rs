@@ -812,6 +812,31 @@ ALTER TABLE e2e_settings ADD COLUMN scenario_batch_size INTEGER NOT NULL DEFAULT
 -- UPDATE e2e_job SET state = 'cancelled', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE confined = 1 AND finished_at IS NULL;
 ALTER TABLE e2e_job ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- A runner that signs in with a credential of its own (TEAM-221, the core's `runner_credential`) is
+-- nobody's: `user_id` is then NULL. Nothing points at this table, so a plain rebuild does.
+-- Rolling back: the previous version starts, but cannot list a runner without a person. Before it starts:
+-- DELETE FROM e2e_runner WHERE user_id IS NULL;
+CREATE TABLE e2e_runner_next (
+    org_id INTEGER NOT NULL REFERENCES organization (id),
+    id TEXT NOT NULL,
+    user_id INTEGER REFERENCES user (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    projects TEXT,
+    interactive INTEGER NOT NULL DEFAULT 1,
+    pinned_only INTEGER NOT NULL DEFAULT 0,
+    version TEXT NOT NULL DEFAULT '',
+    last_seen_at TEXT NOT NULL,
+    shared INTEGER NOT NULL DEFAULT 0,
+    kinds TEXT NOT NULL DEFAULT '["run"]',
+    codex_limited_until TEXT,
+    PRIMARY KEY (org_id, id)
+);
+INSERT INTO e2e_runner_next (org_id, id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds, codex_limited_until)
+SELECT org_id, id, user_id, name, projects, interactive, pinned_only, version, last_seen_at, shared, kinds, codex_limited_until FROM e2e_runner;
+DROP TABLE e2e_runner;
+ALTER TABLE e2e_runner_next RENAME TO e2e_runner;
+"#,
 ];
 
 #[cfg(test)]

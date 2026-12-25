@@ -169,7 +169,8 @@ pub fn set_active(tx: &Tx, org_id: Id, user_id: Id, active: bool) -> ApiResult<(
 /// Takes `user_id` out of `org_id`: they leave, or an owner removes them. The account stays,
 /// and so does what they did: issues still name them as assignee or reporter, as a former
 /// member. What let them act in the organization goes with the membership, in it alone: their
-/// places in its projects, its API tokens, their sessions there (moved to another organization
+/// places in its projects, its API tokens, the credentials they made there for shared runners, their
+/// sessions there (moved to another organization
 /// they are active in, as `move_sessions` does), desktop apps they paired in it, the issues of
 /// it they watched and their notifications from it, its pending invitation, the invitations whose
 /// link they were handed there, and what the modules keep of theirs there (`Module::member_removed`:
@@ -188,6 +189,7 @@ pub fn remove(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
     )?;
     tx.execute("DELETE FROM notification WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
     tx.execute("DELETE FROM api_token WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
+    tx.execute("DELETE FROM runner_credential WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
     tx.execute("DELETE FROM desktop_pairing WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
     oauth::forget(tx, user_id, Some(org_id))?;
     tx.execute("DELETE FROM org_member WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;

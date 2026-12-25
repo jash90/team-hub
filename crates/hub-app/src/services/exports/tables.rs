@@ -146,6 +146,7 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         OrgTable::left("notification", "each person's own inbox, which only they read: the news itself is in the issues and their history"),
         OrgTable::left("session", "sign-in sessions are credentials"),
         OrgTable::left("api_token", "API tokens are credentials"),
+        OrgTable::left("runner_credential", "what shared runners sign in with: credentials"),
         OrgTable::left("desktop_pairing", "desktop apps asking to sign in: credentials, and gone within minutes"),
         OrgTable::left(
             "signup_join_code",

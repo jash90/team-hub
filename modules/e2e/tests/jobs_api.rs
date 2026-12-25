@@ -860,7 +860,7 @@ async fn the_list_of_runners_shows_who_is_connected_and_what_they_carry_out() {
     let cloud = &seen[0];
     assert_eq!(
         (cloud.name.as_str(), cloud.user_id, cloud.interactive, cloud.online, cloud.version.as_deref()),
-        ("Cloud runner", runner.user.id, false, true, Some("0.3.1"))
+        ("Cloud runner", Some(runner.user.id), false, true, Some("0.3.1"))
     );
     assert_eq!(cloud.work.len(), 1);
     assert_eq!(

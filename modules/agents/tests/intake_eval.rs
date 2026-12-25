@@ -144,7 +144,7 @@ impl World {
                 Ok((user, token))
             })
             .expect("an administrator");
-        let admin = AuthUser { id: admin.id, name: admin.name, email: admin.email, role: Role::Admin, org: hub_app::services::orgs::FIRST_ORG, org_role: hub_app::services::orgs::OrgRole::Owner, via_token: true, confined: false, through: Vec::new() };
+        let admin = AuthUser { id: admin.id, name: admin.name, email: admin.email, role: Role::Admin, org: hub_app::services::orgs::FIRST_ORG, org_role: hub_app::services::orgs::OrgRole::Owner, via_token: true, confined: false, runner: None, through: Vec::new() };
         let router = Router::new().nest("/api/m/agents", AgentsModule.routes().unwrap()).with_state(app.clone());
         let project = NewProject {
             key: "WEB".into(),

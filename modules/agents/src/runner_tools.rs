@@ -165,11 +165,20 @@ struct FinishInput {
 
 fn list_my_runs(app: &App, user: &AuthUser) -> ApiResult<Value> {
     let (visible, mut params) = visible_projects(user, "r.project_id");
-    params.extend([SqlValue::Integer(user.id), SqlValue::Integer(user.id)]);
-    let tail = format!(
-        "WHERE {visible} AND r.issue_id IS NOT NULL AND ((r.state = 'queued' AND (r.requested_by = ? OR r.shared = 1)) OR (r.runner_user_id = ? AND r.state IN ('claimed', 'running', 'waiting')))
-         ORDER BY r.id LIMIT 50"
-    );
+    // A runner with a credential of its own takes runs by claiming them, and is shown those it holds.
+    let theirs = match &user.runner {
+        Some(runner) => {
+            params.push(SqlValue::Text(runner.id.clone()));
+
+            "r.runner_id = ? AND r.runner_user_id IS NULL AND r.state IN ('claimed', 'running', 'waiting')"
+        }
+        None => {
+            params.extend([SqlValue::Integer(user.id), SqlValue::Integer(user.id)]);
+
+            "(r.state = 'queued' AND (r.requested_by = ? OR r.shared = 1)) OR (r.runner_user_id = ? AND r.state IN ('claimed', 'running', 'waiting'))"
+        }
+    };
+    let tail = format!("WHERE {visible} AND r.issue_id IS NOT NULL AND ({theirs}) ORDER BY r.id LIMIT 50");
 
     app.read(|connection| {
         Ok(runs::rows(connection, &tail, params)?

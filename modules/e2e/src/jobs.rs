@@ -9,6 +9,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use hub_app::access::{project_access, project_access_by_id};
+use hub_app::auth::RunnerOrMember;
 use hub_app::db::{query_all, query_one};
 use hub_app::services::account_deletion::DELETED_NAME;
 use hub_app::services::audit::Target;
@@ -205,19 +206,21 @@ fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
     })
 }
 
-/// A job with what the routes need to decide about it: its project, and whose token claimed it.
+/// A job with what the routes need to decide about it: its project, which runner claimed it, and whose token
+/// it did so with (none for a runner's own credential).
 pub(crate) struct Held {
     pub(crate) job: E2eJob,
     pub(crate) project_id: Id,
+    runner_id: Option<String>,
     runner_user_id: Option<Id>,
 }
 
 pub(crate) fn held(connection: &Connection, id: Id) -> ApiResult<Held> {
     query_one(
         connection,
-        &format!("SELECT {JOB_COLUMNS}, j.project_id, j.runner_user_id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE j.id = ?1"),
+        &format!("SELECT {JOB_COLUMNS}, j.project_id, j.runner_id, j.runner_user_id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE j.id = ?1"),
         [id],
-        |row| Ok(Held { job: map_job(row)?, project_id: row.get(36)?, runner_user_id: row.get(37)? }),
+        |row| Ok(Held { job: map_job(row)?, project_id: row.get(36)?, runner_id: row.get(37)?, runner_user_id: row.get(38)? }),
     )?
     .ok_or_else(|| ApiError::not_found("Job"))
 }
@@ -714,7 +717,7 @@ pub(crate) fn for_its_runner(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<Held
     let (held, access) = visible(tx, user, id)?;
     access.require_edit()?;
 
-    if held.runner_user_id != Some(user.id) {
+    if !user.holds(held.runner_id.as_deref(), held.runner_user_id) {
         return Err(ApiError::forbidden("Only the runner that claimed this job can write to it"));
     }
 
@@ -1125,7 +1128,7 @@ fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id
         .map(|job| (job.id, job.project_id)))
 }
 
-async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Claim>) -> Reply<Option<Claimed>> {
+async fn claim_job(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Json(claim): Json<Claim>) -> Reply<Option<Claimed>> {
     app.run_blocking(move |app| {
         let id = tidy(Some(&claim.runner_id), 200).ok_or_else(|| ApiError::bad_request("\"runnerId\" is required: a name that stays the same for this runner"))?;
         let runner = Presence {
@@ -1148,7 +1151,7 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             tx.execute(
                 "UPDATE e2e_job SET state = 'claimed', runner_id = ?1, runner_name = ?2, runner_user_id = ?3, started_at = ?4, heard_at = ?4,
                  waiting_reason = NULL, waiting_until = NULL WHERE id = ?5",
-                (&runner.id, &runner.name, user.id, &tx.now, id),
+                (&runner.id, &runner.name, user.person(), &tx.now, id),
             )?;
             announce(tx, project_id, id, E2eJobState::Claimed)?;
 
@@ -1331,7 +1334,7 @@ struct Patch {
 
 /// The runner says what it is doing; the answer tells it whether to stop (`cancelRequested`).
 /// A job somebody asked to cancel ends here, the moment its runner learns of it.
-async fn patch_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(patch): Json<Patch>) -> Reply<E2eJob> {
+async fn patch_job(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, Json(patch): Json<Patch>) -> Reply<E2eJob> {
     app.run(move |app| {
         app.write(user.actor(), |tx| {
             let held = for_its_runner(tx, &user, id)?;
@@ -1472,7 +1475,7 @@ pub(crate) fn add_lines(tx: &Tx, job_id: Id, lines: &[String]) -> ApiResult<i64>
     Ok(seq)
 }
 
-async fn append_log(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(lines): Json<Lines>) -> Reply<Logged> {
+async fn append_log(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, Json(lines): Json<Lines>) -> Reply<Logged> {
     let (seq, told) = app
         .run({
             let user = user.clone();
@@ -1511,7 +1514,7 @@ struct Finish {
 /// The runner is done: succeeded when the report arrived and it names no error, failed
 /// otherwise. A job that has already ended is answered as it ended, so a runner may always
 /// finish what it claimed.
-async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, body: Option<Json<Finish>>) -> Reply<E2eJob> {
+async fn finish_job(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, body: Option<Json<Finish>>) -> Reply<E2eJob> {
     let job = app
         .run(move |app| {
             let (job, delivery) = app.write(user.actor(), |tx| {
@@ -1878,17 +1881,17 @@ pub fn heard_for_run(tx: &Tx, run_id: Id) -> ApiResult<()> {
 /// such as one the desktop app kept on its computer and sends afterwards. None while the job is at
 /// work, or for a run no job produced: then the file goes as any other.
 pub fn ended_job_taking(connection: &Connection, user: &AuthUser, run_id: Id, video: bool) -> ApiResult<Option<Id>> {
-    let found: Option<(Id, String, Option<Id>)> =
-        query_one(connection, "SELECT id, state, runner_user_id FROM e2e_job WHERE run_id = ?1 ORDER BY id DESC LIMIT 1", [run_id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    let found: Option<(Id, String, Option<String>, Option<Id>)> =
+        query_one(connection, "SELECT id, state, runner_id, runner_user_id FROM e2e_job WHERE run_id = ?1 ORDER BY id DESC LIMIT 1", [run_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
-    let Some((job_id, state, runner)) = found else { return Ok(None) };
+    let Some((job_id, state, runner_id, runner_user_id)) = found else { return Ok(None) };
 
     if !E2eJobState::parse(&state).is_some_and(E2eJobState::ended) {
         return Ok(None);
     }
 
-    if runner != Some(user.id) {
+    if !user.holds(runner_id.as_deref(), runner_user_id) {
         return Err(ApiError::forbidden("The job has ended: only the runner that carried it out may still send files to its run"));
     }
 
@@ -1897,6 +1900,24 @@ pub fn ended_job_taking(connection: &Connection, user: &AuthUser, run_id: Id, vi
     }
 
     Ok(Some(job_id))
+}
+
+/// Refuses a runner with a credential of its own the run `run_id` unless a job it took produced the run:
+/// it reaches no other run of the project. A person's right to the project was checked by then.
+pub fn refuse_run_of_another(connection: &Connection, user: &AuthUser, run_id: Id) -> ApiResult<()> {
+    if user.runner.is_none() {
+        return Ok(());
+    }
+
+    let taken: Option<bool> = query_one(connection, "SELECT runner_id, runner_user_id FROM e2e_job WHERE run_id = ?1 ORDER BY id DESC LIMIT 1", [run_id], |row| {
+        Ok(user.holds(row.get::<_, Option<String>>(0)?.as_deref(), row.get(1)?))
+    })?;
+
+    if taken != Some(true) {
+        return Err(ApiError::forbidden("This run is not one this runner carried out"));
+    }
+
+    Ok(())
 }
 
 /// Notes in the log of job `job_id`, which has ended, who sent the recording `path` to its run, and

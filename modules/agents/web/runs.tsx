@@ -1467,7 +1467,8 @@ export function RunnerLine({ runner, owner }: { runner: AgentRunner; owner: stri
       <strong>{runner.name}</strong>
       <span className="agents-runner-kind">{runner.shared ? t('shared service') : runner.id === hereRunner() ? t('this computer') : runner.interactive ? t('computer') : t('service')}</span>
       <span className="muted">
-        {owner} · {runner.kinds.map((kind) => t(kind)).join(', ')} · {runner.projects === null ? t('any project') : runner.projects.join(', ')}
+        {owner && `${owner} · `}
+        {runner.kinds.map((kind) => t(kind)).join(', ')} · {runner.projects === null ? t('any project') : runner.projects.join(', ')}
         {runner.engines.length > 0 && ` · ${enginesText(runner.engines)}`}
         {runner.pinnedOnly && ` · ${t('only what is sent to it')}`}
         {!runner.online && ` · ${t('last seen {when}', { when: timeAgo(runner.lastSeenAt) })}`}

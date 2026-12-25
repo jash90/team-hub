@@ -472,6 +472,26 @@ async fn a_password_set_through_a_link_revokes_each_token_in_the_log_of_its_orga
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_password_set_through_a_link_revokes_the_runner_credentials_they_made() {
+    let Scene { app, mut admin, resend, .. } = scene().await;
+    let (mut kate, kate_id) = admin.member("Kate Member", "kate@kate.dev").await;
+    admin.patch(&format!("/api/users/{kate_id}"), json!({ "orgRole": "owner" })).await;
+    let created = one(&app, 1, async { kate.post("/api/runner-credentials", json!({ "name": "hers" })).await; }).await;
+    admin.post("/api/runner-credentials", json!({ "name": "the administrator's" })).await;
+
+    admin.post(&format!("/api/users/{kate_id}/password-link"), json!({ "language": "en" })).await;
+    let token = link_token(&resend);
+    let mut guest = Client::new(admin.router.clone());
+    let revoked = one(&app, 1, async { guest.post("/api/invitations/accept", json!({ "token": token, "password": "a new password" })).await; }).await;
+
+    assert_eq!(
+        (revoked["kind"].clone(), revoked["target"].clone(), revoked["targetId"].clone(), revoked["actorId"].clone(), revoked["detail"].clone()),
+        (json!("runner_credential.revoked"), json!("hers"), created["targetId"].clone(), json!(kate_id), json!({ "reason": "password_set" }))
+    );
+    assert_eq!(id(&app, "SELECT count(*) FROM runner_credential"), 1, "the administrator's stays");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_link_to_set_a_new_password_an_owner_sends_or_withdraws_is_in_the_log() {
     let Scene { app, mut admin, admin_id, resend, .. } = scene().await;
     let (_, kate_id) = admin.member("Kate Member", "kate@kate.dev").await;

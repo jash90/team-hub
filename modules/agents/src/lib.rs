@@ -277,6 +277,10 @@ impl Module for AgentsModule {
         Some(app.read(|connection| runs::requester(connection, caller, run_id, issue_id)))
     }
 
+    fn holds_run(&self, app: &App, caller: &AuthUser, run_id: Id, issue_id: Id, repo: &str) -> Option<ApiResult<bool>> {
+        Some(app.read(|connection| runs::holds_for_issue(connection, caller, run_id, issue_id, repo)))
+    }
+
     fn runners(&self, connection: &Connection, viewer: &AuthUser, now: chrono::DateTime<chrono::Utc>) -> ApiResult<Vec<hub_core::runners::Runner>> {
         runs::known(connection, viewer, now)
     }
@@ -377,7 +381,7 @@ async fn answer(app: &App, user: AuthUser, method: &str, params: &Value) -> Resu
     match method {
         "initialize" => Ok(initialize(params)),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": catalog::listing(app) })),
+        "tools/list" => Ok(json!({ "tools": catalog::listing(app, &user) })),
         "tools/call" => call_tool(app, user, params).await,
         other => Err(RpcError::new(rpc::METHOD_NOT_FOUND, format!("Method not found: {other}"))),
     }

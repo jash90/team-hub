@@ -460,6 +460,21 @@ export const exact: Record<string, string> = {
   'A runner cannot put a run back in the queue': 'Runner nie może odesłać zlecenia z powrotem do kolejki',
   'A runner id is 1 to 100 characters without spaces': 'Identyfikator runnera to od 1 do 100 znaków bez spacji',
   "That runner id belongs to somebody else's runner": 'Ten identyfikator należy do runnera innej osoby',
+  // what a shared runner signs in with (TEAM-221): a credential is "token runnera", as in `pl.ts`
+  'Runner credential': 'Token runnera',
+  'Runner credentials are managed in the browser, signed in, not with an API token': 'Tokenami runnerów zarządza się w przeglądarce, po zalogowaniu, nie tokenem API',
+  "Only the administrator of this instance decides whether a runner's credential takes agent runs: people's own model keys reach that runner":
+    'Tylko administrator tej instancji decyduje, czy token runnera pozwala na zadania agentów: do takiego runnera trafiają klucze modelu poszczególnych osób',
+  "This runner's credential is for test jobs only; the administrator of this instance decides whether it takes agent runs":
+    'Token tego runnera pozwala tylko na zadania testów; o zadaniach agentów decyduje administrator tej instancji',
+  'This run is not one this runner carries out': 'Tego zlecenia nie wykonuje ten runner',
+  'This run is not one this runner carried out': 'Tego zlecenia nie wykonał ten runner',
+  'A runner that signs in with a credential of its own is a shared one': 'Runner, który loguje się własnym tokenem, jest runnerem wspólnym',
+  "A runner's credential only reads here": 'Tokenem runnera można tu tylko czytać',
+  'A runner sends the report of a job it holds: name the job with ?job=': 'Runner wysyła raport z zadania, które wykonuje: podaj to zadanie w ?job=',
+  "A runner opens a pull request only for a run it holds, in the run's repository: name the run with \"runId\"":
+    'Runner otwiera pull request tylko dla zlecenia, które wykonuje, w repozytorium tego zlecenia: podaj zlecenie w „runId”',
+  'Only a runner that signs in with a credential of its own asks this': 'Pyta o to tylko runner, który loguje się własnym tokenem',
   "No GitHub token can be given for this run: its runner is somebody's computer, which uses their own git sign-in":
     'Dla tego uruchomienia nie można wydać tokenu GitHuba: jego runner to czyjś komputer, który korzysta z własnego logowania do gita',
   'This run is on your own runner, which works on GitHub as you, but your GitHub account is not linked; link it in Settings → Profile, then start the run again':
@@ -1629,6 +1644,9 @@ export const patterns: Record<string, string> = {
   'GitHub did not accept the authorization: {reason}': 'GitHub nie przyjął autoryzacji: {t:reason}',
   'GitHub did not renew the token: {reason}': 'GitHub nie odnowił tokenu: {t:reason}',
   'GitHub answered {status}': 'GitHub odpowiedział kodem {status}',
+
+  // ---- what a shared runner signs in with ----
+  "Give the runner's credential a name of at most {max} characters": 'Nadaj tokenowi runnera nazwę o długości najwyżej {max} znaków',
 
   // ---- GitHub: the log of webhook deliveries ----
   'ignored: {reason}': 'pominięto: {t:reason}',

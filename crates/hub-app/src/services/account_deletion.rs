@@ -62,10 +62,11 @@ pub const THEIR_ORGS: &str = "SELECT org_id FROM org_member WHERE user_id = ?1 U
 /// The tables whose rows of a person (`user_id`) are theirs alone and go with the account. What a
 /// module keeps is its own to delete (`Module::account_deleting`); `org_member` and what depends on it go
 /// with `membership::remove`.
-const OWN: [&str; 19] = [
+const OWN: [&str; 20] = [
     "session",
     "user_identity",
     "api_token",
+    "runner_credential",
     "desktop_pairing",
     "oauth_grant",
     "oauth_request",
@@ -312,6 +313,8 @@ fn forget_own(tx: &Tx, user_id: Id) -> ApiResult<()> {
         tx.execute(&format!("DELETE FROM {table} WHERE user_id = ?1"), [user_id])?;
     }
 
+    // A credential of somebody else's that they let take agent runs, which no longer does.
+    tx.execute("UPDATE runner_credential SET agent_runs_by = NULL WHERE agent_runs_by = ?1", [user_id])?;
     tx.execute("DELETE FROM filter WHERE owner_id = ?1 AND shared = 0", [user_id])?;
     // With the colon after the number: `user:1` begins the keys of user 12 as well.
     tx.execute("DELETE FROM secret WHERE name GLOB ?1", [format!("user:{user_id}:*")])?;

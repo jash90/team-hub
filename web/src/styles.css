@@ -5249,6 +5249,21 @@ td .inline-field > .input {
   height: 7px;
 }
 
+.runner-credentials {
+  margin-top: 28px;
+}
+
+.runner-credentials > p,
+.runner-keys {
+  margin: 0;
+}
+
+.runner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .runner-work {
   display: flex;
   flex-direction: column;

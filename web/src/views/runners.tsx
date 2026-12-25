@@ -12,6 +12,7 @@ import { useModules } from '../modules.ts';
 import { Link } from '../router.tsx';
 import { guideFor, sharesAgentRuns } from '../runner-guide.ts';
 import { useRemote, useSession } from '../session.tsx';
+import { RunnerCredentials } from './runner-credentials.tsx';
 import { RunnerGuide } from './runner-guide.tsx';
 
 /** How often the list is read again without an event: a runner going quiet announces nothing. */
@@ -84,6 +85,7 @@ export function RunnersView() {
         </section>
       )}
       {runners.data && <RunnerGuide kind={guideFor(user)} origin={window.location.origin} open={runners.data.length === 0} shared={onOwnKeys} />}
+      {(user.orgRole === 'owner' || user.role === 'admin') && <RunnerCredentials />}
     </div>
   );
 }

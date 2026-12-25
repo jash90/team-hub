@@ -86,6 +86,7 @@ fn seed(app: &App) {
         org_role: OrgRole::Owner,
         via_token: false,
         confined: false,
+        runner: None,
         through: Vec::new(),
     };
     let project = NewProject {

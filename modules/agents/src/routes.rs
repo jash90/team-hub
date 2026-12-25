@@ -6,7 +6,7 @@ use axum::{Json, Router};
 use chrono::Utc;
 use hub_app::access::project_access;
 use hub_app::services::audit;
-use hub_app::auth::EvenFrozen;
+use hub_app::auth::{EvenFrozen, RunnerOrMember};
 use hub_app::{Actor, ApiResult, App, AuthUser};
 use hub_core::Id;
 use serde::Deserialize;
@@ -69,11 +69,11 @@ async fn issue_runs(State(app): State<App>, user: AuthUser, Path(key): Path<Stri
     app.run(move |app| app.read(|connection| runs::list_for_issue(connection, &user, &key))).await.map(Json)
 }
 
-async fn list_runs(State(app): State<App>, user: AuthUser, Query(filter): Query<RunFilter>) -> Reply<Vec<AgentRun>> {
+async fn list_runs(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Query(filter): Query<RunFilter>) -> Reply<Vec<AgentRun>> {
     app.run(move |app| app.read(|connection| runs::list(connection, &user, &filter))).await.map(Json)
 }
 
-async fn get_run(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<AgentRunDetail> {
+async fn get_run(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>) -> Reply<AgentRunDetail> {
     app.run(move |app| {
         app.read(|connection| {
             runs::run_access(connection, &user, id)?;
@@ -215,7 +215,7 @@ async fn put_project_run_default(State(app): State<App>, user: AuthUser, Path(ke
 
 // ---------- for runners ----------
 
-async fn heartbeat(State(app): State<App>, user: AuthUser, Json(beat): Json<Heartbeat>) -> Reply<Value> {
+async fn heartbeat(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Json(beat): Json<Heartbeat>) -> Reply<Value> {
     app.run(move |app| app.write(user.actor(), |tx| runs::heartbeat(tx, &user, &beat))).await?;
 
     Ok(Json(json!({ "ok": true })))
@@ -224,7 +224,7 @@ async fn heartbeat(State(app): State<App>, user: AuthUser, Json(beat): Json<Hear
 /// The claimed run as `AgentRunDetail`, and for a runner nobody sits at `credentials`: what
 /// it works on the run with (`docs/runners.md`). `null` when nothing is queued for the caller.
 /// A run the runner can be given nothing for ends with the reason, which the runner is told.
-async fn claim(State(app): State<App>, user: AuthUser, Json(wanted): Json<Claim>) -> Reply<Value> {
+async fn claim(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Json(wanted): Json<Claim>) -> Reply<Value> {
     app.run_blocking(move |app| {
         let claimed = app.write(agent(), |tx| {
             let Some(id) = runs::claim(tx, &user, &wanted)? else { return Ok(None) };
@@ -251,7 +251,7 @@ async fn claim(State(app): State<App>, user: AuthUser, Json(wanted): Json<Claim>
 
 /// A new `githubToken` for the runner holding the run, before the one it claimed with expires
 /// or after it restarted (`docs/runners.md`).
-async fn git_token(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
+async fn git_token(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>) -> Reply<Value> {
     app.run_blocking(move |app| {
         app.write(agent(), |tx| runs::held(tx, &user, id).map(|_| ()))?;
 
@@ -261,7 +261,7 @@ async fn git_token(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -
     .map(Json)
 }
 
-async fn add_event(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(event): Json<NewEvent>) -> Reply<Value> {
+async fn add_event(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, Json(event): Json<NewEvent>) -> Reply<Value> {
     let event_id = app.run(move |app| app.write(agent(), |tx| runs::record(tx, &runs::held(tx, &user, id)?, &event))).await?;
 
     Ok(Json(json!({ "id": event_id })))
@@ -273,7 +273,7 @@ struct NewProposal {
     payload: Value,
 }
 
-async fn add_proposal(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(new): Json<NewProposal>) -> Reply<AgentProposal> {
+async fn add_proposal(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, Json(new): Json<NewProposal>) -> Reply<AgentProposal> {
     app.run_blocking(move |app| {
         app.write(agent(), |tx| runs::held(tx, &user, id).map(|_| ()))?;
 
@@ -287,18 +287,18 @@ async fn settle(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json
     app.run(move |app| app.write(Actor::user_via(user.id, AI_LABEL), |tx| proposals::settle(tx, &user, id, &settlement))).await.map(Json)
 }
 
-async fn report(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(report): Json<Report>) -> Reply<AgentRunDetail> {
+async fn report(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, Json(report): Json<Report>) -> Reply<AgentRunDetail> {
     app.run(move |app| app.write(agent(), |tx| proposals::report(tx, &user, id, &report))).await.map(Json)
 }
 
-async fn get_changes(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<AgentRunChanges> {
+async fn get_changes(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>) -> Reply<AgentRunChanges> {
     app.run(move |app| app.read(|connection| runs::changes(connection, &user, id))).await.map(Json)
 }
 
-async fn put_changes(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(changes): Json<AgentRunChanges>) -> Reply<AgentRun> {
+async fn put_changes(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, Json(changes): Json<AgentRunChanges>) -> Reply<AgentRun> {
     app.run(move |app| app.write(agent(), |tx| runs::put_changes(tx, &user, id, &changes))).await.map(Json)
 }
 
-async fn patch_run(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(patch): Json<RunPatch>) -> Reply<AgentRun> {
+async fn patch_run(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, Json(patch): Json<RunPatch>) -> Reply<AgentRun> {
     app.run(move |app| app.write(agent(), |tx| runs::report(tx, &user, id, &patch))).await.map(Json)
 }

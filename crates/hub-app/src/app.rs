@@ -655,6 +655,12 @@ impl App {
         Ok(None)
     }
 
+    /// Whether `caller`, a runner with a credential of its own, carries out a run that is for issue
+    /// `issue_id` and works on `repo` (`Module::holds_run`).
+    pub fn holds_run(&self, caller: &crate::auth::AuthUser, run_id: Id, issue_id: Id, repo: &str) -> ApiResult<bool> {
+        self.enabled_modules().find_map(|module| module.holds_run(self, caller, run_id, issue_id, repo)).unwrap_or(Ok(false))
+    }
+
     /// The branches of one repository connected to the project, from the first module switched
     /// on for it that can list them (`Module::repository_branches`); `None` when none can.
     pub fn repository_branches(&self, project_id: Id, repo: &str) -> ApiResult<Option<crate::module::RepositoryBranches>> {
