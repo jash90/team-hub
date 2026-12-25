@@ -133,5 +133,9 @@ name = "private_addresses"
 required-features = ["github", "gitlab", "jira", "confluence", "agents"]
 
 [[test]]
+name = "company_ca"
+required-features = ["gitlab"]
+
+[[test]]
 name = "operator_limits"
 required-features = ["wiki", "confluence", "timeline", "e2e", "agents"]

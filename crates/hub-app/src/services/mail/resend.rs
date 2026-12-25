@@ -52,7 +52,7 @@ pub(super) fn deliver(app: &App, message: &Message, idempotency_key: &str) -> Re
         config = config.proxy(None);
     }
 
-    let agent = ureq::Agent::new_with_config(config.build());
+    let agent = app.config.outbound.unguarded_agent(config);
     let mut body = json!({
         "from": from,
         "to": [message.to],

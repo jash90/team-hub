@@ -189,7 +189,8 @@ The desktop app is built separately, from `apps/desktop`; see
 | `TEAM_HUB_MIGRATION_COPY` | `on` | Before a start migrates the database, the server copies it into `backups/` in the data directory ([Copies of the database](#copies-of-the-database)). That needs free disk of three times the size of the database (the copy, and the room a change of every table takes), and the disk kept for it (`TEAM_HUB_DISK_RESERVE`) counts as free; without it the start stops before anything changes and says how much is missing. `off` migrates without a copy, for when you make one by other means. |
 | `TEAM_HUB_BACKUPS` | `7` | How many daily copies of the database stay in `backups/` in the data directory, from `0` (none is made, for when your hosting makes them) to `30`; the server does not start with anything else. They take only disk that nothing else needs, see [Copies of the database](#copies-of-the-database). |
 | `TEAM_HUB_MAIL_PER_SECOND` | `5` | How many notification mails the queue sends a second. Resend allows a team 10 requests a second by default; raise it if your Resend plan allows more. |
-| `TEAM_HUB_SMTP_CA` | none | A PEM file with your company's own certificate authority, when it issued the certificate of the SMTP server mail goes through ([E-mail](#e-mail)); in a container, `-v ./company-ca.pem:/ca.pem:ro -e TEAM_HUB_SMTP_CA=/ca.pem`. It counts beside the public authorities, for that server alone. A certificate the SMTP server signed itself works here too, unless it is marked as an authority, as those of a plain `openssl req -x509` are (add `-addext basicConstraints=critical,CA:FALSE`). The server does not start when the file cannot be read or has no certificate in it. |
+| `TEAM_HUB_CA` | none | A PEM file with your company's own certificate authority (or several), when it issued the certificates of servers TeamHub connects to: Jira, Confluence, GitHub Enterprise Server, an AI provider of your own, the SMTP server ([E-mail](#e-mail)). In a container, `-v ./company-ca.pem:/ca.pem:ro -e TEAM_HUB_CA=/ca.pem`. It counts beside the public authorities. A certificate a server signed itself works here too, unless it is marked as an authority, as those of a plain `openssl req -x509` are (add `-addext basicConstraints=critical,CA:FALSE`). The server does not start when the file cannot be read or has no certificate in it. While this is set, one public authority counts for the SMTP server alone: TUBITAK Kamu SM, which may vouch for `.tr` names only. |
+| `TEAM_HUB_SMTP_CA` | none | The same for the SMTP server alone, when nothing else is to trust that authority. With both set, the SMTP server may have a certificate of either. |
 | `TEAM_HUB_SERVER_AGENT_RUNS` | `2` | How many agent runs the server carries out at once for the organizations' own keys, never two of one organization. Waiting runs are taken in turn: next is the organization served least recently, so one organization's long run holds up nobody else's. Each run waits mostly on its model provider, so raise it when many organizations queue runs at the same time. |
 | `TEAM_HUB_COMPARISONS` | `2` | How many comparisons of a test scenario's downloaded file with its expected file run at once. Each runs in a child process that may take up to 2 GB of memory, so keep this number times 2 GB well within the memory the server may use, next to the server's own. Comparisons past it wait for a free place. |
 | `TEAM_HUB_CLIENT_IP_HEADER` | none | The header the proxy in front writes the caller's address to, such as `X-Real-IP` (Railway). Limits on signing in and on desktop pairing then count per address. Set it only when the server is reachable through that proxy alone and the proxy overwrites the header, or a caller could choose its own address. Without it a public address of the connection counts; a private one (most likely the proxy) counts for nobody in particular. |
@@ -255,10 +256,10 @@ for programs (an app password). Some hosting companies block these ports. On Rai
 
 **A mail server in your own network** has to be named in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`, or TeamHub
 refuses to connect to it. When your company issued its certificate itself, give TeamHub the file with the
-company's certificate authority in `TEAM_HUB_SMTP_CA`. In a container these are options of `docker run`:
+company's certificate authority in `TEAM_HUB_CA`. In a container these are options of `docker run`:
 
 ```
--e TEAM_HUB_ALLOWED_PRIVATE_HOSTS=mail.corp.local -v ./company-ca.pem:/ca.pem:ro -e TEAM_HUB_SMTP_CA=/ca.pem
+-e TEAM_HUB_ALLOWED_PRIVATE_HOSTS=mail.corp.local -v ./company-ca.pem:/ca.pem:ro -e TEAM_HUB_CA=/ca.pem
 ```
 
 A container keeps the options it was made with, so one that is already running has to be made again: stop
@@ -875,8 +876,7 @@ Known gaps in what is there:
   administrator (for test jobs alone, an organization owner's is enough): it has no identity
   of its own with narrower rights.
 - The cloud runner has no published image: you build it from the repository.
-- The server connects to other systems directly: it uses no outgoing proxy, and a certificate
-  authority of your company's own counts for the SMTP server alone.
+- The server connects to other systems directly: it uses no outgoing proxy.
 - The server writes English. The interface puts its errors, notifications and status lines
   into Polish as they arrive, from a dictionary the build checks against the server's
   sources. The descriptions of agent tools, which the agent itself reads, stay English.

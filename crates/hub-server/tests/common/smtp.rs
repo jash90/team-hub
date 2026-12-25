@@ -50,7 +50,7 @@ pub struct Smtp {
     answers: Mutex<Vec<(String, String)>>,
 }
 
-trait Stream: Read + Write {}
+pub trait Stream: Read + Write {}
 impl<T: Read + Write> Stream for T {}
 
 impl Smtp {
@@ -216,7 +216,8 @@ impl Smtp {
     }
 }
 
-fn encrypt(stream: Box<dyn Stream>) -> Box<dyn Stream> {
+/// `stream` as a server encrypts it, with the certificate for localhost and smtp.example.com.
+pub fn encrypt(stream: Box<dyn Stream>) -> Box<dyn Stream> {
     let certificate = CertificateDer::from_pem_file(fixture("smtp-test-server.pem")).unwrap();
     let key = PrivateKeyDer::from_pem_file(fixture("smtp-test-server-key-not-a-secret.pem")).unwrap();
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))

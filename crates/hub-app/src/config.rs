@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use lettre::transport::smtp::client::{Certificate, TlsParameters};
+use lettre::transport::smtp::client::Certificate;
 
 use crate::error::{ApiError, ApiResult};
-use crate::outbound::{Outbound, ALLOWED_PRIVATE_HOSTS_VAR};
+use crate::outbound::{authorities, Outbound, ALLOWED_PRIVATE_HOSTS_VAR, CA_VAR};
 use crate::services::backups::KEPT_DAYS;
 
 /// How much room is left on the disk that holds a path, in bytes; `None` when that cannot be told.
@@ -244,11 +244,7 @@ pub const SMTP_CA_VAR: &str = "TEAM_HUB_SMTP_CA";
 /// The certificate authorities in the PEM file `TEAM_HUB_SMTP_CA` names. An error for a file that
 /// cannot be read or has no certificate that can vouch for a server.
 pub fn smtp_ca(file: &Path) -> ApiResult<Certificate> {
-    let refused = |why: &dyn fmt::Display| ApiError::internal(format!("{SMTP_CA_VAR}: {}: {why}", file.display()));
-    let ca = Certificate::from_pem(&std::fs::read(file).map_err(|error| refused(&error))?).map_err(|error| refused(&error))?;
-    TlsParameters::builder("localhost".to_string()).add_root_certificate(ca.clone()).build().map_err(|error| refused(&error))?;
-
-    Ok(ca)
+    authorities(SMTP_CA_VAR, file).map(|(ca, _)| ca)
 }
 
 #[derive(Debug, Clone)]
@@ -283,8 +279,8 @@ pub struct Config {
     /// Only tests and a trial against a stand-in change them.
     pub atlassian_auth_url: String,
     pub atlassian_api_url: String,
-    /// The company's own certificate authority (`TEAM_HUB_SMTP_CA`), which may vouch for the SMTP
-    /// server beside those everybody knows.
+    /// The company's own certificate authority for the SMTP server alone (`TEAM_HUB_SMTP_CA`), which
+    /// may vouch for it beside those everybody knows and the one in `outbound`.
     pub smtp_ca: Option<Certificate>,
     /// How many mails the queue sends a second (`TEAM_HUB_MAIL_PER_SECOND`). Resend allows a
     /// team 10 requests a second by default; half of it leaves room for invitations.
@@ -318,7 +314,8 @@ pub struct Config {
     pub daily_copies: usize,
     /// Where requests to the addresses that are set in the app (Jira, Confluence, the AI provider,
     /// GitHub, the SMTP server) may go: nowhere on the server's own network, except the hosts and
-    /// ranges the operator lists in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`.
+    /// ranges the operator lists in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`. It builds every HTTP client of
+    /// the server, and knows the company's own certificate authority (`TEAM_HUB_CA`).
     pub outbound: Outbound,
 }
 
@@ -400,6 +397,7 @@ impl Config {
         // `PORT` is what hosting platforms hand a container.
         let port = env("TEAM_HUB_PORT").or_else(|| env("PORT")).and_then(|value| value.parse().ok()).unwrap_or(8080);
         let secret_key = load_secret_key(&data_dir)?;
+        let outbound = Outbound::parse(&env(ALLOWED_PRIVATE_HOSTS_VAR).unwrap_or_default()).map_err(ApiError::internal)?;
 
         Ok(Self {
             bind: env("TEAM_HUB_BIND").unwrap_or_else(|| "127.0.0.1".to_string()),
@@ -429,7 +427,10 @@ impl Config {
             migration_copy: !env(MIGRATION_COPY_VAR)
                 .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "off" | "false" | "0" | "no")),
             daily_copies: daily_copies(env(DAILY_COPIES_VAR).as_deref())?,
-            outbound: Outbound::parse(&env(ALLOWED_PRIVATE_HOSTS_VAR).unwrap_or_default()).map_err(ApiError::internal)?,
+            outbound: match env(CA_VAR) {
+                Some(file) => outbound.trusting(Path::new(&file))?,
+                None => outbound,
+            },
         })
     }
 

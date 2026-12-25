@@ -110,7 +110,7 @@ docker compose up -d
 `compose.yml` sets `TEAM_HUB_BASE_URL`, `TEAM_HUB_SETUP_TOKEN` and `TEAM_HUB_CLIENT_IP_HEADER` itself.
 Leave that file as it is, so that you can replace it with a newer one. A folder or a file the server has
 to see goes into `compose.override.yml` beside it, which Docker adds by itself. This one brings your own
-terms and privacy policy, and the certificate authority of your company's mail server:
+terms and privacy policy, and your company's own certificate authority:
 
 ```yaml
 services:
@@ -124,8 +124,11 @@ with these lines in `.env`:
 
 ```
 TEAM_HUB_LEGAL_DIR=/legal
-TEAM_HUB_SMTP_CA=/ca.pem
+TEAM_HUB_CA=/ca.pem
 ```
+
+`TEAM_HUB_CA` is for servers whose certificates your company issued itself: your Jira, Confluence or GitHub
+Enterprise Server, say, or your mail server. The public authorities count as before.
 
 When `docker compose up` says that it cannot create the network with IPv6, as it may where the kernel of the
 machine has none, switch IPv6 off in the same file:
@@ -428,9 +431,10 @@ teamhub.pl. It connects only to what you or the owners of an organization set up
 | `api.anthropic.com`, `api.openai.com`, `openrouter.ai`, `api.z.ai`, or an address of your own | an organization sets up a model |
 | a storage node, over SSH | you add one in Settings → Storage |
 
-An address in your own network is refused until `TEAM_HUB_ALLOWED_PRIVATE_HOSTS` names it. Beside the
-server, Caddy asks Let's Encrypt or ZeroSSL for the certificate, Docker fetches images from `ghcr.io` and
-Docker Hub, and a runner connects to [more](cloud-runner.md).
+An address in your own network is refused until `TEAM_HUB_ALLOWED_PRIVATE_HOSTS` names it, and a certificate
+your company issued itself until `TEAM_HUB_CA` names the file with its authority ([Settings](#settings)).
+Beside the server, Caddy asks Let's Encrypt or ZeroSSL for the certificate, Docker fetches images from
+`ghcr.io` and Docker Hub, and a runner connects to [more](cloud-runner.md).
 
 GitHub and Jira send their events to the address of your server. At one the internet does not reach none
 arrive, and TeamHub asks them instead: GitHub every ten minutes, Jira every five.
@@ -441,8 +445,6 @@ arrive, and TeamHub asks them instead: GitHub every ten minutes, Jira every five
   on a local disk and not on a network share.
 - **No way out through a proxy.** The server reaches GitHub, Jira, Confluence, the AI providers, an SMTP server
   and a storage node directly, whatever `HTTPS_PROXY` says. Where a proxy is the only way out, they do not work.
-- **Your company's own certificate authority** counts for the SMTP server alone (`TEAM_HUB_SMTP_CA`). A
-  Jira, Confluence or GitHub Enterprise Server with such a certificate cannot be connected.
 - **No single sign-on** yet, and [what else is missing](../README.md#what-it-does-not-do-yet).
 
 ## An instance open to strangers

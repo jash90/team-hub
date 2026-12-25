@@ -252,6 +252,10 @@ interface then asks for the list of projects again.
   `app.config.outbound.check_url(…)` before its transaction, and the module's mapping of
   `ureq::Error` asks `hub_app::outbound::refusal` first, so the owner reads one clear message. Only
   the operator allows such hosts (`TEAM_HUB_ALLOWED_PRIVATE_HOSTS`).
+- **Every other HTTP request** goes through `app.config.outbound.unguarded_agent(…)`. It judges no address,
+  so it is only for one that the operator alone sets, in the environment (Resend, Atlassian's sign-in). Both
+  agents trust the company's own certificate authority (`TEAM_HUB_CA`) beside the public ones. A test
+  (`crates/hub-server/tests/boundaries.rs`) fails where a client is made in any other way.
 - **Tests use no network**: build the app with `App::new(Config::for_tests(dir), vec![…])`,
   serve fake upstreams from `127.0.0.1:0` (`Config::for_tests` allows this machine; a test of
   the refusal sets `outbound: Outbound::strict()`).

@@ -82,6 +82,10 @@ is told from a server built from source in the middle of December 2026.
 - **Mail through an SMTP server**, your company's or your mail provider's, or through a Resend account
   as before. You choose in Settings → E-mail and send yourself a test; the settings of the other one stay
   stored. [How to set it up](https://github.com/jash90/team-hub#e-mail).
+- **Your company's own certificate authority.** Name a file with it in `TEAM_HUB_CA`, and TeamHub connects
+  to servers whose certificates your company issued itself: Jira, Confluence, GitHub Enterprise Server, an AI
+  provider or a mail server. The public authorities count as before.
+  [How to set it](https://github.com/jash90/team-hub/blob/main/docs/self-hosting.md#settings).
 - **Why mail stands still.** When Resend or the SMTP server refuses the sign-in or the sender, or cannot
   be reached, Settings → E-mail says since when, why, and what to do. While mail is not set up, it lists
   what works differently without it.
@@ -122,8 +126,9 @@ is told from a server built from source in the middle of December 2026.
   `yes`, `1` or their opposites) used to count as `on`, and now stops the start.
 - **New variables**, none of which you have to set: `TEAM_HUB_BACKUPS` (how many daily copies stay),
   `TEAM_HUB_MIGRATION_COPY` (`off` leaves out the copy before an upgrade), `TEAM_HUB_LEGAL_DIR` (the
-  folder with your terms and privacy policy), `TEAM_HUB_CONTACT` (where people write to you) and
-  `TEAM_HUB_SMTP_CA` (your company's own certificate authority, for the SMTP server).
+  folder with your terms and privacy policy), `TEAM_HUB_CONTACT` (where people write to you),
+  `TEAM_HUB_CA` (your company's own certificate authority) and `TEAM_HUB_SMTP_CA` (one for the SMTP
+  server alone).
   [All variables](https://github.com/jash90/team-hub#running-it).
 - **If you send mail through Resend with its webhook**, add the events `email.suppressed` and `email.failed`
   to that webhook in Resend. A message to every account then also counts those that Resend took and did not
