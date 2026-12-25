@@ -409,6 +409,8 @@ pub struct IssuePatch {
     pub estimate_minutes: Option<Option<i64>>,
     pub labels: Option<Vec<String>>,
     pub component_ids: Option<Vec<Id>>,
+    /// What modules keep on the issue, keyed by module id. What a value means is the module's.
+    pub ext: Option<BTreeMap<String, serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
