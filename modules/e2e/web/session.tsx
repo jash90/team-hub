@@ -657,6 +657,8 @@ function AttemptPanel({ attempt, active, before, test }: { attempt: E2eSessionAt
           return;
         }
 
+        video.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+
         const go = () => {
           video.currentTime = offset;
         };

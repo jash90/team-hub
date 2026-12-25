@@ -2600,38 +2600,40 @@
     max-height: 56vh;
   }
 
-  .e2e-job-main {
-    grid-template-columns: 150px minmax(0, 1fr) auto;
-  }
-
-  .e2e-job-note {
-    grid-column: 2 / 4;
-    grid-row: 2;
-  }
-}
-
-@media (max-width: 760px) {
+  /* A job flows in lines instead of columns, and its buttons stand under it. */
   .e2e-job {
     flex-wrap: wrap;
     padding-right: 0;
   }
 
   .e2e-job-main {
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-wrap: wrap;
     flex-basis: 100%;
+    gap: 4px 8px;
     padding-right: 14px;
+  }
+
+  .e2e-job-what {
+    display: contents;
   }
 
   .e2e-job-note,
   .e2e-job-who {
-    grid-column: 1;
-    grid-row: auto;
+    flex-basis: 100%;
+  }
+
+  .e2e-job-note:empty,
+  .e2e-job-actions:empty {
+    display: none;
   }
 
   .e2e-job-actions {
     padding: 0 14px 9px;
   }
+}
 
+@media (max-width: 760px) {
   .e2e-rrow {
     flex-wrap: wrap;
     padding-left: 14px;
@@ -2648,14 +2650,6 @@
     min-width: 0;
     max-width: none;
     padding-left: 28px;
-  }
-
-  .e2e-run-tests {
-    justify-content: flex-start;
-  }
-
-  .e2e-run-tests-why {
-    text-align: left;
   }
 
   .e2e-settings-row {
@@ -2677,7 +2671,7 @@
 
   .e2e-now {
     order: 9;
-    flex-basis: 100%;
+    flex: 1 1 60%;
   }
 
   .e2e-step-details {
@@ -3480,6 +3474,260 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
   }
 }
 
+/* ---------- phones: the lists on the first screen, names whole, rows as wide as the screen ---------- */
+
+@media (max-width: 760px) {
+  /* The buttons that start a job share one line; why they are held goes under them. */
+  .e2e-run-tests {
+    display: contents;
+  }
+
+  .e2e-run-tests-why {
+    order: 1;
+    flex: 1 0 100%;
+    max-width: none;
+    text-align: left;
+  }
+
+  .e2e-stats {
+    gap: 4px 16px;
+  }
+
+  .e2e-stat {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+
+  .e2e-stat strong {
+    font-size: 15px;
+  }
+
+  .e2e-toolbar {
+    padding: 8px 8px 0;
+  }
+
+  .e2e-toolbar .e2e-search {
+    width: 100%;
+    margin-bottom: 0;
+  }
+
+  /* The menu's button is taller than the line of the result it stands on. */
+  .e2e-test-actions {
+    margin-block: -13px;
+  }
+
+  /* A result's row starts at the edge of its panel, not indented under its file. */
+  .e2e-module-files .e2e-rrow,
+  .e2e-module-files .e2e-describe-head,
+  .e2e-tests .e2e-describe-head,
+  .e2e-tests .e2e-module-files .e2e-test {
+    padding-left: 14px;
+  }
+
+  .e2e-rrow-side > :empty {
+    display: none;
+  }
+
+  .e2e-rrow-time {
+    min-width: 0;
+    text-align: left;
+  }
+
+  /* The player: its buttons in one line, what is shown now and the other recordings under them. */
+  .e2e-player-controls {
+    justify-content: space-between;
+    gap: 4px 0;
+    margin-inline: -8px;
+  }
+
+  .e2e-clock {
+    margin-right: 4px;
+    font-size: 12px;
+  }
+
+  .e2e-parts {
+    order: 8;
+  }
+
+  .e2e-run-player-title {
+    flex: 1 1 calc(100% - 26px);
+  }
+
+  .e2e-run-player-title strong,
+  .e2e-playlist-title {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .e2e-playlist-item {
+    min-height: 44px;
+  }
+
+  .e2e-playlist-title + .muted {
+    display: none;
+  }
+
+  .e2e-frame-label .muted {
+    display: none;
+  }
+
+  /* Logs: the text takes the width its level or its number had to itself. */
+  .e2e-log-line {
+    gap: 8px;
+  }
+
+  .e2e-log-seq {
+    width: 32px;
+  }
+
+  .e2e-applog li {
+    display: block;
+  }
+
+  .e2e-applog-level {
+    margin-right: 8px;
+  }
+
+  .e2e-applog-text + * {
+    margin-left: 8px;
+  }
+
+  /* Picking a branch and tests to run. */
+  .e2e-branches > .e2e-search {
+    width: auto;
+  }
+
+  .e2e-branch-list {
+    max-height: 264px;
+  }
+
+  .e2e-branch-opt {
+    min-height: 44px;
+  }
+
+  .e2e-branch-name,
+  .e2e-pick-name {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .e2e-pick-row > label,
+  .e2e-pick-test {
+    min-height: 40px;
+  }
+
+  .e2e-pick-fold {
+    margin-left: -11px;
+    padding: 11px;
+  }
+
+  .e2e-pick-file {
+    padding-left: 24px;
+  }
+
+  .e2e-pick-test {
+    padding-left: 42px;
+  }
+
+  .e2e-exploration-body {
+    padding-top: 12px;
+  }
+
+  .e2e-explore-player {
+    padding: 12px 14px;
+  }
+
+  .e2e-trend .table th,
+  .e2e-trend .table td {
+    padding-inline: 6px;
+    white-space: normal;
+  }
+
+  .e2e-trend .table :is(th, td):first-child {
+    padding-left: 12px;
+  }
+
+  .e2e-trend-cell {
+    min-width: 0;
+  }
+
+  /* A step: its title and what it does first, its buttons in the last line. */
+  .e2e-library-step > .e2e-library-step-head {
+    display: contents;
+  }
+
+  .e2e-library-step > p {
+    order: 1;
+  }
+
+  .e2e-library-step-actions {
+    order: 2;
+  }
+
+  .e2e-library-step > .e2e-library-step-head > .e2e-library-step-actions {
+    margin-left: -9px;
+  }
+
+  .e2e-library-step > .e2e-library-step-head > .tag {
+    justify-self: start;
+  }
+
+  .e2e-composer-step .e2e-library-step-title {
+    flex: 1 1 120px;
+  }
+
+  /* A title too long to stand beside its tag goes whole under it. */
+  .e2e-composer-step .tag + .e2e-library-step-title {
+    flex-basis: auto;
+  }
+
+  .e2e-composer-step .e2e-composer-account,
+  .e2e-composer-step .e2e-composer-file {
+    flex: 1 1 140px;
+    min-width: 0;
+  }
+
+  .e2e-composer-picker .e2e-library-search {
+    max-width: none;
+    margin-left: 0;
+  }
+
+  /* Settings: each field of an account under the other, a secret's button under its fields. */
+  .e2e-vars {
+    gap: 16px;
+  }
+
+  .e2e-var > input:nth-child(3) {
+    grid-column: 1;
+    grid-row: 3;
+  }
+
+  .e2e-var > .button-default {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    justify-self: start;
+  }
+
+  .e2e-test-file {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr) auto;
+  }
+
+  .e2e-test-file > .muted {
+    grid-column: 2;
+  }
+
+  .e2e-test-file-actions {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+}
+
 /* A touch screen has no hover: the button that unlinks a test from an issue is always shown, and
    large enough to hit on purpose rather than by a tap meant for the issue's key beside it. */
 @media (hover: none) {
@@ -3490,6 +3738,94 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
     min-height: 32px;
     margin-left: 4px;
     opacity: 1;
+  }
+
+  /* A finger needs more than a mark's seven pixels: each takes the taps on the space around it. */
+  .e2e-history {
+    gap: 14px;
+    margin: -9px 0 -9px -7px;
+    padding: 13px 7px;
+  }
+
+  .e2e-tick {
+    position: relative;
+    width: 10px;
+  }
+
+  .e2e-tick::after {
+    position: absolute;
+    inset: -13px -7px;
+    content: '';
+  }
+
+  /* What stands right over and under the marks keeps its own taps. */
+  .e2e-unlink,
+  .e2e-test-last > a {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* The whole row opens the result; the links and buttons in it stay above that. */
+  .e2e-rrow {
+    position: relative;
+  }
+
+  .e2e-rrow-title::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+  }
+
+  .e2e-rrow :is(a, button):not(.e2e-rrow-title) {
+    position: relative;
+    z-index: 1;
+  }
+
+  .e2e-player-button {
+    min-width: 40px;
+    height: 40px;
+  }
+
+  .e2e-speed,
+  .e2e-timeline {
+    height: 40px;
+  }
+
+  .e2e-timeline-track,
+  .e2e-timeline-played {
+    top: 19px;
+  }
+
+  .e2e-marker {
+    top: 15px;
+  }
+
+  .e2e-marker-now {
+    top: 13px;
+  }
+
+  .e2e-keys {
+    display: none;
+  }
+
+  .e2e-step-more {
+    position: relative;
+  }
+
+  .e2e-step-more::after {
+    position: absolute;
+    inset: -9px;
+    content: '';
+  }
+
+  .e2e-mode {
+    min-height: 40px;
+  }
+
+  .e2e-explore-step-line > input[type='checkbox'],
+  .e2e-finding-head > input[type='checkbox'] {
+    width: 24px;
+    height: 24px;
   }
 }
 

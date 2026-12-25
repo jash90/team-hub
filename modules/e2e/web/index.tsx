@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, useSyncExternalStore } from 'react';
 
 import { api } from '@/api.ts';
 import type { E2eBadge } from '@/bindings/E2eBadge.ts';
@@ -8,6 +8,7 @@ import type { E2eIssueRef } from '@/bindings/E2eIssueRef.ts';
 import type { E2eIssueState } from '@/bindings/E2eIssueState.ts';
 import type { E2eIssueTest } from '@/bindings/E2eIssueTest.ts';
 import type { E2eProjectTests } from '@/bindings/E2eProjectTests.ts';
+import type { E2eRun } from '@/bindings/E2eRun.ts';
 import type { E2eTest } from '@/bindings/E2eTest.ts';
 import type { Issue } from '@/bindings/Issue.ts';
 import type { IssueRow } from '@/bindings/IssueRow.ts';
@@ -306,8 +307,79 @@ function RunList({ data }: { data: E2eProjectTests }) {
   );
 }
 
+function followWidth(changed: () => void): () => void {
+  const phone = window.matchMedia('(max-width: 760px)');
+  phone.addEventListener('change', changed);
+
+  return () => phone.removeEventListener('change', changed);
+}
+
+/** Whether the window is a phone's: the width of the phone rules in styles.css. */
+function usePhone(): boolean {
+  return useSyncExternalStore(followWidth, () => window.matchMedia('(max-width: 760px)').matches);
+}
+
+/**
+ * The latest run over the tabs of the page. On a phone the tabs come first and the run is told only
+ * with the tests: over the tabs it would push every list below the first screen.
+ */
+export function RunTabs({ data, latest, project, phone, tab, onTab, act, reload }: {
+  data: E2eProjectTests;
+  latest: E2eRun;
+  project: Project;
+  phone: boolean;
+  tab: string;
+  onTab: (tab: string) => void;
+  act: (acting: Acting) => void;
+  reload: () => void;
+}) {
+  const summary = (
+    <RunSummary
+      run={latest}
+      heading={t('Latest run')}
+      action={
+        <Link href={runPath(project.key, latest.id)} className="e2e-more">
+          {t('Open run')}
+        </Link>
+      }
+    />
+  );
+
+  return (
+    <>
+      {!phone && summary}
+      <Tabs
+        tabs={[
+          { id: 'tests', label: t('Tests'), count: testFlows(data.tests).length },
+          { id: 'runs', label: t('Runs'), count: data.runs.length },
+          { id: 'explorations', label: t('Explorations') },
+          { id: 'library', label: t('Library') },
+          { id: 'library-scenarios', label: t('Scenarios from steps') },
+        ]}
+        active={tab}
+        onChange={onTab}
+      />
+      {tab === 'runs' ? (
+        <RunList data={data} />
+      ) : tab === 'explorations' ? (
+        <ExplorationList project={project} />
+      ) : tab === 'library' ? (
+        <LibraryView project={project} />
+      ) : tab === 'library-scenarios' ? (
+        <LibraryScenariosView project={project} />
+      ) : (
+        <>
+          {phone && summary}
+          <TestList data={data} project={project} act={act} reload={reload} />
+        </>
+      )}
+    </>
+  );
+}
+
 function TestsView() {
   const project = useProject();
+  const phone = usePhone();
   const tests = useTests(project);
   const jobs = useJobs(project);
   const settings = useTestSettings(project);
@@ -359,39 +431,7 @@ function TestsView() {
             )}
           </>
         ) : (
-          <>
-            <RunSummary
-              run={data.latestRun}
-              heading={t('Latest run')}
-              action={
-                <Link href={runPath(project.key, data.latestRun.id)} className="e2e-more">
-                  {t('Open run')}
-                </Link>
-              }
-            />
-            <Tabs
-              tabs={[
-                { id: 'tests', label: t('Tests'), count: testFlows(data.tests).length },
-                { id: 'runs', label: t('Runs'), count: data.runs.length },
-                { id: 'explorations', label: t('Explorations') },
-                { id: 'library', label: t('Library') },
-                { id: 'library-scenarios', label: t('Scenarios from steps') },
-              ]}
-              active={tab}
-              onChange={setTab}
-            />
-            {tab === 'runs' ? (
-              <RunList data={data} />
-            ) : tab === 'explorations' ? (
-              <ExplorationList project={project} />
-            ) : tab === 'library' ? (
-              <LibraryView project={project} />
-            ) : tab === 'library-scenarios' ? (
-              <LibraryScenariosView project={project} />
-            ) : (
-              <TestList data={data} project={project} act={setActing} reload={reload} />
-            )}
-          </>
+          <RunTabs data={data} latest={data.latestRun} project={project} phone={phone} tab={tab} onTab={setTab} act={setActing} reload={reload} />
         ))
       )}
 
