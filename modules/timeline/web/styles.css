@@ -678,10 +678,10 @@
     --timeline-side: 172px;
   }
 
-  /* One line of controls, the chart, and under it what its signs mean. */
+  /* One line of controls (two where it does not fit), the chart, and under it what its signs mean. */
   .timeline:has(> .timeline-scroll) {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
   }
 
@@ -699,12 +699,14 @@
   }
 
   .timeline-tools > .button {
-    justify-self: end;
-    margin-right: 10px;
+    margin: 9px 10px 9px auto;
   }
 
   .timeline-legend {
-    grid-area: 3 / 1 / auto / -1;
+    flex: none;
+    order: 2;
+    box-sizing: border-box;
+    width: 100%;
     justify-content: flex-start;
     margin-left: 0;
     padding: 10px;
@@ -713,7 +715,9 @@
   /* The rows scroll under the dates. The chart and its legend fit the screen under the top bar together, so the
      end of the page still shows the dates; held sideways the chart alone does. */
   .timeline-scroll {
-    grid-column: 1 / -1;
+    flex: none;
+    order: 1;
+    width: 100%;
     max-height: max(100dvh - 180px, min(300px, 100dvh - 81px));
     border-block: 1px solid var(--line);
     overflow-y: auto;
@@ -773,12 +777,35 @@
   }
 
   .timeline-summary {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
     line-height: 1.3;
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+
+  /* On what is in the button: Safari does not shorten the text of a button itself. */
+  .timeline-summary > span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+
+  /* A name's whole cell opens its issue; the arrow and the menu lie over that. */
+  .timeline-summary::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+
+  .timeline-side > .button {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* A finger's height around the link; nothing beside it moves. */
+  .timeline-more {
+    margin-block: -13px;
+    padding-block: 13px;
   }
 }
 

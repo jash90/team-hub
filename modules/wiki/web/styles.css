@@ -907,6 +907,19 @@ span.wiki-node-fold:hover {
     width: 36px;
     height: 36px;
   }
+
+  .wiki-toc {
+    gap: 0;
+  }
+
+  .wiki-toc-item {
+    padding-block: 7px;
+  }
+
+  .wiki-panel-title {
+    margin-block: -9px;
+    padding-block: 9px;
+  }
 }
 
 @media (max-width: 640px) {

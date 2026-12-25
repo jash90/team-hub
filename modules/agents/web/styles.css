@@ -1187,8 +1187,19 @@
   }
 
   .agents-switch button,
+  .agents-run-toggle,
   .model-picker-sort {
     min-height: 44px;
+  }
+
+  .agents-tools summary {
+    margin-block: -3px;
+    padding-block: 8px;
+  }
+
+  .agents-changes-block > summary {
+    margin: -8px -12px;
+    padding: 8px 12px;
   }
 
   .agents-kinds {

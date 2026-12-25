@@ -57,7 +57,9 @@ export function Workflow({ project }: { project: Project }) {
                   <Picker value={status.category} options={CATEGORIES.map((value) => ({ value, label: categoryLabel(value) }))} onChange={(next) => void change(() => api.patch(`${base}/statuses/${status.id}`, { category: next }))} />
                 </td>
                 <td data-label={t('On the board')}>
-                  <input type="checkbox" checked={status.onBoard} aria-label={t('On the board')} onChange={(event) => void change(() => api.patch(`${base}/statuses/${status.id}`, { onBoard: event.target.checked }))} />
+                  <label className="check-target">
+                    <input type="checkbox" checked={status.onBoard} aria-label={t('On the board')} onChange={(event) => void change(() => api.patch(`${base}/statuses/${status.id}`, { onBoard: event.target.checked }))} />
+                  </label>
                 </td>
                 <td data-label={t('WIP limit')}>
                   <input
@@ -76,12 +78,14 @@ export function Workflow({ project }: { project: Project }) {
                 </td>
                 <td data-label={status.category === 'in_progress' ? t('Review after merge') : undefined}>
                   {status.category === 'in_progress' && (
-                    <input
-                      type="checkbox"
-                      checked={status.reviewAfterMerge}
-                      aria-label={t('Review after merge')}
-                      onChange={(event) => void change(() => api.patch(`${base}/statuses/${status.id}`, { reviewAfterMerge: event.target.checked }))}
-                    />
+                    <label className="check-target">
+                      <input
+                        type="checkbox"
+                        checked={status.reviewAfterMerge}
+                        aria-label={t('Review after merge')}
+                        onChange={(event) => void change(() => api.patch(`${base}/statuses/${status.id}`, { reviewAfterMerge: event.target.checked }))}
+                      />
+                    </label>
                   )}
                 </td>
                 <td className="cell-actions">
