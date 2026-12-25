@@ -224,6 +224,9 @@ else the two variables take, is [in the README](../README.md#running-it).
 **What the proxy has to allow**: `CONNECT` to port 443 of those addresses, and to the port of any address of your
 own. The server asks for `CONNECT` for an `http://` address too, and some proxies allow that for port 443 alone.
 
+**What your DNS has to do**: answer. The server looks a name up before it asks the proxy for it, and goes on when
+the name is not known. Where outside names get no answer at all, each new connection waits up to five seconds.
+
 **What the proxy has to refuse: your internal network.** The owners of an organization enter addresses the server
 then connects to. Without a proxy the server makes sure by itself that none leads into your network. With one, it
 still refuses, before it asks the proxy, every address and every name that it sees lead there, also after a

@@ -39,7 +39,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lettre::transport::smtp::client::{Certificate, TlsParameters};
 use ureq::config::ConfigBuilder;
@@ -542,7 +542,21 @@ impl Connector for ByProxy {
             return self.connector.connect(details, chained);
         }
 
+        let began = Instant::now();
         self.route.judge(details.uri, SHORT_LOOKUP.min(*details.timeout.after))?;
+        let mut timeout = details.timeout;
+
+        if !timeout.after.is_not_happening() {
+            let left = timeout.after.saturating_sub(began.elapsed());
+
+            // ureq would take none left for no limit.
+            if left.is_zero() {
+                return Err(ureq::Error::Timeout(timeout.reason));
+            }
+
+            timeout.after = left.into();
+        }
+
         let connector = self.connector.clone();
         let details = ConnectionDetails {
             uri: details.uri,
@@ -550,8 +564,8 @@ impl Connector for ByProxy {
             config: &self.to_proxy,
             request_level: details.request_level,
             resolver: &ProxyResolver,
-            now: details.now,
-            timeout: details.timeout,
+            now: (details.current_time)(),
+            timeout,
             current_time: details.current_time.clone(),
             // The connection to the proxy itself, which is judged by nothing here.
             run_connector: Arc::new(move |to_proxy| connector.connect(to_proxy, None).map_err(short_of_proxy)?.ok_or(ureq::Error::ConnectionFailed)),
@@ -996,6 +1010,21 @@ mod tests {
         assert!(refusal(&get("http://evil.example.com/5").unwrap_err()).is_some());
         assert_eq!(asked(&came), ["jira.example.com:80", "wiki.example.com:80"]);
         assert_eq!(came.lock().unwrap().len(), 6, "two tunnels and four requests");
+    }
+
+    #[test]
+    fn the_lookup_before_the_proxy_is_asked_takes_from_the_time_of_the_request() {
+        let (port, came) = proxy(200);
+        let slow = Outbound::strict().with_lookup(|_, _| {
+            std::thread::sleep(Duration::from_secs(2));
+
+            Err(io::Error::new(io::ErrorKind::NotFound, "no such name"))
+        });
+        let agent = by(slow, &format!("http://127.0.0.1:{port}"), "").agent(ureq::Agent::config_builder().timeout_global(Some(Duration::from_millis(200))));
+        let error = agent.get("http://jira.example.com/").call().unwrap_err();
+
+        assert!(matches!(error, ureq::Error::Timeout(_)), "{error}");
+        assert!(came.lock().unwrap().is_empty());
     }
 
     #[test]
