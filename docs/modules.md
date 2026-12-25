@@ -254,7 +254,8 @@ interface then asks for the list of projects again.
   the operator allows such hosts (`TEAM_HUB_ALLOWED_PRIVATE_HOSTS`).
 - **Every other HTTP request** goes through `app.config.outbound.unguarded_agent(…)`. It judges no address,
   so it is only for one that the operator alone sets, in the environment (Resend, Atlassian's sign-in). Both
-  agents trust the company's own certificate authority (`TEAM_HUB_CA`) beside the public ones. A test
+  agents trust the company's own certificate authority (`TEAM_HUB_CA`) beside the public ones, and go out
+  through the proxy the environment names (`HTTPS_PROXY`), if it names one. A test
   (`crates/hub-server/tests/boundaries.rs`) fails where a client is made in any other way.
 - **Tests use no network**: build the app with `App::new(Config::for_tests(dir), vec![…])`,
   serve fake upstreams from `127.0.0.1:0` (`Config::for_tests` allows this machine; a test of

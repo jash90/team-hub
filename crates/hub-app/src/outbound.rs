@@ -12,10 +12,15 @@
 //! at once that it cannot be used. And before every connection, by the resolver of the agent
 //! [`Outbound::agent`] builds: it looks the name up and refuses when any address it leads to is
 //! internal, so a name that leads elsewhere at request time than when it was saved (DNS
-//! rebinding) and a redirect to an internal address are refused too. The agent connects
-//! directly, never through a proxy from the environment: with a proxy the proxy would look the
-//! name up, and nothing here would see where it leads. Mail through an SMTP server uses no such
-//! agent: it connects to the very addresses judged here (`services::mail::smtp`).
+//! rebinding) and a redirect to an internal address are refused too. Mail through an SMTP server
+//! uses no such agent: it connects to the very addresses judged here (`services::mail::smtp`).
+//!
+//! Where the environment names an outgoing proxy (`HTTPS_PROXY` and its like, [`Outbound::proxied`]),
+//! requests go out through it, but for hosts it is not for: this machine, those `NO_PROXY` names, and
+//! those the operator allows below. Such a request is judged as well, before the proxy hears of it
+//! ([`ByProxy`]). That is a weaker promise: the proxy looks the name up once more, so a name only the
+//! proxy can resolve, and one that leads elsewhere by then, are for the proxy to refuse. Mail through
+//! an SMTP server never goes by the proxy.
 //!
 //! Only the operator of the instance can let such requests through, for named hosts or ranges,
 //! with `TEAM_HUB_ALLOWED_PRIVATE_HOSTS` (read into [`crate::Config`]); nothing an organization
@@ -41,8 +46,9 @@ use ureq::config::ConfigBuilder;
 use ureq::http::Uri;
 use ureq::tls::{parse_pem, PemItem, RootCerts, TlsConfig};
 use ureq::typestate::AgentScope;
-use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport};
+use ureq::ProxyProtocol;
 
 use crate::error::{ApiError, ApiResult};
 
@@ -52,12 +58,19 @@ pub const ALLOWED_PRIVATE_HOSTS_VAR: &str = "TEAM_HUB_ALLOWED_PRIVATE_HOSTS";
 /// The variable that names the file with the company's own certificate authorities.
 pub const CA_VAR: &str = "TEAM_HUB_CA";
 
+/// The variables that may name the outgoing proxy. The first that is set counts, for every request.
+const PROXY_VARS: [&str; 6] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"];
+
+/// The variables that may name the hosts requests reach without the proxy; the first that is set counts.
+const NO_PROXY_VARS: [&str; 2] = ["NO_PROXY", "no_proxy"];
+
 /// What an owner is told when an address leads to the server's own network, on saving it and
 /// when a request is refused.
 pub const INTERNAL_ADDRESS: &str = "This address leads to the server's internal network (this machine, a private or a link-local address), so the server does not send requests there; only the operator who runs this instance can allow it, in the server's settings";
 
-/// How long a save waits for the name to be looked up.
-const SAVE_LOOKUP: Duration = Duration::from_secs(5);
+/// How long a name is looked up where the answer is not needed to go on: on a save, and before the proxy
+/// is asked for a host that perhaps only the proxy can look up.
+const SHORT_LOOKUP: Duration = Duration::from_secs(5);
 
 /// The most addresses a lookup hands the connector (ureq keeps at most 16).
 const MAX_ADDRESSES: usize = 16;
@@ -189,6 +202,8 @@ pub struct Outbound {
     tls: TlsConfig,
     /// The company's own authorities among those, as the mail library takes them.
     ca: Option<Certificate>,
+    /// What requests go out through, where the environment names a proxy.
+    proxy: Option<Arc<Proxy>>,
 }
 
 impl fmt::Debug for Outbound {
@@ -210,7 +225,7 @@ fn system_lookup(name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
 impl Outbound {
     /// Nothing internal is allowed.
     pub fn strict() -> Self {
-        Self { hosts: Arc::from(Vec::new()), ranges: Arc::from(Vec::new()), lookup: Arc::new(system_lookup), tls: TlsConfig::default(), ca: None }
+        Self { hosts: Arc::from(Vec::new()), ranges: Arc::from(Vec::new()), lookup: Arc::new(system_lookup), tls: TlsConfig::default(), ca: None, proxy: None }
     }
 
     /// The operator's list (`TEAM_HUB_ALLOWED_PRIVATE_HOSTS`): host names (`jira.corp.local`),
@@ -273,6 +288,47 @@ impl Outbound {
         Ok(self)
     }
 
+    /// The same rules, and requests go out through the proxy the environment names, if it names one:
+    /// `variable` reads it. An address of no use is an error, which does not repeat it, as there may be a
+    /// password in it.
+    pub fn proxied(mut self, variable: impl Fn(&str) -> Option<String>) -> ApiResult<Self> {
+        let Some((name, address)) = PROXY_VARS.iter().find_map(|name| Some((name, variable(name)?))) else { return Ok(self) };
+        let to = proxy_at(address.trim()).ok_or_else(|| {
+            ApiError::internal(format!(
+                "{name}: this is not the address of an HTTP proxy, such as http://proxy.example.com:3128 or https://proxy.example.com:3129 \
+                 (SOCKS is not supported). In its user name and password, characters such as @ : / ? # % have to be percent-encoded"
+            ))
+        })?;
+        let mut proxy = Proxy { to, exempt: Vec::new(), passed_over: Vec::new() };
+        let exempt = NO_PROXY_VARS.iter().find_map(|name| variable(name)).unwrap_or_default();
+
+        for entry in exempt.split(|character: char| character == ',' || character.is_whitespace()).filter(|entry| !entry.is_empty()) {
+            let key = target_key(entry.strip_prefix('*').filter(|rest| rest.starts_with('.')).unwrap_or(entry));
+            let counts = key == "*" || key.parse::<IpAddr>().is_ok() || !key.contains(['/', ':', '*']);
+
+            if counts {
+                proxy.exempt.push(key);
+            } else {
+                // The proxy's address put here by mistake stays without its password.
+                proxy.passed_over.push(entry.rsplit('@').next().unwrap_or_default().to_string());
+            }
+        }
+
+        self.proxy = Some(Arc::new(proxy));
+
+        Ok(self)
+    }
+
+    /// Writes to the log which proxy requests go out through, if any, and what of `NO_PROXY` does not count.
+    pub fn log_proxy(&self) {
+        let Some(proxy) = &self.proxy else { return };
+        tracing::info!("requests to other systems go out through the proxy {proxy:?}");
+
+        if !proxy.passed_over.is_empty() {
+            tracing::warn!("NO_PROXY: no ranges and no ports are supported, so these entries do not count: {}", proxy.passed_over.join(", "));
+        }
+    }
+
     /// The authorities [`Outbound::trusting`] added, for mail through an SMTP server.
     pub(crate) fn ca(&self) -> Option<&Certificate> {
         self.ca.as_ref()
@@ -332,22 +388,195 @@ impl Outbound {
 
     /// [`Outbound::check_url`] for a host that comes without a URL.
     pub fn check_host(&self, host: &str, port: u16) -> ApiResult<()> {
-        match self.addresses(host, port, Some(SAVE_LOOKUP)) {
+        match self.addresses(host, port, Some(SHORT_LOOKUP)) {
             Err(Unresolved::Refused(_)) => Err(ApiError::bad_request(INTERNAL_ADDRESS)),
             Ok(_) | Err(Unresolved::Failed(_)) => Ok(()),
         }
     }
 
     /// An agent with `config` whose every connection, redirects included, is checked against
-    /// these rules when the name is looked up. It ignores proxies from the environment.
+    /// these rules: when the name is looked up, or before the proxy is asked for it.
     pub fn agent(&self, config: ConfigBuilder<AgentScope>) -> ureq::Agent {
-        ureq::Agent::with_parts(config.proxy(None).tls_config(self.tls.clone()).build(), DefaultConnector::default(), Guard(self.clone()))
+        // ureq reads a proxy from the environment by itself, in an order of its own.
+        let config = config.proxy(None).tls_config(self.tls.clone()).build();
+        let guard = Guard(self.clone());
+
+        match &self.proxy {
+            None => ureq::Agent::with_parts(config, DefaultConnector::default(), guard),
+            Some(proxy) => self.agent_by(Route { proxy: proxy.clone(), rules: Some(self.clone()) }, config, guard),
+        }
     }
 
     /// An agent with `config` for an address only the operator sets, in the environment: it goes
-    /// wherever that leads, by the proxy the environment names if it names one.
+    /// wherever that leads.
     pub fn unguarded_agent(&self, config: ConfigBuilder<AgentScope>) -> ureq::Agent {
-        ureq::Agent::new_with_config(config.tls_config(self.tls.clone()).build())
+        let config = config.proxy(None).tls_config(self.tls.clone()).build();
+
+        match &self.proxy {
+            None => ureq::Agent::new_with_config(config),
+            Some(proxy) => self.agent_by(Route { proxy: proxy.clone(), rules: None }, config, DefaultResolver::default()),
+        }
+    }
+
+    /// An agent with `config` that goes by `route`, and looks up with `direct` the hosts it reaches without the proxy.
+    fn agent_by(&self, route: Route, config: ureq::config::Config, direct: impl Resolver) -> ureq::Agent {
+        // What a connection to the proxy itself goes by; the agent's own config names no proxy, so ureq asks
+        // the resolver and the connector below about every host.
+        let to_proxy = ureq::Agent::config_builder().proxy(Some(route.proxy.to.clone())).user_agent("team-hub").tls_config(self.tls.clone()).build();
+        let connector = ByProxy { route: route.clone(), to_proxy, connector: Arc::default() };
+
+        ureq::Agent::with_parts(config, connector, Direct { route, resolver: direct })
+    }
+}
+
+/// A host as it is compared with `NO_PROXY`: a name by [`host_key`], an address in one way of writing it.
+fn target_key(host: &str) -> String {
+    let name = host_key(host.trim_start_matches('[').trim_end_matches(']'));
+
+    name.parse::<IpAddr>().map(|ip| canonical(ip).to_string()).unwrap_or(name)
+}
+
+/// The proxy at `address`, over `http://` when it names no scheme. None for one ureq cannot use and for one it
+/// would misread: a `/`, `?` or `#` in a password ends the address there, and leaves the user name as the host.
+fn proxy_at(address: &str) -> Option<ureq::Proxy> {
+    let uri: Uri = address.parse().ok()?;
+    let authority = uri.authority()?;
+    let port = authority.as_str().rsplit('@').next()?.strip_prefix(authority.host())?;
+    let usable = !authority.host().is_empty()
+        && (port.is_empty() || port.strip_prefix(':')?.parse::<u16>().is_ok_and(|port| port > 0))
+        && uri.path_and_query().is_none_or(|rest| rest == "/")
+        && !address.contains('#');
+    let proxy = ureq::Proxy::new(address).ok()?;
+
+    (usable && matches!(proxy.protocol(), ProxyProtocol::Http | ProxyProtocol::Https)).then_some(proxy)
+}
+
+/// The outgoing proxy, and the hosts it is not for.
+struct Proxy {
+    to: ureq::Proxy,
+    /// From `NO_PROXY`, by [`target_key`]: `*`, `.corp.local` for every host under it, or one host.
+    exempt: Vec<String>,
+    /// What `NO_PROXY` has that does not count.
+    passed_over: Vec<String>,
+}
+
+/// Its host and port alone: there may be a password beside them.
+impl fmt::Debug for Proxy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}", self.to.host(), self.to.port())
+    }
+}
+
+/// Which way an agent goes on an instance with a proxy.
+#[derive(Debug, Clone)]
+struct Route {
+    proxy: Arc<Proxy>,
+    /// What [`Outbound::agent`] judges hosts by; none for [`Outbound::unguarded_agent`].
+    rules: Option<Outbound>,
+}
+
+impl Route {
+    /// Whether the host of `uri` is reached without the proxy.
+    fn is_direct(&self, uri: &Uri) -> bool {
+        let host = target_key(uri.host().unwrap_or_default());
+        let ip = host.parse::<IpAddr>().ok();
+        let exempt = |entry: &String| entry == "*" || *entry == host || (entry.starts_with('.') && host.ends_with(entry.as_str()));
+
+        host == "localhost"
+            || ip.is_some_and(|ip| ip.is_loopback())
+            || self.proxy.exempt.iter().any(exempt)
+            // An address in the range of one the operator allows as well; what name leads there is not asked.
+            || self.rules.as_ref().is_some_and(|rules| match ip {
+                Some(ip) => is_internal(ip) && rules.allows(&host, ip),
+                None => rules.hosts.contains(&host),
+            })
+    }
+
+    /// Refuses a host the proxy must not be asked for, as far as this server can tell where it leads.
+    fn judge(&self, uri: &Uri, wait: Duration) -> Result<(), ureq::Error> {
+        let Some(rules) = &self.rules else { return Ok(()) };
+        let (host, port) = target(uri)?;
+        // Every way to write an address counts (`127.1`, `0x7f.1`, `127.0.0.1.`): the proxy may know them all.
+        let host = url::Host::parse(&host_key(host)).map_err(|_| ureq::Error::BadUri(format!("{host} is not a host")))?;
+
+        match rules.addresses(&host.to_string(), port, Some(wait)) {
+            Err(Unresolved::Refused(refused)) => Err(ureq::Error::Other(Box::new(refused))),
+            // Where the proxy is the only way out, often only the proxy can look a name up.
+            Ok(_) | Err(Unresolved::Failed(_)) => Ok(()),
+        }
+    }
+}
+
+/// The resolver of an agent on an instance with a proxy. The proxy looks up the hosts it is asked for.
+#[derive(Debug)]
+struct Direct<R> {
+    route: Route,
+    resolver: R,
+}
+
+impl<R: Resolver> Resolver for Direct<R> {
+    fn resolve(&self, uri: &Uri, config: &ureq::config::Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        if self.route.is_direct(uri) {
+            self.resolver.resolve(uri, config, timeout)
+        } else {
+            Ok(self.empty())
+        }
+    }
+}
+
+/// The connector of an agent on an instance with a proxy. ureq asks it for every new connection, redirects
+/// included, and uses a connection again only for the scheme, host and port it was made for: so no host is
+/// asked of the proxy that was not judged.
+#[derive(Debug)]
+struct ByProxy {
+    route: Route,
+    to_proxy: ureq::config::Config,
+    connector: Arc<DefaultConnector>,
+}
+
+impl Connector for ByProxy {
+    type Out = Box<dyn Transport>;
+
+    fn connect(&self, details: &ConnectionDetails, chained: Option<()>) -> Result<Option<Self::Out>, ureq::Error> {
+        if self.route.is_direct(details.uri) {
+            return self.connector.connect(details, chained);
+        }
+
+        self.route.judge(details.uri, SHORT_LOOKUP.min(*details.timeout.after))?;
+        let connector = self.connector.clone();
+        let details = ConnectionDetails {
+            uri: details.uri,
+            addrs: details.addrs.clone(),
+            config: &self.to_proxy,
+            request_level: details.request_level,
+            resolver: &ProxyResolver,
+            now: details.now,
+            timeout: details.timeout,
+            current_time: details.current_time.clone(),
+            // The connection to the proxy itself, which is judged by nothing here.
+            run_connector: Arc::new(move |to_proxy| connector.connect(to_proxy, None).map_err(short_of_proxy)?.ok_or(ureq::Error::ConnectionFailed)),
+            register_shutdown: details.register_shutdown.clone(),
+        };
+
+        self.connector.connect(&details, chained)
+    }
+}
+
+/// Looks up the proxy itself. The operator named it, so it may well be on the server's own network.
+#[derive(Debug)]
+struct ProxyResolver;
+
+impl Resolver for ProxyResolver {
+    fn resolve(&self, uri: &Uri, config: &ureq::config::Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        DefaultResolver::default().resolve(uri, config, timeout).map_err(short_of_proxy)
+    }
+}
+
+/// `error` on the way to the proxy, so that nobody looks for it at the host behind the proxy.
+fn short_of_proxy(error: ureq::Error) -> ureq::Error {
+    match error {
+        ureq::Error::Timeout(_) => error,
+        other => ureq::Error::ConnectProxyFailed(format!("no connection to the proxy: {other}")),
     }
 }
 
@@ -374,21 +603,28 @@ fn public_authorities() -> impl Iterator<Item = ureq::tls::Certificate<'static>>
         .map(|certificate| ureq::tls::Certificate::from_der(certificate))
 }
 
+/// The host and the port `uri` leads to.
+fn target(uri: &Uri) -> Result<(&str, u16), ureq::Error> {
+    let host = uri.host().filter(|host| !host.is_empty()).ok_or_else(|| ureq::Error::BadUri(format!("{uri} names no host")))?;
+    let port = uri
+        .port_u16()
+        .or_else(|| match uri.scheme_str() {
+            Some("https") => Some(443),
+            Some("http") => Some(80),
+            _ => None,
+        })
+        .ok_or_else(|| ureq::Error::BadUri(format!("{uri} names no port")))?;
+
+    Ok((host, port))
+}
+
 /// The resolver of [`Outbound::agent`].
 #[derive(Debug)]
 struct Guard(Outbound);
 
 impl Resolver for Guard {
     fn resolve(&self, uri: &Uri, _config: &ureq::config::Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let host = uri.host().filter(|host| !host.is_empty()).ok_or_else(|| ureq::Error::BadUri(format!("{uri} names no host")))?;
-        let port = uri
-            .port_u16()
-            .or_else(|| match uri.scheme_str() {
-                Some("https") => Some(443),
-                Some("http") => Some(80),
-                _ => None,
-            })
-            .ok_or_else(|| ureq::Error::BadUri(format!("{uri} names no port")))?;
+        let (host, port) = target(uri)?;
         let wait = (!timeout.after.is_not_happening()).then(|| *timeout.after);
         let found = self.0.addresses(host, port, wait).map_err(|unresolved| match unresolved {
             Unresolved::Refused(refused) => ureq::Error::Other(Box::new(refused)),
@@ -422,9 +658,10 @@ pub fn refusal(error: &ureq::Error) -> Option<ApiError> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
 
     use super::*;
 
@@ -601,17 +838,331 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_ignores_a_proxy_so_every_address_is_still_checked() {
-        // Through a proxy the proxy would look the name up, and the guard would never see it.
+    fn without_a_proxy_in_the_environment_every_address_is_checked_and_reached_directly() {
         let (listener, port) = untouched();
-        let outbound = Outbound::strict().with_lookup(names(&[("jira.example.com", "127.0.0.1")]));
-        let proxy = ureq::Proxy::new("http://proxy.example.com:3128").unwrap();
-        let agent = outbound.agent(ureq::Agent::config_builder().proxy(Some(proxy)).timeout_global(Some(Duration::from_secs(5))));
+        // NO_PROXY alone names no proxy.
+        let outbound = Outbound::strict().proxied(|name| (name == "NO_PROXY").then(|| "*".to_string())).unwrap();
+        let outbound = outbound.with_lookup(names(&[("jira.example.com", "127.0.0.1")]));
+        // As if ureq had found one by itself: that would look the name up, and the guard would never see it.
+        let config = || ureq::Agent::config_builder().proxy(Some(ureq::Proxy::new("http://proxy.example.com:3128").unwrap()));
+        let agent = outbound.agent(config());
 
-        assert!(agent.config().proxy().is_none());
+        assert!(outbound.proxy.is_none() && agent.config().proxy().is_none() && outbound.unguarded_agent(config()).config().proxy().is_none());
         let error = agent.get(format!("http://jira.example.com:{port}/")).call().unwrap_err();
         assert!(refusal(&error).is_some(), "{error}");
         assert!(!reached(&listener));
+    }
+
+    // ---------- through a proxy ----------
+
+    const USER: &str = "hub-user";
+    const PASSWORD: &str = "s3cret@/:?#%";
+    /// The two, as they are written in an address.
+    const SIGN_IN: &str = "hub-user:s3cret%40%2F%3A%3F%23%25";
+
+    /// Stands in for a proxy, and for every server behind it: it answers what it is asked through a tunnel
+    /// itself, `/go?<address>` with a redirect there. It refuses to open one with `status`, unless that is 200.
+    /// Its port, and what came: the whole head of each CONNECT, and the first line of each request behind it.
+    fn proxy(status: u16) -> (u16, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let came = Arc::new(Mutex::new(Vec::new()));
+        let it = came.clone();
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut stream, it) = (BufReader::new(stream.unwrap()), it.clone());
+
+                std::thread::spawn(move || loop {
+                    let head: Vec<String> = stream.by_ref().lines().map_while(Result::ok).take_while(|line| !line.is_empty()).collect();
+                    let Some(first) = head.first() else { return };
+                    let connect = first.starts_with("CONNECT ");
+                    it.lock().unwrap().push(if connect { head.join("\n") } else { first.clone() });
+                    let answer = match first.split(' ').nth(1).and_then(|path| path.strip_prefix("/go?")) {
+                        _ if connect => format!("HTTP/1.1 {status} As told\r\n\r\n"),
+                        Some(location) => format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"),
+                        None => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_string(),
+                    };
+
+                    if stream.get_mut().write_all(answer.as_bytes()).is_err() || (connect && status != 200) {
+                        return;
+                    }
+                });
+            }
+        });
+
+        (port, came)
+    }
+
+    /// `outbound` on a server whose environment names the proxy at `address`, and `no_proxy`.
+    fn by(outbound: Outbound, address: &str, no_proxy: &str) -> Outbound {
+        outbound
+            .proxied(|name| match name {
+                "HTTPS_PROXY" => Some(address.to_string()),
+                "NO_PROXY" => Some(no_proxy.to_string()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn unguarded(outbound: &Outbound) -> ureq::Agent {
+        outbound.unguarded_agent(ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).http_status_as_error(false))
+    }
+
+    /// The hosts the proxy was asked for, in order.
+    fn asked(came: &Mutex<Vec<String>>) -> Vec<String> {
+        came.lock().unwrap().iter().filter_map(|head| head.strip_prefix("CONNECT ")?.split(' ').next().map(str::to_string)).collect()
+    }
+
+    #[test]
+    fn requests_go_out_through_the_proxy_also_to_hosts_only_it_can_look_up() {
+        let (port, came) = proxy(200);
+        let outbound = by(Outbound::strict().with_lookup(names(&[])), &format!("http://{SIGN_IN}@127.0.0.1:{port}"), "");
+
+        for agent in [agent(&outbound), unguarded(&outbound)] {
+            let mut response = agent.get("http://jira.example.com/rest").call().unwrap();
+            assert_eq!(response.body_mut().read_to_string().unwrap(), "ok");
+        }
+
+        let came = came.lock().unwrap();
+        let sign_in = ureq::Proxy::new(&format!("http://{SIGN_IN}@localhost")).unwrap();
+        assert_eq!((sign_in.username(), sign_in.password()), (Some(USER), Some(PASSWORD)));
+
+        for tunnel in came.chunks(2) {
+            let [connect, request] = tunnel else { panic!("{tunnel:?}") };
+            assert!(connect.starts_with("CONNECT jira.example.com:80 HTTP/1.1\nHost: jira.example.com:80\nUser-Agent: team-hub\n"), "{connect}");
+            assert!(connect.contains("\nProxy-Authorization: Basic aHViLXVzZXI6czNjcmV0QC86PyMl"), "{connect}");
+            assert_eq!(request, "GET /rest HTTP/1.1");
+        }
+
+        assert_eq!(came.len(), 4);
+    }
+
+    #[test]
+    fn the_proxy_is_not_asked_for_an_internal_address_whatever_leads_there() {
+        let (port, came) = proxy(200);
+        // The proxy itself is on the server's network, which lets nobody else in.
+        let known = names(&[("evil.example.com", "10.0.0.7"), ("proxy.corp.local", "127.0.0.1")]);
+        let outbound = by(Outbound::strict().with_lookup(known), &format!("http://localhost:{port}"), "");
+        let agent = agent(&outbound);
+
+        for internal in [
+            "http://169.254.169.254/latest/meta-data/",
+            "https://169.254.169.254/",
+            "http://169.254.169.254./",
+            "http://2852039166/",
+            "http://0xa9.0xfea9fe/",
+            "http://10.1/",
+            "http://[fd00::1]/",
+            "http://[::ffff:10.0.0.1]/",
+            "http://evil.example.com/",
+            "https://EVIL.example.com./",
+            &format!("http://proxy.corp.local:{port}/"),
+            &format!("http://localhost:{port}/"),
+            &format!("http://127.0.0.1:{port}/"),
+        ] {
+            let error = agent.get(internal).call().unwrap_err();
+
+            // This machine is reached without the proxy, where the name has to be known.
+            assert!(refusal(&error).is_some() || matches!(error, ureq::Error::HostNotFound) && internal.contains("localhost"), "{internal}: {error}");
+            assert!(asked(&came).is_empty(), "{internal}");
+
+            let error = agent.get(format!("http://jira.example.com/go?{internal}")).call().unwrap_err();
+            assert!(refusal(&error).is_some() || matches!(error, ureq::Error::HostNotFound) && internal.contains("localhost"), "{internal}: {error}");
+            assert!(asked(&came).iter().all(|host| host == "jira.example.com:80"), "{internal}: {came:?}");
+            came.lock().unwrap().clear();
+        }
+
+        let error = agent.get("http://1.2.3.4.5/").call().unwrap_err();
+        assert!(matches!(error, ureq::Error::BadUri(_)), "{error}");
+        assert!(asked(&came).is_empty());
+
+        // An address the operator sets is not judged.
+        unguarded(&outbound).get("http://evil.example.com/").call().unwrap();
+        assert_eq!(asked(&came), ["evil.example.com:80"]);
+    }
+
+    #[test]
+    fn a_tunnel_is_used_again_only_for_the_host_it_was_made_for() {
+        let (port, came) = proxy(200);
+        let outbound = by(Outbound::strict().with_lookup(names(&[("evil.example.com", "10.0.0.7")])), &format!("127.0.0.1:{port}"), "");
+        let agent = agent(&outbound);
+        let get = |url: &str| agent.get(url).call().map(|mut response| response.body_mut().read_to_string().unwrap());
+
+        for url in ["http://jira.example.com/1", "http://jira.example.com/2", "http://wiki.example.com/3", "http://jira.example.com/4"] {
+            assert_eq!(get(url).unwrap(), "ok");
+        }
+
+        assert!(refusal(&get("http://evil.example.com/5").unwrap_err()).is_some());
+        assert_eq!(asked(&came), ["jira.example.com:80", "wiki.example.com:80"]);
+        assert_eq!(came.lock().unwrap().len(), 6, "two tunnels and four requests");
+    }
+
+    #[test]
+    fn a_host_the_proxy_is_not_for_is_reached_directly_and_judged_as_ever() {
+        let (port, came) = proxy(200);
+        let known = names(&[("jira.corp.local", "127.0.0.1"), ("wiki.corp.local", "127.0.0.1"), ("git.corp.local", "127.0.0.1")]);
+        let rules = Outbound::parse("git.corp.local").unwrap().with_lookup(known);
+        let outbound = by(rules, &format!("http://127.0.0.1:{port}"), "jira.corp.local, .corp.local");
+
+        // Allowed by name, or not at all: NO_PROXY opens nothing.
+        let direct = redirecting("http://jira.corp.local/".to_string());
+        let error = agent(&outbound).get(format!("http://git.corp.local:{direct}/")).call().unwrap_err();
+        assert!(refusal(&error).is_some(), "{error}");
+
+        for refused in ["http://jira.corp.local/", "http://wiki.corp.local/"] {
+            assert!(refusal(&agent(&outbound).get(refused).call().unwrap_err()).is_some(), "{refused}");
+        }
+
+        // Nor does a lookup that fails send such a host to the proxy.
+        assert!(matches!(agent(&outbound).get("http://other.corp.local/").call().unwrap_err(), ureq::Error::HostNotFound));
+
+        for client in [agent(&by(Outbound::for_tests(), &format!("http://127.0.0.1:{port}"), "")), unguarded(&outbound)] {
+            let direct = redirecting("https://example.com/".to_string());
+            let response = client.get(format!("http://localhost:{direct}/")).config().max_redirects(0).build().call().unwrap();
+            assert_eq!(response.status().as_u16(), 302);
+        }
+
+        assert!(came.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn no_proxy_takes_hosts_suffixes_and_a_star() {
+        let direct = |outbound: &Outbound, no_proxy: &str, host: &str, guarded: bool| {
+            let outbound = by(outbound.clone(), "http://proxy.example.com:3128", no_proxy);
+            let route = Route { proxy: outbound.proxy.clone().unwrap(), rules: guarded.then_some(outbound) };
+
+            route.is_direct(&format!("https://{host}:8443/a").parse().unwrap())
+        };
+        let nothing = Outbound::strict();
+
+        for (no_proxy, host, expected) in [
+            ("", "jira.example.com", false),
+            ("", "localhost", true),
+            ("", "LOCALHOST.", true),
+            ("", "127.8.9.1", true),
+            ("", "[::1]", true),
+            ("", "[::ffff:127.0.0.1]", true),
+            ("", "10.0.0.1", false),
+            ("", "localhost.example.com", false),
+            ("jira.example.com", "JIRA.example.com.", true),
+            (" wiki.example.com , jira.Example.com. ", "jira.example.com", true),
+            ("example.com", "jira.example.com", false),
+            (".example.com", "jira.example.com", true),
+            ("*.example.com", "a.jira.example.com", true),
+            (".example.com", "example.com", false),
+            (".example.com", "badexample.com", false),
+            ("10.0.0.1", "10.0.0.1", true),
+            ("10.0.0.1", "10.0.0.11", false),
+            ("::1:2", "[0:0:0:0:0:0:1:2]", true),
+            ("[fd00::1]", "[fd00::1]", true),
+            ("*", "anything.example.com", true),
+            // What does not count opens no way past the proxy, and does not stop the rest.
+            ("10.0.0.0/8 jira.example.com:8443 10.* wiki.example.com", "10.0.0.1", false),
+            ("10.0.0.0/8 jira.example.com:8443 10.* wiki.example.com", "jira.example.com", false),
+            ("10.0.0.0/8 jira.example.com:8443 10.* wiki.example.com", "wiki.example.com", true),
+        ] {
+            for guarded in [true, false] {
+                assert_eq!(direct(&nothing, no_proxy, host, guarded), expected, "{no_proxy:?} {host}");
+            }
+        }
+
+        // Hosts the operator allows count for the requests that are judged; a name in an allowed range is not known as one.
+        let allowed = Outbound::parse("jira.corp.local 10.20.0.0/16 0.0.0.0/0").unwrap();
+
+        for (host, expected) in [("Jira.corp.local", true), ("10.20.1.1", true), ("wiki.corp.local", false), ("8.8.8.8", false)] {
+            assert_eq!(direct(&allowed, "", host, true), expected, "{host}");
+            assert!(!direct(&allowed, "", host, false), "{host}");
+        }
+
+        let proxy = by(Outbound::strict(), "http://p", "10.0.0.0/8, wiki.example.com http://hub-user:s3cret@proxy:3128").proxy.unwrap();
+        assert_eq!(proxy.passed_over, ["10.0.0.0/8", "proxy:3128"]);
+    }
+
+    #[test]
+    fn the_first_variable_that_is_set_names_the_proxy() {
+        let named = |set: &'static [(&'static str, &'static str)]| {
+            Outbound::strict().proxied(|name| set.iter().find(|(known, _)| *known == name).map(|(_, value)| value.to_string()))
+        };
+        let all: &[(&str, &str)] = &[
+            ("all_proxy", "http://six"),
+            ("ALL_PROXY", "http://five"),
+            ("http_proxy", "http://four"),
+            ("HTTP_PROXY", "http://three:3"),
+            ("https_proxy", "https://two"),
+            ("HTTPS_PROXY", " one:1 "),
+        ];
+
+        for (count, expected) in [(6, "one:1"), (5, "two:443"), (4, "three:3"), (3, "four:80"), (2, "five:80"), (1, "six:80")] {
+            assert_eq!(format!("{:?}", named(&all[..count]).unwrap().proxy.unwrap()), expected);
+        }
+
+        // One further down does not stand in for one of no use.
+        assert!(named(&[("HTTPS_PROXY", "socks5://one:1080"), ("HTTP_PROXY", "http://two")]).unwrap_err().message.starts_with("HTTPS_PROXY: "));
+    }
+
+    #[test]
+    fn a_proxy_address_of_no_use_is_refused_without_being_repeated() {
+        for good in ["proxy", "proxy:3128", "http://proxy:3128/", "HTTP://proxy", "https://proxy.example.com", "http://[fd00::1]:3128", "http://10.0.0.1:1"] {
+            assert!(proxy_at(good).is_some(), "{good}");
+        }
+
+        for bad in [
+            "socks5://hub-user:s3cret@proxy:1080",
+            "socks4://proxy",
+            "socks://proxy",
+            "ftp://hub-user:s3cret@proxy",
+            "http://",
+            "http://hub-user:s3cret@",
+            "http://hub-user:s3cret@:3128",
+            "http://hub-user:s3cret@proxy:",
+            "http://hub-user:s3cret@proxy:0",
+            "http://hub-user:s3cret@proxy:99999",
+            "http://hub-user:s3cret@proxy:port",
+            "http://hub-user:s3cret@proxy:3128/path",
+            "http://hub-user:s3cret@proxy:3128?query",
+            "http://hub-user:s3cret%ff@proxy:3128",
+            // Not percent-encoded: a reader of addresses takes the user's name for the host.
+            "http://hub-user:s3cret/x@proxy:3128",
+            "http://hub-user:3/s3cret@proxy:3128",
+            "http://hub-user:3?s3cret@proxy:3128",
+            "http://hub-user:3#s3cret@proxy:3128",
+            "http://hub-user:s3cret @proxy:3128",
+            "hub-user:s3cret",
+            "/s3cret",
+        ] {
+            let error = Outbound::strict().proxied(|name| (name == "ALL_PROXY").then(|| bad.to_string())).unwrap_err().to_string();
+
+            assert!(error.contains("ALL_PROXY: this is not the address of an HTTP proxy"), "{bad}: {error}");
+            assert!(!error.contains("hub-user") && !error.contains("s3cret"), "{bad}: {error}");
+        }
+    }
+
+    #[test]
+    fn an_error_on_the_way_says_it_was_the_proxy_and_not_how_to_sign_in_there() {
+        let (refusing, came) = proxy(407);
+        let (listener, silent) = untouched();
+        drop(listener);
+
+        for (address, expected) in [
+            (format!("http://{SIGN_IN}@127.0.0.1:{refusing}"), "proxy server responded 407"),
+            (format!("http://{SIGN_IN}@127.0.0.1:{silent}"), "no connection to the proxy: io: Connection refused"),
+            (format!("https://{SIGN_IN}@127.0.0.1:{refusing}"), "no connection to the proxy: "),
+            (format!("http://{SIGN_IN}@no-such-host.invalid:3128"), "no connection to the proxy: "),
+        ] {
+            let outbound = by(Outbound::strict().with_lookup(names(&[])), &address, "");
+
+            for client in [agent(&outbound), unguarded(&outbound)] {
+                let error = client.get("https://jira.example.com/").call().unwrap_err();
+                assert!(error.to_string().contains(expected), "{error}");
+
+                for said in [error.to_string(), format!("{error:?}"), format!("{outbound:?}"), format!("{:?}", outbound.proxy)] {
+                    assert!(!said.contains(USER) && !said.contains("s3cret") && !said.contains("aHViLXVzZXI6"), "{said}");
+                }
+            }
+        }
+
+        assert_eq!(asked(&came)[..], ["jira.example.com:443", "jira.example.com:443"], "and each of the two once");
     }
 
     #[test]
@@ -731,12 +1282,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unguarded_agent_keeps_the_settings_it_is_given_the_proxy_among_them() {
-        let proxy = ureq::Proxy::new("http://proxy.example.com:3128").unwrap();
-        let config = ureq::Agent::config_builder().proxy(Some(proxy)).timeout_global(Some(Duration::from_secs(5))).max_redirects(0).user_agent("team-hub");
-        let agent = Outbound::strict().unguarded_agent(config);
+    fn an_agent_keeps_the_settings_it_is_given() {
+        for outbound in [Outbound::strict(), by(Outbound::strict(), "http://proxy.example.com:3128", "")] {
+            let config = || ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(5))).max_redirects(0);
 
-        assert_eq!(agent.config().proxy().map(|proxy| proxy.host().to_string()).as_deref(), Some("proxy.example.com"));
-        assert_eq!((agent.config().timeouts().global, agent.config().max_redirects()), (Some(Duration::from_secs(5)), 0));
+            for agent in [outbound.agent(config()), outbound.unguarded_agent(config())] {
+                assert_eq!((agent.config().timeouts().global, agent.config().max_redirects()), (Some(Duration::from_secs(5)), 0));
+            }
+        }
     }
 }

@@ -41,13 +41,18 @@ export function MailCard() {
 }
 
 /** What the administrator can do in Resend about mail that stands still, when the cause says it. */
-function resendAdvice({ cause }: MailTrouble): string | null {
+function resendAdvice({ cause, said }: MailTrouble): string | null {
   switch (cause) {
     case 'key':
       return t('Create a new key in Resend → API Keys, paste it below and save.');
     case 'sender':
       return t('Verify the sender’s domain in Resend → Domains, or change the sender to an address in a domain verified there.');
     case 'connection':
+      // The English words of the server of TeamHub for a proxy that is not there or lets nothing through.
+      if (said.includes('proxy')) {
+        return t('TeamHub reaches Resend through the proxy named in its variable HTTPS_PROXY, HTTP_PROXY or ALL_PROXY. Check the address, the user name and the password there, and that the proxy lets connections to Resend through. Restart TeamHub after a change.');
+      }
+
       return t('Check that the server TeamHub runs on is connected to the internet and that no firewall keeps it from reaching Resend.');
     case 'encryption':
     case 'other':

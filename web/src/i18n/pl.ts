@@ -666,6 +666,8 @@ export const pl: Record<string, string> = {
   'Create a new key in Resend → API Keys, paste it below and save.': 'Utwórz nowy klucz w Resend → API Keys, wklej go poniżej i zapisz.',
   'Verify the sender’s domain in Resend → Domains, or change the sender to an address in a domain verified there.':
     'Zweryfikuj domenę nadawcy w Resend → Domains albo zmień nadawcę na adres w domenie, która jest tam zweryfikowana.',
+  'TeamHub reaches Resend through the proxy named in its variable HTTPS_PROXY, HTTP_PROXY or ALL_PROXY. Check the address, the user name and the password there, and that the proxy lets connections to Resend through. Restart TeamHub after a change.':
+    'TeamHub łączy się z Resend przez proxy podane w zmiennej HTTPS_PROXY, HTTP_PROXY lub ALL_PROXY. Sprawdź w niej adres, nazwę użytkownika i hasło oraz to, czy proxy przepuszcza połączenia do Resend. Po zmianie uruchom TeamHub ponownie.',
   'Check that the server TeamHub runs on is connected to the internet and that no firewall keeps it from reaching Resend.':
     'Sprawdź, czy serwer, na którym działa TeamHub, ma połączenie z internetem i czy zapora nie blokuje mu dostępu do Resend.',
   'This note goes away once a mail gets through. “Send a test to me” checks it right away.':

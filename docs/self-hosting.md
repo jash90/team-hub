@@ -10,8 +10,8 @@ that start them are in [`deploy/`](../deploy).
 
 - [What you need](#what-you-need)
 - [Install](#install), [the first visit](#the-first-visit) and [mail](#mail)
-- [Settings](#settings), [a name only your network knows](#a-name-only-your-network-knows) and
-  [another proxy in front](#another-proxy-in-front)
+- [Settings](#settings), [a name only your network knows](#a-name-only-your-network-knows),
+  [another proxy in front](#another-proxy-in-front) and [a proxy on the way out](#a-proxy-on-the-way-out)
 - [Upgrade](#upgrade) and [go back to the older version](#go-back-to-the-older-version)
 - [Back up](#back-up), [restore](#restore) and [what to do again after going back](#what-to-do-again)
 - [More than one organization](#more-than-one-organization) and [a runner](#a-runner)
@@ -205,6 +205,38 @@ top of `Caddyfile`, pass on the caller's, and run `docker compose restart caddy`
 
 Never publish port 8080 of the server beside Caddy: whoever reaches it chooses the address they are
 counted under.
+
+### A proxy on the way out
+
+Where an HTTP proxy is the only way out of your network, name it in `.env`, with the hosts the server is to
+reach without it:
+
+```
+HTTPS_PROXY=http://proxy.corp.local:3128
+NO_PROXY=.corp.local
+```
+
+After `docker compose up -d` the first lines of `docker compose logs team-hub` name the proxy. Every HTTP request
+to [what the server connects to](#what-the-server-connects-to) goes through it. An SMTP server and storage nodes
+do not: the firewall has to let the server reach them directly. How to write a user name and a password, and what
+else the two variables take, is [in the README](../README.md#running-it).
+
+**What the proxy has to allow**: `CONNECT` to port 443 of those addresses, and to the port of any address of your
+own. The server asks for `CONNECT` for an `http://` address too, and some proxies allow that for port 443 alone.
+
+**What the proxy has to refuse: your internal network.** The owners of an organization enter addresses the server
+then connects to. Without a proxy the server makes sure by itself that none leads into your network. With one, it
+still refuses, before it asks the proxy, every address and every name that it sees lead there, also after a
+redirect. But the proxy looks the name up once more, so the server can no longer promise it for a name that only
+the proxy can look up, or for one that leads elsewhere a moment later. Have the proxy refuse connections to
+this server, to your internal ranges and to `169.254.169.254`, where clouds hand out their credentials.
+
+**Hosts in your own network**: the server reaches those that `TEAM_HUB_ALLOWED_PRIVATE_HOSTS` names without the
+proxy. One that is allowed there only by the range its address is in goes through the proxy, unless `NO_PROXY` has its
+name too. `NO_PROXY` alone allows nothing.
+
+Caddy, Docker itself and a runner do not read `.env` for this: each has proxy settings of its own
+([the runner's](cloud-runner.md#configuration-environment)).
 
 ## Upgrade
 
@@ -433,6 +465,8 @@ teamhub.pl. It connects only to what you or the owners of an organization set up
 
 An address in your own network is refused until `TEAM_HUB_ALLOWED_PRIVATE_HOSTS` names it, and a certificate
 your company issued itself until `TEAM_HUB_CA` names the file with its authority ([Settings](#settings)).
+With [a proxy on the way out](#a-proxy-on-the-way-out) all of it goes through the proxy, but for an SMTP server and
+a storage node.
 Beside the server, Caddy asks Let's Encrypt or ZeroSSL for the certificate, Docker fetches images from
 `ghcr.io` and Docker Hub, and a runner connects to [more](cloud-runner.md).
 
@@ -443,8 +477,8 @@ arrive, and TeamHub asks them instead: GitHub every ten minutes, Jira every five
 
 - **One server, one machine.** The database is a file (SQLite): two servers cannot share it, and it belongs
   on a local disk and not on a network share.
-- **No way out through a proxy.** The server reaches GitHub, Jira, Confluence, the AI providers, an SMTP server
-  and a storage node directly, whatever `HTTPS_PROXY` says. Where a proxy is the only way out, they do not work.
+- **Only HTTP goes out through a proxy.** The server reaches an SMTP server and a storage node directly, also with
+  [a proxy on the way out](#a-proxy-on-the-way-out). Where that proxy is the only way out, send mail through Resend.
 - **No single sign-on** yet, and [what else is missing](../README.md#what-it-does-not-do-yet).
 
 ## An instance open to strangers
