@@ -170,6 +170,9 @@ export const exact: Record<string, string> = {
   Automation: 'Automatyzacja',
   'Rules that change an issue by themselves when it is created, moves, changes or gets a comment.':
     'Reguły, które same zmieniają zadanie, gdy powstanie, zmieni status, zmieni się w nim jakieś pole albo ktoś je skomentuje.',
+  'Custom fields': 'Pola własne',
+  'Fields a project defines for its issues: text, numbers, dates and lists of options, also in searches.':
+    'Pola, które projekt definiuje dla swoich zadań: teksty, liczby, daty i listy opcji, także w wyszukiwaniu.',
   'Knowledge base': 'Baza wiedzy',
   'Spaces of Markdown pages with history and search, linked to the issues they describe.': 'Przestrzenie stron w Markdownie, z historią i wyszukiwaniem, powiązane z zadaniami, które opisują.',
 
@@ -204,6 +207,9 @@ export const exact: Record<string, string> = {
   Token: 'token',
   Version: 'wersja',
   version: 'wersja',
+  Field: 'pole',
+  'A field': 'pole',
+  'An option': 'opcja',
   Someone: 'Ktoś',
 
   // ---- access and accounts ----
@@ -804,6 +810,13 @@ export const exact: Record<string, string> = {
   running: 'trwają',
   'issue gone': 'zadanie już nie istnieje',
 
+  // ---- custom fields ----
+  'Only a field of the type select has options': 'Opcje ma tylko pole typu lista',
+  'That option does not belong to this field': 'Ta opcja nie należy do tego pola',
+  'Only an archived field can be deleted': 'Usunąć można tylko pole zarchiwizowane',
+  'The fields of the project have changed since you looked; load the page again': 'Pola projektu zmieniły się w międzyczasie; wczytaj stronę ponownie',
+  'The fields of an issue are sent as an object: a value for each key': 'Pola zadania wysyła się jako obiekt: wartość dla każdego klucza',
+
   // ---- tests (e2e), reports, timeline ----
   Test: 'test',
   '"key" is required': 'Pole "key" jest wymagane',
@@ -1282,6 +1295,26 @@ export const patterns: Record<string, string> = {
   'The workflow does not allow moving from "{from}" to "{to}"': 'Workflow nie pozwala na przejście z „{from}” do „{to}”',
   'The key {projectKey} is already taken': 'Klucz {projectKey} jest już zajęty',
   '"{name}" is still running; complete it first': 'Sprint „{name}” jeszcze trwa; najpierw go zakończ',
+
+  // ---- custom fields ----
+  'There is already a field called "{name}"': 'Istnieje już pole o nazwie „{name}”',
+  'There is already a field with the key "{given}"': 'Istnieje już pole o kluczu „{given}”',
+  'A key has lower-case letters and digits, with single dashes between them, up to {max} characters':
+    'Klucz składa się z małych liter i cyfr rozdzielonych pojedynczymi myślnikami i ma najwyżej {max} znaków',
+  'A project has at most {max} fields': 'Projekt może mieć najwyżej tyle pól: {max}',
+  'A field has at most {max} options': 'Pole może mieć najwyżej tyle opcji: {max}',
+  'The option "{name}" is there twice': 'Opcja „{name}” się powtarza',
+  'Issues have the option "{name}", so it can only be archived': 'Opcja „{name}” jest ustawiona w zadaniach, więc można ją tylko zarchiwizować',
+  'The project has no field with the key "{field}"': 'Projekt nie ma pola o kluczu „{field}”',
+  'The field "{name}" is archived': 'Pole „{name}” jest zarchiwizowane',
+  'The option "{option}" of "{name}" is archived': 'Opcja „{option}” pola „{name}” jest zarchiwizowana',
+  '"{name}" has no option "{text}"': 'Pole „{name}” nie ma opcji „{text}”',
+  '"{name}" takes a text': 'Pole „{name}” przyjmuje tekst',
+  '"{name}" takes a number': 'Pole „{name}” przyjmuje liczbę',
+  '"{name}" takes a date (YYYY-MM-DD)': 'Pole „{name}” przyjmuje datę (RRRR-MM-DD)',
+  '"{name}" takes the name of an option': 'Pole „{name}” przyjmuje nazwę opcji',
+  '"{field}" is compared with a number': 'Pole „{field}” porównuje się z liczbą',
+  'There is no option called "{text}"': 'Nie ma opcji o nazwie „{text}”',
 
   // ---- the query language ----
   'Expected an operator after "{field}"': 'Po „{field}” oczekiwano operatora',

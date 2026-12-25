@@ -669,6 +669,10 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
                  VALUES ({project}, 'Rule {tag}', 'issueCreated', '[{{\"kind\":\"unassign\"}}]', {user}, 0, {at}, {at});
              INSERT INTO automation_run (rule_id, issue_id, event_id, at, state) SELECT id, {issue}, 1, {at}, 'done' FROM automation_rule WHERE project_id = {project};
 
+             INSERT INTO fields_field (project_id, key, name, type, position) VALUES ({project}, 'severity', 'Severity', 'select', 0);
+             INSERT INTO fields_option (field_id, name, position) SELECT id, 'High', 0 FROM fields_field WHERE project_id = {project};
+             INSERT INTO fields_value (issue_id, field_id, option_id) SELECT {issue}, o.field_id, o.id FROM fields_option o JOIN fields_field f ON f.id = o.field_id WHERE f.project_id = {project};
+
              INSERT INTO e2e_run (project_id, format, status, started_at, created_at) VALUES ({project}, 'json', 'passed', {at}, {at});
              INSERT INTO e2e_test (project_id, file, title, created_at) VALUES ({project}, 'a.spec', 't', {at});
              INSERT INTO e2e_result (run_id, test_id, status) SELECT r.id, t.id, 'passed' FROM e2e_run r, e2e_test t WHERE r.project_id = {project} AND t.project_id = {project};

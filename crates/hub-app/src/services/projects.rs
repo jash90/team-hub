@@ -480,7 +480,7 @@ fn require_person(connection: &Connection, access: &ProjectAccess, user_id: Id) 
     orgs::require_member(connection, orgs::project_org(connection, access.id)?, user_id)
 }
 
-fn clean_label(name: &str, what: &str) -> ApiResult<String> {
+pub fn clean_label(name: &str, what: &str) -> ApiResult<String> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
 
     if name.is_empty() || name.chars().count() > 60 {

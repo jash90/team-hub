@@ -187,6 +187,7 @@ const ORG_SCOPED: &[(&str, &str)] = &[
     ("GET", "/api/m/timeline/projects/WEB"),
     ("GET", "/api/m/reports/projects/WEB/burndown"),
     ("GET", "/api/m/e2e/projects/WEB"),
+    ("GET", "/api/m/fields/projects/WEB/fields"),
     ("POST", "/api/issues"),
     ("POST", "/api/me/tokens"),
     ("POST", "/api/session/org"),
@@ -248,6 +249,8 @@ async fn a_session_in_no_organization_reaches_nothing_of_any() {
     let mut nina = newcomer(&scene.router, "203.0.113.2", "nina@newco.dev").await;
     let projects = scene.admin.get("/api/projects").await;
     assert!(!projects.as_array().unwrap().is_empty(), "organization 1 has the example projects");
+    // Off until its screens are there (TEAM-217), and a module that is off has no routes for anybody.
+    scene.admin.put("/api/admin/modules/fields", json!({ "enabled": true })).await;
 
     for (method, path) in ORG_SCOPED {
         let method = Method::from_bytes(method.as_bytes()).unwrap();
