@@ -185,6 +185,8 @@ type BarProps = {
   thin?: StatusCategory;
   /** Called with the new dates when a person has dragged the bar; without it the bar stays put. */
   onChange?: (start: string, due: string) => void;
+  /** Called for a tap; a swipe over the bar scrolls and calls nothing. */
+  onTap?: () => void;
 };
 
 /**
@@ -198,7 +200,7 @@ export function Bar(props: BarProps) {
   return shape && <ShapedBar {...props} settled={shape} />;
 }
 
-function ShapedBar({ name, settled, geometry, progress, thin, onChange }: BarProps & { settled: Shape }) {
+function ShapedBar({ name, settled, geometry, progress, thin, onChange, onTap }: BarProps & { settled: Shape }) {
   const [drag, setDrag] = useState<Drag | null>(null);
   const shape = dragged(settled, drag);
   const draggable = onChange !== undefined && settled.open === null;
@@ -253,6 +255,7 @@ function ShapedBar({ name, settled, geometry, progress, thin, onChange }: BarPro
         onPointerMove={(event) => drag && setDrag({ ...drag, days: daysAt(event, drag) })}
         onPointerUp={release}
         onPointerCancel={() => setDrag(null)}
+        onClick={onTap}
       >
         {progress !== undefined && progress > 0 && <span className="timeline-fill" style={{ width: `${Math.min(progress, 1) * 100}%` }} />}
         {draggable && <span className="timeline-grip timeline-grip-start" data-grip="start" />}

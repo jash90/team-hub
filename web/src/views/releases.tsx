@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import type { IssueRow } from '../bindings/IssueRow.ts';
 import type { Version } from '../bindings/Version.ts';
+import { Icon } from '../components/icon.tsx';
 import { IssueLine, canEdit } from '../components/issue-bits.tsx';
 import { Markdown } from '../components/markdown.tsx';
 import { Button, ConfirmDialog, Dialog, Empty, Field, Menu, ErrorNote, Picker, ProgressBar, SkeletonRows, SkeletonText, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
@@ -41,7 +42,7 @@ export function ReleasesView() {
   const today = new Date().toISOString().slice(0, 10);
 
   return (
-    <div className="view">
+    <div className="view releases-view">
       <header className="view-head">
         <div>
           <h1>{t('Releases')}</h1>
@@ -85,6 +86,7 @@ export function ReleasesView() {
           <section key={version.id} className="panel release">
             <header className="release-head">
               <button type="button" className="fold" onClick={() => setExpanded(expanded === version.id ? null : version.id)} aria-expanded={expanded === version.id}>
+                <Icon name={expanded === version.id ? 'chevronDown' : 'chevronRight'} />
                 <strong className="release-name">{version.name}</strong>
               </button>
               {version.released ? <Tag tone="green">{t('released')}</Tag> : late ? <Tag tone="red">{t('overdue')}</Tag> : <Tag tone="blue">{t('unreleased')}</Tag>}
