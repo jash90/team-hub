@@ -620,7 +620,7 @@ function Deliveries() {
       }
     >
       {deliveries.data?.length === 0 && <p className="muted">{t('Nothing has arrived yet.')}</p>}
-      <table className="table table-plain">
+      <table className="table table-plain people-table">
         <tbody>
           {deliveries.data?.map((delivery) => (
             <tr key={delivery.id}>
@@ -700,12 +700,12 @@ function InstallationRow({ installation, busy, onChange }: { installation: Githu
       </td>
       <td className="cell-actions">
         {installation.state === 'connected' && (
-          <>
+          <span className="person-actions">
             <Button size="sm" icon="refresh" disabled={busy} aria-label={t('Read the repositories again')} onClick={() => onChange(`/api/m/github/app/installations/${installation.id}/refresh`, 'post')} />
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => onChange(`/api/m/github/app/installations/${installation.id}`, 'delete')}>
               {t('Disconnect')}
             </Button>
-          </>
+          </span>
         )}
       </td>
     </tr>
@@ -873,7 +873,7 @@ function AppCard() {
               {data.privateKeyHint && <span className="muted"> · {t('private key {hint}', { hint: data.privateKeyHint })}</span>}
             </p>
             {data.installations.length > 0 && (
-              <table className="table table-plain">
+              <table className="table table-plain people-table">
                 <tbody>
                   {data.installations.map((installation) => (
                     <InstallationRow key={installation.id} installation={installation} busy={busy} onChange={change} />

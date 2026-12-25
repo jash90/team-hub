@@ -45,8 +45,8 @@ export function NotificationsCard() {
       title={t('E-mail notifications')}
       lead={t('The app tells you about all of this anyway; here you choose what also comes by e-mail. Mail is written in the language this browser shows.')}
     >
-      {!preferences.data.ready && <p className="muted">{t('This instance cannot send e-mail yet: an administrator sets that up in Settings → E-mail.')}</p>}
-      <p className="muted">{t('The daily summary comes at 8:00 in the time zone of the schedule, with what you have not read in the app yet.')}</p>
+      {!preferences.data.ready && <p className="muted settings-lead">{t('This instance cannot send e-mail yet: an administrator sets that up in Settings → E-mail.')}</p>}
+      <p className="muted settings-lead">{t('The daily summary comes at 8:00 in the time zone of the schedule, with what you have not read in the app yet.')}</p>
       <div className="form">
         {KINDS.map(({ kind, label, hint }) => {
           const current = kinds[kind] ?? 'now';

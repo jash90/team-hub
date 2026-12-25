@@ -96,7 +96,7 @@ export function AuditLog() {
       ) : entries.length === 0 ? (
         <Empty icon="search" title={t('Nothing recorded yet')} />
       ) : (
-        <table className="table table-plain">
+        <table className="table table-plain audit-table">
           <thead>
             <tr>
               <th>{t('When')}</th>

@@ -536,7 +536,8 @@ const shapes = {};
           const vw = document.documentElement.clientWidth;
           const wide = [...document.querySelectorAll('body *')]
             .filter((e) => {
-              if (e.closest('pre') || e.closest('dialog')) return false;
+              // Code, and on a phone the sections in the header, scroll sideways in a box of their own.
+              if (e.closest('pre') || e.closest('dialog') || e.closest('.site-nav a')) return false;
               const b = e.getBoundingClientRect();
               return b.width > 0 && (b.right > vw + 1 || b.left < -1);
             })

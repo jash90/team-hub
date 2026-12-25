@@ -102,7 +102,7 @@ export function JoinRequestsCard() {
     >
       {requests.data?.length === 0 && <p className="muted">{t('Nobody is waiting.')}</p>}
       {requests.data && requests.data.length > 0 && (
-        <table className="table table-plain">
+        <table className="table table-plain people-table">
           <tbody>
             {requests.data.map((request) => (
               <tr key={request.id}>
@@ -126,12 +126,14 @@ export function JoinRequestsCard() {
                   />
                 </td>
                 <td className="cell-actions">
-                  <Button size="sm" variant="primary" disabled={busy} onClick={() => answer(request, true)}>
-                    {t('Accept')}
-                  </Button>
-                  <Button size="sm" disabled={busy} onClick={() => answer(request, false)}>
-                    {t('Decline')}
-                  </Button>
+                  <span className="person-actions">
+                    <Button size="sm" variant="primary" disabled={busy} onClick={() => answer(request, true)}>
+                      {t('Accept')}
+                    </Button>
+                    <Button size="sm" disabled={busy} onClick={() => answer(request, false)}>
+                      {t('Decline')}
+                    </Button>
+                  </span>
                 </td>
               </tr>
             ))}

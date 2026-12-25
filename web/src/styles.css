@@ -367,6 +367,60 @@ textarea.input {
   background: #fff;
 }
 
+.message-content {
+  min-width: 0;
+  outline: none;
+}
+
+/* On a phone, upright or on its side, the dialog is as tall as the screen lets it and the two letters
+   share its room, so that a letter scrolls in its frame and nothing scrolls around it. */
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  .dialog:has(.letters) {
+    height: 100dvh;
+  }
+
+  .dialog:has(.letters) :is(.dialog-body, .message-content) {
+    display: flex;
+    flex: 1;
+  }
+
+  .letters {
+    display: grid;
+    flex: 1;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    grid-template-rows: auto;
+    grid-auto-rows: 1fr;
+  }
+
+  .letters > p {
+    grid-column: 1 / -1;
+  }
+
+  /* The language and the subject on one line leave the frame the rest. */
+  .letters > section {
+    display: grid;
+    grid-template: auto minmax(120px, 1fr) / auto minmax(0, 1fr);
+    gap: 6px 8px;
+    align-items: baseline;
+  }
+
+  .letters .settings-subhead {
+    margin: 0;
+  }
+
+  .letters strong {
+    overflow-wrap: anywhere;
+  }
+
+  /* As tall as its row and never what makes the row taller: a frame is 150 px high on its own. */
+  .letters .mail-preview {
+    grid-column: 1 / -1;
+    height: 0;
+    min-height: 100%;
+    margin: 0;
+  }
+}
+
 .without-mail {
   display: flex;
   flex-direction: column;
@@ -840,6 +894,12 @@ a.issue-key:hover {
 .storage-table .inline-form > .input {
   flex-grow: 0;
   width: 96px;
+}
+
+/* The organization's name opens its projects together with the arrow, and still reads as a name. */
+.storage-name {
+  color: var(--ink);
+  font-size: 14px;
 }
 
 /* Work under way with nothing to sketch (components/ui/feedback.tsx, `Working`): a pulsing dot
@@ -3407,10 +3467,13 @@ html:has(.lightbox) {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    column-gap: 16px;
     border-bottom: 1px solid var(--line);
   }
 
+  /* In line with the card's text above. */
   .people-table tr > td {
+    padding-inline: 0;
     border: 0;
   }
 
@@ -4015,6 +4078,16 @@ html:has(.lightbox) {
   overflow-x: auto;
 }
 
+/* The name of a field in a cell, shown where the table has no columns left to say it (below). */
+.field-name {
+  display: none;
+}
+
+td .inline-field > .input {
+  flex: none;
+  width: 96px;
+}
+
 /* On a phone-sized card the cells keep less room on their sides, so a short table still fits, and a
    field with its button stack: the field, then the button, both as wide as the card. */
 @container settings-card (max-width: 420px) {
@@ -4027,6 +4100,137 @@ html:has(.lightbox) {
   .inline-form:not(.table .inline-form) > :is(.input, .suggest-input, .button, code) {
     flex: 1 1 100%;
     max-width: none;
+  }
+
+  .inline-form:not(.table .inline-form) > .picker {
+    flex: 1 1 auto;
+    max-width: none;
+  }
+
+  /* A button beside a named field stands at the field's own line, under the name. */
+  .inline-form:not(.table .inline-form) > .field ~ .button {
+    flex: none;
+    align-self: flex-start;
+    margin-top: 20px;
+  }
+
+  .settings-card .key-row {
+    padding-inline: 0;
+  }
+
+  /* A row with values in columns becomes a block: its name on top, then each value beside the name of
+     its column, which the cell carries in `data-label`. */
+  .settings-rows thead {
+    display: none;
+  }
+
+  .settings-rows tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    padding: 10px 0;
+  }
+
+  .settings-rows tr + tr {
+    border-top: 1px solid var(--line);
+  }
+
+  .settings-rows tr > td {
+    order: 1;
+    padding: 0;
+    border: 0;
+  }
+
+  .settings-rows tr > td:first-child {
+    order: 0;
+    flex: 1 1 100%;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  /* The buttons of a row end the line of its name; with one button too, no value slips in after it. */
+  .settings-rows tr > td.cell-actions {
+    order: 0;
+    min-width: 126px;
+    margin-left: auto;
+  }
+
+  .settings-rows tr:has(> .cell-actions) > td:first-child {
+    flex-basis: calc(100% - 142px);
+  }
+
+  .settings-rows tr > td[data-label] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .settings-rows tr > td[data-label]::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 400;
+  }
+
+  /* A whole row that is one text, or another such table. */
+  .settings-rows tr > td[colspan] {
+    font-weight: 400;
+    overflow-wrap: normal;
+  }
+
+  .settings-rows .settings-rows .inline-form {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .settings-rows .settings-rows tr > td:last-child,
+  .settings-rows .inline-field {
+    flex: 1 1 100%;
+  }
+
+  .settings-rows .inline-field {
+    justify-content: space-between;
+  }
+
+  .settings-rows .field-name {
+    display: inline;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .settings-rows .inline-field > .input {
+    width: 160px;
+  }
+
+  /* The log: when and who in a small line, what happened under it. */
+  .audit-table thead {
+    display: none;
+  }
+
+  .audit-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    padding: 10px 0;
+  }
+
+  .audit-table tr + tr {
+    border-top: 1px solid var(--line);
+  }
+
+  .audit-table td {
+    padding: 0;
+    border: 0;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .audit-table td:last-child {
+    flex: 1 1 100%;
+    color: var(--ink);
+    font-size: inherit;
+    overflow-wrap: anywhere;
   }
 }
 
@@ -4618,6 +4822,10 @@ html:has(.lightbox) {
   gap: 6px;
   padding: 14px 16px;
   border-top: 1px solid var(--line);
+}
+
+.note + .key-row {
+  margin-top: 12px;
 }
 
 .key-row > p {
@@ -6084,5 +6292,19 @@ html:has(.lightbox) {
   .notification-row {
     align-items: flex-start;
     gap: 6px;
+  }
+
+  /* A finger hits the links under a form and at the bottom of a page: taller, in almost the same room. */
+  .auth-card .link-button,
+  .legal-links a,
+  .server-version .link-button {
+    margin-block: -4px;
+    padding-block: 10px;
+  }
+
+  .legal-links,
+  .server-version {
+    align-items: center;
+    row-gap: 12px;
   }
 }

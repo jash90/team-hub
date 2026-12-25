@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { api, errorMessage } from '../api.ts';
 import type { Lobby } from '../bindings/Lobby.ts';
@@ -7,7 +7,7 @@ import { DeleteAccountDialog } from '../components/delete-account.tsx';
 import { Button, ErrorNote, Field, useBusy } from '../components/ui.tsx';
 import { currentLanguage, formatSize, t } from '../i18n/index.ts';
 import { lobbyScreen } from '../signup.ts';
-import { AuthFrame, ForgotLink } from './auth.tsx';
+import { AuthForm, AuthFrame, ForgotLink } from './auth.tsx';
 
 /** How often a page waiting on a request to join asks whether an owner has answered. */
 const WAITING_POLL_MS = 30_000;
@@ -45,25 +45,19 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
     return () => window.clearInterval(timer);
   }, [waiting, onChange]);
 
-  function foundOrganization(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      // Founded instead of waiting: the requests that wait are withdrawn with it.
-      await api.post('/api/orgs', { name, withdrawRequests: waiting });
-      // The session acts in the new organization now, under a new token.
-      window.location.replace('/');
-    });
+  async function foundOrganization(): Promise<void> {
+    // Founded instead of waiting: the requests that wait are withdrawn with it.
+    await api.post('/api/orgs', { name, withdrawRequests: waiting });
+    // The session acts in the new organization now, under a new token.
+    window.location.replace('/');
   }
 
-  function askToJoin(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      await api.post('/api/org/join', { code });
-      setCode('');
-      setAsked(true);
-      setJoining(false);
-      await onChange();
-    });
+  async function askToJoin(): Promise<void> {
+    await api.post('/api/org/join', { code });
+    setCode('');
+    setAsked(true);
+    setJoining(false);
+    await onChange();
   }
 
   function sendLinkAgain(): void {
@@ -72,19 +66,11 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
     }, t('A new link is on its way to {email}', { email: lobby.user.email }));
   }
 
-  function changeAddress(event: FormEvent): void {
-    event.preventDefault();
-
-    if (!address) {
-      return;
-    }
-
-    void run(async () => {
-      await api.patch('/api/me', address);
-      setAddress(null);
-      await onChange();
-      await api.post('/api/me/confirm-address', { language: currentLanguage() });
-    }, t('A new link is on its way to {email}', { email: address.email }));
+  async function changeAddress(): Promise<void> {
+    await api.patch('/api/me', address);
+    setAddress(null);
+    await onChange();
+    await api.post('/api/me/confirm-address', { language: currentLanguage() });
   }
 
   function signOut(): void {
@@ -106,25 +92,35 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
   const room = lobby.orgQuotaBytes === undefined ? '' : ` ${t('It has {size} of room for files.', { size: formatSize(lobby.orgQuotaBytes, 2) })}`;
 
   const foundForm = (
-    <form className="form" onSubmit={foundOrganization}>
+    <AuthForm
+      run={run}
+      onSubmit={foundOrganization}
+      button={
+        <Button variant="primary" type="submit" disabled={busy || lobby.needsConfirmation}>
+          {t('Found an organization')}
+        </Button>
+      }
+    >
       <Field label={t('Found an organization')} hint={start + room}>
         <input className="input" required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} placeholder={t('Organization name')} />
       </Field>
-      <Button variant="primary" type="submit" disabled={busy || lobby.needsConfirmation}>
-        {t('Found an organization')}
-      </Button>
-    </form>
+    </AuthForm>
   );
 
   const joinForm = (
-    <form className="form" onSubmit={askToJoin}>
+    <AuthForm
+      run={run}
+      onSubmit={askToJoin}
+      button={
+        <Button type="submit" disabled={busy || lobby.needsConfirmation}>
+          {t('Ask to join')}
+        </Button>
+      }
+    >
       <Field label={t('Join with a code or link')} hint={t('Paste the code or the whole link. An owner of the organization then accepts or declines your request.')}>
         <input className="input" required value={code} onChange={(event) => setCode(event.target.value)} autoComplete="off" />
       </Field>
-      <Button type="submit" disabled={busy || lobby.needsConfirmation}>
-        {t('Ask to join')}
-      </Button>
-    </form>
+    </AuthForm>
   );
 
   return (
@@ -139,7 +135,16 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
             {t('Change the address')}
           </button>
           {address && (
-            <form className="form" onSubmit={changeAddress}>
+            <AuthForm
+              run={run}
+              onSubmit={changeAddress}
+              done={t('A new link is on its way to {email}', { email: address.email })}
+              button={
+                <Button type="submit" disabled={busy}>
+                  {t('Change the address and send the link')}
+                </Button>
+              }
+            >
               <Field label={t('E-mail')}>
                 <input className="input" type="email" required value={address.email} onChange={(event) => setAddress({ ...address, email: event.target.value })} autoComplete="email" />
               </Field>
@@ -153,10 +158,7 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
                   autoComplete="current-password"
                 />
               </Field>
-              <Button type="submit" disabled={busy}>
-                {t('Change the address and send the link')}
-              </Button>
-            </form>
+            </AuthForm>
           )}
         </div>
       )}
@@ -260,29 +262,31 @@ export function ConfirmView({ signedIn, onSignedIn }: { signedIn: User | null; o
       .catch((caught) => setState(errorMessage(caught)));
   }, [token, signedIn]);
 
-  function signIn(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      await api.post('/api/login', form);
-      setForm({ ...form, password: '' });
-      await onSignedIn();
-    });
+  async function signIn(): Promise<void> {
+    await api.post('/api/login', form);
+    setForm({ ...form, password: '' });
+    await onSignedIn();
   }
 
   if (!signedIn) {
     return (
       <AuthFrame title={t('Confirm your address')} lead={t('Sign in to confirm your address.')}>
-        <form className="form" onSubmit={signIn}>
+        <AuthForm
+          run={run}
+          onSubmit={signIn}
+          button={
+            <Button variant="primary" type="submit" disabled={busy}>
+              {t('Sign in')}
+            </Button>
+          }
+        >
           <Field label={t('E-mail')}>
             <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="username" />
           </Field>
           <Field label={t('Password')}>
             <input className="input" type="password" required value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="current-password" />
           </Field>
-          <Button variant="primary" type="submit" disabled={busy}>
-            {t('Sign in')}
-          </Button>
-        </form>
+        </AuthForm>
         <ForgotLink />
       </AuthFrame>
     );

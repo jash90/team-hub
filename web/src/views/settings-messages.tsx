@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
 import type { InstanceMessage } from '../bindings/InstanceMessage.ts';
@@ -88,6 +88,15 @@ function MessageDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
   const [preview, setPreview] = useState<MessagePreview | null>(null);
   const [message, setMessage] = useState<InstanceMessageInput>(() => ({ key: newKey(), audience: 'accounts', subjectPl: '', bodyPl: '', subjectEn: '', bodyEn: '' }));
 
+  const content = useRef<HTMLDivElement>(null);
+
+  // A button disabled while it works drops the focus out of the dialog: it comes back to what the dialog shows.
+  useEffect(() => {
+    if (!busy && document.activeElement === document.body) {
+      content.current?.focus({ preventScroll: true });
+    }
+  }, [busy]);
+
   function look(event: FormEvent): void {
     event.preventDefault();
     void run(async () => setPreview(await api.post<MessagePreview>('/api/admin/messages/preview', message)));
@@ -126,7 +135,9 @@ function MessageDialog({ onClose, onDone }: { onClose: () => void; onDone: () =>
         )
       }
     >
-      {preview ? <Letters preview={preview} /> : <MessageForm message={message} onChange={setMessage} onSubmit={look} />}
+      <div className="message-content" ref={content} tabIndex={-1}>
+        {preview ? <Letters preview={preview} /> : <MessageForm message={message} onChange={setMessage} onSubmit={look} />}
+      </div>
     </Dialog>
   );
 }
@@ -181,7 +192,7 @@ function MessageForm({ message, onChange, onSubmit }: { message: InstanceMessage
 /** The mail in both languages as the server composed it, and how many accounts get it. */
 export function Letters({ preview: { recipients, letters } }: { preview: MessagePreview }) {
   return (
-    <div className="form">
+    <div className="form letters">
       <p>
         {t('It goes to {accounts}, one after another in the background. What was sent cannot be taken back.', { accounts: countOf(recipients, 'account', 'accounts') })}
       </p>

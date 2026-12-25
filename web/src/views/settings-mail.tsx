@@ -325,7 +325,7 @@ function MailSettingsForm({ settings, reload }: { settings: MailSettings; reload
       {settings.suppressed.length > 0 && (
         <>
           <h3 className="settings-subhead">{t('Addresses that get no notification mail')}</h3>
-          <table className="table table-plain">
+          <table className="table table-plain people-table">
             <tbody>
               {settings.suppressed.map((stopped) => (
                 <tr key={stopped.email}>
@@ -334,7 +334,7 @@ function MailSettingsForm({ settings, reload }: { settings: MailSettings; reload
                     {stopped.reason === 'complained' ? t('Reported as spam') : t('Bounced')}
                   </td>
                   <td className="muted">{formatDate(stopped.at)}</td>
-                  <td>
+                  <td className="cell-actions">
                     <Button
                       disabled={busy}
                       onClick={() =>

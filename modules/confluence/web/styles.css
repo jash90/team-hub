@@ -114,7 +114,20 @@
 }
 
 .confluence-two-way {
+  align-items: flex-start;
   margin: 0 0 8px;
+}
+
+.confluence-two-way input {
+  flex: none;
+  margin-top: 3px;
+}
+
+/* Phones: the state of the last import goes under the space's name, not to the end of a line of its own. */
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  .confluence-import-head .filter-spacer {
+    display: none;
+  }
 }
 
 /* The New space dialog's way from Confluence (TEAM-65). */

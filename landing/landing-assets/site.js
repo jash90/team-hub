@@ -91,7 +91,8 @@
       picture.src = (dark.matches && link.dataset.dark) || link.href;
       caption.textContent = text ? text.textContent.replace(/\s+/g, ' ').trim() : '';
       count.textContent = current + 1 + words.of + links.length;
-      setActual(false);
+      // On a phone a whole picture is too small to read: it opens at its full size, scrolled by hand.
+      setActual(window.innerWidth < 600);
     };
 
     links.forEach(function (link, index) {

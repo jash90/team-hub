@@ -82,7 +82,7 @@ function OwnProjectsStorage() {
       {!data && !storage.error && <SkeletonRows rows={2} />}
       {data && (
         <TableScroll label={t('Projects')}>
-          <table className="table table-plain storage-table">
+          <table className="table table-plain storage-table settings-rows">
             <thead>
               <tr>
                 <th>{t('Project')}</th>
@@ -98,12 +98,12 @@ function OwnProjectsStorage() {
                   <td>
                     {project.key} <span className="muted">{project.name}</span>
                   </td>
-                  <td>
+                  <td data-label={project.quotaBytes === null ? t('Used') : undefined}>
                     <ProjectUsage project={project} />
                   </td>
-                  <td>{project.quotaBytes === null ? t('The organization’s') : formatSize(project.quotaBytes, 2)}</td>
-                  <td>{formatSize(project.maxFileBytes ?? data.defaults.maxFileBytes)}</td>
-                  <td>{formatSize(project.maxRunBytes ?? data.defaults.maxRunBytes)}</td>
+                  <td data-label={t('Quota')}>{project.quotaBytes === null ? t('The organization’s') : formatSize(project.quotaBytes, 2)}</td>
+                  <td data-label={t('Limit per file')}>{formatSize(project.maxFileBytes ?? data.defaults.maxFileBytes)}</td>
+                  <td data-label={t('Limit per run')}>{formatSize(project.maxRunBytes ?? data.defaults.maxRunBytes)}</td>
                 </tr>
               ))}
             </tbody>
@@ -197,7 +197,7 @@ export function InstanceStorageCard({ columns = [] }: { columns?: StorageColumn[
           {!data.takesFiles && <p className="storage-full">{t('The disk has less free than the room kept for the database: no uploads are taken.')}</p>}
           <DatabaseCopiesNote copies={data.copies} />
           {projects && <StorageDefaultsForm />}
-          <table className="table table-plain storage-table">
+          <table className="table table-plain storage-table settings-rows">
             <thead>
               <tr>
                 <th>{t('Organization')}</th>
@@ -247,18 +247,20 @@ function QuotaRow({ storage, projects, columns, onSaved }: { storage: OrgStorage
     <>
       <tr>
         <td>
-          {projects && (
+          {projects ? (
             <button type="button" className="link-button" aria-expanded={open} onClick={() => setOpen(!open)}>
-              {open ? '▾' : '▸'} <span className="visually-hidden">{t('Projects')}</span>
+              {open ? '▾' : '▸'} <span className="visually-hidden">{t('Projects')}</span> <span className="storage-name">{storage.name}</span>
             </button>
+          ) : (
+            storage.name
           )}{' '}
-          {storage.name} {storage.customQuota ? <Tag tone="blue">{t('Own quota')}</Tag> : null}{' '}
+          {storage.customQuota ? <Tag tone="blue">{t('Own quota')}</Tag> : null}{' '}
           {storage.deleteAfter ? <Tag tone="red">{t('Deleted after {date}', { date: formatDateTime(storage.deleteAfter) })}</Tag> : null}
         </td>
         <td>
           <Usage storage={storage} />
         </td>
-        <td>
+        <td data-label={t('Quota (GB)')}>
           <form className="inline-form" onSubmit={submit}>
             <input className="input" inputMode="decimal" aria-label={t('Quota (GB)')} value={text} onChange={(event) => setText(event.target.value)} />
             <Button type="submit" disabled={busy || !changesQuota(storage, bytes)}>
@@ -272,7 +274,7 @@ function QuotaRow({ storage, projects, columns, onSaved }: { storage: OrgStorage
           </form>
         </td>
         {columns.map((column, index) => (
-          <td key={index}>
+          <td key={index} data-label={column.label()}>
             <column.Cell orgId={storage.orgId} />
           </td>
         ))}
@@ -369,7 +371,7 @@ function OrgProjectsStorage({ orgId }: { orgId: number }) {
   }
 
   return (
-    <table className="table table-plain storage-table">
+    <table className="table table-plain storage-table settings-rows">
       <thead>
         <tr>
           <th>{t('Project')}</th>
@@ -418,30 +420,39 @@ function ProjectLimitsRow({ orgId, project, defaults, onSaved }: { orgId: number
       <td>
         {project.key} <span className="muted">{project.name}</span>
       </td>
-      <td>
+      <td data-label={project.quotaBytes === null ? t('Used') : undefined}>
         <ProjectUsage project={project} />
       </td>
       <td>
         <form className="inline-form" onSubmit={submit}>
-          <input className="input" inputMode="decimal" aria-label={t('Quota (GB)')} title={t('Quota (GB)')} placeholder={t('The organization’s')} value={quota} onChange={(event) => setQuota(event.target.value)} />
-          <input
-            className="input"
-            inputMode="decimal"
-            aria-label={t('Limit per file (MB)')}
-            title={t('Limit per file (MB)')}
-            placeholder={bytesToMb(defaults.maxFileBytes)}
-            value={file}
-            onChange={(event) => setFile(event.target.value)}
-          />
-          <input
-            className="input"
-            inputMode="decimal"
-            aria-label={t('Limit per run (MB)')}
-            title={t('Limit per run (MB)')}
-            placeholder={bytesToMb(defaults.maxRunBytes)}
-            value={perRun}
-            onChange={(event) => setPerRun(event.target.value)}
-          />
+          <label className="inline-field">
+            <span className="field-name">{t('Quota (GB)')}</span>
+            <input className="input" inputMode="decimal" aria-label={t('Quota (GB)')} title={t('Quota (GB)')} placeholder={t('The organization’s')} value={quota} onChange={(event) => setQuota(event.target.value)} />
+          </label>
+          <label className="inline-field">
+            <span className="field-name">{t('Limit per file (MB)')}</span>
+            <input
+              className="input"
+              inputMode="decimal"
+              aria-label={t('Limit per file (MB)')}
+              title={t('Limit per file (MB)')}
+              placeholder={bytesToMb(defaults.maxFileBytes)}
+              value={file}
+              onChange={(event) => setFile(event.target.value)}
+            />
+          </label>
+          <label className="inline-field">
+            <span className="field-name">{t('Limit per run (MB)')}</span>
+            <input
+              className="input"
+              inputMode="decimal"
+              aria-label={t('Limit per run (MB)')}
+              title={t('Limit per run (MB)')}
+              placeholder={bytesToMb(defaults.maxRunBytes)}
+              value={perRun}
+              onChange={(event) => setPerRun(event.target.value)}
+            />
+          </label>
           <Button type="submit" disabled={busy || !valid || !changed}>
             {t('Save')}
           </Button>

@@ -144,8 +144,8 @@ function ToastBox({ item }: { item: Toast }) {
   );
 }
 
-/** Runs something that talks to the server; a failure becomes a toast instead of an unhandled rejection. */
-export async function attempt<T>(work: () => Promise<T>, done?: string): Promise<T | undefined> {
+/** Runs something that talks to the server; a failure becomes a toast, or goes to `failed`, instead of an unhandled rejection. */
+export async function attempt<T>(work: () => Promise<T>, done?: string, failed: (message: string) => void = (message) => toast(message, 'error')): Promise<T | undefined> {
   try {
     const result = await work();
 
@@ -155,20 +155,20 @@ export async function attempt<T>(work: () => Promise<T>, done?: string): Promise
 
     return result;
   } catch (error) {
-    toast(errorMessage(error), 'error');
+    failed(errorMessage(error));
 
     return undefined;
   }
 }
 
 /** `[busy, run]`: `run` wraps `attempt` and tells whether it is still going. */
-export function useBusy(): [boolean, <T>(work: () => Promise<T>, done?: string) => Promise<T | undefined>] {
+export function useBusy(): [boolean, typeof attempt] {
   const [busy, setBusy] = useState(false);
-  const run = useCallback(async <T,>(work: () => Promise<T>, done?: string) => {
+  const run = useCallback(async <T,>(work: () => Promise<T>, done?: string, failed?: (message: string) => void) => {
     setBusy(true);
 
     try {
-      return await attempt(work, done);
+      return await attempt(work, done, failed);
     } finally {
       setBusy(false);
     }

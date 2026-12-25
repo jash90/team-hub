@@ -27,7 +27,7 @@ export function ConnectedAppsCard() {
           </Button>
         </div>
       )}
-      <table className="table table-plain">
+      <table className="table table-plain settings-rows">
         <tbody>
           {apps.data?.map((app) => (
             <tr key={app.id}>
@@ -57,7 +57,9 @@ export function ConnectedAppsCard() {
           ))}
           {apps.data?.length === 0 && (
             <tr>
-              <td className="muted">{t('No apps connected yet.')}</td>
+              <td colSpan={4} className="muted">
+                {t('No apps connected yet.')}
+              </td>
             </tr>
           )}
         </tbody>
