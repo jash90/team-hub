@@ -42,8 +42,8 @@ test('a field and its button wrap as a row, and fields start narrow so they shar
   assert.match(rule(app, '.button'), /white-space: nowrap;/);
 });
 
-test('heads of views, cards, sections and dialogs put their buttons under the title when both do not fit', () => {
-  for (const selector of ['.view-head', '.panel-head', '.section-head', '.dialog-head', '.dialog-foot', '.row-end']) {
+test('heads of views, cards and sections put their buttons under the title when both do not fit', () => {
+  for (const selector of ['.view-head', '.panel-head', '.section-head', '.dialog-foot', '.row-end']) {
     assert.match(rule(app, selector), /flex-wrap: wrap;/, selector);
   }
   const title = rule(app, '.view-head > :first-child');

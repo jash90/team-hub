@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { errorMessage } from '../../api.ts';
 import { t } from '../../i18n/index.ts';
 import { Icon } from '../icon.tsx';
+import { noticeLift, whileMoving } from './place.ts';
 
 /** A way back from what the toast reports, e.g. "Undo". */
 type ToastAction = { label: string; run: () => void };
@@ -56,7 +57,11 @@ export function StandingToast({ text, action, onClose }: { text: string; action?
   return null;
 }
 
+/** The buttons a notice on a phone must leave free; the last of them is of the dialog on top. */
+const BUTTONS = '.selection-bar, .dialog-body .button-primary, .dialog-foot';
+
 export function Toaster() {
+  const box = useRef<HTMLDivElement>(null);
   const items = useSyncExternalStore(
     (listener) => {
       toastListeners.add(listener);
@@ -67,9 +72,36 @@ export function Toaster() {
   );
 
   const standing = items.filter((item) => item.onClose);
+  const shown = items.length > 0;
+
+  // On a phone a notice is as wide as the screen, and `--lift` keeps it over the buttons at the bottom.
+  useLayoutEffect(() => {
+    const own = box.current;
+
+    if (!shown || !own) {
+      return undefined;
+    }
+
+    const place = () => {
+      const buttons = Array.from(document.querySelectorAll(BUTTONS)).at(-1)?.getBoundingClientRect();
+      own.style.setProperty('--lift', `${noticeLift(buttons, own.offsetHeight, window.innerHeight)}px`);
+    };
+
+    place();
+
+    // A dialog may open, close or grow while the notice is there.
+    const observer = new MutationObserver(place);
+    observer.observe(document.body, { childList: true, subtree: true });
+    const stop = whileMoving(own, place);
+
+    return () => {
+      observer.disconnect();
+      stop();
+    };
+  }, [shown]);
 
   return (
-    <div className="toaster">
+    <div className="toaster" ref={box}>
       <div className="toaster-standing" role="status" aria-live="polite">
         {standing.map((item) => (
           <ToastBox key={item.id} item={item} />
