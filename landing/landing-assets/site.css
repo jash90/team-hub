@@ -1167,8 +1167,52 @@ pre .c {
     margin-top: 3.5rem;
   }
 
+  /* The sections in a line that scrolls sideways; it stays at the top while the rest of the header goes. */
+  html {
+    scroll-padding-top: 4rem;
+  }
+
+  .site-header {
+    position: sticky;
+    top: -4rem;
+    z-index: 5;
+    background: var(--paper);
+  }
+
+  .site-header .wrap {
+    flex-wrap: wrap;
+    gap: 0 0.75rem;
+  }
+
+  .site-header .brand,
+  .site-tools {
+    min-height: 4rem;
+  }
+
   .site-nav {
-    display: none;
+    order: 1;
+    flex: 0 0 calc(100% + 2 * var(--gutter));
+    flex-wrap: nowrap;
+    gap: 0;
+    margin-inline: calc(-1 * var(--gutter));
+    padding-inline: calc(var(--gutter) - 0.75rem);
+    overflow-x: auto;
+    white-space: nowrap;
+    scrollbar-width: none;
+  }
+
+  .site-nav a {
+    padding: 0.6rem 0.75rem;
+  }
+
+  /* Links a finger can hit, in the footer's own rhythm. */
+  .site-footer ul {
+    row-gap: 0;
+  }
+
+  .site-footer li a {
+    display: inline-block;
+    padding-block: 0.225rem;
   }
 
   .site-tools {

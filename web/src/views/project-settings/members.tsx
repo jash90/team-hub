@@ -28,7 +28,7 @@ export function Members({ project }: { project: Project }) {
       title={t('Members')}
       lead={project.isPrivate ? t('Only these people can see this project.') : t('Everyone signed in can work in this project. Listing someone here changes what they may do: viewers only read, administrators configure.')}
     >
-      <table className="table table-plain">
+      <table className="table table-plain people-table">
         <tbody>
           {project.members.map((member) => {
             const person = userById(member.userId);

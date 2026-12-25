@@ -36,7 +36,7 @@ export function Workflow({ project }: { project: Project }) {
   return (
     <>
       <Card title={t('Statuses')} lead={t('The columns of the board, in this order. The category decides what counts as started and as finished.')}>
-        <table className="table table-plain">
+        <table className="table table-plain settings-rows">
           <thead>
             <tr>
               <th>{t('Status')}</th>
@@ -56,10 +56,10 @@ export function Workflow({ project }: { project: Project }) {
                 <td>
                   <Picker value={status.category} options={CATEGORIES.map((value) => ({ value, label: categoryLabel(value) }))} onChange={(next) => void change(() => api.patch(`${base}/statuses/${status.id}`, { category: next }))} />
                 </td>
-                <td>
+                <td data-label={t('On the board')}>
                   <input type="checkbox" checked={status.onBoard} aria-label={t('On the board')} onChange={(event) => void change(() => api.patch(`${base}/statuses/${status.id}`, { onBoard: event.target.checked }))} />
                 </td>
-                <td>
+                <td data-label={t('WIP limit')}>
                   <input
                     className="input input-number"
                     inputMode="numeric"
@@ -74,7 +74,7 @@ export function Workflow({ project }: { project: Project }) {
                     }}
                   />
                 </td>
-                <td>
+                <td data-label={status.category === 'in_progress' ? t('Review after merge') : undefined}>
                   {status.category === 'in_progress' && (
                     <input
                       type="checkbox"

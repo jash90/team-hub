@@ -1,10 +1,10 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { ApiError, api, errorMessage } from '../api.ts';
 import type { InvitationOffer } from '../bindings/InvitationOffer.ts';
 import type { User } from '../bindings/User.ts';
 import { AcceptTerms, LegalLinks } from '../components/legal.tsx';
-import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, SkeletonText, toast, useBusy } from '../components/ui.tsx';
+import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, SkeletonText, toast, useBusy, type attempt } from '../components/ui.tsx';
 import { currentLanguage, setLanguage, t } from '../i18n/index.ts';
 import { navigate } from '../router.tsx';
 import { invitationStep, registration, signedOutJoin, signUpStep, type Intent } from '../signup.ts';
@@ -29,6 +29,40 @@ export function AuthFrame({ title, lead, children }: { title: string; lead: stri
         <LegalLinks />
       </div>
     </div>
+  );
+}
+
+/** A form of the pages outside the application. What went wrong stays above its button until the next try, where a toast is gone in seconds. */
+export function AuthForm({
+  run,
+  onSubmit,
+  done,
+  button,
+  children,
+}: {
+  /** The page's own `run` of `useBusy`. */
+  run: typeof attempt;
+  onSubmit: () => Promise<void>;
+  done?: string;
+  button: ReactNode;
+  children: ReactNode;
+}) {
+  const form = useRef<HTMLFormElement>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+
+  function submit(event: FormEvent): void {
+    event.preventDefault();
+    setFailure(null);
+    // A form that closed halfway through has no place for it any more.
+    void run(onSubmit, done, (message) => (form.current ? setFailure(message) : toast(message, 'error')));
+  }
+
+  return (
+    <form className="form" onSubmit={submit} ref={form}>
+      {children}
+      {failure && <ErrorNote message={failure} />}
+      {button}
+    </form>
   );
 }
 
@@ -79,18 +113,23 @@ export function SetupView({ onDone, tokenRequired, landingShown }: { onDone: () 
   const [form, setForm] = useState({ name: '', email: '', password: '', organization: '', openToOthers: null as boolean | null, demo: true, setupToken: '' });
   const [busy, run] = useBusy();
 
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      // The example data is written in the language the form is read in.
-      await api.post('/api/setup', form.demo ? { ...form, demoLanguage: currentLanguage() } : form);
-      await onDone();
-    });
+  async function submit(): Promise<void> {
+    // The example data is written in the language the form is read in.
+    await api.post('/api/setup', form.demo ? { ...form, demoLanguage: currentLanguage() } : form);
+    await onDone();
   }
 
   return (
     <AuthFrame title={t('Set up TeamHub')} lead={t('Create the first account. It becomes the administrator of this instance.')}>
-      <form className="form" onSubmit={submit}>
+      <AuthForm
+        run={run}
+        onSubmit={submit}
+        button={
+          <Button variant="primary" type="submit" disabled={busy}>
+            {busy ? t('Setting up…') : t('Create account')}
+          </Button>
+        }
+      >
         <Field label={t('Your name')}>
           <input className="input" required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} autoComplete="name" />
         </Field>
@@ -113,10 +152,7 @@ export function SetupView({ onDone, tokenRequired, landingShown }: { onDone: () 
           <input type="checkbox" checked={form.demo} onChange={(event) => setForm({ ...form, demo: event.target.checked })} />
           <span>{t('Start with example projects, a team and a few weeks of history')}</span>
         </label>
-        <Button variant="primary" type="submit" disabled={busy}>
-          {busy ? t('Setting up…') : t('Create account')}
-        </Button>
-      </form>
+      </AuthForm>
     </AuthFrame>
   );
 }
@@ -143,12 +179,9 @@ export function ForgotView({ mailReady }: { mailReady: boolean }) {
   const [mailedTo, setMailedTo] = useState<string | null>(null);
   const [busy, run] = useBusy();
 
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      await api.post('/api/password-reset', { email, language: currentLanguage() });
-      setMailedTo(email.trim());
-    });
+  async function submit(): Promise<void> {
+    await api.post('/api/password-reset', { email, language: currentLanguage() });
+    setMailedTo(email.trim());
   }
 
   // Loads the page anew: whoever is signed in goes on to the start page from there.
@@ -189,14 +222,19 @@ export function ForgotView({ mailReady }: { mailReady: boolean }) {
 
   return (
     <AuthFrame title={t('Set a new password')} lead={t('Type the e-mail address of your account. We mail you a link that sets a new password.')}>
-      <form className="form" onSubmit={submit}>
+      <AuthForm
+        run={run}
+        onSubmit={submit}
+        button={
+          <Button variant="primary" type="submit" disabled={busy}>
+            {t('Mail me the link')}
+          </Button>
+        }
+      >
         <Field label={t('E-mail')}>
           <input className="input" type="email" autoFocus required value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="username" />
         </Field>
-        <Button variant="primary" type="submit" disabled={busy}>
-          {t('Mail me the link')}
-        </Button>
-      </form>
+      </AuthForm>
       {signIn}
     </AuthFrame>
   );
@@ -206,27 +244,29 @@ export function LoginView({ onDone, registrationOpen = false }: { onDone: () => 
   const [form, setForm] = useState({ email: '', password: '' });
   const [busy, run] = useBusy();
 
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      await api.post('/api/login', form);
-      await onDone();
-    });
+  async function submit(): Promise<void> {
+    await api.post('/api/login', form);
+    await onDone();
   }
 
   return (
     <AuthFrame title={t('Sign in')} lead={t('Use the e-mail address and password of your account.')}>
-      <form className="form" onSubmit={submit}>
+      <AuthForm
+        run={run}
+        onSubmit={submit}
+        button={
+          <Button variant="primary" type="submit" disabled={busy}>
+            {t('Sign in')}
+          </Button>
+        }
+      >
         <Field label={t('E-mail')}>
           <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="username" />
         </Field>
         <Field label={t('Password')}>
           <input className="input" type="password" required value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="current-password" />
         </Field>
-        <Button variant="primary" type="submit" disabled={busy}>
-          {t('Sign in')}
-        </Button>
-      </form>
+      </AuthForm>
       <ForgotLink />
       {registrationOpen && (
         <p className="auth-switch muted">
@@ -271,26 +311,23 @@ export function RegisterView({
   const [busy, run] = useBusy();
   const step = signUpStep(open, intent);
 
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      const sent = registration(form, intent ?? 'found', code || typedCode, currentLanguage(), accepted);
-      const answer = await api.post<{ confirmationSent?: boolean }>('/api/register', sent);
+  async function submit(): Promise<void> {
+    const sent = registration(form, intent ?? 'found', code || typedCode, currentLanguage(), accepted);
+    const answer = await api.post<{ confirmationSent?: boolean }>('/api/register', sent);
 
-      if (answer.confirmationSent) {
-        setMailedTo(form.email.trim());
-        setForm({ ...form, password: '' });
+    if (answer.confirmationSent) {
+      setMailedTo(form.email.trim());
+      setForm({ ...form, password: '' });
 
-        return;
-      }
+      return;
+    }
 
-      // The request went out with the account; nothing tells whether the code is anybody's.
-      if (sent.joinCode && !code) {
-        toast(t('If the code is right, the owners of its organization get your request. You hear from them when one of them answers; until then the request gives you no access.'));
-      }
+    // The request went out with the account; nothing tells whether the code is anybody's.
+    if (sent.joinCode && !code) {
+      toast(t('If the code is right, the owners of its organization get your request. You hear from them when one of them answers; until then the request gives you no access.'));
+    }
 
-      await onDone();
-    });
+    await onDone();
   }
 
   if (step === 'closed') {
@@ -352,7 +389,15 @@ export function RegisterView({
 
   return (
     <AuthFrame title={intent === 'found' ? t('Found an organization') : t('Join an organization')} lead={lead}>
-      <form className="form" onSubmit={submit}>
+      <AuthForm
+        run={run}
+        onSubmit={submit}
+        button={
+          <Button variant="primary" type="submit" disabled={busy}>
+            {busy ? t('Creating the account…') : t('Create account')}
+          </Button>
+        }
+      >
         <Field label={t('Your name')}>
           <input className="input" autoFocus required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} autoComplete="name" />
         </Field>
@@ -368,10 +413,7 @@ export function RegisterView({
           </Field>
         )}
         <AcceptTerms accepted={accepted} onChange={setAccepted} />
-        <Button variant="primary" type="submit" disabled={busy}>
-          {busy ? t('Creating the account…') : t('Create account')}
-        </Button>
-      </form>
+      </AuthForm>
       {!code && (
         <button type="button" className="link-button" onClick={() => setIntent(null)}>
           {t('Choose another way')}
@@ -413,23 +455,17 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
       .catch((caught) => setFailure(errorMessage(caught)));
   }, [token, signedIn?.id]);
 
-  function signIn(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      await api.post('/api/login', { email: offer?.email ?? '', password });
-      setPassword('');
-      // The page stays here, with the session's token, and the offer is asked for again.
-      await onSignedIn();
-    });
+  async function signIn(): Promise<void> {
+    await api.post('/api/login', { email: offer?.email ?? '', password });
+    setPassword('');
+    // The page stays here, with the session's token, and the offer is asked for again.
+    await onSignedIn();
   }
 
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      await api.post('/api/invitations/accept', { token, password, ...(accepted && { acceptTerms: true }) });
-      // Everything on the page belonged to whoever was signed in before.
-      window.location.replace('/');
-    });
+  async function submit(): Promise<void> {
+    await api.post('/api/invitations/accept', { token, password, ...(accepted && { acceptTerms: true }) });
+    // Everything on the page belonged to whoever was signed in before.
+    window.location.replace('/');
   }
 
   if (failure) {
@@ -522,17 +558,22 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
                 : t('Sign in with {email} to accept. Your password stays as it is.', { email: offer.email })}
             </p>
             {!signedIn && (
-              <form className="form" onSubmit={signIn}>
+              <AuthForm
+                run={run}
+                onSubmit={signIn}
+                button={
+                  <Button variant="primary" type="submit" disabled={busy}>
+                    {t('Sign in')}
+                  </Button>
+                }
+              >
                 <Field label={t('E-mail')}>
                   <input className="input" type="email" readOnly value={offer.email} autoComplete="username" />
                 </Field>
                 <Field label={t('Password')}>
                   <input className="input" type="password" autoFocus required value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" />
                 </Field>
-                <Button variant="primary" type="submit" disabled={busy}>
-                  {t('Sign in')}
-                </Button>
-              </form>
+              </AuthForm>
             )}
             {!signedIn && <ForgotLink />}
             {another}
@@ -560,7 +601,15 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
             : t('You are signed in as {name}. Setting the password signs you in to the invited account instead.', { name: signedIn.name })}
         </p>
       )}
-      <form className="form" onSubmit={submit}>
+      <AuthForm
+        run={run}
+        onSubmit={submit}
+        button={
+          <Button variant="primary" type="submit" disabled={busy}>
+            {reset ? t('Set a new password') : t('Set a password and come in')}
+          </Button>
+        }
+      >
         <Field label={t('E-mail')}>
           <input className="input" type="email" readOnly value={offer.email} autoComplete="username" />
         </Field>
@@ -568,10 +617,7 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
           <input className="input" type="password" autoFocus required minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" />
         </Field>
         {offer.asksTerms && <AcceptTerms accepted={accepted} onChange={setAccepted} />}
-        <Button variant="primary" type="submit" disabled={busy}>
-          {reset ? t('Set a new password') : t('Set a password and come in')}
-        </Button>
-      </form>
+      </AuthForm>
       {another}
     </AuthFrame>
   );
@@ -633,14 +679,11 @@ export function JoinView({
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [busy, run] = useBusy();
 
-  function signIn(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      await api.post('/api/login', form);
-      setForm({ ...form, password: '' });
-      // The page stays here, now with a session to ask with.
-      await onSignedIn();
-    });
+  async function signIn(): Promise<void> {
+    await api.post('/api/login', form);
+    setForm({ ...form, password: '' });
+    // The page stays here, now with a session to ask with.
+    await onSignedIn();
   }
 
   if (!code) {
@@ -698,17 +741,22 @@ export function JoinView({
     return (
       <AuthFrame title={t('Join an organization')} lead={t('Sign in to ask to join. An owner of the organization then accepts or declines your request.')}>
         {!registrationOpen && <p className="note">{t('This instance does not take new accounts. Without one, ask an owner of the organization for an invitation.')}</p>}
-        <form className="form" onSubmit={signIn}>
+        <AuthForm
+          run={run}
+          onSubmit={signIn}
+          button={
+            <Button variant="primary" type="submit" disabled={busy}>
+              {t('Sign in')}
+            </Button>
+          }
+        >
           <Field label={t('E-mail')}>
             <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="username" />
           </Field>
           <Field label={t('Password')}>
             <input className="input" type="password" required value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="current-password" />
           </Field>
-          <Button variant="primary" type="submit" disabled={busy}>
-            {t('Sign in')}
-          </Button>
-        </form>
+        </AuthForm>
         <ForgotLink />
         {registrationOpen && (
           <p className="auth-switch muted">

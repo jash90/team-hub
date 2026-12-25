@@ -170,7 +170,7 @@ export function ConnectionView({
           </div>
         )}
         {data.state === 'choosing' && (
-          <table className="table table-plain">
+          <table className="table table-plain people-table">
             <tbody>
               {data.sites.map((site) => (
                 <tr key={site.cloudId}>
