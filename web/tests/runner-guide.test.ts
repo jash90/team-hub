@@ -2,7 +2,7 @@
 // and that a shared runner is said to work on people's own model keys only when it takes agent runs
 // (`src/runner-guide.ts`, `src/views/runner-guide.tsx`, `src/views/runners.tsx`).
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createElement as h } from 'react';
 
@@ -15,7 +15,7 @@ Object.assign((globalThis as unknown as { window: object }).window, {
   location: { hash: '', pathname: '/runners', search: '' },
 });
 
-const { BUILD_COMMAND, RUN_COMMAND, containerSettings, guideFor, sharesAgentRuns } = await import('../src/runner-guide.ts');
+const { RUN_COMMAND, containerSettings, guideFor, sharesAgentRuns } = await import('../src/runner-guide.ts');
 const { RunnerGuide } = await import('../src/views/runner-guide.tsx');
 const { RunnerCard } = await import('../src/views/runners.tsx');
 const { SessionProvider } = await import('../src/session.tsx');
@@ -64,11 +64,13 @@ test('the file is one Docker reads as it is written: a name and a value a line, 
   }
 });
 
-test('the commands build the runner’s image and start it, as its README says', () => {
+test('the command starts the published image of the runner, as its README says', () => {
   const readme = readFileSync(new URL('../../apps/runner/README.md', import.meta.url), 'utf8');
+  const release = readFileSync(new URL('../../.github/workflows/server-release.yml', import.meta.url), 'utf8');
+  const image = RUN_COMMAND.split(' ').at(-1);
 
-  assert.ok(existsSync(new URL('../../apps/runner/Dockerfile', import.meta.url)));
-  assert.ok(readme.includes(BUILD_COMMAND) && readme.includes(RUN_COMMAND));
+  assert.ok(release.includes(`  RUNNER_IMAGE: ${image}\n`));
+  assert.ok(readme.includes(RUN_COMMAND) && guide('member').includes(RUN_COMMAND));
   assert.ok(containerSettings('owner', 'https://hub.example.com').split('\n').every((line) => readme.includes(`   ${line}\n`)));
 });
 

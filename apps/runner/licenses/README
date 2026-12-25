@@ -1,0 +1,30 @@
+What the cloud runner's image contains besides TeamHub, and where its licences are in the image.
+
+TeamHub (/app/hub-runner, /app/sidecar/src): MIT, /app/licenses/team-hub/LICENSE. The Rust
+packages built into hub-runner, with their versions, are in Cargo.lock of the commit that the
+image's label org.opencontainers.image.revision names; each names its licence on https://crates.io.
+
+@openai/codex 0.175.0, the Codex CLI (/usr/local/lib/node_modules/@openai/codex): Apache-2.0,
+/app/licenses/codex/LICENSE and /app/licenses/codex/NOTICE, both from the tag rust-v0.175.0 of
+https://github.com/openai/codex: the npm package carries neither. The programs it brings along:
+  - ripgrep (codex-path/rg): MIT or the Unlicense, https://github.com/BurntSushi/ripgrep
+  - bubblewrap (codex-resources/bwrap): LGPL-2.0-or-later, the text is
+    /usr/share/common-licenses/LGPL-2, the source https://github.com/containers/bubblewrap
+  - the libraries of codex-resources/voice: its NOTICE.md and licenses/, in the package.
+
+The packages of the agent helpers (/app/sidecar/node_modules): MIT, ISC, BSD, Apache-2.0 or the
+Unlicense. Each one's package.json names its licence, and the text is beside it where the package
+has one.
+
+Node.js (/usr/local): MIT and the licences of what it is built with, /usr/local/LICENSE.
+
+The packages of Debian 12, ffmpeg (GPL-2.0-or-later as Debian builds it), git and bubblewrap among
+them: /usr/share/doc/<package>/copyright, the common texts in /usr/share/common-licenses. Their
+sources are Debian's: https://sources.debian.org/ or `apt-get source <package>`, for the versions
+that `dpkg-query --show` prints.
+
+Claude Code and the Claude Agent SDK (@anthropic-ai/claude-agent-sdk) are Anthropic's and are not
+in the image that TeamHub publishes. A runner started from it fetches them from the npm registry,
+under Anthropic's terms: https://code.claude.com/docs/en/legal-and-compliance. An image you build
+yourself contains them, unless you build it with --build-arg CLAUDE_CODE=fetched. Read those terms
+before you pass such an image on.

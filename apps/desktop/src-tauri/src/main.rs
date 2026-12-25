@@ -13,7 +13,6 @@ compile_error!("The agent bridge is for debug builds only: build a release witho
 #[cfg(all(debug_assertions, feature = "agent-bridge"))]
 mod agent_bridge;
 mod environment;
-mod runtime;
 mod stage;
 mod update;
 
@@ -22,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use hub_desktop_core::agent_runtime as runtime;
 use hub_desktop_core::config::{self, Paths};
 use hub_desktop_core::model::AppEvent;
 use hub_desktop_core::secrets::OsKeychain;
@@ -47,7 +47,7 @@ fn say<T>(app: &AppHandle, words: [T; 2]) -> T {
     config::in_language(app.state::<Shell>().desktop.core().settings().language.as_deref(), words)
 }
 
-/// The agent runtime of an installed app (see `runtime.rs`), and how fetching it is going.
+/// The agent runtime of an installed app (see the core's `agent_runtime.rs`), and how fetching it is going.
 struct Fetch {
     plan: runtime::Plan,
     node: String,

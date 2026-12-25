@@ -1542,7 +1542,7 @@ cf.severity = High AND cf.cost > 1000     <span class="c">-- a project’s own f
               <p>
                 Agent runs in code and test jobs also need a <a href="#runners">runner</a>: the
                 desktop app on somebody’s computer, or the cloud runner as another container, whose
-                image you build
+                image is ready too
                 (<a class="ext" href="https://github.com/jash90/team-hub/blob/main/docs/cloud-runner.md">docs/cloud-runner.md</a>).
               </p>
               <p>
@@ -1660,7 +1660,9 @@ cf.severity = High AND cf.cost > 1000     <span class="c">-- a project’s own f
                   enough)</span>: it has no identity of its own with narrower rights.
                 </li>
                 <li>
-                  The cloud runner has no published image: you build it from the repository.
+                  The published image of the cloud runner has no Claude Code in it: the runner fetches
+                  it from the npm registry on its first start. An image you build from the repository
+                  has it.
                 </li>
                 <li>
                   Only HTTP goes out through a proxy: the server reaches an SMTP server, and storage

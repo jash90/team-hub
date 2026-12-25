@@ -2,8 +2,10 @@
 //! agent threads in git working trees, the runner side of `docs/agent-runs.md`, and the rule
 //! that nothing leaves the machine without a person's click.
 
+pub mod agent_runtime;
 pub mod api;
 pub mod app;
+pub mod claude_code;
 pub mod claude_login;
 pub mod codex_login;
 pub mod commands;

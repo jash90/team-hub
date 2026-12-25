@@ -91,6 +91,10 @@ pub struct OpenOptions {
     /// from its tray menu (an installed app). False: the helper comes from `TEAM_HUB_SIDECAR` or
     /// the source tree, and nothing brings a missing Codex helper (TEAM-117).
     pub fetches_agent_runtime: bool,
+    /// Why Claude Code cannot run when the core opens, though a helper is named for it: a cloud
+    /// runner is fetching it and says how that went (`Core::claude_code_here`,
+    /// `Core::claude_code_missing`). None: the helper runs as it is named.
+    pub claude_code_absent: Option<helpers::Absent>,
 }
 
 impl OpenOptions {
@@ -110,6 +114,7 @@ impl OpenOptions {
             clone_base: None,
             codex_cli: None,
             fetches_agent_runtime: false,
+            claude_code_absent: None,
         }
     }
 }
@@ -2323,7 +2328,34 @@ impl Core {
     pub fn engine_announcement(&self) -> Option<crate::headless::Announcement> {
         let headless = self.headless.as_ref()?;
 
-        Some(crate::headless::announcement(&self.runtime().engines(), headless.shared, headless.engines.as_deref(), self.codex_note_text().as_deref()))
+        Some(self.announcement_of(headless))
+    }
+
+    fn announcement_of(&self, headless: &HeadlessState) -> crate::headless::Announcement {
+        let helpers = self.runtime().helpers();
+        let engines: Vec<String> = helpers.engines().into_iter().map(String::from).collect();
+        let notes = crate::headless::Notes { codex: self.codex_note_text(), claude_code: helpers.why_absent(crate::protocol::DEFAULT_ENGINE).map(String::from) };
+
+        crate::headless::announcement(&engines, headless.shared, headless.engines.as_deref(), &notes)
+    }
+
+    /// Claude Code is on this runner now (TEAM-222): `helper` runs its threads from here on, those
+    /// that waited for it first, and the server hears at once that it is offered. Call it inside
+    /// the Tokio runtime.
+    pub fn claude_code_here(&self, helper: Helper) {
+        self.claude_code_changed(self.runtime().helpers().with(crate::protocol::DEFAULT_ENGINE, helper));
+    }
+
+    /// Claude Code could not be fetched (TEAM-222): the threads that waited for it end with `why`.
+    /// Call it inside the Tokio runtime.
+    pub fn claude_code_missing(&self, why: &str) {
+        self.claude_code_changed(self.runtime().helpers().without(crate::protocol::DEFAULT_ENGINE, helpers::Absent { why: why.to_string(), coming: false }));
+    }
+
+    fn claude_code_changed(&self, helpers: helpers::Helpers) {
+        self.runtime().set_helpers(helpers);
+        self.runtime().kick();
+        self.announce_soon();
     }
 
     fn identity(&self) -> CoreResult<RunnerIdentity> {
@@ -2343,7 +2375,8 @@ impl Core {
             // only the default engine; the desktop app works with the person's own sign-ins and
             // announces the engines alone (each with its own provider).
             // `RUNNER_ENGINES` narrows that further (TEAM-40): `headless::announcement`.
-            let engines = crate::headless::announcement(&engines, headless.shared, headless.engines.as_deref(), self.codex_note_text().as_deref())
+            let engines = self
+                .announcement_of(headless)
                 .engines
                 .into_iter()
                 .map(|engine| match (headless.shared, engine.as_str()) {
@@ -3451,7 +3484,10 @@ impl Core {
             settled(thread_id);
         }
 
-        if !headless.orphans_adopted.load(Ordering::SeqCst) {
+        // On a runner of somebody's own such a run waits for Claude Code instead of going back.
+        let waits = !headless.shared && self.runtime().helpers().is_coming(None);
+
+        if !waits && !headless.orphans_adopted.load(Ordering::SeqCst) {
             let Ok(runs) = self.seen(client.runs(false, 100)) else { return };
 
             headless.orphans_adopted.store(true, Ordering::SeqCst);
@@ -3529,6 +3565,11 @@ impl Desktop {
         // looked for again when the agent runtime is placed (`Core::look_for_codex`).
         let codex = CodexProbe { cli: codex_cli, node_command: node_command.clone(), sidecar_script, sandboxed: sandbox == SandboxState::Available };
         let (helpers, codex_note) = codex.find(helpers);
+        // Only now: the Codex helper is found beside the script of the agent's.
+        let helpers = match options.claude_code_absent {
+            Some(absent) => helpers.without(crate::protocol::DEFAULT_ENGINE, absent),
+            None => helpers,
+        };
         // On the desktop app the person can sign in to Codex, and Codex then runs on that sign-in
         // too, through the same helper (TEAM-100). A runner nobody sits at never has a sign-in.
         // Where Codex cannot run, a sign-in kept from before can still be signed out of, and what

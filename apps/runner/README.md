@@ -44,8 +44,12 @@ does not carry out) is replaced by the default and named in the log.
 
 ## Engines
 
-The image carries Claude Code and Codex (the Codex CLI at the one version the Codex helper
-accepts). A shared runner announces Claude Code, and Codex wherever the sandbox works: Codex
+The image has Codex (the Codex CLI at the one version the Codex helper accepts) and, when you build it
+yourself, Claude Code. The published one fetches Claude Code from the npm registry into the volume on its
+first start, and announces it once it is there: [how, and what happens when it
+cannot](../../docs/cloud-runner.md#claude-code-in-the-published-image).
+
+A shared runner announces Claude Code, and Codex wherever the sandbox works: Codex
 reads and writes only through it, so on a platform without user namespaces (Railway, at the time
 of writing) the runner carries Codex and does not announce it. A runner of somebody's own has
 only its Anthropic key and announces Claude Code alone. `RUNNER_ENGINES` narrows what it
@@ -132,14 +136,9 @@ Runners page shows the same steps, with the server's address filled in.
    runs and test jobs clone and push with it. Everybody else's use the instance's GitHub App: an
    owner has it installed on the organization's repositories (Settings → GitHub), and each
    repository is connected to its project.
-3. **The image.** None is published, so it is built from the public repository (three minutes on
-   ten processor cores of an x86-64 machine; not tried on arm64):
-
-   ```bash
-   docker build -f apps/runner/Dockerfile -t team-hub-runner https://github.com/jash90/team-hub.git
-   ```
-
-   In a clone of the repository, from its root, `.` in place of the address does the same.
+3. **The image** is `ghcr.io/jash90/team-hub-runner`, for amd64 and arm64, published with every version of
+   the server from 1.0.0 on and under the same number. Without a number it is the newest. For an instance
+   that is behind, add the one at the bottom of its Settings: `ghcr.io/jash90/team-hub-runner:1.0.0`.
 4. **The settings**, in a file `runner.env` that nobody else can read (`chmod 600 runner.env`).
    Docker takes each value as it is written: no quotes, and no comment after it.
 
@@ -155,8 +154,10 @@ Runners page shows the same steps, with the server's address filled in.
 5. **Start it**, in the folder with that file:
 
    ```bash
-   docker run -d --name team-hub-runner --restart unless-stopped --env-file runner.env -v team-hub-runner:/data team-hub-runner
+   docker run -d --name team-hub-runner --restart unless-stopped --env-file runner.env -v team-hub-runner:/data ghcr.io/jash90/team-hub-runner
    ```
+
+   `docker logs team-hub-runner` says when Claude Code is there. Until then it takes test jobs only.
 
 It takes every test job of the organization that was not sent to another runner, except those on
 somebody's own Claude or Codex sign-in; its person's agent runs; and other people's agent runs
@@ -165,12 +166,27 @@ Code with Anthropic on the key in the container, whoever asked for it. TeamHub n
 key and does not count what it costs, so set a limit at Anthropic. Without `ANTHROPIC_API_KEY`
 such a runner takes test jobs only.
 
-To update it: build the image again, `docker rm --force team-hub-runner`, and start it as in
-step 5. The volume keeps its id, its clones and its threads.
+To update it: `docker pull ghcr.io/jash90/team-hub-runner`, `docker rm --force team-hub-runner`, and start
+it as in step 5. The volume keeps its id, its clones, its threads and the Claude Code it fetched. A runner
+started from an image you built keeps all of that too when you start this one on its volume.
+
+### An image of your own
+
+Built from the repository, the image has Claude Code in it and fetches nothing at its start (three minutes on
+ten processor cores of an x86-64 machine):
+
+```bash
+docker build -f apps/runner/Dockerfile -t team-hub-runner https://github.com/jash90/team-hub.git
+```
+
+In a clone of the repository, from its root, `.` in place of the address does the same. Start it as in step 5,
+with `team-hub-runner` at the end. Do not pass that image on: Claude Code is Anthropic's, and
+its licence does not say that you may.
 
 ## Anywhere else
 
-It is the same container: the image, a volume at `/data`, the variables. The process ends within ten
+It is the same container: the [published image](#for-one-organization-on-somebody-elses-instance) or one of your
+own, a volume at `/data`, the variables. The process ends within ten
 seconds of `SIGTERM`; runs it was working on stay its own and continue when it is back (the
 server gives them to another runner if it stays away for ten minutes).
 

@@ -12,11 +12,12 @@ export const DESKTOP_APP = 'https://github.com/jash90/team-hub/releases/latest';
 /** Every setting of the container, and what it is kept from. */
 export const RUNNER_README = 'https://github.com/jash90/team-hub/blob/main/apps/runner/README.md';
 
-/** No image is published, so Docker builds it from the public repository, which it fetches itself. */
-export const BUILD_COMMAND = 'docker build -f apps/runner/Dockerfile -t team-hub-runner https://github.com/jash90/team-hub.git';
-
-/** The volume keeps the clones and the runner's id; the settings come from a file, so no key is in the shell's history. */
-export const RUN_COMMAND = 'docker run -d --name team-hub-runner --restart unless-stopped --env-file runner.env -v team-hub-runner:/data team-hub-runner';
+/**
+ * The image published with the newest version of the server, which Docker fetches itself. The volume
+ * keeps the clones, the runner's id and the Claude Code it fetches; the settings come from a file, so
+ * no key is in the shell's history.
+ */
+export const RUN_COMMAND = 'docker run -d --name team-hub-runner --restart unless-stopped --env-file runner.env -v team-hub-runner:/data ghcr.io/jash90/team-hub-runner';
 
 /** The instance's administrator may run the shared runner; an owner's container reaches every project of their organization, a member's only theirs. */
 export function guideFor(user: Pick<User, 'role' | 'orgRole'>): GuideKind {

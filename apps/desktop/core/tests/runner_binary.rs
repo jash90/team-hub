@@ -5,6 +5,8 @@
 mod support;
 
 use std::io::{BufRead, BufReader};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,7 +17,7 @@ use support::cloud::MODEL_KEY;
 use support::cloud::{github, runner_variables, GITHUB_TOKEN};
 #[cfg(target_os = "linux")]
 use support::TOKEN;
-use support::{group_alive, FakeHub, TempDir};
+use support::{group_alive, write_program, FakeHub, TempDir};
 
 struct Runner {
     child: Child,
@@ -198,4 +200,267 @@ async fn the_runner_leaves_within_seconds_of_sigterm_keeps_its_run_and_continues
     let (took, _) = runner.terminate();
 
     assert!(took < Duration::from_secs(10));
+}
+
+/// A container of the published image (TEAM-222): the helper's source and lock file without the
+/// Claude Agent SDK, and an npm that does what a test says.
+struct Container {
+    folder: TempDir,
+    data: TempDir,
+}
+
+/// What a working npm leaves in the folder it is started in, as far as the runner looks.
+const INSTALLS: &str = "for name in claude-agent-sdk claude-agent-sdk-linux-x64; do mkdir -p node_modules/@anthropic-ai/$name; done
+echo '{}' > node_modules/@anthropic-ai/claude-agent-sdk/package.json
+echo program > node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude";
+
+impl Container {
+    fn new(label: &str) -> Self {
+        let container = Self { folder: TempDir::new(&format!("{label}-image")), data: TempDir::new(label) };
+
+        container.image("lock 1", "source 1");
+        container
+    }
+
+    /// The image it is started from next: another one has another lock file or another source.
+    fn image(&self, lock: &str, source: &str) {
+        let sidecar = self.folder.path().join("app/sidecar");
+
+        std::fs::create_dir_all(sidecar.join("src")).unwrap();
+        std::fs::create_dir_all(self.folder.path().join("bin")).unwrap();
+        std::fs::write(sidecar.join("package.json"), "{}").unwrap();
+        std::fs::write(sidecar.join("package-lock.json"), lock).unwrap();
+        std::fs::write(sidecar.join("src/main.ts"), source).unwrap();
+    }
+
+    /// `script` runs with `$OUT`, a folder for what the test wants to know, in the environment npm
+    /// was given.
+    fn npm(&self, script: &str) {
+        write_program(&self.folder.path().join("bin/npm"), &format!("#!/bin/sh\nOUT='{}'\necho called >> \"$OUT/calls\"\n{script}\n", self.folder.path().display()));
+    }
+
+    fn calls(&self) -> usize {
+        std::fs::read_to_string(self.folder.path().join("calls")).unwrap_or_default().lines().count()
+    }
+
+    /// Lets an npm go on that waits for it (`WAITS`).
+    fn release(&self) {
+        std::fs::write(self.folder.path().join("go"), "").unwrap();
+    }
+
+    fn runtime(&self) -> PathBuf {
+        self.data.path().join("agent-runtime")
+    }
+
+    /// The folders in the runner's `agent-runtime`.
+    fn runtimes(&self) -> Vec<PathBuf> {
+        std::fs::read_dir(self.runtime()).unwrap().flatten().map(|entry| entry.path()).filter(|path| path.is_dir()).collect()
+    }
+
+    /// The source of the helper that runs from the only runtime there is.
+    fn placed_source(&self) -> String {
+        let runtimes = self.runtimes();
+
+        assert_eq!(runtimes.len(), 1, "{runtimes:?}");
+
+        let helpers: Vec<PathBuf> = std::fs::read_dir(&runtimes[0])
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.file_name().unwrap().to_string_lossy().starts_with("helper-"))
+            .collect();
+
+        assert_eq!(helpers.len(), 1, "{helpers:?}");
+        std::fs::read_to_string(helpers[0].join("main.ts")).unwrap()
+    }
+
+    fn start(&self, hub: &FakeHub, host: &support::cloud::GitHost, more: &[(&str, &str)]) -> Runner {
+        let mut variables = runner_variables(hub, host, self.data.path());
+        let path = format!("{}:{}", self.folder.path().join("bin").display(), std::env::var("PATH").unwrap());
+        let helper = format!("{} {}", env!("CARGO_BIN_EXE_hub-fake-agent"), self.folder.path().join("app/sidecar/src/main.ts").display());
+
+        variables.extend([("PATH".to_string(), path), ("TEAM_HUB_SIDECAR".to_string(), helper)]);
+        variables.extend(more.iter().map(|(name, value)| (name.to_string(), value.to_string())));
+
+        start(&variables)
+    }
+}
+
+const WAITS: &str = "while [ ! -e \"$OUT/go\" ]; do sleep 0.05; done; rm \"$OUT/go\"";
+
+fn announced(hub: &FakeHub) -> Vec<String> {
+    let runners = hub.state().runners.clone();
+    let engines = runners.first().and_then(|runner| runner["engines"].as_array().cloned()).unwrap_or_default();
+
+    // A shared runner says the providers of each engine, any other the engine alone.
+    engines.iter().map(|engine| engine["id"].as_str().or(engine.as_str()).unwrap().to_string()).collect()
+}
+
+/// The team's runner, with a Codex helper of its own so that no sandbox is needed.
+const SHARED: [(&str, &str); 2] = [("RUNNER_SHARED", "1"), ("TEAM_HUB_SIDECAR_CODEX", env!("CARGO_BIN_EXE_hub-fake-agent"))];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_without_claude_code_in_its_image_fetches_it_once_and_announces_it_then() {
+    let hub = FakeHub::start().await;
+    let host = github("fetch").await;
+    let container = Container::new("fetch");
+
+    // Its first start: Codex is announced at once, Claude Code only when all of it is there.
+    container.npm(&format!("env > \"$OUT/environment\"\necho \"$@\" > \"$OUT/arguments\"\n{WAITS}\n{INSTALLS}"));
+
+    let runner = container.start(&hub, &host, &SHARED);
+
+    eventually("Codex alone is announced", &runner, || announced(&hub) == ["codex"]).await;
+    assert!(runner.said("Claude Code is not announced: it is being fetched from the npm registry"));
+    eventually("npm is called", &runner, || container.folder.path().join("arguments").exists()).await;
+    container.release();
+    eventually("Claude Code is announced too", &runner, || announced(&hub) == ["claude-code", "codex"]).await;
+    assert!(runner.said("Claude Code is here after"));
+
+    let arguments = std::fs::read_to_string(container.folder.path().join("arguments")).unwrap();
+    let environment = std::fs::read_to_string(container.folder.path().join("environment")).unwrap();
+
+    assert!(arguments.starts_with("ci ") && arguments.contains("--ignore-scripts"), "{arguments}");
+
+    for secret in [support::TOKEN, support::cloud::MODEL_KEY] {
+        assert!(!environment.contains(secret), "npm was given {secret}");
+    }
+
+    // A job's user can neither read nor change what the runner starts threads from.
+    assert_eq!(std::fs::metadata(container.runtime()).unwrap().permissions().mode() & 0o777, 0o700);
+    runner.terminate();
+
+    // The next start, and a new image with the same dependencies, ask npm for nothing.
+    container.npm("exit 1");
+
+    for source in ["source 1", "source 2"] {
+        container.image("lock 1", source);
+
+        let runner = container.start(&hub, &host, &SHARED);
+
+        eventually("both are announced at once", &runner, || runner.said("Engines announced: claude-code, codex.")).await;
+        assert!(runner.said("nothing to download"));
+        assert_eq!((container.calls(), container.placed_source()), (1, source.to_string()));
+        runner.terminate();
+    }
+
+    // Other dependencies are fetched, and what they replace goes once they are there.
+    let before = container.runtimes();
+
+    container.npm(INSTALLS);
+    container.image("lock 2", "source 3");
+
+    let runner = container.start(&hub, &host, &SHARED);
+
+    eventually("the new one is here", &runner, || runner.said("Claude Code is here after")).await;
+    assert_eq!((container.calls(), container.placed_source()), (2, "source 3".to_string()));
+    assert_ne!(container.runtimes(), before);
+    runner.terminate();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_that_cannot_reach_npm_says_so_and_does_everything_else() {
+    let hub = FakeHub::start().await;
+    let host = github("no-npm").await;
+    let container = Container::new("no-npm");
+
+    container.npm("echo 'npm error code ENOTFOUND' >&2\nexit 1");
+
+    let mut runner = container.start(&hub, &host, &SHARED);
+
+    eventually("the reason is said", &runner, || {
+        runner.said("Claude Code is not announced: it could not be fetched: the npm registry could not be reached") && runner.said("npm: npm error code ENOTFOUND")
+    })
+    .await;
+    eventually("Codex is announced", &runner, || announced(&hub) == ["codex"]).await;
+    assert!(runner.child.try_wait().unwrap().is_none(), "it stays up");
+    assert_eq!(container.runtimes(), Vec::<PathBuf>::new());
+    runner.terminate();
+
+    // Nothing is fetched for a runner that would not start it.
+    let calls = container.calls();
+    let runner = container.start(&hub, &host, &[SHARED[0], SHARED[1], ("RUNNER_ENGINES", "codex")]);
+
+    eventually("it is connected", &runner, || runner.said("Engines announced: codex.") && runner.said("Connected to")).await;
+    assert!(!runner.said("Claude Code"), "{:#?}", runner.lines.lock().unwrap());
+    runner.terminate();
+    assert_eq!(container.calls(), calls);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_stopped_while_it_fetches_leaves_at_once_and_its_next_start_begins_again() {
+    let hub = FakeHub::start().await;
+    let host = github("half-fetched").await;
+    let container = Container::new("half-fetched");
+
+    container.npm("mkdir -p node_modules/half\necho $$ > \"$OUT/pid\"\nexec sleep 60");
+
+    let runner = container.start(&hub, &host, &SHARED);
+    let pid = container.folder.path().join("pid");
+
+    eventually("npm works", &runner, || std::fs::read_to_string(&pid).is_ok_and(|pid| pid.ends_with('\n'))).await;
+
+    let npm: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+    let (took, code) = runner.terminate();
+
+    assert!(took < Duration::from_secs(5) && code == Some(0), "{took:?} {code:?}");
+    assert_ne!(unsafe { libc::kill(npm, 0) }, 0, "npm is gone");
+    assert_eq!(container.runtimes(), Vec::<PathBuf>::new());
+
+    // A runner that was killed had no time to clear up.
+    std::fs::create_dir_all(container.runtime().join("0123.partial-1/node_modules/half")).unwrap();
+    container.npm(INSTALLS);
+
+    let runner = container.start(&hub, &host, &SHARED);
+
+    eventually("Claude Code is announced", &runner, || announced(&hub) == ["claude-code", "codex"]).await;
+    assert_eq!(container.placed_source(), "source 1");
+    runner.terminate();
+}
+
+/// A run left by the last start is not failed because a new image has yet to fetch its Claude Code.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_interrupted_by_a_new_image_waits_for_claude_code_and_fails_plainly_without_it() {
+    let hub = FakeHub::start().await;
+    let host = github("fetch-run").await;
+    let container = Container::new("fetch-run");
+
+    container.npm(INSTALLS);
+
+    let interrupted = |runner: Runner| async {
+        eventually("Claude Code is announced", &runner, || announced(&hub) == ["claude-code"]).await;
+
+        let run_id = hub.delegate_in("WEB-1", "implement", "[fake:slow]", Some("acme/web"));
+
+        eventually("the run is being worked on", &runner, || {
+            hub.run(run_id)["events"].as_array().unwrap().iter().any(|event| event["text"] == "This will take a while.")
+        })
+        .await;
+        runner.terminate();
+
+        run_id
+    };
+    let run_id = interrupted(container.start(&hub, &host, &[])).await;
+
+    container.npm(&format!("{WAITS}\n{INSTALLS}"));
+    container.image("lock 2", "source 1");
+
+    let runner = container.start(&hub, &host, &[]);
+
+    eventually("npm is called", &runner, || container.calls() == 2).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(hub.run(run_id)["run"]["state"], "running");
+    container.release();
+    eventually("the run goes on", &runner, || hub.run(run_id)["run"]["state"] == "succeeded").await;
+
+    let run_id = interrupted(runner).await;
+
+    container.npm("echo 'npm error code ENOTFOUND' >&2\nexit 1");
+    container.image("lock 3", "source 1");
+
+    let runner = container.start(&hub, &host, &[]);
+
+    eventually("the run ends with the reason", &runner, || hub.run(run_id)["run"]["state"] == "failed").await;
+    assert!(hub.run(run_id).to_string().contains("the npm registry could not be reached"), "{}", hub.run(run_id));
+    runner.terminate();
 }

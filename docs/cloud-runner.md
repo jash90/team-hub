@@ -12,9 +12,11 @@ team-hub instance, the two kinds of work that need code on disk.
   TEAM-161.)
 
 It is the desktop app's core (`apps/desktop/core`) run headless, packaged by
-`apps/runner/Dockerfile`. It connects outwards only: to the team-hub server, to GitHub, to
-the model provider, to the npm registry (a suite's install, and once the AI SDK packages an
-exploration with the organization's model needs, kept in `RUNNER_DATA_DIR/model-packages`), to where
+`apps/runner/Dockerfile` and published as `ghcr.io/jash90/team-hub-runner` with every version of the
+server (`docs/server-releases.md`). It connects outwards only: to the team-hub server, to GitHub, to
+the model provider, to the npm registry (a suite's install, once the AI SDK packages an
+exploration with the organization's model needs, kept in `RUNNER_DATA_DIR/model-packages`, and once
+Claude Code, for the published image: below), to where
 Playwright downloads its browsers from, and to whatever a suite's own tests open.
 
 ## Configuration (environment)
@@ -64,11 +66,13 @@ one after a restart on the same volume, and two runners with a volume each are t
 
 ## Engines
 
-The image carries both agent engines (`docs/engines-and-providers.md`): Claude Code, through the
+The runner has both agent engines (`docs/engines-and-providers.md`): Claude Code, through the
 sidecar, and Codex, through the Codex helper with the Codex CLI at the version the helper pins.
+An image you build carries both; the published one fetches Claude Code when it first starts (below).
 What the runner announces with its heartbeat decides which runs it is offered:
 
-- **Claude Code** always, with Anthropic, Z.AI and OpenRouter on a shared runner.
+- **Claude Code** wherever it is in the image or has been fetched, with Anthropic, Z.AI and
+  OpenRouter on a shared runner.
 - **Codex**, with OpenAI, on a shared runner, where shell commands can be confined: Codex reads
   and writes only through its sandbox (bubblewrap, tried at start). Where the platform gives a
   container no user namespaces (Railway, at the time of writing), the image carries Codex and
@@ -82,19 +86,53 @@ What the runner announces with its heartbeat decides which runs it is offered:
 
 At start the runner says what it announces (`Engines announced: claude-code, codex.`) and, for
 an engine it leaves out, why: `Codex is not announced: there is no working sandbox here, …`,
-`… the Codex CLI at … is version …`, `RUNNER_ENGINES names codex, but this runner is not shared …`.
+`… the Codex CLI at … is version …`, `RUNNER_ENGINES names codex, but this runner is not shared …`,
+`Claude Code is not announced: it is being fetched from the npm registry`.
+
+### Claude Code in the published image
+
+The licence of the Claude Agent SDK, which contains Claude Code, does not say that others may pass it on. So
+`ghcr.io/jash90/team-hub-runner` has it in none of its layers (it is built with
+`--build-arg CLAUDE_CODE=fetched`), and the runner fetches it from the npm registry when it first starts
+(`apps/desktop/core/src/claude_code.rs`), under Anthropic's terms with whoever runs it. An image built without that
+argument, Railway's among them, has it and fetches nothing.
+
+- **What it fetches**: `npm ci --omit=dev --ignore-scripts` with the lock file in the image, so exactly the versions
+  TeamHub was released with, each checked against its hash there, and no package's own script is run. It starts after
+  the runner has taken its secrets out of its environment, so npm sees none. Proxy settings (`HTTPS_PROXY`,
+  `NO_PROXY`) and npm's own as variables (`npm_config_…`) reach it.
+- **Where it goes**: `RUNNER_DATA_DIR/agent-runtime`, on the volume and not in the container, because an upgrade
+  or `docker compose up` makes a new container: with the volume kept, those starts need no network and fetch
+  nothing. It takes about 1 GB while npm works and 400 MB afterwards. The folder gets its name, a hash of the lock
+  file, only once all of it is there. An image with other versions fetches those and then removes the old ones.
+- **Who can change it**: only the runner. The folder is closed to every other user, the one of the test jobs
+  included. An agent's shell with `RUNNER_ALLOW_SHELL=1` and no sandbox runs as the runner and can change all of the
+  volume, this too.
+- **Meanwhile** the runner works: it takes test jobs, and Codex runs where it can, and announces Claude Code as soon
+  as it is there, without a restart. Until then the server offers it no runs for Claude Code. A run of its own that
+  it was working on before it was stopped waits for it.
+- **When it cannot be fetched**, the log says why (`Claude Code is not announced: it could not be fetched: the npm
+  registry could not be reached …`), with npm's last lines; all of them are in `agent-runtime/install.log`. The runner
+  stays up and tries again every 15 minutes and at each start. Stopped halfway, it leaves within ten seconds, and
+  the next start begins again.
+- **When it is not needed**, with `RUNNER_ENGINES=codex` or on a runner that takes test jobs only, it is not fetched.
+
+The image has the licences of what it does contain in `/app/licenses` (`apps/runner/licenses/README` says where each
+one is).
 
 ### Updating the Codex CLI
 
 The Codex helper accepts one Codex CLI version, the one its settings were checked against, and
-refuses a turn on any other. The version is written in three places, and a test
+refuses a turn on any other. The version is written in four places, and a test
 (`the_runner_image_installs_the_pinned_codex_cli_beside_the_sidecar` and
 `the_pinned_codex_version_is_the_helpers` in `apps/desktop/core/src/helpers.rs`) fails until
 they agree:
 
 1. `CODEX_VERSION` in `apps/desktop/sidecar/src/codex.ts`;
 2. `CODEX_CLI_VERSION` in `apps/desktop/core/src/helpers.rs`;
-3. `ARG CODEX_CLI_VERSION` in `apps/runner/Dockerfile`.
+3. `ARG CODEX_CLI_VERSION` in `apps/runner/Dockerfile`;
+4. `apps/runner/licenses/README`, with `LICENSE` and `NOTICE` in `apps/runner/licenses/codex` copied from
+   the tag it names: the npm package has neither, and the published image passes the CLI on.
 
 Nothing else needs the new number: the sidecar's stand-in CLI (`test/fixtures/fake-codex.mjs`)
 says `CODEX_VERSION`, the Rust tests make their other versions from `CODEX_CLI_VERSION`, and

@@ -955,6 +955,11 @@ impl Inner {
     }
 
     fn may_start(&self, thread_id: i64) -> bool {
+        // A thread left by the runner's last start waits for the helper being fetched (TEAM-222).
+        if self.store.thread_private(thread_id).is_ok_and(|private| self.helpers().is_coming(private.engine.as_deref())) {
+            return false;
+        }
+
         let on_the_sign_in =
             |id: i64| self.store.thread_private(id).is_ok_and(|private| crate::helpers::engine_or_default(private.engine.as_deref()) == crate::codex_login::ENGINE);
         // A thread still starting takes its copy only once its tree is made.

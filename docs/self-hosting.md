@@ -469,15 +469,21 @@ runner that works for everybody, day and night, is a third container of this fil
    chmod 600 runner.env
    ```
 
-3. Add `COMPOSE_PROFILES=runner` to `.env`, and run `docker compose up -d`. Its image is not published, so
-   Docker builds it from the source of the same version. That takes some minutes and about 10 GB of disk, of
-   which `docker builder prune` gives 7 back. An upgrade builds it again, while the older version still runs.
+3. Add `COMPOSE_PROFILES=runner` to `.env`, and run `docker compose up -d`. Docker fetches the runner's image,
+   published with every version of the server from 1.0.0 on, and an upgrade brings the new one with the server's.
+   On its first start the runner fetches Claude Code from the npm registry into its volume, which takes a minute
+   and about 1 GB there, of which 400 MB stay;
+   [what it does when it cannot](cloud-runner.md#claude-code-in-the-published-image).
 4. `docker compose logs runner` says what it takes, and the Runners page shows it. Here its agents work without
    a shell, and it takes no Codex runs: [both need a sandbox](cloud-runner.md#engines) that Docker does not allow
    by default.
 
 It runs the code of your repositories, so it belongs on a machine you trust with that, and with the token.
 That need not be this one: [a runner elsewhere](../apps/runner/README.md#anywhere-else) does the same.
+
+A `compose.yml` with `build:` under `runner` is from before the image was published, and builds the runner on
+your machine. Replace it with [the one of your version](#upgrade): the runner keeps its volume, and with it its
+name on the Runners page and its clones. `docker image rm team-hub-runner:1.0.0` then removes the image it built.
 
 ## What the server connects to
 

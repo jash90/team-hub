@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 import { Button, copyText } from '../components/ui.tsx';
 import { t } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
-import { BUILD_COMMAND, DESKTOP_APP, RUNNER_README, RUN_COMMAND, containerSettings, type GuideKind } from '../runner-guide.ts';
+import { DESKTOP_APP, RUNNER_README, RUN_COMMAND, containerSettings, type GuideKind } from '../runner-guide.ts';
 
 type Props = {
   kind: GuideKind;
@@ -44,15 +44,11 @@ export function RunnerGuide({ kind, origin, open, shared }: Props) {
       <Container kind={kind} />
       <ol>
         <li>
-          {t('Build the image. None is published yet, so Docker builds it from the public repository, which takes several minutes:')}
-          <Copyable text={BUILD_COMMAND} />
-        </li>
-        <li>
           {t('Save this as runner.env, replacing each value that ends in dots with your own, and keep it readable to you alone (chmod 600 runner.env):')}
           <Copyable text={containerSettings(kind, origin)} />
         </li>
         <li>
-          {t('Start it in the folder with that file:')}
+          {t('Start it in the folder with that file. Docker fetches the image, and the runner then fetches Claude Code, which takes a few minutes:')}
           <Copyable text={RUN_COMMAND} />
         </li>
       </ol>
