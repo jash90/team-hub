@@ -2,7 +2,7 @@
 //! out, and the server as a runner against a model endpoint faked on this machine.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
 use axum::body::Body;
@@ -47,6 +47,9 @@ struct FakeModel {
     /// Every request received: the headers that matter and the body.
     requests: Mutex<Vec<Value>>,
     overloads: AtomicUsize,
+    /// The first request whose instructions say `[slow]` says it has arrived and waits to be released;
+    /// those after it, a run's further turns too, are answered at once.
+    slowed: AtomicBool,
     arrived: Notify,
     release: Notify,
     /// Requests whose instructions say `[held]` wait at the gate until let through: how many
@@ -287,7 +290,7 @@ async fn messages(State(fake): State<Arc<FakeModel>>, headers: HeaderMap, Json(b
         return (StatusCode::from_u16(529).unwrap(), Json(error)).into_response();
     }
 
-    if first.contains("[slow]") {
+    if first.contains("[slow]") && !fake.slowed.swap(true, Ordering::SeqCst) {
         fake.arrived.notify_one();
         fake.release.notified().await;
     }
@@ -1403,8 +1406,8 @@ async fn a_suspended_persons_runs_wait_for_the_server_one_under_way_too_and_hold
     assert_eq!(world.run(queued).await["run"]["state"], "queued");
 
     suspend(&world, piotr.id, false);
-    fake.release.notify_one();
     assert!(world.work().await && world.work().await);
+    assert_eq!(world.run(under_way).await["run"]["state"], "waiting", "it was carried out, and a person decides on what it proposed");
     assert_eq!(world.run(queued).await["run"]["state"], "succeeded");
 }
 
