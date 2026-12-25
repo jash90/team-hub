@@ -4,7 +4,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use serde::de::{Deserializer, Error, IgnoredAny, SeqAccess, Visitor};
+use serde::de::{Deserializer, Error, SeqAccess, Visitor};
 use serde::Deserialize;
 
 /// More than a page of GitLab's has: a hundred are asked for.
@@ -123,8 +123,12 @@ pub struct Pipeline {
 
 #[derive(Default, Deserialize)]
 pub struct Approvals {
-    /// Only whether there is anybody.
-    pub approved_by: Option<Vec<IgnoredAny>>,
+    pub approved_by: Option<Vec<Approval>>,
+}
+
+#[derive(Deserialize)]
+pub struct Approval {
+    pub approved_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +155,8 @@ pub struct Commit {
     pub author_name: Option<String>,
     pub author_email: Option<String>,
     pub authored_date: Option<String>,
+    /// Unlike the other date, it changes when the commit is written anew, by a rebase.
+    pub committed_date: Option<String>,
 }
 
 #[cfg(test)]

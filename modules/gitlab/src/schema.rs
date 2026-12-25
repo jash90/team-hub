@@ -34,4 +34,26 @@ CREATE TABLE gl_project (
     UNIQUE (org_id, remote_id)
 );
 "#,
+    r#"
+-- What the last read of a project left to the next one: the reviews and checks of a merge request (`kind` is
+-- 'pr' and `name` its number), or a branch's new head with its commits ('branch' and its name). `since` is
+-- when the last read began that did not leave it. `failed_at` and `error` are there when GitLab failed to
+-- answer; such a one is asked about after all others, the one that failed longest ago first.
+--
+-- Rolling back: the version before never reads the table; it can stay.
+CREATE TABLE gl_left (
+    repo_id INTEGER NOT NULL REFERENCES gl_project (repo_id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    since TEXT,
+    failed_at TEXT,
+    error TEXT,
+    PRIMARY KEY (repo_id, kind, name)
+);
+-- What happened on GitLab from then on moves issues. The next read sets it, without moving any, where it is
+-- NULL: in a project just connected, and after the token was removed.
+--
+-- Rolling back: the version before never reads the column; it can stay.
+ALTER TABLE gl_project ADD COLUMN moves_from TEXT;
+"#,
 ];

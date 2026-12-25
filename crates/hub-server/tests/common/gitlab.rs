@@ -122,7 +122,8 @@ pub struct GitlabState {
     pub page_size: usize,
     /// Where the next page of any list is said to be, in place of the stand-in's own address.
     pub next_page_at: Option<String>,
-    /// Answers by the path of the request, below `/api/v4`.
+    /// Answers by the path of the request, below `/api/v4`, or by it and one pair of its query:
+    /// `/projects/7/merge_requests?page=2`.
     pub instead: Vec<(String, Instead)>,
     /// How long the answers take, by the beginning of the path.
     pub slow: Vec<(String, Duration)>,
@@ -208,7 +209,12 @@ async fn answer(State(gitlab): State<FakeGitlab>, method: Method, uri: Uri, Quer
 
     let mut state = gitlab.state();
 
-    if let Some(at) = state.instead.iter().position(|(of, _)| *of == path) {
+    let asked = |of: &str| match of.split_once('?') {
+        Some((of, pair)) => of == path && pair.split_once('=').is_some_and(|(name, value)| query.get(name).is_some_and(|given| given == value)),
+        None => of == path,
+    };
+
+    if let Some(at) = state.instead.iter().position(|(of, _)| asked(of)) {
         let instead = state.instead[at].1.clone();
 
         if instead.once {

@@ -11,7 +11,7 @@ use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::dev::CodeHost;
 use hub_core::{AuditKind, Id};
 use hub_mod_github::model::{project_repos, GithubSyncReport};
-use hub_mod_github::routes::forget_repo;
+use hub_mod_github::routes::{audit_code, default_rules, forget_repo, rules_by_name};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -131,6 +131,9 @@ pub async fn add(State(app): State<App>, user: AuthUser, Path(key): Path<String>
             let id = tx.last_insert_rowid();
             tx.execute("INSERT INTO gl_project (repo_id, org_id, remote_id) VALUES (?1, ?2, ?3)", (id, user.org, input.remote_id))?;
             announce(tx, &access, "added", &format!("{}/{}", place.owner, place.name))?;
+            let rules = rules_by_name(tx, access.id)?;
+            default_rules(tx, access.id)?;
+            audit_code(tx, &access, None, &rules)?;
 
             listed(app, tx, &access, user.org)
         })?;

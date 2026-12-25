@@ -744,8 +744,8 @@ export const exact: Record<string, string> = {
   "GitLab's list goes on at another address, and team-hub does not follow it with the token; check the GitLab address":
     'Dalszy ciąg listy z GitLaba jest pod innym adresem, a team-hub nie idzie tam z tokenem; sprawdź adres GitLaba',
   'GitLab sent an answer team-hub cannot read; check the GitLab address': 'GitLab przysłał odpowiedź, której team-hub nie potrafi odczytać; sprawdź adres GitLaba',
-  'GitLab sent more than team-hub reads at once, so nothing was read; check the GitLab address':
-    'GitLab przysłał więcej, niż team-hub odczytuje za jednym razem, więc nic nie odczytano; sprawdź adres GitLaba',
+  'GitLab sent more than team-hub reads at once; check the GitLab address':
+    'GitLab przysłał więcej, niż team-hub odczytuje za jednym razem; sprawdź adres GitLaba',
   'GitLab answers too slowly, so nothing was read; team-hub tries again later':
     'GitLab odpowiada zbyt wolno, więc nic nie odczytano; team-hub spróbuje ponownie później',
   'GitLab is being read for somebody right now; try again in a moment': 'Ktoś właśnie odczytuje dane z GitLaba; spróbuj za chwilę',
@@ -1534,6 +1534,8 @@ export const patterns: Record<string, string> = {
   'Jira answered with status {status}': 'Jira odpowiedziała kodem {status}',
   'Could not reach GitLab: {error}': 'Nie udało się połączyć z GitLabem: {error}',
   'GitLab answered with status {status}': 'GitLab odpowiedział kodem {status}',
+  'Not everything could be read; team-hub asks for the rest again: {error}':
+    'Nie wszystko udało się odczytać; o resztę team-hub zapyta ponownie: {t:error}',
   'Jira kept answering with status {status}; try again later': 'Jira wciąż odpowiadała kodem {status}; spróbuj ponownie później',
   '"{projectKey}" cannot be a project key here (2 to 10 letters and digits, starting with a letter), and issue keys must stay as they are':
     '„{projectKey}” nie może być tutaj kluczem projektu (od 2 do 10 liter i cyfr, zaczyna się od litery), a klucze zadań muszą pozostać bez zmian',

@@ -635,6 +635,7 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO gh_unfinished_installation (installation_id, org_id, started_at) VALUES ({n}, {org}, {at});
              INSERT INTO gl_connection (org_id, base_url, connected_at) VALUES ({org}, 'https://gitlab.example', {at});
              INSERT INTO gl_project (repo_id, org_id, remote_id) SELECT id, {org}, 7 FROM gh_repo WHERE project_id = {project};
+             INSERT INTO gl_left (repo_id, kind, name) SELECT id, 'pr', '7' FROM gh_repo WHERE project_id = {project};
 
              INSERT INTO jira_project (project_id, remote_key) VALUES ({project}, 'R{tag}');
              INSERT INTO jira_issue (issue_id, remote_id, remote_key, imported_at) VALUES ({issue}, '1', 'R-1', {at});

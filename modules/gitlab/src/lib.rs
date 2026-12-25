@@ -49,7 +49,11 @@ impl Module for GitlabModule {
     }
 
     fn org_tables(&self) -> Vec<OrgTable> {
-        vec![OrgTable::of_org("gl_connection"), OrgTable::of_org("gl_project")]
+        vec![
+            OrgTable::of_org("gl_connection"),
+            OrgTable::of_org("gl_project"),
+            OrgTable::rows("gl_left", "SELECT * FROM gl_left WHERE repo_id IN (SELECT repo_id FROM gl_project WHERE org_id = ?1)"),
+        ]
     }
 
     fn routes(&self) -> Option<Router<App>> {

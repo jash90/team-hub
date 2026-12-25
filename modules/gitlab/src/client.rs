@@ -7,7 +7,8 @@
 //! What answers there is whatever an owner entered, so a read has limits (`Limits`): of the bytes it takes
 //! and of its time.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::io::Read;
 use std::time::{Duration, Instant};
 
 use hub_app::outbound::{self, Outbound};
@@ -21,6 +22,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_ANSWER_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PAGES: usize = 100;
 const PAGE_SIZE: &str = "100";
+/// How many questions that can wait GitLab may fail to answer in one read, before it is asked no more of them.
+const MAX_FAILURES: usize = 5;
 /// How long to wait when GitLab is asked too often and does not say.
 const DEFAULT_WAIT: Duration = Duration::from_secs(60);
 
@@ -28,7 +31,7 @@ pub const TOKEN_REJECTED: &str = "GitLab rejected the token: it is wrong, expire
 const NO_ACCESS: &str = "GitLab does not let the token read this; it needs the scope read_api and at least the role Reporter in the project";
 const NOT_THERE: &str = "GitLab does not have this project, or does not show it to the token's account";
 const REDIRECTED: &str = "GitLab sent the request on to another address, and team-hub does not follow it with the token; check the GitLab address";
-const TOO_MUCH: &str = "GitLab sent more than team-hub reads at once, so nothing was read; check the GitLab address";
+const TOO_MUCH: &str = "GitLab sent more than team-hub reads at once; check the GitLab address";
 const OTHER_PAGE: &str = "GitLab's list goes on at another address, and team-hub does not follow it with the token; check the GitLab address";
 
 pub fn unreadable() -> ApiError {
@@ -104,8 +107,30 @@ pub struct Gitlab<'a> {
     taken: Cell<u64>,
     /// GitLab asked to wait this long in the middle of a read; see `if_room`.
     held: Cell<Option<Duration>>,
+    /// How many questions GitLab failed to answer in `if_room`, and why the first of them.
+    failures: Cell<usize>,
+    failure: RefCell<Option<String>>,
     /// Asked before every request: whether GitLab may still be read.
     go_on: &'a dyn Fn() -> ApiResult<bool>,
+}
+
+/// What became of a question that can wait; see `Gitlab::if_room`.
+pub enum Answer<T> {
+    Here(T),
+    /// It was not asked, or there was no time to answer.
+    Later,
+    /// GitLab failed to answer it, for this reason.
+    Failed(String),
+}
+
+impl<T> Answer<T> {
+    pub fn map<U>(self, with: impl FnOnce(T) -> U) -> Answer<U> {
+        match self {
+            Self::Here(answer) => Answer::Here(with(answer)),
+            Self::Later => Answer::Later,
+            Self::Failed(reason) => Answer::Failed(reason),
+        }
+    }
 }
 
 /// A list read page by page.
@@ -174,6 +199,8 @@ impl<'a> Gitlab<'a> {
             until: Instant::now() + limits.time,
             taken: Cell::default(),
             held: Cell::default(),
+            failures: Cell::default(),
+            failure: RefCell::default(),
             go_on,
         })
     }
@@ -193,27 +220,51 @@ impl<'a> Gitlab<'a> {
         url
     }
 
-    /// The answer, or nothing when it is left to the next read: GitLab asked to wait, or this read has taken
-    /// its time or half of its bytes. That is no error, so what was read by then is stored. The other half
-    /// is for the question that is asked last.
-    pub fn if_room<T>(&self, answer: impl FnOnce() -> Result<T, Fault>) -> Result<Option<T>, Fault> {
-        if self.held.get().is_some() || self.taken.get() > self.limits.bytes / 2 {
-            return Ok(None);
+    /// Asks what can wait for the next read. It is left to it when GitLab asked to wait, when this read has
+    /// taken its time or half of its bytes (the other half is for the question that is asked last), when GitLab
+    /// fails to answer, and once it failed to answer several others. That is no error, so what was read by then
+    /// is stored. Only what concerns the whole connection is one: a rejected token, and `Stopped`.
+    pub fn if_room<T>(&self, answer: impl FnOnce() -> Result<T, Fault>) -> Result<Answer<T>, Fault> {
+        if self.held.get().is_some() || self.taken.get() > self.limits.bytes / 2 || self.failures.get() == MAX_FAILURES {
+            return Ok(Answer::Later);
         }
 
-        match answer() {
-            Err(Fault::Held(wait)) => {
+        let fault = match answer() {
+            Ok(answer) => return Ok(Answer::Here(answer)),
+            Err(Fault::Rejected) if !self.rejects_token() => Fault::Forbidden,
+            Err(fault) => fault,
+        };
+
+        match fault {
+            Fault::Rejected | Fault::Stopped => Err(fault),
+            Fault::Held(wait) => {
                 self.held.set(Some(wait));
-                Ok(None)
+                Ok(Answer::Later)
             }
-            Err(Fault::Late) => Ok(None),
-            answer => answer.map(Some),
+            Fault::Late => Ok(Answer::Later),
+            fault => {
+                let reason = ApiError::from(fault).message;
+                self.failures.set(self.failures.get() + 1);
+                self.failure.borrow_mut().get_or_insert_with(|| reason.clone());
+
+                Ok(Answer::Failed(reason))
+            }
         }
     }
 
     /// How long GitLab asked to wait where `if_room` answered nothing.
     pub fn held(&self) -> Option<Duration> {
         self.held.get()
+    }
+
+    /// Why GitLab failed to answer the first question it failed at in `if_room`.
+    pub fn failure(&self) -> Option<String> {
+        self.failure.borrow().clone()
+    }
+
+    /// Whether a 401 is about the token. GitLab also answers one where the token may not look.
+    pub fn rejects_token(&self) -> bool {
+        matches!(self.user(), Err(Fault::Rejected))
     }
 
     /// The answer, and the address of the next page when it is a list that goes on.
@@ -241,11 +292,14 @@ impl<'a> Gitlab<'a> {
                 200..=299 => {
                     let next = header("link").and_then(next_page).map(|address| self.own(address)).transpose()?;
                     let left = self.limits.bytes.saturating_sub(self.taken.get());
-                    let body = response.body_mut().with_config().limit(left.min(MAX_ANSWER_BYTES)).read_to_vec().map_err(|error| match error {
+                    let mut body = Vec::new();
+                    let read = response.body_mut().with_config().limit(left.min(MAX_ANSWER_BYTES)).reader().read_to_end(&mut body);
+                    // An answer that breaks off, or is too large, has been taken all the same.
+                    self.taken.set(self.taken.get() + body.len() as u64);
+                    read.map_err(|error| match ureq::Error::from(error) {
                         ureq::Error::BodyExceedsLimit(_) => ApiError::upstream(TOO_MUCH),
                         _ => unreadable(),
                     })?;
-                    self.taken.set(self.taken.get() + body.len() as u64);
 
                     return Ok((serde_json::from_slice(&body).map_err(|_| unreadable())?, next));
                 }
@@ -301,9 +355,9 @@ impl<'a> Gitlab<'a> {
         while listed.pages < max_pages {
             let answer = match rest_can_wait && listed.pages > 0 {
                 true => self.if_room(|| self.send(&url))?,
-                false => Some(self.send(&url)?),
+                false => Answer::Here(self.send(&url)?),
             };
-            let Some((Page(items), next)) = answer else { break };
+            let Answer::Here((Page(items), next)) = answer else { break };
             listed.items.extend(items);
             listed.pages += 1;
 

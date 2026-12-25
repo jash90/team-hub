@@ -623,7 +623,7 @@ async fn set_rules(State(app): State<App>, user: AuthUser, Path(key): Path<Strin
 }
 
 /// A project's rules as its audit log names them: each trigger with the name of its status.
-fn rules_by_name(connection: &Connection, project_id: Id) -> ApiResult<Value> {
+pub fn rules_by_name(connection: &Connection, project_id: Id) -> ApiResult<Value> {
     audit::row(
         connection,
         "SELECT json_group_object('rule:' || r.trigger, s.name) FROM gh_rule r JOIN status s ON s.id = r.status_id WHERE r.project_id = ?1",
@@ -634,7 +634,7 @@ fn rules_by_name(connection: &Connection, project_id: Id) -> ApiResult<Value> {
 /// Writes what a project administrator changed of the project's GitHub settings to the audit log
 /// of its organization (TEAM-63): the repository connected or removed, and each rule whose status
 /// is not what it was in `rules`. Nothing when nothing changed.
-fn audit_code(tx: &Tx, access: &ProjectAccess, repository: Option<(&str, &str)>, rules: &Value) -> ApiResult<()> {
+pub fn audit_code(tx: &Tx, access: &ProjectAccess, repository: Option<(&str, &str)>, rules: &Value) -> ApiResult<()> {
     let mut changes: Map<String, Value> = audit::differences(rules, &rules_by_name(tx, access.id)?);
 
     if let Some((what, name)) = repository {

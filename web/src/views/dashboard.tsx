@@ -97,7 +97,16 @@ const TASK_TEXT: Record<string, string> = {
 };
 
 function eventText(item: ActivityItem): string | undefined {
+  if (onGitlab(item)) {
+    return 'merge request';
+  }
+
   return item.kind === 'task.updated' ? TASK_TEXT[String((item.payload as Record<string, unknown> | null)?.change ?? '')] : EVENT_TEXT[item.kind];
+}
+
+/** Whether it is about a merge request, which GitLab writes `!7`. */
+function onGitlab(item: ActivityItem): boolean {
+  return item.kind === 'github.pr' && (item.payload as Record<string, unknown> | null)?.host === 'gitlab';
 }
 
 export function ActivityFeed({ items }: { items: ActivityItem[] }) {
@@ -118,7 +127,8 @@ export function ActivityFeed({ items }: { items: ActivityItem[] }) {
                 {item.kind === 'github.pr' && (
                   <>
                     <a href={String(payload.url ?? '#')} target="_blank" rel="noreferrer">
-                      #{payload.number}
+                      {onGitlab(item) ? '!' : '#'}
+                      {payload.number}
                     </a>{' '}
                     {t(String(payload.action ?? ''))}{' '}
                   </>

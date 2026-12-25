@@ -104,8 +104,6 @@ export const polish: Record<string, string> = {
   'Commit messages can act too:': 'Opisy commitów też mogą działać:',
   'A pull request that says “Fixes {key}-12” finishes the issue when merged, even without a rule.':
     'Pull request z tekstem „Fixes {key}-12” kończy zadanie po zmergowaniu, nawet bez reguły.',
-  'These rules work for repositories on GitHub. A merge request on GitLab is only shown and changes no issue.':
-    'Te reguły działają dla repozytoriów na GitHubie. Merge request z GitLaba jest tylko pokazywany i nie zmienia zadań.',
   'Only for GitHub Enterprise Server. Currently {url}': 'Tylko dla GitHub Enterprise Server. Obecnie {url}',
   'Recent deliveries': 'Ostatnie dostawy',
   Refresh: 'Odśwież',

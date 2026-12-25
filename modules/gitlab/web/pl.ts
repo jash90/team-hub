@@ -2,8 +2,8 @@
 export const polish: Record<string, string> = {
   // The organization's settings.
   Connection: 'Połączenie',
-  'Merge requests, branches and commits are read every 10 minutes and shown on the issues they mention. Nothing is written to GitLab.':
-    'Merge requesty, gałęzie i commity są odczytywane co 10 minut i pokazywane przy zadaniach, których klucze zawierają. W GitLabie nic nie jest zapisywane.',
+  'Merge requests, branches and commits are read every 10 minutes. They are shown on the issues they mention and move them by the rules of each project. Nothing is written to GitLab.':
+    'Merge requesty, gałęzie i commity są odczytywane co 10 minut. Są pokazywane przy zadaniach, których klucze zawierają, i przenoszą je zgodnie z regułami projektu. W GitLabie nic nie jest zapisywane.',
   'An administrator of any project here can connect every GitLab project this token reaches, and everybody in their project then sees its merge requests, branches and commits. Use the token of an account made for this, a member only of the projects you want to show.':
     'Administrator dowolnego projektu może tu podłączyć każdy projekt GitLaba, do którego sięga ten token, a merge requesty, gałęzie i commity zobaczą wtedy wszyscy w jego projekcie. Użyj tokenu osobnego konta, które należy tylko do projektów, które chcesz pokazać.',
   'GitLab address': 'Adres GitLaba',
@@ -27,8 +27,8 @@ export const polish: Record<string, string> = {
   // A project's settings.
   'Only a project administrator connects projects of GitLab.': 'Projekty z GitLaba podłącza tylko administrator projektu.',
   'Projects on GitLab': 'Projekty w GitLabie',
-  'Their merge requests, branches and commits are linked to issues by key: {key}-12 in a branch name, a commit message or a merge request title. They are read every 10 minutes and change no issue.':
-    'Ich merge requesty, gałęzie i commity są łączone z zadaniami po kluczu: {key}-12 w nazwie gałęzi, opisie commita albo tytule merge requesta. Są odczytywane co 10 minut i nie zmieniają zadań.',
+  'Their merge requests, branches and commits are linked to issues by key: {key}-12 in a branch name, a commit message or a merge request title. They are read every 10 minutes, and what happens after a project is connected moves issues by the rules in Project settings → Code.':
+    'Ich merge requesty, gałęzie i commity są łączone z zadaniami po kluczu: {key}-12 w nazwie gałęzi, opisie commita albo tytule merge requesta. Są odczytywane co 10 minut, a to, co wydarzy się po podłączeniu projektu, przenosi zadania zgodnie z regułami w Ustawienia projektu → Kod.',
   'synced {when}': 'synchronizacja {when}',
   'being read for the first time': 'pierwszy odczyt w toku',
   'Disconnect {name}': 'Odłącz {name}',
