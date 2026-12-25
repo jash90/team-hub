@@ -1,6 +1,7 @@
 //! Reading and saving rules. A save checks what it was given against the project as it is now,
 //! and makes whoever saves the person the rule acts with the rights of.
 
+use axum::http::StatusCode;
 use hub_app::access::{project_access_by_id, ProjectAccess};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::audit::{self, Target};
@@ -100,43 +101,59 @@ pub fn runs(connection: &Connection, rule: &AutomationRule) -> ApiResult<Vec<Aut
     )
 }
 
+/// `result`, whose refusal has `part` for its code: the form shows it at that part of the rule.
+fn at<T>(part: &'static str, result: ApiResult<T>) -> ApiResult<T> {
+    result.map_err(|mut error| {
+        if error.status == StatusCode::BAD_REQUEST {
+            error.code = part;
+        }
+
+        error
+    })
+}
+
 fn clean_name(name: &str) -> ApiResult<String> {
     let name = name.trim();
 
     if name.is_empty() {
-        return Err(ApiError::bad_request("The rule needs a name"));
+        return at("rule_name", Err(ApiError::bad_request("The rule needs a name")));
     }
 
     if name.chars().count() > MAX_NAME {
-        return Err(ApiError::bad_request(format!("The name is longer than {MAX_NAME} characters")));
+        return at("rule_name", Err(ApiError::bad_request(format!("The name is longer than {MAX_NAME} characters"))));
     }
 
     Ok(name.to_string())
 }
 
 fn check_trigger(tx: &Tx, project_id: Id, trigger: &AutomationTrigger) -> ApiResult<()> {
-    match trigger {
+    let checked = match trigger {
         AutomationTrigger::StatusChanged { to: Some(to) } => status_category(tx, *to, project_id).map(|_| ()),
         AutomationTrigger::FieldChanged { fields } if fields.is_empty() => Err(ApiError::bad_request("Choose at least one field for the rule to wait for")),
         _ => Ok(()),
-    }
+    };
+
+    at("rule_trigger", checked)
 }
 
 fn check_condition(tx: &Tx, user: &AuthUser, condition: &str) -> ApiResult<()> {
-    search::compile(tx.app(), tx, user, condition).map(|_| ()).map_err(|error| {
+    let compiled = search::compile(tx.app(), tx, user, condition).map(|_| ()).map_err(|error| {
         ApiError::bad_request(format!("The condition cannot be understood at character {}: {}", error.position + 1, error.message))
-    })
+    });
+
+    at("rule_condition", compiled)
 }
 
-/// What an action sets: a rule sets each thing once, so that the order of its actions says nothing.
+/// What an action sets, as the part of the rule a refusal names (`at`): a rule sets each thing once,
+/// so that the order of its actions says nothing.
 fn target(action: &AutomationAction) -> &'static str {
     match action {
-        AutomationAction::SetStatus { .. } => "status",
-        AutomationAction::Assign { .. } | AutomationAction::AssignReporter | AutomationAction::Unassign => "assignee",
-        AutomationAction::SetPriority { .. } => "priority",
-        AutomationAction::AddLabels { .. } => "labels to add",
-        AutomationAction::RemoveLabels { .. } => "labels to remove",
-        AutomationAction::AddComment { .. } => "comment",
+        AutomationAction::SetStatus { .. } => "rule_status",
+        AutomationAction::Assign { .. } | AutomationAction::AssignReporter | AutomationAction::Unassign => "rule_assignee",
+        AutomationAction::SetPriority { .. } => "rule_priority",
+        AutomationAction::AddLabels { .. } => "rule_add_labels",
+        AutomationAction::RemoveLabels { .. } => "rule_remove_labels",
+        AutomationAction::AddComment { .. } => "rule_comment",
     }
 }
 
@@ -144,37 +161,36 @@ fn some_labels(labels: &[String]) -> ApiResult<Vec<String>> {
     Some(clean_labels(labels)).filter(|labels| !labels.is_empty()).ok_or_else(|| ApiError::bad_request("Name at least one label"))
 }
 
+fn clean_action(tx: &Tx, project_id: Id, action: &AutomationAction) -> ApiResult<AutomationAction> {
+    Ok(match action {
+        AutomationAction::SetStatus { status_id } => {
+            status_category(tx, *status_id, project_id)?;
+
+            action.clone()
+        }
+        AutomationAction::Assign { user_id } => {
+            require_user(tx, *user_id, project_id)?;
+
+            action.clone()
+        }
+        AutomationAction::SetPriority { priority } => AutomationAction::SetPriority { priority: clean_priority(*priority)? },
+        AutomationAction::AddLabels { labels } => AutomationAction::AddLabels { labels: some_labels(labels)? },
+        AutomationAction::RemoveLabels { labels } => AutomationAction::RemoveLabels { labels: some_labels(labels)? },
+        AutomationAction::AddComment { body } if body.trim().is_empty() => return Err(ApiError::bad_request("The comment is empty")),
+        AutomationAction::AddComment { .. } | AutomationAction::AssignReporter | AutomationAction::Unassign => action.clone(),
+    })
+}
+
 fn clean_actions(tx: &Tx, project_id: Id, actions: &[AutomationAction]) -> ApiResult<Vec<AutomationAction>> {
     if actions.is_empty() {
-        return Err(ApiError::bad_request("The rule needs at least one action"));
+        return at("rule_actions", Err(ApiError::bad_request("The rule needs at least one action")));
     }
 
     if actions.iter().enumerate().any(|(index, action)| actions[..index].iter().any(|other| target(other) == target(action))) {
-        return Err(ApiError::bad_request("A rule can set each thing only once"));
+        return at("rule_actions", Err(ApiError::bad_request("A rule can set each thing only once")));
     }
 
-    actions
-        .iter()
-        .map(|action| {
-            Ok(match action {
-                AutomationAction::SetStatus { status_id } => {
-                    status_category(tx, *status_id, project_id)?;
-
-                    action.clone()
-                }
-                AutomationAction::Assign { user_id } => {
-                    require_user(tx, *user_id, project_id)?;
-
-                    action.clone()
-                }
-                AutomationAction::SetPriority { priority } => AutomationAction::SetPriority { priority: clean_priority(*priority)? },
-                AutomationAction::AddLabels { labels } => AutomationAction::AddLabels { labels: some_labels(labels)? },
-                AutomationAction::RemoveLabels { labels } => AutomationAction::RemoveLabels { labels: some_labels(labels)? },
-                AutomationAction::AddComment { body } if body.trim().is_empty() => return Err(ApiError::bad_request("The comment is empty")),
-                AutomationAction::AddComment { .. } | AutomationAction::AssignReporter | AutomationAction::Unassign => action.clone(),
-            })
-        })
-        .collect()
+    actions.iter().map(|action| at(target(action), clean_action(tx, project_id, action))).collect()
 }
 
 /// A rule as the organization's audit log compares it before and after a save.
@@ -209,7 +225,7 @@ pub fn create(tx: &Tx, user: &AuthUser, access: &ProjectAccess, input: &Automati
     }
 
     let name = clean_name(input.name.as_deref().unwrap_or_default())?;
-    let trigger = input.trigger.as_ref().ok_or_else(|| ApiError::bad_request("The rule needs a trigger"))?;
+    let trigger = at("rule_trigger", input.trigger.as_ref().ok_or_else(|| ApiError::bad_request("The rule needs a trigger")))?;
     let condition = input.condition.as_deref().unwrap_or_default().trim();
     let actions = clean_actions(tx, access.id, input.actions.as_deref().unwrap_or_default())?;
 

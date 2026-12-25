@@ -1,0 +1,195 @@
+/* Automation. Class names start with the module's id. */
+
+.automation-rules,
+.automation-log {
+  margin-block: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.automation-rule {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px 14px;
+  align-items: start;
+  padding: 14px 0;
+}
+
+.automation-rule + .automation-rule {
+  border-top: 1px solid var(--line);
+}
+
+.automation-rule-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.automation-rule-body h3 {
+  font-size: 15px;
+  line-height: 22px;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.automation-rule-off :is(h3, dd) {
+  color: var(--muted);
+}
+
+.automation-rule dl {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+}
+
+.automation-rule dl > div {
+  display: flex;
+  gap: 8px;
+}
+
+.automation-rule dt {
+  flex: 0 0 76px;
+  color: var(--muted);
+}
+
+.automation-rule dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* For somebody who is no administrator the switch only says how the rule stands. */
+.automation-rule .switch:has(input:disabled) {
+  opacity: 0.6;
+}
+
+.automation-rule .switch input:disabled {
+  cursor: default;
+}
+
+/* A comment may be long: the list shows how it starts. */
+.automation-action {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.automation-runs-as {
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.automation-rule-side {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* ---------- the form ---------- */
+
+.automation-part {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.automation-part .task-field-problem {
+  margin: 0;
+}
+
+.automation-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px 12px;
+  margin-bottom: 6px;
+}
+
+.automation-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 18px;
+  margin-bottom: 6px;
+}
+
+/* ---------- the log ---------- */
+
+.automation-log-lead {
+  margin-top: 0;
+}
+
+.automation-run {
+  display: grid;
+  grid-template-columns: auto minmax(70px, auto) minmax(0, 1fr) auto;
+  gap: 4px 10px;
+  align-items: start;
+  padding: 9px 0;
+}
+
+.automation-run + .automation-run {
+  border-top: 1px solid var(--line);
+}
+
+.automation-run > .icon {
+  margin-top: 2px;
+  color: var(--green);
+}
+
+.automation-run-failed > .icon {
+  color: var(--red);
+}
+
+.automation-run-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.automation-run time {
+  font-size: 12.5px;
+}
+
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  /* Each rule is a card: its switch and buttons on one line, everything else under it at full width. */
+  .automation-rules {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .automation-rule {
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+  }
+
+  .automation-rule-body {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .automation-rule-side {
+    justify-self: end;
+  }
+
+  .automation-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* The issue and the time share the first line, what happened is under them. */
+  .automation-run {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .automation-run-text {
+    grid-row: 2;
+    grid-column: 2 / -1;
+  }
+}

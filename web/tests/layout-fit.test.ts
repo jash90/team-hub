@@ -92,7 +92,7 @@ test('a popover is never wider than the window, and a test’s branch line wraps
 });
 
 test('every stylesheet asks for a phone the way src/phone.ts does, also for one held sideways', () => {
-  for (const module of ['agents', 'e2e', 'reports', 'timeline', 'wiki']) {
+  for (const module of ['agents', 'automation', 'e2e', 'reports', 'timeline', 'wiki']) {
     const css = readFileSync(new URL(`../../modules/${module}/web/styles.css`, import.meta.url), 'utf8');
     assert.ok(css.includes(`@media ${phone} {`), module);
     assert.doesNotMatch(css, /@media \(max-width: 760px\) \{/, module);

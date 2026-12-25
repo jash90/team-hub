@@ -97,6 +97,10 @@ is told from a server built from source in the middle of December 2026.
   version need one reload by hand.
 - **Explorations over MCP.** An AI agent connected to TeamHub over MCP reads the history of a project's
   explorations, with their findings, scenarios and files.
+- **Automation rules.** In Project settings → Automation a project's administrators have an issue changed by
+  itself when it is created, moves, changes or gets a comment: a rule sets its status, assignee, priority or
+  labels, or adds a comment. The module is on from the start and does nothing until somebody makes a rule;
+  switch it off in Settings → Modules.
 
 ### Before you upgrade
 

@@ -833,7 +833,10 @@ function Notifications() {
                   setAnchor(null);
                   void api.post('/api/notifications/read', { id: item.id }).then(() => setUnread((count) => Math.max(0, count - (item.readAt ? 0 : 1))));
 
-                  if (item.issueKey) {
+                  if (item.kind === 'automation' && item.issueKey) {
+                    // A rule that switched itself off is put right among its project's rules, not in the issue it stopped at.
+                    navigate(`/p/${item.issueKey.split('-')[0]}/settings/automation`);
+                  } else if (item.issueKey) {
                     setParam('issue', item.issueKey);
                   } else if (item.kind === 'join_request') {
                     // Somebody asks to join: the requests are answered on the organization's page.

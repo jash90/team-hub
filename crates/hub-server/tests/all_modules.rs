@@ -27,7 +27,7 @@ async fn every_module_has_its_part_of_the_demo() {
     let enabled: Vec<String> =
         client.get("/api/bootstrap").await["modules"].as_array().unwrap().iter().map(|module| module["id"].as_str().unwrap().to_string()).collect();
 
-    for id in ["github", "wiki", "confluence", "timeline", "reports", "agents"] {
+    for id in ["github", "wiki", "confluence", "timeline", "reports", "agents", "automation"] {
         assert!(enabled.iter().any(|module| module == id), "{id} is not loaded: {enabled:?}");
     }
 

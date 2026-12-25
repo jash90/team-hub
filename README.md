@@ -27,6 +27,8 @@ same program on your own server.
   nobody has dated shows the span its issues suggest.
 - **Reports** (module `reports`): burndown, velocity, cumulative flow, cycle time, workload,
   all reconstructed from issue history.
+- **Automation** (module `automation`): rules of a project that change an issue by themselves
+  when it is created, moves, changes or gets a comment, each with a log of what it did.
 - **Tests** (module `e2e`): runs of the [e2e](https://github.com/e2e-inc/e2e) testing
   framework arrive through a reporter, or are started from team-hub: a *test job* has a
   runner check the project's repository out, run its suite with recording on, and send
@@ -852,9 +854,8 @@ enabled modules add. Plain words search the text; a bare key opens the issue.
 
 ## What it does not do yet
 
-Each of these is meant to arrive as a module: custom fields, automation rules beyond the
-code-driven ones, GitLab as a second code host (the drift rules and badges are host-neutral
-already), single sign-on.
+Each of these is meant to arrive as a module: custom fields, GitLab as a second code host (the
+drift rules and badges are host-neutral already), single sign-on.
 
 Known gaps in what is there:
 
