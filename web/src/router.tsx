@@ -36,12 +36,18 @@ function notify(): void {
 window.addEventListener('popstate', () => {
   const now = step()?.n ?? 0;
   const close = closeForBack();
+  const samePage = window.location.pathname + window.location.search === path + search;
 
-  if (close && now !== at) {
+  // An entry with no number is a page the desktop app has just opened, not Back.
+  if (close && step() && now !== at) {
     window.history.go(at - now);
-  } else if (window.location.pathname + window.location.search === path + search && now === at) {
+  } else if (samePage && now === at) {
     // Back on the page Back was pressed on: only now, because closing may itself go to another page.
     close?.();
+  } else if (samePage && step() && now === 0 && at === 1) {
+    // From the second entry of the first page (below) to its first: the same page, so Back goes on.
+    at = 0;
+    window.history.back();
   } else {
     // Also an entry with no number, left by the interface from before there were any.
     places.set(at, window.scrollY);

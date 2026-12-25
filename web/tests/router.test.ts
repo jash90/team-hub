@@ -12,6 +12,8 @@ class Page extends EventTarget {
   scrollY = 0;
   /** How far the page can be scrolled: it grows as what it shows loads. */
   room = 5000;
+  /** How many times the tab was asked to go to what it showed before the interface. */
+  left = 0;
   localStorage = { getItem: () => 'en', setItem: () => undefined };
   history = this;
   private moves: number[] = [];
@@ -45,6 +47,8 @@ class Page extends EventTarget {
       if (this.entries[this.now + by]) {
         this.now += by;
         this.dispatchEvent(new Event('popstate'));
+      } else if (by < 0) {
+        this.left += 1;
       }
     }
   }
@@ -90,8 +94,11 @@ test('Back closes what is open also on the page a tab starts at, and leaves it o
     assert.deepEqual([page.location.pathname, page.entries.length, page.now, closed], ['/', 2, 1, times]);
   }
 
+  // One press leaves, though the page has two entries, and the page does not jump on the way.
+  page.scrollTo(0, 1200);
   page.back();
-  assert.equal(page.now, 0);
+  frame();
+  assert.deepEqual([page.now, page.left, page.scrollY], [0, 1, 1200]);
 });
 
 test('a page opened by a link starts at its top, and Back returns to the place the last one was left at', () => {
@@ -216,6 +223,18 @@ test('a dialog that goes elsewhere as it closes does so from the page it was ope
   const gone = opens({ close: () => (gone(), navigate('/list?after=1')), back: true });
   page.back();
   assert.deepEqual(page.entries.slice(-2).map((entry) => entry.url), ['/dialog', '/list?after=1']);
+});
+
+test('a page the desktop app opens is shown also when something is open over the last one', () => {
+  navigate('/p/WEB/board');
+  const gone = opens({ close: () => assert.fail('it is not Back'), back: true });
+  // As `web_open` of apps/desktop/src-tauri/src/stage.rs does it.
+  page.pushState(null, '', '/issue/WEB-7');
+  page.dispatchEvent(new Event('popstate'));
+  page.settle();
+  gone();
+  setParam('q', '1', { replace: true });
+  assert.equal(page.location.pathname, '/issue/WEB-7');
 });
 
 test('entries made before they had numbers still open their pages', () => {
