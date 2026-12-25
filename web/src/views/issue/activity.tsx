@@ -30,6 +30,11 @@ const FIELD_NAMES: Record<string, string> = {
   attachment: 'attachment',
 };
 
+/** What a change was made to. A module's own value (`ext:<name>`) goes by the name people gave it, which is not ours to translate. */
+export function changedField(field: string): string {
+  return field.startsWith('ext:') ? field.slice('ext:'.length) : t(FIELD_NAMES[field] ?? field);
+}
+
 export function Activity({ issue, editable, reload }: { issue: Issue; editable: boolean; reload: () => void }) {
   const { user, userById } = useSession();
   const [tab, setTab] = useStored('issue-activity', 'comments');
@@ -105,7 +110,7 @@ export function Activity({ issue, editable, reload }: { issue: Issue; editable: 
             <div key={change.id} className="history-row">
               {author(change, change.actorId, change.actorLabel)}
               <span className="history-what">
-                {t(FIELD_NAMES[change.field] ?? change.field)}:{' '}
+                {changedField(change.field)}:{' '}
                 {change.oldValue && <del>{nameShown(change.oldValue)}</del>}
                 {change.oldValue && change.newValue && ' → '}
                 {change.newValue && <ins>{nameShown(change.newValue)}</ins>}

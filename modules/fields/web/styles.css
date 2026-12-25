@@ -1,0 +1,33 @@
+/* The names are the project's own, so they take more room than those of the built-in fields. */
+.fields.fields-values {
+  grid-template-columns: minmax(96px, 30%) minmax(0, 1fr);
+}
+
+.fields-values dt,
+.fields-text {
+  overflow-wrap: anywhere;
+}
+
+/* A value that is only read starts where the text of an input would. */
+.fields-text {
+  padding: 3px 7px;
+}
+
+.fields-values .fields-line {
+  flex: 1;
+}
+
+/* The button of the calendar stays beside the day. */
+.fields-values .fields-date {
+  max-width: 180px;
+}
+
+.fields-new {
+  margin-top: 20px;
+}
+
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  .fields.fields-values {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+}

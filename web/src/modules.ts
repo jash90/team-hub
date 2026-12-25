@@ -92,6 +92,7 @@ type Screens = () => Promise<{ default: WebModule }>;
  * and it is switched on. The order here is the order of navigation entries, panels and tabs.
  */
 const SCREENS: Record<string, Screens> = {
+  fields: () => import('../../modules/fields/web/index.tsx'),
   github: () => import('../../modules/github/web/index.tsx'),
   wiki: () => import('../../modules/wiki/web/index.tsx'),
   confluence: () => import('../../modules/confluence/web/index.tsx'),

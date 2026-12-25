@@ -61,14 +61,13 @@ fn unsupported(clause: &Clause) -> ApiError {
     ApiError::bad_request(format!("That operator cannot be used with \"{}\"", clause.field))
 }
 
-/// The clause's values as texts: digits without quotes are a number to the parser.
+/// The clause's values as texts, digits without quotes as they were typed.
 fn texts(clause: &Clause) -> ApiResult<Vec<String>> {
     clause
         .values
         .iter()
         .map(|value| match value {
-            QueryValue::Text(text) => Ok(text.clone()),
-            QueryValue::Number(number) => Ok(number.to_string()),
+            QueryValue::Text(text) | QueryValue::Number { word: text, .. } => Ok(text.clone()),
             QueryValue::Func(_) => Err(ApiError::bad_request(format!("A function cannot be used with \"{}\"", clause.field))),
         })
         .collect()
@@ -81,7 +80,7 @@ fn numbers(clause: &Clause) -> ApiResult<Vec<Value>> {
         .iter()
         .map(|value| {
             let number = match value {
-                QueryValue::Number(number) => Some(*number),
+                QueryValue::Number { value, .. } => Some(*value),
                 QueryValue::Text(text) => text.trim().parse().ok(),
                 QueryValue::Func(_) => None,
             };

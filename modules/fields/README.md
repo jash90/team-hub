@@ -4,7 +4,8 @@ Custom fields: a project's administrator defines fields of its issues, whoever e
 them, and the query language finds issues by them.
 
 Crate `hub-mod-fields`, `pub struct FieldsModule;`, id `fields`, no dependencies, no background
-work. Off by default until its screens are there. Its tests are in `crates/hub-server/tests/fields.rs`.
+work. Off by default until values can be set in the create form and the bulk edit too. Its tests are in
+`crates/hub-server/tests/fields.rs` and `web/tests/custom-fields.test.ts`.
 
 ## Tables
 

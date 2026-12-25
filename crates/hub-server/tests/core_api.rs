@@ -299,6 +299,56 @@ async fn queries_filter_and_order() {
     assert_eq!(client.get("/api/search?q=nonsense%20%3D%201").await["error"]["message"], "Unknown field \"nonsense\"");
 }
 
+/// Digits without quotes are a number where numbers are compared, and a name as it was typed
+/// everywhere else: `1.10` and `1.1` are two versions.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_made_of_digits_is_found_as_it_was_typed() {
+    let mut client = fresh().await;
+    client.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
+
+    for (name, points) in [("1.1", 1.1), ("1.10", 7.0), ("2.0", 2.0), ("007", 3.0)] {
+        let version = client.post("/api/projects/WEB/versions", json!({ "name": name })).await["id"].clone();
+        let issue = json!({ "projectKey": "WEB", "summary": "An issue", "versionId": version, "labels": [name], "points": points, "priority": 2 });
+        client.post("/api/issues", issue).await;
+    }
+
+    for (query, found) in [
+        ("version = 1.1", "WEB-1"),
+        ("version = 1.10", "WEB-2"),
+        ("version = 2.0", "WEB-3"),
+        ("version = 007", "WEB-4"),
+        ("label = 1.1", "WEB-1"),
+        ("label = 1.10", "WEB-2"),
+        ("label in (2.0, nothing)", "WEB-3"),
+        ("label = 007", "WEB-4"),
+        // Numbers are compared as numbers, however they are written.
+        ("points = 1.10", "WEB-1"),
+        ("points = 7", "WEB-2"),
+        ("points = 2", "WEB-3"),
+        ("priority = 2.0 AND points = 3.0", "WEB-4"),
+    ] {
+        assert_eq!(client.search_keys(query).await, [found], "{query}");
+    }
+
+    for (query, why) in [
+        ("version = 2", "There is no version called \"2\""),
+        ("key = 7", "\"7\" is not an issue key"),
+        ("priority = 2.5", "Priority is one of: Highest, High, Medium, Low, Lowest"),
+        ("priority = 6", "Priority is one of: Highest, High, Medium, Low, Lowest"),
+    ] {
+        let answer = client.get(&format!("/api/search?q={}", query.replace(' ', "%20").replace('=', "%3D"))).await;
+        assert_eq!(answer["error"]["message"], why, "{query}");
+    }
+
+    // A sprint is also found by its id.
+    let sprint = client.post("/api/projects/WEB/sprints", json!({ "name": "1.10" })).await["id"].clone();
+    client.post("/api/projects/WEB/sprints", json!({ "name": "1.1" })).await;
+    client.post("/api/issues/WEB-3/move", json!({ "sprintId": sprint })).await;
+    assert_eq!(client.search_keys("sprint = 1.10").await, ["WEB-3"]);
+    assert_eq!(client.search_keys("sprint = 1.1").await, Vec::<String>::new());
+    assert_eq!(client.search_keys(&format!("sprint = {sprint}")).await, ["WEB-3"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn private_projects_and_viewers() {
     let mut admin = fresh().await;

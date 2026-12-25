@@ -50,7 +50,7 @@ fn date_value(clause: &Clause, now: DateTime<Utc>) -> Result<DateValue, QueryErr
             "startofmonth" => Ok(DateValue::Day(today.with_day(1).unwrap_or(today))),
             _ => Err(QueryError::new(format!("Unknown function {name}()"), clause.position)),
         },
-        QueryValue::Number(_) => Err(invalid()),
+        QueryValue::Number { .. } => Err(invalid()),
         QueryValue::Text(text) => {
             let value = if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
                 DateValue::Day(day)
@@ -223,9 +223,7 @@ pub fn similar(connection: &Connection, user: &AuthUser, project_id: Option<Id>,
 
 fn value_text(value: &QueryValue) -> Option<String> {
     match value {
-        QueryValue::Text(text) => Some(text.clone()),
-        QueryValue::Number(number) if number.fract() == 0.0 => Some(format!("{number:.0}")),
-        QueryValue::Number(number) => Some(number.to_string()),
+        QueryValue::Text(text) | QueryValue::Number { word: text, .. } => Some(text.clone()),
         QueryValue::Func(_) => None,
     }
 }
@@ -469,7 +467,8 @@ impl Compiler<'_> {
                 let mut priorities = Vec::new();
 
                 for text in self.texts(clause)? {
-                    let priority = priority_from_name(&text).or_else(|| text.parse::<i64>().ok().filter(|value| (1..=5).contains(value)));
+                    let priority = priority_from_name(&text)
+                        .or_else(|| text.parse::<f64>().ok().filter(|value| value.fract() == 0.0 && (1.0..=5.0).contains(value)).map(|value| value as i64));
 
                     priorities
                         .push(priority.ok_or_else(|| QueryError::new("Priority is one of: Highest, High, Medium, Low, Lowest", clause.position))?);
@@ -549,10 +548,10 @@ impl Compiler<'_> {
                 ClauseOp::IsEmpty => Ok("i.points IS NULL".to_string()),
                 ClauseOp::IsNotEmpty => Ok("i.points IS NOT NULL".to_string()),
                 ClauseOp::Eq | ClauseOp::NotEq | ClauseOp::Less | ClauseOp::LessEq | ClauseOp::Greater | ClauseOp::GreaterEq => {
-                    let Some(QueryValue::Number(number)) = clause.values.first() else {
+                    let Some(QueryValue::Number { value, .. }) = clause.values.first() else {
                         return Err(QueryError::new("Points are compared with a number", clause.position));
                     };
-                    self.params.push(Value::Real(*number));
+                    self.params.push(Value::Real(*value));
 
                     Ok(format!("i.points {} ?", clause.op.sql()))
                 }
@@ -765,7 +764,7 @@ mod tests {
         assert_eq!(day_of(function("startofmonth")), "2026-11-01");
         assert_eq!(day_of(function("opensprints")), "Unknown function opensprints()");
         assert_eq!(day_of(text("soon")), "\"start\" needs a date such as 2026-11-30, -7d or startOfWeek()");
-        assert_eq!(day_of(QueryValue::Number(7.0)), "\"start\" needs a date such as 2026-11-30, -7d or startOfWeek()");
+        assert_eq!(day_of(QueryValue::Number { value: 7.0, word: "7".to_string() }), "\"start\" needs a date such as 2026-11-30, -7d or startOfWeek()");
 
         // Too large for a duration, for a date, and for a year of four digits.
         for amount in ["9223372036854775807", "99999999999999999", "5000000000"] {
