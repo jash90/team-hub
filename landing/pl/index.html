@@ -1579,7 +1579,7 @@ cf.severity = High AND cf.cost > 1000     <span class="c">-- własne pola projek
               <p>
                 Zlecenia dla agentów w&nbsp;kodzie i&nbsp;uruchomienia testów potrzebują jeszcze
                 <a href="#runners">runnera</a>: aplikacji desktopowej na czyimś komputerze albo
-                runnera w&nbsp;chmurze jako kolejnego kontenera, którego obraz budujesz
+                runnera w&nbsp;chmurze jako kolejnego kontenera, też z&nbsp;gotowego obrazu
                 (<a class="ext" href="https://github.com/jash90/team-hub/blob/main/docs/cloud-runner.md">docs/cloud-runner.md</a>).
               </p>
               <p>
@@ -1699,7 +1699,9 @@ cf.severity = High AND cf.cost > 1000     <span class="c">-- własne pola projek
                   organizacji)</span>: nie ma własnej tożsamości z&nbsp;węższymi uprawnieniami.
                 </li>
                 <li>
-                  Runner w&nbsp;chmurze nie ma gotowego obrazu: budujesz go z&nbsp;repozytorium.
+                  Gotowy obraz runnera w&nbsp;chmurze nie zawiera Claude Code: runner pobiera go
+                  z&nbsp;rejestru npm przy pierwszym uruchomieniu. Obraz zbudowany z&nbsp;repozytorium
+                  już go ma.
                 </li>
                 <li>
                   Przez proxy wychodzi z&nbsp;serwera tylko ruch HTTP: z&nbsp;serwerem SMTP

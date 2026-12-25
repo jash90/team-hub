@@ -156,8 +156,8 @@ them on. An installed app fetches them on the person's computer, once:
   tree with `sidecar/node_modules` uses that. The `hub` command line does not fetch anything;
   it can use what the app fetched: `TEAM_HUB_SIDECAR="node <the app's resources>/sidecar/launch.mjs"`.
 
-The code is `src-tauri/src/runtime.rs` (no Tauri in it; `rustc --edition 2021 --test
-src-tauri/src/runtime.rs` runs its tests), the dialogs are in `src-tauri/src/main.rs`, and
+The code is the core's `core/src/agent_runtime.rs` (the published image of the cloud runner
+fetches the same runtime with it), the dialogs are in `src-tauri/src/main.rs`, and
 `sidecar/launch.mjs` is what the core is given as the helper: it runs the helper from the
 runtime, or answers the thread with the reason why it cannot.
 
@@ -665,9 +665,10 @@ arriving on that server.
 What the first release added to the window's start was not run in a window either: taking
 the `PATH` of the person's shell, the dialog about a missing or old Node, and fetching the
 agent runtime with its dialogs, the progress in the title and the tray's menu item
-(`src-tauri/src/environment.rs`, `runtime.rs`, `main.rs`). It compiles with the app, and the
-parts without Tauri are tested alone (`rustc --edition 2021 --test` on the first two files,
-then run the program it makes). Beyond those tests, the fetching code of `runtime.rs` was run
+(`src-tauri/src/environment.rs`, the core's `agent_runtime.rs`, `main.rs`). It compiles with
+the app, and the parts without Tauri have tests of their own (`rustc --edition 2021 --test` on
+the first file, `cargo test -p hub-desktop-core agent_runtime` for the second). Beyond those
+tests, the fetching code of `agent_runtime.rs` was run
 here as it is, with the real npm and registry, from a copy laid out like an installed app:
 it left one whole runtime, the launcher started the helper from it (`ready`), the agent's
 program answered, a second run needed neither npm nor the network, and nothing was written

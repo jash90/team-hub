@@ -1,6 +1,8 @@
-//! The agent runtime: the Claude Agent SDK and its `claude` program. An installer does not
-//! carry them. The app fetches them once, on the person's computer and with the person's own
-//! npm, into its data folder, and runs the helper from there:
+//! The agent runtime: the Claude Agent SDK and its `claude` program. Neither an installer of the
+//! desktop app nor the published image of the cloud runner carries them. The app fetches them
+//! once, on the person's computer and with the person's own npm, into its data folder, and runs
+//! the helper from there; so does a cloud runner started from that image, into its volume
+//! (`runner::headless`, docs/cloud-runner.md → Claude Code in the published image):
 //!
 //! ```text
 //! <data>/agent-runtime/
@@ -20,8 +22,6 @@
 //! folder and removes the old one. The helper's source sits beside `node_modules` because
 //! Node resolves a module's imports from the folders above the module, and has no other way
 //! for `import` (NODE_PATH is for `require` only).
-//!
-//! Nothing here needs Tauri, so `rustc --test src/runtime.rs` runs its tests alone.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -30,11 +30,17 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+/// How often npm is looked at while it says nothing.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
+
 pub const FOLDER: &str = "agent-runtime";
 const COMPLETE: &str = ".complete";
 const STATE: &str = "state.json";
 const LOG: &str = "install.log";
-const SDK: &str = "node_modules/@anthropic-ai/claude-agent-sdk/package.json";
+/// The Claude Agent SDK, in a folder that has the helper's dependencies.
+pub const SDK: &str = "node_modules/@anthropic-ai/claude-agent-sdk/package.json";
+/// npm's cache when it is the install's own (`Npm::with_a_cache_of_its_own`), in the folder npm works in.
+const CACHE: &str = ".npm-cache";
 
 /// What npm is asked to do. Nothing names a registry: it is the one npm is configured with.
 /// No package of the helper has an install script, and none is run; no links in `.bin`,
@@ -128,6 +134,9 @@ pub struct Npm {
     /// Node's own folder, when the settings name Node by its path: npm is a script that
     /// starts `node`, and has to find that one.
     pub beside_node: Option<PathBuf>,
+    /// Whether what npm downloads is kept in the folder it works in and goes when it ends, instead
+    /// of in the person's own cache.
+    pub own_cache: bool,
 }
 
 impl Npm {
@@ -136,9 +145,15 @@ impl Npm {
         let folder = Path::new(node).parent().filter(|folder| !folder.as_os_str().is_empty());
 
         match folder {
-            Some(folder) if folder.join(name).is_file() => Self { program: folder.join(name), beside_node: Some(folder.to_path_buf()) },
-            _ => Self { program: PathBuf::from(name), beside_node: None },
+            Some(folder) if folder.join(name).is_file() => Self { program: folder.join(name), beside_node: Some(folder.to_path_buf()), own_cache: false },
+            _ => Self { program: PathBuf::from(name), beside_node: None, own_cache: false },
         }
+    }
+
+    /// The same npm, leaving no copy of what it downloads behind: in a container nobody would ever
+    /// use the cache of its home again.
+    pub fn with_a_cache_of_its_own(self) -> Self {
+        Self { own_cache: true, ..self }
     }
 
     fn command(&self, folder: &Path) -> Command {
@@ -146,6 +161,10 @@ impl Npm {
 
         command.args(NPM_ARGUMENTS).current_dir(folder).env("npm_config_update_notifier", "false");
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+
+        if self.own_cache {
+            command.env("npm_config_cache", folder.join(CACHE));
+        }
 
         if let Some(beside) = &self.beside_node {
             let rest = std::env::var_os("PATH").unwrap_or_default();
@@ -361,6 +380,12 @@ impl Plan {
     /// there. `said` gets every line npm prints. On failure nothing with the runtime's name
     /// is left, and the reason is kept for the launcher to repeat.
     pub fn install(&self, npm: &Npm, said: &mut dyn FnMut(&str)) -> Result<(), Failure> {
+        self.install_unless(npm, &|| None, said)
+    }
+
+    /// `install`, with npm ended as soon as `given_up` has a reason to give up on it. The reason is
+    /// said in English only: nobody sits at the runner that gives up on one.
+    pub fn install_unless(&self, npm: &Npm, given_up: &dyn Fn() -> Option<String>, said: &mut dyn FnMut(&str)) -> Result<(), Failure> {
         let prepared = std::fs::create_dir_all(&self.root).and_then(|()| {
             self.remove_others(false);
 
@@ -383,7 +408,7 @@ impl Plan {
         self.write_state("downloading", "");
 
         let mut failure = None;
-        let placed = place(&self.runtime, |partial| match self.fetch_into(partial, npm, said) {
+        let placed = place(&self.runtime, |partial| match self.fetch_into(partial, npm, given_up, said) {
             Ok(()) => std::fs::write(partial.join(COMPLETE), "npm ci finished and the Claude Agent SDK is here.\n"),
             Err(found) => {
                 failure = Some(found);
@@ -422,7 +447,13 @@ impl Plan {
     }
 
     /// `npm ci` in `partial`, with copies of the bundled manifest and lock file.
-    fn fetch_into(&self, partial: &Path, npm: &Npm, said: &mut dyn FnMut(&str)) -> Result<(), ([String; 2], String)> {
+    fn fetch_into(
+        &self,
+        partial: &Path,
+        npm: &Npm,
+        given_up: &dyn Fn() -> Option<String>,
+        said: &mut dyn FnMut(&str),
+    ) -> Result<(), ([String; 2], String)> {
         let copied =
             ["package.json", "package-lock.json"].iter().try_for_each(|name| std::fs::copy(self.bundled.join(name), partial.join(name)).map(|_| ()));
 
@@ -473,7 +504,23 @@ impl Plan {
         let mut last = VecDeque::new();
         let mut all = String::new();
 
-        for line in lines {
+        loop {
+            let line = match lines.recv_timeout(LOOK_EVERY) {
+                Ok(line) => Some(line),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+
+            if let Some(reason) = given_up() {
+                note(&reason);
+                let _ = child.kill();
+                let _ = child.wait();
+
+                return Err(([reason.clone(), reason], last.into_iter().collect::<Vec<_>>().join("\n")));
+            }
+
+            let Some(line) = line else { continue };
+
             note(&line);
             said(&line);
             all.push_str(&line);
@@ -492,6 +539,8 @@ impl Plan {
         if code != Some(0) {
             return Err((reason_for(&all, code), detail));
         }
+
+        let _ = std::fs::remove_dir_all(partial.join(CACHE));
 
         keep_one_libc(partial);
 
@@ -589,13 +638,12 @@ mod tests {
         /// An npm that does what the script says, in the folder it is started in.
         #[cfg(unix)]
         fn npm(&self, script: &str) -> Npm {
-            use std::os::unix::fs::PermissionsExt;
+            let path = self.0.join("bin/npm");
 
-            let path = self.write("bin/npm", &format!("#!/bin/sh\n{script}\n"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            crate::write_program(&path, &format!("#!/bin/sh\n{script}\n"));
 
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-            Npm { program: path, beside_node: None }
+            Npm { program: path, beside_node: None, own_cache: false }
         }
     }
 
@@ -802,11 +850,47 @@ echo \"added 2 packages in 1s\"";
         assert!(!plan.root().join(STATE).exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_npm_given_up_on_is_ended_at_once_and_the_next_install_starts_clean() {
+        let scratch = Scratch::new("given-up");
+        let plan = scratch.plan("lock", "source");
+        let began = std::time::Instant::now();
+        let given_up = || (began.elapsed() > Duration::from_millis(300)).then(|| "the runner was asked to stop.".to_string());
+        // It says nothing and never ends, like a registry behind a firewall that drops packets.
+        let failure = plan.install_unless(&scratch.npm("mkdir -p node_modules/half\nexec sleep 60"), &given_up, &mut |_| {}).unwrap_err();
+
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+        assert_eq!(failure.reason[0], "the runner was asked to stop.");
+        assert!(!plan.folder().exists());
+        assert_eq!(names(plan.root()), [LOG, STATE]);
+
+        plan.install(&scratch.npm(INSTALLS), &mut |_| {}).unwrap();
+        assert!(plan.is_ready());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cache_of_its_own_goes_with_the_install() {
+        let scratch = Scratch::new("cache");
+        let plan = scratch.plan("lock", "source");
+        let npm = scratch.npm(&format!("{INSTALLS}\nmkdir -p \"$npm_config_cache\"\necho tarball > \"$npm_config_cache/tarball\"\necho \"cache $npm_config_cache\""));
+        let mut heard = Vec::new();
+
+        plan.install(&npm.with_a_cache_of_its_own(), &mut |line| heard.push(line.to_string())).unwrap();
+
+        let cache = heard.iter().find_map(|line| line.strip_prefix("cache ")).unwrap();
+
+        assert!(Path::new(cache).starts_with(plan.root()), "{cache}");
+        assert!(plan.is_ready());
+        assert!(!names(plan.folder()).iter().any(|name| name == CACHE), "{:?}", names(plan.folder()));
+    }
+
     #[test]
     fn no_npm_is_said_in_words() {
         let scratch = Scratch::new("no-npm");
         let plan = scratch.plan("lock", "source");
-        let failure = plan.install(&Npm { program: PathBuf::from("team-hub-no-such-npm"), beside_node: None }, &mut |_| {}).unwrap_err();
+        let failure = plan.install(&Npm { program: PathBuf::from("team-hub-no-such-npm"), beside_node: None, own_cache: false }, &mut |_| {}).unwrap_err();
 
         assert!(failure.reason[0].contains("npm could not be started"), "{failure:?}");
         assert!(failure.reason.iter().all(|reason| reason.contains("nodejs.org")), "{failure:?}");
@@ -822,7 +906,7 @@ echo \"added 2 packages in 1s\"";
         assert!(!plan.is_complete());
 
         // The attempt fails here (there is no npm), and takes the half folder with it.
-        let _ = plan.install(&Npm { program: PathBuf::from("team-hub-no-such-npm"), beside_node: None }, &mut |_| {});
+        let _ = plan.install(&Npm { program: PathBuf::from("team-hub-no-such-npm"), beside_node: None, own_cache: false }, &mut |_| {});
 
         assert!(!plan.folder().exists());
     }
@@ -849,13 +933,13 @@ echo \"added 2 packages in 1s\"";
         let node = scratch.write("node22/bin/node", "");
 
         // On the PATH: so is npm.
-        assert_eq!(Npm::for_node("node"), Npm { program: PathBuf::from(name), beside_node: None });
+        assert_eq!(Npm::for_node("node"), Npm { program: PathBuf::from(name), beside_node: None, own_cache: false });
         // By its path, with no npm beside it: npm from the PATH.
-        assert_eq!(Npm::for_node(node.to_str().unwrap()), Npm { program: PathBuf::from(name), beside_node: None });
+        assert_eq!(Npm::for_node(node.to_str().unwrap()), Npm { program: PathBuf::from(name), beside_node: None, own_cache: false });
 
         let beside = scratch.write(&format!("node22/bin/{name}"), "");
 
-        assert_eq!(Npm::for_node(node.to_str().unwrap()), Npm { program: beside, beside_node: Some(scratch.0.join("node22/bin")) });
+        assert_eq!(Npm::for_node(node.to_str().unwrap()), Npm { program: beside, beside_node: Some(scratch.0.join("node22/bin")), own_cache: false });
     }
 
     #[test]

@@ -328,15 +328,23 @@ pub struct Announcement {
     pub remarks: Vec<String>,
 }
 
+/// Why an engine a runner is meant to have has no helper here; none for one that has.
+#[derive(Debug, Clone, Default)]
+pub struct Notes {
+    /// `helpers::bundled_codex`.
+    pub codex: Option<String>,
+    /// `claude_code`: the image does not carry it and it is not fetched (yet).
+    pub claude_code: Option<String>,
+}
+
 /// The engines a headless runner announces: of those it has a helper for (`present`), the ones
 /// whose key it can give the helper, narrowed to what `RUNNER_ENGINES` names (`wanted`).
 ///
 /// A shared runner is handed each requester's key for the run's provider, so it announces
 /// Claude Code and Codex; one of somebody's own has only its own Anthropic key, which only
 /// Claude Code takes. `wanted` only ever narrows that: it never adds an engine the runner has
-/// no helper for, nor one it could not key. `codex_note` says why Codex has no helper here,
-/// when it has none (`helpers::bundled_codex`).
-pub fn announcement(present: &[String], shared: bool, wanted: Option<&[String]>, codex_note: Option<&str>) -> Announcement {
+/// no helper for, nor one it could not key.
+pub fn announcement(present: &[String], shared: bool, wanted: Option<&[String]>, notes: &Notes) -> Announcement {
     use crate::policy::CODEX_ENGINE;
     use crate::protocol::DEFAULT_ENGINE;
 
@@ -345,14 +353,20 @@ pub fn announcement(present: &[String], shared: bool, wanted: Option<&[String]>,
     let engines: Vec<String> = present.iter().filter(|engine| keyable(engine) && is_wanted(engine)).cloned().collect();
     let mut remarks = Vec::new();
     let codex_missing = || {
-        let why = codex_note.unwrap_or("no helper for it was found");
+        let why = notes.codex.as_deref().unwrap_or("no helper for it was found");
 
         format!("Codex is not announced: {why}")
     };
 
+    if let Some(why) = notes.claude_code.as_ref().filter(|_| is_wanted(DEFAULT_ENGINE)) {
+        remarks.push(format!("Claude Code is not announced: {why}"));
+    }
+
     match wanted {
         Some(wanted) => {
-            for engine in wanted.iter().filter(|engine| !engines.contains(engine)) {
+            let explained = |engine: &str| engine == DEFAULT_ENGINE && notes.claude_code.is_some();
+
+            for engine in wanted.iter().filter(|engine| !engines.contains(engine) && !explained(engine)) {
                 remarks.push(match engine.as_str() {
                     _ if present.contains(engine) => format!(
                         "{ENGINES_VARIABLE} names {engine}, but this runner is not shared: it works with its own Anthropic key, which only {DEFAULT_ENGINE} takes, so {engine} is not announced"
@@ -566,7 +580,9 @@ mod tests {
     fn the_announcement_narrows_what_the_runner_can_run_and_never_widens_it() {
         let present = names(&["claude-code", "codex", "gemini"]);
         let wanted = |engines: &[&str]| Some(names(engines));
-        let announced = |present: &[String], shared: bool, wanted: Option<Vec<String>>, note: Option<&str>| announcement(present, shared, wanted.as_deref(), note);
+        let announced = |present: &[String], shared: bool, wanted: Option<Vec<String>>, note: Option<&str>| {
+            announcement(present, shared, wanted.as_deref(), &Notes { codex: note.map(String::from), claude_code: None })
+        };
 
         // Without RUNNER_ENGINES: a shared runner announces Claude Code and Codex (the engines it
         // can key), one of somebody's own Claude Code alone; the third engine is never announced.
@@ -611,5 +627,21 @@ mod tests {
 
         assert!(none.engines.is_empty());
         assert_eq!(none.remarks, ["This runner announces no engine, so it is offered no agent runs"]);
+    }
+
+    #[test]
+    fn claude_code_that_is_not_here_is_left_out_with_the_reason_and_only_where_it_was_wanted() {
+        let notes = Notes { codex: None, claude_code: Some("it is being fetched from the npm registry".into()) };
+        let codex = names(&["codex"]);
+        let why = "Claude Code is not announced: it is being fetched from the npm registry";
+        let nothing = "This runner announces no engine, so it is offered no agent runs";
+
+        // A shared runner goes on with Codex; one of somebody's own has nothing to announce yet.
+        assert_eq!(announcement(&codex, true, None, &notes), Announcement { engines: codex.clone(), remarks: vec![why.into()] });
+        assert_eq!(announcement(&codex, false, None, &notes), Announcement { engines: vec![], remarks: vec![why.into(), nothing.into()] });
+
+        // Named in RUNNER_ENGINES it is said once; not named, nobody is told.
+        assert_eq!(announcement(&codex, true, Some(&names(&["claude-code", "codex"])), &notes), Announcement { engines: codex.clone(), remarks: vec![why.into()] });
+        assert_eq!(announcement(&codex, true, Some(&codex), &notes), Announcement { engines: codex.clone(), remarks: vec![] });
     }
 }

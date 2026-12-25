@@ -1440,11 +1440,10 @@ export const pl: Record<string, string> = {
     'Zadania innych osób korzystają z aplikacji GitHub: musi być zainstalowana na Waszych repozytoriach, a każde repozytorium podłączone do swojego projektu.',
   'Other people’s use the GitHub App, which an owner of the organization connects. For a container that serves every project, ask an owner too: theirs reaches all of them.':
     'Zadania innych osób korzystają z aplikacji GitHub, którą podłącza właściciel organizacji. O kontener dla wszystkich projektów też poproś właściciela: jego kontener sięga do każdego z nich.',
-  'Build the image. None is published yet, so Docker builds it from the public repository, which takes several minutes:':
-    'Zbuduj obraz. Żaden nie jest jeszcze opublikowany, więc Docker zbuduje go z publicznego repozytorium, co potrwa kilka minut:',
   'Save this as runner.env, replacing each value that ends in dots with your own, and keep it readable to you alone (chmod 600 runner.env):':
     'Zapisz to jako runner.env, podmieniając każdą wartość zakończoną kropkami na własną, i zostaw plik czytelny tylko dla siebie (chmod 600 runner.env):',
-  'Start it in the folder with that file:': 'Uruchom kontener w folderze z tym plikiem:',
+  'Start it in the folder with that file. Docker fetches the image, and the runner then fetches Claude Code, which takes a few minutes:':
+    'Uruchom kontener w folderze z tym plikiem. Docker pobierze obraz, a potem runner pobierze Claude Code, co potrwa kilka minut:',
   'It shows up here as “Cloud runner” within a minute. If it does not, “docker logs team-hub-runner” says why. Pick the repository when you start a run: a container cannot choose one. Agents in a container started this way have no shell: they edit files and commit, but cannot run the project’s tests.':
     'W ciągu minuty pojawi się tutaj jako „Cloud runner”. Jeśli nie, „docker logs team-hub-runner” powie dlaczego. Zlecając zadanie agenta, wybierz repozytorium: kontener nie wybierze go sam. Agenci w tak uruchomionym kontenerze nie mają powłoki: edytują pliki i robią commity, ale nie uruchomią testów projektu.',
   'All settings, and how the container is kept safe': 'Wszystkie ustawienia i zabezpieczenia kontenera',

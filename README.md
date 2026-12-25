@@ -883,7 +883,8 @@ Known gaps in what is there:
 - A runner that takes everybody's agent runs signs in with an API token of the instance's
   administrator (for test jobs alone, an organization owner's is enough): it has no identity
   of its own with narrower rights.
-- The cloud runner has no published image: you build it from the repository.
+- The published image of the cloud runner has no Claude Code in it: the runner fetches it from the
+  npm registry on its first start. An image you build from the repository has it.
 - Only HTTP goes out through a proxy (`HTTPS_PROXY`): the server reaches an SMTP server, and storage nodes
   over SSH, directly.
 - The server writes English. The interface puts its errors, notifications and status lines

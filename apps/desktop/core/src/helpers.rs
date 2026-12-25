@@ -1,7 +1,8 @@
 //! Which helper program runs a thread: one per engine (docs/sidecar-protocol.md). The
 //! default engine, Claude Code, always has one (the sidecar, or what `TEAM_HUB_SIDECAR`
-//! names); another engine has one only when this runner was given it. A thread whose engine
-//! has no helper here is refused with a reason, never started with another engine's helper.
+//! names), but for a cloud runner that has yet to fetch it (`Helpers::without`); another engine
+//! has one only when this runner was given it. A thread whose engine has no helper here is
+//! refused with a reason, never started with another engine's helper.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -41,18 +42,46 @@ impl From<(String, Vec<String>)> for Helper {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Helpers {
     by_engine: BTreeMap<String, Helper>,
+    /// The engines whose helper is not here, though the runner is meant to have it (`without`).
+    absent: BTreeMap<String, Absent>,
+}
+
+/// An engine's helper that is not here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Absent {
+    pub why: String,
+    /// It is being fetched: a thread that needs it waits in the queue instead of failing.
+    pub coming: bool,
 }
 
 impl Helpers {
     /// Only the default engine, run by `helper`.
     pub fn new(helper: Helper) -> Self {
-        Self { by_engine: BTreeMap::from([(DEFAULT_ENGINE.to_string(), helper)]) }
+        Self { by_engine: BTreeMap::from([(DEFAULT_ENGINE.to_string(), helper)]), absent: BTreeMap::new() }
     }
 
     /// The same, with `engine` run by `helper` (replacing what ran it before).
     pub fn with(mut self, engine: &str, helper: Helper) -> Self {
+        self.absent.remove(engine.trim());
         self.by_engine.insert(engine.trim().to_string(), helper);
         self
+    }
+
+    /// The same, with nothing to run `engine`, and why.
+    pub fn without(mut self, engine: &str, absent: Absent) -> Self {
+        self.by_engine.remove(engine);
+        self.absent.insert(engine.to_string(), absent);
+        self
+    }
+
+    /// Why `engine` has no helper here, when `without` said so.
+    pub fn why_absent(&self, engine: &str) -> Option<&str> {
+        self.absent.get(engine).map(|absent| absent.why.as_str())
+    }
+
+    /// Whether the helper for a thread's engine is being fetched.
+    pub fn is_coming(&self, engine: Option<&str>) -> bool {
+        self.absent.get(engine_or_default(engine)).is_some_and(|absent| absent.coming)
     }
 
     /// The engines this runner has a helper for, in order of their names.
@@ -63,6 +92,10 @@ impl Helpers {
     /// The helper for a thread's engine; no engine (or a blank one) is the default engine.
     pub fn for_engine(&self, engine: Option<&str>) -> CoreResult<&Helper> {
         let engine = engine_or_default(engine);
+
+        if let Some(why) = self.why_absent(engine) {
+            return Err(CoreError::not_possible(format!("this runner has no helper for the engine \"{engine}\" now: {why}")));
+        }
 
         self.by_engine.get(engine).ok_or_else(|| {
             CoreError::not_possible(format!(
@@ -705,6 +738,27 @@ mod tests {
         assert!(root.join("apps/desktop/sidecar/src/codex-main.ts").is_file());
         // No helper is named for Codex: a named one would be offered without the version and sandbox checks.
         assert!(!dockerfile.contains("TEAM_HUB_SIDECAR_CODEX"), "{dockerfile}");
+
+        // Its licence texts are not in the npm package: they are copied from the same version's tag.
+        let licences = std::fs::read_to_string(root.join("apps/runner/licenses/README")).unwrap();
+
+        assert!(licences.contains(&format!("@openai/codex {CODEX_CLI_VERSION}")) && licences.contains(&format!("rust-v{CODEX_CLI_VERSION}")), "{licences}");
+    }
+
+    #[test]
+    fn an_engine_whose_helper_is_not_here_is_refused_with_the_reason_until_it_comes() {
+        let absent = |coming| Absent { why: "it is being fetched".to_string(), coming };
+        let helpers = Helpers::new(Helper::new("node", vec![])).with("codex", Helper::new("codex-helper", vec![])).without(DEFAULT_ENGINE, absent(true));
+
+        assert_eq!(helpers.engines(), ["codex"]);
+        assert!(helpers.for_engine(None).unwrap_err().to_string().contains("\"claude-code\" now: it is being fetched"));
+        assert_eq!((helpers.is_coming(None), helpers.is_coming(Some("codex"))), (true, false));
+        assert!(!helpers.clone().without(DEFAULT_ENGINE, absent(false)).is_coming(None));
+
+        let here = helpers.with(DEFAULT_ENGINE, Helper::new("node", vec![]));
+
+        assert_eq!(here.engines(), ["claude-code", "codex"]);
+        assert_eq!((here.why_absent(DEFAULT_ENGINE), here.is_coming(None)), (None, false));
     }
 
     #[test]

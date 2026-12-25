@@ -13,6 +13,9 @@
 # Clones, working trees, the browsers test suites install and the runner's state are in
 # /data: mount a volume there, or every restart clones and downloads again and the runner
 # comes back as a new one. It listens on nothing; see apps/runner/README.md for the variables.
+#
+# TeamHub publishes it as ghcr.io/jash90/team-hub-runner with each version of the server
+# (docs/server-releases.md), built with --build-arg CLAUDE_CODE=fetched.
 
 # ---- the runner ----
 FROM rust:1-bookworm AS runner
@@ -23,10 +26,21 @@ RUN cargo build --release --locked -p hub-desktop-core --bin hub-runner
 # ---- the agent helper ----
 # Its TypeScript is run by Node as it is (22.18 or newer), so there is nothing to build:
 # the sources and the production dependencies, among them the Claude Agent SDK.
+#
+# CLAUDE_CODE=fetched leaves the SDK out: its licence does not say that others may pass it on, so
+# the image TeamHub publishes has it in no layer, and the runner fetches the version of the lock
+# file on its first start (apps/desktop/core/src/claude_code.rs). It has to go here, in the step that
+# installs it: of this stage only the folder as it is at the end gets into the image.
 FROM node:22-bookworm-slim AS sidecar
 WORKDIR /sidecar
 COPY apps/desktop/sidecar/package.json apps/desktop/sidecar/package-lock.json ./
-RUN npm ci --omit=dev
+ARG CLAUDE_CODE=bundled
+RUN npm ci --omit=dev \
+    && case "$CLAUDE_CODE" in \
+        bundled) ;; \
+        fetched) rm -rf node_modules/@anthropic-ai/claude-agent-sdk* ;; \
+        *) echo "CLAUDE_CODE is bundled or fetched, not \"$CLAUDE_CODE\"" >&2; exit 1 ;; \
+    esac
 COPY apps/desktop/sidecar/src ./src
 
 # ---- what runs ----
@@ -61,6 +75,9 @@ RUN npm install --global @openai/codex@${CODEX_CLI_VERSION} \
 WORKDIR /app
 COPY --from=runner /src/target/release/hub-runner /app/hub-runner
 COPY --from=sidecar /sidecar /app/sidecar
+# What the licences of the programs above ask for beside them; its README says where each one is.
+COPY apps/runner/licenses /app/licenses
+COPY LICENSE /app/licenses/team-hub/LICENSE
 ENV RUNNER_DATA_DIR=/data \
     RUNNER_JOB_USER=job \
     TEAM_HUB_SIDECAR="node /app/sidecar/src/main.ts"

@@ -15,7 +15,7 @@ const read = (file) => readFileSync(fileURLToPath(new URL(`../${file}`, import.m
 const manifest = read('crates/hub-server/Cargo.toml').split(/^\[/m).find((part) => part.startsWith('package]'));
 const locked = read('Cargo.lock').split('[[package]]').find((part) => /^name = "hub-server"$/m.test(part));
 
-/** What starts when .env names no version: the server's image, and the runner built from the source of it. */
+/** What starts when .env names no version: the images of the server and of the runner released with it. */
 const started = new Set(Array.from(read('deploy/compose.yml').matchAll(/\$\{TEAM_HUB_VERSION:-([^}]*)\}/g), (found) => found[1]));
 
 const stated = [

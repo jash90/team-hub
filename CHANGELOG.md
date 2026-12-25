@@ -17,6 +17,12 @@ is told from a server built from source in the middle of December 2026.
 - **A ready image.** `ghcr.io/jash90/team-hub:1.0.0`, for amd64 and arm64, so you no longer have to
   build it yourself. In it, `team-hub` followed by a command works by that short name:
   `docker exec <container> team-hub backup`.
+- **A ready image of the cloud runner**, `ghcr.io/jash90/team-hub-runner`, for amd64 and arm64: it comes out with
+  every version of the server, from this one on, under the same number. It takes agent runs and test jobs
+  where nobody's computer is on, and you no longer have to build it. It has no Claude Code in it, because its
+  licence does not say that we may pass it on: the runner fetches it from the npm registry on its first start,
+  and works on test jobs and with Codex until then.
+  [How to start it](https://github.com/jash90/team-hub/blob/main/docs/self-hosting.md#a-runner).
 - **A guide for running your own server**, with a compose file that puts HTTPS in front of it: installing,
   upgrading, going back, backing up and restoring, and what an instance open to strangers needs. A server
   you started with `docker run` as the README had it moves there with its data, once you have copied
@@ -158,7 +164,10 @@ is told from a server built from source in the middle of December 2026.
 - **If you send mail through Resend with its webhook**, add the events `email.suppressed` and `email.failed`
   to that webhook in Resend. A message to every account then also counts those that Resend took and did not
   send.
-- **Runners and desktop apps** keep working as they are: there is nothing to rebuild.
+- **Runners and desktop apps** keep working as they are: there is nothing to rebuild. A cloud runner whose image
+  you built can move to the published one with its volume. If your `compose.yml` has `build:` under `runner`,
+  replace the file with this version's.
+  [How](https://github.com/jash90/team-hub/blob/main/docs/self-hosting.md#a-runner).
 - **Going back.** The version you had starts on the changed database too, but knows nothing of
   suspended organizations: they work again there. Whoever accepts an invitation to a project there joins
   the organization alone. A suspended account stays out, unless somebody sets it a new password by an

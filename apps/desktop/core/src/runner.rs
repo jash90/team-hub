@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 use crate::app::{Desktop, OpenOptions};
+use crate::claude_code;
 use crate::error::CoreResult;
 use crate::headless::RunnerEnv;
 use crate::jobs::{JobOptions, JobRunner};
@@ -18,6 +19,8 @@ const STATUS_EVERY: Duration = Duration::from_secs(30);
 /// How long a job gets to tell the server it was stopped, inside the ten seconds a platform
 /// gives a process that it asked to end.
 const JOBS_STOP_WITHIN: Duration = Duration::from_secs(4);
+/// How long the download of Claude Code gets to clear away what it has.
+const NPM_STOPS_WITHIN: Duration = Duration::from_secs(1);
 
 /// One line of the runner's own log: standard output, with the time, for a platform's log view.
 pub fn say(text: &str) {
@@ -152,6 +155,7 @@ pub async fn headless(env: &RunnerEnv, adjust: impl FnOnce(&mut OpenOptions, &mu
     adjust(&mut options, &mut job_options);
     env.limits().iter().for_each(|limit| say(limit));
 
+    let claude_code = claude_code::prepare(&mut options, &env.data_dir);
     let desktop = Desktop::open(options)?;
     let _ = desktop.run(|core| Ok(core.reconnect())).await;
     let status = desktop.core().status();
@@ -172,12 +176,14 @@ pub async fn headless(env: &RunnerEnv, adjust: impl FnOnce(&mut OpenOptions, &mu
         announcement.remarks.iter().for_each(|remark| say(remark));
     }
 
+    let (stop, stopped) = watch::channel(false);
+    let claude_code = claude_code.map(|fetched| tokio::spawn(fetched.bring(Arc::clone(desktop.core()), stopped.clone())));
+
     // The first round at once: what was interrupted goes on without waiting for a poll.
     let _ = desktop.tick(true).await;
 
     desktop.start_background();
 
-    let (stop, stopped) = watch::channel(false);
     let jobs = env.test_jobs.then(|| {
         say(&job_options.user.describe());
 
@@ -216,6 +222,11 @@ pub async fn headless(env: &RunnerEnv, adjust: impl FnOnce(&mut OpenOptions, &mu
 
     if let Some(jobs) = jobs {
         let _ = tokio::time::timeout(JOBS_STOP_WITHIN, jobs).await;
+    }
+
+    // It ended npm when it heard the stop, while the threads and the jobs were ending.
+    if let Some(claude_code) = claude_code {
+        let _ = tokio::time::timeout(NPM_STOPS_WITHIN, claude_code).await;
     }
 
     say("Stopped.");

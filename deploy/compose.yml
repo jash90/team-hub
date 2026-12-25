@@ -48,15 +48,10 @@ services:
     networks: [default, runner]
 
   # Carries out agent runs and tests, on a machine you trust with them. It starts only with
-  # COMPOSE_PROFILES=runner in .env, and is built here: its image is not published.
+  # COMPOSE_PROFILES=runner in .env. Its image is published with the server's, under the same version.
   runner:
     profiles: [runner]
-    build:
-      context: https://github.com/jash90/team-hub.git#server-v${TEAM_HUB_VERSION:-1.0.0}
-      dockerfile: apps/runner/Dockerfile
-    # With the version in its name, an upgrade builds it again. No registry has it, so none is asked.
-    image: team-hub-runner:${TEAM_HUB_VERSION:-1.0.0}
-    pull_policy: never
+    image: ghcr.io/jash90/team-hub-runner:${TEAM_HUB_VERSION:-1.0.0}
     restart: unless-stopped
     stop_grace_period: 15s
     depends_on: [caddy]
