@@ -93,7 +93,7 @@ export function CredentialCard({ credential, owner, operator, onChanged }: { cre
               aria-label={t('Revoke “{name}”', { name })}
               question={{
                 title: t('Revoke the credential “{name}”?', { name }),
-                body: t('Its runner is refused at once: it takes no more work and cannot finish what it is doing now. After about 10 minutes an agent run it was on goes back to the queue, and a test job fails. This cannot be undone.'),
+                body: t('Its runner is refused at once: it takes no more work and cannot finish what it is doing now. After about 10 minutes an agent run it was on goes back to the queue, and a test job fails. What was sent to it by name waits until somebody cancels it, since a new credential makes a new runner. This cannot be undone.'),
                 confirm: t('Revoke'),
               }}
               onConfirm={async () => {

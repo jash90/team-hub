@@ -1472,8 +1472,8 @@ export const pl: Record<string, string> = {
     'Zadanie agenta korzysta z klucza modelu osoby, która je zleciła, więc klucze ludzi trafią do tego runnera. Pozwól na to tylko wtedy, gdy ufasz temu, kto utrzymuje tę maszynę.',
   'Revoke “{name}”': 'Unieważnij „{name}”',
   'Revoke the credential “{name}”?': 'Unieważnić token runnera „{name}”?',
-  'Its runner is refused at once: it takes no more work and cannot finish what it is doing now. After about 10 minutes an agent run it was on goes back to the queue, and a test job fails. This cannot be undone.':
-    'Jego runner od razu straci dostęp: nie weźmie nowej pracy i nie dokończy tej, którą teraz wykonuje. Po około 10 minutach jego zadanie agenta wróci do kolejki, a zadanie testów zakończy się błędem. Tego nie da się cofnąć.',
+  'Its runner is refused at once: it takes no more work and cannot finish what it is doing now. After about 10 minutes an agent run it was on goes back to the queue, and a test job fails. What was sent to it by name waits until somebody cancels it, since a new credential makes a new runner. This cannot be undone.':
+    'Jego runner od razu straci dostęp: nie weźmie nowej pracy i nie dokończy tej, którą teraz wykonuje. Po około 10 minutach jego zadanie agenta wróci do kolejki, a zadanie testów zakończy się błędem. To, co wysłano do niego imiennie, będzie czekać, aż ktoś to anuluje, bo nowy token to nowy runner. Tego nie da się cofnąć.',
   'Credential revoked': 'Token runnera unieważniony',
   'Name of the new credential': 'Nazwa nowego tokena',
   'Which runner is it for? e.g. “Build server”': 'Dla którego runnera? np. „Serwer testów”',
