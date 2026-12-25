@@ -26,9 +26,10 @@ pub use attachments::{add_attachment, attachment_file, delete_attachment, load_a
 pub use bulk::{patch_with_sets, BulkSets};
 pub use comments::{add_comment, delete_comment, load_comments, update_comment};
 pub use create::{create_issue, default_type};
-pub use current::status_by_name;
+pub use current::{status_by_name, status_category};
 pub use delete::delete_issue;
 pub use detail::issue_detail;
+pub use fields::{clean_labels, clean_priority, require_user};
 pub use import::{import_change, import_comment, import_issue, import_worklog, ImportedIssue};
 pub use index::reindex_issue;
 pub use links::{add_link, delete_link, load_links};

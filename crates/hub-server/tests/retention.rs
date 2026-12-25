@@ -1,6 +1,6 @@
 //! Old data goes after fixed periods, organization by organization (TEAM-63): read and unread
 //! notifications, the GitHub delivery log, GitHub App installations nobody has connected, files
-//! uploaded from Jira, the transcripts of finished agent runs and the recordings of test runs. Issue history and events stay forever, and files are only ever removed
+//! uploaded from Jira, the log of the automation rules, the transcripts of finished agent runs and the recordings of test runs. Issue history and events stay forever, and files are only ever removed
 //! inside the data directory.
 
 mod common;
@@ -260,6 +260,37 @@ async fn a_file_uploaded_from_jira_goes_after_seven_days_without_another_upload(
 
     retention::clean(&app, now()).unwrap();
     assert_eq!(left(), [2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_log_of_the_automation_rules_keeps_thirty_days() {
+    let Scene { app, admin, olga, web, oth, web_issue, oth_issue, .. } = scene().await;
+    let days = retention::AUTOMATION_RUN_DAYS;
+
+    for (rule, project, user, issue, runs) in
+        [(1, web, admin, web_issue, vec![(1, past(days)), (2, inside(days))]), (2, oth, olga, oth_issue, vec![(3, past(days))])]
+    {
+        exec(
+            &app,
+            "INSERT INTO automation_rule (id, project_id, name, trigger, actions, run_as, seen_event, created_at, updated_at)
+             VALUES (?1, ?2, 'Rule', 'issueCreated', '[]', ?3, 0, ?4, ?4)",
+            (rule, project, user, past(400)),
+        );
+
+        for (id, at) in runs {
+            exec(&app, "INSERT INTO automation_run (id, rule_id, issue_id, event_id, at, state) VALUES (?1, ?2, ?3, 1, ?4, 'done')", (id, rule, issue, at));
+        }
+    }
+
+    // Also while the module is switched off, which it is until somebody switches it on.
+    let left = || numbers(&app, "SELECT id FROM automation_run ORDER BY id");
+    let report = retention::clean_org(&app, Some(1), now()).unwrap();
+    assert_eq!(removed(&report, "automation runs"), (1, 0));
+    assert_eq!(left(), [2, 3]);
+
+    retention::clean(&app, now()).unwrap();
+    assert_eq!(left(), [2]);
+    assert_eq!(numbers(&app, "SELECT id FROM automation_rule ORDER BY id"), [1, 2], "the rules stay");
 }
 
 /// A run of an agent with three steps in its transcript, all written long ago; answers its id.

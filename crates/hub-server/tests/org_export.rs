@@ -665,6 +665,9 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO confluence_push (page_id, state, reason, base_version, local_body, since) VALUES ({page}, 'conflict', 'r', 1, 'b', {at});
              INSERT INTO confluence_create (page_id, since) VALUES ({page}, {at});
              INSERT INTO timeline_span (issue_id, start_date) VALUES ({issue}, '2026-01-01');
+             INSERT INTO automation_rule (project_id, name, trigger, actions, run_as, seen_event, created_at, updated_at)
+                 VALUES ({project}, 'Rule {tag}', 'issueCreated', '[{{\"kind\":\"unassign\"}}]', {user}, 0, {at}, {at});
+             INSERT INTO automation_run (rule_id, issue_id, event_id, at, state) SELECT id, {issue}, 1, {at}, 'done' FROM automation_rule WHERE project_id = {project};
 
              INSERT INTO e2e_run (project_id, format, status, started_at, created_at) VALUES ({project}, 'json', 'passed', {at}, {at});
              INSERT INTO e2e_test (project_id, file, title, created_at) VALUES ({project}, 'a.spec', 't', {at});

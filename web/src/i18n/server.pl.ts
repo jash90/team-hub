@@ -167,6 +167,9 @@ export const exact: Record<string, string> = {
   Timeline: 'Oś czasu',
   "A project's epics as bars on a time axis, from start date to due date, with sprints and releases behind them.":
     'Epiki projektu jako paski na osi czasu, od daty rozpoczęcia do terminu, na tle sprintów i wydań.',
+  Automation: 'Automatyzacja',
+  'Rules that change an issue by themselves when it is created, moves, changes or gets a comment.':
+    'Reguły, które same zmieniają zadanie, gdy powstanie, zmieni status, zmieni się w nim jakieś pole albo ktoś je skomentuje.',
   'Knowledge base': 'Baza wiedzy',
   'Spaces of Markdown pages with history and search, linked to the issues they describe.': 'Przestrzenie stron w Markdownie, z historią i wyszukiwaniem, powiązane z zadaniami, które opisują.',
 
@@ -182,6 +185,7 @@ export const exact: Record<string, string> = {
   Link: 'powiązanie',
   'Work log': 'wpis czasu pracy',
   Filter: 'filtr',
+  Rule: 'reguła',
   Status: 'status',
   status: 'status',
   'A status': 'status',
@@ -1153,6 +1157,18 @@ export const exact: Record<string, string> = {
   'The exploration found nothing to report': 'Eksploracja nie znalazła niczego do zgłoszenia',
   "The scenario's run was cancelled": 'Uruchomienie scenariusza zostało anulowane',
   "The scenario's run failed": 'Uruchomienie scenariusza nie powiodło się',
+
+  // ---- automation rules ----
+  'The rule needs a name': 'Reguła musi mieć nazwę',
+  'The rule needs a trigger': 'Wybierz, co uruchamia regułę',
+  'The rule needs at least one action': 'Reguła musi mieć co najmniej jedną akcję',
+  'Choose at least one field for the rule to wait for': 'Wybierz co najmniej jedno pole, na którego zmianę czeka reguła',
+  'A rule can set each thing only once': 'Reguła może ustawić każdą rzecz tylko raz',
+  'Name at least one label': 'Podaj co najmniej jedną etykietę',
+  'The server could not finish this run': 'Serwer nie mógł dokończyć tego uruchomienia',
+  'It failed five times in a row': 'Nie udała się pięć razy z rzędu',
+  'Whoever last saved this rule can no longer change issues in this project; save it again to run it with your access':
+    'Osoba, która ostatnio zapisała tę regułę, nie może już zmieniać zadań w tym projekcie; zapisz ją ponownie, aby działała z Twoimi uprawnieniami',
 };
 
 export const patterns: Record<string, string> = {
@@ -1247,6 +1263,11 @@ export const patterns: Record<string, string> = {
   'the agent finished: {outcome}': 'agent zakończył pracę: {t:outcome}',
   'the agent asks: {question}': 'agent pyta: {question}',
   'the agent proposes {what}': 'propozycja agenta: {t:what}',
+
+  // ---- automation rules ----
+  'A project has at most {max} rules': 'Projekt może mieć najwyżej {max} reguł',
+  'The condition cannot be understood at character {position}: {problem}': 'Warunek jest niezrozumiały od znaku {position}: {t:problem}',
+  'The automation rule "{name}" was switched off: {reason}': 'Reguła automatyzacji „{name}” została wyłączona: {t:reason}',
 
   // ---- issues, projects, sprints ----
   'Enable the "{module}" module first': 'Najpierw włącz moduł „{module}”',
