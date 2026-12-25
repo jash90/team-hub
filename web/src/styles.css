@@ -1778,7 +1778,8 @@ td > .picker-field {
   padding-left: 22px;
 }
 
-.markdown li > input[type='checkbox'] {
+.markdown li > input[type='checkbox'],
+.markdown li > p:first-child > input[type='checkbox'] {
   margin-left: -23px;
   margin-right: 6px;
 }

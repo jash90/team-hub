@@ -922,7 +922,7 @@ function FromCsv({ blocked, onStarted }: { blocked: boolean; onStarted: (job: Ji
       </div>
 
       {preview && mapping && (
-        <div className="jira-preview" ref={intoView}>
+        <div className="jira-preview" key={preview.uploadId} ref={intoView}>
           <div className="form-row">
             <Field label={t('Project in the file')}>
               <Picker
