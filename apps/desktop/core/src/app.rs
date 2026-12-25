@@ -54,6 +54,7 @@ const RECORDED: &str = "A person will decide; do not wait for the decision.";
 /// command it is wanted for takes.
 const TOKEN_RENEWAL_MINUTES: i64 = 10;
 const LOST_KEYS: &str = "The runner restarted and no longer holds your keys; start the run again.";
+const LET_GO: &str = "The runner was not allowed to go on for a while and no longer holds your keys; start the run again.";
 const CREDENTIAL_REFUSED: &str = "The server does not accept this runner's credential (TEAM_HUB_TOKEN): it is mistyped or was revoked, whoever made it no longer owns the organization, or the organization is suspended. The runner does no work until the server accepts it again. An owner of the organization can make a new one on the Runners page.";
 const NO_RUNNER_CREDENTIALS: &str = "This server does not know runner credentials (TEAM_HUB_TOKEN=thr_…): update the server first, or set TEAM_HUB_TOKEN to a person's API token. Trying again.";
 const NOT_FOR_A_PERSON: &str = "This is the credential of a shared runner (thr_…), which signs in no person. Connect with an API token of yours: create one in TeamHub under Settings → API tokens";
@@ -180,16 +181,31 @@ struct HeadlessState {
     changes_sent: Mutex<HashMap<i64, String>>,
     /// How approved pushes and pull requests went, where the server has not heard it yet.
     unreported: Mutex<Vec<(i64, Result<Value, String>)>>,
-    /// Threads the runner was working on when it last stopped. They are continued once the
-    /// server says their runs are still this runner's; until then the runs are told nothing.
+    /// Threads the runner was working on when it last stopped, or when it had to let go of its
+    /// runs. They are continued once the server says their runs are still this runner's; until
+    /// then the runs are told nothing.
     interrupted: Mutex<Vec<i64>>,
-    /// Whether runs this runner holds without a thread have been looked for since it started.
+    /// Whether runs this runner holds without a thread have been looked for since it started,
+    /// and since it had to let go of its runs.
     orphans_adopted: AtomicBool,
+    /// Whether it had to let go of its runs since it started (`let_go_of_runs`).
+    let_go: AtomicBool,
     /// Set when the runner is told to stop: from then on the server hears nothing about
     /// threads, so that stopping for a redeploy does not read as cancelling them.
     suspended: AtomicBool,
     /// The engines `RUNNER_ENGINES` names; none: every engine it can run.
     engines: Option<Vec<String>>,
+}
+
+impl HeadlessState {
+    /// Why a shared runner holds no keys for a run it was given.
+    fn lost_keys(&self) -> &'static str {
+        if self.let_go.load(Ordering::SeqCst) {
+            LET_GO
+        } else {
+            LOST_KEYS
+        }
+    }
 }
 
 /// The logic. Its methods block (network, git, disk); `Desktop` gives them a thread.
@@ -2800,7 +2816,7 @@ impl Core {
 
             match outcome {
                 Ok(_) => posted = true,
-                Err(error) if error.is_offline() => return false,
+                Err(error) if error.is_offline() || self.is_shut_out(&error) => return false,
                 // The server refused this one (the run is over, or it is not ours any more);
                 // sending it again would not change that.
                 Err(_) => {}
@@ -2836,7 +2852,7 @@ impl Core {
 
                 run.cancel_requested && !run.state.is_finished()
             }
-            Err(error) if error.is_offline() => false,
+            Err(error) if error.is_offline() || self.is_shut_out(&error) => false,
             Err(_) => {
                 let _ = self.store.set_run_sent(thread.id, &serde_json::to_value(&now).unwrap_or_default());
 
@@ -3112,6 +3128,16 @@ impl Core {
         true
     }
 
+    /// Whether a call about a run failed because the server takes no agent runs from this runner
+    /// now, asked right away, and not because of the run: it is told again if that changes.
+    fn is_shut_out(&self, error: &CoreError) -> bool {
+        self.doubt_credential(error) && {
+            self.ask_who();
+
+            !self.takes_agent_runs()
+        }
+    }
+
     /// Whether the server refuses this runner's credential, asked right away: for work that was
     /// just answered 401 and must not be finished if so.
     pub(crate) fn credential_is_refused(&self) -> bool {
@@ -3120,9 +3146,11 @@ impl Core {
     }
 
     /// Stops the threads that work for runs this runner may no longer carry out: its credential
-    /// was refused, or takes test jobs alone now. The server would take nothing more of theirs
-    /// and gives the runs to another runner. The keys that came with them are forgotten.
-    /// Nothing is stopped while the server has not said who this runner is.
+    /// was refused, or takes test jobs alone now. The server would take nothing more of theirs,
+    /// and the keys that came with them are forgotten. If the runner may go on before the server
+    /// gave the runs to another one, it ends them (`continue_interrupted`): the server would count
+    /// it as alive and wait for it. Nothing is stopped while the server has not said who this
+    /// runner is.
     fn let_go_of_runs(&self) -> Vec<i64> {
         let Some(headless) = &self.headless else { return Vec::new() };
         let why = match headless.credential.as_ref().map(lock) {
@@ -3133,13 +3161,17 @@ impl Core {
         let mut to_stop = Vec::new();
 
         lock(&headless.keys).clear();
+        headless.let_go.store(true, Ordering::SeqCst);
+        headless.orphans_adopted.store(false, Ordering::SeqCst);
 
         for thread in self.store.threads().unwrap_or_default() {
-            if thread.run_id.is_none() || !matches!(thread.state, ThreadState::Queued | ThreadState::Running | ThreadState::Waiting) {
+            let active = matches!(thread.state, ThreadState::Queued | ThreadState::Running | ThreadState::Waiting);
+
+            if thread.run_id.is_none() || !active || self.holds_back(thread.id) {
                 continue;
             }
 
-            let _ = self.store.set_run(thread.id, None);
+            lock(&headless.interrupted).push(thread.id);
 
             if let Ok(event) = self.store.add_event(thread.id, EventKind::Error, why, &Value::Null, true) {
                 self.emit(AppEvent::ThreadEvent { thread_id: thread.id, event });
@@ -3384,7 +3416,7 @@ impl Core {
             )));
         };
         let keys = lock(&headless.keys);
-        let held = thread.run_id.and_then(|run_id| keys.get(&run_id)).ok_or_else(|| CoreError::not_possible(LOST_KEYS))?;
+        let held = thread.run_id.and_then(|run_id| keys.get(&run_id)).ok_or_else(|| CoreError::not_possible(headless.lost_keys()))?;
 
         held.run_key(&provider).map(Some).ok_or_else(|| {
             CoreError::not_possible(format!(
@@ -3405,7 +3437,7 @@ impl Core {
         let held = lock(&headless.keys).get(&run_id).cloned();
         let mut keys = match held {
             Some(keys) => keys,
-            None if headless.shared => return Err(CoreError::not_possible(LOST_KEYS)),
+            None if headless.shared => return Err(CoreError::not_possible(headless.lost_keys())),
             None => {
                 let renewed = self.seen(self.client()?.renew_git_token(run_id))?;
 
@@ -3530,11 +3562,12 @@ impl Core {
     fn report_outcome(&self, remote_id: i64, outcome: Result<Value, String>) {
         let Some(headless) = &self.headless else { return };
         let sent = self.client().and_then(|client| self.seen(client.report_proposal(remote_id, &outcome)));
+        let later = sent.is_err_and(|error| error.is_offline() || self.is_shut_out(&error));
         let mut unreported = lock(&headless.unreported);
 
         unreported.retain(|(id, _)| *id != remote_id);
 
-        if sent.is_err_and(|error| error.is_offline()) {
+        if later {
             unreported.push((remote_id, outcome));
         }
     }
@@ -3631,8 +3664,9 @@ impl Core {
         Ok(json!({ "url": url }))
     }
 
-    /// After a restart: threads that were working when the runner stopped go on where they
-    /// were, in the same session, when the server says their runs are still this runner's.
+    /// After a restart, and once a runner that had to let go of its runs may go on: threads that
+    /// were working then go on where they were, in the same session, when the server says their
+    /// runs are still this runner's.
     /// A run that went back to the queue or to another runner meanwhile is let go, and one
     /// that was cancelled is told so by the ordinary round. Runs this runner holds without
     /// a thread (it stopped while cloning for them) are taken up again.
@@ -3655,10 +3689,10 @@ impl Core {
             match detail {
                 // The keys the run came with went with the process that held them.
                 Some(detail) if still_ours && !detail.run.cancel_requested && headless.shared => {
-                    let _ = self.store.add_event(thread_id, EventKind::Error, LOST_KEYS, &Value::Null, false);
+                    let _ = self.store.add_event(thread_id, EventKind::Error, headless.lost_keys(), &Value::Null, false);
                     let _ = self.store.move_thread(thread_id, &[ThreadState::Stopped], ThreadState::Failed);
 
-                    self.end_failed(client, detail.run.id, LOST_KEYS.to_string());
+                    self.end_failed(client, detail.run.id, headless.lost_keys().to_string());
                 }
                 Some(detail) if still_ours && !detail.run.cancel_requested => {
                     let _ = self.runtime().resume(thread_id, None, true);
@@ -3692,7 +3726,7 @@ impl Core {
 
                 match (known, headless.shared, client.run(run.id)) {
                     (true, _, _) | (_, _, Err(_)) => {}
-                    (false, true, Ok(_)) => self.end_failed(client, run.id, LOST_KEYS.to_string()),
+                    (false, true, Ok(_)) => self.end_failed(client, run.id, headless.lost_keys().to_string()),
                     (false, false, Ok(detail)) => {
                         if let Err(error) = self.adopt(client, &detail) {
                             self.refuse_run(client, run.id, &error);
@@ -3813,6 +3847,7 @@ impl Desktop {
             unreported: Mutex::new(Vec::new()),
             interrupted: Mutex::new(Vec::new()),
             orphans_adopted: AtomicBool::new(false),
+            let_go: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
             engines: headless.engines,
         });

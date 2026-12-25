@@ -22,6 +22,8 @@ const ID: &str = "runner-00c0ffee00c0ffee";
 /// What the agent of a "[fake:slow]" run says before it works until it is stopped.
 const SLOW: &str = "This will take a while.";
 const REFUSED: &str = "The server does not accept this runner's credential (TEAM_HUB_TOKEN)";
+/// How a run ends that the runner could not go on with for a while.
+const LET_GO: &str = "The runner was not allowed to go on for a while and no longer holds your keys; start the run again.";
 
 /// The environment of a shared runner whose token is a credential of its own.
 const SIGNED: [(&str, &str); 3] = [("TEAM_HUB_TOKEN", CREDENTIAL), ("ANTHROPIC_API_KEY", ""), ("RUNNER_GIT_BASE", "")];
@@ -243,18 +245,25 @@ async fn work_on_a_run_stops_when_agent_runs_are_taken_back_and_test_jobs_go_on(
     let (bench, hub, _host) = ready("signed-back", true).await;
     let run_id = hub.delegate_in("WEB-1", "implement", "[fake:slow]", Some("acme/web"));
     let thread = working(&bench, &hub, run_id, SLOW).await;
+    let asking = hub.delegate_in("WEB-2", "implement", "[fake:question]", Some("acme/web"));
+    let waiting = working(&bench, &hub, asking, "Should the limit be").await;
+
+    bench.until_state(waiting.id, ThreadState::Waiting).await;
+    rounds(&bench.desktop, 1).await;
+    assert_eq!(hub.run(asking)["run"]["state"], "waiting");
 
     hub.state().signed_runner = credential(false);
     ask_again(&bench).await;
     rounds(&bench.desktop, 1).await;
 
-    let told = hub.run(run_id);
-    let stopped = bench.until_state(thread.id, ThreadState::Stopped).await;
+    let told = [hub.run(run_id), hub.run(asking)];
 
-    assert_eq!(stopped.run_id, None);
+    bench.until_state(thread.id, ThreadState::Stopped).await;
+    bench.until_state(waiting.id, ThreadState::Stopped).await;
     rounds(&bench.desktop, 5).await;
-    // The server gives the run to another runner by itself: nothing more is said about it.
-    assert_eq!((&hub.run(run_id), &told["run"]["state"]), (&told, &json!("running")));
+    // It would be refused: nothing more is said about them.
+    assert_eq!([hub.run(run_id), hub.run(asking)], told);
+    assert_eq!((&told[0]["run"]["state"], &told[1]["run"]["state"]), (&json!("running"), &json!("waiting")));
 
     let events = bench.desktop.run(move |core| core.thread(thread.id)).await.unwrap().events;
     let said: Vec<&str> = events.iter().filter(|event| event.kind == EventKind::Error).map(|event| event.text.as_str()).collect();
@@ -262,6 +271,35 @@ async fn work_on_a_run_stops_when_agent_runs_are_taken_back_and_test_jobs_go_on(
     assert_eq!(said, ["This runner's credential takes no agent runs any more: this thread is stopped."]);
     assert!(bench.desktop.core().takes_test_jobs());
     assert_eq!(error_of(&bench), "");
+
+    // One it had claimed and was still cloning for, whose end the server refused to hear.
+    let cloning = hub.delegate_in("WEB-1", "implement", "", Some("acme/web"));
+
+    {
+        let mut state = hub.state();
+        let run = state.runs.iter_mut().find(|run| run["id"] == cloning).unwrap();
+
+        run["state"] = json!("claimed");
+        run["runnerId"] = json!(ID);
+    }
+
+    // Allowed again before the server gave them to another runner. It hears from this one now and
+    // would wait for it, but the keys are gone: the runs end with the reason, and new ones are taken.
+    hub.state().signed_runner = credential(true);
+    ask_again(&bench).await;
+
+    let next = hub.delegate_in("WEB-2", "implement", "", Some("acme/web"));
+
+    rounds(&bench.desktop, 2).await;
+
+    for ended in [run_id, asking, cloning] {
+        let run = hub.run(ended)["run"].clone();
+
+        assert_eq!((&run["state"], &run["summary"]), (&json!("failed"), &json!(LET_GO)), "{run}");
+    }
+
+    assert_eq!(bench.thread(thread.id).await.state, ThreadState::Failed);
+    assert_eq!(hub.run(next)["run"]["runnerId"], ID);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -295,8 +333,16 @@ async fn a_refused_credential_ends_the_work_is_said_once_and_does_not_flood_the_
 
     assert_eq!(changes, 1, "what the log says again when it changes, changed once");
 
-    // An organization that comes back is worked for again.
-    hub.state().token = CREDENTIAL.to_string();
+    // An organization that comes back is worked for again, also on the run that went back to the queue.
+    {
+        let mut state = hub.state();
+        let run = state.runs.iter_mut().find(|run| run["id"] == run_id).unwrap();
+
+        run["state"] = json!("queued");
+        run["runnerId"] = Value::Null;
+        state.token = CREDENTIAL.to_string();
+    }
+
     ask_again(&bench).await;
     assert_eq!(error_of(&bench), "");
 
@@ -304,6 +350,54 @@ async fn a_refused_credential_ends_the_work_is_said_once_and_does_not_flood_the_
 
     rounds(&bench.desktop, 2).await;
     assert_eq!(hub.run(next)["run"]["runnerId"], ID);
+    assert_eq!((&hub.run(run_id)["run"]["runnerId"], &hub.run(run_id)["run"]["summary"]), (&json!(ID), &Value::Null));
+    assert_eq!((bench.thread(thread.id).await.state, bench.thread(thread.id).await.run_id), (ThreadState::Stopped, None));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_ended_as_the_credential_was_refused_is_told_once_it_is_accepted_again() {
+    for taken_back in [false, true] {
+        let (bench, hub, _host) = ready("signed-ended", true).await;
+        let run_id = hub.delegate_in("WEB-1", "implement", "[fake:environment]", Some("acme/web"));
+
+        rounds(&bench.desktop, 1).await;
+
+        // No round in between: the server would hear of the end with it.
+        let mut ended = false;
+
+        for _ in 0..200 {
+            let threads = bench.desktop.run(|core| core.threads()).await.unwrap();
+
+            ended = threads.iter().any(|thread| thread.run_id == Some(run_id) && thread.state == ThreadState::Done);
+
+            if ended {
+                break;
+            }
+
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(ended, "the agent's turn ends");
+
+        // Refused with the next round, before the runner knows.
+        if taken_back {
+            hub.state().signed_runner = credential(false);
+        } else {
+            hub.state().token = "somebody else's".to_string();
+        }
+
+        rounds(&bench.desktop, 2).await;
+        assert_eq!(hub.run(run_id)["run"]["state"], "claimed");
+
+        hub.state().token = CREDENTIAL.to_string();
+        hub.state().signed_runner = credential(true);
+        ask_again(&bench).await;
+        rounds(&bench.desktop, 1).await;
+
+        let run = hub.run(run_id);
+
+        assert_eq!((&run["run"]["state"], run["events"].as_array().unwrap().is_empty()), (&json!("succeeded"), false), "{run}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

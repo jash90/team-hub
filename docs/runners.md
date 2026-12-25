@@ -423,9 +423,11 @@ is stored. API tokens (`th_…`) go on working as before, and a runner of somebo
   they no longer are, when they set a new password through a link, when it is revoked, and when the
   organization is suspended or waits for its deletion. The runner then says so once in its log, stops
   its threads and its test job without sending a result, forgets the keys it was handed, and asks again
-  every half minute. A run it held goes back to the queue after ten minutes, a job it held fails, and
-  what was sent to it by name waits until somebody cancels it. When only agent runs are taken back, it
-  stops those threads and goes on with test jobs.
+  every half minute. A run it held goes back to the queue after ten minutes, one that waits for a
+  person's answer or decision only once it has that, a job it held fails, and what was sent to it by
+  name waits until somebody cancels it. When only agent runs are taken back, it stops those threads
+  and goes on with test jobs. If it is accepted again while a run is still its own, it ends that run as
+  failed, because the keys are gone, and the requester starts it again.
 
 **Switching a runner that signs in with an API token.** It becomes a new runner, so do it while it
 carries out nothing:

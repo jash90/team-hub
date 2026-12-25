@@ -342,7 +342,9 @@ impl HubState {
     pub(crate) fn runs_api(&mut self, headers: &HeaderMap) -> Result<(), Box<Response>> {
         self.authorised(headers)?;
 
-        if self.runs_api {
+        if self.signed_runner["agentRuns"] == false {
+            Err(Box::new(error(StatusCode::FORBIDDEN, "This runner's credential is for test jobs only")))
+        } else if self.runs_api {
             Ok(())
         } else {
             Err(Box::new(error(StatusCode::NOT_FOUND, "Not found")))
