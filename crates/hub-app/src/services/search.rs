@@ -52,31 +52,43 @@ fn date_value(clause: &Clause, now: DateTime<Utc>) -> Result<DateValue, QueryErr
         },
         QueryValue::Number(_) => Err(invalid()),
         QueryValue::Text(text) => {
-            if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
-                return Ok(DateValue::Day(day));
-            }
-
-            if let Ok(instant) = DateTime::parse_from_rfc3339(text) {
-                return Ok(DateValue::Instant(instant.with_timezone(&Utc)));
-            }
-
-            let (sign, rest) = match text.strip_prefix('-') {
-                Some(rest) => (-1, rest),
-                None => (1, text.strip_prefix('+').unwrap_or(text)),
+            let value = if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+                DateValue::Day(day)
+            } else if let Ok(instant) = DateTime::parse_from_rfc3339(text) {
+                DateValue::Instant(instant.with_timezone(&Utc))
+            } else {
+                DateValue::Instant(offset(text, now).ok_or_else(invalid)?)
             };
-            let unit = rest.chars().last().ok_or_else(invalid)?;
-            let amount: i64 = rest[..rest.len() - unit.len_utf8()].parse().map_err(|_| invalid())?;
-            let delta = match unit {
-                'm' => Duration::minutes(amount),
-                'h' => Duration::hours(amount),
-                'd' => Duration::days(amount),
-                'w' => Duration::weeks(amount),
-                _ => return Err(invalid()),
+            let year = match &value {
+                DateValue::Day(day) => day.year(),
+                DateValue::Instant(instant) => instant.year(),
             };
 
-            Ok(DateValue::Instant(now + delta * sign))
+            // Dates are compared as text, and a year past four digits is written with a sign: +12000
+            // would come before 2026.
+            if (0..=9999).contains(&year) { Ok(value) } else { Err(invalid()) }
         }
     }
+}
+
+/// The time `text` is away from `now`, such as `-7d` or `2w`; none for another text and for a time
+/// too far to be counted.
+fn offset(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let (sign, rest) = match text.strip_prefix('-') {
+        Some(rest) => (-1, rest),
+        None => (1, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let unit = rest.chars().last()?;
+    let amount: i64 = rest[..rest.len() - unit.len_utf8()].parse().ok()?;
+    let delta = match unit {
+        'm' => Duration::try_minutes(amount),
+        'h' => Duration::try_hours(amount),
+        'd' => Duration::try_days(amount),
+        'w' => Duration::try_weeks(amount),
+        _ => None,
+    }?;
+
+    now.checked_add_signed(delta * sign)
 }
 
 /// The day a clause's value stands for, for a module's field that holds a day: read as the core
@@ -754,5 +766,18 @@ mod tests {
         assert_eq!(day_of(function("opensprints")), "Unknown function opensprints()");
         assert_eq!(day_of(text("soon")), "\"start\" needs a date such as 2026-11-30, -7d or startOfWeek()");
         assert_eq!(day_of(QueryValue::Number(7.0)), "\"start\" needs a date such as 2026-11-30, -7d or startOfWeek()");
+
+        // Too large for a duration, for a date, and for a year of four digits.
+        for amount in ["9223372036854775807", "99999999999999999", "5000000000"] {
+            for unit in ["m", "h", "d", "w"] {
+                for sign in ["", "+", "-"] {
+                    let far = format!("{sign}{amount}{unit}");
+                    assert_eq!(day_of(text(&far)), "\"start\" needs a date such as 2026-11-30, -7d or startOfWeek()", "{far}");
+                }
+            }
+        }
+
+        assert_eq!(day_of(text("+12000-01-01")), "\"start\" needs a date such as 2026-11-30, -7d or startOfWeek()");
+        assert_eq!(day_of(text("9999-12-31")), "9999-12-31");
     }
 }
