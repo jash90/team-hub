@@ -173,7 +173,6 @@ export const polish: Record<string, string> = {
   'Page {page}': 'Strona {page}',
   'Page {page} of {pages}': 'Strona {page} z {pages}',
   '{count} under way': 'w toku: {count}',
-  'Show all {count}': 'Pokaż wszystkie ({count})',
   Output: 'Wyjście',
   following: 'na bieżąco',
   paused: 'wstrzymane',

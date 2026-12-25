@@ -311,7 +311,7 @@ export function BoardView() {
 
           {sorted && editable && <p className="muted board-sort-hint">{t('The cards are sorted, so dragging one does not change their order. Switch back to board order to reorder them.')}</p>}
 
-          <div className="board" style={{ gridTemplateColumns: `repeat(${data.columns.length}, minmax(240px, 1fr))` }}>
+          <div className="board" style={{ gridTemplateColumns: `repeat(${data.columns.length}, minmax(var(--board-column, 240px), 1fr))` }}>
             {data.columns.map((column) => {
               const over = column.status.wipLimit !== null && column.issues.length > column.status.wipLimit;
 

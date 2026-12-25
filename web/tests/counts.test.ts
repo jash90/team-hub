@@ -37,6 +37,7 @@ test('a counter takes the singular for 1 alone in English, and one of three form
       turn: ['1 tura', '2 tury', '5 tur'],
       'working tree': ['1 drzewo robocze', '2 drzewa robocze', '5 drzew roboczych'],
       'pull request': ['1 pull request', '2 pull requesty', '5 pull requestów'],
+      'open issue assigned to you': ['1 otwarte zadanie przypisane do Ciebie', '2 otwarte zadania przypisane do Ciebie', '5 otwartych zadań przypisanych do Ciebie'],
       'open pull request': ['1 otwarty pull request', '2 otwarte pull requesty', '5 otwartych pull requestów'],
       branch: ['1 gałąź', '2 gałęzie', '5 gałęzi'],
       'new commit': ['1 nowy commit', '2 nowe commity', '5 nowych commitów'],

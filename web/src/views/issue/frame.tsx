@@ -275,11 +275,13 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
             </section>
           )}
 
-          {modules.map((module) => {
-            const Panel = module.issuePanel;
+          <div className="issue-panels">
+            {modules.map((module) => {
+              const Panel = module.issuePanel;
 
-            return Panel && issue.panels[module.id] !== undefined ? <Panel key={module.id} issue={issue} reload={() => void reload()} reloadText={() => void reload().then(held.show)} /> : null;
-          })}
+              return Panel && issue.panels[module.id] !== undefined ? <Panel key={module.id} issue={issue} reload={() => void reload()} reloadText={() => void reload().then(held.show)} /> : null;
+            })}
+          </div>
 
           <Activity issue={issue} editable={editable} reload={reload} />
         </div>

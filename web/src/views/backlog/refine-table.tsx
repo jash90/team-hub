@@ -227,6 +227,9 @@ export function RefineTable({ project, issues, epics, hasEpics, narrow, editable
     return [{ value: null, label: t('None') }, ...values.map((value) => ({ value: value as number | null, label: String(value) }))];
   };
 
+  // The column fits a key like WEB-1234; a longer one would run into the title.
+  const longest = Math.max(...issues.map((issue) => issue.key.length));
+
   return (
     <div className="refine-scroll">
       <table className={narrow ? 'refine-table refine-narrow' : 'refine-table'} aria-label={t('Issues in {name}', { name })}>
@@ -234,7 +237,9 @@ export function RefineTable({ project, issues, epics, hasEpics, narrow, editable
           <tr>
             {editable && <th className="refine-check" aria-label={t('Select')} />}
             <th className="refine-type" aria-label={t('Type')} />
-            <th className="refine-key">{t('Key')}</th>
+            <th className="refine-key" style={longest > 8 ? { width: `calc(${longest}ch + 16px)` } : undefined}>
+              {t('Key')}
+            </th>
             <th>{t('Summary')}</th>
             {hasEpics && <th className="refine-epic">{t('Epic')}</th>}
             <th className="refine-priority" title={t('Priority')}>

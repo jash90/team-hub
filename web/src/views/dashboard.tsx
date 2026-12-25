@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 
 import { api } from '../api.ts';
 import type { ActivityItem } from '../bindings/ActivityItem.ts';
@@ -7,9 +7,10 @@ import type { IssueRow } from '../bindings/IssueRow.ts';
 import type { Project } from '../bindings/Project.ts';
 import { IssueKey, IssueLine } from '../components/issue-bits.tsx';
 import { NoProjects, useCurrentProjects } from '../components/no-projects.tsx';
-import { Avatar, ErrorNote, ProgressBar, SkeletonRows } from '../components/ui.tsx';
+import { Avatar, Button, ErrorNote, ProgressBar, SkeletonRows } from '../components/ui.tsx';
 import { countOf, formatDate, t, timeAgo } from '../i18n/index.ts';
 import { useModules } from '../modules.ts';
+import { usePhone } from '../phone.ts';
 import { Link } from '../router.tsx';
 import { ISSUES_PACE, changesIssues, useRemote, useSession } from '../session.tsx';
 import { DashboardPlaceholder } from './placeholders.tsx';
@@ -39,6 +40,34 @@ function Section({ title, count, children }: { title: string; count?: number; ch
       </header>
       {children}
     </section>
+  );
+}
+
+/** The lists opened to their end since the page was loaded: Back returns to a place in them. */
+const opened = new Set<string>();
+
+/** On a phone a long list shows its first rows and a button for the rest. */
+function FirstRows({ name, first, children }: { name: string; first: number; children: ReactNode[] }) {
+  const phone = usePhone();
+  const [all, setAll] = useState(() => opened.has(name));
+
+  function showAll(): void {
+    opened.add(name);
+    setAll(true);
+  }
+
+  const whole = !phone || all || children.length <= first + 1;
+
+  // One shape for both: rows built anew would lose the place on the screen.
+  return (
+    <>
+      {whole ? children : children.slice(0, first)}
+      {!whole && (
+        <Button variant="ghost" className="show-all" onClick={showAll}>
+          {t('Show all {count}', { count: children.length })}
+        </Button>
+      )}
+    </>
   );
 }
 
@@ -76,9 +105,8 @@ export function ActivityFeed({ items }: { items: ActivityItem[] }) {
 
   return (
     <div className="feed">
-      {items
-        .filter((item) => eventText(item))
-        .map((item) => {
+      <FirstRows name="feed" first={10}>
+        {items.filter(eventText).map((item) => {
           const person = userById(item.actorId);
           const payload = item.payload as Record<string, string | number | null>;
 
@@ -108,6 +136,7 @@ export function ActivityFeed({ items }: { items: ActivityItem[] }) {
             </div>
           );
         })}
+      </FirstRows>
     </div>
   );
 }
@@ -155,7 +184,13 @@ export function DashboardView() {
   const category = (issue: IssueRow) => projects.get(issue.projectId)?.statuses.find((status) => status.id === issue.statusId)?.category;
   const inProgress = data.assigned.filter((issue) => category(issue) === 'in_progress');
   const todo = data.assigned.filter((issue) => category(issue) !== 'in_progress');
-  const lines = (list: IssueRow[]) => list.map((issue) => <IssueLine key={issue.id} issue={issue} project={projects.get(issue.projectId)} />);
+  const lines = (name: string, list: IssueRow[]) => (
+    <FirstRows name={name} first={5}>
+      {list.map((issue) => (
+        <IssueLine key={issue.id} issue={issue} project={projects.get(issue.projectId)} />
+      ))}
+    </FirstRows>
+  );
 
   return (
     <div className="view">
@@ -163,7 +198,7 @@ export function DashboardView() {
         <div>
           <h1>{t('Hello, {name}', { name: user.name.split(' ')[0] })}</h1>
           <p className="muted">
-            {countOf(data.assigned.length, 'open issue', 'open issues')} {t('assigned to you')}
+            {countOf(data.assigned.length, 'open issue assigned to you', 'open issues assigned to you')}
           </p>
         </div>
       </header>
@@ -188,10 +223,10 @@ export function DashboardView() {
       <div className="dashboard-grid">
         <div className="dashboard-main">
           <Section title={t('In progress')} count={inProgress.length}>
-            {inProgress.length === 0 ? <p className="muted panel-empty">{t('Nothing in progress. Pick something from below.')}</p> : lines(inProgress)}
+            {inProgress.length === 0 ? <p className="muted panel-empty">{t('Nothing in progress. Pick something from below.')}</p> : lines('progress', inProgress)}
           </Section>
           <Section title={t('To do')} count={todo.length}>
-            {todo.length === 0 ? <p className="muted panel-empty">{t('Nothing waiting for you.')}</p> : lines(todo)}
+            {todo.length === 0 ? <p className="muted panel-empty">{t('Nothing waiting for you.')}</p> : lines('todo', todo)}
           </Section>
           {modules.map((module) => {
             const Part = module.dashboard;
@@ -200,17 +235,17 @@ export function DashboardView() {
           })}
           {data.reported.length > 0 && (
             <Section title={t('Reported by me')} count={data.reported.length}>
-              {lines(data.reported)}
+              {lines('reported', data.reported)}
             </Section>
           )}
           {data.watching.length > 0 && (
             <Section title={t('Watching')} count={data.watching.length}>
-              {lines(data.watching)}
+              {lines('watching', data.watching)}
             </Section>
           )}
           {data.recentlyDone.length > 0 && (
             <Section title={t('Recently done')} count={data.recentlyDone.length}>
-              {lines(data.recentlyDone)}
+              {lines('done', data.recentlyDone)}
             </Section>
           )}
         </div>

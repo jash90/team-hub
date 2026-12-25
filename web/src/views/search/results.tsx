@@ -38,7 +38,10 @@ export function ResultsTable({ issues, projects, selected, setSelected }: { issu
         <thead>
           <tr>
             <th className="cell-check">
-              <input type="checkbox" checked={allSelected} aria-label={t('Select all')} onChange={() => setSelected(allSelected ? [] : issues.map((issue) => issue.key))} />
+              <label className="check-target">
+                <input type="checkbox" checked={allSelected} aria-label={t('Select all')} onChange={() => setSelected(allSelected ? [] : issues.map((issue) => issue.key))} />
+                <span className="check-all">{t('Select all')}</span>
+              </label>
             </th>
             <th>{t('Key')}</th>
             <th>{t('Summary')}</th>
@@ -67,7 +70,9 @@ function ResultRow({ issue, project, selected, onToggle }: { issue: IssueRow; pr
   return (
     <tr className={selected ? 'row-selected' : undefined}>
       <td className="cell-check">
-        <input type="checkbox" checked={selected} onChange={onToggle} aria-label={issue.key} />
+        <label className="check-target">
+          <input type="checkbox" checked={selected} onChange={onToggle} aria-label={issue.key} />
+        </label>
       </td>
       <td className="cell-key">
         <span className="with-avatar">

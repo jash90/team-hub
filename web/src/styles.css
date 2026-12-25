@@ -2408,11 +2408,24 @@ td > .picker-field {
   color: #fff;
 }
 
+/* The lane's name stays in view while the columns are swiped. */
 .lane-head {
+  position: sticky;
+  left: 0;
   display: flex;
   align-items: center;
+  justify-self: start;
   gap: 8px;
+  max-width: calc(100vw - 24px);
   padding: 12px 4px 6px;
+}
+
+.lane-head > strong {
+  min-width: 0;
+}
+
+.lane-head > span:last-child {
+  flex: none;
 }
 
 .column {
@@ -2784,6 +2797,11 @@ td > .picker-field {
   flex-direction: column;
   gap: 22px;
   min-width: 0;
+}
+
+/* The modules' panels stand in the column themselves; on a phone the group goes after the comments. */
+.issue-panels {
+  display: contents;
 }
 
 .issue-title {
@@ -3362,6 +3380,15 @@ html:has(.lightbox) {
   width: 34px;
 }
 
+/* On a phone the label makes the box's target larger, and the one over the list says what it does. */
+.check-target {
+  display: contents;
+}
+
+.check-all {
+  display: none;
+}
+
 .cell-key,
 .cell-date,
 .cell-narrow {
@@ -3658,6 +3685,15 @@ html:has(.lightbox) {
   border-bottom: 0;
 }
 
+.show-all {
+  width: 100%;
+  border-radius: 0;
+}
+
+.feed > .show-all {
+  border-top: 1px solid var(--line);
+}
+
 .feed-text {
   flex: 1;
   min-width: 0;
@@ -3781,9 +3817,48 @@ html:has(.lightbox) {
   background: var(--line);
 }
 
+/* The name on up to two lines beside the arrow; the status and the progress under it. */
 @media (max-width: 640px) {
   .epic-row > .release-head {
     flex-wrap: wrap;
+    row-gap: 2px;
+    padding: 8px 12px;
+  }
+
+  .epic-row > .release-head > .epic-row-summary {
+    flex: 1 1 0;
+    min-width: 50%;
+  }
+
+  .epic-row-summary strong {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+  }
+
+  .epic-row > .release-head::after {
+    content: '';
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .epic-row > .release-head > .epic-row-summary ~ * {
+    order: 2;
+  }
+
+  .epic-row > .release-head > .epic-row-summary + * {
+    margin-left: 34px;
+  }
+
+  .epic-row > .release-head > .release-progress {
+    flex: 1 1 70px;
+  }
+
+  .epic-row .release-progress .progress {
+    flex: 1;
+    width: auto;
+    max-width: 120px;
   }
 }
 
@@ -5610,6 +5685,110 @@ td .inline-field > .input {
   color: var(--accent);
 }
 
+/* Where the epics lie above the list, a row is the issue and, under it, the four fields to fill in:
+   as columns they would stand past the edge of a phone. */
+@media (max-width: 960px) {
+  .refine-table,
+  .refine-narrow {
+    display: block;
+    min-width: 0;
+  }
+
+  .refine-table thead {
+    display: none;
+  }
+
+  .refine-table tbody {
+    display: block;
+  }
+
+  .refine-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 6px;
+    padding: 10px 12px 4px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .refine-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  /* The line break between the title and the fields. */
+  .refine-table tbody tr::after {
+    content: '';
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .refine-table td[class] {
+    width: auto;
+    height: auto;
+    padding: 0;
+    border: 0;
+  }
+
+  .refine-table tbody tr:is(:hover, :focus-visible, .is-selected) td {
+    background: none;
+    box-shadow: none;
+  }
+
+  .refine-table tbody tr.is-selected {
+    background: var(--accent-soft);
+  }
+
+  .refine-table .refine-summary {
+    flex: 1 1 0;
+    min-width: 40%;
+  }
+
+  .refine-table .refine-summary-button {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    align-content: center;
+    min-height: 40px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .refine-table td[data-cell] {
+    order: 2;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .refine-table td.refine-epic {
+    flex: 1 1 58px;
+  }
+
+  .refine-table td.refine-assignee {
+    max-width: 35%;
+  }
+
+  .refine-table .picker-inline {
+    padding: 0 2px;
+  }
+
+  .refine-missing {
+    padding: 2px 6px;
+  }
+
+  .refine-table .refine-priority .picker-value .with-avatar {
+    font-size: 0;
+  }
+
+  .refine-table .refine-priority .picker-value .with-avatar > :first-child {
+    margin-right: 0;
+  }
+
+  .refine-table .refine-check .backlog-check {
+    width: 24px;
+    height: 24px;
+  }
+}
+
 .refine-keys {
   display: flex;
   flex-wrap: wrap;
@@ -5637,8 +5816,60 @@ td .inline-field > .input {
 }
 
 @media (max-width: 640px) {
+  .readiness {
+    gap: 8px;
+    margin-bottom: 0;
+    padding: 10px 12px;
+  }
+
+  .readiness > .filter-spacer {
+    display: none;
+  }
+
+  .readiness-sum {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+  }
+
   .readiness-bar {
     width: 100%;
+  }
+
+  /* The search across, the people under it, then the lists side by side with their names on top. */
+  .filter-bar > .filter-search {
+    width: 100%;
+  }
+
+  .filter-bar > .filter-spacer {
+    flex: none;
+    width: 100%;
+  }
+
+  .filter-bar > .filter-spacer:last-child {
+    display: none;
+  }
+
+  .filter-bar > .inline-field {
+    flex: 1 1 28%;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    min-width: 0;
+    font-size: 12px;
+  }
+
+  .filter-bar > .inline-field > .picker {
+    width: 100%;
+  }
+
+  .epic-filter-note {
+    flex-wrap: wrap;
+    padding-top: 10px;
+  }
+
+  .epic-filter-note > .icon + span {
+    flex: 1 1 calc(100% - 30px);
   }
 
   /* A page's buttons stay beside its title when both fit on one line, and go under it otherwise. */
@@ -6051,6 +6282,40 @@ td .inline-field > .input {
 /* Phones: lists. An issue's line, a pull request's row and a test's row wrap instead of
    squeezing the title to a few letters; search results become one card per issue. */
 @media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  /* One column and the edge of the next. */
+  .board {
+    --board-column: min(300px, 82vw);
+  }
+
+  /* A tap on a card opens its issue; what else is on it is too small to hit on purpose. */
+  .card-tags,
+  .card-foot {
+    pointer-events: none;
+  }
+
+  .card .pr-github,
+  .card .card-version-empty {
+    display: none;
+  }
+
+  /* Only the chosen template explains itself, so that the fields under the list are on the screen. */
+  .template-choices:has(.template-choice-facts) > .template-choice:not(:has(input:checked)) {
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .template-choices:has(.template-choice-facts) > .template-choice:not(:has(input:checked)) > input {
+    margin-top: 0;
+  }
+
+  .template-choices:has(.template-choice-facts) > .template-choice:not(:has(input:checked)) :is(.muted, .template-choice-facts) {
+    display: none;
+  }
+
+  .project-card-head {
+    align-items: flex-start;
+  }
+
   .pr-row {
     flex-wrap: wrap;
     row-gap: 2px;
@@ -6058,6 +6323,24 @@ td .inline-field > .input {
 
   .pr-title {
     flex: 1 1 60%;
+  }
+
+  /* A row opens its issue wherever it is tapped, not only at the small key: the key's link lies
+     over the whole row, the row's other links and buttons over that. */
+  .issue-line,
+  .feed-row {
+    position: relative;
+  }
+
+  :is(.issue-line, .feed-row) .issue-key::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+
+  :is(.issue-line-meta, .feed-text) :is(a:not(.issue-key), button) {
+    position: relative;
+    z-index: 1;
   }
 }
 
@@ -6075,11 +6358,41 @@ td .inline-field > .input {
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .issue-line-meta {
     flex-basis: 100%;
     justify-content: flex-start;
+    gap: 4px 6px;
+  }
+
+  /* The count stays beside a title that wraps. */
+  .panel-head > h2:has(+ .tab-count) {
+    max-width: calc(100% - 40px);
+  }
+
+  .pr-state {
+    min-width: 0;
+  }
+
+  .pr-title {
+    white-space: normal;
+  }
+
+  /* Too small and too close to the number for a finger; the pull request's page leads to GitHub. */
+  .pr-pair > .pr-github {
+    display: none;
+  }
+}
+
+/* The issue lists: also on a phone held sideways, where the table is twice as wide as the screen. */
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  /* Not a table's columns any more: one title without a space would make every row as wide as it is. */
+  .table-results,
+  .table-results thead,
+  .table-results tbody {
+    display: block;
   }
 
   .table-results thead tr {
@@ -6102,6 +6415,18 @@ td .inline-field > .input {
     column-gap: 6px;
     padding: 6px 4px;
     border-bottom: 1px solid var(--line);
+    position: relative;
+  }
+
+  .table-results .issue-key::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+
+  .table-results :is(.check-target, .summary-extra a) {
+    position: relative;
+    z-index: 1;
   }
 
   .table-results tbody tr:last-child {
@@ -6115,21 +6440,23 @@ td .inline-field > .input {
 
   .table-results .cell-status {
     margin-left: auto;
+    order: 1;
   }
 
   .table-results .cell-summary {
-    order: 1;
+    order: 2;
     flex-basis: 100%;
     width: auto;
     padding-left: 42px;
+    overflow-wrap: anywhere;
   }
 
   .table-results .cell-assignee,
-  .table-results .cell-assignee ~ td {
-    order: 2;
+  .table-results .cell-assignee ~ .cell-date {
+    order: 3;
   }
 
-  /* The assignee, priority, points and last change on one line: a long name gives way. */
+  /* The assignee and the last change on one line: a long name gives way. */
   .table-results .cell-assignee {
     flex: 1;
     min-width: 0;
@@ -6147,13 +6474,59 @@ td .inline-field > .input {
     text-overflow: ellipsis;
   }
 
+  /* The priority and the points stand beside the key. */
   .table-results .cell-narrow {
     width: auto;
+    padding-inline: 0;
+  }
+
+  .table-results .cell-narrow:empty {
+    display: none;
   }
 
   .table-results .cell-check input {
     width: 20px;
     height: 20px;
+  }
+
+  /* 50px for the finger around the box, and no taller row. */
+  .check-target {
+    display: flex;
+    align-items: center;
+    margin: -12px;
+    padding: 12px;
+  }
+
+  .check-all {
+    display: inline;
+    margin-left: 10px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+}
+
+@media (max-width: 640px) {
+  /* The search's filters: the words across, the four lists two in a row. */
+  .search-chips {
+    flex: 1 1 100%;
+  }
+
+  .search-chips .filter-search {
+    width: 100%;
+  }
+
+  .search-chips > .picker {
+    flex: 1 1 calc(50% - 4px);
+    min-width: 0;
+  }
+
+  /* A query takes a row of its own, its buttons the next one. */
+  .search-query {
+    display: contents;
+  }
+
+  .search-query .input {
+    flex: 1 0 100%;
   }
 }
 
@@ -6207,6 +6580,76 @@ td .inline-field > .input {
 
   .issue-side {
     order: -1;
+  }
+
+  /* While it is edited, a long title shows whole too. */
+  textarea.issue-title {
+    field-sizing: content;
+  }
+
+  /* What people wrote comes before what the modules know, which often is that there is nothing. */
+  .issue-panels > * {
+    order: 1;
+    min-width: 0;
+  }
+
+  /* The drawer covers the screen: its × stays in reach. */
+  .issue-drawer .issue-head {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    margin: -12px -14px 0;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  /* A finger's height around a small link; nothing beside it moves. */
+  .crumbs > a,
+  .section-head > a,
+  .search-box > .link-button,
+  .fields dd > .link-button {
+    padding-block: 13px;
+    margin-block: -13px;
+  }
+
+  .chips {
+    gap: 6px;
+  }
+
+  .chips > .label {
+    min-height: 32px;
+    padding: 0 0 0 8px;
+    font-size: 13px;
+  }
+
+  .chips > .label > button {
+    width: 32px;
+    height: 32px;
+    font-size: 16px;
+  }
+
+  /* The values start where the pickers' text does. */
+  .fields dd > .chips {
+    flex: 1;
+  }
+
+  .fields dd > .link-button,
+  .fields dd > .chips:has(> .label) {
+    margin-left: 7px;
+  }
+
+  .side-status .picker {
+    margin-left: -7px;
+  }
+
+  /* An entry's trash stands at the end of its first line. */
+  .history-row > .button {
+    margin-left: auto;
+  }
+
+  .history-what {
+    order: 1;
   }
 
   /* The pickers of the fields and filters, finger-sized like the other controls. */
