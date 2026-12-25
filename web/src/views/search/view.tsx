@@ -185,7 +185,7 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
             }
             void result.reload();
           }}
-          project={projects.size === 1 ? Array.from(projects.values())[0] : undefined}
+          project={Array.from(projects.values()).find((project) => selected.every((key) => key.startsWith(`${project.key}-`)))}
           levels={issues.filter((issue) => selected.includes(issue.key)).flatMap((issue) => projects.get(issue.projectId)?.types.find((type) => type.id === issue.typeId)?.level ?? [])}
         />
       )}

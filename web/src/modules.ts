@@ -19,6 +19,13 @@ export type StorageColumn = { label: () => string; Cell: (props: { orgId: number
 export type TaskFieldInput = (props: { projectKey: string; value: string; onChange: (value: string) => void }) => ReactNode;
 
 /**
+ * What a module's inputs in a form for issues are given. `value` is what the form sends under the
+ * module's id in `ext`, undefined when that is nothing, and `onChange` replaces it. In the bulk edit
+ * (`bulk`) the inputs say which values change: leaving one as it is differs from taking it off.
+ */
+export type IssueInputsProps = { projectKey: string; value: unknown; onChange: (value: unknown) => void; bulk: boolean };
+
+/**
  * The web half of a module. Everything is optional: a module shows up only in the places
  * it has something for.
  */
@@ -39,6 +46,11 @@ export type WebModule = {
    * changed elsewhere is only announced to whoever reads the old one.
    */
   issuePanel?: (props: { issue: Issue; reload: () => void; reloadText: () => void }) => ReactNode;
+  /**
+   * Inputs for the module's own values of an issue, which its `write_issue` reads: in the form for a
+   * new issue, and in the bulk edit when all the chosen issues are of one project.
+   */
+  issueInputs?: (props: IssueInputsProps) => ReactNode;
   /** Other ways to create issues, offered as tabs beside the form in the "Create issue" dialog. */
   createModes?: { id: string; label: () => string; render: (props: { projectKey: string | null; onClose: () => void }) => ReactNode }[];
   /** A section of "My work", given `dashboard.ext[id]`. */

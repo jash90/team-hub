@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import type { IssueRow } from '../bindings/IssueRow.ts';
 import type { Project } from '../bindings/Project.ts';
+import { IssueInputs, type Ext } from '../components/issue-inputs.tsx';
 import { PriorityPicker, SprintPicker, TypePicker, UserPicker, canEdit, openIssue } from '../components/issue-bits.tsx';
 import { MarkdownEditor } from '../components/markdown.tsx';
 import { NoProjects } from '../components/no-projects.tsx';
@@ -23,6 +24,7 @@ type Draft = {
   parentKey: string | null;
   points: string;
   labels: string;
+  ext?: Ext;
 };
 
 const EMPTY: Draft = { summary: '', description: '', typeId: null, priority: 3, assigneeId: null, sprintId: null, parentKey: null, points: '', labels: '' };
@@ -99,6 +101,7 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
         statusId: defaults?.statusId,
         points: draft.points.trim() ? Number(draft.points.replace(',', '.')) : null,
         labels: draft.labels.split(/[\s,]+/).filter(Boolean),
+        ext: draft.ext,
       });
 
       kept = NOTHING;
@@ -117,6 +120,12 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
         openIssue(created.key);
       }
     });
+  }
+
+  function chooseProject(chosen: string): void {
+    setKey(chosen);
+    // The modules' values are those of the other project's fields.
+    setDraft({ ...draft, ext: undefined });
   }
 
   return (
@@ -152,7 +161,7 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
           {modes.length > 0 && <ModeTabs modes={modes} active="form" onChange={setModeId} />}
           <div className="form-row">
             <Field label={t('Project')}>
-              <Picker value={key} options={projects.map((candidate) => ({ value: candidate.key, label: `${candidate.name} (${candidate.key})` }))} onChange={setKey} />
+              <Picker value={key} options={projects.map((candidate) => ({ value: candidate.key, label: `${candidate.name} (${candidate.key})` }))} onChange={chooseProject} />
             </Field>
             <Field label={t('Type')}>
               {loaded && draft.typeId !== null ? (
@@ -210,6 +219,7 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
               <input className="input" value={draft.labels} onChange={(event) => setDraft({ ...draft, labels: event.target.value })} />
             </Field>
           </div>
+          <IssueInputs projectKey={key} ext={draft.ext} onChange={(ext) => setDraft({ ...draft, ext })} />
         </form>
       )}
     </Dialog>

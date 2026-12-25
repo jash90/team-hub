@@ -77,8 +77,7 @@ impl Module for FieldsModule {
             description: "Fields a project defines for its issues: text, numbers, dates and lists of options, also in searches.",
             version: env!("CARGO_PKG_VERSION"),
             depends_on: &[],
-            // Until its screens are there (TEAM-217).
-            default_enabled: false,
+            default_enabled: true,
         }
     }
 

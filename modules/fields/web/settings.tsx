@@ -60,7 +60,7 @@ export function FieldCards({ project, fields, change }: { project: Project; fiel
   return (
     <fieldset disabled={!admin}>
       <div className="settings-body">
-        <SettingsCard title={t('Custom fields')} lead={t('What the issues of this project have besides the built-in fields. Values are set on the page of an issue, and searched by the key.')}>
+        <SettingsCard title={t('Custom fields')} lead={t('What the issues of this project have besides the built-in fields. Values are set on the page of an issue, in the form for a new one or for many issues at once, and searched by the key.')}>
           <table className="table table-plain settings-rows">
             {inUse.length > 0 && <FieldsHead />}
             <tbody>

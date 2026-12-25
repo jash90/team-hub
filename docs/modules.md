@@ -262,7 +262,9 @@ The default export of `modules/<id>/web/index.tsx` is one `WebModule` (the type,
 comment on every field, is in `web/src/modules.ts`, where the module is also listed). It only
 shows up where it has something: project navigation, full pages, badges on issue cards, a
 panel on the issue page, a section of "My work", tabs in project and instance settings.
-`modules/github/web/index.tsx` uses every one of these and is the reference.
+`modules/github/web/index.tsx` uses every one of these and is the reference. Inputs for values
+of its own (`write_issue`) in the form for a new issue and in the bulk edit are `issueInputs`;
+`modules/fields/web/form.tsx` has the example.
 
 A module's screens, its Polish and its styles are a chunk of their own
 (`assets/module-<id>-….js` and `.css`). The browser fetches the chunks of the modules that

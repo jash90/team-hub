@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use common::{other_org, test_app, Client};
 use hub_app::db::query_all;
-use hub_app::App;
+use hub_app::{App, Config};
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
 
@@ -19,12 +19,11 @@ struct Hub {
     admin: Client,
 }
 
-/// A server with these modules, the fields switched on, and the issues WEB-1 to WEB-3.
+/// A server with these modules and the issues WEB-1 to WEB-3.
 async fn hub(ids: &[&str]) -> Hub {
     let app = test_app(modules().into_iter().filter(|module| ids.contains(&module.meta().id)).collect());
     let mut admin = Client::new(build_router(app.clone()));
     admin.setup(false).await;
-    admin.put("/api/admin/modules/fields", json!({ "enabled": true })).await;
     let mut hub = Hub { app, admin };
     hub.project("WEB", false, 3).await;
 
@@ -181,19 +180,38 @@ async fn error_of(who: &mut Client, query: &str) -> String {
 
 // ---- what a project defines ----
 
+/// A server that had no such module gets it switched on, with nothing to show on the issues it has.
+/// Who switches it off afterwards keeps it off when the server starts again.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_module_is_off_until_somebody_switches_it_on() {
-    let app = test_app(modules());
-    let mut admin = Client::new(build_router(app));
+async fn a_server_from_before_the_module_gets_it_and_a_project_can_keep_it_off() {
+    let directory = std::env::temp_dir().join(format!("team-hub-fields-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    let start = |modules| build_router(App::new(Config::for_tests(directory.clone()), modules).expect("the application starts"));
+    let mut admin = Client::new(start(Vec::new()));
     admin.setup(true).await;
+    let before = admin.get("/api/issues/WEB-1").await;
 
+    admin.router = start(modules());
+    assert_eq!(admin.get(FIELDS).await, json!([]));
+    let mut issue = admin.get("/api/issues/WEB-1").await;
+    assert!(issue["panels"].get("fields").is_none() && issue["ext"].get("fields").is_none(), "{issue}");
+    // Whatever the other modules add is not of interest here.
+    issue["panels"] = before["panels"].clone();
+    issue["ext"] = before["ext"].clone();
+    assert_eq!(issue, before);
+
+    admin.put("/api/projects/WEB/modules/fields", json!({ "enabled": false })).await;
+    admin.post("/api/projects", json!({ "key": "OPS", "name": "Operations" })).await;
+    admin.router = start(modules());
     assert_eq!(admin.refused(Method::GET, FIELDS, None).await, StatusCode::NOT_FOUND);
     let (status, answer) = admin.send(Method::PATCH, "/api/issues/WEB-1", Some(ext(json!({ "severity": "High" })))).await;
     assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(admin.get("/api/m/fields/projects/OPS/fields").await, json!([]));
 
-    admin.put("/api/admin/modules/fields", json!({ "enabled": true })).await;
-    assert_eq!(admin.get(FIELDS).await, json!([]));
-    assert!(admin.get("/api/issues/WEB-1").await["panels"].get("fields").is_none(), "a project without fields has no panel");
+    admin.put("/api/admin/modules/fields", json!({ "enabled": false })).await;
+    admin.router = start(modules());
+    assert_eq!(admin.refused(Method::GET, "/api/m/fields/projects/OPS/fields", None).await, StatusCode::NOT_FOUND);
+    let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -490,9 +508,9 @@ async fn a_value_that_does_not_fit_is_refused_and_leaves_nothing() {
         (json!({ "cost": "12" }), "\"Cost\" takes a number"),
         (json!({ "cost": true }), "\"Cost\" takes a number"),
         (json!({ "launch": 20261130 }), "\"Launch\" takes a date (YYYY-MM-DD)"),
-        (json!({ "launch": "2026-02-30" }), "\"2026-02-30\" is not a date (expected YYYY-MM-DD)"),
-        (json!({ "launch": "tomorrow" }), "\"tomorrow\" is not a date (expected YYYY-MM-DD)"),
-        (json!({ "launch": "+12026-01-01" }), "\"+12026-01-01\" is not a date (expected YYYY-MM-DD)"),
+        (json!({ "launch": "2026-02-30" }), "\"Launch\" takes a date (YYYY-MM-DD)"),
+        (json!({ "launch": "tomorrow" }), "\"Launch\" takes a date (YYYY-MM-DD)"),
+        (json!({ "launch": "+12026-01-01" }), "\"Launch\" takes a date (YYYY-MM-DD)"),
         (json!("x"), "The fields of an issue are sent as an object: a value for each key"),
         // The first of the two is fine, and does not stay.
         (json!({ "cost": 9, "severity": "Worst" }), "\"Severity\" has no option \"Worst\""),
@@ -501,6 +519,34 @@ async fn a_value_that_does_not_fit_is_refused_and_leaves_nothing() {
     }
 
     hub.set("WEB-1", json!({ "client": "ż".repeat(255) })).await;
+}
+
+/// The form for a new issue and the bulk edit: one value that does not fit refuses everything.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_issue_and_a_bulk_edit_take_all_their_values_or_none() {
+    let mut hub = defined().await;
+    hub.set("WEB-1", json!({ "severity": "Low", "client": "Acme" })).await;
+    hub.set("WEB-2", json!({ "client": "Bolt" })).await;
+    let bulk = |fields: Value| json!({ "keys": ["WEB-1", "WEB-2"], "patch": { "priority": 1, "ext": { "fields": fields } } });
+
+    let before = hub.state();
+    for (path, body, why) in [
+        (
+            "/api/issues",
+            json!({ "projectKey": "WEB", "summary": "Four", "ext": { "fields": { "severity": "High", "cost": "12a" } } }),
+            "\"Cost\" takes a number",
+        ),
+        ("/api/issues/bulk", bulk(json!({ "severity": "High", "launch": "0000-01-01" })), "WEB-1: \"Launch\" takes a date (YYYY-MM-DD)"),
+    ] {
+        let (status, answer) = hub.admin.send(Method::POST, path, Some(body)).await;
+        assert_eq!((status, message(&answer)), (StatusCode::BAD_REQUEST, why));
+        assert_eq!(hub.state(), before, "{path} left something");
+    }
+
+    // One set, one emptied, and those not named left as they are on each issue.
+    hub.admin.post("/api/issues/bulk", bulk(json!({ "cost": 5, "severity": null }))).await;
+    assert_eq!(hub.values("WEB-1").await, json!({ "severity": null, "client": "Acme", "cost": 5.0, "launch": null }));
+    assert_eq!(hub.values("WEB-2").await, json!({ "severity": null, "client": "Bolt", "cost": 5.0, "launch": null }));
 }
 
 #[tokio::test(flavor = "multi_thread")]

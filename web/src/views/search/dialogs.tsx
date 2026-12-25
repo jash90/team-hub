@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { api } from '../../api.ts';
 import type { Project } from '../../bindings/Project.ts';
 import type { SavedFilter } from '../../bindings/SavedFilter.ts';
 import type { TypeLevel } from '../../bindings/TypeLevel.ts';
+import { IssueInputs, type Ext } from '../../components/issue-inputs.tsx';
 import { PRIORITIES, UserPicker } from '../../components/issue-bits.tsx';
 import { AskButton, Button, Dialog, Field, Picker, toast, useBusy } from '../../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../../epics.ts';
@@ -111,9 +112,11 @@ export function BulkDialog({
   const [removeLabels, setRemoveLabels] = useState('');
   const [addComponent, setAddComponent] = useState<number | null>(null);
   const [removeComponent, setRemoveComponent] = useState<number | null>(null);
+  const [ext, setExt] = useState<Ext | undefined>(undefined);
   const [deleting, setDeleting] = useState(false);
   const [failed, setFailed] = useState<Outcome[]>([]);
   const [busy, run] = useBusy();
+  const form = useRef<HTMLDivElement>(null);
   const epicApplies = levels.every((level) => level === 'standard');
   const patch = {
     ...(assignee !== undefined ? { assigneeId: assignee } : {}),
@@ -123,6 +126,7 @@ export function BulkDialog({
     ...(parentKey !== undefined ? { parentKey } : {}),
     ...(versionId !== undefined ? { versionId } : {}),
     ...(dueDate !== undefined ? { dueDate: dueDate || null } : {}),
+    ...(ext ? { ext } : {}),
   };
   const sets = {
     ...(labelList(addLabels).length > 0 ? { addLabels: labelList(addLabels) } : {}),
@@ -131,6 +135,23 @@ export function BulkDialog({
     ...(removeComponent !== null ? { removeComponentIds: [removeComponent] } : {}),
   };
   const changes = Object.keys(patch).length + Object.keys(sets).length;
+
+  function apply(): void {
+    // A date with a part missing reads as none, which would take it off every issue.
+    const unfinished = form.current?.querySelector<HTMLInputElement>('input:invalid');
+
+    if (unfinished) {
+      unfinished.reportValidity();
+      return;
+    }
+
+    void run(async () => {
+      await api.post('/api/issues/bulk', { keys, patch, ...sets });
+      toast(t('{issues} changed', { issues: countOf(keys.length, 'issue', 'issues') }));
+      onDone();
+      onClose();
+    });
+  }
 
   /** Deletes or moves each issue on its own; the ones that could not are listed with why. */
   function each(action: 'delete' | 'board' | 'backlog'): void {
@@ -185,24 +206,13 @@ export function BulkDialog({
             {t('Delete…')}
           </Button>
           <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button
-            variant="primary"
-            disabled={busy || changes === 0}
-            onClick={() =>
-              void run(async () => {
-                await api.post('/api/issues/bulk', { keys, patch, ...sets });
-                toast(t('{issues} changed', { issues: countOf(keys.length, 'issue', 'issues') }));
-                onDone();
-                onClose();
-              })
-            }
-          >
+          <Button variant="primary" disabled={busy || changes === 0} onClick={apply}>
             {t('Apply')}
           </Button>
         </>
       }
     >
-      <div className="form bulk-form">
+      <div className="form bulk-form" ref={form}>
         {failed.length > 0 && (
           <div className="bulk-failed">
             <strong>{t('Left as they were:')}</strong>
@@ -293,6 +303,7 @@ export function BulkDialog({
                 />
               </Field>
             )}
+            <IssueInputs projectKey={project.key} ext={ext} onChange={setExt} bulk />
           </>
         ) : (
           <p className="muted">{t('Status, sprint, epic and version can be changed when all selected issues are in one project.')}</p>

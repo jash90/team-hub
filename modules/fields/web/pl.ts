@@ -3,10 +3,11 @@ export const polish: Record<string, string> = {
   'Custom fields': 'Pola własne',
   'This is not a number.': 'To nie jest liczba.',
   'This was not saved.': 'Nie zapisano.',
+  'Empty removes the value.': 'Puste pole usuwa wartość.',
 
   // the tab in a project's settings
-  'What the issues of this project have besides the built-in fields. Values are set on the page of an issue, and searched by the key.':
-    'Dodatkowe pola zadań w tym projekcie, obok wbudowanych. Wartości ustawia się na stronie zadania, a wyszukuje po kluczu.',
+  'What the issues of this project have besides the built-in fields. Values are set on the page of an issue, in the form for a new one or for many issues at once, and searched by the key.':
+    'Dodatkowe pola zadań w tym projekcie, obok wbudowanych. Wartości ustawia się na stronie zadania, w formularzu nowego zadania albo dla wielu zadań naraz, a wyszukuje po kluczu.',
   'No custom fields yet.': 'Nie ma jeszcze pól własnych.',
   'Issues with a value': 'Zadania z wartością',
   Text: 'Tekst',
