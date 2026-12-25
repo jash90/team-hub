@@ -24,6 +24,7 @@ pub mod personal_keys;
 pub mod project_modules;
 pub mod projects;
 pub mod retention;
+pub mod runner_credentials;
 pub mod runners;
 pub mod schedule;
 pub mod search;

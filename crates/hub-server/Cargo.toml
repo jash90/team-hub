@@ -121,6 +121,14 @@ name = "automation"
 required-features = ["jira", "automation"]
 
 [[test]]
+name = "runner_credentials"
+required-features = ["github", "e2e", "agents"]
+
+[[test]]
+name = "runner_routes"
+required-features = ["github", "gitlab", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents", "automation", "fields"]
+
+[[test]]
 name = "org_export"
 required-features = ["github", "gitlab", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents", "automation", "fields"]
 

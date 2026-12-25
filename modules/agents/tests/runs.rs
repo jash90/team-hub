@@ -466,6 +466,7 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) 
             org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member },
             via_token: true,
             confined: false,
+            runner: None,
             through: Vec::new(),
         },
         token,
@@ -951,7 +952,7 @@ fn other_organization(world: &World) -> String {
             Ok((user, token))
         })
         .unwrap();
-    let olga = AuthUser { id: olga.id, name: olga.name, email: olga.email, role: Role::Admin, org: 2, org_role: hub_app::services::orgs::OrgRole::Owner, via_token: true, confined: false, through: Vec::new() };
+    let olga = AuthUser { id: olga.id, name: olga.name, email: olga.email, role: Role::Admin, org: 2, org_role: hub_app::services::orgs::OrgRole::Owner, via_token: true, confined: false, runner: None, through: Vec::new() };
     let other = NewProject {
         key: "OPS".to_string(),
         name: "Ops".to_string(),

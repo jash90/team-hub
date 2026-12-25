@@ -4,6 +4,7 @@ use axum::{Json, Router};
 use hmac::{Hmac, Mac};
 use hub_app::access::{project_access, project_access_by_id, ProjectAccess};
 use hub_app::app::set_setting;
+use hub_app::auth::RunnerOrMember;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::services::audit::{self, Target};
 use hub_app::services::issues::{issue_access, rows_by_ids};
@@ -189,7 +190,8 @@ fn load_project_code(app: &App, connection: &Connection, user: &AuthUser, key: &
     })
 }
 
-async fn project_code(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<GithubProjectCode> {
+async fn project_code(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(key): Path<String>) -> Reply<GithubProjectCode> {
+    user.require_agent_runs()?;
     app.run(move |app| app.read(|connection| load_project_code(app, connection, &user, &key))).await.map(Json)
 }
 
@@ -802,8 +804,22 @@ struct PullRequestInput {
 /// requester, owns the runner holding it for this issue, and linked their GitHub account; the
 /// GitHub App otherwise, also for a run of somebody else's that the caller's runner holds, and for a
 /// confined run or caller where no installation reaches (`as_person_fits`). GitHub refusing the requester
-/// is an answer: it is not retried as the App.
+/// is an answer: it is not retried as the App. A runner with a credential of its own opens one only for a
+/// run it holds (`App::holds_run`), and always as the App.
 fn pull_request_client(app: &App, caller: &AuthUser, run_id: Option<Id>, issue_id: Id, repo: &crate::model::GithubRepo) -> ApiResult<GithubClient> {
+    if caller.runner.is_some() {
+        let held = match run_id {
+            Some(run_id) => app.holds_run(caller, run_id, issue_id, &repo.full_name)?,
+            None => false,
+        };
+
+        if !held {
+            return Err(ApiError::forbidden("A runner opens a pull request only for a run it holds, in the run's repository: name the run with \"runId\""));
+        }
+
+        return GithubClient::for_repo(app, repo);
+    }
+
     if let Some(run_id) = run_id {
         if let Some(requester) = app.run_requester(caller, run_id, issue_id)? {
             if as_person_fits(app, requester.confined, repo)? {
@@ -834,7 +850,7 @@ struct OpenedPullRequest {
 /// rules have run, before the webhook says the same.
 async fn create_pull_request(
     State(app): State<App>,
-    user: AuthUser,
+    RunnerOrMember(user): RunnerOrMember,
     Path(key): Path<String>,
     Json(input): Json<PullRequestInput>,
 ) -> Reply<OpenedPullRequest> {

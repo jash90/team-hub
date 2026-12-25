@@ -868,7 +868,7 @@ fn kind_words(kind: AgentProposalKind) -> &'static str {
 /// Records a proposal for the run in `tx`. It is refused, with the reason, when it could not
 /// be applied as it stands.
 pub fn add(tx: &Tx, row: &RunRow, kind: AgentProposalKind, payload: &Value) -> ApiResult<Id> {
-    if kind.decided_by_runner() && (row.on_server() || row.runner_user_id.is_none()) {
+    if kind.decided_by_runner() && (row.on_server() || row.run.runner_id.is_none()) {
         return Err(ApiError::bad_request("Only a runner that has the code can propose a push or a pull request"));
     }
 

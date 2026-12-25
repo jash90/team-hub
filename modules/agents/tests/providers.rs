@@ -592,7 +592,7 @@ fn user(app: &App, org: Id, name: &str, email: &str, role: OrgRole) -> String {
 fn owner_of(app: &App, org: Id, email: &str) -> AuthUser {
     let (id, name): (Id, String) = app.read(|connection| Ok(connection.query_row("SELECT id, name FROM user WHERE email = ?1", [email], |row| Ok((row.get(0)?, row.get(1)?)))?)).expect("the owner");
 
-    AuthUser { id, name, email: email.to_string(), role: Role::Admin, org, org_role: OrgRole::Owner, via_token: true, confined: false, through: Vec::new() }
+    AuthUser { id, name, email: email.to_string(), role: Role::Admin, org, org_role: OrgRole::Owner, via_token: true, confined: false, runner: None, through: Vec::new() }
 }
 
 fn project(app: &App, owner: &AuthUser, key: &str, issues: &[(&str, &str)]) {

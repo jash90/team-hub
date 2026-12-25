@@ -5,6 +5,7 @@ use axum::http::HeaderMap;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use hub_app::access::{not_archived, project_access, project_access_by_id, visible_projects};
+use hub_app::auth::RunnerOrMember;
 use hub_app::db::{query_all, query_one};
 use hub_app::services::issues::issue_access;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
@@ -164,7 +165,7 @@ struct OfJob {
 /// names its job with `job`, and the stored run is tied to it.
 async fn post_run(
     State(app): State<App>,
-    user: AuthUser,
+    RunnerOrMember(user): RunnerOrMember,
     Path(key): Path<String>,
     Query(query): Query<RunMeta>,
     Query(of_job): Query<OfJob>,
@@ -179,6 +180,11 @@ async fn post_run(
             project_access(connection, &user, &key)?.require_edit()?;
             project_keys(connection, user.org)
         })?;
+
+        if user.runner.is_some() && of_job.job.is_none() {
+            return Err(ApiError::forbidden("A runner sends the report of a job it holds: name the job with ?job="));
+        }
+
         let mut run = report::parse(&body, content_type.as_deref())?;
         run.find_issue_keys(&projects);
 
@@ -218,6 +224,12 @@ async fn post_run(
             }
 
             let stored = store_run(tx, Some(&user), access.id, &run, query.or(in_body))?;
+
+            // A report whose run id is known is the run stored before: for a runner with a credential of
+            // its own that must be its own job's, or the report would tie another run to the job.
+            if !stored.created {
+                jobs::refuse_run_of_another(tx, &user, stored.run_id)?;
+            }
 
             if let Some(job_id) = of_job.job {
                 jobs::tie_run(tx, job_id, stored.run_id, &run)?;

@@ -156,7 +156,7 @@ fn owner_only(app: &App) -> Client {
     Client {
         router: router(app),
         bearer: Some(token),
-        user: AuthUser { id: user.id, name: user.name, email: new.email, role: Role::Member, org: FIRST_ORG, org_role: OrgRole::Owner, via_token: true, confined: false, through: Vec::new() },
+        user: AuthUser { id: user.id, name: user.name, email: new.email, role: Role::Member, org: FIRST_ORG, org_role: OrgRole::Owner, via_token: true, confined: false, runner: None, through: Vec::new() },
     }
 }
 

@@ -25,7 +25,7 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use hub_app::access::project_access_by_id;
-use hub_app::auth::random_token;
+use hub_app::auth::{random_token, RunnerOrMember};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::{backups, retention, storage};
 use hub_app::{ApiError, ApiResult, App, AuthUser};
@@ -37,7 +37,7 @@ use tokio::io::AsyncWriteExt;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-use crate::jobs::{ended_job_taking, heard_for_run, note_late_recording};
+use crate::jobs::{ended_job_taking, heard_for_run, note_late_recording, refuse_run_of_another};
 use crate::limits;
 use crate::model::IS_EXPLORATION;
 
@@ -132,6 +132,7 @@ fn writable_run(connection: &Connection, user: &AuthUser, run_id: Id) -> ApiResu
     let project_id: Id = query_one(connection, "SELECT project_id FROM e2e_run WHERE id = ?1", [run_id], |row| row.get(0))?
         .ok_or_else(|| ApiError::not_found("Run"))?;
     project_access_by_id(connection, user, project_id).map_err(|_| ApiError::not_found("Run"))?.require_edit()?;
+    refuse_run_of_another(connection, user, run_id)?;
 
     Ok(project_id)
 }
@@ -216,7 +217,7 @@ fn record(app: &App, user: &AuthUser, run_id: Id, path: &str, stored: &str, size
 /// The body is written to disk as it arrives, so a recording never sits in memory.
 async fn upload(
     State(app): State<App>,
-    user: AuthUser,
+    RunnerOrMember(user): RunnerOrMember,
     Path(run_id): Path<Id>,
     Query(named): Query<Named>,
     headers: HeaderMap,

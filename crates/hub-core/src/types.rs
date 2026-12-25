@@ -541,6 +541,25 @@ pub struct ApiToken {
     pub last_used_at: Option<String>,
 }
 
+/// A credential a shared runner of the organization signs in with (TEAM-221, `docs/runners.md`), as
+/// its owners and the instance's administrator see it: never the secret.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RunnerCredential {
+    pub id: Id,
+    pub name: String,
+    pub hint: String,
+    /// Takes agent runs as well as test jobs, with the model keys of whoever asks for them.
+    pub agent_runs: bool,
+    /// The owner who made it. It works while they own the organization.
+    pub user_id: Id,
+    /// False once whoever made it no longer owns the organization: nothing signs in with it.
+    pub works: bool,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+}
+
 /// How this instance sends e-mail, without the key itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1422,6 +1441,11 @@ string_enum!(
         SecretHanded => "secret.handed",
         ApiTokenCreated => "api_token.created",
         ApiTokenRevoked => "api_token.revoked",
+        /// A credential a shared runner signs in with (TEAM-221). `RunnerCredentialChanged`: the
+        /// instance's administrator let it take agent runs, or took that back.
+        RunnerCredentialCreated => "runner_credential.created",
+        RunnerCredentialChanged => "runner_credential.changed",
+        RunnerCredentialRevoked => "runner_credential.revoked",
         AtlassianConnected => "atlassian.connected",
         AtlassianSiteChosen => "atlassian.site_chosen",
         AtlassianDisconnected => "atlassian.disconnected",
@@ -1474,8 +1498,8 @@ pub struct AuditEntry {
     pub actor_label: Option<String>,
     pub kind: AuditKind,
     /// What the target is: `user`, `invitation`, `settings`, `secret`, `token`, `project`,
-    /// `status`, `type`, `component`, `module`, `installation`, `site`, `organization`; empty for
-    /// none.
+    /// `status`, `type`, `component`, `module`, `installation`, `site`, `organization`,
+    /// `runner_credential`; empty for none.
     pub target_type: String,
     pub target_id: Option<Id>,
     /// Its name as it was: a person's name, an address, a setting area, a key's name.

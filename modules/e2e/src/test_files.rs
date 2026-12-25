@@ -23,7 +23,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use http_body_util::BodyExt;
 use hub_app::access::{project_access, project_access_by_id, ProjectAccess};
-use hub_app::auth::random_token;
+use hub_app::auth::{random_token, RunnerOrMember};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::audit::Target;
 use hub_app::services::backups;
@@ -497,7 +497,7 @@ async fn remove(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> R
 /// A test file of a scenario's run, for the runner that holds it while it has not ended, and only
 /// a file the job hands over (`e2e_job_test_file`): the bytes as they are on disk, which the runner
 /// checks against the size and SHA-256 the claim gave.
-async fn for_runner(State(app): State<App>, user: AuthUser, Path((job_id, file_id)): Path<(Id, Id)>, request: Request) -> ApiResult<Response> {
+async fn for_runner(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path((job_id, file_id)): Path<(Id, Id)>, request: Request) -> ApiResult<Response> {
     let (file, name) = app
         .run(move |app| {
             app.write(user.actor(), |tx| {

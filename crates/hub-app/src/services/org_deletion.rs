@@ -431,8 +431,8 @@ pub fn purge(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
 /// active in; one of somebody who now belongs to none acts in none, as a new account's does
 /// (`membership::NEWCOMER`); any other ends, and so does one its identity provider let in. The identities
 /// people have there go with it. An account that had nothing else stays its owner's all the same
-/// (`auth::NO_PASSWORD_FITS`): they set a password through a link to its address. Its API tokens, paired desktop
-/// apps, invitations and requests to join go too. `false` when it is not due after all (taken back meanwhile).
+/// (`auth::NO_PASSWORD_FITS`): they set a password through a link to its address. Its API tokens, runners'
+/// credentials, paired desktop apps, invitations and requests to join go too. `false` when it is not due after all (taken back meanwhile).
 fn begin(tx: &Tx, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
     let started = tx.execute(
         "UPDATE organization SET deleting_since = coalesce(deleting_since, ?2)
@@ -484,6 +484,7 @@ fn begin(tx: &Tx, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
 
     tx.execute("DELETE FROM session WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM api_token WHERE org_id = ?1", [org_id])?;
+    tx.execute("DELETE FROM runner_credential WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM desktop_pairing WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM oauth_grant WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM oauth_request WHERE org_id = ?1", [org_id])?;

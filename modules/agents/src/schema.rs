@@ -271,4 +271,29 @@ ALTER TABLE agent_run_next RENAME TO agent_run;
 -- UPDATE agent_run SET state = 'cancelled', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE confined = 1 AND finished_at IS NULL;
 ALTER TABLE agent_run ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- A runner that signs in with a credential of its own (TEAM-221, the core's `runner_credential`) is
+-- nobody's: `user_id` is then NULL. Nothing points at this table, so a plain rebuild does.
+-- Rolling back: the previous version starts, but cannot list a runner without a person. Before it starts:
+-- DELETE FROM agent_runner WHERE user_id IS NULL;
+CREATE TABLE agent_runner_next (
+    org_id INTEGER NOT NULL REFERENCES organization (id),
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    user_id INTEGER REFERENCES user (id) ON DELETE CASCADE,
+    kinds TEXT NOT NULL,
+    projects TEXT,
+    version TEXT NOT NULL DEFAULT '',
+    last_seen_at TEXT NOT NULL,
+    interactive INTEGER NOT NULL DEFAULT 1,
+    pinned_only INTEGER NOT NULL DEFAULT 0,
+    shared INTEGER NOT NULL DEFAULT 0,
+    engines TEXT,
+    PRIMARY KEY (org_id, id)
+);
+INSERT INTO agent_runner_next (org_id, id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, engines)
+SELECT org_id, id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, engines FROM agent_runner;
+DROP TABLE agent_runner;
+ALTER TABLE agent_runner_next RENAME TO agent_runner;
+"#,
 ];

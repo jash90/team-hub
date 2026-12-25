@@ -12,6 +12,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_app::access::{project_access_by_id, ProjectAccess};
+use hub_app::auth::RunnerOrMember;
 use hub_app::db::{query_all, query_one};
 use hub_app::services::org_deletion::WORKING_ORGS;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, FilesPullRequest, Tx};
@@ -996,7 +997,7 @@ pub fn record_report(tx: &Tx, user: &AuthUser, job_id: Id, suite: &str, scaffold
     Ok((verified, rejected))
 }
 
-async fn post_report(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Query(of): Query<ReportOf>, body: Bytes) -> Reply<Verified> {
+async fn post_report(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, Query(of): Query<ReportOf>, body: Bytes) -> Reply<Verified> {
     app.run(move |app| {
         let run = report::parse_json(&body)?;
         let suite = of.suite.unwrap_or_default();

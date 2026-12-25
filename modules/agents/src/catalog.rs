@@ -1,7 +1,7 @@
 //! Every tool an agent can call: the tracker's own, then those of each enabled module.
 
 use hub_app::services::org_deletion;
-use hub_app::{ApiResult, App, AuthUser, ToolSpec};
+use hub_app::{ApiError, ApiResult, App, AuthUser, ToolSpec};
 use serde::Serialize;
 use serde_json::{json, Value};
 use ts_rs::TS;
@@ -55,9 +55,10 @@ pub fn infos(app: &App) -> Vec<AgentToolInfo> {
 }
 
 /// The tools as MCP's `tools/list` describes them.
-pub fn listing(app: &App) -> Vec<Value> {
+pub fn listing(app: &App, user: &AuthUser) -> Vec<Value> {
     tools(app)
         .into_iter()
+        .filter(|(spec, _)| spec.read_only || user.runner.is_none())
         .map(|(spec, _)| {
             json!({
                 "name": spec.name,
@@ -75,6 +76,11 @@ pub fn call(app: &App, user: &AuthUser, name: &str, arguments: &Value) -> Option
     let writes = tools(app).iter().any(|(spec, _)| spec.name == name && !spec.read_only);
 
     if writes {
+        // What a runner with a credential of its own does, it does through its run or job, in nobody's name.
+        if user.runner.is_some() {
+            return Some(Err(ApiError::forbidden("A runner's credential only reads here")));
+        }
+
         if let Err(error) = app.read(|connection| org_deletion::refuse_if_frozen(connection, user.org)) {
             return Some(Err(error));
         }
@@ -85,6 +91,11 @@ pub fn call(app: &App, user: &AuthUser, name: &str, arguments: &Value) -> Option
         Ok(modules) => modules,
         Err(error) => return Some(Err(error)),
     };
+
+    // The tools are for a run's agent; a credential for test jobs alone has none.
+    if let Err(error) = user.require_agent_runs() {
+        return Some(Err(error));
+    }
 
     builtin::call(app, user, name, arguments)
         .or_else(|| runner_tools::call(app, user, name, arguments))

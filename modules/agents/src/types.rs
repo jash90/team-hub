@@ -446,7 +446,8 @@ pub struct AgentRunner {
     /// Stable per installation.
     pub id: String,
     pub name: String,
-    pub user_id: Id,
+    /// Whose it is; null for a runner that signs in with a credential of its own (TEAM-221).
+    pub user_id: Option<Id>,
     pub kinds: Vec<AgentRunKind>,
     /// Project keys it has repositories for; null means any.
     pub projects: Option<Vec<String>>,

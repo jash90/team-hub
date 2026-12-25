@@ -538,6 +538,14 @@ pub trait Module: Send + Sync + 'static {
         None
     }
 
+    /// Whether `caller`, a runner with a credential of its own (`AuthUser::runner`), carries out run
+    /// `run_id` of this module, which is for issue `issue_id`, works on `repo` (`owner/name`) and is not
+    /// over yet. Work done for such a run is nobody's own, whoever asked for it. Other modules ask through
+    /// `App::holds_run`.
+    fn holds_run(&self, _app: &App, _caller: &AuthUser, _run_id: Id, _issue_id: Id, _repo: &str) -> Option<ApiResult<bool>> {
+        None
+    }
+
     /// The branches of `repo` (`owner/name`), when it is one of the repositories this module
     /// connects to the project and the module can read them; other modules ask through
     /// `App::repository_branches`. It asks the code host, so it is never called inside a write.

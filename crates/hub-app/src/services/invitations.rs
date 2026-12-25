@@ -1397,6 +1397,16 @@ fn set_password(tx: &Tx, org_id: Option<Id>, user_id: Id, email: &str, password:
         audit::record(tx, &Actor::user(user_id), token_org, AuditKind::ApiTokenRevoked, target, json!({ "reason": "password_set" }))?;
     }
 
+    // So does each organization they made a credential for a runner in.
+    let runners = query_all(tx, "DELETE FROM runner_credential WHERE user_id = ?1 RETURNING id, org_id, name", [user_id], |row| {
+        Ok((row.get::<_, Id>(0)?, row.get::<_, Id>(1)?, row.get::<_, String>(2)?))
+    })?;
+
+    for (credential_id, credential_org, name) in runners {
+        let target = Target::new("runner_credential", Some(credential_id), name);
+        audit::record(tx, &Actor::user(user_id), credential_org, AuditKind::RunnerCredentialRevoked, target, json!({ "reason": "password_set" }))?;
+    }
+
     tx.execute("DELETE FROM desktop_pairing WHERE user_id = ?1", [user_id])?;
     oauth::forget(tx, user_id, None)?;
     forget_password_link(tx, user_id)?;

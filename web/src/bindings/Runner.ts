@@ -5,7 +5,11 @@ export type Runner = {
 /**
  * Stable per installation; the same for every kind of work it does.
  */
-id: string, name: string, userId: number, 
+id: string, name: string, 
+/**
+ * Whose it is; null for a runner that signs in with a credential of its own (TEAM-221), which is nobody's.
+ */
+userId: number | null, 
 /**
  * Somebody's computer with the person at it (true), or a service (false).
  */

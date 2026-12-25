@@ -271,6 +271,8 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
          INSERT INTO address_link (user_id, token_hash, email, sent_at, expires_at) VALUES (1, 'address-link-digest-4711', 'admin@example.com', '2026-01-01', '2099-01-01');
          INSERT INTO desktop_pairing (id, code, secret_hash, name, user_id, org_id, created_at, expires_at)
              VALUES ('pairing-id-4711', 'PAIR-4711', 'pairing-digest-4711', 'Laptop', 1, 1, '2026-01-01', '2099-01-01');
+         INSERT INTO runner_credential (org_id, user_id, name, runner_id, token_hash, hint, created_at)
+             VALUES (1, 1, 'Cloud', 'runner-4711', 'runner-credential-digest-4711', '…4711', '2026-01-01');
          INSERT INTO atlassian_oauth_state (state_hash, org_id, user_id, session_hash, created_at) VALUES ('atlassian-state-4711', 1, 1, 'atlassian-session-4711', '2026-01-01');
          INSERT INTO gh_oauth_state (state, user_id, kind, created_at) VALUES ('github-state-4711', 1, 'link', '2026-01-01');
          INSERT INTO signup_join_code (user_id, code, created_at) VALUES (1, 'signup-join-code-4711', '2026-01-01');",
@@ -292,6 +294,7 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
         "password-link-digest-4711",
         "address-link-digest-4711",
         "pairing-digest-4711",
+        "runner-credential-digest-4711",
         "atlassian-state-4711",
         "atlassian-session-4711",
         "github-state-4711",

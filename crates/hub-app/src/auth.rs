@@ -19,6 +19,7 @@ use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::membership;
 use crate::services::orgs::{self, OrgRole};
+use crate::services::runner_credentials;
 
 pub const SESSION_COOKIE: &str = "th_session";
 pub const CSRF_HEADER: &str = "x-csrf-token";
@@ -63,9 +64,24 @@ pub struct AuthUser {
     /// ([`AuthUser::refuse_confined`], `orgs::refuse_shared`). The instance's administrator is never
     /// let in this way.
     pub confined: bool,
+    /// The caller is a shared runner signed in with a credential of its own
+    /// (`services::runner_credentials`), and no person: `id` is then nobody's, so nothing is "theirs".
+    /// Only a handler that takes a [`RunnerOrMember`] is ever called by one, and what it does there is
+    /// limited to the work it holds ([`AuthUser::holds`]).
+    pub runner: Option<SignedRunner>,
     /// The modules this request passes through. A project that has switched one of them off
     /// does not exist for the request: see `access`.
     pub through: Vec<&'static str>,
+}
+
+/// The shared runner a credential signs in (`AuthUser::runner`), as the credential is now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignedRunner {
+    /// The one runner id it may use.
+    pub id: String,
+    pub name: String,
+    /// Takes agent runs, not test jobs alone.
+    pub agent_runs: bool,
 }
 
 /// Marks a request as being inside a module's routes; the host sets it, and the user taken
@@ -145,8 +161,35 @@ impl AuthUser {
         self.confined.then_some(self.org)
     }
 
+    /// The caller's account; `None` for a runner's own credential, which is nobody's.
+    pub fn person(&self) -> Option<Id> {
+        self.runner.is_none().then_some(self.id)
+    }
+
+    /// Whether the caller is who carries out a run or a job: `runner_id` is the runner that took it, and
+    /// `runner_user_id` the person whose token that runner works with, of which a runner with a credential
+    /// of its own has none.
+    pub fn holds(&self, runner_id: Option<&str>, runner_user_id: Option<Id>) -> bool {
+        match &self.runner {
+            Some(runner) => runner_user_id.is_none() && runner_id == Some(runner.id.as_str()),
+            None => runner_user_id == Some(self.id),
+        }
+    }
+
+    /// Refuses a runner whose credential is for test jobs alone; anybody else is not limited so.
+    pub fn require_agent_runs(&self) -> ApiResult<()> {
+        if self.runner.as_ref().is_some_and(|runner| !runner.agent_runs) {
+            return Err(ApiError::forbidden("This runner's credential is for test jobs only; the administrator of this instance decides whether it takes agent runs"));
+        }
+
+        Ok(())
+    }
+
     pub fn actor(&self) -> Actor {
-        Actor::user(self.id)
+        match self.runner {
+            Some(_) => Actor::system(self.name.as_str()),
+            None => Actor::user(self.id),
+        }
     }
 }
 
@@ -421,6 +464,7 @@ pub(crate) fn user_from_row(row: &rusqlite::Row, via_token: bool) -> rusqlite::R
         org_role: OrgRole::parse(&org_role).unwrap_or(OrgRole::Member),
         via_token,
         confined: false,
+        runner: None,
         through: Vec::new(),
     })
 }
@@ -622,20 +666,54 @@ impl FromRequestParts<App> for AuthUser {
 
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
         let user = member(app, parts)?;
-        let reads = matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS);
-
-        if !reads {
-            app.read(|connection| crate::services::org_deletion::refuse_if_frozen(connection, user.org))?;
-        }
+        refuse_write_if_frozen(app, parts, &user)?;
 
         Ok(user)
     }
 }
 
+fn refuse_write_if_frozen(app: &App, parts: &Parts, user: &AuthUser) -> ApiResult<()> {
+    if matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return Ok(());
+    }
+
+    app.read(|connection| crate::services::org_deletion::refuse_if_frozen(connection, user.org))
+}
+
+/// The caller of a route a shared runner needs (TEAM-221): a runner signed in with a credential of its own
+/// (`services::runner_credentials`), or whoever [`AuthUser`] takes, as it takes them. Every other route
+/// refuses the credential as it refuses an unknown token, which is all it is there: it is in no table of API
+/// tokens or sessions. A handler that asks for this says itself what of the organization the runner reaches
+/// ([`AuthUser::holds`], [`AuthUser::require_agent_runs`]), and is on the list of
+/// `crates/hub-server/tests/runner_routes.rs`.
+pub struct RunnerOrMember(pub AuthUser);
+
+impl FromRequestParts<App> for RunnerOrMember {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, Self::Rejection> {
+        let user = match signed_runner(app, parts)? {
+            Some(runner) => runner,
+            None => member(app, parts)?,
+        };
+        refuse_write_if_frozen(app, parts, &user)?;
+
+        Ok(Self(user))
+    }
+}
+
+/// The runner whose credential the request carries, on a route that takes one; `None` when it carries none.
+fn signed_runner(app: &App, parts: &Parts) -> ApiResult<Option<AuthUser>> {
+    let Some(token) = bearer_token(parts).filter(|token| token.starts_with(runner_credentials::PREFIX)) else { return Ok(None) };
+    let runner = runner_credentials::caller_for(app, &token)?.ok_or_else(ApiError::unauthorized)?;
+
+    in_module(app, parts, runner).map(Some)
+}
+
 /// A member whose request goes through while their organization is to be deleted (TEAM-63) or is
 /// suspended (TEAM-178): taking the deletion back, switching the browser session to another
-/// organization, revoking an API token, answering an invitation into another organization, stopping
-/// an agent run, and the agents' endpoint, whose tools refuse each write themselves.
+/// organization, revoking an API token or a runner's credential, answering an invitation into another
+/// organization, stopping an agent run, and the agents' endpoint, whose tools refuse each write themselves.
 ///
 /// Of a suspended organization also what its owners keep, an archive of its data and asking for its
 /// deletion (each refuses itself what a pending deletion does not allow); and, for the instance's
@@ -660,7 +738,8 @@ impl FromRequestParts<App> for EvenFrozen {
 
 /// The caller of the one endpoint an app connected through OAuth may call (TEAM-83, `docs/oauth.md`):
 /// the MCP endpoint. An access token (`services::oauth::ACCESS_PREFIX`) acts only at the address it
-/// was given for; anything else is taken as [`EvenFrozen`] takes it. Every other endpoint refuses an
+/// was given for; a shared runner's credential is taken too ([`RunnerOrMember`]), for the tools that only
+/// read; anything else is taken as [`EvenFrozen`] takes it. Every other endpoint refuses an
 /// access token, which is in no table of API tokens or sessions.
 ///
 /// A refusal for want of a caller says where to learn how to become one (RFC 9728 §5.1), which is
@@ -723,7 +802,11 @@ impl FromRequestParts<App> for OAuthOrMember {
             return in_module(app, parts, user).map(Self).map_err(|error| challenge(error, false));
         }
 
-        member(app, parts).map(Self).map_err(|error| challenge(error, false))
+        match signed_runner(app, parts) {
+            Ok(Some(runner)) => Ok(Self(runner)),
+            Ok(None) => member(app, parts).map(Self).map_err(|error| challenge(error, false)),
+            Err(error) => Err(challenge(error, false)),
+        }
     }
 }
 

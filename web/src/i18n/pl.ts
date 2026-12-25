@@ -1095,6 +1095,9 @@ export const pl: Record<string, string> = {
   'Handed a key to a runner: {target}': 'Przekazano klucz runnerowi: {target}',
   'Created an API token: {target}': 'Utworzono token API: {target}',
   'Revoked an API token: {target}': 'Unieważniono token API: {target}',
+  'Created a runner’s credential: {target}': 'Utworzono token runnera: {target}',
+  'Changed whether a runner’s credential takes agent runs: {target}': 'Zmieniono, czy token runnera pozwala brać zadania agentów: {target}',
+  'Revoked a runner’s credential: {target}': 'Unieważniono token runnera: {target}',
   'Connected the organization to Atlassian: {target}': 'Połączono organizację z Atlassianem: {target}',
   'Chose the Atlassian site: {target}': 'Wybrano witrynę Atlassiana: {target}',
   'Disconnected the organization from Atlassian: {target}': 'Odłączono organizację od Atlassiana: {target}',
@@ -1445,6 +1448,40 @@ export const pl: Record<string, string> = {
   'It shows up here as “Cloud runner” within a minute. If it does not, “docker logs team-hub-runner” says why. Pick the repository when you start a run: a container cannot choose one. Agents in a container started this way have no shell: they edit files and commit, but cannot run the project’s tests.':
     'W ciągu minuty pojawi się tutaj jako „Cloud runner”. Jeśli nie, „docker logs team-hub-runner” powie dlaczego. Zlecając zadanie agenta, wybierz repozytorium: kontener nie wybierze go sam. Agenci w tak uruchomionym kontenerze nie mają powłoki: edytują pliki i robią commity, ale nie uruchomią testów projektu.',
   'All settings, and how the container is kept safe': 'Wszystkie ustawienia i zabezpieczenia kontenera',
+
+  // ---- what a shared runner signs in with (TEAM-221): a credential is "token runnera" ----
+  'Runner credentials': 'Tokeny runnerów',
+  'With a credential a shared runner signs in to this organization alone, without a person’s API token. It acts for nobody: it changes only the runs and test jobs it carries out, and reaches GitHub only through the GitHub App. It stops working when whoever made it no longer owns the organization.':
+    'Z takim tokenem wspólny runner loguje się tylko do tej organizacji, bez tokena API żadnej osoby. Nie działa w niczyim imieniu: zmienia tylko zadania agentów i testów, które sam wykonuje, a do GitHuba sięga wyłącznie przez aplikację GitHub. Token przestaje działać, gdy osoba, która go utworzyła, nie jest już właścicielem organizacji.',
+  'No runner can use one yet: that takes a newer version of the runner than today’s. Until it is out, connect a shared runner with an API token, as “Connect a runner” says.':
+    'Żaden runner jeszcze z nich nie korzysta: potrzebna jest wersja runnera nowsza niż dzisiejsza. Do czasu jej wydania podłączaj wspólny runner z tokenem API, jak opisuje „Podłącz runnera”.',
+  'No runner credentials yet.': 'Nie ma jeszcze tokenów runnerów.',
+  'test jobs and agent runs': 'zadania testów i agentów',
+  'test jobs only': 'tylko zadania testów',
+  'does not work now': 'teraz nie działa',
+  'Whoever made it no longer owns the organization, or their account does not work.':
+    'Osoba, która go utworzyła, nie jest już właścicielem organizacji albo jej konto nie działa.',
+  'made by {name}, {when}': 'autor: {name}, {when}',
+  'Allow agent runs': 'Pozwól na zadania agentów',
+  'Take agent runs away': 'Odbierz zadania agentów',
+  'Let “{name}” take agent runs?': 'Pozwolić tokenowi „{name}” na zadania agentów?',
+  'Take agent runs from “{name}”?': 'Odebrać tokenowi „{name}” zadania agentów?',
+  'Its runner gets no more agent runs and cannot finish one it is doing now: that run goes back to the queue after about 10 minutes. Test jobs it still takes.':
+    'Jego runner nie dostanie więcej zadań agentów i nie dokończy tego, które teraz wykonuje: po około 10 minutach wróci ono do kolejki. Zadania testów nadal będzie brał.',
+  'An agent run uses the model key of the person who started it, so people’s own keys reach this runner. Allow it only where you trust whoever keeps the machine.':
+    'Zadanie agenta korzysta z klucza modelu osoby, która je zleciła, więc klucze ludzi trafią do tego runnera. Pozwól na to tylko wtedy, gdy ufasz temu, kto utrzymuje tę maszynę.',
+  'Revoke “{name}”': 'Unieważnij „{name}”',
+  'Revoke the credential “{name}”?': 'Unieważnić token runnera „{name}”?',
+  'Its runner is refused at once: it takes no more work and cannot finish what it is doing now. After about 10 minutes an agent run it was on goes back to the queue, and a test job fails. This cannot be undone.':
+    'Jego runner od razu straci dostęp: nie weźmie nowej pracy i nie dokończy tej, którą teraz wykonuje. Po około 10 minutach jego zadanie agenta wróci do kolejki, a zadanie testów zakończy się błędem. Tego nie da się cofnąć.',
+  'Credential revoked': 'Token runnera unieważniony',
+  'Name of the new credential': 'Nazwa nowego tokena',
+  'Which runner is it for? e.g. “Build server”': 'Dla którego runnera? np. „Serwer testów”',
+  'It takes test jobs only. The administrator of this instance can let it take agent runs too.':
+    'Pozwala tylko na zadania testów. Administrator tej instancji może dodać do tego zadania agentów.',
+  'It takes agent runs too': 'Pozwól też na zadania agentów',
+  'Create credential': 'Utwórz token',
+  'The new runner credential': 'Nowy token runnera',
 
   // the schedule ("task" is "czynność": "zadanie" is taken by issues)
   Schedule: 'Harmonogram',
