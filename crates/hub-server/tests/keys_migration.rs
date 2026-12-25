@@ -69,6 +69,17 @@ fn agents_rebuild() -> usize {
     agents.migrations().iter().position(|sql| rebuilds(sql)).expect("the migration that rebuilds agent_run") + 1
 }
 
+/// The github module's migrations, and the first of them that rebuilds a table (`gh_repo`, TEAM-219).
+fn github_migrations() -> usize {
+    modules().into_iter().find(|module| module.meta().id == "github").expect("the github module").migrations().len()
+}
+
+fn github_rebuild() -> usize {
+    let github = modules().into_iter().find(|module| module.meta().id == "github").expect("the github module");
+
+    github.migrations().iter().position(|sql| rebuilds(sql)).expect("the migration that rebuilds gh_repo") + 1
+}
+
 /// A module as it was before its migrations that rebuild a table, or count its files.
 struct Before(Arc<dyn Module>);
 
@@ -196,6 +207,13 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
     // every result the filler writes, whose files are not named as setups.
     for row in dump.get_mut("e2e_result").into_iter().flatten() {
         assert_eq!(row.pop().as_deref(), Some("0"), "e2e_result: no result of the filler is a setup: {row:?}");
+    }
+
+    // Where a repository is (TEAM-219), the last two columns: every one there was is on GitHub, whose
+    // addresses are made from the name.
+    for row in dump.get_mut("gh_repo").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("NULL"), "gh_repo: web_url is empty: {row:?}");
+        assert_eq!(row.pop().as_deref(), Some("'github'"), "gh_repo: every repository is on GitHub: {row:?}");
     }
 
     // Deleting an organization (TEAM-63), four columns, and suspending one (TEAM-178), two: none is.
@@ -434,7 +452,7 @@ fn unique(connection: &Connection, table: &str) -> BTreeSet<String> {
 /// What the rebuilt tables are: each column with its type, NOT NULL, default and place in the
 /// primary key, and each foreign key with what it does on update and delete.
 fn definitions(connection: &Connection) -> BTreeMap<&'static str, (Vec<String>, BTreeSet<String>)> {
-    ["project", "issue", "wiki_space"]
+    ["project", "issue", "wiki_space", "gh_repo"]
         .into_iter()
         .map(|table| {
             let columns = strings(
@@ -509,11 +527,13 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // added columns `without_added_columns` takes off too, and whose table of pages deleted here
     // comes empty.
     // The agents module's rebuild of `agent_run` that never gives a run's id again (TEAM-125), and
-    // what comes after it, runs too: it copies every run as it was.
+    // what comes after it, runs too: it copies every run as it was. And the github module's of
+    // `gh_repo`, which makes room for the repositories of a second host (TEAM-219).
     let expected: Vec<String> = (agents_rebuild()..=agents_migrations())
         .map(|version| format!("agents {version}"))
         .chain((core_rebuild() + 1..=MIGRATIONS.len()).map(|version| format!("core {version}")))
         .chain((e2e_counting()..=e2e_migrations()).map(|version| format!("e2e {version}")))
+        .chain((github_rebuild()..=github_migrations()).map(|version| format!("github {version}")))
         .chain(["wiki 4".to_string(), "wiki 5".to_string(), "wiki 6".to_string(), "wiki 7".to_string()])
         .collect();
     assert_eq!(run, expected, "the rebuilds, the core migrations after them, the counting of test run files and the e2e migrations after it, and nothing else, ran");
@@ -710,6 +730,8 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")) && sql.contains("e2e_project_storage"), "{sql}");
         expected.insert(name.to_string(), sql);
     }
+    // Only GitHub's repositories are unique by name, in place of the table's own UNIQUE (TEAM-219).
+    expected.insert("gh_repo_github".to_string(), "CREATE UNIQUE INDEX gh_repo_github ON gh_repo (owner, name) WHERE host = 'github'".to_string());
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));
@@ -724,6 +746,9 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         assert!(org.contains(" notnull=0 "), "{org}");
         *org = org.replace(" notnull=0 ", " notnull=1 ");
     }
+    // And `gh_repo` says where a repository is (TEAM-219).
+    let added = ["host TEXT notnull=1 default='github' pk=0", "web_url TEXT notnull=0 default=- pk=0"];
+    expected.get_mut("gh_repo").unwrap().0.extend(added.map(String::from));
     assert_eq!(definitions(&connection), expected);
 
     let fresh = Config::for_tests(directory());
