@@ -678,8 +678,8 @@ export const pl: Record<string, string> = {
   'STARTTLS (usually port 587)': 'STARTTLS (zwykle port 587)',
   'TLS (usually port 465)': 'TLS (zwykle port 465)',
   'No encryption (usually port 25)': 'Bez szyfrowania (zwykle port 25)',
-  'Where the server does not offer it, nothing is sent. If your company issued the server’s certificate itself, name the file with its certificate authority in TEAM_HUB_SMTP_CA.':
-    'Jeśli serwer go nie oferuje, nic nie zostanie wysłane. Jeśli certyfikat serwera wystawiła sama firma, wskaż plik z jej urzędem certyfikacji w TEAM_HUB_SMTP_CA.',
+  'Where the server does not offer it, nothing is sent. If your company issued the server’s certificate itself, name the file with its certificate authority in TEAM_HUB_CA.':
+    'Jeśli serwer go nie oferuje, nic nie zostanie wysłane. Jeśli certyfikat serwera wystawiła sama firma, wskaż plik z jej urzędem certyfikacji w TEAM_HUB_CA.',
   'Only for a server that asks for no sign-in: a password is never sent without encryption.':
     'Tylko dla serwera, który nie wymaga logowania: hasło nigdy nie jest wysyłane bez szyfrowania.',
   Port: 'Port',
@@ -696,8 +696,8 @@ export const pl: Record<string, string> = {
     'Sprawdź, czy w nazwie serwera nie ma literówki i czy maszyna, na której działa TeamHub, potrafi ją odnaleźć.',
   'Check that the mail server is running and that the port goes with the encryption: usually 587 with STARTTLS, 465 with TLS, 25 without encryption. If all of that is right, a firewall may be in the way; some hosting companies block these ports.':
     'Sprawdź, czy serwer poczty działa i czy port pasuje do szyfrowania: zwykle 587 przy STARTTLS, 465 przy TLS i 25 bez szyfrowania. Jeśli to się zgadza, połączenie może zatrzymywać zapora; niektóre firmy hostingowe blokują te porty.',
-  'Enter the server under the name its certificate is for. If your company issued the certificate itself, name the file with its certificate authority in TEAM_HUB_SMTP_CA where TeamHub runs, then restart TeamHub. One that has expired is renewed on the mail server.':
-    'Podaj serwer pod nazwą, na którą wystawiono jego certyfikat. Jeśli certyfikat wystawiła sama firma, wskaż plik z jej urzędem certyfikacji w TEAM_HUB_SMTP_CA tam, gdzie działa TeamHub, i uruchom TeamHub ponownie. Certyfikat, który wygasł, odnawia się na serwerze poczty.',
+  'Enter the server under the name its certificate is for. If your company issued the certificate itself, name the file with its certificate authority in TEAM_HUB_CA where TeamHub runs, then restart TeamHub. One that has expired is renewed on the mail server.':
+    'Podaj serwer pod nazwą, na którą wystawiono jego certyfikat. Jeśli certyfikat wystawiła sama firma, wskaż plik z jej urzędem certyfikacji w TEAM_HUB_CA tam, gdzie działa TeamHub, i uruchom TeamHub ponownie. Certyfikat, który wygasł, odnawia się na serwerze poczty.',
   'Check the encryption together with the port: STARTTLS is usually at 587, TLS at 465. A server that offers neither can be used only without encryption, and so without a password.':
     'Sprawdź szyfrowanie razem z portem: STARTTLS działa zwykle na 587, TLS na 465. Serwera, który nie oferuje żadnego z nich, można użyć tylko bez szyfrowania, a więc i bez hasła.',
   'Leave the user name empty if this server asks for no sign-in. If it does ask, it may do so at another port, or only in ways TeamHub does not know, such as OAuth.':

@@ -77,7 +77,7 @@ function smtpAdvice({ cause, said }: MailTrouble, security?: SmtpSecurity): stri
       return t('Check that the mail server is running and that the port goes with the encryption: usually 587 with STARTTLS, 465 with TLS, 25 without encryption. If all of that is right, a firewall may be in the way; some hosting companies block these ports.');
     case 'encryption':
       if (said.includes('certificate')) {
-        return t('Enter the server under the name its certificate is for. If your company issued the certificate itself, name the file with its certificate authority in TEAM_HUB_SMTP_CA where TeamHub runs, then restart TeamHub. One that has expired is renewed on the mail server.');
+        return t('Enter the server under the name its certificate is for. If your company issued the certificate itself, name the file with its certificate authority in TEAM_HUB_CA where TeamHub runs, then restart TeamHub. One that has expired is renewed on the mail server.');
       }
 
       return t('Check the encryption together with the port: STARTTLS is usually at 587, TLS at 465. A server that offers neither can be used only without encryption, and so without a password.');
@@ -213,7 +213,7 @@ function SmtpFields({ form, settings: { smtp: stored }, onChange }: { form: Mail
           hint={
             open
               ? t('Only for a server that asks for no sign-in: a password is never sent without encryption.')
-              : t('Where the server does not offer it, nothing is sent. If your company issued the server’s certificate itself, name the file with its certificate authority in TEAM_HUB_SMTP_CA.')
+              : t('Where the server does not offer it, nothing is sent. If your company issued the server’s certificate itself, name the file with its certificate authority in TEAM_HUB_CA.')
           }
         >
           <Picker

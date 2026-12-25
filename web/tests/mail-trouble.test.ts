@@ -70,7 +70,7 @@ test('each fault of an SMTP server says what to do about it', () => {
     ['connection', 'Could not connect to the mail server: the name leads to no address', 'Check how the server’s name is spelled'],
     ['connection', 'Could not connect to the mail server: Connection refused (os error 111)', 'Check that the mail server is running and that the port goes with the encryption'],
     ['connection', 'The mail server did not answer in time', 'a firewall may be in the way'],
-    ['encryption', 'The connection to the mail server could not be encrypted: invalid peer certificate: UnknownIssuer', 'name the file with its certificate authority in TEAM_HUB_SMTP_CA'],
+    ['encryption', 'The connection to the mail server could not be encrypted: invalid peer certificate: UnknownIssuer', 'name the file with its certificate authority in TEAM_HUB_CA'],
     ['encryption', noStarttls, 'STARTTLS is usually at 587, TLS at 465'],
     ['encryption', 'The connection to the mail server could not be encrypted: received corrupt message of type InvalidContentType', 'STARTTLS is usually at 587, TLS at 465'],
     ['key', 'The mail server refused the sign-in: 535 5.7.8 Wrong user name or password', 'Enter a user name and a password this server accepts, and save.'],
