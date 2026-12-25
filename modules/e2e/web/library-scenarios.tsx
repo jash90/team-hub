@@ -664,7 +664,18 @@ export function LibraryScenariosView({ project }: { project: Project }) {
           <ul className="e2e-scenarios-lib-list">
             {data.scenarios.map((scenario) => (
               <li key={scenario.id}>
-                <button type="button" className={scenario.id === current?.id ? 'e2e-scenarios-lib-item e2e-scenarios-lib-item-on' : 'e2e-scenarios-lib-item'} onClick={() => setPicked(scenario.id)}>
+                <button
+                  type="button"
+                  className={scenario.id === current?.id ? 'e2e-scenarios-lib-item e2e-scenarios-lib-item-on' : 'e2e-scenarios-lib-item'}
+                  onClick={() => {
+                    setPicked(scenario.id);
+
+                    // On a phone the scenario stands under the whole list, past the end of the screen.
+                    if (window.matchMedia('(max-width: 760px)').matches) {
+                      requestAnimationFrame(() => document.querySelector('.e2e-composer')?.scrollIntoView({ behavior: 'smooth' }));
+                    }
+                  }}
+                >
                   <strong>{scenario.name}</strong>
                   <span className="muted">
                     {[countOf(scenario.steps.length, 'step', 'steps'), scenario.lastRun ? t(RUN_STATE_TEXT[scenario.lastRun.state]) : t('not run yet')].join(' · ')}

@@ -377,6 +377,8 @@ export function ExplorationReportView({
           return;
         }
 
+        video.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+
         const go = () => {
           video.currentTime = offset;
         };
