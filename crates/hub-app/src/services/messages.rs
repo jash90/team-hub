@@ -26,6 +26,7 @@ use crate::app::{App, Tx};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::mail::{self, Message, Refusal};
+use crate::services::membership::CLAIMED;
 use crate::services::{invitations, outbox};
 
 const KIND: &str = "instance_message";
@@ -94,10 +95,12 @@ fn recipients(connection: &Connection, message: &InstanceMessageInput) -> ApiRes
     // The owners that the list of organizations names (`suspension::organizations`).
     let mut found: Vec<(Id, String)> = query_all(
         connection,
-        "SELECT u.id, u.email FROM user u
-         WHERE u.deleted_at IS NULL AND u.password_hash IS NOT NULL
-           AND (?1 OR EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id AND m.role = 'owner' AND m.active = 1 AND (?2 IS NULL OR m.org_id = ?2)))
-         ORDER BY u.id",
+        &format!(
+            "SELECT u.id, u.email FROM user u
+             WHERE u.deleted_at IS NULL AND {CLAIMED}
+               AND (?1 OR EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id AND m.role = 'owner' AND m.active = 1 AND (?2 IS NULL OR m.org_id = ?2)))
+             ORDER BY u.id"
+        ),
         (message.audience == MessageAudience::Accounts, message.org_id),
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;

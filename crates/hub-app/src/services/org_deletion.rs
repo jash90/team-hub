@@ -51,7 +51,7 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use crate::app::{get_setting, set_setting, Actor, App, Tx};
-use crate::auth::AuthUser;
+use crate::auth::{self, AuthUser};
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
@@ -429,8 +429,10 @@ pub fn purge(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
 /// The first step, in one transaction: the deletion starts, after which it is not taken back, and
 /// the organization's people go. Each of their sessions in it moves to another organization they are
 /// active in; one of somebody who now belongs to none acts in none, as a new account's does
-/// (`membership::NEWCOMER`); any other ends. Its API tokens, paired desktop apps, invitations and
-/// requests to join go too. `false` when it is not due after all (taken back meanwhile).
+/// (`membership::NEWCOMER`); any other ends, and so does one its identity provider let in. The identities
+/// people have there go with it. An account that had nothing else stays its owner's all the same
+/// (`auth::NO_PASSWORD_FITS`): they set a password through a link to its address. Its API tokens, paired desktop
+/// apps, invitations and requests to join go too. `false` when it is not due after all (taken back meanwhile).
 fn begin(tx: &Tx, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
     let started = tx.execute(
         "UPDATE organization SET deleting_since = coalesce(deleting_since, ?2)
@@ -449,6 +451,15 @@ fn begin(tx: &Tx, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
         |row| row.get(0),
     )?;
 
+    // Unclaimed, the account would go to whoever is handed a link for its address, with the person's own
+    // keys and linked GitHub account.
+    tx.execute(
+        "UPDATE user SET password_hash = ?2 WHERE password_hash IS NULL AND id IN (SELECT user_id FROM user_identity WHERE org_id = ?1)
+           AND id NOT IN (SELECT user_id FROM user_identity WHERE org_id != ?1)",
+        (org_id, auth::NO_PASSWORD_FITS),
+    )?;
+    tx.execute("DELETE FROM user_identity WHERE org_id = ?1", [org_id])?;
+    tx.execute("DELETE FROM session WHERE sso_org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM org_member WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM org_former_member WHERE org_id = ?1", [org_id])?;
 

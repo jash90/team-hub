@@ -54,7 +54,7 @@ use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
 use crate::services::mail::{self, escape, Message};
-use crate::services::membership::{self, CAN_SIGN_IN, NEWCOMER};
+use crate::services::membership::{self, CAN_SIGN_IN, CLAIMED, NEWCOMER};
 use crate::services::{accounts, joining, limits, oauth, orgs, outbox, projects, signup};
 use crate::services::users::{self, clean_email, get_user};
 
@@ -134,21 +134,20 @@ pub(crate) fn can_sign_in(connection: &Connection, user_id: Id) -> ApiResult<Opt
     query_one(connection, &format!("SELECT ({CAN_SIGN_IN}) OR ({NEWCOMER}) FROM user u WHERE u.id = ?1"), [user_id], |row| row.get(0))
 }
 
-/// Whether `user_id` signs in to `org_id`: an active account with a password, active in it.
+/// Whether `user_id` signs in to `org_id`: an active account somebody has claimed, active in it.
 /// `None` when they are none of its people. Only what the organization knows decides: whether
 /// the person can sign in to another one stays unknown to it.
 fn signs_in_here(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<Option<bool>> {
     query_one(
         connection,
-        "SELECT u.active = 1 AND u.password_hash IS NOT NULL AND m.active = 1 FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?1
-         WHERE u.id = ?2",
+        &format!("SELECT u.active = 1 AND {CLAIMED} AND m.active = 1 FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?1 WHERE u.id = ?2"),
         (org_id, user_id),
         |row| row.get(0),
     )
 }
 
 /// Who of the people of `org_id` may be invited into it: somebody who does not sign in to it,
-/// because they have no password yet or are switched off in it. Not one the instance's administrator
+/// because nobody has claimed their account yet or they are switched off in it. Not one the instance's administrator
 /// suspended, whom no invitation lets in.
 fn may_be_invited(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
     accounts::refuse_if_suspended(connection, user_id)?;
@@ -172,16 +171,19 @@ fn may_reset(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> 
     }
 }
 
-/// Who of the people of `org_id` can sign in, and the invitation or the link to set a new password
+/// Who of the people of `org_id` has claimed their account (`has_password`: with a password, or an
+/// identity at an organization's identity provider), and the invitation or the link to set a new password
 /// it sent them, for its owners. What another organization sent stays its own.
 pub fn list_access(connection: &Connection, org_id: Id) -> ApiResult<Vec<PersonAccess>> {
     query_all(
         connection,
-        "SELECT u.id, u.password_hash IS NOT NULL, i.email, i.sent_at, i.expires_at, p.email, p.sent_at, p.expires_at, u.active = 0
-         FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?1
-         LEFT JOIN invitation i ON i.user_id = u.id AND i.org_id = ?1
-         LEFT JOIN password_link p ON p.user_id = u.id AND p.org_id = ?1
-         ORDER BY u.id",
+        &format!(
+            "SELECT u.id, {CLAIMED}, i.email, i.sent_at, i.expires_at, p.email, p.sent_at, p.expires_at, u.active = 0
+             FROM user u JOIN org_member m ON m.user_id = u.id AND m.org_id = ?1
+             LEFT JOIN invitation i ON i.user_id = u.id AND i.org_id = ?1
+             LEFT JOIN password_link p ON p.user_id = u.id AND p.org_id = ?1
+             ORDER BY u.id"
+        ),
         [org_id],
         |row| {
             let invited: Option<String> = row.get(2)?;
@@ -239,14 +241,14 @@ fn projects_of(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<Ve
     )
 }
 
-/// Somebody who has signed in to an account before keeps its address: an invitation to another
+/// Somebody who has claimed an account (`membership::CLAIMED`) keeps its address: an invitation to another
 /// one would let whoever reads that mailbox take the account over. Nor does an organization move
 /// the address of an account that is another organization's person too (`org_id`, when it is
 /// known): that one is the other organization's way in as well. Checked only when the link is
 /// used, so that sending it tells the organization nothing about the others.
 fn keeps_address(connection: &Connection, org_id: Option<Id>, user_id: Id, email: &str) -> ApiResult<()> {
     let stored: Option<(String, bool)> =
-        query_one(connection, "SELECT email, password_hash IS NOT NULL FROM user WHERE id = ?1", [user_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        query_one(connection, &format!("SELECT u.email, {CLAIMED} FROM user u WHERE u.id = ?1"), [user_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let refused = || ApiError::conflict("This person has signed in before, so the invitation can only go to the address of their account");
 
     match stored {
@@ -850,7 +852,7 @@ pub fn invite_to_project(
 }
 
 /// Whether the link of an invitation of `org_id` that an owner handed over sets the password of its
-/// account: only of one that is blank, neither suspended nor with a password, and of which nothing
+/// account: only of one that is blank, neither suspended nor claimed by anybody, and of which nothing
 /// is another organization's (no membership, former membership or link, and no invitation a letter
 /// carried, whose reader sets the password by proving the address). Whoever sets its password through
 /// the link then takes nothing from anybody, as with an account the owner makes with a typed password,
@@ -861,12 +863,14 @@ pub fn invite_to_project(
 /// through another organization's link meanwhile.
 fn is_blank(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<bool> {
     Ok(connection.query_row(
-        "SELECT u.active = 1 AND u.password_hash IS NULL AND u.role = 'member'
-           AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id AND m.org_id != ?1)
-           AND NOT EXISTS (SELECT 1 FROM org_former_member f WHERE f.user_id = u.id AND f.org_id != ?1)
-           AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.user_id = u.id AND i.org_id != ?1 AND i.mailed = 1 AND i.expires_at > ?3)
-           AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id)
-         FROM user u WHERE u.id = ?2",
+        &format!(
+            "SELECT u.active = 1 AND NOT {CLAIMED} AND u.role = 'member'
+               AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id AND m.org_id != ?1)
+               AND NOT EXISTS (SELECT 1 FROM org_former_member f WHERE f.user_id = u.id AND f.org_id != ?1)
+               AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.user_id = u.id AND i.org_id != ?1 AND i.mailed = 1 AND i.expires_at > ?3)
+               AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id)
+             FROM user u WHERE u.id = ?2"
+        ),
         (org_id, user_id, now_iso()),
         |row| row.get(0),
     )?)
@@ -1323,7 +1327,13 @@ pub fn accept(
                 }
 
                 match caller {
-                    Some(caller) if caller.id() == user_id => in_person(caller.via_token())?,
+                    Some(caller) if caller.id() == user_id => {
+                        in_person(caller.via_token())?;
+
+                        if caller.org() != Some(org_id) {
+                            caller.refuse_confined()?;
+                        }
+                    }
                     Some(_) => return Err(ApiError::forbidden("This invitation is for another account")),
                     None => return Err(sign_in_to_accept()),
                 }
@@ -1496,10 +1506,22 @@ fn in_person(via_token: bool) -> ApiResult<()> {
     Ok(())
 }
 
+/// Refuses a `caller` who does not answer an invitation into `org_id` in person, or is confined to
+/// another organization (`AuthUser::confined`).
+fn may_answer(caller: &AuthUser, org_id: Id) -> ApiResult<()> {
+    in_person(caller.via_token)?;
+
+    if org_id != caller.org {
+        caller.refuse_confined()?;
+    }
+
+    Ok(())
+}
+
 /// The signed-in `caller` accepts their invitation into `org_id` without its link, which only an
 /// account that has proven its address does (`ANSWERABLE`); see `accept`.
 pub fn accept_received(tx: &Tx, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
-    in_person(caller.via_token)?;
+    may_answer(caller, org_id)?;
     let (org_id, role) = waiting(tx, caller.id, Some(org_id), false)?.ok_or_else(no_invitation)?;
 
     join(tx, org_id, caller.id, role)?;
@@ -1511,7 +1533,7 @@ pub fn accept_received(tx: &Tx, caller: &AuthUser, org_id: Id, session_token: Op
 /// (`ANSWERABLE`), or whoever made an account for somebody else's address would kill the link
 /// that went to its real owner.
 pub fn decline_received(connection: &Connection, caller: &AuthUser, org_id: Id) -> ApiResult<()> {
-    in_person(caller.via_token)?;
+    may_answer(caller, org_id)?;
     let (org_id, _) = waiting(connection, caller.id, Some(org_id), false)?.ok_or_else(no_invitation)?;
     let sent = sent_to(connection, org_id, caller.id)?;
     connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, caller.id))?;

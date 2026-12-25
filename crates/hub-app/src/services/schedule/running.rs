@@ -15,7 +15,7 @@ use rusqlite::Connection;
 use super::tasks::{announce, exists, list, load, owns, startable, task_access, TaskRow};
 use crate::access::{project_access, project_access_by_id};
 use crate::app::{Actor, App, Tx};
-use crate::auth::{acting_in, AuthUser};
+use crate::auth::{acting_as_let_in, AuthUser};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::{org_deletion, orgs};
@@ -128,7 +128,8 @@ fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str
     };
     // In the project's organization, never the person's, with their role there: work in the
     // background acts where the project is. Somebody no longer in it sees none of its projects.
-    let actor = acting_in(connection, person.id, org_id)?.ok_or_else(gone)?.through(module_id);
+    // Confined when the task was saved in a confined session.
+    let actor = acting_as_let_in(connection, person.id, org_id, row.confined)?.ok_or_else(gone)?.through(module_id);
 
     project_access_by_id(connection, &actor, row.project_id).map_err(|_| gone())?;
 

@@ -78,7 +78,7 @@ pub fn person_in(app: &App, org: Id, name: &str, role: Role) -> Client {
     Client {
         router: router(app),
         bearer: Some(token),
-        user: AuthUser { id: user.id, name: user.name, email, role, org, org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, via_token: true, through: Vec::new() },
+        user: AuthUser { id: user.id, name: user.name, email, role, org, org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, via_token: true, confined: false, through: Vec::new() },
     }
 }
 

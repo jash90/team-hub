@@ -13,7 +13,7 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use hub_app::auth::{EvenFrozen, MaybeUser};
 use hub_app::db::{now_iso, query_one};
 use hub_app::secrets::{clear_secret, get_secret, set_secret};
-use hub_app::services::accounts;
+use hub_app::services::{accounts, orgs};
 use hub_app::{AfterDeletion, ApiError, ApiResult, App, AuthUser, Tx, UserToken};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -43,13 +43,14 @@ fn back(parameter: &str, value: &str) -> Response {
 }
 
 /// A person links and unlinks their account where they signed in themselves: a leaked API token
-/// should not be enough to put somebody else's GitHub account in their name.
-fn in_person(user: &AuthUser) -> ApiResult<()> {
+/// should not be enough to put somebody else's GitHub account in their name. Nor is a session
+/// confined to one organization, while the link serves the person in another too.
+fn in_person(app: &App, user: &AuthUser) -> ApiResult<()> {
     if user.via_token {
         return Err(ApiError::forbidden("Your GitHub account is linked in the browser, signed in, not with an API token"));
     }
 
-    Ok(())
+    app.read(|connection| orgs::refuse_shared(connection, user))
 }
 
 struct Stored {
@@ -235,9 +236,8 @@ pub async fn get_link(State(app): State<App>, user: AuthUser) -> ApiResult<Json<
 /// Where the browser goes to link the person's GitHub account. Also while their organization is to
 /// be deleted (TEAM-63), as the way back from GitHub ([`authorized`]) is: the link is the account's.
 pub async fn start_link(State(app): State<App>, EvenFrozen(user): EvenFrozen) -> ApiResult<Json<Value>> {
-    in_person(&user)?;
-
     app.run(move |app| {
+        in_person(app, &user)?;
         let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
         let state = app.db.write(|tx| new_state(tx, user.id, LINK_STATE, None, &now_iso()))?;
 
@@ -250,9 +250,8 @@ pub async fn start_link(State(app): State<App>, EvenFrozen(user): EvenFrozen) ->
 /// Also while the person's organization is to be deleted (TEAM-63): unlinking takes access away, as
 /// revoking an API token does.
 pub async fn remove_link(State(app): State<App>, EvenFrozen(user): EvenFrozen) -> ApiResult<Json<GithubLink>> {
-    in_person(&user)?;
-
     app.run_blocking(move |app| {
+        in_person(app, &user)?;
         // Read before the link goes: GitHub is asked only once nothing is held.
         let token = stored(app, user.id)?.map(|found| found.token);
         let state = app.db.write(|tx| {
@@ -314,7 +313,7 @@ pub fn unlink_everyone(connection: &Connection) -> ApiResult<()> {
 pub async fn authorized(app: App, user: MaybeUser, query: HashMap<String, String>) -> Response {
     app.run(move |app| {
         let user = user.user.ok_or_else(|| ApiError::forbidden("Sign in to TeamHub, then link your GitHub account again"))?;
-        in_person(&user)?;
+        in_person(app, &user)?;
         let given = query.get("state").ok_or_else(|| ApiError::bad_request("GitHub did not send the sign-in back"))?;
 
         if app.db.write(|tx| take_state(tx, given, user.id, LINK_STATE))?.is_none() {

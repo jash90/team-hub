@@ -94,6 +94,8 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         ),
         OrgTable::of_org("org_member"),
         OrgTable::of_org("org_former_member"),
+        // Who its people are at its identity provider (TEAM-220).
+        OrgTable::of_org("user_identity"),
         OrgTable::of_org("org_join_request"),
         OrgTable::of_org("org_setting"),
         OrgTable::of_org("org_storage"),

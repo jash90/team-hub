@@ -38,7 +38,7 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) 
         })
         .expect("a user with a token");
 
-    (AuthUser { id: user.id, name: user.name, email: user.email, role, org: hub_app::services::orgs::FIRST_ORG, org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, via_token: true, through: Vec::new() }, token)
+    (AuthUser { id: user.id, name: user.name, email: user.email, role, org: hub_app::services::orgs::FIRST_ORG, org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, via_token: true, confined: false, through: Vec::new() }, token)
 }
 
 fn demo() -> Demo {

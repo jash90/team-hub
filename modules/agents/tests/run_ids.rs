@@ -15,16 +15,17 @@ use hub_mod_agents::AgentsModule;
 use rusqlite::types::Value;
 use rusqlite::Connection;
 
-/// The agents module as it was before the eleventh migration.
-struct Before;
+/// The agents module as it was with its first so many migrations: ten before the rebuild, eleven right
+/// after it.
+struct UpTo(usize);
 
-impl Module for Before {
+impl Module for UpTo {
     fn meta(&self) -> ModuleMeta {
         AgentsModule.meta()
     }
 
     fn migrations(&self) -> &'static [&'static str] {
-        &AgentsModule.migrations()[..10]
+        &AgentsModule.migrations()[..self.0]
     }
 }
 
@@ -84,6 +85,7 @@ fn seed(app: &App) {
         org: FIRST_ORG,
         org_role: OrgRole::Owner,
         via_token: false,
+        confined: false,
         through: Vec::new(),
     };
     let project = NewProject {
@@ -144,7 +146,7 @@ fn runs_and_what_hangs_on_them_survive_the_rebuild_and_a_deleted_runs_id_never_c
     let directory = directory("run-ids-migration");
 
     let before = {
-        let app = App::new(Config::for_tests(directory.clone()), vec![Arc::new(Before)]).expect("the application before");
+        let app = App::new(Config::for_tests(directory.clone()), vec![Arc::new(UpTo(10))]).expect("the application before");
 
         seed(&app);
 
@@ -178,7 +180,7 @@ fn runs_and_what_hangs_on_them_survive_the_rebuild_and_a_deleted_runs_id_never_c
         app.read(|connection| Ok(contents(connection))).expect("what the tables hold")
     };
 
-    let app = App::new(Config::for_tests(directory.clone()), vec![Arc::new(AgentsModule)]).expect("the application after");
+    let app = App::new(Config::for_tests(directory.clone()), vec![Arc::new(UpTo(11))]).expect("the application after");
 
     assert_eq!(app.read(|connection| Ok(contents(connection))).unwrap(), before, "every row and every column as it was");
     assert_eq!(before.iter().take(4).map(Vec::len).collect::<Vec<_>>(), [3, 2, 1, 1]);
@@ -201,7 +203,8 @@ fn runs_and_what_hangs_on_them_survive_the_rebuild_and_a_deleted_runs_id_never_c
     );
     assert_eq!(insert_run(&app, 1), 6);
 
-    // Run 6, now the highest, goes too, and the server starts again: 6 is still taken.
+    // Run 6, now the highest, goes too, and the server starts again, with every later migration: 6 is
+    // still taken.
     app.db.write(|tx| Ok(tx.execute("DELETE FROM agent_run WHERE id = 6", [])?)).expect("run 6 deleted");
     drop(app);
     let app = App::new(Config::for_tests(directory.clone()), vec![Arc::new(AgentsModule)]).expect("the application started again");

@@ -11,7 +11,7 @@ use crate::auth::AuthUser;
 use crate::db::query_one;
 use crate::error::{ApiError, ApiResult};
 use crate::secrets::{clear_secret, get_secret, set_secret};
-use crate::services::accounts;
+use crate::services::{accounts, orgs};
 
 const MAX_LENGTH: usize = 2000;
 
@@ -54,17 +54,18 @@ pub fn list(app: &App, connection: &Connection, user: &AuthUser) -> ApiResult<Ve
 }
 
 /// A person changes their keys where they signed in themselves: a token that leaked should
-/// not be enough to swap the key their work is billed to.
-fn in_person(user: &AuthUser) -> ApiResult<()> {
+/// not be enough to swap the key their work is billed to. Nor is a session confined to one
+/// organization while the keys serve the person in another too (`orgs::refuse_shared`).
+fn in_person(connection: &Connection, user: &AuthUser) -> ApiResult<()> {
     if user.via_token {
         return Err(ApiError::forbidden("Your keys are changed in the browser, signed in, not with an API token"));
     }
 
-    Ok(())
+    orgs::refuse_shared(connection, user)
 }
 
 pub fn set(app: &App, connection: &Connection, user: &AuthUser, name: &str, value: &str) -> ApiResult<()> {
-    in_person(user)?;
+    in_person(connection, user)?;
     let key = spec(app, name)?;
     let value = value.trim();
 
@@ -79,7 +80,7 @@ pub fn set(app: &App, connection: &Connection, user: &AuthUser, name: &str, valu
 }
 
 pub fn clear(app: &App, connection: &Connection, user: &AuthUser, name: &str) -> ApiResult<()> {
-    in_person(user)?;
+    in_person(connection, user)?;
     let key = spec(app, name)?;
 
     clear_secret(connection, &stored_as(user.id, &key.name))

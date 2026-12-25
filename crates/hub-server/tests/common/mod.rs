@@ -4,6 +4,7 @@ pub mod atlassian;
 pub mod github;
 #[cfg(feature = "gitlab")]
 pub mod gitlab;
+pub mod identity;
 pub mod resend;
 pub mod smtp;
 

@@ -6,7 +6,8 @@ mod common;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;
-use common::{test_app, Client};
+use common::identity::let_in;
+use common::{join_org, other_org, test_app, Client};
 use http_body_util::BodyExt;
 use hub_app::App;
 use hub_server::{build_router, modules};
@@ -384,6 +385,53 @@ async fn an_app_connected_to_a_suspended_organization_reads_and_refreshes_and_wr
     suspended_at("NULL");
     let (_, _, created) = mcp_with(&router, &access, "tools/call", create()).await;
     assert_eq!(created["result"]["isError"], false, "{created}");
+}
+
+/// An app connected in a session an organization's identity provider let in (TEAM-220,
+/// `AuthUser::confined`) reaches what that session does, also once its tokens are renewed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_connected_through_one_organization_stays_in_it() {
+    let (app, router, mut admin) = scene().await;
+    let (mut olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    olga.post("/api/projects", json!({ "key": "OTH", "name": "Other things" })).await;
+    let (mut mia, mia_id) = admin.member("Mia Member", "mia@one.example").await;
+    join_org(&app, 2, mia_id);
+    let mut inside = let_in(&app, &router, 2, mia_id).await;
+    let client_id = register(&router, "none").await["client_id"].as_str().unwrap().to_string();
+    let confined = |table: &str| -> i64 {
+        app.read(|connection| Ok(connection.query_row(&format!("SELECT coalesce(sum(confined), 0) FROM {table}"), [], |row| row.get(0))?)).unwrap()
+    };
+
+    // With her password in organization 1, and let into organization 2.
+    let code = code_for(&router, &mut mia, &client_id).await;
+    let of_first = exchange(&router, &client_id, &code, VERIFIER).await.1["access_token"].as_str().unwrap().to_string();
+    assert_eq!((confined("oauth_request"), confined("oauth_grant")), (0, 0));
+    let code = code_for(&router, &mut inside, &client_id).await;
+    let (_, tokens) = exchange(&router, &client_id, &code, VERIFIER).await;
+    assert_eq!(confined("oauth_grant"), 1);
+
+    let renewal = |refresh: &Value| format!("grant_type=refresh_token&refresh_token={}&client_id={client_id}", refresh.as_str().unwrap());
+    let (status, renewed) = form(&router, "/oauth/token", &renewal(&tokens["refresh_token"]), None).await;
+    assert_eq!(status, StatusCode::OK, "{renewed}");
+    assert_eq!(confined("oauth_grant"), 1, "renewed, it is what it was");
+    let access = renewed["access_token"].as_str().unwrap().to_string();
+    let (_, _, found) = mcp_with(&router, &access, "tools/call", json!({ "name": "list_projects", "arguments": {} })).await;
+    assert!(found.to_string().contains("OTH") && !found.to_string().contains("WEB"), "{found}");
+
+    // She disconnects there the apps of that organization alone.
+    let other = mia.get("/api/me/apps").await[0]["id"].clone();
+    let here = inside.get("/api/me/apps").await;
+    assert!(here.as_array().unwrap().len() == 1 && here[0]["id"] != other, "{here}");
+    assert_eq!(inside.refused(Method::DELETE, &format!("/api/me/apps/{other}"), None).await, StatusCode::NOT_FOUND);
+    assert_eq!(mcp_with(&router, &of_first, "ping", json!({})).await.0, StatusCode::OK);
+
+    // An app that waits for its first tokens, and the one connected, end once she runs the instance.
+    let waiting = code_for(&router, &mut inside, &client_id).await;
+    app.db.write(|tx| Ok(tx.execute("UPDATE user SET role = 'admin' WHERE id = ?1", [mia_id])?)).unwrap();
+    assert_eq!(mcp_with(&router, &access, "ping", json!({})).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(exchange(&router, &client_id, &waiting, VERIFIER).await.1["error"], "invalid_grant");
+    assert_eq!(form(&router, "/oauth/token", &renewal(&renewed["refresh_token"]), None).await.1["error"], "invalid_grant");
+    assert_eq!(mcp_with(&router, &of_first, "ping", json!({})).await.0, StatusCode::OK, "one she connected with her password goes on");
 }
 
 #[tokio::test(flavor = "multi_thread")]

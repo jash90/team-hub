@@ -706,8 +706,8 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
     // Nothing of the verification is uploaded, so nothing is recorded.
     tx.execute(
         "INSERT INTO e2e_job (project_id, state, repo, git_ref, branch, video, trace, requested_by, on_runner, on_runner_name, created_at, kind, goal, source_run_id, scenario_folder,
-                             app_url, own_suite, model, model_source)
-         VALUES (?1, 'queued', ?2, ?3, ?4, 'off', 'off', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                             app_url, own_suite, model, model_source, confined)
+         VALUES (?1, 'queued', ?2, ?3, ?4, 'off', 'off', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         rusqlite::params![
             access.id,
             repo,
@@ -724,7 +724,8 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
             app_url,
             own_suite,
             model,
-            model_source
+            model_source,
+            user.confined
         ],
     )?;
     let job_id = tx.last_insert_rowid();

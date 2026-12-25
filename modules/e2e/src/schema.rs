@@ -803,6 +803,15 @@ ALTER TABLE e2e_scenario ADD COLUMN batch INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE e2e_job ADD COLUMN scenario_batch INTEGER;
 ALTER TABLE e2e_settings ADD COLUMN scenario_batch_size INTEGER NOT NULL DEFAULT 10;
 "#,
+    r#"
+-- A job a confined session (TEAM-220, `AuthUser::confined`) asked for: its runner is never given the
+-- requester's own GitHub token, which reaches beyond the organization (`jobs::credentials`). Not marked
+-- on the run of a scenario, which clones no repository.
+-- Rolling back: the previous version ignores the column and starts, but gives such a job what it gives any
+-- other. Before it starts, once single sign-on was switched on:
+-- UPDATE e2e_job SET state = 'cancelled', finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE confined = 1 AND finished_at IS NULL;
+ALTER TABLE e2e_job ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 #[cfg(test)]

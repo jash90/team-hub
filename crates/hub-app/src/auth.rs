@@ -55,6 +55,14 @@ pub struct AuthUser {
     pub org_role: OrgRole,
     /// Signed in with an API token rather than a browser session.
     pub via_token: bool,
+    /// Let in by the identity provider of `org` (`session.sso_org_id`, TEAM-220), or with an API
+    /// token, a desktop app or a connected app made in such a session: the provider vouches for the
+    /// person in that organization alone, so the request reaches nothing of theirs beyond it. It
+    /// moves to no other organization, founds and joins none, sees none of the others, and changes
+    /// neither the account's address and password nor what the person's other organizations share
+    /// ([`AuthUser::refuse_confined`], `orgs::refuse_shared`). The instance's administrator is never
+    /// let in this way.
+    pub confined: bool,
     /// The modules this request passes through. A project that has switched one of them off
     /// does not exist for the request: see `access`.
     pub through: Vec<&'static str>,
@@ -120,6 +128,23 @@ impl AuthUser {
         }
     }
 
+    /// Refuses what reaches beyond the organization a confined caller is let into (`confined`).
+    pub fn refuse_confined(&self) -> ApiResult<()> {
+        if self.confined {
+            return Err(ApiError::forbidden(
+                "You signed in through your organization, and that lets you into it alone. To do this, sign in with a password; if you have none, \u{201c}Forgot your password?\u{201d} sets one",
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// The one organization whose things a confined caller sees of their own (`confined`), where a list
+    /// has those of all of them; `None` for anybody else.
+    pub fn only_org(&self) -> Option<Id> {
+        self.confined.then_some(self.org)
+    }
+
     pub fn actor(&self) -> Actor {
         Actor::user(self.id)
     }
@@ -170,6 +195,14 @@ impl Account {
         matches!(self, Self::Member(user) if user.is_operator())
     }
 
+    /// Refuses a confined caller (`AuthUser::refuse_confined`); no newcomer is one.
+    pub fn refuse_confined(&self) -> ApiResult<()> {
+        match self {
+            Self::Member(user) => user.refuse_confined(),
+            Self::Newcomer(_) => Ok(()),
+        }
+    }
+
     /// The organization the request acts in; `None` for a newcomer.
     pub fn org(&self) -> Option<Id> {
         match self {
@@ -210,6 +243,11 @@ pub fn check_password(password: &str) -> ApiResult<()> {
 
     Ok(())
 }
+
+/// In the place of a password's hash, it fits no password (`verify_password`). It keeps an account its
+/// owner's, who sets a password through a link to its address, once the organization whose identity
+/// provider they signed in with is deleted (`services::org_deletion`).
+pub const NO_PASSWORD_FITS: &str = "!";
 
 pub fn hash_password(password: &str) -> ApiResult<String> {
     check_password(password)?;
@@ -362,7 +400,8 @@ fn bearer_token(parts: &Parts) -> Option<String> {
     value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer ")).map(|token| token.trim().to_string())
 }
 
-/// Id, name, e-mail, role, organization and role in it, in this order.
+/// Id, name, e-mail, role, organization and role in it, in this order. Whoever signs in with
+/// something that may be confined (`AuthUser::confined`) says so themselves.
 pub(crate) fn user_from_row(row: &rusqlite::Row, via_token: bool) -> rusqlite::Result<AuthUser> {
     let role: String = row.get(3)?;
     let org_role: String = row.get(5)?;
@@ -375,6 +414,7 @@ pub(crate) fn user_from_row(row: &rusqlite::Row, via_token: bool) -> rusqlite::R
         org: row.get(4)?,
         org_role: OrgRole::parse(&org_role).unwrap_or(OrgRole::Member),
         via_token,
+        confined: false,
         through: Vec::new(),
     })
 }
@@ -393,11 +433,21 @@ pub fn acting_in(connection: &Connection, user_id: Id, org_id: Id) -> ApiResult<
     )
 }
 
+/// [`acting_in`], as whoever holds something that may be confined (`AuthUser::confined`): what a desktop
+/// app or a connected app is given. `None` also when it is and the person administers the instance now.
+pub(crate) fn acting_as_let_in(connection: &Connection, user_id: Id, org_id: Id, confined: bool) -> ApiResult<Option<AuthUser>> {
+    let now = acting_in(connection, user_id, org_id)?.filter(|now| !(confined && now.is_operator()));
+
+    Ok(now.map(|now| AuthUser { confined, ..now }))
+}
+
 /// `user` as they are now: their role in the organization read again, for a request that lasts
 /// (the live stream). `None` once they are no longer an active member of it, or their account is
-/// switched off.
+/// switched off, or a confined caller administers the instance.
 pub fn refreshed(connection: &Connection, user: &AuthUser) -> ApiResult<Option<AuthUser>> {
-    Ok(acting_in(connection, user.id, user.org)?.map(|now| AuthUser { via_token: user.via_token, through: user.through.clone(), ..now }))
+    let now = acting_as_let_in(connection, user.id, user.org, user.confined)?;
+
+    Ok(now.map(|now| AuthUser { via_token: user.via_token, through: user.through.clone(), ..now }))
 }
 
 /// The user an API token belongs to. Also used by modules that accept tokens on their own routes.
@@ -406,11 +456,11 @@ pub fn user_for_token(app: &App, token: &str) -> ApiResult<Option<AuthUser>> {
     let found = app.read(|connection| {
         query_one(
             connection,
-            "SELECT u.id, u.name, u.email, u.role, t.org_id, m.role, t.id, t.last_used_at FROM api_token t JOIN user u ON u.id = t.user_id
+            "SELECT u.id, u.name, u.email, u.role, t.org_id, m.role, t.id, t.last_used_at, t.confined FROM api_token t JOIN user u ON u.id = t.user_id
              JOIN org_member m ON m.org_id = t.org_id AND m.user_id = u.id AND m.active = 1
-             WHERE t.token_hash = ?1 AND u.active = 1",
+             WHERE t.token_hash = ?1 AND u.active = 1 AND (t.confined = 0 OR u.role != 'admin')",
             [&hash],
-            |row| Ok((user_from_row(row, true)?, row.get::<_, Id>(6)?, row.get::<_, Option<String>>(7)?)),
+            |row| Ok((AuthUser { confined: row.get(8)?, ..user_from_row(row, true)? }, row.get::<_, Id>(6)?, row.get::<_, Option<String>>(7)?)),
         )
     })?;
     let Some((user, token_id, last_used)) = found else { return Ok(None) };
@@ -434,13 +484,16 @@ fn authenticate(app: &App, parts: &Parts) -> ApiResult<MaybeUser> {
 
     let Some(token) = cookie_value(&parts.headers, SESSION_COOKIE) else { return Ok(nobody()) };
     let (member, newcomer) = app.read(|connection| {
+        // A session an organization's identity provider let in (`AuthUser::confined`) is nobody's in
+        // any other organization, wherever it was moved, nor once the person administers the instance.
         let member = query_one(
             connection,
-            "SELECT u.id, u.name, u.email, u.role, s.org_id, m.role, s.csrf FROM session s JOIN user u ON u.id = s.user_id
+            "SELECT u.id, u.name, u.email, u.role, s.org_id, m.role, s.csrf, s.sso_org_id IS NOT NULL FROM session s JOIN user u ON u.id = s.user_id
              JOIN org_member m ON m.org_id = s.org_id AND m.user_id = u.id AND m.active = 1
-             WHERE s.id = ?1 AND s.expires_at > ?2 AND u.active = 1",
+             WHERE s.id = ?1 AND s.expires_at > ?2 AND u.active = 1
+               AND (s.sso_org_id IS NULL OR (s.sso_org_id = s.org_id AND u.role != 'admin'))",
             (digest(&token), now_iso()),
-            |row| Ok((user_from_row(row, false)?, row.get::<_, String>(6)?)),
+            |row| Ok((AuthUser { confined: row.get(7)?, ..user_from_row(row, false)? }, row.get::<_, String>(6)?)),
         )?;
 
         if member.is_some() {
@@ -452,7 +505,7 @@ fn authenticate(app: &App, parts: &Parts) -> ApiResult<MaybeUser> {
         let newcomer = query_one(
             connection,
             "SELECT u.id, u.name, u.email, s.csrf FROM session s JOIN user u ON u.id = s.user_id
-             WHERE s.id = ?1 AND s.expires_at > ?2 AND s.org_id IS NULL AND u.active = 1",
+             WHERE s.id = ?1 AND s.expires_at > ?2 AND s.org_id IS NULL AND s.sso_org_id IS NULL AND u.active = 1",
             (digest(&token), now_iso()),
             |row| Ok((Newcomer { id: row.get(0)?, name: row.get(1)?, email: row.get(2)? }, row.get::<_, String>(3)?)),
         )?;

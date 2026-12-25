@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
 use common::{connect_repo, member, person, person_in, project, test_app_with, with_suite, Client, CodeHost};
+use hub_app::services::users::create_token_let_in;
 use hub_app::{App, Module};
 use hub_core::{ProjectRole, Role};
 use hub_mod_e2e::file_chooser::FILE_CHOOSER_HINT;
@@ -473,6 +474,24 @@ async fn a_requester_without_a_linked_account_gets_the_pull_request_from_the_git
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].as_user, Some(dev.user.id));
     assert_eq!(requests[0].files.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), [format!("tests/exploration-{run}.e2e.ts")]);
+}
+
+/// The tests a confined session (TEAM-220) has made from an exploration are verified in a checkout cloned
+/// with a token for the repository, on the person's own runner too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_sessions_tests_are_verified_without_the_persons_own_github_token() {
+    let Hub { app, dev, runner, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    let token = app.db.write(|tx| create_token_let_in(tx, dev.user.id, dev.user.org, "let in", true)).expect("a confined token");
+    let inside = Client { bearer: Some(token), ..dev.clone() };
+    let mut box_of_hers = claim("darias-box");
+    box_of_hers["interactive"] = json!(false);
+
+    for (requester, expected) in [(&inside, "ghs_acme/shop".to_string()), (&dev, format!("ghu_{}", dev.user.id))] {
+        let id = requester.post(&format!("/runs/{run}/scenarios"), json!({ "steps": [1] })).await["job"]["id"].clone();
+        let claimed = dev.post("/jobs/claim", box_of_hers.clone()).await;
+        assert_eq!((&claimed["job"]["id"], &claimed["credentials"]["githubToken"]), (&id, &json!(expected)));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

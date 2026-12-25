@@ -152,6 +152,7 @@ fn fill(app: &App) {
         org: FIRST_ORG,
         org_role: OrgRole::Owner,
         via_token: false,
+        confined: false,
         through: Vec::new(),
     };
 

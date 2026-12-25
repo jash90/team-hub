@@ -229,6 +229,10 @@ export const exact: Record<string, string> = {
   'Somebody else has connected this app already': 'Tę aplikację połączył już ktoś inny',
   'This is not the app that asked to be connected': 'To nie ta aplikacja prosiła o połączenie',
   'This person can sign in already': 'Ta osoba może się już zalogować',
+  'You signed in through your organization, and that lets you into it alone. To do this, sign in with a password; if you have none, “Forgot your password?” sets one':
+    'Zalogowano Cię przez Twoją organizację, a to daje dostęp tylko do niej. Żeby to zrobić, zaloguj się hasłem; jeśli go nie masz, ustawisz je przez „Nie pamiętasz hasła?”',
+  'You signed in through your organization, and a shared runner does not get your own model key that way; sign in with a password, or use your own computer':
+    'Zalogowano Cię przez Twoją organizację, a wtedy wspólny runner nie dostaje Twojego własnego klucza modelu; zaloguj się hasłem albo użyj własnego komputera',
   'No message can reach that address; type the one this person reads': 'Pod ten adres nic nie dojdzie; wpisz ten, który ta osoba czyta',
   'This invitation does not work any more; ask for a new one': 'To zaproszenie już nie działa; poproś o nowe',
   'Invitations are answered in the browser, signed in, not with an API token': 'Na zaproszenia odpowiada się w przeglądarce, po zalogowaniu, a nie tokenem API',

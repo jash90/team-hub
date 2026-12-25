@@ -46,7 +46,7 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) 
         })
         .expect("a user with a token");
 
-    (AuthUser { id: user.id, name: user.name, email: user.email, role, org: FIRST_ORG, org_role, via_token: true, through: Vec::new() }, token)
+    (AuthUser { id: user.id, name: user.name, email: user.email, role, org: FIRST_ORG, org_role, via_token: true, confined: false, through: Vec::new() }, token)
 }
 
 /// An instance with an administrator and a project WEB holding WEB-1.
