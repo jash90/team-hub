@@ -2,6 +2,7 @@
 //! and the headless runner of docs/cloud-runner.md. Both drive the same rounds of the core
 //! (`Core::tick`); what differs is who decides what leaves the machine, and that lives there.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,28 +43,28 @@ pub fn line_of(event: &ThreadEvent) -> String {
     format!("{mark}{}", event.text.replace('\n', "\n      "))
 }
 
-/// Resolves when the process is asked to end: Ctrl-C, or the SIGTERM a container platform
-/// sends before it replaces the process.
-pub async fn asked_to_stop() {
+/// Resolves when the process is asked to end: Ctrl-C, or the SIGTERM a container platform sends
+/// before it replaces the process. It listens from the call on, not from the first poll, so call it
+/// once and keep the future: one made anew for each round misses what comes between two rounds.
+pub fn asked_to_stop() -> impl Future<Output = ()> {
     #[cfg(unix)]
-    {
-        let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+    let signals = {
+        use tokio::signal::unix::{signal, SignalKind};
 
-        match terminate {
-            Ok(mut terminate) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = terminate.recv() => {}
-                }
+        (signal(SignalKind::interrupt()), signal(SignalKind::terminate()))
+    };
+
+    async move {
+        #[cfg(unix)]
+        if let (Ok(mut interrupt), Ok(mut terminate)) = signals {
+            tokio::select! {
+                _ = interrupt.recv() => {}
+                _ = terminate.recv() => {}
             }
-            Err(_) => {
-                let _ = tokio::signal::ctrl_c().await;
-            }
+
+            return;
         }
-    }
 
-    #[cfg(not(unix))]
-    {
         let _ = tokio::signal::ctrl_c().await;
     }
 }
@@ -73,6 +74,9 @@ pub async fn asked_to_stop() {
 pub async fn attended(desktop: &Desktop, once: bool) -> CoreResult<()> {
     let mut events = desktop.subscribe();
     let mut idle_rounds = 0;
+    let stop = asked_to_stop();
+
+    tokio::pin!(stop);
 
     println!("Runner {} is looking for runs. Ctrl-C to stop.", desktop.core().settings().runner_name);
 
@@ -94,7 +98,7 @@ pub async fn attended(desktop: &Desktop, once: bool) -> CoreResult<()> {
                     break;
                 }
             }
-            () = asked_to_stop() => {
+            () = &mut stop => {
                 println!("Stopping…");
                 desktop.shutdown().await;
 
@@ -116,12 +120,15 @@ async fn wait_unconfigured(env: &RunnerEnv) {
             env.missing().join(" and ")
         ),
     };
+    let stop = asked_to_stop();
+
+    tokio::pin!(stop);
 
     loop {
         say(&line);
 
         tokio::select! {
-            () = asked_to_stop() => return,
+            () = &mut stop => return,
             () = tokio::time::sleep(UNCONFIGURED_EVERY) => {}
         }
     }
@@ -172,6 +179,10 @@ pub async fn headless(env: &RunnerEnv, adjust: impl FnOnce(&mut OpenOptions, &mu
 
         return Ok(());
     };
+    let asked = asked_to_stop();
+
+    tokio::pin!(asked);
+
     let mut job_options = JobOptions::new(env.folders(), env.job_user());
 
     adjust(&mut options, &mut job_options);
@@ -179,7 +190,17 @@ pub async fn headless(env: &RunnerEnv, adjust: impl FnOnce(&mut OpenOptions, &mu
 
     let claude_code = claude_code::prepare(&mut options, &env.data_dir);
     let desktop = Desktop::open(options)?;
-    let _ = desktop.run(|core| Ok(core.reconnect())).await;
+
+    tokio::select! {
+        // Nothing has been taken up yet that would have to be ended.
+        () = &mut asked => {
+            say("Stopped.");
+
+            return Ok(());
+        }
+        _ = desktop.run(|core| Ok(core.reconnect())) => {}
+    }
+
     let status = desktop.core().status();
     let mut last_status = status_line(&desktop, env.test_jobs);
 
@@ -207,11 +228,14 @@ pub async fn headless(env: &RunnerEnv, adjust: impl FnOnce(&mut OpenOptions, &mu
     let claude_code = claude_code.map(|fetched| tokio::spawn(fetched.bring(Arc::clone(desktop.core()), stopped.clone())));
 
     // The first round at once: what was interrupted goes on without waiting for a poll.
-    let _ = desktop.tick(true).await;
+    let stopping = tokio::select! {
+        () = &mut asked => true,
+        _ = desktop.tick(true) => false,
+    };
 
     desktop.start_background();
 
-    let jobs = env.test_jobs.then(|| {
+    let jobs = (env.test_jobs && !stopping).then(|| {
         say(&job_options.user.describe());
 
         let runner = JobRunner::new(Arc::clone(desktop.core()), job_options);
@@ -220,9 +244,9 @@ pub async fn headless(env: &RunnerEnv, adjust: impl FnOnce(&mut OpenOptions, &mu
     });
     let mut events = desktop.subscribe();
 
-    loop {
+    while !stopping {
         tokio::select! {
-            () = asked_to_stop() => break,
+            () = &mut asked => break,
             event = events.recv() => match event {
                 Ok(AppEvent::ThreadEvent { thread_id, event }) if matches!(event.kind, EventKind::Status | EventKind::Error | EventKind::Question) => {
                     say(&format!("#{thread_id} {}", line_of(&event).trim_start()));

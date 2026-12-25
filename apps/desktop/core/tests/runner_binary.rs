@@ -128,6 +128,23 @@ async fn a_half_configured_runner_stays_up_says_what_is_missing_and_leaves_when_
     runner.terminate();
 }
 
+/// A platform may take a container back before it has connected: the stop counts from the start on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_runner_told_to_stop_while_it_starts_leaves_at_once() {
+    // A server that takes the connection and never answers.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let data = TempDir::new("binary-silent");
+    let runner = start(&[
+        ("TEAM_HUB_URL".to_string(), format!("http://{}", silent.local_addr().unwrap())),
+        ("TEAM_HUB_TOKEN".to_string(), "th_silent".to_string()),
+        ("RUNNER_DATA_DIR".to_string(), data.path().display().to_string()),
+    ]);
+    let _asking = tokio::time::timeout(Duration::from_secs(20), silent.accept()).await.expect("it asks the server").unwrap();
+    let (took, code) = runner.terminate();
+
+    assert!(took < Duration::from_secs(5) && code == Some(0), "{took:?} {code:?}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_runner_leaves_within_seconds_of_sigterm_keeps_its_run_and_continues_it_when_it_is_back() {
     let hub = FakeHub::start().await;

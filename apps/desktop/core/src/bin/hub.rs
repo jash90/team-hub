@@ -675,6 +675,9 @@ async fn run(cli: Cli, desktop: &Desktop) -> CoreResult<ExitCode> {
                 let id = job["id"].as_i64().unwrap_or_default();
                 let working = runner.map(|runner| tokio::spawn(async move { runner.run(stopped).await }));
                 let mut seen = 0;
+                let stop_asked = runner::asked_to_stop();
+
+                tokio::pin!(stop_asked);
 
                 println!("Test job {id} for {} at {}", job["repo"].as_str().unwrap_or_default(), job["ref"].as_str().unwrap_or_default());
 
@@ -692,7 +695,8 @@ async fn run(cli: Cli, desktop: &Desktop) -> CoreResult<ExitCode> {
 
                     tokio::select! {
                         () = tokio::time::sleep(Duration::from_secs(1)) => {}
-                        () = runner::asked_to_stop() => {
+                        () = &mut stop_asked => {
+                            stop_asked.set(runner::asked_to_stop());
                             desktop.run(move |core| core.cancel_test_job(id)).await?;
                         }
                     }
