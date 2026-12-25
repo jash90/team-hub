@@ -89,12 +89,12 @@ fn read(field: &Field, value: &Value, old: Option<&Kept>) -> ApiResult<Option<Ke
             number.map(|number| Some(Kept::Number(number))).ok_or_else(|| ApiError::bad_request(format!("\"{name}\" takes a number")))
         }
         CustomFieldType::Date => {
-            let text = value.as_str().ok_or_else(|| ApiError::bad_request(format!("\"{name}\" takes a date (YYYY-MM-DD)")))?;
+            let day = value.as_str().and_then(|text| NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").ok());
             // Days are compared as text, which holds for years of four digits.
-            let day = NaiveDate::parse_from_str(text.trim(), "%Y-%m-%d").ok().filter(|day| (1..=9999).contains(&day.year()));
+            let day = day.filter(|day| (1..=9999).contains(&day.year()));
 
             day.map(|day| Some(Kept::Text(day.to_string())))
-                .ok_or_else(|| ApiError::bad_request(format!("\"{text}\" is not a date (expected YYYY-MM-DD)")))
+                .ok_or_else(|| ApiError::bad_request(format!("\"{name}\" takes a date (YYYY-MM-DD)")))
         }
         CustomFieldType::Select => {
             let text = value.as_str().ok_or_else(|| ApiError::bad_request(format!("\"{name}\" takes the name of an option")))?;

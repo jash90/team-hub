@@ -3,9 +3,9 @@
 Custom fields: a project's administrator defines fields of its issues, whoever edits an issue sets
 them, and the query language finds issues by them.
 
-Crate `hub-mod-fields`, `pub struct FieldsModule;`, id `fields`, no dependencies, no background
-work. Off by default until values can be set in the create form and the bulk edit too. Its tests are in
-`crates/hub-server/tests/fields.rs` and `web/tests/custom-fields.test.ts`.
+Crate `hub-mod-fields`, `pub struct FieldsModule;`, id `fields`, enabled by default, no dependencies,
+no background work. A project without fields shows only the tab Project settings → Custom fields. Its
+tests are in `crates/hub-server/tests/fields.rs` and `web/tests/custom-fields.test.ts`.
 
 ## Tables
 
@@ -38,8 +38,12 @@ goes to the audit log and announces `project.updated`.
 
 They travel with the issue, in `ext.fields` of `POST /api/issues`, `PATCH /api/issues/{key}` and the
 bulk edit, as `{ "<key>": value }`: a text, a number, a day (`YYYY-MM-DD`), the name of an option, or
-null to take the value off. Each change is an entry `ext:<name>` in the issue's history. The issue
-shows them in `panels.fields` (`CustomFieldValue[]`).
+null to take the value off. A value that does not fit refuses the whole request and names the field. Each
+change is an entry `ext:<name>` in the issue's history. The issue shows them in `panels.fields`
+(`CustomFieldValue[]`).
+
+People set them on the page of an issue, in the form for a new one, and in the bulk edit when all the
+chosen issues are of one project.
 
 ## Queries
 

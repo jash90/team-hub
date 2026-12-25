@@ -19,9 +19,10 @@ const { addTranslations, formatDate, setLanguage } = await import('../src/i18n/i
 const { SessionProvider } = await import('../src/session.tsx');
 const { changedField } = await import('../src/views/issue/activity.tsx');
 const { IssuePanel } = await import('../../modules/fields/web/panel.tsx');
+const { FieldInputs } = await import('../../modules/fields/web/form.tsx');
 const { FieldCards } = await import('../../modules/fields/web/settings.tsx');
 const { polish } = await import('../../modules/fields/web/pl.ts');
-const { moved, readNumber, readOptions, readText, valueToSave } = await import('../../modules/fields/web/values.ts');
+const { moved, readNumber, readOptions, readText, valueToSave, withValue } = await import('../../modules/fields/web/values.ts');
 
 addTranslations(polish);
 
@@ -61,6 +62,28 @@ test('leaving an input saves what the person changed, and never puts an old valu
   assert.equal(valueToSave({ text: '1', from: 1 }, 7, readNumber), undefined);
   assert.equal(valueToSave({ text: '7', from: 1 }, 7, readNumber), undefined);
   assert.equal(valueToSave({ text: 'much', from: 1 }, 1, readNumber), undefined);
+});
+
+test('until the issue comes back with a value just saved, putting the old one back is saved too', () => {
+  const saved = { text: '2', from: 2, sent: true };
+
+  // The issue still says 1. The same value again is on its way already; the old one, or another, is a change.
+  assert.equal(valueToSave(saved, 1, readNumber), undefined);
+  assert.equal(valueToSave({ ...saved, text: '1' }, 1, readNumber), 1);
+  assert.equal(valueToSave({ ...saved, text: '' }, 1, readNumber), null);
+  // A save the server refused leaves the draft as before it: tried again it is sent, taken back it is not.
+  assert.equal(valueToSave({ text: '2', from: 1 }, 1, readNumber), 2);
+  assert.equal(valueToSave({ text: '1', from: 1 }, 1, readNumber), undefined);
+});
+
+test('a new issue sends only the values it has, and a bulk edit also those it takes off', () => {
+  assert.deepEqual(withValue(undefined, 'cost', 5, false), { cost: 5 });
+  assert.deepEqual(withValue({ cost: 5 }, 'client', null, false), { cost: 5 });
+  assert.equal(withValue({ cost: 5 }, 'cost', null, false), undefined);
+
+  assert.deepEqual(withValue({ cost: 5 }, 'cost', null, true), { cost: null });
+  assert.deepEqual(withValue({ cost: null, client: 'Acme' }, 'cost', undefined, true), { client: 'Acme' });
+  assert.equal(withValue({ cost: null }, 'cost', undefined, true), undefined);
 });
 
 test('options are written one in each line, and moving one leaves the archived ones where they are', () => {
@@ -135,6 +158,37 @@ const FIELDS: CustomField[] = [
   },
   { id: 3, key: 'cost', name: 'Cost', type: 'number', archived: true, options: [], issues: 4 },
 ];
+
+function inputs(value: unknown, bulk: boolean, fields = FIELDS): string {
+  return render(h(FieldInputs, { fields, value, bulk, onChange: () => undefined }));
+}
+
+test('the form for a new issue has an input for each field in use, and says what is not a number', () => {
+  const html = inputs({ client: 'Acme', severity: 'Low' }, false);
+
+  assert.match(html, /<input[^>]*aria-label="Client"[^>]*maxLength="255"[^>]*value="Acme"/);
+  assert.match(html, /<button[^>]*aria-label="Severity: Low"/);
+  assert.doesNotMatch(html, /Cost|Change…|Leave as is|aria-invalid/);
+
+  const cost = { ...FIELDS[2], archived: false };
+  assert.match(inputs({ cost: '12a' }, false, [cost]), /<input[^>]*aria-label="Cost"[^>]*aria-invalid="true"[^>]*value="12a"\/?>.*This is not a number\./);
+  assert.doesNotMatch(inputs({ cost: 12 }, false, [cost]), /aria-invalid/);
+});
+
+test('the bulk edit leaves a field alone until it is asked to change it, and says when it empties one', () => {
+  const html = inputs({ client: null }, true);
+  const [client, severity] = html.split('<label').slice(1);
+
+  assert.match(client, /<input[^>]*aria-label="Client"[^>]*value="".*Leave as is.*Empty removes the value\./);
+  assert.match(severity, /Change…/);
+  assert.doesNotMatch(severity, /Severity: |Leave as is/);
+  assert.doesNotMatch(inputs({ client: 'Acme' }, true), /Empty removes/);
+});
+
+test('a project without fields in use adds nothing to either form', () => {
+  assert.equal(inputs(undefined, false, []), '');
+  assert.equal(inputs(undefined, true, FIELDS.slice(2)), '');
+});
 
 function settings(role: 'admin' | 'member', fields = FIELDS): string {
   return render(h(FieldCards, { project: { key: 'WEB', role } as never, fields, change: async () => true }));

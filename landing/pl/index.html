@@ -1255,8 +1255,9 @@
               <h3>Język zapytań</h3>
               <p>
                 Zwykłe słowa przeszukują tekst, sam klucz otwiera zadanie. Moduły dodają własne
-                pola: <code>pr</code> i <code>drift</code> pochodzą z&nbsp;modułu kodu. Zapytanie można
-                zapisać jako filtr, a&nbsp;wynik wyeksportować do CSV.
+                pola: <code>pr</code> i <code>drift</code> pochodzą z&nbsp;modułu kodu,
+                a&nbsp;<code>cf.severity</code> to pole własne, które projekt dodał sobie sam. Zapytanie
+                można zapisać jako filtr, a&nbsp;wynik wyeksportować do CSV.
               </p>
               <p>
                 Wyszukiwanie nie przejmuje się ogonkami: <code>zolta</code> znajdzie
@@ -1269,7 +1270,8 @@
 type = Bug AND priority >= High AND created >= -7d ORDER BY priority DESC
 text ~ "kod pocztowy" AND category != done
 category = done AND pr = open            <span class="c">-- z modułem github</span>
-drift is not empty                        <span class="c">-- status nie zgadza się z kodem</span></code></pre>
+drift is not empty                        <span class="c">-- status nie zgadza się z kodem</span>
+cf.severity = High AND cf.cost > 1000     <span class="c">-- własne pola projektu</span></code></pre>
               </div>
             </div>
           </div>
@@ -1375,9 +1377,9 @@ drift is not empty                        <span class="c">-- status nie zgadza s
               <h3>Moduły, które można wyłączyć</h3>
               <p>
                 Wszystko poza samym trackerem to moduły: kod, baza wiedzy, oś czasu, raporty,
-                testy, agenci, importy. Moduł można wyłączyć dla całej instancji albo dla jednego
-                projektu. Dane zostają, ale moduł niczego nie pokazuje i&nbsp;niczego nie odbiera,
-                dopóki nie włączysz go ponownie.
+                pola własne, automatyzacja, testy, agenci, importy. Moduł można wyłączyć dla całej
+                instancji albo dla jednego projektu. Dane zostają, ale moduł niczego nie pokazuje
+                i&nbsp;niczego nie odbiera, dopóki nie włączysz go ponownie.
               </p>
               <p>Można też w&nbsp;ogóle go nie budować i&nbsp;wymienić tylko te, które mają zostać:</p>
               <div class="code">
@@ -1669,7 +1671,6 @@ drift is not empty                        <span class="c">-- status nie zgadza s
             <div class="notyet">
               <h3>Brakuje; każda z&nbsp;tych rzeczy ma przyjść jako moduł</h3>
               <ul>
-                <li>Pola niestandardowe</li>
                 <li>
                   GitLab jako drugi hosting kodu
                   <span>(reguły rozjazdu i&nbsp;oznaczenia już nie zależą od hostingu)</span>

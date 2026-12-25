@@ -1232,8 +1232,9 @@
               <h3>The query language</h3>
               <p>
                 Plain words search the text; a bare key opens the issue. Modules add fields of
-                their own: <code>pr</code> and <code>drift</code> come with the code module. A
-                query can be saved as a filter, and its result exported as CSV.
+                their own: <code>pr</code> and <code>drift</code> come with the code module, and
+                <code>cf.severity</code> is a custom field a project gave itself. A query can be
+                saved as a filter, and its result exported as CSV.
               </p>
               <p>
                 Search folds accents, so <code>zolta</code> finds <code lang="pl">żółta</code>.
@@ -1245,7 +1246,8 @@
 type = Bug AND priority >= High AND created >= -7d ORDER BY priority DESC
 text ~ "kod pocztowy" AND category != done
 category = done AND pr = open            <span class="c">-- with the github module</span>
-drift is not empty                        <span class="c">-- status and code disagree</span></code></pre>
+drift is not empty                        <span class="c">-- status and code disagree</span>
+cf.severity = High AND cf.cost > 1000     <span class="c">-- a project’s own fields</span></code></pre>
               </div>
             </div>
           </div>
@@ -1351,9 +1353,9 @@ drift is not empty                        <span class="c">-- status and code dis
               <h3>Modules you can switch off</h3>
               <p>
                 Everything beyond the tracker is a module: code, knowledge base, timeline, reports,
-                tests, agents, the importers. A module can be switched off for the whole instance
-                or for one project. Its data stays; it shows nothing and receives nothing until it
-                is switched on again.
+                custom fields, automation, tests, agents, the importers. A module can be switched
+                off for the whole instance or for one project. Its data stays; it shows nothing and
+                receives nothing until it is switched on again.
               </p>
               <p>Or leave it out of the build and name the ones to keep:</p>
               <div class="code">
@@ -1631,7 +1633,6 @@ drift is not empty                        <span class="c">-- status and code dis
             <div class="notyet">
               <h3>Missing, each meant to arrive as a module</h3>
               <ul>
-                <li>Custom fields</li>
                 <li>
                   GitLab as a second code host
                   <span>(the drift rules and badges are host-neutral already)</span>

@@ -27,6 +27,9 @@ same program on your own server.
   nobody has dated shows the span its issues suggest.
 - **Reports** (module `reports`): burndown, velocity, cumulative flow, cycle time, workload,
   all reconstructed from issue history.
+- **Custom fields** (module `fields`): text, numbers, dates and lists of options that a
+  project adds to its issues, set on an issue, in the form for a new one and in bulk
+  changes, and searched like any other field.
 - **Automation** (module `automation`): rules of a project that change an issue by themselves
   when it is created, moves, changes or gets a comment, each with a log of what it did.
 - **Tests** (module `e2e`): runs of the [e2e](https://github.com/e2e-inc/e2e) testing
@@ -845,17 +848,20 @@ type = Bug AND priority >= High AND created >= -7d ORDER BY priority DESC
 text ~ "kod pocztowy" AND category != done
 category = done AND pr = open            -- with the github module
 drift is not empty                        -- status and code disagree
+cf.severity = High AND cf.cost > 1000     -- a project's own fields, by their keys
 ```
 
 Fields: `project`, `key`, `type`, `status`, `category`, `priority`, `assignee`, `reporter`,
 `watcher`, `label`, `component`, `sprint`, `version`, `parent`/`epic`, `points`, `text`,
 `summary`, `description`, `comment`, `created`, `updated`, `resolved`, `due`, plus whatever
-enabled modules add. Plain words search the text; a bare key opens the issue.
+enabled modules add: among them `pr`, `drift`, and `cf.<key>` for each field a project has
+defined (Project settings → Custom fields shows the keys). Plain words search the text; a bare
+key opens the issue.
 
 ## What it does not do yet
 
-Each of these is meant to arrive as a module: custom fields, GitLab as a second code host (the
-drift rules and badges are host-neutral already), single sign-on.
+Each of these is meant to arrive as a module: GitLab as a second code host (the drift rules and
+badges are host-neutral already), single sign-on.
 
 Known gaps in what is there:
 

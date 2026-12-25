@@ -97,6 +97,10 @@ is told from a server built from source in the middle of December 2026.
   version need one reload by hand.
 - **Explorations over MCP.** An AI agent connected to TeamHub over MCP reads the history of a project's
   explorations, with their findings, scenarios and files.
+- **Custom fields.** In Project settings → Custom fields a project's administrators add fields of text,
+  numbers, dates or a list of options to its issues. They are set on an issue, in the form for a new one
+  and in bulk changes, and a search finds issues by them (`cf.severity = High`). The module is on from the
+  start and shows nothing on issues until somebody adds a field; switch it off in Settings → Modules.
 - **Automation rules.** In Project settings → Automation a project's administrators have an issue changed by
   itself when it is created, moves, changes or gets a comment: a rule sets its status, assignee, priority or
   labels, or adds a comment. The module is on from the start and does nothing until somebody makes a rule;
