@@ -117,7 +117,8 @@ function ProjectRepos({
   // long and says what to do, so it stays on the page instead of in a toast.
   const [cloning, setCloning] = useState<string | null>(null);
   const [cloneError, setCloneError] = useState<string | null>(null);
-  const connected = code.data?.repos ?? [];
+  // Clones are made from GitHub. A server of before GitLab gives no host.
+  const connected = (code.data?.repos ?? []).filter((repo) => repo.host !== 'gitlab');
   const mapped = new Set(clones.map((clone) => clone.mapping.githubRepo?.toLowerCase()));
   // Repositories whose folder in the repositories folder is taken: Clone… asks where instead.
   const takenInFolder = new Set(taken.map((repo) => repo.toLowerCase()));

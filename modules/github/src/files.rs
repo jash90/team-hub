@@ -5,6 +5,7 @@
 //! account they linked, else with the GitHub App's installation that reaches the repository.
 
 use hub_app::{ApiError, ApiResult, App, FilesPullRequest, OpenedFilesPullRequest};
+use hub_core::dev::CodeHost;
 use hub_core::Id;
 use serde_json::{json, Value};
 
@@ -19,7 +20,7 @@ const OPENED_UNSAID: &str = "GitHub did not say which pull request it opened";
 pub fn open(app: &App, project_id: Id, request: &FilesPullRequest) -> Option<ApiResult<OpenedFilesPullRequest>> {
     let wanted = request.repo.trim();
     let found = match app.read(|connection| project_repos(connection, project_id)) {
-        Ok(repos) => repos.into_iter().find(|connected| connected.full_name.eq_ignore_ascii_case(wanted))?,
+        Ok(repos) => repos.into_iter().find(|connected| connected.host == CodeHost::Github && connected.full_name.eq_ignore_ascii_case(wanted))?,
         Err(error) => return Some(Err(error)),
     };
 

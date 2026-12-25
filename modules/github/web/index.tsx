@@ -550,7 +550,7 @@ function ProjectSettings({ project }: { project: Project }) {
             }, t('Repository connected'));
           }}
         >
-          <RepositoryInput projectKey={project.key} value={name} onChange={setName} exclude={data.repos.map((repo) => repo.fullName)} />
+          <RepositoryInput projectKey={project.key} value={name} onChange={setName} exclude={data.repos.filter((repo) => repo.host === 'github').map((repo) => repo.fullName)} />
           <Button type="submit" icon="plus" disabled={busy || !name.includes('/')}>
             {t('Connect')}
           </Button>

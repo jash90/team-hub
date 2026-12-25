@@ -5,7 +5,7 @@ import type { IssueRow } from "./IssueRow";
 
 export type GithubDriftItem = { issue: IssueRow, kinds: Array<DriftKind>, 
 /**
- * What is left, from the pull requests that deliver only part of the issue ("#12: the export").
+ * What is left, from the pull requests that deliver only part of the issue ("#12: the export", "!12: …" on GitLab).
  */
 remaining: Array<string>, 
 /**

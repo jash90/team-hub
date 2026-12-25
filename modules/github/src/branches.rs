@@ -3,6 +3,7 @@
 //! with the token of an installation of the GitHub App that reaches the repository.
 
 use hub_app::{ApiResult, App, RepositoryBranch, RepositoryBranches};
+use hub_core::dev::CodeHost;
 use hub_core::Id;
 
 use crate::client::GithubClient;
@@ -12,11 +13,11 @@ const PER_PAGE: usize = 100;
 /// At most this many pages are read: 3000 branches.
 const MAX_PAGES: usize = 30;
 
-/// None when `repo` is not one of the project's connected repositories.
+/// None when `repo` is not one of the project's connected repositories on GitHub.
 pub fn list(app: &App, project_id: Id, repo: &str) -> Option<ApiResult<RepositoryBranches>> {
     let wanted = repo.trim();
     let found = match app.read(|connection| project_repos(connection, project_id)) {
-        Ok(repos) => repos.into_iter().find(|connected| connected.full_name.eq_ignore_ascii_case(wanted))?,
+        Ok(repos) => repos.into_iter().find(|connected| connected.host == CodeHost::Github && connected.full_name.eq_ignore_ascii_case(wanted))?,
         Err(error) => return Some(Err(error)),
     };
 

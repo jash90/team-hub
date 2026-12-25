@@ -233,4 +233,37 @@ ALTER TABLE gh_pr ADD COLUMN review_at TEXT;
 -- also while a verdict hides it: once that verdict is dismissed, the pull request shows `commented`.
 ALTER TABLE gh_pr ADD COLUMN commented INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+-- foreign_keys: off
+-- The code tables hold the repositories of a second host, GitLab, next to GitHub's (TEAM-219): `host`
+-- says which one a repository is on, and `web_url` where it is there, as GitLab's projects can be at
+-- any address (NULL for GitHub, whose addresses are made from the name). `owner` is then the group with
+-- its subgroups and `name` the last part. The same name can be on both hosts, so only GitHub's are
+-- unique by name. SQLite cannot take the old UNIQUE away: the table is made again and its rows copied
+-- with their ids, so pull requests, branches and commits stay with their repositories.
+--
+-- Rolling back: the version before takes every row for a repository on GitHub, so the projects of
+-- GitLab are removed before it starts. GitHub's rows work in it as they did, and a repository is still
+-- connected once, which it checks itself.
+CREATE TABLE gh_repo_next (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    owner TEXT NOT NULL COLLATE NOCASE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    default_branch TEXT NOT NULL DEFAULT 'main',
+    created_at TEXT NOT NULL,
+    last_synced_at TEXT,
+    last_event_at TEXT,
+    sync_error TEXT,
+    pulls_backfilled INTEGER NOT NULL DEFAULT 0,
+    host TEXT NOT NULL DEFAULT 'github',
+    web_url TEXT
+);
+INSERT INTO gh_repo_next (id, project_id, owner, name, default_branch, created_at, last_synced_at, last_event_at, sync_error, pulls_backfilled)
+SELECT id, project_id, owner, name, default_branch, created_at, last_synced_at, last_event_at, sync_error, pulls_backfilled FROM gh_repo;
+DROP TABLE gh_repo;
+ALTER TABLE gh_repo_next RENAME TO gh_repo;
+-- indexes and triggers come back here
+CREATE UNIQUE INDEX gh_repo_github ON gh_repo (owner, name) WHERE host = 'github';
+"#,
 ];

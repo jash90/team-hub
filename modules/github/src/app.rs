@@ -447,14 +447,14 @@ pub fn installation_for(connection: &Connection, org_id: Id, owner: &str, name: 
 }
 
 /// The installation `repository_token` makes a token for `repo` with, and the repository's name
-/// as stored: only for a repository connected to the project and reached by an active
+/// as stored: only for a repository on GitHub connected to the project and reached by an active
 /// installation of the project's organization; `None` otherwise. Read from what is stored, so it
 /// also tells, without asking GitHub, whether a runner could be given a token for it (TEAM-96).
 pub fn reaching_installation(connection: &Connection, project_id: Id, repo: &str) -> ApiResult<Option<(i64, String)>> {
     let Some((owner, name)) = repo.trim().split_once('/') else { return Ok(None) };
     let connected: Option<(String, String)> = query_one(
         connection,
-        "SELECT owner, name FROM gh_repo WHERE project_id = ?1 AND owner = ?2 AND name = ?3",
+        "SELECT owner, name FROM gh_repo WHERE host = 'github' AND project_id = ?1 AND owner = ?2 AND name = ?3",
         (project_id, owner, name),
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;

@@ -65,7 +65,7 @@ export function NewThreadView({ issueKey }: { issueKey?: string }) {
       if (!here) {
         // Carried out by another runner: nothing starts on this computer, the app follows the run.
         const chosen = ofProject.find((repo) => repo.mapping.id === repoId) ?? ofProject[0];
-        const repo = chosen?.mapping.githubRepo ?? code.data?.repos[0]?.fullName ?? null;
+        const repo = chosen?.mapping.githubRepo ?? code.data?.repos.find((known) => known.host !== 'gitlab')?.fullName ?? null;
         const run = await core.delegate({ issueKey: key.trim(), kind, instructions, model: model || null, repo, onRunner: where === ANY ? null : where });
 
         go({ name: 'run', id: run.id });

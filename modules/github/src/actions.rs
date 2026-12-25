@@ -4,6 +4,7 @@
 use hub_app::db::query_one;
 use hub_app::services::issues::{add_comment, add_worklog, status_by_name, update_issue};
 use hub_app::{Actor, ApiResult, App};
+use hub_core::dev::CodeHost;
 use hub_core::smart_commits::SmartCommand;
 use hub_core::{Id, IssuePatch};
 use rusqlite::Connection;
@@ -11,15 +12,16 @@ use rusqlite::Connection;
 use crate::ingest::{Action, CommitAuthor};
 use crate::model::GithubTrigger;
 
-/// Runs each action as its own change. A failing action (say, a strict workflow refusing a
-/// move) does not stop the others; what happened is returned as notes for the delivery log.
-pub fn run_actions(app: &App, actions: Vec<Action>) -> Vec<String> {
+/// Runs each action as its own change, in the name of `host`, where the code is. A failing action
+/// (say, a strict workflow refusing a move) does not stop the others; what happened is returned as
+/// notes for the delivery log.
+pub fn run_actions(app: &App, host: CodeHost, actions: Vec<Action>) -> Vec<String> {
     let mut notes = Vec::new();
 
     for action in actions {
         let outcome = match action {
-            Action::Rule { issue_id, trigger, closes } => apply_rule(app, issue_id, trigger, closes),
-            Action::Smart { issue_id, command, author } => apply_smart(app, issue_id, &command, &author).map(Some),
+            Action::Rule { issue_id, trigger, closes } => apply_rule(app, host, issue_id, trigger, closes),
+            Action::Smart { issue_id, command, author } => apply_smart(app, host, issue_id, &command, &author).map(Some),
         };
 
         match outcome {
@@ -51,9 +53,9 @@ fn standing(connection: &Connection, issue_id: Id) -> ApiResult<Option<Standing>
 
 /// Moves an issue as its project's rule for `trigger` says, unless that would undo progress:
 /// a new branch only starts work that has not started, nothing reopens finished work, and
-/// an issue is only finished by a merge once none of its pull requests is still open.
-fn apply_rule(app: &App, issue_id: Id, trigger: GithubTrigger, closes: bool) -> ApiResult<Option<String>> {
-    app.write(Actor::system("GitHub"), |tx| {
+/// an issue is only finished by a merge once none of its pull requests is still open, on any host.
+fn apply_rule(app: &App, host: CodeHost, issue_id: Id, trigger: GithubTrigger, closes: bool) -> ApiResult<Option<String>> {
+    app.write(Actor::system(host.label()), |tx| {
         let Some(issue) = standing(tx, issue_id)? else { return Ok(None) };
         let ruled: Option<Id> =
             query_one(tx, "SELECT status_id FROM gh_rule WHERE project_id = ?1 AND trigger = ?2", (issue.project_id, trigger.as_str()), |row| {
@@ -98,15 +100,16 @@ fn apply_rule(app: &App, issue_id: Id, trigger: GithubTrigger, closes: bool) -> 
     })
 }
 
-/// The user behind a commit to an issue: by GitHub login first, then by e-mail address, among
-/// the active members of the issue's organization. Somebody of another company is nobody here.
-fn actor_for(app: &App, issue_id: Id, author: &CommitAuthor) -> ApiResult<Actor> {
+/// The user behind a commit to an issue: by GitHub login first when the commit is there, then by
+/// e-mail address, among the active members of the issue's organization. Somebody of another
+/// company is nobody here, and so is a login of another host: it may be another person's on GitHub.
+fn actor_for(app: &App, host: CodeHost, issue_id: Id, author: &CommitAuthor) -> ApiResult<Actor> {
     let label = author.login.clone().or_else(|| author.name.clone()).unwrap_or_else(|| "unknown".to_string());
     let user: Option<Id> = app.read(|connection| {
         let member = "SELECT u.id FROM user u JOIN org_member m ON m.user_id = u.id AND m.active = 1
                       WHERE u.active = 1 AND m.org_id = (SELECT p.org_id FROM issue i JOIN project p ON p.id = i.project_id WHERE i.id = ?2)";
 
-        if let Some(login) = &author.login {
+        if let Some(login) = author.login.as_ref().filter(|_| host == CodeHost::Github) {
             let found = query_one(connection, &format!("{member} AND u.github_login = ?1"), (login, issue_id), |row| row.get(0))?;
 
             if found.is_some() {
@@ -121,13 +124,13 @@ fn actor_for(app: &App, issue_id: Id, author: &CommitAuthor) -> ApiResult<Actor>
     })?;
 
     Ok(match user {
-        Some(id) => Actor::user_via(id, "GitHub"),
-        None => Actor::system(format!("GitHub · {label}")),
+        Some(id) => Actor::user_via(id, host.label()),
+        None => Actor::system(format!("{host} · {label}", host = host.label())),
     })
 }
 
-fn apply_smart(app: &App, issue_id: Id, command: &SmartCommand, author: &CommitAuthor) -> ApiResult<String> {
-    let actor = actor_for(app, issue_id, author)?;
+fn apply_smart(app: &App, host: CodeHost, issue_id: Id, command: &SmartCommand, author: &CommitAuthor) -> ApiResult<String> {
+    let actor = actor_for(app, host, issue_id, author)?;
 
     app.write(actor, |tx| {
         let Some(issue) = standing(tx, issue_id)? else { return Ok("issue gone".to_string()) };

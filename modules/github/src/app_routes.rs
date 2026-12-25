@@ -16,6 +16,7 @@ use hub_app::secrets::{clear_secret, get_secret, secret_hint, set_secret};
 use hub_app::services::audit::{self, Target};
 use hub_app::services::org_deletion;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser};
+use hub_core::dev::CodeHost;
 use hub_core::{AuditKind, Id};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
@@ -685,7 +686,7 @@ pub async fn app_events(State(app): State<App>, headers: HeaderMap, body: Bytes)
             },
         };
         let outcome = ingested.outcome;
-        let notes = run_actions(app, ingested.actions);
+        let notes = run_actions(app, CodeHost::Github, ingested.actions);
 
         // Logged for the organization that has the installation claimed; a delivery of one nobody
         // has claimed (also one disconnected since) is nobody's until somebody claims it.

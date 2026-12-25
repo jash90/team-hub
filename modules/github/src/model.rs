@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use hub_app::db::{query_all, query_one};
 use hub_app::services::org_deletion::WORKING_ORGS;
 use hub_app::ApiResult;
-use hub_core::dev::{CheckState, DevSummary, DriftKind, PrBadge, PrState, ReviewState};
+use hub_core::dev::{CheckState, CodeHost, DevSummary, DriftKind, PrBadge, PrState, ReviewState};
 use hub_core::{Id, IssueRow};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,7 @@ pub struct GithubRule {
 pub struct GithubRepo {
     pub id: Id,
     pub project_id: Id,
+    pub host: CodeHost,
     pub full_name: String,
     pub default_branch: String,
     pub last_synced_at: Option<String>,
@@ -71,6 +72,7 @@ pub struct GithubRepo {
 #[ts(export)]
 pub struct GithubPr {
     pub id: Id,
+    pub host: CodeHost,
     pub repo: String,
     pub number: i64,
     pub title: String,
@@ -349,6 +351,7 @@ pub enum DiffOmission {
 #[ts(export)]
 pub struct GithubBranch {
     pub id: Id,
+    pub host: CodeHost,
     pub repo: String,
     pub name: String,
     pub url: String,
@@ -360,6 +363,7 @@ pub struct GithubBranch {
 #[ts(export)]
 pub struct GithubCommit {
     pub id: Id,
+    pub host: CodeHost,
     pub repo: String,
     pub sha: String,
     pub message: String,
@@ -386,12 +390,12 @@ pub struct GithubIssuePanel {
     pub commits: Vec<GithubCommit>,
     pub prs: Vec<GithubPr>,
     pub drift: Vec<DriftKind>,
-    /// What is left, from the pull requests that deliver only part of the issue ("#12: the export").
+    /// What is left, from the pull requests that deliver only part of the issue ("#12: the export", "!12: …" on GitLab).
     pub remaining: Vec<String>,
     /// The status that would end the disagreement, when one would.
     pub fix: Option<GithubStatusFix>,
     pub suggested_branch: String,
-    /// Repositories a branch for this issue can be created in.
+    /// Repositories on GitHub a branch for this issue can be created in.
     pub repos: Vec<GithubRepoRef>,
     pub can_create_branch: bool,
 }
@@ -402,7 +406,7 @@ pub struct GithubIssuePanel {
 pub struct GithubDriftItem {
     pub issue: IssueRow,
     pub kinds: Vec<DriftKind>,
-    /// What is left, from the pull requests that deliver only part of the issue ("#12: the export").
+    /// What is left, from the pull requests that deliver only part of the issue ("#12: the export", "!12: …" on GitLab).
     pub remaining: Vec<String>,
     /// The status that would end the disagreement, when one would.
     pub fix: Option<GithubStatusFix>,
@@ -531,15 +535,21 @@ pub fn id_list(ids: &[Id]) -> String {
     }
 }
 
+/// `gh_repo.host`, as column `index` of a row.
+fn host_at(row: &rusqlite::Row, index: usize) -> rusqlite::Result<CodeHost> {
+    Ok(CodeHost::parse(&row.get::<_, String>(index)?).unwrap_or_default())
+}
+
 const REPO_SELECT: &str = "SELECT r.id, r.project_id, r.owner || '/' || r.name, r.default_branch, r.last_synced_at, r.last_event_at, r.sync_error,
         (SELECT count(*) FROM gh_pr p WHERE p.repo_id = r.id AND p.state = 'open'),
-        (SELECT count(*) FROM gh_branch b WHERE b.repo_id = r.id AND b.deleted = 0)
+        (SELECT count(*) FROM gh_branch b WHERE b.repo_id = r.id AND b.deleted = 0), r.host
     FROM gh_repo r";
 
 fn map_repo(row: &rusqlite::Row) -> rusqlite::Result<GithubRepo> {
     Ok(GithubRepo {
         id: row.get(0)?,
         project_id: row.get(1)?,
+        host: host_at(row, 9)?,
         full_name: row.get(2)?,
         default_branch: row.get(3)?,
         last_synced_at: row.get(4)?,
@@ -550,29 +560,32 @@ fn map_repo(row: &rusqlite::Row) -> rusqlite::Result<GithubRepo> {
     })
 }
 
+/// The repositories of a project on every host, GitHub's first.
 pub fn project_repos(connection: &Connection, project_id: Id) -> ApiResult<Vec<GithubRepo>> {
-    query_all(connection, &format!("{REPO_SELECT} WHERE r.project_id = ?1 ORDER BY r.owner, r.name"), [project_id], map_repo)
+    query_all(connection, &format!("{REPO_SELECT} WHERE r.project_id = ?1 ORDER BY r.host, r.owner, r.name"), [project_id], map_repo)
 }
 
-/// Every repository the poll catches up on: those of every organization but one that is to be
+/// Every repository on GitHub the poll catches up on: those of every organization but one that is to be
 /// deleted (TEAM-63) or suspended (TEAM-178), which can only be read and whose webhooks are ignored too.
 pub fn repos_to_poll(connection: &Connection) -> ApiResult<Vec<GithubRepo>> {
     query_all(
         connection,
-        &format!("{REPO_SELECT} WHERE r.project_id IN (SELECT id FROM project WHERE org_id IN {WORKING_ORGS}) ORDER BY r.id"),
+        &format!("{REPO_SELECT} WHERE r.host = 'github' AND r.project_id IN (SELECT id FROM project WHERE org_id IN {WORKING_ORGS}) ORDER BY r.id"),
         [],
         map_repo,
     )
 }
 
+/// The repository on GitHub with this id. One on another host is none here: everything that asks
+/// goes on to read from GitHub or to change something there.
 pub fn repo_by_id(connection: &Connection, id: Id) -> ApiResult<Option<GithubRepo>> {
-    Ok(query_all(connection, &format!("{REPO_SELECT} WHERE r.id = ?1"), [id], map_repo)?.pop())
+    Ok(query_all(connection, &format!("{REPO_SELECT} WHERE r.id = ?1 AND r.host = 'github'"), [id], map_repo)?.pop())
 }
 
 const PR_SELECT: &str = "SELECT p.id, r.owner || '/' || r.name, p.number, p.title, p.state, p.draft, p.author, p.head_ref, p.base_ref, p.url,
         p.review, p.checks, p.additions, p.deletions, p.created_at, p.updated_at, p.merged_at,
         (SELECT group_concat(i.key) FROM gh_ref f JOIN issue i ON i.id = f.issue_id WHERE f.kind = 'pr' AND f.ref_id = p.id),
-        (SELECT key FROM project WHERE id = r.project_id)
+        (SELECT key FROM project WHERE id = r.project_id), r.host
     FROM gh_pr p JOIN gh_repo r ON r.id = p.repo_id";
 
 fn map_pr(row: &rusqlite::Row) -> rusqlite::Result<GithubPr> {
@@ -583,6 +596,7 @@ fn map_pr(row: &rusqlite::Row) -> rusqlite::Result<GithubPr> {
 
     Ok(GithubPr {
         id: row.get(0)?,
+        host: host_at(row, 19)?,
         repo: row.get(1)?,
         number: row.get(2)?,
         title: row.get(3)?,
@@ -616,24 +630,34 @@ pub fn issue_pulls(connection: &Connection, issue_id: Id) -> ApiResult<Vec<Githu
 pub fn issue_branches(connection: &Connection, issue_id: Id) -> ApiResult<Vec<GithubBranch>> {
     query_all(
         connection,
-        "SELECT b.id, r.owner || '/' || r.name, b.name, b.url, b.updated_at
+        "SELECT b.id, r.owner || '/' || r.name, b.name, b.url, b.updated_at, r.host
          FROM gh_ref f JOIN gh_branch b ON b.id = f.ref_id JOIN gh_repo r ON r.id = b.repo_id
          WHERE f.kind = 'branch' AND f.issue_id = ?1 AND b.deleted = 0 ORDER BY b.updated_at DESC",
         [issue_id],
-        |row| Ok(GithubBranch { id: row.get(0)?, repo: row.get(1)?, name: row.get(2)?, url: row.get(3)?, updated_at: row.get(4)? }),
+        |row| {
+            Ok(GithubBranch {
+                id: row.get(0)?,
+                host: host_at(row, 5)?,
+                repo: row.get(1)?,
+                name: row.get(2)?,
+                url: row.get(3)?,
+                updated_at: row.get(4)?,
+            })
+        },
     )
 }
 
 pub fn issue_commits(connection: &Connection, issue_id: Id) -> ApiResult<Vec<GithubCommit>> {
     query_all(
         connection,
-        "SELECT c.id, r.owner || '/' || r.name, c.sha, c.message, c.author_name, c.author_login, c.url, c.committed_at
+        "SELECT c.id, r.owner || '/' || r.name, c.sha, c.message, c.author_name, c.author_login, c.url, c.committed_at, r.host
          FROM gh_ref f JOIN gh_commit c ON c.id = f.ref_id JOIN gh_repo r ON r.id = c.repo_id
          WHERE f.kind = 'commit' AND f.issue_id = ?1 ORDER BY c.committed_at DESC LIMIT 50",
         [issue_id],
         |row| {
             Ok(GithubCommit {
                 id: row.get(0)?,
+                host: host_at(row, 8)?,
                 repo: row.get(1)?,
                 sha: row.get(2)?,
                 message: row.get(3)?,
@@ -655,7 +679,7 @@ pub fn dev_summaries(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Has
         connection,
         &format!(
             "SELECT f.issue_id, r.owner || '/' || r.name, p.number, p.title, p.url, p.state, p.draft, p.review, p.checks, p.updated_at, f.partial,
-                    p.id, (SELECT key FROM project WHERE id = r.project_id)
+                    p.id, (SELECT key FROM project WHERE id = r.project_id), r.host
              FROM gh_ref f JOIN gh_pr p ON p.id = f.ref_id JOIN gh_repo r ON r.id = p.repo_id
              WHERE f.kind = 'pr' AND f.issue_id IN ({ids}) ORDER BY p.state = 'open' DESC, p.updated_at DESC"
         ),
@@ -669,6 +693,7 @@ pub fn dev_summaries(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Has
                 row.get::<_, Id>(0)?,
                 PrBadge {
                     id: row.get(11)?,
+                    host: host_at(row, 13)?,
                     repo: row.get(1)?,
                     number: row.get(2)?,
                     title: row.get(3)?,
@@ -718,8 +743,8 @@ pub fn partial_notes(connection: &Connection, issue_ids: &[Id]) -> ApiResult<Has
     let rows = query_all(
         connection,
         &format!(
-            "SELECT f.issue_id, '#' || p.number || coalesce(': ' || nullif(f.partial, ''), '')
-             FROM gh_ref f JOIN gh_pr p ON p.id = f.ref_id
+            "SELECT f.issue_id, CASE r.host WHEN 'gitlab' THEN '!' ELSE '#' END || p.number || coalesce(': ' || nullif(f.partial, ''), '')
+             FROM gh_ref f JOIN gh_pr p ON p.id = f.ref_id JOIN gh_repo r ON r.id = p.repo_id
              WHERE f.kind = 'pr' AND f.partial IS NOT NULL AND p.state != 'closed' AND f.issue_id IN ({})
              ORDER BY f.issue_id, p.updated_at DESC",
             id_list(issue_ids)

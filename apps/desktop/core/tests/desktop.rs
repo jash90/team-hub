@@ -1973,6 +1973,26 @@ async fn without_gh_the_pull_request_is_opened_by_the_server_or_finished_in_the_
     assert_eq!(hub.run(thread.run_id.unwrap())["run"]["pullRequestUrl"], "https://github.com/acme/web/pull/12");
 }
 
+/// The app opens pull requests on GitHub, so a merge request on another host is not the thread's
+/// own, even from a branch of the same name (TEAM-219).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_request_on_gitlab_is_not_taken_for_the_threads_pull_request() {
+    let (bench, hub, _repo) = ready("other-host-pr").await;
+    let id = start(&bench, "WEB-1", ThreadKind::Implement, "").await;
+    let branch = bench.until_state(id, ThreadState::Done).await.branch.unwrap();
+    let on_gitlab = json!({ "host": "gitlab", "headRef": branch, "state": "open", "url": "https://gitlab.example/acme/web/-/merge_requests/5" });
+    let known = |prs: Value| hub.state().issues.get_mut("WEB-1").unwrap().panels.insert("github".into(), json!({ "prs": prs, "repos": [] }));
+
+    known(json!([on_gitlab]));
+    let preview = bench.desktop.run(move |core| core.pull_request_preview(id)).await.unwrap();
+    assert_eq!((preview.existing_url, bench.thread(id).await.pull_request_url), (None, None));
+
+    // A server of before there were two hosts gives none: its pull requests are on GitHub.
+    known(json!([on_gitlab, { "headRef": branch, "state": "open", "url": "https://github.com/acme/web/pull/7" }]));
+    let preview = bench.desktop.run(move |core| core.pull_request_preview(id)).await.unwrap();
+    assert_eq!(preview.existing_url.as_deref(), Some("https://github.com/acme/web/pull/7"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_push_declined_here_is_declined_on_the_run_and_an_older_server_is_simply_not_told() {
     let (bench, hub, _repo) = ready("declined").await;
