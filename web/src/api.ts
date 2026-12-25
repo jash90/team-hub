@@ -1,3 +1,4 @@
+import { t } from './i18n/index.ts';
 import { translateServer } from './i18n/server.ts';
 import type { Standing } from './live.ts';
 
@@ -89,7 +90,10 @@ async function send<T>(method: string, path: string, body?: BodyInit, headers: R
 
   // Chromium answers equal requests that may be cached one after another, those of all tabs together: while
   // changes keep coming, several tabs ask faster than that, and a new one waits behind them, blank.
-  const response = await fetch(path, { method, headers, body, credentials: 'same-origin', cache: 'no-store' });
+  const response = await fetch(path, { method, headers, body, credentials: 'same-origin', cache: 'no-store' }).catch(() => {
+    // The browser's own words for it are English and short.
+    throw new Error(t('No connection to the server. Check the internet connection and try again.'));
+  });
   const text = await response.text();
   const data = text ? parse(text) : null;
 

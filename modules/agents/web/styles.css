@@ -90,7 +90,7 @@
   white-space: nowrap;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .agents-arguments,
   .agents-arguments tbody,
   .agents-arguments tr,
@@ -1157,7 +1157,7 @@
 }
 
 /* Phones. Last in the file: these rules change some of all those above. */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .agents-decide {
     flex-wrap: wrap;
   }

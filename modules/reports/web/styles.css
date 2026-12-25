@@ -440,7 +440,7 @@
   border-radius: 0;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .reports-load-row {
     grid-template-columns: minmax(0, 1fr) 72px 72px 48px;
   }

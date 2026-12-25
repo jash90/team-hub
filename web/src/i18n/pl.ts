@@ -1528,6 +1528,7 @@ export const pl: Record<string, string> = {
   'removed from the schedule:': 'usunął(-ęła) z harmonogramu:',
   'This tab shows another organization than the one you work in now. Copy anything you have not saved, then reload.': 'Ta karta pokazuje inną organizację niż ta, w której teraz pracujesz. Skopiuj to, czego nie zapisano, i wczytaj stronę ponownie.',
   Reload: 'Odśwież',
+  'No connection to the server. Check the internet connection and try again.': 'Brak połączenia z serwerem. Sprawdź połączenie z internetem i spróbuj ponownie.',
   'You are signed out here, or somebody else signed in. Copy anything you have not saved, then reload.':
     'Sesja w tej karcie wygasła albo zalogował się ktoś inny. Skopiuj to, czego nie zapisano, i wczytaj stronę ponownie.',
   // an open tab that keeps up by itself (TEAM-195)

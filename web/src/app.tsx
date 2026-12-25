@@ -17,6 +17,7 @@ import { currentLanguage, setLanguage, t, timeAgo } from './i18n/index.ts';
 import { translateServer } from './i18n/server.ts';
 import { whenIdle } from './lazy.tsx';
 import { loadModules, useModules, type NavEntry, type WebModule } from './modules.ts';
+import { usePhone } from './phone.ts';
 import { Link, matchRoute, navigate, setParam, usePath, useSearchParams, type Params } from './router.tsx';
 import { ISSUES_PACE, ProjectProvider, SessionProvider, failsQuietly, loadBootstrap, startLive, stopLive, switchOrg, useLive, useLivePace, useProjectData, useRemote, useSession, useStored } from './session.tsx';
 import { useClaimedProject } from './shell.ts';
@@ -136,7 +137,12 @@ export function App() {
   if (error) {
     return (
       <div className="center-screen">
-        <ErrorNote message={error} />
+        <div className="form">
+          <ErrorNote message={error} />
+          <Button variant="primary" onClick={() => window.location.reload()}>
+            {t('Reload')}
+          </Button>
+        </div>
       </div>
     );
   }
@@ -359,6 +365,8 @@ function ArchivedBar({ project, pages }: { project: ProjectSummary; pages: NavEn
 
 function Shell() {
   const { boot, user } = useSession();
+  const phone = usePhone();
+  const [theme, switchTheme] = useTheme();
   const modules = useModules();
   const path = usePath();
   const params = useSearchParams();
@@ -429,17 +437,10 @@ function Shell() {
   // A window widened past a phone's width shows the navigation beside the page again; one left
   // open would keep the page inert under a backdrop that is no longer drawn.
   useEffect(() => {
-    const phone = window.matchMedia('(max-width: 760px)');
-    const close = () => {
-      if (!phone.matches) {
-        setNavOpen(false);
-      }
-    };
-
-    phone.addEventListener('change', close);
-
-    return () => phone.removeEventListener('change', close);
-  }, []);
+    if (!phone) {
+      setNavOpen(false);
+    }
+  }, [phone]);
 
   // After the render: the page under the open navigation is inert, and an inert button takes no focus.
   useEffect(() => {
@@ -568,11 +569,12 @@ function Shell() {
             {t('Create')}
           </Button>
           <Notifications />
-          <ThemeToggle />
+          <Button variant="ghost" icon={theme === 'dark' ? 'sun' : 'moon'} className="topbar-theme" onClick={switchTheme} aria-label={t('Switch theme')} title={t('Switch theme')} />
           <Menu
             label={user.name}
             items={[
               { label: t('Profile and tokens'), icon: 'user', onSelect: () => navigate('/settings/profile') },
+              ...(phone ? [{ label: t('Switch theme'), icon: 'moon' as const, onSelect: switchTheme }] : []),
               { label: currentLanguage() === 'pl' ? 'English' : 'Polski', icon: 'globe', onSelect: () => setLanguage(currentLanguage() === 'pl' ? 'en' : 'pl') },
               { label: t('Sign out'), icon: 'logout', onSelect: () => void changeSession(() => api.post('/api/logout')).then((gone) => gone && window.location.assign('/')) },
             ]}
@@ -668,10 +670,10 @@ function OrgSwitcher() {
   );
 }
 
-function ThemeToggle() {
+function useTheme(): [string, () => void] {
   const [theme, setTheme] = useState(() => document.documentElement.dataset.theme ?? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
 
-  function toggle(): void {
+  function switchTheme(): void {
     const next = theme === 'dark' ? 'light' : 'dark';
     document.documentElement.dataset.theme = next;
     setTheme(next);
@@ -683,7 +685,7 @@ function ThemeToggle() {
     }
   }
 
-  return <Button variant="ghost" icon={theme === 'dark' ? 'sun' : 'moon'} onClick={toggle} aria-label={t('Switch theme')} title={t('Switch theme')} />;
+  return [theme, switchTheme];
 }
 
 const HIT_ICONS: Record<string, IconName> = { issue: 'check', page: 'page', pr: 'pullRequest' };
@@ -727,6 +729,8 @@ function QuickSearch() {
 
     setText('');
     setAnchor(null);
+    // The page is what they want to see now: the keyboard goes, and on a phone the bar comes back.
+    document.getElementById('quick-search')?.blur();
   }
 
   return (

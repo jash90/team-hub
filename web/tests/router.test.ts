@@ -26,7 +26,7 @@ class Page extends EventTarget {
     return { pathname, search: search ? `?${search}` : '' };
   }
 
-  pushState(state: unknown, _: string, url: string): void {
+  pushState(state: unknown, _: string, url = this.entries[this.now].url): void {
     this.entries = [...this.entries.slice(0, this.now + 1), { url, state }];
     this.now += 1;
   }
@@ -75,6 +75,23 @@ function frame(): void {
 beforeEach(() => {
   frames = [];
   page.room = 5000;
+});
+
+// First, while the tab is still at the page it started at.
+test('Back closes what is open also on the page a tab starts at, and leaves it only when nothing is', () => {
+  let closed = 0;
+  const open = () => {
+    const gone = opens({ close: () => ((closed += 1), gone()), back: true });
+  };
+
+  for (const times of [1, 2]) {
+    open();
+    page.back();
+    assert.deepEqual([page.location.pathname, page.entries.length, page.now, closed], ['/', 2, 1, times]);
+  }
+
+  page.back();
+  assert.equal(page.now, 0);
 });
 
 test('a page opened by a link starts at its top, and Back returns to the place the last one was left at', () => {

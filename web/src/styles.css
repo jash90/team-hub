@@ -1133,6 +1133,18 @@ a.issue-key:hover {
   overflow-wrap: anywhere;
 }
 
+/* A note with links of its own: they stand in a line under its words, and a form they open under them. */
+.note:has(> .link-button) {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.note:has(> .link-button) > :is(p, .form) {
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 0;
+}
+
 .tabs {
   display: flex;
   gap: 2px;
@@ -1156,7 +1168,7 @@ a.issue-key:hover {
   cursor: pointer;
 }
 
-.tab:hover {
+.tab:hover:not(.tab-active) {
   color: var(--ink);
 }
 
@@ -1306,7 +1318,7 @@ a.issue-key:hover {
   margin: 0;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .bulk-form {
     grid-template-columns: 1fr;
   }
@@ -1582,6 +1594,7 @@ td > .picker-field {
   margin-left: -6px;
 }
 
+/* Only the notices themselves take taps: the space around them, also when there are none, lies over the page. */
 .toaster {
   position: fixed;
   right: 16px;
@@ -1590,6 +1603,11 @@ td > .picker-field {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
 }
 
 /* What stays until it is closed (TEAM-195) is above what passes. */
@@ -1603,7 +1621,7 @@ td > .picker-field {
 
 /* With an issue open at the side it moves across, away from the comment being written there and its
    buttons; the backdrop covers the navigation under it. */
-@media (min-width: 761px) {
+@media (min-width: 1024px), (min-width: 761px) and (min-height: 501px) {
   body:has(.drawer) .toaster-standing {
     position: fixed;
     bottom: 16px;
@@ -2874,6 +2892,12 @@ td > .picker-field {
   }
 }
 
+/* The page behind the preview stays where it is. Not with a style on the body: together with the
+   lock under a phone's dialogs it would send the page to its top. */
+html:has(.lightbox) {
+  overflow: hidden;
+}
+
 /* The preview: dark in both themes, the way image viewers are. */
 .lightbox {
   position: fixed;
@@ -4046,6 +4070,7 @@ td > .picker-field {
 }
 
 .auth-card {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -5010,7 +5035,7 @@ td > .picker-field {
   gap: 3px;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .schedule .view-head {
     flex-direction: column;
   }
@@ -5046,7 +5071,7 @@ td > .picker-field {
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .form-row {
     flex-direction: column;
   }
@@ -5395,20 +5420,27 @@ td > .picker-field {
   font: 11px var(--mono);
 }
 
+/* Hints about keys are for those who have a keyboard. */
+@media (hover: none) {
+  .refine-keys,
+  .composer .row-end > .muted {
+    display: none;
+  }
+}
+
 @media (max-width: 640px) {
   .readiness-bar {
     width: 100%;
   }
 
-  /* A page's buttons go under its title instead of squeezing it into a narrow column. */
+  /* A page's buttons stay beside its title when both fit on one line, and go under it otherwise. */
   .view-head {
-    flex-direction: column;
+    align-items: center;
     gap: 10px;
   }
 
-  /* In a column the title's basis would be its height. */
   .view-head > :first-child {
-    flex: none;
+    flex: 1 1 auto;
     max-width: 100%;
   }
 
@@ -5447,10 +5479,12 @@ td > .picker-field {
 }
 
 /* ---------- phones ----------
- * Up to 760px the navigation is not a column beside the page: it slides in over it from the
- * menu button in the top bar, with its words, the project and the organization switchers. Every
- * rule here sits inside max-width queries, so wider screens look as they did. Controls grow to a
- * finger's size, and fields are 16px, below which iOS zooms the page when one takes the focus. */
+ * Up to 760px, or on a phone held sideways, the navigation is not a column beside the page: it
+ * slides in over it from the menu button in the top bar, with its words, the project and the
+ * organization switchers. Every rule here sits inside such queries, so other screens look as they
+ * did. The modules and src/phone.ts ask the same: change them together. The height counts only up to
+ * 1023px, for a tablet's keyboard leaves it no more either. Controls grow to a finger's size, and
+ * fields are 16px, below which iOS zooms the page when one takes the focus. */
 
 .nav-open,
 .nav-close,
@@ -5458,7 +5492,33 @@ td > .picker-field {
   display: none;
 }
 
-@media (max-width: 760px) {
+/* A row of tabs fades out where more of them are hidden, over as much as is hidden: nothing at its end. */
+@property --tabs-fade {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes tabs-fade {
+  from {
+    --tabs-fade: 40px;
+  }
+
+  to {
+    --tabs-fade: 0px;
+  }
+}
+
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  /* What lies over the page keeps it where it was. */
+  html:has(.overlay, .nav-backdrop) {
+    overflow: hidden;
+  }
+
+  .popover {
+    overscroll-behavior: contain;
+  }
+
   .shell,
   .shell-collapsed {
     grid-template-columns: minmax(0, 1fr);
@@ -5555,9 +5615,32 @@ td > .picker-field {
   }
 
   .topbar {
-    position: relative;
+    position: sticky;
+    top: 0;
+    z-index: 20;
     gap: 4px;
-    padding: 6px 10px;
+    padding: 6px 4px;
+  }
+
+  /* Whatever the page is moved to stops under the bar, not behind it. */
+  .content * {
+    scroll-margin-top: 65px;
+  }
+
+  /* The theme is switched in the account's menu. */
+  .topbar-theme {
+    display: none;
+  }
+
+  /* The avatar, as wide as the buttons beside it. */
+  .topbar > .button:last-child {
+    width: 44px;
+    padding: 0;
+  }
+
+  .bell-count {
+    top: 5px;
+    right: 3px;
   }
 
   /* The boot frame's top bar (placeholders.tsx) fits the same width. */
@@ -5568,13 +5651,19 @@ td > .picker-field {
 
   /* "Create" keeps its name for screen readers and its title; on screen it is the plus. */
   .topbar-create {
+    gap: 0;
     width: 44px;
     padding: 0;
     font-size: 0;
   }
 
+  .quick-input {
+    text-overflow: ellipsis;
+  }
+
   .quick {
     min-width: 0;
+    max-width: none;
     margin-right: 4px;
   }
 
@@ -5616,8 +5705,21 @@ td > .picker-field {
     min-height: 36px;
   }
 
+  /* Seven digits of the larger text. */
+  .input-number {
+    width: 112px;
+  }
+
   .tab {
     padding: 12px 14px;
+  }
+
+  .tabs {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--tabs-fade)), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - var(--tabs-fade)), transparent);
+    animation: tabs-fade linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: calc(100% - 40px) 100%;
   }
 
   .menu-item,
@@ -5626,15 +5728,13 @@ td > .picker-field {
   }
 
   /* A long name ends in an ellipsis, which a flex box does not draw; its gap comes back as a margin. */
-  .picker-value .with-avatar,
-  .picker-option-body .with-avatar {
+  .picker-value .with-avatar {
     display: block;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .picker-value .with-avatar > :first-child,
-  .picker-option-body .with-avatar > :first-child {
+  .picker-value .with-avatar > :first-child {
     margin-right: 7px;
     vertical-align: middle;
   }
@@ -5677,6 +5777,22 @@ td > .picker-field {
     max-width: calc(100vw - 16px);
   }
 
+  /* A list opened from a narrow field is wide enough for names, and a long one wraps. */
+  .popover:has(> .picker-panel) {
+    min-width: min(340px, calc(100vw - 16px));
+  }
+
+  .picker-option-body {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .org-deletion {
+    position: static;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
   .notifications header {
     flex-wrap: wrap;
     gap: 4px 12px;
@@ -5696,9 +5812,28 @@ td > .picker-field {
   .toast {
     max-width: none;
   }
+
+  .toast-action {
+    min-height: 44px;
+  }
+
+  .toast-close {
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    margin: -6px -10px -6px 0;
+  }
 }
 
-@media (max-width: 760px) and (prefers-reduced-motion: reduce) {
+/* The activity's three tabs, with their counts, fit the narrowest phones. */
+@media (max-width: 400px) {
+  .tab {
+    padding: 12px 5px;
+  }
+}
+
+@media (max-width: 760px) and (prefers-reduced-motion: reduce), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) and (prefers-reduced-motion: reduce) {
   .sidebar,
   .sidebar-open {
     transition: none;
@@ -5707,7 +5842,7 @@ td > .picker-field {
 
 /* Phones: lists. An issue's line, a pull request's row and a test's row wrap instead of
    squeezing the title to a few letters; search results become one card per issue. */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .pr-row {
     flex-wrap: wrap;
     row-gap: 2px;
@@ -5877,7 +6012,7 @@ td > .picker-field {
 }
 
 /* Phones: the backlog's list keeps each row's checkbox beside its issue, not on a line of its own. */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .backlog-check {
     align-self: flex-start;
     width: 20px;
@@ -5945,7 +6080,7 @@ td > .picker-field {
 }
 
 /* A notification's choice goes under its words, at their left, once the row stacks. */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .notification-row {
     align-items: flex-start;
     gap: 6px;

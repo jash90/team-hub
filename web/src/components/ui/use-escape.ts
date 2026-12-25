@@ -18,9 +18,20 @@ window.addEventListener(
   true,
 );
 
+let onOpen = (): void => undefined;
+
+/** Has the router told whenever something opens that Back is to close. */
+export function whenOpens(tell: () => void): void {
+  onOpen = tell;
+}
+
 /** Puts something on top of what is open; the result takes it away. */
 export function opens(entry: Open): () => void {
   open.push(entry);
+
+  if (entry.back) {
+    onOpen();
+  }
 
   return () => void open.splice(open.indexOf(entry), 1);
 }

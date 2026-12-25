@@ -1,6 +1,6 @@
 import { useSyncExternalStore, type AnchorHTMLAttributes, type MouseEvent } from 'react';
 
-import { closeForBack } from './components/ui/use-escape.ts';
+import { closeForBack, whenOpens } from './components/ui/use-escape.ts';
 
 /** What an entry of the browser's history keeps: its number, and how far down its page was when it was left. */
 type Step = { n: number; y?: number };
@@ -52,6 +52,16 @@ window.addEventListener('popstate', () => {
 });
 
 window.addEventListener('pagehide', markPlace);
+
+// From the page a tab starts at, Back leaves the interface without a word. Once something opens on it that
+// page gets a second entry, so that Back closes what is open there as well.
+whenOpens(() => {
+  if (at === 0) {
+    markPlace();
+    at = 1;
+    window.history.pushState({ n: at } satisfies Step, '');
+  }
+});
 
 /** Scrolls to where the page was left, once what it loads has made it long enough; the person's own move ends it. */
 function returnTo(y: number): void {
