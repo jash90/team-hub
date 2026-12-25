@@ -898,6 +898,26 @@ async fn a_task_never_runs_as_somebody_who_is_gone() {
     assert_eq!(task(&mut scene.admin, "SEC", id).await["result"]["summary"], "mine now");
 }
 
+/// One last saved in a session an identity provider let in (TEAM-220) stops while the instance has single
+/// sign-on off, as that session does, until somebody saves it with their password.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_saved_through_single_sign_on_stops_while_that_is_off() {
+    let mut scene = scene().await;
+    let id = make(&mut scene.admin.clone(), "WEB", now_task("Let in", "morning")).await;
+    let (mut ola, ola_id) = scene.admin.member("Ola Lis", "ola@example.com").await;
+    scene.app.db.write(|tx| Ok(tx.execute("UPDATE scheduled_task SET run_as = ?1, confined = 1 WHERE id = ?2", [ola_id, id])?)).unwrap();
+
+    assert_eq!(run(&mut scene, id).await, "failed");
+    assert_eq!(
+        task(&mut ola, "WEB", id).await["lastError"],
+        "Ola Lis saved this task signed in through single sign-on, which is switched off now; save the task again to run it as yourself"
+    );
+    assert_eq!(scene.probe.names(), Vec::<String>::new(), "the module was not asked");
+
+    scene.admin.patch(&format!("/api/tasks/{id}"), json!({ "config": { "say": "mine now" } })).await;
+    assert_eq!(run(&mut scene, id).await, "ok");
+}
+
 /// A task acts with the role its person has in the project's organization (TEAM-62): an owner
 /// administers every project of it, private ones too, and somebody who stops being one does not.
 #[tokio::test(flavor = "multi_thread")]

@@ -545,6 +545,8 @@ async fn what_the_provider_let_in_ends_with_it() {
     let (_, ida_id) = hub.admin.member("Ida Identity", "ida@acme.example").await;
     let mut olga = hub.olga().await;
     join_org(&hub.app, 2, mia_id);
+    hub.admin.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
+    olga.post("/api/projects", json!({ "key": "OTH", "name": "Other things" })).await;
     let own = mia.post("/api/me/tokens", json!({ "name": "her own" })).await["token"].as_str().unwrap().to_string();
     let url = hub.provider.url.clone();
 
@@ -560,7 +562,10 @@ async fn what_the_provider_let_in_ends_with_it() {
              INSERT INTO desktop_pairing (id, code, secret_hash, name, user_id, org_id, created_at, expires_at, confined)
                  VALUES ('inside', 'INSIDE', 'x', 'Laptop', {mia_id}, 1, '2026-01-01', '2999-01-01', 1), ('own', 'OWN', 'x', 'Laptop', {mia_id}, 1, '2026-01-01', '2999-01-01', 0);
              INSERT INTO runner_credential (org_id, user_id, name, runner_id, token_hash, hint, confined, created_at)
-                 VALUES (1, {mia_id}, 'Cloud', 'inside', 'inside', '', 1, '2026-01-01'), (1, {mia_id}, 'Cloud', 'own', 'own', '', 0, '2026-01-01');"
+                 VALUES (1, {mia_id}, 'Cloud', 'inside', 'inside', '', 1, '2026-01-01'), (1, {mia_id}, 'Cloud', 'own', 'own', '', 0, '2026-01-01');
+             INSERT INTO scheduled_task (project_id, kind, name, slot, run_as, created_at, confined)
+                 SELECT p.id, 'agents.prompt', o.name || c.value, 'morning', {mia_id}, '2026-01-01', c.value
+                 FROM project p JOIN organization o ON o.id = p.org_id, json_each('[0, 1]') c;"
         ));
 
         // Another client or secret at the same provider ends nothing.
@@ -583,13 +588,18 @@ async fn what_the_provider_let_in_ends_with_it() {
             assert_eq!(hub.count(&format!("SELECT count(*) FROM {table}")), kept, "{how}: {table}");
         }
 
+        // A task saved in one is switched off, and another organization's is not this provider's.
+        assert_eq!(hub.count("SELECT count(*) FROM scheduled_task"), 4);
+        assert_eq!(hub.count("SELECT count(*) FROM scheduled_task t JOIN project p ON p.id = t.project_id WHERE t.enabled = 0 AND t.confined = 1 AND p.org_id = 1"), 1, "{how}");
+        assert_eq!(hub.count("SELECT count(*) FROM scheduled_task WHERE enabled = 0"), 1, "{how}");
+
         // What Mia has by her password goes on. Ida's account, which had nothing else, is still hers: nobody
         // takes it with an invitation, and she sets a password by mail.
         script.bearer = Some(own.clone());
         script.get("/api/projects").await;
         mia.get("/api/me/orgs").await;
         assert_eq!(hub.count(&format!("SELECT count(*) FROM user WHERE id = {ida_id} AND password_hash = '!'")), 1, "{how}");
-        hub.exec("DELETE FROM oauth_grant; DELETE FROM desktop_pairing; DELETE FROM runner_credential");
+        hub.exec("DELETE FROM oauth_grant; DELETE FROM desktop_pairing; DELETE FROM runner_credential; DELETE FROM scheduled_task");
 
         let entered = hub.entered();
         hub.admin.put(SSO, entered).await;

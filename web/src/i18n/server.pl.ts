@@ -1901,6 +1901,8 @@ export const patterns: Record<string, string> = {
   // ---- the schedule ----
   '{name} has been deactivated, and the task runs with their permissions; save the task again to run it as yourself':
     'Konto „{t:name}” jest dezaktywowane, a czynność działa z jego uprawnieniami; zapisz czynność ponownie, żeby działała jako Ty',
+  '{name} saved this task signed in through single sign-on, which is switched off now; save the task again to run it as yourself':
+    'Czynność zapisano w sesji logowania jednokrotnego („{t:name}”), a to logowanie jest teraz wyłączone; zapisz czynność ponownie, żeby działała w Twoim imieniu',
   '{name} can no longer see this project, and the task runs with their permissions; save the task again to run it as yourself':
     '„{t:name}” nie ma już dostępu do tego projektu, a czynność działa z uprawnieniami tej osoby; zapisz czynność ponownie, żeby działała jako Ty',
   'The {which} time has to be written as hours and minutes, like 10:00': 'Godzinę ({t:which}) trzeba zapisać jako godziny i minuty, na przykład 10:00',

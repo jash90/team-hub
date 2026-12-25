@@ -195,8 +195,8 @@ pub fn remove(app: &App, user: &AuthUser) -> ApiResult<SsoSettings> {
 }
 
 /// Ends what the provider of `org_id` let in, as it is no longer the organization's: the sessions, and the API
-/// tokens, desktop apps, connected apps and runners' credentials made in them (`AuthUser::confined`). The
-/// identities people have there go too. An account that had nothing else stays its owner's all the same
+/// tokens, desktop apps, connected apps and runners' credentials made in them (`AuthUser::confined`). Scheduled
+/// tasks last saved in them are switched off: they are the project's. The identities people have there go too. An account that had nothing else stays its owner's all the same
 /// (`auth::NO_PASSWORD_FITS`): they set a password through a link to its address.
 pub fn end_what_it_let_in(tx: &Connection, org_id: Id) -> ApiResult<()> {
     // Unclaimed, the account would go to whoever is handed a link for its address, with the person's own
@@ -213,6 +213,7 @@ pub fn end_what_it_let_in(tx: &Connection, org_id: Id) -> ApiResult<()> {
     tx.execute("DELETE FROM desktop_pairing WHERE org_id = ?1 AND confined = 1", [org_id])?;
     tx.execute("DELETE FROM oauth_grant WHERE org_id = ?1 AND confined = 1", [org_id])?;
     tx.execute("DELETE FROM oauth_request WHERE org_id = ?1 AND confined = 1", [org_id])?;
+    tx.execute("UPDATE scheduled_task SET enabled = 0 WHERE confined = 1 AND project_id IN (SELECT id FROM project WHERE org_id = ?1)", [org_id])?;
 
     Ok(())
 }
