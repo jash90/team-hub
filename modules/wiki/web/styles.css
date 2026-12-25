@@ -861,7 +861,7 @@ span.wiki-node-fold:hover {
 }
 
 /* Phones: the page tree's rows and their fold and add buttons are finger-sized. */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .wiki-node {
     min-height: 40px;
   }

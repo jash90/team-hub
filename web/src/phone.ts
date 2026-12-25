@@ -1,13 +1,20 @@
 import { useSyncExternalStore } from 'react';
 
-function followWidth(changed: () => void): () => void {
-  const phone = window.matchMedia('(max-width: 760px)');
+/** A phone's window, upright or held sideways: the query of the phone rules in the stylesheets. */
+const PHONE = '(max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse)';
+
+function follow(changed: () => void): () => void {
+  const phone = window.matchMedia(PHONE);
   phone.addEventListener('change', changed);
 
   return () => phone.removeEventListener('change', changed);
 }
 
-/** Whether the window is a phone's: the width of the phone rules in styles.css. */
+/** For a click, which needs the answer once. */
+export function isPhone(): boolean {
+  return window.matchMedia(PHONE).matches;
+}
+
 export function usePhone(): boolean {
-  return useSyncExternalStore(followWidth, () => window.matchMedia('(max-width: 760px)').matches);
+  return useSyncExternalStore(follow, isPhone, () => false);
 }

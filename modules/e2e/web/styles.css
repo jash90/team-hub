@@ -743,7 +743,7 @@
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .e2e-test {
     grid-template-columns: minmax(0, 1fr) 34px;
   }
@@ -2633,7 +2633,7 @@
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .e2e-rrow {
     flex-wrap: wrap;
     padding-left: 14px;
@@ -3476,7 +3476,7 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
 
 /* ---------- phones: the lists on the first screen, names whole, rows as wide as the screen ---------- */
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   /* The buttons that start a job share one line; why they are held goes under them. */
   .e2e-run-tests {
     display: contents;

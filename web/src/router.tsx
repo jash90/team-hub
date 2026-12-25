@@ -1,6 +1,6 @@
 import { useSyncExternalStore, type AnchorHTMLAttributes, type MouseEvent } from 'react';
 
-import { closeForBack } from './components/ui/use-escape.ts';
+import { closeForBack, whenOpens } from './components/ui/use-escape.ts';
 
 /** What an entry of the browser's history keeps: its number, and how far down its page was when it was left. */
 type Step = { n: number; y?: number };
@@ -36,12 +36,18 @@ function notify(): void {
 window.addEventListener('popstate', () => {
   const now = step()?.n ?? 0;
   const close = closeForBack();
+  const samePage = window.location.pathname + window.location.search === path + search;
 
-  if (close && now !== at) {
+  // An entry with no number is a page the desktop app has just opened, not Back.
+  if (close && step() && now !== at) {
     window.history.go(at - now);
-  } else if (window.location.pathname + window.location.search === path + search && now === at) {
+  } else if (samePage && now === at) {
     // Back on the page Back was pressed on: only now, because closing may itself go to another page.
     close?.();
+  } else if (samePage && step() && now === 0 && at === 1) {
+    // From the second entry of the first page (below) to its first: the same page, so Back goes on.
+    at = 0;
+    window.history.back();
   } else {
     // Also an entry with no number, left by the interface from before there were any.
     places.set(at, window.scrollY);
@@ -52,6 +58,16 @@ window.addEventListener('popstate', () => {
 });
 
 window.addEventListener('pagehide', markPlace);
+
+// From the page a tab starts at, Back leaves the interface without a word. Once something opens on it that
+// page gets a second entry, so that Back closes what is open there as well.
+whenOpens(() => {
+  if (at === 0) {
+    markPlace();
+    at = 1;
+    window.history.pushState({ n: at } satisfies Step, '');
+  }
+});
 
 /** Scrolls to where the page was left, once what it loads has made it long enough; the person's own move ends it. */
 function returnTo(y: number): void {

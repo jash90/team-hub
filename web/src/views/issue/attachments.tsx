@@ -336,8 +336,6 @@ function Lightbox({ attachments, index, uploaderName, onMove, onClose }: { attac
 
   useEffect(() => {
     closeButton.current?.focus();
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
 
     function onKey(event: KeyboardEvent) {
       const { index: at, count: total, onMove: move } = latest.current;
@@ -359,10 +357,7 @@ function Lightbox({ attachments, index, uploaderName, onMove, onClose }: { attac
 
     window.addEventListener('keydown', onKey);
 
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = previous;
-    };
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   return createPortal(

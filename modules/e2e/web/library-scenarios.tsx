@@ -25,6 +25,7 @@ import { hereRunner } from '@/desktop.ts';
 import { keepDraft, keptDraft } from '@/drafts.ts';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
+import { isPhone } from '@/phone.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
 
@@ -635,7 +636,7 @@ function NewScenarioDialog({ project, onCreated, onClose }: { project: Project; 
 
 /** On a phone the scenario stands under the whole list, past the end of the screen. */
 function showScenario(): void {
-  if (window.matchMedia('(max-width: 760px)').matches) {
+  if (isPhone()) {
     requestAnimationFrame(() => document.querySelector('.e2e-composer')?.scrollIntoView({ behavior: 'smooth' }));
   }
 }
