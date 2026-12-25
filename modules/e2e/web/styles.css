@@ -3477,6 +3477,22 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
 /* ---------- phones: the lists on the first screen, names whole, rows as wide as the screen ---------- */
 
 @media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  .e2e-pick-advanced summary,
+  .e2e-brief summary {
+    padding-block: 11px;
+  }
+
+  /* The icon stays small, its area reaches as far as the marks above it leave room. */
+  .e2e-issue-test-side .e2e-sub > a {
+    position: relative;
+  }
+
+  .e2e-issue-test-side .e2e-sub > a::after {
+    content: '';
+    position: absolute;
+    inset: -5px -14px -14px;
+  }
+
   /* The buttons that start a job share one line; why they are held goes under them. */
   .e2e-run-tests {
     display: contents;
@@ -3519,6 +3535,17 @@ button.e2e-explore-step-head:hover .e2e-explore-step-title {
   /* The menu's button is taller than the line of the result it stands on. */
   .e2e-test-actions {
     margin-block: -13px;
+  }
+
+  /* A finger's height around a test's name and a small link; nothing beside them moves. */
+  .e2e-toggle {
+    margin-block: -8px;
+    padding-block: 8px;
+  }
+
+  .e2e-more {
+    margin-block: -13px;
+    padding-block: 13px;
   }
 
   /* A result's row starts at the edge of its panel, not indented under its file. */

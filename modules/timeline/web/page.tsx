@@ -52,7 +52,7 @@ function Title({ issue }: { issue: { key: string; summary: string; status: Timel
     <span className="timeline-title">
       <IssueKey issue={issue} done={issue.status.category === 'done'} />
       <button type="button" className="timeline-summary" title={issue.summary} onClick={() => openIssue(issue.key)}>
-        {issue.summary}
+        <span>{issue.summary}</span>
       </button>
     </span>
   );

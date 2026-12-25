@@ -275,7 +275,9 @@ export function RefineTable({ project, issues, epics, hasEpics, narrow, editable
               >
                 {editable && (
                   <td className="refine-check">
-                    <input type="checkbox" className="backlog-check" checked={selected.includes(issue.key)} aria-label={t('Select {key}', { key: issue.key })} onChange={() => onToggle(issue.key)} />
+                    <label className="check-target">
+                      <input type="checkbox" className="backlog-check" checked={selected.includes(issue.key)} aria-label={t('Select {key}', { key: issue.key })} onChange={() => onToggle(issue.key)} />
+                    </label>
                   </td>
                 )}
                 <td className="refine-type">
@@ -286,7 +288,7 @@ export function RefineTable({ project, issues, epics, hasEpics, narrow, editable
                 </td>
                 <td className="refine-summary">
                   <button type="button" className="refine-summary-button" title={issue.summary} onClick={() => openIssue(issue.key)}>
-                    {issue.summary}
+                    <span>{issue.summary}</span>
                   </button>
                 </td>
                 {hasEpics && (

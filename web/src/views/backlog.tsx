@@ -39,15 +39,17 @@ function SectionCheck({ keys, selected, label, onChange }: { keys: string[]; sel
   }, [picked, all]);
 
   return (
-    <input
-      ref={box}
-      type="checkbox"
-      className="backlog-check"
-      checked={all}
-      disabled={keys.length === 0}
-      aria-label={label}
-      onChange={() => onChange(all ? selected.filter((key) => !keys.includes(key)) : [...selected, ...keys.filter((key) => !selected.includes(key))])}
-    />
+    <label className="check-target">
+      <input
+        ref={box}
+        type="checkbox"
+        className="backlog-check"
+        checked={all}
+        disabled={keys.length === 0}
+        aria-label={label}
+        onChange={() => onChange(all ? selected.filter((key) => !keys.includes(key)) : [...selected, ...keys.filter((key) => !selected.includes(key))])}
+      />
+    </label>
   );
 }
 
@@ -274,7 +276,11 @@ export function BacklogView() {
           <Fragment key={issue.key}>
             {drag.lineBefore(zone, issue.key) && <div className="drop-line" />}
             <div className={['backlog-row', drag.dragging === issue.key ? 'card-dragging' : '', chosen.includes(issue.key) ? 'backlog-row-selected' : ''].join(' ')} {...drag.item(issue.key, movable(issue))}>
-              {editable && <input type="checkbox" className="backlog-check" checked={chosen.includes(issue.key)} aria-label={t('Select {key}', { key: issue.key })} onChange={() => toggle(issue.key)} />}
+              {editable && (
+                <label className="check-target">
+                  <input type="checkbox" className="backlog-check" checked={chosen.includes(issue.key)} aria-label={t('Select {key}', { key: issue.key })} onChange={() => toggle(issue.key)} />
+                </label>
+              )}
               <IssueLine issue={issue} project={project} hideEpic={panelOn && Boolean(epicChoice)} />
               {data.board && movable(issue) && (
                 <Button size="sm" onClick={() => void attempt(() => api.post(`/api/issues/${issue.key}/move`, { onBoard: zone !== 'board' })).then(() => backlog.reload())}>

@@ -93,6 +93,12 @@ body,
   height: 100%;
 }
 
+/* An iPhone held sideways would otherwise enlarge the text of wide blocks, and only of those. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -2695,7 +2701,7 @@ td > .picker-field {
   margin: 0;
 }
 
-.backlog-row .backlog-check + .issue-line {
+.backlog-row > .check-target + .issue-line {
   padding-left: 10px;
 }
 
@@ -4972,15 +4978,6 @@ td .inline-field > .input {
     white-space: normal;
   }
 
-  .pr-external {
-    padding: 12px 8px;
-  }
-
-  .pr-back {
-    min-height: 44px;
-    margin-block: -12px -5px;
-  }
-
   .pr-reply-actions > .button {
     flex: 1 1 auto;
     justify-content: center;
@@ -5001,10 +4998,6 @@ td .inline-field > .input {
   }
 
   /* The end of a path is the file's name. */
-  .pr-file-head {
-    min-height: 44px;
-  }
-
   .pr-file-path {
     white-space: normal;
     overflow-wrap: anywhere;
@@ -5028,6 +5021,15 @@ td .inline-field > .input {
 }
 
 @media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  .pr-back {
+    min-height: 44px;
+    margin-block: -12px -5px;
+  }
+
+  .pr-file-head {
+    min-height: 44px;
+  }
+
   /* Rows that stack: no heads, each row's cells one after another, a value that needs it with the
      name of its column (data-label) before it. */
   .table-stack,
@@ -5942,13 +5944,17 @@ td .inline-field > .input {
   }
 
   .refine-table .refine-summary-button {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    align-content: center;
     min-height: 40px;
     white-space: normal;
     overflow-wrap: anywhere;
+  }
+
+  /* On what is in the button: Safari does not shorten the text of a button itself. */
+  .refine-summary-button > span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
   }
 
   .refine-table td[data-cell] {
@@ -5962,7 +5968,7 @@ td .inline-field > .input {
   }
 
   .refine-table td.refine-assignee {
-    max-width: 35%;
+    max-width: max(35%, 109px);
   }
 
   .refine-table .picker-inline {
@@ -6515,12 +6521,35 @@ td .inline-field > .input {
   }
 
   .pr-row {
-    flex-wrap: wrap;
+    position: relative;
     row-gap: 2px;
   }
 
   .pr-title {
-    flex: 1 1 60%;
+    flex: 1 1 70%;
+  }
+
+  /* A row opens its pull request, branch or commit wherever it is tapped; what else is on it lies over that. */
+  .pr-row > a:not(.pr-external)::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+
+  .pr-external,
+  .pr-tags :is(a, button) {
+    position: relative;
+    z-index: 1;
+  }
+
+  .pr-external {
+    margin: -5px -14px -19px;
+    padding: 5px 14px 19px;
+  }
+
+  /* Too small and too close to the number for a finger; the pull request's page leads to GitHub. */
+  .pr-pair > .pr-github {
+    display: none;
   }
 
   /* A row opens its issue wherever it is tapped, not only at the small key: the key's link lies
@@ -6576,11 +6605,6 @@ td .inline-field > .input {
 
   .pr-title {
     white-space: normal;
-  }
-
-  /* Too small and too close to the number for a finger; the pull request's page leads to GitHub. */
-  .pr-pair > .pr-github {
-    display: none;
   }
 }
 
@@ -6695,6 +6719,11 @@ td .inline-field > .input {
     padding: 12px;
   }
 
+  /* Only the label takes the finger: a browser that looks for the nearest control skips a label whose own box is in reach and ticks the next row's. */
+  .check-target > input {
+    pointer-events: none;
+  }
+
   .check-all {
     display: inline;
     margin-left: 10px;
@@ -6731,14 +6760,13 @@ td .inline-field > .input {
 /* Phones: an issue, on its page and in the drawer. The breadcrumb keeps its line and the buttons
    go under it; the fields (status, assignee, sprint…) come right after the description instead
    of below every comment, so changing the status needs no long scroll. */
-@media (max-width: 640px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .issue-drawer {
     padding: 12px 14px 32px;
   }
 
   .issue-head {
     flex-wrap: wrap;
-    align-items: flex-start;
     row-gap: 4px;
   }
 
@@ -6863,14 +6891,31 @@ td .inline-field > .input {
 /* Phones: the backlog's list keeps each row's checkbox beside its issue, not on a line of its own. */
 @media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .backlog-check {
-    align-self: flex-start;
     width: 20px;
     height: 20px;
-    margin-top: 9px;
   }
 
-  .backlog-row .backlog-check + .issue-line {
+  /* The whole column left of the issue ticks it: over the link that covers the rest of the row. */
+  .backlog-row > .check-target {
+    position: relative;
+    z-index: 1;
+    align-self: stretch;
+    align-items: flex-start;
+    margin: 0 -10px 0 0;
+    padding: 9px 10px 0 14px;
+  }
+
+  .backlog-row .backlog-check {
+    margin: 0;
+  }
+
+  .backlog-row > .check-target + .issue-line {
     flex-basis: calc(100% - 34px);
+  }
+
+  /* The key's link covers the row; what is dragged is still the row. */
+  .backlog-row .issue-key {
+    -webkit-user-drag: none;
   }
 
   /* The bar of what to do with the chosen issues wraps rather than running off the screen. */
@@ -6947,5 +6992,85 @@ td .inline-field > .input {
   .server-version {
     align-items: center;
     row-gap: 12px;
+  }
+
+  /* What stood too low for a finger: ticks with their words, an editor's tabs, the lines that add an issue. */
+  .check {
+    min-height: 36px;
+  }
+
+  .editor-tab {
+    min-height: 40px;
+  }
+
+  .column-add {
+    min-height: 44px;
+  }
+
+  .commits summary {
+    padding-block: 11px;
+  }
+
+  /* The same without moving anything: only the area around a small control grows. */
+  .switch::after {
+    content: '';
+    position: absolute;
+    inset: -11px -5px;
+  }
+
+  .backlog-head .fold {
+    margin-block: -8px;
+    padding-block: 10px;
+  }
+
+  .refine-table :is(.refine-priority, .refine-points) .picker {
+    position: relative;
+  }
+
+  .refine-table :is(.refine-priority, .refine-points) .picker::after {
+    content: '';
+    position: absolute;
+    inset: 0 -3px;
+  }
+
+  td :is(.inline-edit, .link-button),
+  .filter-bar .link-button,
+  .task-kind-chosen .link-button {
+    margin-block: -8px;
+    padding-block: 11px;
+  }
+
+  .runner-guide > summary {
+    margin-block: -12px;
+    padding-block: 12px;
+  }
+
+  .suggest-input-toggle {
+    right: 0;
+    width: 44px;
+    height: 100%;
+  }
+
+  .suggest-input-field {
+    padding-right: 44px;
+  }
+
+  /* The faces stand side by side here, not over each other. */
+  .filter-people {
+    padding-left: 0;
+  }
+
+  .avatar-toggle {
+    margin-left: 0;
+    padding: 4px;
+  }
+
+  /* A finger's room between the boxes, and four statuses fit without sliding. */
+  .matrix th {
+    padding-inline: 4px;
+  }
+
+  .matrix td {
+    padding-block: 14px;
   }
 }
