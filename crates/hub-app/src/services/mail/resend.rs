@@ -46,12 +46,7 @@ pub(super) fn deliver(app: &App, message: &Message, idempotency_key: &str) -> Re
         return Err(Refusal::NotSetUp);
     };
     let url = format!("{}/emails", app.config.resend_url.trim_end_matches('/'));
-    let mut config = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(TIMEOUT)).user_agent("team-hub").max_redirects(0);
-
-    if url.starts_with("http://127.0.0.1") {
-        config = config.proxy(None);
-    }
-
+    let config = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(TIMEOUT)).user_agent("team-hub").max_redirects(0);
     let agent = app.config.outbound.unguarded_agent(config);
     let mut body = json!({
         "from": from,

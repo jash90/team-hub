@@ -49,6 +49,20 @@ test('a refused key, a domain that is not verified and no connection each say wh
   }
 });
 
+test('when Resend is reached through a proxy, the advice is about the proxy', () => {
+  const advice = 'TeamHub reaches Resend through the proxy named in its variable HTTPS_PROXY, HTTP_PROXY or ALL_PROXY. Check the address, the user name and the password there, and that the proxy lets connections to Resend through. Restart TeamHub after a change.';
+  // The server's words: `short_of_proxy` in outbound.rs for the first, and ureq's own.
+  assert.ok(readFileSync(new URL('../../crates/hub-app/src/outbound.rs', import.meta.url), 'utf8').includes('no connection to the proxy: '));
+
+  for (const said of ['CONNECT proxy failed: no connection to the proxy: io: Connection refused (os error 111)', 'CONNECT proxy failed: proxy server responded 407/407']) {
+    const html = note('connection', `Could not reach Resend: ${said}`);
+    assert.ok(html.includes(advice), html);
+    assert.ok(!html.includes('no firewall keeps it'), html);
+  }
+
+  assert.ok(pl[advice]);
+});
+
 test('an SMTP server’s trouble comes with what the server said and no advice about Resend', () => {
   for (const cause of ['key', 'sender', 'connection', 'encryption', 'other'] as const) {
     const html = note(cause, 'The mail server refused the sign-in: 535 5.7.8 Wrong user name or password', 'smtp');

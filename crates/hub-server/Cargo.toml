@@ -141,5 +141,9 @@ name = "company_ca"
 required-features = ["gitlab"]
 
 [[test]]
+name = "proxy"
+required-features = ["gitlab"]
+
+[[test]]
 name = "operator_limits"
 required-features = ["wiki", "confluence", "timeline", "e2e", "agents"]

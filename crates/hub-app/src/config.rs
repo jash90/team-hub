@@ -430,7 +430,8 @@ impl Config {
             outbound: match env(CA_VAR) {
                 Some(file) => outbound.trusting(Path::new(&file))?,
                 None => outbound,
-            },
+            }
+            .proxied(env)?,
         })
     }
 

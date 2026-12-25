@@ -47,6 +47,7 @@ fn main() {
 
 fn start() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
+    config.outbound.log_proxy();
 
     // Parallel computations and reads. Request work runs on Tokio's blocking threads, which may
     // wait for the writing connection; the workers of this pool never do.
