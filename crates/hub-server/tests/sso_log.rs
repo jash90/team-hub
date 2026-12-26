@@ -68,17 +68,48 @@ async fn no_secret_code_or_token_is_logged_or_answered() {
         said += &admin.get("/api/org/sso").await.to_string();
     }
 
-    admin.post("/api/org/sso/domains", json!({ "domain": "acme.example" })).await;
-    admin.refused(Method::POST, "/api/org/sso/domains/verify", Some(json!({ "domain": "acme.example" }))).await;
+    // Somebody signs in: they are turned away, asked, and let in; the cookie they get is theirs to know alone.
+    provider.state().metadata = json!({});
+    provider.state().instead.clear();
+    provider.state().signed = Signed::Rs256;
+    app.db
+        .write(|tx| {
+            Ok(tx.execute_batch(
+                "UPDATE org_sso SET enabled = 1;
+                 INSERT INTO org_domain (org_id, domain, proof_token, verified_at) VALUES (1, 'acme.example', 'p', '2026-01-01')",
+            )?)
+        })
+        .unwrap();
+    let mut cookies = Vec::new();
+
+    for landing in ["/sso?error=refused", "/sso/finish", "/"] {
+        if landing != "/sso?error=refused" {
+            admin.patch("/api/org/sso", json!({ "jit": true })).await;
+        }
+
+        let mut ada = Client::new(admin.router.clone());
+        let answer = ada.post("/api/sso/start", json!({ "email": EMAIL })).await;
+        cookies.push(ada.cookie.clone().unwrap().strip_prefix("th_sso=").unwrap().to_string());
+        assert_eq!(ada.visit(&provider.consent(answer["url"].as_str().unwrap())).await.1.as_deref(), Some(landing));
+
+        if landing == "/sso/finish" {
+            assert_eq!(ada.get("/api/sso/finish").await["email"], EMAIL, "whoever signs in reads their own address");
+            ada.post("/api/sso/finish", json!({})).await;
+        }
+    }
+
+    admin.post("/api/org/sso/domains", json!({ "domain": "dns.example" })).await;
+    admin.refused(Method::POST, "/api/org/sso/domains/verify", Some(json!({ "domain": "dns.example" }))).await;
     said += &admin.get("/api/org/audit").await.to_string();
     assert!(said.contains("org.sso_tested") && said.contains("secret.set"), "{said}");
 
     let log = String::from_utf8(written.0.lock().unwrap().clone()).unwrap();
     assert!(log.contains("a test of an organization's identity provider failed") && log.contains("an identity provider does not answer"), "{log}");
+    assert!(log.contains("a sign-in through an organization's identity provider did not work") && log.contains("no_account"), "{log}");
     let secrets = provider.state().secrets.clone();
     assert!(secrets.len() > 9, "codes, nonces, states, verifiers and tokens");
 
-    for secret in secrets.iter().map(String::as_str).chain([CLIENT_SECRET, "sso-description-4711", SUBJECT, EMAIL]) {
+    for secret in secrets.iter().chain(&cookies).map(String::as_str).chain([CLIENT_SECRET, "sso-description-4711", SUBJECT, EMAIL]) {
         assert!(!log.contains(secret), "{secret} is in the log: {log}");
         assert!(!said.contains(secret), "{secret} is in an answer: {said}");
     }

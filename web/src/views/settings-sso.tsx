@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { api } from '../api.ts';
+import type { OwnSso } from '../bindings/OwnSso.ts';
 import type { SsoDomain } from '../bindings/SsoDomain.ts';
 import type { SsoSettings as Settings } from '../bindings/SsoSettings.ts';
 import { Icon } from '../components/icon.tsx';
@@ -10,7 +11,7 @@ import { translateServer } from '../i18n/server.ts';
 import { navigate } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
 
-/** Single sign-on (TEAM-220): the organization's identity provider and its domains, which its owners set up. */
+/** Single sign-on (TEAM-220): the organization's identity provider, whom it lets in, and its domains, which its owners set up. */
 export function SsoSettings() {
   const { user } = useSession();
   const settings = useRemote(() => api.get<Settings>('/api/org/sso'), []);
@@ -29,6 +30,7 @@ export function SsoSettings() {
   return (
     <>
       <ProviderCard data={settings.data} returned={returned} onChanged={changed} />
+      {settings.data.issuer && <SwitchesCard data={settings.data} onChanged={changed} />}
       <DomainsCard domains={settings.data.domains} mayVouch={user.role === 'admin'} onChanged={changed} />
     </>
   );
@@ -68,7 +70,7 @@ function useReturned(): [string, () => void] {
 export function returnError(code: string | null): string | null {
   switch (code) {
     case 'state':
-      return t('This test was not started in this browser session, took longer than 10 minutes, or the provider was changed meanwhile. Start it again.');
+      return t('This sign-in or test was not started in this browser session, took longer than 10 minutes, or the provider was changed meanwhile. Start it again.');
     case 'organization':
       return t('This test was started in another organization. Switch back to it and start the test again.');
     case 'signed-out':
@@ -164,6 +166,57 @@ function takeFocus(element: Element | null | undefined): void {
   }
 }
 
+/** Whom the provider lets in: only the organization's own people, or also whoever comes from there. */
+export function SwitchesCard({ data, onChanged }: { data: Settings; onChanged: (data: Settings) => void }) {
+  const { waits, act, home } = useActions();
+  const works = data.testedAt !== null && data.problem === null;
+  const set = (switches: Partial<Pick<Settings, 'enabled' | 'jit'>>) => act(async () => onChanged(await api.patch<Settings>('/api/org/sso', switches)), t('Saved'));
+
+  return (
+    <SettingsCard
+      title={t('Who signs in this way')}
+      lead={t('Passwords keep working beside it. Taking somebody’s access away at the provider does not end their API tokens and connected apps in TeamHub: remove them from the organization too.')}
+    >
+      <div className="form" ref={home} tabIndex={-1}>
+        {!data.enabled && !works && <p className="note">{t('Test the sign-in first: people can use it once a test has gone through.')}</p>}
+        {!data.domains.some((domain) => domain.verifiedAt) && <p className="note">{t('Nobody can use it before a domain is proven below: people find the sign-in by the domain of their address.')}</p>}
+        <Switch
+          name="enabled"
+          label={t('People of this organization may sign in with their company account')}
+          hint={t('Whoever has a password here and never confirmed their address connects the company account in their profile first. Switched off, nobody signs in this way any more; whoever is signed in stays so for up to a day. Removing the provider ends that at once.')}
+          checked={data.enabled}
+          disabled={!data.enabled && !works}
+          waits={waits}
+          onChange={(enabled) => set({ enabled })}
+        />
+        <Switch
+          name="jit"
+          label={t('Whoever the provider lets in may join as a member, without an invitation')}
+          hint={t('For addresses in a proven domain. They get an account if they have none, also while registration is closed here. Somebody you removed comes back only by invitation.')}
+          checked={data.jit}
+          disabled={!data.enabled}
+          waits={waits}
+          onChange={(jit) => set({ jit })}
+        />
+      </div>
+    </SettingsCard>
+  );
+}
+
+function Switch({ name, label, hint, checked, disabled, waits, onChange }: { name: string; label: string; hint: string; checked: boolean; disabled: boolean; waits: true | undefined; onChange: (on: boolean) => void }) {
+  return (
+    <div className="field">
+      <label className="check">
+        <input type="checkbox" checked={checked} disabled={disabled} aria-disabled={waits} aria-describedby={`sso-${name}`} onChange={(event) => onChange(event.target.checked)} />
+        <span>{label}</span>
+      </label>
+      <span className="field-hint" id={`sso-${name}`}>
+        {hint}
+      </span>
+    </div>
+  );
+}
+
 /** All that goes with a provider that is no longer the organization's. */
 export function WhatEnds({ issuer }: { issuer: string }) {
   return (
@@ -224,10 +277,6 @@ export function ProviderCard({ data, returned, onChanged }: { data: Settings; re
       lead={t('The service your company’s people sign in with, over OpenID Connect. Make an application for TeamHub there, enter it here, then test it: you sign in at the provider and come back here.')}
     >
       <div className="form" ref={home} tabIndex={-1}>
-        <p className="note">
-          <Icon name="info" />
-          <span>{t('Nobody can sign in this way yet. For now the provider can only be entered and tested.')}</span>
-        </p>
         <ReturnNote returned={returned} data={data} />
         {issuer && (
           <div className="sso-entry">
@@ -339,7 +388,7 @@ export function DomainsCard({ domains, mayVouch, onChanged }: { domains: SsoDoma
                 onClick={() =>
                   act(async () => onChanged(await api.del<Settings>(`/api/org/sso/domains/${encodeURIComponent(name)}`)), t('Domain removed'), {
                     title: t('Remove the domain {domain}?', { domain: name }),
-                    body: t('It is no longer proven, and another organization on this server may prove it. Added again, it needs a new TXT record.'),
+                    body: t('Nobody signs in with an address in it through the provider any more, and another organization on this server may prove it. Added again, it needs a new TXT record.'),
                     confirm: t('Remove'),
                     danger: true,
                   })
@@ -360,6 +409,121 @@ export function DomainsCard({ domains, mayVouch, onChanged }: { domains: SsoDoma
             </Button>
           </div>
         </form>
+      </div>
+      {dialog}
+    </SettingsCard>
+  );
+}
+
+/** What the server's code for connecting one's company account means, as `returnError`. */
+export function connectError(code: string | null): string | null {
+  switch (code) {
+    case 'state':
+      return t('This was not started in this browser session, took longer than 10 minutes, or the provider was changed meanwhile. Connect it again.');
+    case 'organization':
+      return t('This was started in another organization. Switch back to it and connect the account there.');
+    case 'declined':
+      return t('Your company’s page did not let you in, or you cancelled the sign-in. Nothing was connected.');
+    case 'provider':
+      return t('Your company’s sign-in does not work right now. Nothing was connected; try again in a while, or tell an owner.');
+    case 'foreign':
+      return t('The account you signed in with there is not your company’s. Nothing was connected; sign in there with the company account.');
+    case 'taken':
+      return t('That company account is connected to another TeamHub account, or yours has one already. Nothing was connected.');
+    case 'signed-out':
+      return t('You were not signed in to TeamHub when the provider sent you back. Connect the account again.');
+    case 'failed':
+      return t('The company account could not be connected. Try again.');
+    default:
+      return null;
+  }
+}
+
+/** The person's own company account, in their profile: connected with their password, so that they sign in with either. */
+export function CompanyAccountCard() {
+  const own = useRemote(() => api.get<OwnSso>('/api/me/sso'), []);
+  const [returned, forget] = useReturned();
+
+  return (
+    <CompanyAccount
+      own={own.data}
+      returned={returned}
+      onChanged={async () => {
+        forget();
+        await own.reload();
+      }}
+    />
+  );
+}
+
+export function CompanyAccount({ own, returned, onChanged }: { own: OwnSso | undefined; returned: string; onChanged: () => Promise<unknown> }) {
+  const [password, setPassword] = useState('');
+  const { waits, act, home, dialog } = useActions();
+  const outcome = new URLSearchParams(returned).get('sso');
+  const error = connectError(outcome);
+
+  if (!own?.issuer) {
+    // Also in an organization that has no such sign-in, where somebody may have come back to.
+    return error && <ErrorNote message={error} />;
+  }
+
+  function connect(event: FormEvent): void {
+    event.preventDefault();
+    act(async () => {
+      window.location.assign((await api.post<{ url: string }>('/api/me/sso', { currentPassword: password })).url);
+    });
+  }
+
+  function disconnect(): void {
+    act(
+      async () => {
+        await api.del('/api/me/sso');
+        await onChanged();
+      },
+      t('Company account disconnected'),
+      {
+        title: t('Disconnect your company account?'),
+        body: (
+          <>
+            <p>{t('What you made while signed in with it ends at once: those sessions, API tokens, paired desktop apps, connected apps, runner credentials and queued runs. Scheduled tasks saved then are switched off.')}</p>
+            <p>{t('Your password works as before. Signing in with the company account again may connect it again.')}</p>
+          </>
+        ),
+        confirm: t('Disconnect'),
+        danger: true,
+      },
+    );
+  }
+
+  return (
+    <SettingsCard title={t('Company account')} lead={t('Your organization’s people sign in at {issuer}. Connected to your account here, it lets you into this organization beside your password.', { issuer: own.issuer })}>
+      <div className="form" ref={home} tabIndex={-1}>
+        {error && <ErrorNote message={error} />}
+        {outcome === 'connected' && own.connectedAt && (
+          <div className="note" role="status">
+            <Icon name="info" />
+            <span>{t('Your company account is connected.')}</span>
+          </div>
+        )}
+        {own.connectedAt ? (
+          <div className="inline-form">
+            <span>{t('Connected {when}.', { when: timeAgo(own.connectedAt) })}</span>
+            <Button variant="danger" aria-disabled={waits} onClick={disconnect}>
+              {t('Disconnect')}
+            </Button>
+          </div>
+        ) : (
+          <form className="form" onSubmit={connect}>
+            <Field label={t('Current password')} hint={t('You go on to your company’s page, sign in there and come back here.')}>
+              <input className="input" type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
+            </Field>
+            <div>
+              <Button type="submit" aria-disabled={waits}>
+                {t('Connect')}
+              </Button>
+            </div>
+          </form>
+        )}
       </div>
       {dialog}
     </SettingsCard>

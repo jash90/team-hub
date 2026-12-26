@@ -280,6 +280,8 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
          INSERT INTO org_domain (org_id, domain, proof_token) VALUES (1, 'acme.example', 'domain-proof-4711');
          INSERT INTO sso_state (state_hash, org_id, user_id, session_hash, nonce, verifier, created_at)
              VALUES ('sso-state-4711', 1, 1, 'sso-session-4711', 'sso-nonce-4711', 'sso-verifier-4711', '2026-01-01');
+         INSERT INTO sso_sign_in (state_hash, browser_hash, org_id, nonce, verifier, subject, email, name, created_at)
+             VALUES ('sign-in-state-4711', 'sign-in-browser-4711', 1, 'sign-in-nonce-4711', 'sign-in-verifier-4711', 'sign-in-subject-4711', 'waiting-4711@acme.example', 'Waiting', '2026-01-01');
          INSERT INTO signup_join_code (user_id, code, created_at) VALUES (1, 'signup-join-code-4711', '2026-01-01');",
     );
 
@@ -309,6 +311,12 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
         "sso-session-4711",
         "sso-nonce-4711",
         "sso-verifier-4711",
+        "sign-in-state-4711",
+        "sign-in-browser-4711",
+        "sign-in-nonce-4711",
+        "sign-in-verifier-4711",
+        "sign-in-subject-4711",
+        "waiting-4711@acme.example",
         "$argon2",
     ]
     .iter()
@@ -347,7 +355,7 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
 
     // The tables that hold only such things are left out, and say why.
     let manifest: Value = serde_json::from_slice(&entries["manifest.json"]).unwrap();
-    for left in ["session", "api_token", "org_secret", "secret", "password_link", "address_link", "signup_join_code", "desktop_pairing", "atlassian_oauth_state", "gh_oauth_state", "sso_state"] {
+    for left in ["session", "api_token", "org_secret", "secret", "password_link", "address_link", "signup_join_code", "desktop_pairing", "atlassian_oauth_state", "gh_oauth_state", "sso_state", "sso_sign_in"] {
         assert!(manifest["leftOut"][left].is_string(), "{left} is left out: {manifest}");
         assert!(!entries.contains_key(&format!("data/{left}.json")), "{left}");
     }

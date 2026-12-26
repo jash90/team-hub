@@ -12,7 +12,7 @@ use hub_app::client::ClientIp;
 use hub_app::services::orgs::{self, OrgRole, FIRST_ORG};
 use hub_app::services::signup::{self, Registered, Registration};
 use hub_app::services::users::NewUser;
-use hub_app::services::{invitations, joining, limits, mail, notifications, projects, storage, users};
+use hub_app::services::{invitations, joining, limits, mail, notifications, projects, sso, storage, users};
 use hub_app::{seed, Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::{ApiToken, Bootstrap, DemoLanguage, Id, Legal, Lobby, Role, User};
 use serde::Deserialize;
@@ -85,9 +85,10 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 unread_notifications: signed_in.map(|user| notifications::unread_count(connection, user)).transpose()?.unwrap_or(0),
                 org: signed_in.map(|user| orgs::organization(connection, user.org)).transpose()?,
                 orgs: signed_in.map(|user| orgs::memberships(connection, user)).transpose()?.unwrap_or_default(),
+                // Before `lobby` goes: a newcomer is signed in too.
+                sso: (if signed_in.is_some() { app.config.sso } else { lobby.is_none() && !setup_required && sso::offered(app, connection)? }).then_some(true),
                 lobby,
                 new_org_quota_bytes: member_founds.then(|| storage::default_quota(connection, &app.config)).transpose()?,
-                sso: signed_in.filter(|_| app.config.sso).map(|_| true),
                 user,
             })
         })

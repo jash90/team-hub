@@ -1256,8 +1256,8 @@ pub struct Bootstrap {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub new_org_quota_bytes: Option<i64>,
-    /// The instance has single sign-on on (TEAM-220), so its owners' settings have a page for it. Absent
-    /// while it is off, when signed out, and from an older server.
+    /// Single sign-on (TEAM-220). Signed in: the instance has it on, so the settings have its pages. Signed out:
+    /// some organization's people can sign in that way. Absent otherwise, and from an older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sso: Option<bool>,
@@ -1424,7 +1424,35 @@ pub struct SsoSettings {
     pub tested_at: Option<String>,
     /// What went wrong with the last test, if it failed.
     pub problem: Option<String>,
+    /// The organization's people may sign in there.
+    pub enabled: bool,
+    /// Whoever the provider lets in with an address in a proven domain gets an account and joins as a member.
+    pub jit: bool,
     pub domains: Vec<SsoDomain>,
+}
+
+/// The caller's own sign-in at the provider of the organization they act in (TEAM-220).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OwnSso {
+    /// The provider; none when there is nothing to connect: the organization has none its people sign in with, or
+    /// the caller administers the instance and signs in with a password.
+    pub issuer: Option<String>,
+    /// Since when it is connected to their account.
+    pub connected_at: Option<String>,
+}
+
+/// What somebody an organization's identity provider let in still has to say yes to (TEAM-220).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SsoFinish {
+    pub organization: String,
+    /// The address of the account they join with, or the one the provider gave when there is none yet.
+    pub email: String,
+    /// The account is new or nobody's yet, and the instance has terms.
+    pub asks_terms: bool,
 }
 
 string_enum!(
@@ -1443,8 +1471,8 @@ string_enum!(
         /// switched for the instance is.
         StorageDefaultsChanged => "storage.defaults_changed",
         OrgExported => "org.exported",
-        /// An owner entered or changed the organization's identity provider, removed it, or signed in there to
-        /// test it (TEAM-220). Its client secret is a key like any other: `SecretSet` and the rest.
+        /// An owner entered or changed the organization's identity provider or whom it lets in, removed it, or
+        /// signed in there to test it (TEAM-220). Its client secret is a key like any other: `SecretSet` and the rest.
         OrgSsoChanged => "org.sso_changed",
         OrgSsoRemoved => "org.sso_removed",
         OrgSsoTested => "org.sso_tested",
@@ -1467,6 +1495,12 @@ string_enum!(
         /// log of every organization they are one of the people of, without the reason.
         MemberSuspended => "member.suspended",
         MemberRestored => "member.restored",
+        /// Somebody joined because the organization's identity provider let them in (TEAM-220).
+        MemberJoinedSso => "member.joined_sso",
+        /// The person's sign-in at the organization's identity provider was connected to their account, or they
+        /// disconnected it.
+        MemberSsoConnected => "member.sso_connected",
+        MemberSsoDisconnected => "member.sso_disconnected",
         MemberPasswordLinkSent => "member.password_link_sent",
         MemberPasswordLinkWithdrawn => "member.password_link_withdrawn",
         InvitationSent => "invitation.sent",

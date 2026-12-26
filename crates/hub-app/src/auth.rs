@@ -35,6 +35,9 @@ pub const ORG_CHANGED: &str = "org_changed";
 pub const NO_ORGANIZATION: &str = "no_organization";
 pub const TOKEN_PREFIX: &str = "th_";
 const SESSION_DAYS: i64 = 30;
+/// How long a session an identity provider let in lasts (TEAM-220): whoever lost their access there is out here a
+/// day later at the latest.
+const CONFINED_HOURS: i64 = 24;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuthUser {
@@ -288,9 +291,12 @@ pub fn check_password(password: &str) -> ApiResult<()> {
 }
 
 /// In the place of a password's hash, it fits no password (`verify_password`). It keeps an account its
-/// owner's, who sets a password through a link to its address, once the organization whose identity
-/// provider they signed in with is deleted (`services::org_deletion`).
-pub const NO_PASSWORD_FITS: &str = "!";
+/// owner's, who sets a password through a link to its address, once the identity provider of `org_id`,
+/// the only way they signed in, is gone (`sso::end_what_it_let_in`). It names the organization: a provider
+/// that one enters later may let them in again by their address, nobody else's may (`sso::sign_in`).
+pub fn no_password_fits(org_id: Id) -> String {
+    format!("!{org_id}")
+}
 
 pub fn hash_password(password: &str) -> ApiResult<String> {
     check_password(password)?;
@@ -385,7 +391,7 @@ pub fn create_session(connection: &Connection, user_id: Id) -> ApiResult<Session
     }
 
     if membership::is_newcomer(connection, user_id)? {
-        return insert_session(connection, user_id, None);
+        return insert_session(connection, user_id, None, false);
     }
 
     Err(ApiError::forbidden("You are not a member of any organization"))
@@ -394,17 +400,24 @@ pub fn create_session(connection: &Connection, user_id: Id) -> ApiResult<Session
 /// A new session of `user_id` acting in `org_id`, which they are an active member of: the one
 /// whose invitation they have just accepted.
 pub fn create_session_in(connection: &Connection, user_id: Id, org_id: Id) -> ApiResult<Session> {
-    insert_session(connection, user_id, Some(org_id))
+    insert_session(connection, user_id, Some(org_id), false)
 }
 
-fn insert_session(connection: &Connection, user_id: Id, org_id: Option<Id>) -> ApiResult<Session> {
+/// Signs in somebody the identity provider of `org_id` let in: a session that acts there alone
+/// (`AuthUser::confined`).
+pub(crate) fn create_confined_session(connection: &Connection, user_id: Id, org_id: Id) -> ApiResult<Session> {
+    insert_session(connection, user_id, Some(org_id), true)
+}
+
+fn insert_session(connection: &Connection, user_id: Id, org_id: Option<Id>, confined: bool) -> ApiResult<Session> {
     let session = Session { token: random_token()?, csrf: random_token()? };
-    let expires = (Utc::now() + ChronoDuration::days(SESSION_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
+    let lasts = if confined { ChronoDuration::hours(CONFINED_HOURS) } else { ChronoDuration::days(SESSION_DAYS) };
+    let expires = (Utc::now() + lasts).to_rfc3339_opts(SecondsFormat::Millis, true);
 
     connection.execute("DELETE FROM session WHERE expires_at < ?1", [now_iso()])?;
     connection.execute(
-        "INSERT INTO session (id, user_id, csrf, created_at, expires_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        (digest(&session.token), user_id, &session.csrf, now_iso(), expires, org_id),
+        "INSERT INTO session (id, user_id, csrf, created_at, expires_at, org_id, sso_org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        (digest(&session.token), user_id, &session.csrf, now_iso(), expires, org_id, org_id.filter(|_| confined)),
     )?;
 
     Ok(session)

@@ -26,6 +26,7 @@ use sha2::{Digest, Sha256};
 use url::{form_urlencoded, Host, Url};
 
 use crate::app::App;
+use crate::auth::random_token;
 use crate::client::Limiter;
 use crate::error::{ApiError, ApiResult};
 use crate::outbound::{self, INTERNAL_ADDRESS};
@@ -255,6 +256,12 @@ pub struct Trip {
     pub verifier: String,
 }
 
+impl Trip {
+    pub fn new() -> ApiResult<Self> {
+        Ok(Self { state: random_token()?, nonce: random_token()?, verifier: random_token()? })
+    }
+}
+
 /// Where the person's browser goes to sign in at the provider.
 pub fn sign_in_url(metadata: &Metadata, provider: &Provider, callback: &str, trip: &Trip) -> Result<String, Problem> {
     let mut url = address(&metadata.authorization_endpoint).ok_or(Problem::Settings)?;
@@ -275,6 +282,9 @@ pub fn sign_in_url(metadata: &Metadata, provider: &Provider, callback: &str, tri
 
 /// Who the provider says the person is, out of an ID token that passed every check.
 pub struct Identity {
+    /// The provider's own name for the account, which stays when the address changes.
+    pub subject: String,
+    pub name: Option<String>,
     pub email: Option<String>,
     /// False only when the provider says so: Entra, for one, does not say.
     pub email_verified: bool,
@@ -345,6 +355,7 @@ struct Claims {
     sub: String,
     iat: f64,
     nonce: String,
+    name: Option<Value>,
     email: Option<String>,
     email_verified: Option<Value>,
     hd: Option<String>,
@@ -382,11 +393,13 @@ fn check(app: &App, org_id: Id, provider: &Provider, metadata: &Metadata, nonce:
     let several = claims.aud.as_array().is_some_and(|audiences| audiences.len() > 1);
     let for_us = claims.azp.map_or(!several, |client| client == provider.client_id);
 
-    if claims.iss != provider.issuer || claims.nonce != nonce || claims.sub.is_empty() || !for_us {
+    if claims.iss != provider.issuer || claims.nonce != nonce || !(1..=255).contains(&claims.sub.len()) || !for_us {
         return Err(Problem::Token);
     }
 
     Ok(Identity {
+        subject: claims.sub,
+        name: claims.name.as_ref().and_then(Value::as_str).map(String::from),
         email: claims.email.filter(|email| !email.trim().is_empty()),
         email_verified: claims.email_verified.is_none_or(|verified| verified == true || verified == "true"),
         hosted_domain: claims.hd,

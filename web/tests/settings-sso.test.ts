@@ -10,7 +10,7 @@ import { render } from './render.ts';
 // window of `render.ts` what they reach for.
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
-const { DomainsCard, ProviderCard, ReturnNote, WhatEnds, returnError } = await import('../src/views/settings-sso.tsx');
+const { CompanyAccount, DomainsCard, ProviderCard, ReturnNote, SwitchesCard, WhatEnds, connectError, returnError } = await import('../src/views/settings-sso.tsx');
 const { SettingsView } = await import('../src/views/settings.tsx');
 const { SessionProvider } = await import('../src/session.tsx');
 const { pl } = await import('../src/i18n/pl.ts');
@@ -19,7 +19,7 @@ type Settings = Parameters<typeof ProviderCard>[0]['data'];
 
 const source = readFileSync(new URL('../src/views/settings-sso.tsx', import.meta.url), 'utf8');
 const nothing = () => undefined;
-const none: Settings = { callbackUrl: 'https://hub.example/api/sso/callback', issuer: null, clientId: null, clientSecretHint: null, testedAt: null, problem: null, domains: [] };
+const none: Settings = { callbackUrl: 'https://hub.example/api/sso/callback', issuer: null, clientId: null, clientSecretHint: null, testedAt: null, problem: null, enabled: false, jit: false, domains: [] };
 const entered: Settings = { ...none, issuer: 'https://login.acme.example', clientId: 'team-hub', clientSecretHint: '…711+' };
 const tested: Settings = { ...entered, testedAt: '2026-01-01T00:00:00.000Z' };
 const failed: Settings = { ...tested, problem: 'The identity provider gives no email address; add the email claim to the ID token there' };
@@ -61,7 +61,6 @@ test('before a provider is entered there is nothing to test or to remove, and th
   const html = provider(none);
 
   assert.match(html, /https:\/\/hub\.example\/api\/sso\/callback/);
-  assert.match(html, /Nobody can sign in this way yet/);
   assert.match(html, /<input[^>]*type="password"[^>]*required=""/);
   assert.doesNotMatch(html, /Test the sign-in|Remove the provider/);
 });
@@ -76,6 +75,57 @@ test('a provider says whether its last test went through, and its secret stays u
   assert.match(html, /the last test failed/);
   assert.match(html, /role="alert"[^]*gives no email address/);
   assert.match(html, /A test last went through/);
+});
+
+test('people sign in this way once a test went through, and whoever comes from the provider joins only then', () => {
+  const proven = [{ domain: 'acme.example', record: 'r', verifiedAt: '2026-01-01T00:00:00.000Z' }];
+  const switches = (data: Settings) => {
+    const html = render(h(SwitchesCard, { data, onChanged: nothing }));
+
+    return { html, boxes: [...html.matchAll(/<input type="checkbox"[^>]*>/g)].map(([box]) => ({ on: box.includes('checked=""'), locked: /\bdisabled=""/.test(box) })) };
+  };
+  const [off, on] = [{ on: false, locked: false }, { on: true, locked: false }];
+  const locked = { on: false, locked: true };
+
+  for (const data of [entered, failed]) {
+    assert.deepEqual(switches({ ...data, domains: proven }).boxes, [locked, locked]);
+    assert.match(switches({ ...data, domains: proven }).html, /Test the sign-in first/);
+  }
+
+  assert.deepEqual(switches({ ...tested, domains: proven }).boxes, [off, locked]);
+  assert.doesNotMatch(switches({ ...tested, domains: proven }).html, /class="note"/);
+  assert.deepEqual(switches({ ...tested, enabled: true, jit: true }).boxes, [on, on]);
+  assert.match(switches({ ...tested, enabled: true }).html, /before a domain is proven/);
+  // A test that failed later does not keep an owner from switching it off.
+  assert.deepEqual(switches({ ...failed, enabled: true }).boxes, [on, off]);
+  // Taking access away at the provider is not enough, and switching it off ends no session.
+  assert.match(switches(tested).html, /does not end their API tokens and connected apps in TeamHub: remove them from the organization too/);
+  assert.match(switches(tested).html, /whoever is signed in stays so for up to a day/);
+});
+
+test('a person connects their company account with their password, and may disconnect it', () => {
+  const issuer = 'https://login.acme.example';
+  const card = (own: Parameters<typeof CompanyAccount>[0]['own'], returned = '') => render(h(CompanyAccount, { own, returned, onChanged: async () => undefined }));
+  const waiting = card({ issuer, connectedAt: null });
+  assert.match(waiting, /<input[^>]*type="password"[^>]*required=""/);
+  assert.doesNotMatch(waiting, /Disconnect/);
+  const connected = card({ issuer, connectedAt: '2026-01-01T00:00:00.000Z' }, '?sso=connected');
+  assert.match(connected, /role="status"[^]*Your company account is connected\.[^]*Disconnect/);
+  assert.doesNotMatch(connected, /type="password"/);
+
+  // Nothing to connect, nothing of it; still, whoever comes back reads what came of it.
+  assert.equal(card({ issuer: null, connectedAt: null }), '');
+  assert.equal(card(undefined), '');
+  assert.match(card({ issuer: null, connectedAt: null }, '?sso=organization'), /started in another organization/);
+  assert.match(card({ issuer, connectedAt: null }, '?sso=taken'), /role="alert"[^]*connected to another TeamHub account/);
+  // The address neither says that it is connected nor chooses the words.
+  assert.equal(card({ issuer, connectedAt: null }, '?sso=connected'), waiting);
+  assert.equal(card({ issuer, connectedAt: null }, '?sso=Call%20us'), waiting);
+});
+
+test('the profile has the card only while the server has it on', () => {
+  const profile = readFileSync(new URL('../src/views/settings.tsx', import.meta.url), 'utf8');
+  assert.match(profile, /\{boot\.sso && <CompanyAccountCard \/>\}/);
 });
 
 test('the return from the provider is said in words of the page', () => {
@@ -101,6 +151,10 @@ test('every code the server sends back has words', () => {
   assert.equal(codes.length, 4);
   assert.deepEqual(codes.filter((code) => returnError(code) === null), []);
   assert.deepEqual([...server.matchAll(/=> "sso=([a-z-]+)"/g)].map((match) => match[1]), ['tested', 'problem']);
+
+  const connecting = [...(server.split('fn connected(')[1]?.split('\n}')[0] ?? '').matchAll(/=> "([a-z-]+)"/g)].map((match) => match[1] ?? '');
+  assert.equal(connecting.length, 9);
+  assert.deepEqual(connecting.filter((code) => connectError(code) === null), ['connected']);
 });
 
 test('the question before a provider goes names all that ends with it, and what stays', () => {

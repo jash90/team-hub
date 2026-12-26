@@ -732,8 +732,8 @@ export const pl: Record<string, string> = {
     'Gdy poczta będzie skonfigurowana, konto z nigdy niepotwierdzonym adresem musi go potwierdzić, zanim założy organizację albo poprosi o dołączenie. Właściciele organizacji założonej przez kogoś, kto się zarejestrował, dodają wtedy osoby tylko przez zaproszenie, bez wpisywania hasła.',
   // ---- single sign-on: an organization's identity provider and its domains (TEAM-220) ----
   'Single sign-on': 'Logowanie jednokrotne',
-  'This test was not started in this browser session, took longer than 10 minutes, or the provider was changed meanwhile. Start it again.':
-    'Tego testu nie rozpoczęto w tej sesji przeglądarki, trwał dłużej niż 10 minut albo w tym czasie zmieniono dostawcę. Rozpocznij go od nowa.',
+  'This sign-in or test was not started in this browser session, took longer than 10 minutes, or the provider was changed meanwhile. Start it again.':
+    'Tego logowania lub testu nie rozpoczęto w tej sesji przeglądarki, trwało to dłużej niż 10 minut albo w tym czasie zmieniono dostawcę. Rozpocznij od nowa.',
   'This test was started in another organization. Switch back to it and start the test again.':
     'Ten test rozpoczęto w innej organizacji. Przełącz się z powrotem na nią i rozpocznij test od nowa.',
   'You were not signed in to TeamHub when the provider sent you back. Start the test again.':
@@ -757,7 +757,68 @@ export const pl: Record<string, string> = {
   'Identity provider': 'Dostawca tożsamości',
   'The service your company’s people sign in with, over OpenID Connect. Make an application for TeamHub there, enter it here, then test it: you sign in at the provider and come back here.':
     'Usługa, przez którą logują się ludzie z Twojej firmy (OpenID Connect). Utwórz w niej aplikację dla TeamHub, wpisz jej dane tutaj i zrób test: zalogujesz się u dostawcy i wrócisz na tę stronę.',
-  'Nobody can sign in this way yet. For now the provider can only be entered and tested.': 'Nikt jeszcze nie może się tak logować. Na razie dostawcę można tylko podać i przetestować.',
+  'Who signs in this way': 'Kto loguje się w ten sposób',
+  'Passwords keep working beside it. Taking somebody’s access away at the provider does not end their API tokens and connected apps in TeamHub: remove them from the organization too.':
+    'Obok tego nadal działają hasła. Odebranie komuś dostępu u dostawcy nie kończy jego tokenów API ani połączonych aplikacji w TeamHub: usuń tę osobę także z organizacji.',
+  'Test the sign-in first: people can use it once a test has gone through.': 'Najpierw przetestuj logowanie: będzie można z niego korzystać po udanym teście.',
+  'Nobody can use it before a domain is proven below: people find the sign-in by the domain of their address.':
+    'Nikt z tego nie skorzysta, dopóki poniżej nie ma potwierdzonej domeny: logowanie znajduje się po domenie adresu e-mail.',
+  'People of this organization may sign in with their company account': 'Osoby z tej organizacji mogą się logować kontem firmowym',
+  'Whoever has a password here and never confirmed their address connects the company account in their profile first. Switched off, nobody signs in this way any more; whoever is signed in stays so for up to a day. Removing the provider ends that at once.':
+    'Kto ma tu hasło i nigdy nie potwierdził swojego adresu, najpierw łączy konto firmowe w swoim profilu. Po wyłączeniu nikt już się tak nie zaloguje, a kto jest zalogowany, pozostanie zalogowany najwyżej przez dobę. Usunięcie dostawcy kończy to od razu.',
+  'Whoever the provider lets in may join as a member, without an invitation': 'Każdy, kogo wpuści dostawca, może dołączyć jako członek, bez zaproszenia',
+  'For addresses in a proven domain. They get an account if they have none, also while registration is closed here. Somebody you removed comes back only by invitation.':
+    'Dotyczy adresów w potwierdzonej domenie. Kto nie ma konta, dostanie je, także gdy rejestracja jest tu zamknięta. Kogo usunięto z organizacji, wraca tylko przez zaproszenie.',
+  'This was not started in this browser session, took longer than 10 minutes, or the provider was changed meanwhile. Connect it again.':
+    'Nie rozpoczęto tego w tej sesji przeglądarki, trwało to dłużej niż 10 minut albo w tym czasie zmieniono dostawcę. Połącz konto jeszcze raz.',
+  'This was started in another organization. Switch back to it and connect the account there.': 'Rozpoczęto to w innej organizacji. Przełącz się na nią z powrotem i połącz konto tam.',
+  'Your company’s page did not let you in, or you cancelled the sign-in. Nothing was connected.': 'Strona Twojej firmy nie wpuściła Cię albo logowanie anulowano. Nic nie połączono.',
+  'Your company’s sign-in does not work right now. Nothing was connected; try again in a while, or tell an owner.':
+    'Logowanie Twojej firmy teraz nie działa. Nic nie połączono; spróbuj ponownie za jakiś czas albo daj znać właścicielowi organizacji.',
+  'The account you signed in with there is not your company’s. Nothing was connected; sign in there with the company account.':
+    'Konto, którym się tam zalogowano, nie należy do Twojej firmy. Nic nie połączono; zaloguj się tam kontem firmowym.',
+  'That company account is connected to another TeamHub account, or yours has one already. Nothing was connected.':
+    'To konto firmowe jest połączone z innym kontem w TeamHub albo Twoje konto ma już połączone inne. Nic nie połączono.',
+  'You were not signed in to TeamHub when the provider sent you back. Connect the account again.': 'Po powrocie od dostawcy nie było już Twojej sesji w TeamHub. Połącz konto jeszcze raz.',
+  'The company account could not be connected. Try again.': 'Nie udało się połączyć konta firmowego. Spróbuj ponownie.',
+  'Company account': 'Konto firmowe',
+  'Your organization’s people sign in at {issuer}. Connected to your account here, it lets you into this organization beside your password.':
+    'Osoby z Twojej organizacji logują się przez {issuer}. Po połączeniu z Twoim kontem tutaj wejdziesz do tej organizacji także w ten sposób, nie tylko hasłem.',
+  'Your company account is connected.': 'Twoje konto firmowe jest połączone.',
+  'Connected {when}.': 'Połączono {when}.',
+  'You go on to your company’s page, sign in there and come back here.': 'Przejdziesz na stronę swojej firmy, zalogujesz się tam i wrócisz tutaj.',
+  'Company account disconnected': 'Odłączono konto firmowe',
+  'Disconnect your company account?': 'Odłączyć konto firmowe?',
+  'What you made while signed in with it ends at once: those sessions, API tokens, paired desktop apps, connected apps, runner credentials and queued runs. Scheduled tasks saved then are switched off.':
+    'Od razu kończy się wszystko, co powstało po zalogowaniu tym kontem: te sesje, tokeny API, sparowane aplikacje desktopowe, połączone aplikacje, tokeny runnerów i zadania w kolejce. Zapisane wtedy zadania z harmonogramu zostaną wyłączone.',
+  'Your password works as before. Signing in with the company account again may connect it again.':
+    'Hasło działa jak dotąd. Ponowne zalogowanie kontem firmowym może je znowu połączyć.',
+  // ---- signing in through one's organization ----
+  'Sign in with your company': 'Zaloguj się kontem firmowym',
+  'Type your work e-mail address. You sign in on your company’s page and come back here.': 'Wpisz swój służbowy adres e-mail. Zalogujesz się na stronie swojej firmy i wrócisz tutaj.',
+  'Work e-mail address': 'Służbowy adres e-mail',
+  Continue: 'Dalej',
+  'Sign in with a password': 'Zaloguj się hasłem',
+  'Start again': 'Zacznij od nowa',
+  'The sign-in did not work.': 'Nie udało się zalogować.',
+  'This sign-in was not started in this browser, took longer than 10 minutes, or your organization changed something about it meanwhile. Start again.':
+    'Tego logowania nie rozpoczęto w tej przeglądarce, trwało dłużej niż 10 minut albo organizacja coś w nim w tym czasie zmieniła. Zacznij od nowa.',
+  'Your company’s page did not let you in, or you cancelled the sign-in. Start again, or ask whoever looks after accounts in your company.':
+    'Strona Twojej firmy nie wpuściła Cię albo logowanie anulowano. Zacznij od nowa albo zapytaj osobę, która zajmuje się kontami w Twojej firmie.',
+  'Your company’s sign-in does not work right now. Try again in a while, or tell an owner of your organization in TeamHub.':
+    'Logowanie Twojej firmy teraz nie działa. Spróbuj ponownie za jakiś czas albo daj znać właścicielowi swojej organizacji w TeamHub.',
+  'Your company’s sign-in does not let this account in here. If you were invited, open the link in the invitation, or ask an owner for a new one if it has run out. If you have a password, sign in with it and connect your company account in Settings → Profile.':
+    'Logowanie Twojej firmy nie wpuszcza tu tego konta. Jeśli masz zaproszenie, otwórz link, który w nim jest, a gdy wygasł, poproś właściciela o nowy. Jeśli masz hasło, zaloguj się nim i połącz konto firmowe w Ustawienia → Profil.',
+  'Your organization can only be read right now, so nobody new gets in.': 'Twoją organizację można teraz tylko przeglądać, więc nikt nowy do niej nie wejdzie.',
+  'Your organization has as many people as it may have here, so nobody new gets in. Tell one of its owners.':
+    'Twoja organizacja ma już tyle osób, ile może tu mieć, więc nikt nowy do niej nie wejdzie. Daj znać jej właścicielowi.',
+  'Too many attempts. Try again in a few minutes.': 'Zbyt wiele prób. Spróbuj ponownie za kilka minut.',
+  'The sign-in could not be finished. Start again.': 'Nie udało się dokończyć logowania. Zacznij od nowa.',
+  'You signed in at your company. You join with the TeamHub account of {email}; if there is none yet, you get one.':
+    'Zalogowano Cię w Twojej firmie. Dołączysz kontem TeamHub z adresem {email}; jeśli jeszcze go nie ma, powstanie.',
+  'Join and sign in': 'Dołącz i zaloguj się',
+  'Its owners and people see your name and address. This sign-in lets you into this organization alone.':
+    'Właściciele i inne osoby w tej organizacji zobaczą Twoje imię i nazwisko oraz adres. To logowanie wpuszcza Cię tylko do tej organizacji.',
   'the last test failed': 'ostatni test nieudany',
   tested: 'przetestowany',
   'not tested yet': 'jeszcze bez testu',
@@ -788,8 +849,8 @@ export const pl: Record<string, string> = {
     'Jako administrator tej instancji oświadczasz, że domena należy do tej organizacji. Będzie potwierdzona bez rekordu TXT, a w dzienniku zmian zostanie zapisane, że za nią poręczono.',
   Vouch: 'Poręcz',
   'Remove the domain {domain}?': 'Usunąć domenę {domain}?',
-  'It is no longer proven, and another organization on this server may prove it. Added again, it needs a new TXT record.':
-    'Przestanie być potwierdzona, a potwierdzić ją będzie mogła inna organizacja na tym serwerze. Dodana ponownie będzie wymagać nowego rekordu TXT.',
+  'Nobody signs in with an address in it through the provider any more, and another organization on this server may prove it. Added again, it needs a new TXT record.':
+    'Nikt już nie zaloguje się przez dostawcę adresem w tej domenie, a potwierdzić ją będzie mogła inna organizacja na tym serwerze. Dodana ponownie będzie wymagać nowego rekordu TXT.',
   'Domain removed': 'Usunięto domenę',
   'Domain added': 'Dodano domenę',
   Domain: 'Domena',
@@ -1176,6 +1237,9 @@ export const pl: Record<string, string> = {
   'Changed the limits of the organization: {target}': 'Zmieniono limity organizacji: {target}',
   'Changed the identity provider of the organization: {target}': 'Zmieniono dostawcę tożsamości organizacji: {target}',
   'Removed the identity provider of the organization: {target}': 'Usunięto dostawcę tożsamości organizacji: {target}',
+  'Joined through the company sign-in: {target}': 'Dołączono przez logowanie firmowe: {target}',
+  'Connected a company account: {target}': 'Połączono konto firmowe: {target}',
+  'Disconnected a company account: {target}': 'Odłączono konto firmowe: {target}',
   'Tested the identity provider of the organization: {target}': 'Sprawdzono dostawcę tożsamości organizacji: {target}',
   'Proved a domain of the organization: {target}': 'Potwierdzono domenę organizacji: {target}',
   'Gave up a domain of the organization: {target}': 'Zrezygnowano z domeny organizacji: {target}',
