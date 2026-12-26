@@ -2245,7 +2245,7 @@ async fn a_confined_session_never_gets_the_persons_own_github_token_through_a_ru
 /// confined session saved starts confined work, until somebody saves it signed in with a password.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scheduled_task_reaches_no_further_than_the_session_that_saved_it() {
-    let world = world_with(vec![Arc::new(CodeHost::default())]);
+    let world = world_configured(vec![Arc::new(CodeHost::default())], |config| Config { sso: true, ..config });
     let (mia, own) = person(&world.app, "Mia Member", "mia@example.com", Role::Member);
     let provider = AuthUser { confined: true, ..mia.clone() };
     let hers = format!("ghu_{}", mia.id);
