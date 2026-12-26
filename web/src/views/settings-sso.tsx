@@ -31,6 +31,7 @@ export function SsoSettings() {
     <>
       <ProviderCard data={settings.data} returned={returned} onChanged={changed} />
       {settings.data.issuer && <SwitchesCard data={settings.data} onChanged={changed} />}
+      {settings.data.issuer && <RequiredCard data={settings.data} onChanged={changed} />}
       <DomainsCard domains={settings.data.domains} mayVouch={user.role === 'admin'} onChanged={changed} />
     </>
   );
@@ -175,11 +176,11 @@ export function SwitchesCard({ data, onChanged }: { data: Settings; onChanged: (
   return (
     <SettingsCard
       title={t('Who signs in this way')}
-      lead={t('Passwords keep working beside it. Taking somebody’s access away at the provider does not end their API tokens and connected apps in TeamHub: remove them from the organization too.')}
+      lead={t('Taking somebody’s access away at the provider does not end their API tokens and connected apps in TeamHub: remove them from the organization too.')}
     >
       <div className="form" ref={home} tabIndex={-1}>
         {!data.enabled && !works && <p className="note">{t('Test the sign-in first: people can use it once a test has gone through.')}</p>}
-        {!data.domains.some((domain) => domain.verifiedAt) && <p className="note">{t('Nobody can use it before a domain is proven below: people find the sign-in by the domain of their address.')}</p>}
+        {!data.required && !data.domains.some((domain) => domain.verifiedAt) && <p className="note">{t('Nobody can use it before a domain is proven below: people find the sign-in by the domain of their address.')}</p>}
         <Switch
           name="enabled"
           label={t('People of this organization may sign in with their company account')}
@@ -198,6 +199,58 @@ export function SwitchesCard({ data, onChanged }: { data: Settings; onChanged: (
           waits={waits}
           onChange={(jit) => set({ jit })}
         />
+      </div>
+    </SettingsCard>
+  );
+}
+
+/** Whether the provider is the only way in for the organization's members (`sso::required`), and what goes with it. */
+export function RequiredCard({ data, onChanged }: { data: Settings; onChanged: (data: Settings) => void }) {
+  const [password, setPassword] = useState('');
+  const { waits, act, home } = useActions();
+  const { required } = data;
+  const ready = data.enabled && data.testedAt !== null && data.problem === null;
+
+  function change(event: FormEvent): void {
+    event.preventDefault();
+    act(async () => {
+      onChanged(await api.patch<Settings>('/api/org/sso', required ? { required: false } : { required: true, currentPassword: password }));
+      setPassword('');
+    }, t('Saved'));
+  }
+
+  return (
+    <SettingsCard
+      title={t('Company account only')}
+      lead={
+        required
+          ? t('Members get into this organization only with their company account.')
+          : t('Members get into this organization with a password as well. You can let them in only with their company account.')
+      }
+    >
+      <div className="form" ref={home} tabIndex={-1}>
+        <p>{required ? t('While this is on:') : t('Once you switch this on:')}</p>
+        <ul>
+          <li>{t('A member’s password no longer opens this organization, and whoever is signed in here with one is signed out of it. Their other organizations stay as they are.')}</li>
+          <li>{t('Everybody but the owners needs an account at the provider, people from outside your company too. Whoever has not connected it yet does so on the way in, after their password.')}</li>
+          <li>{t('Owners and the administrator of this instance keep their passwords, in case the provider stops working. The audit log has each time they come in with one.')}</li>
+          <li>{t('API tokens, paired desktop apps and connected apps keep working until the person is removed from the organization. Taking somebody’s access away at the provider does not end them.')}</li>
+          <li>{t('Whoever comes in through the provider uses GitHub here only on the repositories that the organization’s GitHub App installation reaches.')}</li>
+          <li>{t('Switching the sign-in off, removing the provider or entering another one lets members in with their passwords again.')}</li>
+        </ul>
+        {!required && !ready && <p className="note">{t('Let people sign in with their company account first, after a test that went through.')}</p>}
+        <form className="form" onSubmit={change}>
+          {!required && ready && (
+            <Field label={t('Current password')}>
+              <input className="input" type="password" required autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} />
+            </Field>
+          )}
+          <div>
+            <Button type="submit" variant={required ? 'default' : 'primary'} disabled={!required && !ready} aria-disabled={waits}>
+              {required ? t('Allow passwords again') : t('Require the company account')}
+            </Button>
+          </div>
+        </form>
       </div>
     </SettingsCard>
   );
@@ -229,7 +282,7 @@ export function WhatEnds({ issuer }: { issuer: string }) {
         <li>{t('scheduled tasks last saved in them: they are switched off')}</li>
         <li>{t('queued agent runs and test jobs asked for in them: no runner takes them')}</li>
       </ul>
-      <p>{t('The domains stay. Signing in with a password works as before.')}</p>
+      <p>{t('The domains stay, and everybody who has a password here signs in with it.')}</p>
     </>
   );
 }
@@ -388,7 +441,7 @@ export function DomainsCard({ domains, mayVouch, onChanged }: { domains: SsoDoma
                 onClick={() =>
                   act(async () => onChanged(await api.del<Settings>(`/api/org/sso/domains/${encodeURIComponent(name)}`)), t('Domain removed'), {
                     title: t('Remove the domain {domain}?', { domain: name }),
-                    body: t('Nobody gets to the provider with an address in it any more. Whoever has a company account connected still signs in by entering an address in another proven domain of your organization; without one, nobody signs in this way. With Google, the Workspace’s own domain has to stay proven too. Another organization on this server may prove the domain. Added again, it needs a new TXT record.'),
+                    body: t('Nobody gets to the provider with an address in it any more. Whoever has a company account connected still signs in by entering an address in another proven domain of your organization; without one, people get there only after typing their password, and only while members need the company account. With Google, the Workspace’s own domain has to stay proven too. Another organization on this server may prove the domain. Added again, it needs a new TXT record.'),
                     confirm: t('Remove'),
                     danger: true,
                   })
@@ -496,7 +549,7 @@ export function CompanyAccount({ own, returned, onChanged }: { own: OwnSso | und
   }
 
   return (
-    <SettingsCard title={t('Company account')} lead={t('Your organization’s people sign in at {issuer}. Connected to your account here, it lets you into this organization beside your password.', { issuer: own.issuer })}>
+    <SettingsCard title={t('Company account')} lead={t('Your organization’s people sign in at {issuer}. Connected to your account here, it lets you into this organization.', { issuer: own.issuer })}>
       <div className="form" ref={home} tabIndex={-1}>
         {error && <ErrorNote message={error} />}
         {outcome === 'connected' && own.connectedAt && (

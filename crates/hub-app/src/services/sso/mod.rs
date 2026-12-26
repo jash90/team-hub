@@ -1,7 +1,8 @@
 //! Single sign-on through an organization's own identity provider (TEAM-220). Its owner sets it up: the provider
 //! ([`save`], [`remove`]), whom it lets in ([`switch`]), a trip to it that tries it out ([`start_test`],
 //! [`finish_test`]) and the domains the organization proves to be its own ([`domains`]). People sign in there
-//! ([`sign_in`]) and connect it to an account they already have ([`link`]).
+//! ([`sign_in`]) and connect it to an account they already have ([`link`]). An organization may let its members in only
+//! this way ([`required`]).
 //!
 //! The provider is the organization's: whoever runs it decides whom it lets in. So only an owner who signed in
 //! with a password sets it up ([`may_set_up`]), never somebody it let in, who could then widen what it may do.
@@ -11,6 +12,7 @@
 pub mod domains;
 pub mod link;
 pub mod oidc;
+pub mod required;
 pub mod sign_in;
 
 use std::collections::HashMap;
@@ -30,7 +32,7 @@ use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::secrets::{clear_org_secret, get_org_secret, org_secret_hint, set_org_secret};
 use crate::services::audit::{self, Snapshot, Target};
-use crate::services::{accounts, org_deletion};
+use crate::services::{accounts, org_deletion, users};
 use oidc::{Identity, Problem, Provider, Trip};
 
 /// The client's secret at the provider, among the organization's secrets.
@@ -41,8 +43,9 @@ pub const CALLBACK_PATH: &str = "/api/sso/callback";
 /// request chooses it.
 pub const SETTINGS_PAGE: &str = "/settings/sso";
 
-/// The event that tells the organization's live streams that what its provider let in has ended: each looks
-/// again who listens, and one of a confined session closes. Only its owners hear it.
+/// The event that tells the organization's live streams that what its provider let in has ended, or that members'
+/// passwords no longer let them in: each looks again who listens, and closes if it is nobody any more. Only its owners
+/// hear it.
 const CHANGED: &str = "org.sso";
 
 /// A trip to the provider and back is good for this long.
@@ -161,9 +164,10 @@ pub fn settings(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Sso
         problem: None,
         enabled: false,
         jit: false,
+        required: false,
         domains: domains::list(connection, org_id)?,
     };
-    let entered = query_one(connection, "SELECT issuer, client_id, tested_at, problem, enabled, jit FROM org_sso WHERE org_id = ?1", [org_id], |row| {
+    let entered = query_one(connection, "SELECT issuer, client_id, tested_at, problem, enabled, jit, enabled AND required FROM org_sso WHERE org_id = ?1", [org_id], |row| {
         let problem: Option<String> = row.get(3)?;
 
         Ok(SsoSettings {
@@ -173,6 +177,7 @@ pub fn settings(app: &App, connection: &Connection, org_id: Id) -> ApiResult<Sso
             problem: problem.as_deref().and_then(Problem::from_code).map(|problem| oidc::words(problem).to_string()),
             enabled: row.get(4)?,
             jit: row.get(5)?,
+            required: row.get(6)?,
             ..unset.clone()
         })
     })?;
@@ -232,7 +237,8 @@ pub fn save(app: &App, user: &AuthUser, input: &ProviderInput) -> ApiResult<SsoS
         tx.execute(
             "INSERT INTO org_sso (org_id, issuer, client_id, updated_at) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (org_id) DO UPDATE SET issuer = ?2, client_id = ?3, updated_at = ?4, tested_at = NULL, problem = NULL,
-                 enabled = enabled AND issuer = ?2 AND client_id = ?3, jit = jit AND issuer = ?2 AND client_id = ?3",
+                 enabled = enabled AND issuer = ?2 AND client_id = ?3, jit = jit AND issuer = ?2 AND client_id = ?3,
+                 required = required AND issuer = ?2 AND client_id = ?3",
             (user.org, &issuer, client_id, now_iso()),
         )?;
         // A trip under way is to the provider as it was.
@@ -277,35 +283,56 @@ pub fn remove(app: &App, user: &AuthUser) -> ApiResult<SsoSettings> {
 }
 
 /// Whom the provider lets in; what is left out stays as it is.
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Switches {
     pub enabled: Option<bool>,
     pub jit: Option<bool>,
+    pub required: Option<bool>,
+    /// The owner's own, to switch `required` on.
+    pub current_password: String,
 }
 
 /// Lets the organization's people sign in at its provider, or no longer (`enabled`), and gives whoever comes from
 /// there an account, or no longer (`jit`). Switched on only once a test of the provider as it is now went through.
 /// Switched off, it lets in nobody new: whom it let in stays until their session ends, within a day.
-pub fn switch(app: &App, user: &AuthUser, wanted: &Switches) -> ApiResult<SsoSettings> {
+///
+/// `required` lets its members in only there ([`required`]). It takes the owner's password, a test that went through
+/// and a provider that lets people in, and goes with the last.
+pub fn switch(app: &App, user: &AuthUser, wanted: &Switches, client: &ClientIp) -> ApiResult<SsoSettings> {
     may_set_up(user)?;
+
+    if wanted.required == Some(true) {
+        users::confirm_password(app, user.id, &wanted.current_password, client)?;
+    }
 
     app.write(user.actor(), |tx| {
         let before = settings(app, tx, user.org)?;
         let Some(issuer) = &before.issuer else { return Err(ApiError::conflict("Enter the identity provider first")) };
         let (enabled, jit) = (wanted.enabled.unwrap_or(before.enabled), wanted.jit.unwrap_or(before.jit));
+        let required = enabled && wanted.required.unwrap_or(before.required);
 
-        if enabled && !before.enabled && (before.tested_at.is_none() || before.problem.is_some()) {
+        if wanted.required == Some(true) && !enabled {
+            return Err(ApiError::conflict("Let your organization’s people sign in there first"));
+        }
+
+        if ((enabled && !before.enabled) || (required && !before.required)) && (before.tested_at.is_none() || before.problem.is_some()) {
             return Err(ApiError::conflict("Test the sign-in first: people can use it once a test has gone through"));
         }
 
-        let was = json!({ "enabled": before.enabled, "jit": before.jit });
-        let changes = audit::differences(&was, &json!({ "enabled": enabled, "jit": jit }));
+        let was = json!({ "enabled": before.enabled, "jit": before.jit, "required": before.required });
+        let changes = audit::differences(&was, &json!({ "enabled": enabled, "jit": jit, "required": required }));
 
         if changes.is_empty() {
             return Ok(());
         }
 
-        tx.execute("UPDATE org_sso SET enabled = ?2, jit = ?3 WHERE org_id = ?1", (user.org, enabled, jit))?;
+        tx.execute("UPDATE org_sso SET enabled = ?2, jit = ?3, required = ?4 WHERE org_id = ?1", (user.org, enabled, jit, required))?;
+
+        if required && !before.required {
+            // The live streams of the members' sessions close (`auth::refreshed`).
+            tx.emit_to_owners(user.org, CHANGED, json!({}))?;
+        }
 
         if !enabled {
             forget_trips(tx, user.org)?;

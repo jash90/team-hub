@@ -149,15 +149,15 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         }
     }
 
-    // Which kind of trip to an identity provider it is, and whether an organization lets people in there: a test, and
-    // no, for everything already there.
+    // Which kind of trip to an identity provider it is, and whether an organization lets people in there, or only there: a test,
+    // and no, for everything already there.
     for row in dump.get_mut("sso_state").into_iter().flatten() {
         assert_eq!(row.pop().as_deref(), Some("'test'"), "sso_state: every trip is a test: {row:?}");
     }
 
     for row in dump.get_mut("org_sso").into_iter().flatten() {
-        for _ in 0..2 {
-            assert_eq!(row.pop().as_deref(), Some("0"), "org_sso: enabled and jit are 0: {row:?}");
+        for _ in 0..3 {
+            assert_eq!(row.pop().as_deref(), Some("0"), "org_sso: enabled, jit and required are 0: {row:?}");
         }
     }
 

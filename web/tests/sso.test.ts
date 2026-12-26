@@ -19,7 +19,8 @@ Object.assign(browser, {
   sessionStorage: { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => kept.set(key, value), removeItem: (key: string) => kept.delete(key) },
 });
 
-const { FinishForm, signInError, toCompanySignIn, wantedPage } = await import('../src/views/sso.tsx');
+const { CompanyOnlyView, FinishForm, signInError, toCompanySignIn, wantedPage } = await import('../src/views/sso.tsx');
+const { api, onCompanyAsked } = await import('../src/api.ts');
 const { LoginView } = await import('../src/views/auth.tsx');
 const { setLegal } = await import('../src/legal.ts');
 const { pl } = await import('../src/i18n/pl.ts');
@@ -36,12 +37,12 @@ test('the sign-in page offers it only where some organization has it', () => {
 test('every code the server sends back has words, and the address chooses none', () => {
   const codes = [...(server('hub-app/src/services/sso/sign_in.rs').split('pub fn code(')[1]?.split('\n    }\n}')[0] ?? '').matchAll(/=> "([a-z-]+)"/g)].map((match) => match[1] ?? '');
 
-  assert.equal(codes.length, 6);
+  assert.equal(codes.length, 7);
   assert.deepEqual([...codes, 'busy', 'failed'].filter((code) => signInError(code) === null), []);
   assert.equal(signInError('Sign in at https://evil.example'), null);
   assert.equal(signInError(null), null);
   // Whoever is turned away reads the ways in that are left, and not whether the address has an account.
-  assert.match(signInError('refused') ?? '', /open the link in the invitation.*sign in with it and connect your company account in Settings → Profile/);
+  assert.match(signInError('refused') ?? '', /open the link in the invitation.*sign in with it: you are then led to your company’s page, or you connect your company account in Settings → Profile/);
 });
 
 test('whoever joins reads where to and as whom, and accepts the terms only when they are asked to', () => {
@@ -51,6 +52,39 @@ test('whoever joins reads where to and as whom, and accepts the terms only when 
   assert.match(page(true), /Join Acme[^]*ada@acme\.example[^]*<input type="checkbox" required=""/);
   assert.match(page(false), /Join Acme[^]*ada@acme\.example/);
   assert.doesNotMatch(page(false), /type="checkbox"/);
+});
+
+test('a password that does not let its owner in leads to the company, wherever it was typed', async () => {
+  const organizations = [{ id: 2, name: 'Acme' }];
+  const about = { email: 'ada@acme.example', organizations };
+  const heard: unknown[] = [];
+  const fetched = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: { code: 'sso_required', message: 'Refused', about } }), { status: 403 });
+  onCompanyAsked((asked) => heard.push(asked));
+
+  try {
+    await assert.rejects(api.post('/api/login', { email: 'Ada@acme.example', password: 'the password' }), { code: 'sso_required' });
+    await assert.rejects(api.post('/api/session/org', { orgId: 2 }), { code: 'sso_required' });
+  } finally {
+    globalThis.fetch = fetched;
+    onCompanyAsked(null);
+  }
+
+  assert.deepEqual(heard, [{ ...about, password: 'the password' }, { ...about, password: '' }]);
+});
+
+test('the page in between says whose account is connected, and asks only for what is missing', () => {
+  const page = (password: string, names: string[], signedIn = false) =>
+    render(h(CompanyOnlyView, { asked: { email: 'ada@acme.example', password, organizations: names.map((name, index) => ({ id: index + 2, name })) }, signedIn, onBack: () => undefined }));
+  const typed = page('the password', ['Acme']);
+
+  assert.match(typed, /Acme lets its members in only with a company account[^]*connected to your TeamHub account ada@acme\.example/);
+  assert.doesNotMatch(typed, /<input|<select|the password|this organization alone/);
+  // Somebody signed in elsewhere has not typed it, and is told where they will be.
+  const switching = page('', ['Acme'], true);
+  assert.match(switching, /<input[^>]*type="password"[^>]*required=""/);
+  assert.match(switching, /You are then in this organization alone/);
+  assert.match(page('the password', ['Acme', 'Beta']), /<select[^]*Acme[^]*Beta[^]*<\/select>/);
 });
 
 test('the page somebody wanted waits for them once, and is a page of this site', () => {
@@ -64,6 +98,8 @@ test('the page somebody wanted waits for them once, and is a page of this site',
   assert.deepEqual(from('/issue/WEB-1', '?org=2'), ['/issue/WEB-1?org=2', null]);
   assert.deepEqual(from('/'), ['/', null]);
   assert.deepEqual(from('//evil.example/x'), ['/', null]);
+  // Signed in, nobody has anything to do on the pages for signing in.
+  assert.deepEqual(from('/login'), [null, null]);
 });
 
 test('every phrase of these pages has Polish', () => {

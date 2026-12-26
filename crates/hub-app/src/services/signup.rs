@@ -324,7 +324,7 @@ pub fn register(app: &App, input: &Registration) -> ApiResult<Registered> {
             keep_language(tx, user.id, &input.language)?;
             record_terms(app, tx, user.id)?;
             keep_join_code(tx, user.id, &input.join_code)?;
-            let session = auth::create_session(tx, user.id)?;
+            let session = auth::create_session(app, tx, user.id)?;
 
             Ok((user, session))
         })?;
@@ -697,7 +697,7 @@ pub fn found(app: &App, caller: &Account, name: &str, client: &ClientIp, session
             joining::withdraw_all(tx, user_id)?;
         }
 
-        let csrf = orgs::move_session(tx, user_id, org_id, session_token)?;
+        let csrf = orgs::move_session(app, tx, user_id, org_id, session_token)?;
         orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
 
         Ok(Founded { organization: orgs::organization(tx, org_id)?, csrf })

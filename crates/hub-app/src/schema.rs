@@ -1355,4 +1355,17 @@ CREATE TABLE sso_sign_in (
     created_at TEXT NOT NULL
 );
 "#,
+    r#"
+-- An organization that lets its members in only through its identity provider (TEAM-220, `services::sso::required`).
+-- `required`: a member's password opens no session there; its owners and the instance's administrator keep theirs.
+-- `sso_sign_in.user_id` is whose password was right when the sign-in began: once back, it is their account that the
+-- company account is connected to. `password_digest` is a digest of that password as it is stored, so that a password
+-- changed meanwhile ends the sign-in. Both are empty for whoever began with an address alone.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and lets everybody sign in
+-- with a password again. What it switches off, or another provider entered there, keeps `required`, so before this
+-- version is back: UPDATE org_sso SET required = 0 WHERE enabled = 0 OR tested_at IS NULL;
+ALTER TABLE org_sso ADD COLUMN required INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sso_sign_in ADD COLUMN user_id INTEGER REFERENCES user (id) ON DELETE CASCADE;
+ALTER TABLE sso_sign_in ADD COLUMN password_digest TEXT;
+"#,
 ];

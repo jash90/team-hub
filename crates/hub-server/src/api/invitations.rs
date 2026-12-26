@@ -181,15 +181,7 @@ async fn received(State(app): State<App>, user: AuthUser) -> Reply<Vec<ReceivedI
 /// Taken from an organization that is to be deleted too (TEAM-63): the invitation is another one's.
 async fn accept_received(State(app): State<App>, EvenFrozen(user): EvenFrozen, headers: HeaderMap, Path(org_id): Path<Id>) -> Reply<Value> {
     let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
-    let csrf = app
-        .run(move |app| {
-            app.write(user.actor(), |tx| {
-                let csrf = invitations::accept_received(tx, &user, org_id, session.as_deref())?;
-
-                Ok(csrf)
-            })
-        })
-        .await?;
+    let csrf = app.run(move |app| app.write(user.actor(), |tx| invitations::accept_received(tx, &user, org_id, session.as_deref()))).await??;
 
     Ok(Json(json!({ "csrf": csrf })))
 }
@@ -236,11 +228,12 @@ async fn accept(State(app): State<App>, caller: MaybeUser, headers: HeaderMap, J
     let accepted = app
         .run(move |app| {
             app.write(actor, |tx| match invitations::accept(tx, &token, &password, accept_terms, caller.as_ref(), session.as_deref())? {
-                Accepted::SignedIn(id, session) => Ok((users::get_user(tx, id)?, Some(session), None)),
-                Accepted::Joined { user_id, csrf } => Ok((users::get_user(tx, user_id)?, None, csrf)),
+                Accepted::SignedIn(id, session) => Ok(Ok((users::get_user(tx, id)?, Some(session), None))),
+                Accepted::Joined { user_id, csrf } => Ok(Ok((users::get_user(tx, user_id)?, None, csrf))),
+                Accepted::Company(refusal) => Ok(Err(refusal)),
             })
         })
-        .await?;
+        .await??;
 
     Ok(match accepted {
         (user, Some(session), _) => signed_in(&app, user, session),

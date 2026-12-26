@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod atlassian;
+pub mod company;
 pub mod github;
 #[cfg(feature = "gitlab")]
 pub mod gitlab;

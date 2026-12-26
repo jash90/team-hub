@@ -55,6 +55,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
 use crate::services::mail::{self, escape, Message};
 use crate::services::membership::{self, CAN_SIGN_IN, CLAIMED, NEWCOMER};
+use crate::services::sso::required::{self, SSO_REQUIRED};
 use crate::services::{accounts, joining, limits, oauth, orgs, outbox, projects, signup};
 use crate::services::users::{self, clean_email, get_user};
 
@@ -1245,6 +1246,9 @@ pub enum Accepted {
     /// The signed-in owner of the account joined the organization; the session that accepted now
     /// acts in it, under a new CSRF token when it is a browser's.
     Joined { user_id: Id, csrf: Option<String> },
+    /// All of it is done, but a password opens no session where they are now: the answer that says so
+    /// (`required::refusal`), for once what was done is kept.
+    Company(ApiError),
 }
 
 /// Answers a link. A link to set a new password, or an invitation for an account that cannot sign
@@ -1256,6 +1260,9 @@ pub enum Accepted {
 /// An invitation that sets a password gives somebody an account to sign in to, so it takes
 /// accepting the terms of whoever runs the instance (`accepts_terms`), as registering does. So does a
 /// link to set a new password where a stranger may have accepted them (`signup::accepted_unproven`).
+///
+/// An organization that lets its members in only through its identity provider (`sso::required`) takes the person in all
+/// the same; they come into it by signing in there next ([`Accepted::Company`]).
 ///
 /// A link an owner handed over sets the password of a blank account alone (`is_blank`). Its holder
 /// learns that the address has another one only from trying what would have made the account theirs:
@@ -1299,12 +1306,16 @@ pub fn accept(
                     if limits::people_full(tx, org_id, Some(user_id))?.is_none() || !membership::is_newcomer(tx, user_id)? {
                         join(tx, org_id, user_id, role, AuditKind::InvitationAccepted)?;
 
-                        return Ok(Accepted::SignedIn(user_id, auth::create_session_in(tx, user_id, org_id)?));
+                        return come_in(tx, user_id, org_id);
                     }
                 }
             }
 
-            Ok(Accepted::SignedIn(user_id, auth::create_session(tx, user_id)?))
+            match auth::create_session(tx.app(), tx, user_id) {
+                // The new password stays set.
+                Err(refusal) if refusal.code == SSO_REQUIRED => Ok(Accepted::Company(refusal)),
+                session => Ok(Accepted::SignedIn(user_id, session?)),
+            }
         }
         Link::Invitation { org_id, user_id, email, role, to_account, by_operator, mailed, .. } => {
             if !mailed && caller.map(Account::id) != Some(user_id) {
@@ -1345,7 +1356,12 @@ pub fn accept(
                     tx.execute("UPDATE user SET email_proven = 1 WHERE id = ?1", [user_id])?;
                 }
 
-                return Ok(Accepted::Joined { user_id, csrf: move_session(tx, user_id, org_id, session_token)? });
+                let confined = caller.is_some_and(|caller| caller.refuse_confined().is_err());
+
+                return Ok(match move_in(tx, user_id, org_id, confined, session_token)? {
+                    Ok(csrf) => Accepted::Joined { user_id, csrf },
+                    Err(refusal) => Accepted::Company(refusal),
+                });
             }
 
             // Whoever reads the mailbox the link went to gets the account: one that administers the
@@ -1362,9 +1378,17 @@ pub fn accept(
             signup::record_terms(tx.app(), tx, user_id)?;
             join(tx, org_id, user_id, role, AuditKind::InvitationAccepted)?;
 
-            Ok(Accepted::SignedIn(user_id, auth::create_session_in(tx, user_id, org_id)?))
+            come_in(tx, user_id, org_id)
         }
     }
+}
+
+/// Signs `user_id`, who has just set their password, in to `org_id`, which they have just joined.
+fn come_in(tx: &Tx, user_id: Id, org_id: Id) -> ApiResult<Accepted> {
+    Ok(match required::refusal(tx.app(), tx, user_id, Some(org_id))? {
+        Some(refusal) => Accepted::Company(refusal),
+        None => Accepted::SignedIn(user_id, auth::create_session_in(tx.app(), tx, user_id, org_id)?),
+    })
 }
 
 /// Sets the account's address and password through a link to `email`, which proves the address
@@ -1461,9 +1485,17 @@ pub fn use_up(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
 }
 
 /// The browser session that accepted acts in the organization it joined from now on, under a new
-/// CSRF token (`orgs::move_session`). Their other sessions and their API tokens stay where they were.
-fn move_session(tx: &Connection, user_id: Id, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
-    orgs::move_session(tx, user_id, org_id, session_token)
+/// CSRF token (`orgs::move_session`). Their other sessions and their API tokens stay where they were. So does this one
+/// when a password is not enough there (`required::refusal`, the answer to give then), unless the organization's
+/// provider let it in (`confined`).
+fn move_in(tx: &Tx, user_id: Id, org_id: Id, confined: bool, session_token: Option<&str>) -> ApiResult<Result<Option<String>, ApiError>> {
+    if !confined {
+        if let Some(refusal) = required::refusal(tx.app(), tx, user_id, Some(org_id))? {
+            return Ok(Err(refusal));
+        }
+    }
+
+    orgs::move_session(tx.app(), tx, user_id, org_id, session_token).map(Ok)
 }
 
 /// Which invitations an account answers without their link: those sent to the address it has
@@ -1529,14 +1561,15 @@ fn may_answer(caller: &AuthUser, org_id: Id) -> ApiResult<()> {
 }
 
 /// The signed-in `caller` accepts their invitation into `org_id` without its link, which only an
-/// account that has proven its address does (`ANSWERABLE`); see `accept`.
-pub fn accept_received(tx: &Tx, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
+/// account that has proven its address does (`ANSWERABLE`); see `accept`. The answer inside is for once
+/// the membership is kept.
+pub fn accept_received(tx: &Tx, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Result<Option<String>, ApiError>> {
     may_answer(caller, org_id)?;
     let (org_id, role) = waiting(tx, caller.id, Some(org_id), false)?.ok_or_else(no_invitation)?;
 
     join(tx, org_id, caller.id, role, AuditKind::InvitationAccepted)?;
 
-    move_session(tx, caller.id, org_id, session_token)
+    move_in(tx, caller.id, org_id, caller.confined, session_token)
 }
 
 /// The signed-in `caller` turns their invitation into `org_id` down: only one they could accept

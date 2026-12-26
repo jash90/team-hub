@@ -62,7 +62,7 @@ pub const THEIR_ORGS: &str = "SELECT org_id FROM org_member WHERE user_id = ?1 U
 /// The tables whose rows of a person (`user_id`) are theirs alone and go with the account. What a
 /// module keeps is its own to delete (`Module::account_deleting`); `org_member` and what depends on it go
 /// with `membership::remove`.
-const OWN: [&str; 21] = [
+const OWN: [&str; 22] = [
     "session",
     "user_identity",
     "api_token",
@@ -78,6 +78,7 @@ const OWN: [&str; 21] = [
     "org_join_request",
     "atlassian_oauth_state",
     "sso_state",
+    "sso_sign_in",
     "mail_preference",
     "mail_digest",
     "mail_outbox",

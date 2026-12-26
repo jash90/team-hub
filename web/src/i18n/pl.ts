@@ -748,7 +748,7 @@ export const pl: Record<string, string> = {
   'scheduled tasks last saved in them: they are switched off': 'zadania z harmonogramu ostatnio zapisane po takim zalogowaniu: zostaną wyłączone',
   'queued agent runs and test jobs asked for in them: no runner takes them':
     'zadania agentów i testów zlecone po takim zalogowaniu i czekające w kolejce: nie weźmie ich żaden runner',
-  'The domains stay. Signing in with a password works as before.': 'Domeny zostają. Logowanie hasłem działa jak dotąd.',
+  'The domains stay, and everybody who has a password here signs in with it.': 'Domeny zostają, a każdy, kto ma tu hasło, loguje się hasłem.',
   'Replace the identity provider?': 'Zmienić dostawcę tożsamości?',
   'Replace the provider': 'Zmień dostawcę',
   'Identity provider removed': 'Usunięto dostawcę tożsamości',
@@ -758,8 +758,8 @@ export const pl: Record<string, string> = {
   'The service your company’s people sign in with, over OpenID Connect. Make an application for TeamHub there, enter it here, then test it: you sign in at the provider and come back here.':
     'Usługa, przez którą logują się ludzie z Twojej firmy (OpenID Connect). Utwórz w niej aplikację dla TeamHub, wpisz jej dane tutaj i zrób test: zalogujesz się u dostawcy i wrócisz na tę stronę.',
   'Who signs in this way': 'Kto loguje się w ten sposób',
-  'Passwords keep working beside it. Taking somebody’s access away at the provider does not end their API tokens and connected apps in TeamHub: remove them from the organization too.':
-    'Obok tego nadal działają hasła. Odebranie komuś dostępu u dostawcy nie kończy jego tokenów API ani połączonych aplikacji w TeamHub: usuń tę osobę także z organizacji.',
+  'Taking somebody’s access away at the provider does not end their API tokens and connected apps in TeamHub: remove them from the organization too.':
+    'Odebranie komuś dostępu u dostawcy nie kończy jego tokenów API ani połączonych aplikacji w TeamHub: usuń tę osobę także z organizacji.',
   'Test the sign-in first: people can use it once a test has gone through.': 'Najpierw przetestuj logowanie: będzie można z niego korzystać po udanym teście.',
   'Nobody can use it before a domain is proven below: people find the sign-in by the domain of their address.':
     'Nikt z tego nie skorzysta, dopóki poniżej nie ma potwierdzonej domeny: logowanie znajduje się po domenie adresu e-mail.',
@@ -769,6 +769,27 @@ export const pl: Record<string, string> = {
   'Whoever the provider lets in may join as a member, without an invitation': 'Każdy, kogo wpuści dostawca, może dołączyć jako członek, bez zaproszenia',
   'For addresses in a proven domain. They get an account if they have none, also while registration is closed here. Somebody you removed comes back only by invitation.':
     'Dotyczy adresów w potwierdzonej domenie. Kto nie ma konta, dostanie je, także gdy rejestracja jest tu zamknięta. Kogo usunięto z organizacji, wraca tylko przez zaproszenie.',
+  'Company account only': 'Tylko konto firmowe',
+  'Members get into this organization only with their company account.': 'Członkowie wchodzą do tej organizacji tylko kontem firmowym.',
+  'Members get into this organization with a password as well. You can let them in only with their company account.':
+    'Członkowie wchodzą do tej organizacji także hasłem. Możesz wpuszczać ich tylko kontem firmowym.',
+  'While this is on:': 'Dopóki to jest włączone:',
+  'Once you switch this on:': 'Gdy to włączysz:',
+  'A member’s password no longer opens this organization, and whoever is signed in here with one is signed out of it. Their other organizations stay as they are.':
+    'Hasło członka nie otwiera już tej organizacji, a kto zalogował się tu hasłem, zostaje z niej wylogowany. W innych organizacjach nic się dla niego nie zmienia.',
+  'Everybody but the owners needs an account at the provider, people from outside your company too. Whoever has not connected it yet does so on the way in, after their password.':
+    'Każdy poza właścicielami musi mieć konto u dostawcy, także osoby spoza Twojej firmy. Kto jeszcze go nie połączył, robi to przy wejściu, po podaniu hasła.',
+  'Owners and the administrator of this instance keep their passwords, in case the provider stops working. The audit log has each time they come in with one.':
+    'Właściciele i administrator tej instancji nadal logują się hasłem, na wypadek gdyby dostawca przestał działać. Każde takie wejście jest w dzienniku zmian.',
+  'API tokens, paired desktop apps and connected apps keep working until the person is removed from the organization. Taking somebody’s access away at the provider does not end them.':
+    'Tokeny API, sparowane aplikacje desktopowe i połączone aplikacje działają, dopóki nie usuniesz danej osoby z organizacji. Odebranie jej dostępu u dostawcy ich nie kończy.',
+  'Whoever comes in through the provider uses GitHub here only on the repositories that the organization’s GitHub App installation reaches.':
+    'Kto wchodzi przez dostawcę, korzysta tu z GitHuba tylko w repozytoriach, które obejmuje instalacja aplikacji GitHub tej organizacji.',
+  'Switching the sign-in off, removing the provider or entering another one lets members in with their passwords again.':
+    'Po wyłączeniu tego logowania, usunięciu dostawcy albo wpisaniu innego członkowie znów wchodzą hasłem.',
+  'Let people sign in with their company account first, after a test that went through.': 'Najpierw pozwól osobom logować się kontem firmowym, po udanym teście.',
+  'Allow passwords again': 'Pozwól znów na hasła',
+  'Require the company account': 'Wymagaj konta firmowego',
   'This was not started in this browser session, took longer than 10 minutes, or the provider was changed meanwhile. Connect it again.':
     'Nie rozpoczęto tego w tej sesji przeglądarki, trwało to dłużej niż 10 minut albo w tym czasie zmieniono dostawcę. Połącz konto jeszcze raz.',
   'This was started in another organization. Switch back to it and connect the account there.': 'Rozpoczęto to w innej organizacji. Przełącz się na nią z powrotem i połącz konto tam.',
@@ -782,8 +803,8 @@ export const pl: Record<string, string> = {
   'You were not signed in to TeamHub when the provider sent you back. Connect the account again.': 'Po powrocie od dostawcy nie było już Twojej sesji w TeamHub. Połącz konto jeszcze raz.',
   'The company account could not be connected. Try again.': 'Nie udało się połączyć konta firmowego. Spróbuj ponownie.',
   'Company account': 'Konto firmowe',
-  'Your organization’s people sign in at {issuer}. Connected to your account here, it lets you into this organization beside your password.':
-    'Osoby z Twojej organizacji logują się przez {issuer}. Po połączeniu z Twoim kontem tutaj wejdziesz do tej organizacji także w ten sposób, nie tylko hasłem.',
+  'Your organization’s people sign in at {issuer}. Connected to your account here, it lets you into this organization.':
+    'Osoby z Twojej organizacji logują się przez {issuer}. Po połączeniu z Twoim kontem tutaj wejdziesz w ten sposób także do tej organizacji.',
   'Your company account is connected.': 'Twoje konto firmowe jest połączone.',
   'Connected {when}.': 'Połączono {when}.',
   'You go on to your company’s page, sign in there and come back here.': 'Przejdziesz na stronę swojej firmy, zalogujesz się tam i wrócisz tutaj.',
@@ -807,8 +828,18 @@ export const pl: Record<string, string> = {
     'Strona Twojej firmy nie wpuściła Cię albo logowanie anulowano. Zacznij od nowa albo zapytaj osobę, która zajmuje się kontami w Twojej firmie.',
   'Your company’s sign-in does not work right now. Try again in a while, or tell an owner of your organization in TeamHub.':
     'Logowanie Twojej firmy teraz nie działa. Spróbuj ponownie za jakiś czas albo daj znać właścicielowi swojej organizacji w TeamHub.',
-  'Your company’s sign-in does not let this account in here. If you were invited, open the link in the invitation, or ask an owner for a new one if it has run out. If you have a password, sign in with it and connect your company account in Settings → Profile.':
-    'Logowanie Twojej firmy nie wpuszcza tu tego konta. Jeśli masz zaproszenie, otwórz link, który w nim jest, a gdy wygasł, poproś właściciela o nowy. Jeśli masz hasło, zaloguj się nim i połącz konto firmowe w Ustawienia → Profil.',
+  'Your company’s sign-in does not let this account in here. If you were invited, open the link in the invitation, or ask an owner for a new one if it has run out. If you have a password, sign in with it: you are then led to your company’s page, or you connect your company account in Settings → Profile.':
+    'Logowanie Twojej firmy nie wpuszcza tu tego konta. Jeśli masz zaproszenie, otwórz link, który w nim jest, a gdy wygasł, poproś właściciela o nowy. Jeśli masz hasło, zaloguj się nim: przejdziesz wtedy na stronę swojej firmy albo połączysz konto firmowe w Ustawienia → Profil.',
+  'That company account is connected to somebody else’s TeamHub account, or yours is connected to another company account. Sign in there with the one you used before, or ask an owner of your organization.':
+    'To konto firmowe jest połączone z kontem TeamHub innej osoby albo Twoje konto jest połączone z innym kontem firmowym. Zaloguj się tam tym samym co wcześniej albo zapytaj właściciela swojej organizacji.',
+  'Your organizations let their members in only with a company account. Choose one; you sign in on its company’s page and come back here.':
+    'Twoje organizacje wpuszczają członków tylko kontem firmowym. Wybierz jedną; zalogujesz się na stronie jej firmy i wrócisz tutaj.',
+  '{organization} lets its members in only with a company account. You sign in on your company’s page and come back here.':
+    '{organization} wpuszcza członków tylko kontem firmowym. Zalogujesz się na stronie swojej firmy i wrócisz tutaj.',
+  'The password of your TeamHub account {email}': 'Hasło do Twojego konta TeamHub {email}',
+  'The company account you sign in with there is connected to your TeamHub account {email}.': 'Konto firmowe, którym się tam zalogujesz, zostanie połączone z Twoim kontem TeamHub {email}.',
+  'You are then in this organization alone. To get back to your others, sign out and sign in with your password.':
+    'Będziesz wtedy tylko w tej organizacji. Aby wrócić do pozostałych, wyloguj się i zaloguj hasłem.',
   'Your organization can only be read right now, so nobody new gets in.': 'Twoją organizację można teraz tylko przeglądać, więc nikt nowy do niej nie wejdzie.',
   'Your organization has as many people as it may have here, so nobody new gets in. Tell one of its owners.':
     'Twoja organizacja ma już tyle osób, ile może tu mieć, więc nikt nowy do niej nie wejdzie. Daj znać jej właścicielowi.',
@@ -849,8 +880,8 @@ export const pl: Record<string, string> = {
     'Jako administrator tej instancji oświadczasz, że domena należy do tej organizacji. Będzie potwierdzona bez rekordu TXT, a w dzienniku zmian zostanie zapisane, że za nią poręczono.',
   Vouch: 'Poręcz',
   'Remove the domain {domain}?': 'Usunąć domenę {domain}?',
-  'Nobody gets to the provider with an address in it any more. Whoever has a company account connected still signs in by entering an address in another proven domain of your organization; without one, nobody signs in this way. With Google, the Workspace’s own domain has to stay proven too. Another organization on this server may prove the domain. Added again, it needs a new TXT record.':
-    'Adres w tej domenie nie zaprowadzi już nikogo do dostawcy. Kto ma połączone konto firmowe, nadal zaloguje się, wpisując adres w innej potwierdzonej domenie organizacji; jeśli takiej nie ma, nikt się tak nie zaloguje. Przy Google potwierdzona musi też pozostać domena samego Google Workspace. Domenę będzie mogła potwierdzić inna organizacja na tym serwerze. Dodana ponownie będzie wymagać nowego rekordu TXT.',
+  'Nobody gets to the provider with an address in it any more. Whoever has a company account connected still signs in by entering an address in another proven domain of your organization; without one, people get there only after typing their password, and only while members need the company account. With Google, the Workspace’s own domain has to stay proven too. Another organization on this server may prove the domain. Added again, it needs a new TXT record.':
+    'Adres w tej domenie nie zaprowadzi już nikogo do dostawcy. Kto ma połączone konto firmowe, nadal zaloguje się, wpisując adres w innej potwierdzonej domenie organizacji; jeśli takiej nie ma, można tam przejść tylko po podaniu hasła, i to dopóki członkowie muszą mieć konto firmowe. Przy Google potwierdzona musi też pozostać domena samego Google Workspace. Domenę będzie mogła potwierdzić inna organizacja na tym serwerze. Dodana ponownie będzie wymagać nowego rekordu TXT.',
   'Domain removed': 'Usunięto domenę',
   'Domain added': 'Dodano domenę',
   Domain: 'Domena',
@@ -1240,6 +1271,7 @@ export const pl: Record<string, string> = {
   'Joined through the company sign-in: {target}': 'Dołączono przez logowanie firmowe: {target}',
   'Connected a company account: {target}': 'Połączono konto firmowe: {target}',
   'Disconnected a company account: {target}': 'Odłączono konto firmowe: {target}',
+  'Signed in with a password, though members need a company account: {target}': 'Zalogowano się hasłem, choć członkowie muszą mieć konto firmowe: {target}',
   'Tested the identity provider of the organization: {target}': 'Sprawdzono dostawcę tożsamości organizacji: {target}',
   'Proved a domain of the organization: {target}': 'Potwierdzono domenę organizacji: {target}',
   'Gave up a domain of the organization: {target}': 'Zrezygnowano z domeny organizacji: {target}',

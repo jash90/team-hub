@@ -132,8 +132,8 @@ pub fn verify(app: &App, user: &AuthUser, domain: &str, vouch: bool) -> ApiResul
 
 /// Gives a domain up, proven or not; another organization may prove it from now on. An address there leads nobody to
 /// the provider any more (`sign_in::start`). Whoever the provider is known to let in still gets in, whatever their
-/// address: they start with one in another domain the organization has proven, and with none left nobody starts. At
-/// Google the Workspace's own domain has to stay proven too (`is_foreign`).
+/// address: they start with one in another domain the organization has proven, and with none left only through
+/// `required::start`. At Google the Workspace's own domain has to stay proven too (`is_foreign`).
 pub fn remove(app: &App, user: &AuthUser, domain: &str) -> ApiResult<()> {
     may_set_up(user)?;
     let domain = clean(domain)?;

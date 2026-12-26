@@ -30,6 +30,7 @@ export const AUDIT_KINDS: Record<AuditKind, string> = {
   'member.joined_sso': 'Joined through the company sign-in: {target}',
   'member.sso_connected': 'Connected a company account: {target}',
   'member.sso_disconnected': 'Disconnected a company account: {target}',
+  'member.password_used': 'Signed in with a password, though members need a company account: {target}',
   'member.password_link_sent': 'Sent a link to set a new password: {target}',
   'member.password_link_withdrawn': 'Withdrew a link to set a new password: {target}',
   'invitation.sent': 'Sent an invitation: {target}',

@@ -530,7 +530,16 @@ pub fn end_other_sessions(tx: &Tx, user_id: Id, keep_token: Option<&str>) -> Api
     Ok(())
 }
 
+/// Signs in with a password, in the first organization it lets the person into (`auth::create_session`).
 pub fn login(app: &App, email: &str, password: &str, client: &ClientIp) -> ApiResult<(User, Session)> {
+    let (id, _) = verified(app, email, password, client)?;
+
+    app.db.write(|tx| Ok((get_user(tx, id)?, auth::create_session(app, tx, id)?)))
+}
+
+/// Whose `email` and `password` these are, with the password as it is stored. Each try counts, and every wrong one
+/// gets the same answer.
+pub(crate) fn verified(app: &App, email: &str, password: &str, client: &ClientIp) -> ApiResult<(Id, String)> {
     // Addresses are stored in lower case, so `Anna@Example.com` finds the account too.
     let email = email.trim().to_lowercase();
     auth::count_login_attempt(&app.sign_in_limits, &email, client)?;
@@ -543,12 +552,12 @@ pub fn login(app: &App, email: &str, password: &str, client: &ClientIp) -> ApiRe
 
         query_one(connection, &sql, [&email], |row| Ok((row.get(0)?, row.get(1)?)))
     })?;
-    let verified = found.and_then(|(id, hash)| hash.filter(|hash| auth::verify_password(password, hash)).map(|_| id));
-    let Some(id) = verified else { return Err(ApiError::new(axum::http::StatusCode::UNAUTHORIZED, "bad_credentials", "Wrong e-mail or password")) };
+    let verified = found.and_then(|(id, hash)| hash.filter(|hash| auth::verify_password(password, hash)).map(|hash| (id, hash)));
+    let Some(verified) = verified else { return Err(ApiError::new(axum::http::StatusCode::UNAUTHORIZED, "bad_credentials", "Wrong e-mail or password")) };
 
     auth::forget_login_attempts(&app.sign_in_limits, &email, client);
 
-    app.db.write(|tx| Ok((get_user(tx, id)?, auth::create_session(tx, id)?)))
+    Ok(verified)
 }
 
 /// The member of `org_id` a piece of text names: an e-mail, a full name, or a mention handle

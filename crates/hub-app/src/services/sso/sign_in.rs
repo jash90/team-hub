@@ -1,7 +1,8 @@
 //! Signing in through an organization's identity provider (TEAM-220), by somebody who has no session yet.
 //!
 //! They give their address ([`start`]), and only its domain is looked up: the organization that proved it says
-//! where they sign in. The provider sends them back ([`arrive`]), and [`decide`] says who that is here. Whoever is
+//! where they sign in. Whoever gave a password that opens nothing there starts in `super::required` instead. The
+//! provider sends them back ([`arrive`]), and [`decide`] says who that is here. Whoever is
 //! known goes in; whoever would join, or gets an account, says so first on a page of its own ([`offer`],
 //! [`finish`]). What they get is a session that acts in that organization alone (`AuthUser::confined`).
 //!
@@ -16,7 +17,7 @@ use hub_core::{AuditKind, Id, OrgRole, SsoFinish, User};
 use rusqlite::{Connection, ToSql};
 
 use super::oidc::{self, Problem, Provider, Trip};
-use super::{callback_url, cutoff, domains, is_foreign, link, still_open, stored};
+use super::{callback_url, cutoff, domains, is_foreign, link, required, still_open, stored};
 use crate::app::{Actor, App, Tx};
 use crate::auth::{self, digest, random_token, Session};
 use crate::client::ClientIp;
@@ -50,24 +51,33 @@ pub fn start(app: &App, client: &ClientIp, email: &str) -> ApiResult<Started> {
     let (org_id, provider, updated_at) = found.ok_or_else(|| {
         ApiError::new(axum::http::StatusCode::CONFLICT, "no_provider", "This domain has no company sign-in here. Sign in with your password, or ask an owner of your organization")
     })?;
+
+    begin(app, org_id, &provider, &updated_at, None)
+}
+
+/// Starts a sign-in at the provider of `org_id`, last changed at `updated_at`: of anybody, or `of` the account whose
+/// password was right, with a digest of that password as it is stored (`super::required`).
+pub(super) fn begin(app: &App, org_id: Id, provider: &Provider, updated_at: &str, of: Option<(Id, String)>) -> ApiResult<Started> {
     let _waiting = app.sso.wait_for(org_id)?;
     let trip = Trip::new()?;
     let url = oidc::discover(app, &provider.issuer)
-        .and_then(|metadata| oidc::sign_in_url(&metadata, &provider, &callback_url(app), &trip))
+        .and_then(|metadata| oidc::sign_in_url(&metadata, provider, &callback_url(app), &trip))
         .map_err(|problem| unavailable(org_id, problem))?;
     let browser = random_token()?;
+    let (user_id, password_digest) = of.unzip();
 
     app.db.write(|tx| {
         tx.execute("DELETE FROM sso_sign_in WHERE created_at < ?1", [cutoff()])?;
 
         // Another provider may have been entered while this one was asked.
-        if !still_open(tx, org_id, &updated_at)? {
+        if !still_open(tx, org_id, updated_at)? {
             return Err(ApiError::conflict("The identity provider was changed meanwhile; try again"));
         }
 
         tx.execute(
-            "INSERT INTO sso_sign_in (state_hash, browser_hash, org_id, nonce, verifier, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            (digest(&trip.state), digest(&browser), org_id, &trip.nonce, &trip.verifier, now_iso()),
+            "INSERT INTO sso_sign_in (state_hash, browser_hash, org_id, nonce, verifier, created_at, user_id, password_digest)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            (digest(&trip.state), digest(&browser), org_id, &trip.nonce, &trip.verifier, now_iso(), user_id, &password_digest),
         )?;
 
         Ok(())
@@ -97,7 +107,7 @@ pub(super) fn unavailable(org_id: Id, problem: Problem) -> ApiError {
 }
 
 /// The only trace of a sign-in that did not work: whom it was about is left out.
-fn log(org_id: Id, step: &str, why: &str) {
+pub(super) fn log(org_id: Id, step: &str, why: &str) {
     tracing::warn!(org = org_id, step, why, "a sign-in through an organization's identity provider did not work");
 }
 
@@ -112,6 +122,8 @@ pub enum Turned {
     Provider,
     /// The account is not let in. The log says why.
     Refused,
+    /// Whoever gave their password signed in at the provider as somebody else than the account is connected to.
+    Taken,
     /// The organization can only be read, so nobody new gets in.
     Frozen,
     /// The organization has as many people as it may.
@@ -126,6 +138,7 @@ impl Turned {
             Self::Declined => "declined",
             Self::Provider => "provider",
             Self::Refused => "refused",
+            Self::Taken => "taken",
             Self::Frozen => "frozen",
             Self::Full => "full",
         }
@@ -142,9 +155,9 @@ pub enum Arrived {
 }
 
 /// Whom the provider vouches for.
-struct Person {
-    issuer: String,
-    subject: String,
+pub(super) struct Person {
+    pub(super) issuer: String,
+    pub(super) subject: String,
     /// Their address, unless the provider says that it has not verified it.
     email: Option<String>,
     name: Option<String>,
@@ -158,18 +171,23 @@ pub fn arrive(app: &App, client: &ClientIp, browser: &str, query: &HashMap<Strin
     let browser_hash = digest(browser);
     let taken = app.db.write(|tx| {
         // Used up, whatever comes of it.
-        let trip: Option<(Id, String, String, String)> = query_one(
+        let trip = query_one(
             tx,
-            "DELETE FROM sso_sign_in WHERE state_hash = ?1 AND browser_hash = ?2 AND subject IS NULL RETURNING org_id, nonce, verifier, created_at",
+            "DELETE FROM sso_sign_in WHERE state_hash = ?1 AND browser_hash = ?2 AND subject IS NULL
+             RETURNING org_id, nonce, verifier, created_at, user_id, password_digest",
             (digest(state), &browser_hash),
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                let trip = Trip { state: state.to_string(), nonce: row.get(1)?, verifier: row.get(2)? };
+
+                Ok((row.get::<_, Id>(0)?, trip, row.get::<_, String>(3)?, row.get::<_, Option<Id>>(4)?.zip(row.get::<_, Option<String>>(5)?)))
+            },
         )?;
-        let Some((org_id, nonce, verifier, created_at)) = trip else { return Ok(None) };
+        let Some((org_id, trip, created_at, of)) = trip else { return Ok(None) };
         let provider = if created_at < cutoff() { None } else { stored(app, tx, org_id)? };
 
-        Ok(Some((org_id, Trip { state: state.to_string(), nonce, verifier }, provider)))
+        Ok(Some((org_id, trip, provider, of)))
     })?;
-    let Some((org_id, trip, provider)) = taken else { return Ok(None) };
+    let Some((org_id, trip, provider, of)) = taken else { return Ok(None) };
     let Some((provider, updated_at)) = provider else { return Ok(Some(Arrived::Turned(Turned::State))) };
 
     let identified = {
@@ -203,6 +221,13 @@ pub fn arrive(app: &App, client: &ClientIp, browser: &str, query: &HashMap<Strin
     app.write(actor(), |tx| {
         if !still_open(tx, org_id, &updated_at)? {
             return Ok(Arrived::Turned(Turned::State));
+        }
+
+        if let Some((user_id, password_digest)) = &of {
+            return Ok(match required::let_back_in(tx, org_id, &person, *user_id, password_digest)? {
+                Err(turned) => Arrived::Turned(turned),
+                Ok(user_id) => Arrived::In(auth::create_confined_session(tx, user_id, org_id)?),
+            });
         }
 
         let user_id = match decide(app, tx, org_id, &person)? {
@@ -246,14 +271,14 @@ enum Way {
 }
 
 /// An account as [`decide`] looks at it.
-struct Found {
+pub(super) struct Found {
     id: Id,
     /// Neither suspended nor deleted.
-    active: bool,
-    operator: bool,
+    pub(super) active: bool,
+    pub(super) operator: bool,
     /// In the organization now, or once: active, switched off or gone from it.
     here: bool,
-    active_here: bool,
+    pub(super) active_here: bool,
     proven: bool,
     /// It has another way in: a password, or a company account, unless that was one at an earlier provider of this
     /// very organization, which nobody signs in with now (`auth::no_password_fits`).
@@ -261,7 +286,7 @@ struct Found {
     claimed: bool,
 }
 
-fn find(connection: &Connection, org_id: Id, condition: &str, value: impl ToSql) -> ApiResult<Option<Found>> {
+pub(super) fn find(connection: &Connection, org_id: Id, condition: &str, value: impl ToSql) -> ApiResult<Option<Found>> {
     let sql = format!(
         "SELECT u.id, u.active = 1 AND u.deleted_at IS NULL, u.role = 'admin',
                 m.user_id IS NOT NULL OR EXISTS (SELECT 1 FROM org_former_member f WHERE f.org_id = ?1 AND f.user_id = u.id),
@@ -427,7 +452,7 @@ pub fn gone() -> ApiError {
 
 fn refusal() -> ApiError {
     ApiError::forbidden(
-        "Your company's sign-in does not let this account in here. If you were invited, open the link in the invitation, or ask an owner for a new one if it has run out. If you have a password, sign in with it and connect your company account in your profile",
+        "Your company's sign-in does not let this account in here. If you were invited, open the link in the invitation, or ask an owner for a new one if it has run out. If you have a password, sign in with it: you are then led to your company's page, or you connect your company account in your profile",
     )
 }
 

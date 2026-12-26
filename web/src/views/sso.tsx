@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import { api, errorMessage } from '../api.ts';
+import { api, errorMessage, type CompanyAsked } from '../api.ts';
 import type { SsoFinish } from '../bindings/SsoFinish.ts';
 import { AcceptTerms } from '../components/legal.tsx';
 import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, SkeletonText, useBusy } from '../components/ui.tsx';
@@ -12,14 +12,25 @@ import { AuthForm, AuthFrame } from './auth.tsx';
 /** Where the page somebody wanted waits in this tab while they are at the provider, which sends them back to `/`. */
 const WANTED = 'team-hub:wanted';
 
-/** To the page that asks for a company address, keeping the one on screen for after it. */
-export function toCompanySignIn(): void {
+/** The pages for whoever is not signed in: nothing to come back to once they are. */
+const OUTSIDE = ['/login', '/register', '/invite', '/join', '/confirm'];
+
+/** Keeps the page on screen for after the company's page; `stay` is false where it is not one of the organization gone into. */
+function keepPage(stay: boolean): void {
   try {
-    window.sessionStorage.setItem(WANTED, window.location.pathname + window.location.search);
+    if (stay && !OUTSIDE.includes(window.location.pathname)) {
+      window.sessionStorage.setItem(WANTED, window.location.pathname + window.location.search);
+    } else {
+      window.sessionStorage.removeItem(WANTED);
+    }
   } catch {
     // Storage may be switched off: they come in on the start page.
   }
+}
 
+/** To the page that asks for a company address, keeping the one on screen for after it. */
+export function toCompanySignIn(): void {
+  keepPage(true);
   navigate('/sso');
 }
 
@@ -46,7 +57,9 @@ export function signInError(code: string | null): string | null {
     case 'provider':
       return t('Your company’s sign-in does not work right now. Try again in a while, or tell an owner of your organization in TeamHub.');
     case 'refused':
-      return t('Your company’s sign-in does not let this account in here. If you were invited, open the link in the invitation, or ask an owner for a new one if it has run out. If you have a password, sign in with it and connect your company account in Settings → Profile.');
+      return t('Your company’s sign-in does not let this account in here. If you were invited, open the link in the invitation, or ask an owner for a new one if it has run out. If you have a password, sign in with it: you are then led to your company’s page, or you connect your company account in Settings → Profile.');
+    case 'taken':
+      return t('That company account is connected to somebody else’s TeamHub account, or yours is connected to another company account. Sign in there with the one you used before, or ask an owner of your organization.');
     case 'frozen':
       return t('Your organization can only be read right now, so nobody new gets in.');
     case 'full':
@@ -95,6 +108,72 @@ export function SsoView() {
       <p className="auth-switch muted">
         <button type="button" className="link-button" onClick={() => navigate('/login')}>
           {t('Sign in with a password')}
+        </button>
+      </p>
+    </AuthFrame>
+  );
+}
+
+/**
+ * In place of the page whose request was refused: the password was right, but the organization lets its members in only
+ * through its provider. Signed in there, they are connected to the account whose password it was. Somebody `signedIn`
+ * to another organization has not typed it for this, and is asked for it.
+ */
+export function CompanyOnlyView({ asked, signedIn, onBack }: { asked: CompanyAsked; signedIn: boolean; onBack: () => void }) {
+  const { email, organizations } = asked;
+  const [orgId, setOrgId] = useState(organizations[0]?.id);
+  const [password, setPassword] = useState(asked.password);
+  const [busy, run] = useBusy();
+  const several = organizations.length > 1;
+
+  async function submit(): Promise<void> {
+    const { url } = await api.post<{ url: string }>('/api/sso/required', { email, password, orgId });
+    keepPage(!signedIn || new URLSearchParams(window.location.search).has('org'));
+    window.location.assign(url);
+  }
+
+  return (
+    <AuthFrame
+      title={t('Sign in with your company')}
+      lead={
+        several
+          ? t('Your organizations let their members in only with a company account. Choose one; you sign in on its company’s page and come back here.')
+          : t('{organization} lets its members in only with a company account. You sign in on your company’s page and come back here.', { organization: organizations[0]?.name ?? '' })
+      }
+    >
+      <AuthForm
+        run={run}
+        onSubmit={submit}
+        button={
+          <Button variant="primary" type="submit" autoFocus={!several && asked.password !== ''} disabled={busy}>
+            {t('Continue')}
+          </Button>
+        }
+      >
+        {several && (
+          <Field label={t('Organization')}>
+            <select className="input" autoFocus value={orgId} onChange={(event) => setOrgId(Number(event.target.value))}>
+              {organizations.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+        {asked.password === '' && (
+          <Field label={t('Password')} hint={t('The password of your TeamHub account {email}', { email })}>
+            <input className="input" type="password" autoFocus={!several} required value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" />
+          </Field>
+        )}
+        <p className="note">
+          {t('The company account you sign in with there is connected to your TeamHub account {email}.', { email })}{' '}
+          {signedIn && t('You are then in this organization alone. To get back to your others, sign out and sign in with your password.')}
+        </p>
+      </AuthForm>
+      <p className="auth-switch muted">
+        <button type="button" className="link-button" onClick={onBack}>
+          {t('Back')}
         </button>
       </p>
     </AuthFrame>

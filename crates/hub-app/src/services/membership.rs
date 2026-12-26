@@ -17,6 +17,7 @@ use crate::app::Tx;
 use crate::db::query_one;
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
+use crate::services::sso::required;
 use crate::services::{invitations, limits, oauth, orgs};
 
 /// The text of [`CLAIMED`], for the constants built on it.
@@ -125,23 +126,30 @@ pub fn may_depart(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult
 }
 
 /// The sessions of `user_id` acting in `org_id`, which they are no longer active in: each moves
-/// to another organization they are active in, or ends when there is none. Their sessions in
-/// other organizations stay as they are. One confined to `org_id` (`auth::AuthUser::confined`) ends.
+/// to another organization they are active in and their password lets them into (`sso::required`), or ends when
+/// there is none. Their sessions in other organizations stay as they are. One confined to `org_id`
+/// (`auth::AuthUser::confined`) ends.
 ///
 /// A moved session gets a new CSRF token: a page still open on the organization it left would
 /// otherwise send its writes, by keys such as `WEB-5`, to the same keys of the other one. Its
 /// writes are refused until it loads again (`auth`: "reload the page"), and the web reloads the
 /// whole page once its bootstrap brings another token.
-pub fn move_sessions(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
-    connection.execute("DELETE FROM session WHERE user_id = ?1 AND sso_org_id = ?2", (user_id, org_id))?;
+pub fn move_sessions(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
+    tx.execute("DELETE FROM session WHERE user_id = ?1 AND sso_org_id = ?2", (user_id, org_id))?;
 
-    match active_elsewhere(connection, org_id, user_id)? {
-        Some(other) => connection.execute(
-            "UPDATE session SET org_id = ?1, csrf = lower(hex(randomblob(32))) WHERE user_id = ?2 AND org_id = ?3",
-            (other, user_id, org_id),
-        )?,
-        None => connection.execute("DELETE FROM session WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?,
+    let Some(other) = required::open_org(tx.app(), tx, user_id)? else {
+        tx.execute("DELETE FROM session WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
+
+        return Ok(());
     };
+    let moved = tx.execute(
+        "UPDATE session SET org_id = ?1, csrf = lower(hex(randomblob(32))) WHERE user_id = ?2 AND org_id = ?3",
+        (other, user_id, org_id),
+    )?;
+
+    if moved > 0 {
+        required::note(tx.app(), tx, other, user_id)?;
+    }
 
     Ok(())
 }

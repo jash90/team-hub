@@ -238,7 +238,7 @@ fn a_new_account_belongs_to_the_organization_it_was_made_in_and_signs_in_there()
             })?;
         assert_eq!(roles, [(admin.id, "owner".to_string()), (member.id, "member".to_string())]);
 
-        auth::create_session(tx, member.id)?;
+        auth::create_session(&app, tx, member.id)?;
         let session_org: i64 = tx.query_row("SELECT org_id FROM session WHERE user_id = ?1", [member.id], |row| row.get(0))?;
         assert_eq!(session_org, FIRST_ORG);
 
@@ -256,7 +256,7 @@ fn an_account_in_no_organization_gets_no_session() {
             "INSERT INTO user (email, name, role, active, color, created_at) VALUES ('ola@example.com', 'Ola', 'member', 1, '#fff', '2026-01-01')",
             [],
         )?;
-        auth::create_session(tx, tx.last_insert_rowid())
+        auth::create_session(&app, tx, tx.last_insert_rowid())
     });
 
     assert!(refused.is_err());

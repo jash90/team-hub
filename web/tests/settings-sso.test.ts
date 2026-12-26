@@ -10,7 +10,7 @@ import { render } from './render.ts';
 // window of `render.ts` what they reach for.
 Object.assign((globalThis as unknown as { window: object }).window, { addEventListener: () => undefined, removeEventListener: () => undefined });
 
-const { CompanyAccount, DomainsCard, ProviderCard, ReturnNote, SwitchesCard, WhatEnds, connectError, returnError } = await import('../src/views/settings-sso.tsx');
+const { CompanyAccount, DomainsCard, ProviderCard, RequiredCard, ReturnNote, SwitchesCard, WhatEnds, connectError, returnError } = await import('../src/views/settings-sso.tsx');
 const { SettingsView } = await import('../src/views/settings.tsx');
 const { SessionProvider } = await import('../src/session.tsx');
 const { pl } = await import('../src/i18n/pl.ts');
@@ -19,7 +19,7 @@ type Settings = Parameters<typeof ProviderCard>[0]['data'];
 
 const source = readFileSync(new URL('../src/views/settings-sso.tsx', import.meta.url), 'utf8');
 const nothing = () => undefined;
-const none: Settings = { callbackUrl: 'https://hub.example/api/sso/callback', issuer: null, clientId: null, clientSecretHint: null, testedAt: null, problem: null, enabled: false, jit: false, domains: [] };
+const none: Settings = { callbackUrl: 'https://hub.example/api/sso/callback', issuer: null, clientId: null, clientSecretHint: null, testedAt: null, problem: null, enabled: false, jit: false, required: false, domains: [] };
 const entered: Settings = { ...none, issuer: 'https://login.acme.example', clientId: 'team-hub', clientSecretHint: '…711+' };
 const tested: Settings = { ...entered, testedAt: '2026-01-01T00:00:00.000Z' };
 const failed: Settings = { ...tested, problem: 'The identity provider gives no email address; add the email claim to the ID token there' };
@@ -101,6 +101,41 @@ test('people sign in this way once a test went through, and whoever comes from t
   // Taking access away at the provider is not enough, and switching it off ends no session.
   assert.match(switches(tested).html, /does not end their API tokens and connected apps in TeamHub: remove them from the organization too/);
   assert.match(switches(tested).html, /whoever is signed in stays so for up to a day/);
+});
+
+test('an owner makes it the only way in for members with their password, once people may sign in there', () => {
+  const card = (data: Settings) => render(h(RequiredCard, { data, onChanged: nothing }));
+
+  for (const data of [entered, tested, { ...failed, enabled: true }]) {
+    assert.match(card(data), /Let people sign in with their company account first/);
+    assert.match(card(data), /<button[^>]*disabled=""[^>]*>Require the company account/);
+    assert.doesNotMatch(card(data), /type="password"/);
+  }
+
+  const ready = card({ ...tested, enabled: true });
+  assert.match(ready, /<input[^>]*type="password"[^>]*required=""/);
+  assert.doesNotMatch(ready, /\bdisabled=""|class="note"/);
+  // Taking it back needs no password, nor a provider that works.
+  const on = card({ ...failed, enabled: true, required: true });
+  assert.match(on, /Allow passwords again/);
+  assert.doesNotMatch(on, /type="password"|\bdisabled=""/);
+
+  // What it does not end, what it does, and who keeps a password, before and after it is switched on.
+  for (const html of [ready, on]) {
+    for (const words of [
+      'signed out of it',
+      'people from outside your company too',
+      'Owners and the administrator of this instance keep their passwords',
+      'The audit log has each time',
+      'API tokens, paired desktop apps and connected apps keep working until the person is removed',
+      'the repositories that the organization’s GitHub App installation reaches',
+    ]) {
+      assert.ok(html.includes(words), words);
+    }
+  }
+
+  // Nobody needs a domain to get there by their password.
+  assert.doesNotMatch(render(h(SwitchesCard, { data: { ...tested, enabled: true, required: true }, onChanged: nothing })), /before a domain is proven/);
 });
 
 test('a person connects their company account with their password, and may disconnect it', () => {

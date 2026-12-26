@@ -130,7 +130,7 @@ async fn refused(client: &mut Client, method: Method, path: &str, body: Value, s
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_enters_the_provider_and_tries_it_out() {
     let mut hub = Hub::bare(Outbound::for_tests()).await;
-    let empty = json!({ "callbackUrl": CALLBACK, "issuer": null, "clientId": null, "clientSecretHint": null, "testedAt": null, "problem": null, "enabled": false, "jit": false, "domains": [] });
+    let empty = json!({ "callbackUrl": CALLBACK, "issuer": null, "clientId": null, "clientSecretHint": null, "testedAt": null, "problem": null, "enabled": false, "jit": false, "required": false, "domains": [] });
     assert_eq!(hub.admin.get(SSO).await, empty);
     refused(&mut hub.admin, Method::POST, TEST, json!({}), StatusCode::CONFLICT, "Enter the identity provider first").await;
 

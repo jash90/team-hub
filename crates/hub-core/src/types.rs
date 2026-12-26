@@ -1428,6 +1428,8 @@ pub struct SsoSettings {
     pub enabled: bool,
     /// Whoever the provider lets in with an address in a proven domain gets an account and joins as a member.
     pub jit: bool,
+    /// Its members come in only there: their passwords open no session in the organization.
+    pub required: bool,
     pub domains: Vec<SsoDomain>,
 }
 
@@ -1501,6 +1503,9 @@ string_enum!(
         /// disconnected it.
         MemberSsoConnected => "member.sso_connected",
         MemberSsoDisconnected => "member.sso_disconnected",
+        /// An owner, or the instance's administrator, came into the organization with a password although it lets its
+        /// members in only through its identity provider.
+        MemberPasswordUsed => "member.password_used",
         MemberPasswordLinkSent => "member.password_link_sent",
         MemberPasswordLinkWithdrawn => "member.password_link_withdrawn",
         InvitationSent => "invitation.sent",
