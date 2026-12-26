@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
-import { Button, ErrorNote, Field, SkeletonForm } from '@web/components/ui.tsx';
+import { Button, ErrorNote, Field } from '@web/components/ui.tsx';
 import { t } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
 import type { ConnectionStatus } from '../bindings/ConnectionStatus.ts';
 import type { PairingView } from '../bindings/PairingView.ts';
-import { inApp, openExternal, signIn, web } from '../bridge.ts';
-import { useWebSlot } from '../shell/web-slot.ts';
+import { openExternal, signIn } from '../bridge.ts';
 
 function messageOf(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
@@ -17,35 +16,35 @@ function grouped(code: string): string {
   return code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
 }
 
+/** The page of the server where the person says yes, in their browser: a company account can sign in only there. */
+const openPage = (pairing: PairingView): Promise<void> => openExternal(`${pairing.serverUrl}${pairing.path}`);
+
 /**
- * The request to connect is made and waits for its person: the code on this side, and the
- * server's own pages beside it, where they sign in and say yes (`docs/desktop-pairing.md`).
+ * The request to connect is made and waits for its person: the code here, and the server's
+ * own page in their browser, where they sign in and say yes (`docs/desktop-pairing.md`).
  */
 function Pairing({ pairing, onCancel }: { pairing: PairingView; onCancel: () => void }) {
-  const slot = useRef<HTMLDivElement>(null);
-  const failure = useWebSlot(slot, pairing.serverUrl);
-
   return (
-    <div className="desk-pair">
-      <aside className="desk-pair-side">
+    <div className="center-screen">
+      <div className="auth-card">
         <div className="auth-brand">
           <span className="brand-mark" />
           TeamHub
         </div>
         <h1>{t('Sign in and confirm')}</h1>
-        <p className="muted">{inApp ? t('Sign in to {server} on the right, then confirm that the page shows this code.', { server: pairing.serverUrl }) : t('Sign in to {server} in the tab that opened, then confirm that the page shows this code.', { server: pairing.serverUrl })}</p>
+        <p className="muted">{t('Sign in to {server} in your browser, then confirm that the page there shows this code.', { server: pairing.serverUrl })}</p>
         <p className="desk-pair-code">{grouped(pairing.code)}</p>
-        <p className="muted">{t('Your password stays between you and the server: the app never sees it. Once you confirm, the server hands the app a token of its own, which is kept in the keychain of this computer.')}</p>
+        <p className="muted">{t('Once you confirm, the server hands the app a token of its own, kept in the keychain of this computer. The tracker in this window stays signed out: it takes only a password, not a company account.')}</p>
         <div className="desk-pair-waiting" role="status">
           <span className="pulse-dot" aria-hidden="true" />
           <span className="muted">{t('Waiting for you to confirm…')}</span>
         </div>
-        <div>
+        <div className="inline-form">
+          <Button icon="external" autoFocus onClick={() => void openPage(pairing).catch(() => undefined)}>
+            {t('Open the page again')}
+          </Button>
           <Button onClick={onCancel}>{t('Cancel')}</Button>
         </div>
-      </aside>
-      <div className="desk-web desk-pair-web" ref={slot}>
-        {failure ? <ErrorNote message={failure} /> : inApp ? <SkeletonForm fields={2} /> : <p className="muted">{t('The page is open in a tab of your browser.')}</p>}
       </div>
     </div>
   );
@@ -90,7 +89,7 @@ export function ConnectView({ status, onConnected }: { status: ConnectionStatus;
     }
   }
 
-  async function atTracker(): Promise<void> {
+  async function inBrowser(): Promise<void> {
     setBusy(true);
     setError(undefined);
 
@@ -99,22 +98,13 @@ export function ConnectView({ status, onConnected }: { status: ConnectionStatus;
 
       current.current = started.code;
 
-      // The page is opened before its place is shown, so that it is the first page the
-      // server's interface loads here.
-      if (inApp) {
-        await web.open(started.path);
-      } else {
-        await openExternal(`${started.serverUrl}${started.path}`);
-      }
-
+      await openPage(started);
       setPairing(started);
 
       const connected = await core.pairWait();
 
       if (current.current === started.code) {
         current.current = undefined;
-        // The page that said yes has nothing more to say.
-        await web.open('/').catch(() => undefined);
         onConnected(connected);
       }
     } catch (reason) {
@@ -182,16 +172,12 @@ export function ConnectView({ status, onConnected }: { status: ConnectionStatus;
         <button type="button" className="link-button" disabled={!/^https?:\/\/./.test(url.trim())} onClick={() => void openExternal(`${url.trim().replace(/\/+$/, '')}/forgot`)}>
           {t('Forgot your password?')}
         </button>
+        <p className="muted">{t('With a company account, or to keep your password out of the app: the app shows a code, you sign in in your browser and confirm the code there.')}</p>
+        <Button disabled={busy || !url.trim()} onClick={() => void inBrowser()}>
+          {t('Sign in with the browser')}
+        </Button>
         <details className="desk-advanced">
           <summary>{t('Other ways to connect')}</summary>
-          <div className="form">
-            <p className="muted">{t('Sign in at the tracker instead: the app shows a code, you sign in on the server’s own page and confirm it there, and the app never sees your password.')}</p>
-            <div>
-              <Button disabled={busy || !url.trim()} onClick={() => void atTracker()}>
-                {t('Sign in at the tracker')}
-              </Button>
-            </div>
-          </div>
           <form className="form" onSubmit={withToken}>
             <p className="muted">{t('Or paste an API token, for a computer where nobody can sign in. Create one in TeamHub under Settings → API tokens; it is kept in the keychain of this computer and nowhere else.')}</p>
             <Field label={t('API token')}>

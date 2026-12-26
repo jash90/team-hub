@@ -263,15 +263,17 @@ same as in the browser. One sign-in connects both halves of the window:
 - **Disconnecting** (Settings) removes the app's token on the server too, when the server
   can be reached, and forgets the tracker's sign-in.
 
-**Other ways to connect**, on the same screen:
+Other ways, on the same screen:
 
-- **Sign in at the tracker**: the app shows a code, you sign in on the server's own page
-  beside it and confirm the code there. The app never sees the password; for accounts that
-  will not type one into an app. [`docs/desktop-pairing.md`](../../docs/desktop-pairing.md)
+- **Sign in with the browser**: the app shows a code, you sign in on the server's own page in
+  your browser and confirm the code there. For a company account, and for whoever will not type
+  a password into an app. The tracker in the window is not signed in by it: it shows its own
+  sign-in form, which takes only a password. Where that does not let you in, use TeamHub in the
+  browser; threads and repositories work in the app. [`docs/desktop-pairing.md`](../../docs/desktop-pairing.md)
   says how it works and what it does and does not protect against.
-- **An API token**, pasted: for a computer where nobody can sign in, and what `hub connect`
-  and `TEAM_HUB_TOKEN` do. Such a token is yours; disconnecting does not remove it on the
-  server.
+- **An API token**, pasted, under **Other ways to connect**: for a computer where nobody can
+  sign in, and what `hub connect` and `TEAM_HUB_TOKEN` do. Such a token is yours;
+  disconnecting does not remove it on the server.
 
 - The token is kept in the operating system's keychain (Keychain, Credential Manager, Secret
   Service) and nowhere else: not in the settings file, not in the database, not in a log, not
@@ -807,12 +809,12 @@ Actions. Its first run is its first test.
 - **Signing in, the thread link on a run's card, and the tracker's place while the server
   is away have run on Linux and on macOS, not on Windows.** On both: signing in with e-mail
   and password, with the tracker signed in by the same sign-in and still signed in after a
-  restart; a wrong password; signing in at the tracker with a code; **Open the thread in
-  the app** and the way back; the tracker leaving and returning with the server; and
-  disconnecting removing the token on the server. On macOS **Try again** was pressed and
-  brought the tracker back; the session reaches the tracker through WKWebView's cookie
-  store. On Linux only: a keychain that refuses the token. Not seen on macOS: a link that
-  leads away from the server opening in the browser (a press made through the
+  restart; a wrong password; signing in with a code, when its page still opened in the window
+  and not in the browser; **Open the thread in the app** and the way back; the tracker leaving
+  and returning with the server; and disconnecting removing the token on the server. On macOS
+  **Try again** was pressed and brought the tracker back; the session reaches the tracker
+  through WKWebView's cookie store. On Linux only: a keychain that refuses the token. Not seen
+  on macOS: a link that leads away from the server opening in the browser (a press made through the
   accessibility interface does not count as a person's click for a link that asks for a
   new window), and the installed, signed app rather than a development build. On Windows
   nobody has seen any of it.

@@ -516,6 +516,10 @@ password, or delete the account. Nothing of the company is there. Their own keys
 and their choices of mail are the same in all their organizations: somebody in several, each with a company account
 only, changes those once an owner of one of them lets passwords in again.
 
+The desktop app connects to such an account with **Sign in with the browser** on its first screen, and its agent
+threads and repositories work. The pages of TeamHub in its window open only with a password: whoever has none, or
+is a member where the company account is the only way in, reads them in the browser.
+
 Two things to know:
 
 - **Taking somebody's access away at the provider is not enough.** They cannot sign in again, but their open
@@ -919,8 +923,9 @@ Known gaps in what is there:
 - Tested only against local fakes, never against the real thing: company-managed Jira
   projects, Jira Server and Data Center, Confluence, GitLab, and identity providers for single sign-on
   (the real Jira Cloud has been tried with team-managed projects).
-- Single sign-on is off until whoever runs the server switches it on, and teamhub.pl does not offer it. Nobody
-  signs in this way inside the desktop app.
+- Single sign-on is off until whoever runs the server switches it on, and teamhub.pl does not offer it. The
+  desktop app connects with such an account through the browser, but the pages of TeamHub in its window open only
+  with a password.
 - With GitLab there are no agent runs in code, no test jobs and no delivery of verified tests,
   no page of a merge request (its links open GitLab), and nobody links an account of their own:
   the organization connects with one token.
