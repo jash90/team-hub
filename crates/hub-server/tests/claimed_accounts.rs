@@ -32,7 +32,7 @@ struct Scene {
 async fn scene_in(resend_url: String) -> Scene {
     let directory = std::env::temp_dir().join(format!("team-hub-claimed-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
-    let config = Config { resend_url, base_url: "https://hub.example/".to_string(), ..Config::for_tests(directory) };
+    let config = Config { resend_url, base_url: "https://hub.example/".to_string(), sso: true, ..Config::for_tests(directory) };
     let app = App::new(config, modules()).unwrap();
     let mut admin = Client::new(build_router(app.clone()));
     admin.setup(false).await;

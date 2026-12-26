@@ -62,7 +62,7 @@ pub struct AuthUser {
     /// moves to no other organization, founds and joins none, sees none of the others, and changes
     /// neither the account's address and password nor what the person's other organizations share
     /// ([`AuthUser::refuse_confined`], `orgs::refuse_shared`). The instance's administrator is never
-    /// let in this way.
+    /// let in this way, and nobody is while the instance has single sign-on off (`Config::sso`).
     pub confined: bool,
     /// The caller is a shared runner signed in with a credential of its own
     /// (`services::runner_credentials`), and no person: `id` is then nobody's, so nothing is "theirs".
@@ -508,8 +508,8 @@ pub fn user_for_token(app: &App, token: &str) -> ApiResult<Option<AuthUser>> {
             connection,
             "SELECT u.id, u.name, u.email, u.role, t.org_id, m.role, t.id, t.last_used_at, t.confined FROM api_token t JOIN user u ON u.id = t.user_id
              JOIN org_member m ON m.org_id = t.org_id AND m.user_id = u.id AND m.active = 1
-             WHERE t.token_hash = ?1 AND u.active = 1 AND (t.confined = 0 OR u.role != 'admin')",
-            [&hash],
+             WHERE t.token_hash = ?1 AND u.active = 1 AND (t.confined = 0 OR (?2 AND u.role != 'admin'))",
+            (&hash, app.config.sso),
             |row| Ok((AuthUser { confined: row.get(8)?, ..user_from_row(row, true)? }, row.get::<_, Id>(6)?, row.get::<_, Option<String>>(7)?)),
         )
     })?;
@@ -535,14 +535,15 @@ fn authenticate(app: &App, parts: &Parts) -> ApiResult<MaybeUser> {
     let Some(token) = cookie_value(&parts.headers, SESSION_COOKIE) else { return Ok(nobody()) };
     let (member, newcomer) = app.read(|connection| {
         // A session an organization's identity provider let in (`AuthUser::confined`) is nobody's in
-        // any other organization, wherever it was moved, nor once the person administers the instance.
+        // any other organization, wherever it was moved, nor once the person administers the instance,
+        // nor while the instance has single sign-on off.
         let member = query_one(
             connection,
             "SELECT u.id, u.name, u.email, u.role, s.org_id, m.role, s.csrf, s.sso_org_id IS NOT NULL FROM session s JOIN user u ON u.id = s.user_id
              JOIN org_member m ON m.org_id = s.org_id AND m.user_id = u.id AND m.active = 1
              WHERE s.id = ?1 AND s.expires_at > ?2 AND u.active = 1
-               AND (s.sso_org_id IS NULL OR (s.sso_org_id = s.org_id AND u.role != 'admin'))",
-            (digest(&token), now_iso()),
+               AND (s.sso_org_id IS NULL OR (?3 AND s.sso_org_id = s.org_id AND u.role != 'admin'))",
+            (digest(&token), now_iso(), app.config.sso),
             |row| Ok((AuthUser { confined: row.get(7)?, ..user_from_row(row, false)? }, row.get::<_, String>(6)?)),
         )?;
 

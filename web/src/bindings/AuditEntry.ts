@@ -19,7 +19,7 @@ actorLabel: string | null, kind: AuditKind,
 /**
  * What the target is: `user`, `invitation`, `settings`, `secret`, `token`, `project`,
  * `status`, `type`, `component`, `module`, `installation`, `site`, `organization`,
- * `runner_credential`; empty for none.
+ * `runner_credential`, `provider`, `domain`; empty for none.
  */
 targetType: string, targetId: number | null, 
 /**

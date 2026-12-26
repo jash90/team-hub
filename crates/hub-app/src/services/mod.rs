@@ -30,6 +30,7 @@ pub mod schedule;
 pub mod search;
 pub mod signup;
 pub mod sprints;
+pub mod sso;
 pub mod storage;
 pub mod suspension;
 pub mod templates;

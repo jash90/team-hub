@@ -94,8 +94,11 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         ),
         OrgTable::of_org("org_member"),
         OrgTable::of_org("org_former_member"),
-        // Who its people are at its identity provider (TEAM-220).
+        // Who its people are at its identity provider, that provider, and its domains without the value that
+        // proves them (TEAM-220).
         OrgTable::of_org("user_identity"),
+        OrgTable::of_org("org_sso"),
+        OrgTable::rows("org_domain", "SELECT org_id, domain, verified_at FROM org_domain WHERE org_id = ?1"),
         OrgTable::of_org("org_join_request"),
         OrgTable::of_org("org_setting"),
         OrgTable::of_org("org_storage"),
@@ -157,6 +160,7 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         OrgTable::left("password_link", "links that set a new password: credentials of an account"),
         OrgTable::left("address_link", "links that confirm an address: credentials of an account"),
         OrgTable::left("atlassian_oauth_state", "trips to Atlassian under way: credentials"),
+        OrgTable::left("sso_state", "trips to an identity provider under way: credentials"),
         OrgTable::left("oauth_client", "apps that registered to sign in with OAuth, for the whole instance"),
         OrgTable::left("oauth_request", "apps asking a person to say yes: credentials, and gone within minutes"),
         OrgTable::left("oauth_grant", "the tokens of apps a person connected with OAuth: credentials"),

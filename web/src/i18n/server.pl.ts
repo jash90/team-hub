@@ -214,6 +214,7 @@ export const exact: Record<string, string> = {
   'A field': 'pole',
   'An option': 'opcja',
   Someone: 'Ktoś',
+  Domain: 'domena',
 
   // ---- access and accounts ----
   'Sign in to continue': 'Zaloguj się, aby kontynuować',
@@ -805,6 +806,56 @@ export const exact: Record<string, string> = {
     'Połączenie z Atlassianem przestało działać; właściciel organizacji musi połączyć je ponownie',
   'Atlassian did not renew the access; try again later': 'Atlassian nie odnowił dostępu; spróbuj ponownie później',
   'Sign in to TeamHub, then connect to Atlassian again': 'Zaloguj się do TeamHub, a potem połącz z Atlassianem ponownie',
+
+  // ---- Single sign-on: an organization's identity provider and its domains ----
+  'Single sign-on is set up in the browser by an owner who signed in with a password':
+    'Logowanie jednokrotne konfiguruje w przeglądarce właściciel, który zalogował się hasłem',
+  'Enter the issuer as the identity provider gives it: an address that starts with https://, without a query':
+    'Podaj wystawcę (issuer) tak, jak podaje go dostawca tożsamości: adres zaczynający się od https://, bez parametrów po znaku zapytania',
+  'This Microsoft address lets in accounts of any company, or personal ones; enter the issuer of your own tenant, with its ID':
+    'Ten adres Microsoftu wpuszcza konta dowolnej firmy albo konta osobiste; podaj wystawcę własnej dzierżawy, z jej identyfikatorem',
+  'Enter the client ID the identity provider gave the application': 'Podaj identyfikator klienta, który dostawca tożsamości nadał aplikacji',
+  'That is not a client secret: copy it from the identity provider': 'To nie jest tajny klucz klienta: skopiuj go od dostawcy tożsamości',
+  'Enter the client secret as well: a stored one is not sent to another issuer':
+    'Podaj też tajny klucz klienta: zapisany klucz nie jest wysyłany do innego wystawcy',
+  'Enter the identity provider first': 'Najpierw podaj dostawcę tożsamości',
+  'The identity provider was changed meanwhile; try again': 'W tym czasie zmieniono dostawcę tożsamości; spróbuj ponownie',
+  'The identity provider cannot be reached or does not answer in time; check the issuer, or try again later':
+    'Dostawca tożsamości jest nieosiągalny albo nie odpowiada na czas; sprawdź wystawcę albo spróbuj ponownie później',
+  'There is no OpenID Connect provider at this issuer: its settings (/.well-known/openid-configuration) cannot be read there':
+    'Pod adresem tego wystawcy nie ma dostawcy OpenID Connect: nie da się tam odczytać jego ustawień (/.well-known/openid-configuration)',
+  'The identity provider goes by another issuer than the one entered; enter it exactly as the provider gives it, with or without a slash at the end':
+    'Dostawca tożsamości przedstawia się jako inny wystawca niż podany; wpisz go dokładnie tak, jak podaje go dostawca, z ukośnikiem na końcu albo bez',
+  'The identity provider signs its ID tokens in a way TeamHub does not accept; choose RS256 or ES256 there':
+    'Dostawca tożsamości podpisuje tokeny ID w sposób, którego TeamHub nie przyjmuje; wybierz tam RS256 albo ES256',
+  'The identity provider did not let you in: the sign-in was cancelled, or your account there may not use this application':
+    'Dostawca tożsamości nie wpuścił Cię: logowanie anulowano albo Twoje konto nie ma tam dostępu do tej aplikacji',
+  "The identity provider refused the request; check that the application there is a web application with the authorization code flow, and that TeamHub's redirect address is entered there":
+    'Dostawca tożsamości odrzucił żądanie; sprawdź, czy aplikacja jest tam aplikacją internetową z przepływem kodu autoryzacji (authorization code flow) i czy podano tam adres powrotny TeamHub',
+  'The identity provider does not accept the client ID or the client secret; check both, and whether the secret has expired':
+    'Dostawca tożsamości nie przyjmuje identyfikatora klienta albo tajnego klucza klienta; sprawdź jedno i drugie oraz to, czy klucz nie wygasł',
+  'The identity provider let you in, but gave no ID token for it; check the redirect address entered there, then try again':
+    'Dostawca tożsamości wpuścił Cię, ale nie wydał tokenu ID; sprawdź podany tam adres powrotny i spróbuj ponownie',
+  'The ID token is signed with a key the identity provider does not publish; try again in a minute':
+    'Token ID jest podpisany kluczem, którego dostawca tożsamości nie publikuje; spróbuj ponownie za minutę',
+  "The time in the ID token does not match this server's clock; one of the two clocks is wrong":
+    'Czas w tokenie ID nie zgadza się z zegarem tego serwera; jeden z tych dwóch zegarów jest źle ustawiony',
+  'The ID token was not issued by this provider for this application and this sign-in, so TeamHub does not accept it':
+    'Tego tokenu ID nie wydał ten dostawca dla tej aplikacji i tego logowania, więc TeamHub go nie przyjmuje',
+  'The identity provider gives no email address; add the email claim to the ID token there':
+    'Dostawca tożsamości nie podaje adresu e-mail; dodaj tam pole email do tokenu ID',
+  'The identity provider says that your email address is not verified; verify it there':
+    'Według dostawcy tożsamości Twój adres e-mail nie jest zweryfikowany; zweryfikuj go tam',
+  'Your Google account is not in a Google Workspace of a domain this organization has proven; prove the domain first':
+    'Twoje konto Google nie należy do Google Workspace w domenie potwierdzonej przez tę organizację; najpierw potwierdź domenę',
+  'Enter a domain, such as example.com': 'Podaj domenę, na przykład example.com',
+  'An organization enters at most 20 domains': 'Organizacja może podać najwyżej 20 domen',
+  'The TXT record is not there yet; DNS can take a while to show a new one, so try again later':
+    'Rekordu TXT jeszcze nie widać; zanim nowy rekord pojawi się w DNS, może minąć trochę czasu, więc spróbuj ponownie później',
+  'Another organization on this server has proven this domain; it has to remove it first':
+    'Tę domenę potwierdziła już inna organizacja na tym serwerze; najpierw musi ją usunąć',
+  'The DNS resolver of this server does not answer; try again later': 'Serwer DNS, z którego korzysta ten serwer, nie odpowiada; spróbuj ponownie później',
+
   // ---- GitHub: the instance's GitHub App ----
   Installation: 'instalacja',
   'Sign in to TeamHub as an administrator, then try again': 'Zaloguj się do TeamHub jako administrator i spróbuj ponownie',
@@ -1850,6 +1901,8 @@ export const patterns: Record<string, string> = {
   // ---- the schedule ----
   '{name} has been deactivated, and the task runs with their permissions; save the task again to run it as yourself':
     'Konto „{t:name}” jest dezaktywowane, a czynność działa z jego uprawnieniami; zapisz czynność ponownie, żeby działała jako Ty',
+  '{name} saved this task signed in through single sign-on, which is switched off now; save the task again to run it as yourself':
+    'Czynność zapisano w sesji logowania jednokrotnego („{t:name}”), a to logowanie jest teraz wyłączone; zapisz czynność ponownie, żeby działała w Twoim imieniu',
   '{name} can no longer see this project, and the task runs with their permissions; save the task again to run it as yourself':
     '„{t:name}” nie ma już dostępu do tego projektu, a czynność działa z uprawnieniami tej osoby; zapisz czynność ponownie, żeby działała jako Ty',
   'The {which} time has to be written as hours and minutes, like 10:00': 'Godzinę ({t:which}) trzeba zapisać jako godziny i minuty, na przykład 10:00',
