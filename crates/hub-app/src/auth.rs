@@ -18,8 +18,9 @@ use crate::client::{self, ClientIp, Limiter};
 use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::membership;
-use crate::services::orgs::{self, OrgRole};
+use crate::services::orgs::OrgRole;
 use crate::services::runner_credentials;
+use crate::services::sso::required;
 
 pub const SESSION_COOKIE: &str = "th_session";
 pub const CSRF_HEADER: &str = "x-csrf-token";
@@ -383,11 +384,16 @@ pub struct Session {
     pub csrf: String,
 }
 
-/// A new session of `user_id`, in the first organization they belong to; in none for a newcomer
-/// (`membership::NEWCOMER`), who has never been one of any organization's people.
-pub fn create_session(connection: &Connection, user_id: Id) -> ApiResult<Session> {
-    if let Some(org_id) = orgs::home_org(connection, user_id)? {
-        return create_session_in(connection, user_id, org_id);
+/// A new session of `user_id`, whose password was right, in the first organization of theirs it lets them into; in
+/// none for a newcomer (`membership::NEWCOMER`), who has never been one of any organization's people. Refused with
+/// `sso_required` when every organization they are in asks for its own sign-in (`required::refusal`).
+pub fn create_session(app: &App, connection: &Connection, user_id: Id) -> ApiResult<Session> {
+    if let Some(org_id) = required::open_org(app, connection, user_id)? {
+        return create_session_in(app, connection, user_id, org_id);
+    }
+
+    if let Some(refusal) = required::refusal(app, connection, user_id, None)? {
+        return Err(refusal);
     }
 
     if membership::is_newcomer(connection, user_id)? {
@@ -397,9 +403,10 @@ pub fn create_session(connection: &Connection, user_id: Id) -> ApiResult<Session
     Err(ApiError::forbidden("You are not a member of any organization"))
 }
 
-/// A new session of `user_id` acting in `org_id`, which they are an active member of: the one
-/// whose invitation they have just accepted.
-pub fn create_session_in(connection: &Connection, user_id: Id, org_id: Id) -> ApiResult<Session> {
+/// A new session of `user_id` acting in `org_id`, which they are an active member of and their password lets them
+/// into: the one whose invitation they have just accepted.
+pub fn create_session_in(app: &App, connection: &Connection, user_id: Id, org_id: Id) -> ApiResult<Session> {
+    required::note(app, connection, org_id, user_id)?;
     insert_session(connection, user_id, Some(org_id), false)
 }
 
@@ -506,11 +513,16 @@ pub(crate) fn acting_as_let_in(connection: &Connection, user_id: Id, org_id: Id,
 
 /// `user` as they are now: their role in the organization read again, for a request that lasts
 /// (the live stream). `None` once they are no longer an active member of it, or their account is
-/// switched off, or a confined caller administers the instance.
-pub fn refreshed(connection: &Connection, user: &AuthUser) -> ApiResult<Option<AuthUser>> {
-    let now = acting_as_let_in(connection, user.id, user.org, user.confined)?;
+/// switched off, or a confined caller administers the instance, or the organization asks a caller who
+/// signed in with a password for its own sign-in.
+pub fn refreshed(app: &App, connection: &Connection, user: &AuthUser) -> ApiResult<Option<AuthUser>> {
+    let Some(now) = acting_as_let_in(connection, user.id, user.org, user.confined)? else { return Ok(None) };
 
-    Ok(now.map(|now| AuthUser { via_token: user.via_token, through: user.through.clone(), ..now }))
+    if !user.via_token && !now.confined && !required::password_enough(app, connection, &now)? {
+        return Ok(None);
+    }
+
+    Ok(Some(AuthUser { via_token: user.via_token, through: user.through.clone(), ..now }))
 }
 
 /// What a request signs in with, as its session or API token is kept: the token before the cookie, as
@@ -564,13 +576,18 @@ fn authenticate(app: &App, parts: &Parts) -> ApiResult<MaybeUser> {
     let (member, newcomer) = app.read(|connection| {
         // A session an organization's identity provider let in (`AuthUser::confined`) is nobody's in
         // any other organization, wherever it was moved, nor once the person administers the instance,
-        // nor while the instance has single sign-on off.
-        let member = query_one(
-            connection,
+        // nor while the instance has single sign-on off. Any other session is nobody's in an organization
+        // that asks its members for its own sign-in, for as long as it does.
+        let sql = format!(
             "SELECT u.id, u.name, u.email, u.role, s.org_id, m.role, s.csrf, s.sso_org_id IS NOT NULL FROM session s JOIN user u ON u.id = s.user_id
              JOIN org_member m ON m.org_id = s.org_id AND m.user_id = u.id AND m.active = 1
              WHERE s.id = ?1 AND s.expires_at > ?2 AND u.active = 1
-               AND (s.sso_org_id IS NULL OR (?3 AND s.sso_org_id = s.org_id AND u.role != 'admin'))",
+               AND CASE WHEN s.sso_org_id IS NULL THEN {} ELSE ?3 AND s.sso_org_id = s.org_id AND u.role != 'admin' END",
+            required::password_enters(app)
+        );
+        let member = query_one(
+            connection,
+            &sql,
             (digest(&token), now_iso(), app.config.sso),
             |row| Ok((AuthUser { confined: row.get(7)?, ..user_from_row(row, false)? }, row.get::<_, String>(6)?)),
         )?;

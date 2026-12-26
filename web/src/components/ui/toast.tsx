@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 
-import { errorMessage } from '../../api.ts';
+import { ApiError, SSO_REQUIRED, errorMessage } from '../../api.ts';
 import { t } from '../../i18n/index.ts';
 import { Icon } from '../icon.tsx';
 import { noticeLift, whileMoving } from './place.ts';
@@ -155,7 +155,10 @@ export async function attempt<T>(work: () => Promise<T>, done?: string, failed: 
 
     return result;
   } catch (error) {
-    failed(errorMessage(error));
+    // The page that leads to the company's says it.
+    if (!(error instanceof ApiError && error.code === SSO_REQUIRED)) {
+      failed(errorMessage(error));
+    }
 
     return undefined;
   }

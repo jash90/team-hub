@@ -58,7 +58,7 @@ pub(crate) fn taken(key: &str) -> ApiError {
 /// Checked first in the transaction that stores the import: whoever asked for it still owns the
 /// organization (an import of a large space takes a while), and the space is still new.
 pub(crate) fn check_start(tx: &Tx, start: &Start, org_id: Id, target_key: &str) -> ApiResult<()> {
-    auth::refreshed(tx, &start.requester)?
+    auth::refreshed(tx.app(), tx, &start.requester)?
         .filter(AuthUser::is_owner)
         .ok_or_else(|| ApiError::conflict("Whoever started the import no longer owns the organization"))?;
 

@@ -29,7 +29,8 @@ fn signal(name: &str) -> SseEvent {
 /// Server-sent events: every change the caller may see, as it commits. Who the caller is gets
 /// read again for each event of their organization: an owner who is made a member stops getting
 /// what only owners see, and the stream ends once they are switched off in the organization or
-/// taken out of it (the page then asks how its session stands before it connects again). The stream of
+/// taken out of it, or the organization lets its members in only through its identity provider and they signed in with a
+/// password (the page then asks how its session stands before it connects again). The stream of
 /// a caller the organization's identity provider let in (`AuthUser::confined`) ends with their session
 /// or API token as well, which go when the provider does (TEAM-220).
 ///
@@ -53,7 +54,7 @@ async fn stream(State(app): State<App>, user: AuthUser, headers: HeaderMap) -> S
 
                 let now = app.read(|connection| match &let_in_with {
                     Some(credential) if !auth::still_signed_in(connection, credential)? => Ok(None),
-                    _ => auth::refreshed(connection, &user),
+                    _ => auth::refreshed(&app, connection, &user),
                 });
                 let Ok(Some(now)) = now else { return Some(None) };
 

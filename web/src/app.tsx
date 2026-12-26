@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import { api, errorMessage, onOrgChanged, onSessionEnded } from './api.ts';
+import { api, errorMessage, onCompanyAsked, onOrgChanged, onSessionEnded, type CompanyAsked } from './api.ts';
 import type { Bootstrap } from './bindings/Bootstrap.ts';
 import type { Notification } from './bindings/Notification.ts';
 import type { ProjectSummary } from './bindings/ProjectSummary.ts';
@@ -42,13 +42,14 @@ import {
   SettingsView,
   preloadViews,
 } from './views/lazy.ts';
-import { SsoFinishView, SsoView, toCompanySignIn, wantedPage } from './views/sso.tsx';
+import { CompanyOnlyView, SsoFinishView, SsoView, toCompanySignIn, wantedPage } from './views/sso.tsx';
 
 export function App() {
   const path = usePath();
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [stale, setStale] = useState<Stale | null>(null);
+  const [company, setCompany] = useState<CompanyAsked | null>(null);
   // Which of the bootstraps asked for, numbered in turn, is on screen.
   const asked = useRef(0);
   const shown = useRef(0);
@@ -93,8 +94,10 @@ export function App() {
   useEffect(() => {
     onOrgChanged(() => setStale('org'));
     onSessionEnded(() => setStale('session'));
+    onCompanyAsked(setCompany);
 
     return () => {
+      onCompanyAsked(null);
       onOrgChanged(null);
       onSessionEnded(null);
     };
@@ -170,6 +173,28 @@ export function App() {
     return (
       <>
         <SetupView onDone={enter} tokenRequired={boot.setupTokenRequired} landingShown={boot.landingShown} />
+        <Toaster />
+      </>
+    );
+  }
+
+  // A right password that does not let them into the organization they are on their way to.
+  if (company) {
+    return (
+      <>
+        <StaleNotice why={stale} />
+        <CompanyOnlyView
+          asked={company}
+          signedIn={Boolean(boot.user || boot.lobby)}
+          onBack={() => {
+            setCompany(null);
+
+            // An invitation may be used up by now, and a link to that organization would lead here again.
+            if (path === '/invite' || new URLSearchParams(window.location.search).has('org')) {
+              navigate('/', { replace: true });
+            }
+          }}
+        />
         <Toaster />
       </>
     );

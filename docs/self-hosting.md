@@ -140,6 +140,8 @@ a stand-in, never against a real provider.
 4. The owner adds the domains of the company's addresses, each with a TXT record in DNS. Where DNS does not reach,
    you vouch for a domain on the same page instead, as the instance's administrator and an owner there.
 5. The owner lets the people sign in this way, and says whether whoever comes from the provider may join.
+6. If members are to get in only this way, the owner says so on the same page, with their password. The page says
+   what that ends and what it does not.
 
 Worth knowing before you start:
 
@@ -147,6 +149,12 @@ Worth knowing before you start:
   they do not sign in again, but their API tokens and connected apps keep working.
 - **Another application at the same provider:** Entra ID, for one, then knows everybody by another number. Remove
   the provider and enter it again instead of changing the client ID, or those who signed in before are turned away.
+- **The provider stops working** while members get in only through it: an owner signs in with their password and lets
+  the members' passwords in again. An owner without one asks for a new one on the sign-in page, or you print it
+  with `reset-password`, as for [any account](#mail).
+- **Somebody's company account was made anew** at the provider: TeamHub takes it for another person's. They sign in
+  with their password and disconnect the old one in Settings → Profile; while members get in only through the
+  provider, an owner lets passwords in for that moment.
 - **Without mail** no address gets confirmed. Whoever has a password then connects the company account in
   Settings → Profile once, and somebody who came from the provider, was removed and is invited again needs
   [a password link you print](#mail) first.
@@ -548,7 +556,7 @@ arrive, and TeamHub asks them instead: GitHub and GitLab every ten minutes, Jira
   on a local disk and not on a network share.
 - **Only HTTP goes out through a proxy.** The server reaches an SMTP server and a storage node directly, also with
   [a proxy on the way out](#a-proxy-on-the-way-out). Where that proxy is the only way out, send mail through Resend.
-- **Single sign-on works beside passwords**, not in place of them, and
+- **Nobody signs in with a company account inside the desktop app**, and
   [what else is missing](../README.md#what-it-does-not-do-yet).
 
 ## An instance open to strangers

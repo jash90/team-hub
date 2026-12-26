@@ -5,10 +5,11 @@
 //! |---|---|
 //! | `GET /org/sso` | the identity provider, without its secret, and the domains; owners |
 //! | `PUT /org/sso` | enters or changes the provider (`issuer`, `clientId`, `clientSecret`); another issuer ends what the previous one let in |
-//! | `PATCH /org/sso` | lets the organization's people sign in there (`enabled`), and whoever comes from there join (`jit`) |
+//! | `PATCH /org/sso` | lets the organization's people sign in there (`enabled`), whoever comes from there join (`jit`), and its members in only from there (`required`, with the owner's `currentPassword`) |
 //! | `DELETE /org/sso` | forgets the provider and ends what it let in; the domains stay |
 //! | `POST /org/sso/test` | where the owner's browser goes to try the provider out |
 //! | `POST /sso/start` | public: where the browser of whoever has an address (`email`) goes to sign in |
+//! | `POST /sso/required` | public: the same for whoever has an account (`email`, `password`) that their password alone does not let into an organization (`orgId`) |
 //! | `GET /sso/callback` | where the provider sends everybody back; answers with a redirect to a fixed page |
 //! | `GET /sso/finish` | public: what whoever has just come back still has to say yes to |
 //! | `POST /sso/finish` | public: they said yes (`acceptTerms`); signs them in |
@@ -32,10 +33,10 @@ use axum::{Json, Router};
 use hub_app::auth::{cookie_value, session_cookie, session_hash, EvenFrozen, MaybeUser};
 use hub_app::client::ClientIp;
 use hub_app::services::sso::link::{self, Connected, PROFILE_PAGE};
-use hub_app::services::sso::sign_in::{self, Arrived, FINISH_PAGE};
-use hub_app::services::sso::{self, domains, Finished, ProviderInput, Purpose, Switches, SETTINGS_PAGE};
+use hub_app::services::sso::sign_in::{self, Arrived, Started, FINISH_PAGE};
+use hub_app::services::sso::{self, domains, required, Finished, ProviderInput, Purpose, Switches, SETTINGS_PAGE};
 use hub_app::{ApiError, ApiResult, App, AuthUser};
-use hub_core::{OwnSso, SsoFinish, SsoSettings};
+use hub_core::{Id, OwnSso, SsoFinish, SsoSettings};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -54,6 +55,7 @@ pub fn routes() -> Router<App> {
         .route("/org/sso/domains/verify", post(verify_domain))
         .route("/org/sso/domains/{domain}", delete(remove_domain))
         .route("/sso/start", post(start))
+        .route("/sso/required", post(start_required))
         .route("/sso/callback", get(callback))
         .route("/sso/finish", get(offer).post(finish))
         .route("/me/sso", get(own).post(connect).delete(disconnect))
@@ -68,8 +70,8 @@ async fn save(State(app): State<App>, user: AuthUser, Json(input): Json<Provider
     app.run(move |app| sso::save(app, &user, &input)).await.map(Json)
 }
 
-async fn switch(State(app): State<App>, user: AuthUser, Json(wanted): Json<Switches>) -> Reply<SsoSettings> {
-    app.run(move |app| sso::switch(app, &user, &wanted)).await.map(Json)
+async fn switch(State(app): State<App>, client: ClientIp, user: AuthUser, Json(wanted): Json<Switches>) -> Reply<SsoSettings> {
+    app.run(move |app| sso::switch(app, &user, &wanted, &client)).await.map(Json)
 }
 
 async fn remove(State(app): State<App>, user: AuthUser) -> Reply<SsoSettings> {
@@ -107,7 +109,26 @@ struct StartInput {
 async fn start(State(app): State<App>, client: ClientIp, Json(input): Json<StartInput>) -> ApiResult<Response> {
     let started = app.run(move |app| sign_in::start(app, &client, &input.email)).await?;
 
-    Ok(([(header::SET_COOKIE, browser_cookie(&app, Some(&started.browser)))], Json(json!({ "url": started.url }))).into_response())
+    Ok(go_there(&app, started))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RequiredInput {
+    email: String,
+    password: String,
+    org_id: Id,
+}
+
+async fn start_required(State(app): State<App>, client: ClientIp, Json(input): Json<RequiredInput>) -> ApiResult<Response> {
+    let started = app.run(move |app| required::start(app, &client, &input.email, &input.password, input.org_id)).await?;
+
+    Ok(go_there(&app, started))
+}
+
+/// Tells the browser where to go, and has it keep its secret for the way back.
+fn go_there(app: &App, started: Started) -> Response {
+    ([(header::SET_COOKIE, browser_cookie(app, Some(&started.browser)))], Json(json!({ "url": started.url }))).into_response()
 }
 
 /// The provider sends everybody's browser back here: somebody signing in, an owner testing it, a person connecting

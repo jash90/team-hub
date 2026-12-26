@@ -57,6 +57,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
 use crate::services::orgs::{self, FIRST_ORG};
 use crate::services::retention::BATCH;
+use crate::services::sso::required;
 use crate::services::{exports, membership, projects, sso, users};
 
 /// How long an organization waits, frozen, between an owner's request and its deletion.
@@ -428,7 +429,8 @@ pub fn purge(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
 
 /// The first step, in one transaction: the deletion starts, after which it is not taken back, and
 /// the organization's people go. Each of their sessions in it moves to another organization they are
-/// active in; one of somebody who now belongs to none acts in none, as a new account's does
+/// active in and their password lets them into (`sso::required`); one of somebody who now belongs to none acts
+/// in none, as a new account's does
 /// (`membership::NEWCOMER`); any other ends, and so does one its identity provider let in. The identities
 /// people have there go with it. An account that had nothing else stays its owner's all the same
 /// (`auth::no_password_fits`): they set a password through a link to its address. Its API tokens, runners'
@@ -456,16 +458,21 @@ fn begin(tx: &Tx, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
     tx.execute("DELETE FROM org_former_member WHERE org_id = ?1", [org_id])?;
 
     for user_id in people {
-        let elsewhere: Option<Id> =
-            query_one(tx, "SELECT org_id FROM org_member WHERE user_id = ?1 AND active = 1 ORDER BY org_id LIMIT 1", [user_id], |row| row.get(0))?;
-
         // A new CSRF token either way: a page still open on the organization must not send its
         // writes to another one.
-        match elsewhere {
-            Some(other) => tx.execute(
-                "UPDATE session SET org_id = ?1, csrf = lower(hex(randomblob(32))) WHERE user_id = ?2 AND org_id = ?3",
-                (other, user_id, org_id),
-            )?,
+        match required::open_org(tx.app(), tx, user_id)? {
+            Some(other) => {
+                let moved = tx.execute(
+                    "UPDATE session SET org_id = ?1, csrf = lower(hex(randomblob(32))) WHERE user_id = ?2 AND org_id = ?3",
+                    (other, user_id, org_id),
+                )?;
+
+                if moved > 0 {
+                    required::note(tx.app(), tx, other, user_id)?;
+                }
+
+                moved
+            }
             None if membership::is_newcomer(tx, user_id)? => tx.execute(
                 "UPDATE session SET org_id = NULL, csrf = lower(hex(randomblob(32))) WHERE user_id = ?1 AND org_id = ?2",
                 (user_id, org_id),

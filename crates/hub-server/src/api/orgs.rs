@@ -177,7 +177,7 @@ struct SwitchRequest {
 /// A session in an organization that is to be deleted switches away from it too (TEAM-63).
 async fn switch(State(app): State<App>, EvenFrozen(user): EvenFrozen, headers: HeaderMap, Json(request): Json<SwitchRequest>) -> Reply<Value> {
     let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
-    let csrf = app.run(move |app| app.db.write(|tx| orgs::switch(tx, &user, request.org_id, session.as_deref()))).await?;
+    let csrf = app.run(move |app| app.db.write(|tx| orgs::switch(app, tx, &user, request.org_id, session.as_deref()))).await?;
 
     Ok(Json(json!({ "csrf": csrf })))
 }

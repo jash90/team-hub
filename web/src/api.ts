@@ -69,7 +69,20 @@ export function onOrgFrozen(listener: (() => void) | null): void {
   orgFrozen = listener;
 }
 
-type ErrorBody = { error?: { code?: string; message?: string } };
+/** The refusal of a password by organizations that let their members in only with a company account (TEAM-220). */
+export const SSO_REQUIRED = 'sso_required';
+
+/** Which organizations those are and whose password it was, with the password itself where the refused request carried it. */
+export type CompanyAsked = { email: string; organizations: { id: number; name: string }[]; password: string };
+
+let companyAsked: ((asked: CompanyAsked) => void) | null = null;
+
+/** Who shows the way to the company's page, in place of the page whose request was refused. */
+export function onCompanyAsked(listener: ((asked: CompanyAsked) => void) | null): void {
+  companyAsked = listener;
+}
+
+type ErrorBody = { error?: { code?: string; message?: string; about?: Omit<CompanyAsked, 'password'> } };
 
 function parse(text: string): unknown {
   try {
@@ -79,7 +92,7 @@ function parse(text: string): unknown {
   }
 }
 
-async function send<T>(method: string, path: string, body?: BodyInit, headers: Record<string, string> = {}): Promise<T> {
+async function send<T>(method: string, path: string, body?: BodyInit, headers: Record<string, string> = {}, password = ''): Promise<T> {
   if (csrfToken && method !== 'GET') {
     headers['x-csrf-token'] = csrfToken;
   }
@@ -113,6 +126,10 @@ async function send<T>(method: string, path: string, body?: BodyInit, headers: R
 
     if (response.status === 423 && error?.code === ORG_FROZEN) {
       orgFrozen?.();
+    }
+
+    if (error?.code === SSO_REQUIRED && error.about) {
+      companyAsked?.({ ...error.about, password });
     }
 
     // The server's own messages are English; this is the one place they all come through.
@@ -155,7 +172,9 @@ export function tellOrgChanged(): void {
 }
 
 function json<T>(method: string, path: string, body: unknown): Promise<T> {
-  return send<T>(method, path, JSON.stringify(body), { 'content-type': 'application/json' });
+  const { password } = (body ?? {}) as { password?: unknown };
+
+  return send<T>(method, path, JSON.stringify(body), { 'content-type': 'application/json' }, typeof password === 'string' ? password : '');
 }
 
 export const api = {

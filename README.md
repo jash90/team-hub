@@ -503,6 +503,13 @@ tells nobody whether the address has an account. Whom the provider then vouches 
 Such a sign-in lasts a day and reaches that organization alone; the API tokens, apps and runners connected in it
 reach no further. The instance's administrator signs in with a password only.
 
+Its owners can make it the only way in for the organization's members (Settings → Single sign-on). A member's
+password then opens nothing there, not even a session that is open already, while their other organizations stay as
+they are. Signing in with the password leads to the provider instead, and connects the company account to the one
+here the first time: so do people from outside the company, who need an account at the provider too. Owners and the
+instance's administrator keep their passwords, in case the provider stops working, and the audit log has each time
+one of them comes in that way.
+
 Two things to know:
 
 - **Taking somebody's access away at the provider is not enough.** They cannot sign in again, but their open
@@ -906,9 +913,8 @@ Known gaps in what is there:
 - Tested only against local fakes, never against the real thing: company-managed Jira
   projects, Jira Server and Data Center, Confluence, GitLab, and identity providers for single sign-on
   (the real Jira Cloud has been tried with team-managed projects).
-- Single sign-on is off until whoever runs the server switches it on, and teamhub.pl does not offer it. It works
-  beside passwords: an organization cannot make it the only way in, and nobody signs in this way inside the
-  desktop app.
+- Single sign-on is off until whoever runs the server switches it on, and teamhub.pl does not offer it. Nobody
+  signs in this way inside the desktop app.
 - With GitLab there are no agent runs in code, no test jobs and no delivery of verified tests,
   no page of a merge request (its links open GitLab), and nobody links an account of their own:
   the organization connects with one token.

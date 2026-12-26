@@ -29,4 +29,8 @@ enabled: boolean,
 /**
  * Whoever the provider lets in with an address in a proven domain gets an account and joins as a member.
  */
-jit: boolean, domains: Array<SsoDomain>, };
+jit: boolean, 
+/**
+ * Its members come in only there: their passwords open no session in the organization.
+ */
+required: boolean, domains: Array<SsoDomain>, };

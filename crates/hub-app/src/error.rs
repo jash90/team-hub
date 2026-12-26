@@ -3,7 +3,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
 
-/// The one error type of the application; it becomes `{ "error": { "code", "message" } }`.
+/// The one error type of the application; it becomes `{ "error": { "code", "message", "about"? } }`.
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("{message}")]
 pub struct ApiError {
@@ -12,19 +12,26 @@ pub struct ApiError {
     pub message: String,
     /// What the log has in place of `message`.
     logged: Option<String>,
+    /// What the web needs to lead the person on from this answer, as `about`.
+    about: Option<serde_json::Value>,
 }
 
 pub type ApiResult<T> = Result<T, ApiError>;
 
 impl ApiError {
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
-        Self { status, code, message: message.into(), logged: None }
+        Self { status, code, message: message.into(), logged: None, about: None }
     }
 
     /// The same error, of which the log has `text`: the message is for whoever asked, and may name
     /// somebody the log has no business with.
     pub fn logged_as(self, text: String) -> Self {
         Self { logged: Some(text), ..self }
+    }
+
+    /// The same error with `about`, for whoever may know what is in it.
+    pub fn with(self, about: serde_json::Value) -> Self {
+        Self { about: Some(about), ..self }
     }
 
     pub fn for_log(&self) -> &str {
@@ -66,7 +73,13 @@ impl IntoResponse for ApiError {
             tracing::error!(code = self.code, "{}", self.for_log());
         }
 
-        (self.status, Json(json!({ "error": { "code": self.code, "message": self.message } }))).into_response()
+        let mut error = json!({ "code": self.code, "message": self.message });
+
+        if let Some(about) = self.about {
+            error["about"] = about;
+        }
+
+        (self.status, Json(json!({ "error": error }))).into_response()
     }
 }
 

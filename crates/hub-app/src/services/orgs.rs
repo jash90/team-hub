@@ -5,7 +5,7 @@ use hub_core::{AuditKind, Id, MyOrganization, Organization};
 use rusqlite::Connection;
 use serde_json::json;
 
-use crate::app::Tx;
+use crate::app::{App, Tx};
 use crate::auth::{self, AuthUser};
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
@@ -13,6 +13,7 @@ use crate::services::audit::{change, Target};
 use crate::services::limits;
 use crate::services::membership::CLAIMED;
 use crate::services::personal_keys;
+use crate::services::sso::required;
 
 /// The organization everything belonged to before there were organizations. Code that does not
 /// know a better one yet names it, so that the later steps of TEAM-52 can find every such place.
@@ -128,24 +129,32 @@ pub fn adopt_newcomer_sessions(connection: &Connection, user_id: Id, org_id: Id)
 /// answers that token: a page still open on the organization it acted in would otherwise send its
 /// writes there. Nothing else of the person moves: their other sessions and their API tokens stay
 /// where they were. `None` when there is no such session (an API token has none), or when it is
-/// confined to another organization (`AuthUser::confined`; whoever moves one refuses it first).
-pub fn move_session(connection: &Connection, user_id: Id, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
+/// confined to another organization (`AuthUser::confined`; whoever moves one refuses it first). Whether
+/// their password lets them in there (`sso::required`) is asked before as well.
+pub fn move_session(app: &App, connection: &Connection, user_id: Id, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
     let Some(session_token) = session_token else { return Ok(None) };
     let csrf = auth::random_token()?;
-    let moved = connection.execute(
-        "UPDATE session SET org_id = ?1, csrf = ?2 WHERE id = ?3 AND user_id = ?4 AND (sso_org_id IS NULL OR sso_org_id = ?1)",
+    let by_password: Option<bool> = query_one(
+        connection,
+        "UPDATE session SET org_id = ?1, csrf = ?2 WHERE id = ?3 AND user_id = ?4 AND (sso_org_id IS NULL OR sso_org_id = ?1) RETURNING sso_org_id IS NULL",
         (org_id, &csrf, auth::digest(session_token), user_id),
+        |row| row.get(0),
     )?;
 
-    Ok((moved > 0).then_some(csrf))
+    if by_password == Some(true) {
+        required::note(app, connection, org_id, user_id)?;
+    }
+
+    Ok(by_password.map(|_| csrf))
 }
 
 /// The browser session of `caller` (`session_token`) acts in `org_id` from now on, which they are
 /// an active member of; answers the session's new CSRF token. An organization they are not in, or
 /// no longer active in, is refused as one that does not exist, so that trying numbers tells nobody
 /// which organizations there are, and so is every other one for a confined caller
-/// (`AuthUser::confined`). Switching to the one the session is in changes nothing.
-pub fn switch(connection: &Connection, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
+/// (`AuthUser::confined`). One that asks its members for its own sign-in says so (`sso::required`).
+/// Switching to the one the session is in changes nothing.
+pub fn switch(app: &App, connection: &Connection, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
     if caller.via_token {
         return Err(ApiError::forbidden("An API token acts in its own organization; only a browser session switches"));
     }
@@ -166,7 +175,11 @@ pub fn switch(connection: &Connection, caller: &AuthUser, org_id: Id, session_to
         return Ok(None);
     }
 
-    let csrf = move_session(connection, caller.id, org_id, session_token)?;
+    if let Some(refusal) = required::refusal(app, connection, caller.id, Some(org_id))? {
+        return Err(refusal);
+    }
+
+    let csrf = move_session(app, connection, caller.id, org_id, session_token)?;
 
     if csrf.is_none() {
         // The session ended meanwhile: the browser signs in again.
@@ -196,7 +209,8 @@ pub fn add_member(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<
     Ok(())
 }
 
-/// The organization a new session of `user_id` starts in: the first of theirs.
+/// The first organization `user_id` is active in. A session starts in the first one their password lets them into
+/// (`sso::required::open_org`).
 pub fn home_org(connection: &Connection, user_id: Id) -> ApiResult<Option<Id>> {
     query_one(connection, "SELECT org_id FROM org_member WHERE user_id = ?1 AND active = 1 ORDER BY org_id LIMIT 1", [user_id], |row| row.get(0))
 }

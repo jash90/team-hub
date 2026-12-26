@@ -173,7 +173,7 @@ async fn setup(State(app): State<App>, Json(request): Json<SetupRequest>) -> Api
                 seed::seed_demo(app, user.id, language)?;
             }
 
-            let session = app.db.write(|tx| auth::create_session(tx, user.id))?;
+            let session = app.db.write(|tx| auth::create_session(app, tx, user.id))?;
 
             Ok((user, session))
         })
