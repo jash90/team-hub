@@ -849,8 +849,8 @@ export const pl: Record<string, string> = {
     'Jako administrator tej instancji oświadczasz, że domena należy do tej organizacji. Będzie potwierdzona bez rekordu TXT, a w dzienniku zmian zostanie zapisane, że za nią poręczono.',
   Vouch: 'Poręcz',
   'Remove the domain {domain}?': 'Usunąć domenę {domain}?',
-  'Nobody signs in with an address in it through the provider any more, and another organization on this server may prove it. Added again, it needs a new TXT record.':
-    'Nikt już nie zaloguje się przez dostawcę adresem w tej domenie, a potwierdzić ją będzie mogła inna organizacja na tym serwerze. Dodana ponownie będzie wymagać nowego rekordu TXT.',
+  'Nobody gets to the provider with an address in it any more. Whoever has a company account connected still signs in by entering an address in another proven domain of your organization; without one, nobody signs in this way. With Google, the Workspace’s own domain has to stay proven too. Another organization on this server may prove the domain. Added again, it needs a new TXT record.':
+    'Adres w tej domenie nie zaprowadzi już nikogo do dostawcy. Kto ma połączone konto firmowe, nadal zaloguje się, wpisując adres w innej potwierdzonej domenie organizacji; jeśli takiej nie ma, nikt się tak nie zaloguje. Przy Google potwierdzona musi też pozostać domena samego Google Workspace. Domenę będzie mogła potwierdzić inna organizacja na tym serwerze. Dodana ponownie będzie wymagać nowego rekordu TXT.',
   'Domain removed': 'Usunięto domenę',
   'Domain added': 'Dodano domenę',
   Domain: 'Domena',
