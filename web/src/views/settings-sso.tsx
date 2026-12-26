@@ -1,0 +1,390 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+
+import { api } from '../api.ts';
+import type { SsoDomain } from '../bindings/SsoDomain.ts';
+import type { SsoSettings as Settings } from '../bindings/SsoSettings.ts';
+import { Icon } from '../components/icon.tsx';
+import { Button, ConfirmDialog, ErrorNote, Field, SettingsCard, SkeletonCard, Tag, copyText, useBusy } from '../components/ui.tsx';
+import { t, timeAgo } from '../i18n/index.ts';
+import { translateServer } from '../i18n/server.ts';
+import { navigate } from '../router.tsx';
+import { useRemote, useSession } from '../session.tsx';
+
+/** Single sign-on (TEAM-220): the organization's identity provider and its domains, which its owners set up. */
+export function SsoSettings() {
+  const { user } = useSession();
+  const settings = useRemote(() => api.get<Settings>('/api/org/sso'), []);
+  const [returned, forget] = useReturned();
+
+  if (!settings.data) {
+    return settings.error ? <ErrorNote message={settings.error} /> : <SkeletonCard lines={6} />;
+  }
+
+  // The next action takes the place of what the last test came to.
+  function changed(data: Settings): void {
+    settings.set(data);
+    forget();
+  }
+
+  return (
+    <>
+      <ProviderCard data={settings.data} returned={returned} onChanged={changed} />
+      <DomainsCard domains={settings.data.domains} mayVouch={user.role === 'admin'} onChanged={changed} />
+    </>
+  );
+}
+
+/** For somebody back from the provider in an organization that is not theirs to set up: what came of it, over the
+ * page they get instead. That page waits for the clean address, as the profile's GitHub card reads `error` too. */
+export function SsoReturn({ children }: { children: ReactNode }) {
+  const [returned] = useReturned();
+  const [clean, setClean] = useState(returned === '');
+
+  useEffect(() => setClean(true), []);
+
+  return (
+    <>
+      <ReturnNote returned={returned} />
+      {clean && children}
+    </>
+  );
+}
+
+/** What the provider's return left in the address, read once; the address is clean from then on. */
+function useReturned(): [string, () => void] {
+  const [returned, setReturned] = useState(() => window.location.search);
+
+  useEffect(() => {
+    if (window.location.search) {
+      navigate(window.location.pathname, { replace: true });
+    }
+  }, []);
+
+  return [returned, () => setReturned('')];
+}
+
+/** What the server's code for a test that came to nothing means. Only these codes are shown: the address is
+ * anybody's to write, so it never chooses the words. */
+export function returnError(code: string | null): string | null {
+  switch (code) {
+    case 'state':
+      return t('This test was not started in this browser session, took longer than 10 minutes, or the provider was changed meanwhile. Start it again.');
+    case 'organization':
+      return t('This test was started in another organization. Switch back to it and start the test again.');
+    case 'signed-out':
+      return t('You were not signed in to TeamHub when the provider sent you back. Start the test again.');
+    case 'failed':
+      return t('The test could not be finished. Check that you are in the organization you started it in, then start it again.');
+    default:
+      return null;
+  }
+}
+
+/** What the trip to the provider came to. That a test went through is said only when the settings say so too,
+ * whatever stands in the address; what went wrong with one (`sso=problem`) stands in the settings alone. */
+export function ReturnNote({ returned, data }: { returned: string; data?: Settings }) {
+  const query = new URLSearchParams(returned);
+  const error = returnError(query.get('error'));
+
+  if (error) {
+    return <ErrorNote message={error} />;
+  }
+
+  return query.get('sso') === 'tested' && data?.testedAt && !data.problem ? (
+    <div className="note" role="status">
+      <Icon name="info" />
+      <span>{t('The test went through: the provider let you in and said who you are.')}</span>
+    </div>
+  ) : null;
+}
+
+type Question = { title: string; body: ReactNode; confirm: string; danger?: boolean };
+
+/**
+ * What the buttons of a card share: one thing at a time, a question before what cannot be taken back, and the
+ * keyboard's place. While something runs they are `aria-disabled`, as a disabled button loses the focus. A
+ * button that is gone with what it did leaves the focus to its domain, or to the card (`home`).
+ */
+function useActions() {
+  const [busy, run] = useBusy();
+  const [asked, setAsked] = useState<(Question & { act: () => Promise<unknown> }) | null>(null);
+  const home = useRef<HTMLDivElement>(null);
+  const pressed = useRef<(Element | null | undefined)[]>([]);
+
+  useEffect(() => {
+    if (busy || asked || pressed.current.length === 0) {
+      return;
+    }
+
+    if (document.activeElement === document.body) {
+      takeFocus(pressed.current.find((element) => element?.isConnected));
+    }
+
+    pressed.current = [];
+  });
+
+  function act(work: () => Promise<void>, done?: string, question?: Question): void {
+    if (busy) {
+      return;
+    }
+
+    const button = document.activeElement;
+    pressed.current = [button, button?.closest('[role="group"]'), home.current];
+
+    if (question) {
+      // `run` says what failed, so the question closes and what was entered is still there.
+      setAsked({ ...question, act: () => run(work, done) });
+    } else {
+      void run(work, done);
+    }
+  }
+
+  // The words of the question take the focus: they are read out, and Tab goes on from them to its buttons.
+  const dialog = asked && (
+    <ConfirmDialog
+      title={asked.title}
+      body={
+        <div className="question-text" tabIndex={-1} ref={takeFocus}>
+          {asked.body}
+        </div>
+      }
+      confirm={asked.confirm}
+      danger={asked.danger}
+      onConfirm={async () => void (await asked.act())}
+      onClose={() => setAsked(null)}
+    />
+  );
+
+  return { waits: busy || undefined, act, home, dialog };
+}
+
+function takeFocus(element: Element | null | undefined): void {
+  if (element instanceof HTMLElement) {
+    element.focus({ preventScroll: true });
+  }
+}
+
+/** All that goes with a provider that is no longer the organization's. */
+export function WhatEnds({ issuer }: { issuer: string }) {
+  return (
+    <>
+      <p>{t('What {issuer} let in ends at once:', { issuer })}</p>
+      <ul>
+        <li>{t('sign-ins through it: those people are signed out')}</li>
+        <li>{t('API tokens, paired desktop apps and connected apps made in those sign-ins')}</li>
+        <li>{t('runner credentials made in them: the runners that use them stop')}</li>
+        <li>{t('scheduled tasks last saved in them: they are switched off')}</li>
+      </ul>
+      <p>{t('The domains stay. Signing in with a password works as before.')}</p>
+    </>
+  );
+}
+
+export function ProviderCard({ data, returned, onChanged }: { data: Settings; returned: string; onChanged: (data: Settings) => void }) {
+  const [form, setForm] = useState(() => entered(data));
+  const { waits, act, home, dialog } = useActions();
+  const { issuer } = data;
+  const anotherIssuer = issuer !== null && form.issuer.trim() !== issuer;
+  const unsaved = form.issuer.trim() !== (issuer ?? '') || form.clientId.trim() !== (data.clientId ?? '') || form.clientSecret.trim() !== '';
+
+  function keep(settings: Settings): void {
+    setForm(entered(settings));
+    onChanged(settings);
+  }
+
+  function save(event: FormEvent): void {
+    event.preventDefault();
+    const { clientSecret, ...provider } = form;
+    const question = anotherIssuer
+      ? { title: t('Replace the identity provider?'), body: <WhatEnds issuer={issuer} />, confirm: t('Replace the provider'), danger: true }
+      : undefined;
+
+    act(async () => keep(await api.put<Settings>('/api/org/sso', { ...provider, ...(clientSecret.trim() ? { clientSecret } : {}) })), t('Saved'), question);
+  }
+
+  function test(): void {
+    act(async () => {
+      window.location.assign((await api.post<{ url: string }>('/api/org/sso/test', {})).url);
+    });
+  }
+
+  function remove(): void {
+    act(async () => keep(await api.del<Settings>('/api/org/sso')), t('Identity provider removed'), {
+      title: t('Remove the identity provider?'),
+      body: <WhatEnds issuer={issuer ?? ''} />,
+      confirm: t('Remove the provider'),
+      danger: true,
+    });
+  }
+
+  return (
+    <SettingsCard
+      title={t('Identity provider')}
+      lead={t('The service your company’s people sign in with, over OpenID Connect. Make an application for TeamHub there, enter it here, then test it: you sign in at the provider and come back here.')}
+    >
+      <div className="form" ref={home} tabIndex={-1}>
+        <p className="note">
+          <Icon name="info" />
+          <span>{t('Nobody can sign in this way yet. For now the provider can only be entered and tested.')}</span>
+        </p>
+        <ReturnNote returned={returned} data={data} />
+        {issuer && (
+          <div className="sso-entry">
+            <div>
+              <strong>{issuer}</strong> {data.problem ? <Tag tone="red">{t('the last test failed')}</Tag> : data.testedAt ? <Tag tone="green">{t('tested')}</Tag> : <Tag>{t('not tested yet')}</Tag>}
+              {data.testedAt && <div className="muted">{t('A test last went through {when}.', { when: timeAgo(data.testedAt) })}</div>}
+            </div>
+            {data.problem && <ErrorNote message={translateServer(data.problem)} />}
+            <div className="inline-form">
+              <Button aria-disabled={waits} disabled={unsaved} onClick={test}>
+                {t('Test the sign-in')}
+              </Button>
+              <Button variant="danger" aria-disabled={waits} onClick={remove}>
+                {t('Remove the provider')}
+              </Button>
+              {unsaved && <span className="muted">{t('Save your changes before the test.')}</span>}
+            </div>
+          </div>
+        )}
+        <CopyRow label={t('Redirect address')} value={data.callbackUrl} hint={t('Enter it at the provider, which may call it a redirect URI or a callback URL.')} />
+        <form className="form" onSubmit={save}>
+          <Field label={t('Issuer')} hint={t('The address the provider calls its issuer. It starts with https://, and TeamHub finds the provider’s other addresses there.')}>
+            <input className="input input-mono" inputMode="url" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={form.issuer} onChange={(event) => setForm({ ...form, issuer: event.target.value })} />
+          </Field>
+          <Field label={t('Client ID')}>
+            <input className="input input-mono" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={form.clientId} onChange={(event) => setForm({ ...form, clientId: event.target.value })} />
+          </Field>
+          <Field label={t('Client secret')} hint={secretHint(data, anotherIssuer)}>
+            <input
+              className="input input-mono"
+              type="password"
+              autoComplete="off"
+              required={anotherIssuer || !data.clientSecretHint}
+              value={form.clientSecret}
+              onChange={(event) => setForm({ ...form, clientSecret: event.target.value })}
+            />
+          </Field>
+          <div>
+            <Button variant="primary" type="submit" aria-disabled={waits}>
+              {t('Save')}
+            </Button>
+          </div>
+        </form>
+      </div>
+      {dialog}
+    </SettingsCard>
+  );
+}
+
+const entered = (data: Settings) => ({ issuer: data.issuer ?? '', clientId: data.clientId ?? '', clientSecret: '' });
+
+function secretHint(data: Settings, anotherIssuer: boolean): string {
+  if (anotherIssuer) {
+    return t('Another issuer needs a secret of its own: the stored one is not sent to it.');
+  }
+
+  return data.clientSecretHint ? t('A secret is stored ({hint}). Leave blank to keep it.', { hint: data.clientSecretHint }) : t('It is stored encrypted and never shown again.');
+}
+
+export function DomainsCard({ domains, mayVouch, onChanged }: { domains: SsoDomain[]; mayVouch: boolean; onChanged: (data: Settings) => void }) {
+  const [domain, setDomain] = useState('');
+  const { waits, act, home, dialog } = useActions();
+
+  function add(event: FormEvent): void {
+    event.preventDefault();
+    act(async () => {
+      onChanged(await api.post<Settings>('/api/org/sso/domains', { domain }));
+      setDomain('');
+    }, t('Domain added'));
+  }
+
+  const prove = (name: string, vouch: boolean) => async () => onChanged(await api.post<Settings>('/api/org/sso/domains/verify', { domain: name, vouch }));
+
+  return (
+    <SettingsCard title={t('Domains')} lead={t('The domains of your company’s e-mail addresses. A TXT record in DNS proves that a domain is yours; it counts for one organization at a time.')}>
+      <div className="form" ref={home} tabIndex={-1}>
+        {domains.length === 0 && <p className="muted">{t('No domains yet.')}</p>}
+        {domains.map(({ domain: name, record, verifiedAt }) => (
+          <div key={name} className="sso-entry" role="group" aria-label={name} tabIndex={-1}>
+            <div className="key-row-head">
+              <strong>{name}</strong>
+              {verifiedAt ? <Tag tone="green">{t('proven')}</Tag> : <Tag>{t('not proven yet')}</Tag>}
+              {verifiedAt && <span className="muted">{timeAgo(verifiedAt)}</span>}
+            </div>
+            {!verifiedAt && <CopyRow label={t('TXT record')} value={record} hint={t('Add it in DNS to {domain} itself, not to a subdomain, then check it here.', { domain: name })} />}
+            <div className="inline-form">
+              {!verifiedAt && (
+                <Button aria-disabled={waits} onClick={() => act(prove(name, false), t('The domain is proven'))}>
+                  {t('Check the record')}
+                </Button>
+              )}
+              {!verifiedAt && mayVouch && (
+                <Button
+                  aria-disabled={waits}
+                  onClick={() =>
+                    act(prove(name, true), t('The domain is proven'), {
+                      title: t('Vouch for {domain}?', { domain: name }),
+                      body: t('As the administrator of this instance you say that the domain is this organization’s. It counts as proven without a TXT record, and the audit log keeps that you vouched for it.'),
+                      confirm: t('Vouch'),
+                    })
+                  }
+                >
+                  {t('Vouch')}
+                </Button>
+              )}
+              <Button
+                variant="danger"
+                aria-disabled={waits}
+                onClick={() =>
+                  act(async () => onChanged(await api.del<Settings>(`/api/org/sso/domains/${encodeURIComponent(name)}`)), t('Domain removed'), {
+                    title: t('Remove the domain {domain}?', { domain: name }),
+                    body: t('It is no longer proven, and another organization on this server may prove it. Added again, it needs a new TXT record.'),
+                    confirm: t('Remove'),
+                    danger: true,
+                  })
+                }
+              >
+                {t('Remove')}
+              </Button>
+            </div>
+          </div>
+        ))}
+        <form className="form" onSubmit={add}>
+          <Field label={t('Domain')} hint={t('For example example.com')}>
+            <input className="input" inputMode="url" autoComplete="off" autoCapitalize="none" spellCheck={false} required value={domain} onChange={(event) => setDomain(event.target.value)} />
+          </Field>
+          <div>
+            <Button type="submit" aria-disabled={waits}>
+              {t('Add domain')}
+            </Button>
+          </div>
+        </form>
+      </div>
+      {dialog}
+    </SettingsCard>
+  );
+}
+
+/** A value to enter somewhere else, with its button. */
+function CopyRow({ label, value, hint }: { label: string; value: string; hint: string }) {
+  return (
+    <div className="field">
+      <span className="field-label">{label}</span>
+      <div className="copy-row">
+        <code className="code-block">{value}</code>
+        <Button
+          icon="copy"
+          aria-label={t('Copy: {label}', { label })}
+          onClick={async ({ currentTarget }) => {
+            await copyText(value);
+            // Over plain HTTP the text is copied through a field that takes the focus and goes.
+            currentTarget.focus({ preventScroll: true });
+          }}
+        >
+          {t('Copy')}
+        </Button>
+      </div>
+      <span className="field-hint">{hint}</span>
+    </div>
+  );
+}

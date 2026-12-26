@@ -1256,6 +1256,11 @@ pub struct Bootstrap {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub new_org_quota_bytes: Option<i64>,
+    /// The instance has single sign-on on (TEAM-220), so its owners' settings have a page for it. Absent
+    /// while it is off, when signed out, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sso: Option<bool>,
 }
 
 /// What whoever runs the instance has set for the people who use it (TEAM-169): which of its texts

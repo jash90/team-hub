@@ -196,8 +196,9 @@ pub fn remove(app: &App, user: &AuthUser) -> ApiResult<SsoSettings> {
 
 /// Ends what the provider of `org_id` let in, as it is no longer the organization's: the sessions, and the API
 /// tokens, desktop apps, connected apps and runners' credentials made in them (`AuthUser::confined`). Scheduled
-/// tasks last saved in them are switched off: they are the project's. The identities people have there go too. An account that had nothing else stays its owner's all the same
-/// (`auth::NO_PASSWORD_FITS`): they set a password through a link to its address.
+/// tasks last saved in them are switched off: they are the project's. The identities people have there go too.
+/// An account that had nothing else stays its owner's all the same (`auth::NO_PASSWORD_FITS`): they set a
+/// password through a link to its address.
 pub fn end_what_it_let_in(tx: &Connection, org_id: Id) -> ApiResult<()> {
     // Unclaimed, the account would go to whoever is handed a link for its address, with the person's own
     // keys and linked GitHub account.

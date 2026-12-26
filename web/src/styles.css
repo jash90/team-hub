@@ -195,7 +195,8 @@ fieldset {
   background: var(--sunk);
 }
 
-.button:disabled {
+.button:disabled,
+.button[aria-disabled='true'] {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -375,6 +376,10 @@ textarea.input {
 
 .message-content {
   min-width: 0;
+  outline: none;
+}
+
+.question-text {
   outline: none;
 }
 
@@ -5134,6 +5139,22 @@ td .inline-field > .input {
 .key-row .inline-form .input {
   flex: 1;
   min-width: 220px;
+}
+
+/* ---------- single sign-on ---------- */
+
+/* What is entered already (the provider, each domain), with its buttons. */
+.sso-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.sso-entry > .inline-form {
+  margin-top: 0;
 }
 
 /* ---------- runners ---------- */
