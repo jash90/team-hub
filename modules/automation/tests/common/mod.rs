@@ -72,7 +72,7 @@ pub fn person_in(app: &App, org: Id, name: &str, owner: bool) -> Client {
     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
     let (role, org_role) = if owner { (Role::Admin, OrgRole::Owner) } else { (Role::Member, OrgRole::Member) };
     let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role) };
-    let user = app.db.write(|tx| create_user(tx, org, org_role, &new)).expect("a user");
+    let user = app.write(Actor::default(), |tx| create_user(tx, org, org_role, &new)).expect("a user");
     let token = app.db.write(|tx| create_token(tx, user.id, org, "tests")).expect("a token");
 
     Client {
@@ -88,7 +88,7 @@ pub fn person(app: &App, name: &str, owner: bool) -> Client {
 
 /// Makes a person of one organization a member of another as well.
 pub fn join(app: &App, org: Id, who: &Client) {
-    app.db.write(|tx| add_member(tx, org, who.user.id, OrgRole::Member)).expect("another membership");
+    app.write(Actor::default(), |tx| add_member(tx, org, who.user.id, OrgRole::Member)).expect("another membership");
 }
 
 pub fn project(app: &App, owner: &Client, key: &str, is_private: bool) -> Id {

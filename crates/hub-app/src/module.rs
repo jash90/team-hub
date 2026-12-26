@@ -381,6 +381,15 @@ pub trait Module: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Called in the transaction that makes a person a member of an organization, whichever way they
+    /// come in (`services::orgs::add_member`), and for one who is a member already too, for
+    /// switched-off modules as well. What a session confined to another organization
+    /// (`AuthUser::confined`) put on the person's account in the module goes, and they are told: it
+    /// must not serve them in this one. An error refuses the membership.
+    fn member_joined(&self, _tx: &Tx, _org_id: Id, _user_id: Id) -> ApiResult<()> {
+        Ok(())
+    }
+
     /// Called in the transaction that takes a person out of an organization (they leave, or an
     /// owner removes them), for switched-off modules too: what the module keeps of theirs in that
     /// organization, and that would let them act in it, goes. Nothing of other organizations is

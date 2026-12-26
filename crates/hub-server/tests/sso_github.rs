@@ -8,8 +8,8 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::github::{branch, parameter, Hub, APP_EVENTS, WEBHOOK_SECRET};
-use common::identity::let_in;
-use common::{join_org, Client};
+use common::identity::{identify, let_in};
+use common::{join_org, other_org, Client};
 use serde_json::{json, Value};
 
 /// The installation of the app organization 1 claims; it reaches acme/web and not acme/api.
@@ -38,6 +38,7 @@ async fn scene() -> Scene {
     hub.admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Sync me" })).await;
     let (mut mia, mia_id) = hub.admin.member("Mia Member", "mia@example.com").await;
     assert_eq!(hub.link(&mut mia).await, "/settings/profile?github=linked");
+    identify(&hub.app, 1, mia_id);
     let inside = let_in(&hub.app, &mia.router, 1, mia_id).await;
 
     Scene { hub, mia, inside }
@@ -275,4 +276,75 @@ async fn the_app_is_registered_only_in_the_browser_that_started_it() {
     let answer = landed(&mut other, &created).await;
     assert!(answer.starts_with("/settings/github?error=This%20registration%20did%20not%20start%20here"), "{answer}");
     assert_eq!(landed(&mut hub.admin, &created).await, "/settings/github?app=created");
+}
+
+/// Where the setup address leads the browser of `client`, and how many trips to GitHub that started.
+async fn set_up(hub: &Hub, client: &mut Client, installation: i64) -> (String, i64) {
+    let before = count(hub, "SELECT count(*) FROM gh_oauth_state");
+    let answer = landed(client, &format!("/hooks/github/app/setup?installation_id={installation}&setup_action=install")).await;
+
+    (answer, count(hub, "SELECT count(*) FROM gh_oauth_state") - before)
+}
+
+/// The address GitHub sends an owner to after installing the app is one anybody can put in a link. In a
+/// session the provider let in it notes the installation and no more; the button on the settings page
+/// finishes it. The owner's password session goes on to GitHub at once, as it did.
+#[tokio::test(flavor = "multi_thread")]
+async fn in_a_confined_session_an_installation_is_connected_only_by_the_button() {
+    let mut hub = Hub::start().await;
+    hub.register().await;
+    hub.github.state().user_installations = vec![INSTALLATION];
+    // The instance's administrator is served by no such session, so the owner is somebody else.
+    let (mut olga, olga_id) = hub.admin.member("Olga Owner", "olga@example.com").await;
+    hub.admin.patch(&format!("/api/users/{olga_id}"), json!({ "orgRole": "owner" })).await;
+    let mut inside = let_in(&hub.app, &olga.router, 1, olga_id).await;
+    let finish = format!("/api/m/github/app/installations/{INSTALLATION}/finish");
+    let unfinished = |state: &Value| state["unfinished"].as_array().unwrap().iter().map(|one| (one["installationId"].clone(), one["finishUrl"].clone())).collect::<Vec<_>>();
+
+    // Nothing noted, nothing to finish.
+    assert_eq!(said(&mut inside, &finish, json!({})).await.0, StatusCode::NOT_FOUND);
+
+    // Without a linked account it says so, as it does in every session.
+    let (answer, started) = set_up(&hub, &mut inside, INSTALLATION).await;
+    assert!(answer.starts_with("/settings/github?error=Link%20your%20own%20GitHub%20account"), "{answer}");
+    assert_eq!(started, 0);
+    let (status, why) = said(&mut inside, &finish, json!({})).await;
+    assert!(status == StatusCode::FORBIDDEN && why.starts_with("Link your own GitHub account"), "{status} {why}");
+
+    assert_eq!(hub.link(&mut inside).await, "/settings/profile?github=linked");
+    assert_eq!(set_up(&hub, &mut inside, INSTALLATION).await, ("/settings/github".to_string(), 0));
+    assert_eq!(count(&hub, "SELECT count(*) FROM gh_installation WHERE claimed_by IS NOT NULL"), 0);
+    assert_eq!(unfinished(&inside.get("/api/m/github/app").await), [(json!(INSTALLATION), Value::Null)]);
+    let link = format!("/hooks/github/app/setup?installation_id={INSTALLATION}&setup_action=install");
+    assert_eq!(unfinished(&olga.get("/api/m/github/app").await), [(json!(INSTALLATION), json!(link))], "with a password as before");
+
+    // The button starts the trip, and GitHub's answer connects it for the organization.
+    let url = inside.post(&finish, json!({})).await["url"].as_str().unwrap().to_string();
+    assert!(url.starts_with(&format!("{}/login/oauth/authorize?", hub.github.url)), "{url}");
+    assert_eq!(landed(&mut inside, &way_back(&url)).await, "/settings/github?installed=acme");
+    assert_eq!(count(&hub, "SELECT org_id FROM gh_installation WHERE claimed_by IS NOT NULL"), 1);
+    assert_eq!(said(&mut inside, &finish, json!({})).await.0, StatusCode::NOT_FOUND, "finished");
+
+    let (answer, started) = set_up(&hub, &mut olga, 6).await;
+    assert!(answer.starts_with(&format!("{}/login/oauth/authorize?", hub.github.url)), "{answer}");
+    assert_eq!(started, 1, "a password session goes on to GitHub by itself");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_owner_in_the_browser_finishes_an_installation_of_their_organization() {
+    let Scene { mut hub, mut mia, .. } = scene().await;
+    let (mut olga, _) = other_org(&hub.app, &mut hub.admin, "Olga Other", "olga@other.example").await;
+    assert_eq!(Hub::link_with(&hub.github, &mut olga, json!({ "id": 77, "login": "olga" })).await, "/settings/profile?github=linked");
+    assert_eq!(Hub::link_with(&hub.github, &mut hub.admin, json!({ "id": 78, "login": "ada" })).await, "/settings/profile?github=linked");
+    let finish = "/api/m/github/app/installations/6/finish";
+    set_up(&hub, &mut hub.admin.clone(), 6).await;
+
+    let not_an_owner = said(&mut mia, finish, json!({})).await;
+    assert_eq!(not_an_owner.0, StatusCode::FORBIDDEN, "{}", not_an_owner.1);
+    let token = hub.admin.post("/api/me/tokens", json!({ "name": "script" })).await["token"].as_str().unwrap().to_string();
+    let mut script = Client { bearer: Some(token), ..Client::new(hub.admin.router.clone()) };
+    let why = "Connect an installation in the browser, signed in, not with an API token";
+    assert_eq!(said(&mut script, finish, json!({})).await, (StatusCode::FORBIDDEN, why.to_string()));
+    assert_eq!(said(&mut olga, finish, json!({})).await.0, StatusCode::NOT_FOUND, "another organization's note");
+    assert!(hub.admin.post(finish, json!({})).await["url"].is_string());
 }

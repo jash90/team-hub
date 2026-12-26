@@ -2,6 +2,7 @@
 
 export type GithubUnfinishedInstallation = { installationId: number, startedBy: string | null, startedAt: string, 
 /**
- * Where the connection is taken up again: GitHub's sign-in for that installation.
+ * Where the connection is taken up again: GitHub's sign-in for that installation. `None` in a
+ * confined session (`AuthUser::confined`), which finishes it with `POST /app/installations/{id}/finish`.
  */
-finishUrl: string, };
+finishUrl: string | null, };

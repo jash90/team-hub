@@ -135,6 +135,13 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         }
     }
 
+    // No key and no linked account was saved in a session an identity provider let in: they are the person's own.
+    for table in ["secret", "gh_user_link"] {
+        for row in dump.get_mut(table).into_iter().flatten() {
+            assert_eq!(row.pop().as_deref(), Some("NULL"), "{table}: confined_to is empty: {row:?}");
+        }
+    }
+
     // Which session and organization a trip to GitHub belongs to (TEAM-220): unknown for one under way.
     for row in dump.get_mut("gh_oauth_state").into_iter().flatten() {
         for _ in 0..2 {

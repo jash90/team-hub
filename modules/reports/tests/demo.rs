@@ -11,7 +11,7 @@ use http_body_util::BodyExt;
 use hub_app::seed::seed_demo;
 use hub_app::services::projects::{create_project, NewProject};
 use hub_app::services::users::{create_token, create_user, NewUser};
-use hub_app::{App, AuthUser, Config, Module};
+use hub_app::{Actor, App, AuthUser, Config, Module};
 use hub_core::Role;
 use hub_mod_reports::ReportsModule;
 use serde_json::Value;
@@ -29,8 +29,7 @@ struct Demo {
 fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) {
     let new = NewUser { name: name.to_string(), email: email.to_string(), password: None, role: Some(role) };
     let (user, token) = app
-        .db
-        .write(|tx| {
+        .write(Actor::default(), |tx| {
             let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, &new)?;
             let token = create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "tests")?;
 

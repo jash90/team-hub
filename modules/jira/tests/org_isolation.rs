@@ -27,8 +27,7 @@ async fn imported_by_the_other_company() -> (Setup, Client, fake::Fake) {
     };
     setup
         .app
-        .db
-        .write(|tx| {
+        .write(Actor::default(), |tx| {
             let zofia = create_user(tx, 1, hub_app::services::orgs::OrgRole::Member, &zofia)?;
             tx.execute("INSERT INTO jira_user (account, user_id, name, org_id) VALUES ('acc-zofia', ?1, 'Zofia Zewnętrzna', 1)", [zofia.id])?;
             tx.execute(

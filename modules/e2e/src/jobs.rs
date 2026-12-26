@@ -13,6 +13,7 @@ use hub_app::auth::RunnerOrMember;
 use hub_app::db::{query_all, query_one};
 use hub_app::services::account_deletion::DELETED_NAME;
 use hub_app::services::audit::Target;
+use hub_app::services::sso;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::{AuditKind, Id};
 use rusqlite::{Connection, Row};
@@ -1053,18 +1054,23 @@ struct Queued {
 /// when it names any): one sent to it by name before an older one anybody may take, and
 /// never one sent to another runner. A job of somebody who has left the organization, is switched
 /// off there, or whom the instance's administrator suspended waits: no runner is given the project's
-/// secrets and the organization's model key for work in their name.
+/// secrets and the organization's model key for work in their name. So does one asked for in a session of
+/// the organization's identity provider once that is gone (`sso::still_lets_in`).
 fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id, Id)>> {
+    let let_in = sso::still_lets_in(tx.app(), "j");
     let queued: Vec<Queued> = query_all(
         tx,
-        "SELECT j.id, j.project_id, p.key, j.kind, j.suite IS NOT NULL,
-                j.session IS NOT NULL OR (j.model IS NOT NULL AND (j.model_source IS NULL OR j.model_source NOT IN ('codex-login', 'claude-login'))), j.own_suite,
-                EXISTS (SELECT 1 FROM e2e_job_test_file f WHERE f.job_id = j.id), j.max_steps IS NOT NULL OR j.timeout_ms IS NOT NULL,
-                j.model_source, j.on_runner IS ?1, j.requested_by
-         FROM e2e_job j JOIN project p ON p.id = j.project_id
-         WHERE j.state = 'queued' AND (j.on_runner = ?1 OR (j.on_runner IS NULL AND NOT ?2))
-           AND j.requested_by IN (SELECT m.user_id FROM org_member m JOIN user u ON u.id = m.user_id WHERE m.org_id = p.org_id AND m.active = 1 AND u.active = 1)
-         ORDER BY j.on_runner IS NULL, j.id",
+        &format!(
+            "SELECT j.id, j.project_id, p.key, j.kind, j.suite IS NOT NULL,
+                    j.session IS NOT NULL OR (j.model IS NOT NULL AND (j.model_source IS NULL OR j.model_source NOT IN ('codex-login', 'claude-login'))), j.own_suite,
+                    EXISTS (SELECT 1 FROM e2e_job_test_file f WHERE f.job_id = j.id), j.max_steps IS NOT NULL OR j.timeout_ms IS NOT NULL,
+                    j.model_source, j.on_runner IS ?1, j.requested_by
+             FROM e2e_job j JOIN project p ON p.id = j.project_id
+             WHERE j.state = 'queued' AND (j.on_runner = ?1 OR (j.on_runner IS NULL AND NOT ?2))
+               AND j.requested_by IN (SELECT m.user_id FROM org_member m JOIN user u ON u.id = m.user_id WHERE m.org_id = p.org_id AND m.active = 1 AND u.active = 1)
+               AND {let_in}
+             ORDER BY j.on_runner IS NULL, j.id"
+        ),
         (&runner.id, runner.pinned_only),
         |row| {
             Ok(Queued {

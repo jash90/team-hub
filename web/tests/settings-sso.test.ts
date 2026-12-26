@@ -106,7 +106,7 @@ test('every code the server sends back has words', () => {
 test('the question before a provider goes names all that ends with it, and what stays', () => {
   const html = render(h(WhatEnds, { issuer: 'https://login.acme.example' }));
 
-  for (const words of ['https://login.acme.example', 'sign-ins', 'API tokens', 'desktop apps', 'connected apps', 'runner credentials', 'scheduled tasks', 'switched off', 'The domains stay']) {
+  for (const words of ['https://login.acme.example', 'sign-ins', 'API tokens', 'desktop apps', 'connected apps', 'runner credentials', 'scheduled tasks', 'switched off', 'queued agent runs and test jobs', 'The domains stay']) {
     assert.ok(html.includes(words), words);
   }
 });

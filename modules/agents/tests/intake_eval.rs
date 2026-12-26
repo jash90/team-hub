@@ -20,7 +20,7 @@ use http_body_util::BodyExt;
 use hub_app::services::issues::{create_issue, update_issue};
 use hub_app::services::projects::{create_project, NewProject};
 use hub_app::services::users::{create_token, create_user, NewUser};
-use hub_app::{App, AuthUser, Config, Module};
+use hub_app::{Actor, App, AuthUser, Config, Module};
 use hub_core::{Id, IssuePatch, NewIssue, Role};
 use hub_mod_agents::{worker, AgentsModule};
 use serde_json::{json, Value};
@@ -136,8 +136,7 @@ impl World {
         let new =
             NewUser { name: "Bartek Admin".into(), email: "admin@example.com".into(), password: None, role: Some(Role::Admin) };
         let (admin, token) = app
-            .db
-            .write(|tx| {
+            .write(Actor::default(), |tx| {
                 let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, hub_app::services::orgs::OrgRole::Owner, &new)?;
                 let token = create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "eval")?;
 

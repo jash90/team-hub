@@ -9,7 +9,7 @@ use hub_app::services::issues::create_issue;
 use hub_app::services::orgs::{OrgRole, FIRST_ORG};
 use hub_app::services::projects::{create_project, NewProject};
 use hub_app::services::users::{create_user, NewUser};
-use hub_app::{App, AuthUser, Config, Module, ModuleMeta};
+use hub_app::{Actor, App, AuthUser, Config, Module, ModuleMeta};
 use hub_core::{IssuePatch, NewIssue, Role};
 use hub_mod_agents::AgentsModule;
 use rusqlite::types::Value;
@@ -76,7 +76,7 @@ fn insert_run(app: &App, issue: i64) -> i64 {
 /// An owner, the project WEB and the issues WEB-1 to WEB-3, on the application given.
 fn seed(app: &App) {
     let new = NewUser { name: "Ada".to_string(), email: "ada@example.com".to_string(), password: None, role: Some(Role::Admin) };
-    let user = app.db.write(|tx| create_user(tx, FIRST_ORG, OrgRole::Owner, &new)).expect("a user");
+    let user = app.write(Actor::default(), |tx| create_user(tx, FIRST_ORG, OrgRole::Owner, &new)).expect("a user");
     let admin = AuthUser {
         id: user.id,
         name: user.name,

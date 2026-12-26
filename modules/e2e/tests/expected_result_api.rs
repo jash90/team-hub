@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::http::{Method, StatusCode};
-use common::{person, project, test_app_also, Client};
+use common::{let_in, person, project, provider_gone, test_app_also, Client};
 use hub_app::{ApiResult, App, Module, ModuleMeta, OrgModel};
 use hub_core::{Id, Role};
 use hub_mod_e2e::compare_process::Gate;
@@ -523,4 +523,19 @@ async fn an_expected_file_a_run_that_ended_is_still_compared_with_is_not_deleted
     // Once it is compared, the file goes.
     hub_mod_e2e::result_check::compare_job(&hub.app, job).unwrap();
     hub.dev.delete(&format!("/test-files/{}", hub.expected)).await;
+}
+
+/// A scenario's run asked for in a session of the organization's identity provider (TEAM-220) waits once
+/// that provider is gone, as every job of such a session does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_a_confined_session_started_is_offered_to_no_runner_once_the_identity_provider_is_gone() {
+    let hub = hub().await;
+    let id = scenario(&hub, None, None).await["id"].clone();
+    let start = async |who: &Client| who.send(Method::POST, &format!("/library/scenarios/{id}/runs"), Some(json!({}))).await.1["jobId"].clone();
+    let inside = let_in(&hub.app, &hub.dev);
+    let (_waiting, with_password) = (start(&inside).await, start(&hub.dev).await);
+
+    provider_gone(&hub.app);
+    assert_eq!(hub.runner.post("/jobs/claim", claim("cloud")).await["job"]["id"], with_password);
+    assert_eq!(hub.runner.post("/jobs/claim", claim("cloud")).await, Value::Null);
 }

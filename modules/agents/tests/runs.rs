@@ -22,6 +22,7 @@ use hub_app::services::projects::{create_project, set_member, NewProject};
 use hub_app::services::schedule::{self, NewTask, TaskPatch};
 use hub_app::services::search::search;
 use hub_app::services::sprints::{create_sprint, SprintInput};
+use hub_app::services::sso;
 use hub_app::services::users::{create_token, create_token_let_in, create_user, update_user, NewUser, UserPatch};
 use hub_app::{
     Actor, ApiError, ApiResult, App, AuthUser, Config, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, RepositoryToken, RunRequester, Tx, UserToken,
@@ -447,8 +448,7 @@ struct World {
 fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) {
     let new = NewUser { name: name.to_string(), email: email.to_string(), password: None, role: Some(role) };
     let (user, token) = app
-        .db
-        .write(|tx| {
+        .write(Actor::default(), |tx| {
             let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, &new)?;
             let token = create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "agent")?;
 
@@ -944,8 +944,7 @@ fn other_organization(world: &World) -> String {
     let new = NewUser { name: "Olga Other".to_string(), email: "olga@example.com".to_string(), password: None, role: Some(Role::Admin) };
     let (olga, olga_token) = world
         .app
-        .db
-        .write(|tx| {
+        .write(Actor::default(), |tx| {
             let user = create_user(tx, 2, hub_app::services::orgs::OrgRole::Owner, &new)?;
             let token = create_token(tx, user.id, 2, "agent")?;
 
@@ -2174,9 +2173,17 @@ async fn a_service_of_ones_own_works_on_github_as_its_owner_and_on_anybody_elses
     assert_eq!(status, StatusCode::CONFLICT, "nor is a token renewed for somebody no longer linked");
 }
 
-/// An API token of `user` made in a session the identity provider of organization 1 let in (TEAM-220):
-/// confined, as that session is.
+/// `user` has an identity at the identity provider of organization 1 (TEAM-220), as everybody it lets in.
+fn identify(world: &World, user: &AuthUser) {
+    let sql = "INSERT INTO user_identity (org_id, user_id, issuer, subject, created_at) VALUES (1, ?1, 'https://login.example', 'subject', '2026-01-01')";
+
+    world.app.db.write(|tx| Ok(tx.execute(sql, [user.id])?)).expect("an identity");
+}
+
+/// An API token of `user` made in a session the identity provider of organization 1 let in: confined, as
+/// that session is.
 fn let_in(world: &World, user: &AuthUser) -> String {
+    identify(world, user);
     world.app.db.write(|tx| create_token_let_in(tx, user.id, hub_app::services::orgs::FIRST_ORG, "let in", true)).expect("a confined token")
 }
 
@@ -2247,6 +2254,7 @@ async fn a_confined_session_never_gets_the_persons_own_github_token_through_a_ru
 async fn a_scheduled_task_reaches_no_further_than_the_session_that_saved_it() {
     let world = world_configured(vec![Arc::new(CodeHost::default())], |config| Config { sso: true, ..config });
     let (mia, own) = person(&world.app, "Mia Member", "mia@example.com", Role::Member);
+    identify(&world, &mia);
     let provider = AuthUser { confined: true, ..mia.clone() };
     let hers = format!("ghu_{}", mia.id);
     let beat = json!({ "runnerId": "box", "name": "Mia's box", "kinds": ["implement"], "version": "1", "interactive": false });
@@ -2349,6 +2357,111 @@ async fn a_shared_runner_gets_the_model_key_for_a_confined_run_only_of_somebody_
     // And with a password, as before.
     assert_eq!(start(&own, Some("cloud")).await.0, StatusCode::OK);
     assert_eq!(key_handed().await, "sk-ant-mia-0001");
+}
+
+/// The identity provider of organization 1 is removed, or another put in its place.
+fn provider_gone(world: &World) {
+    world.app.db.write(|tx| sso::end_what_it_let_in(tx, hub_app::services::orgs::FIRST_ORG)).expect("the provider's end");
+}
+
+/// What a confined session asked for waits once its provider is gone, as the work of somebody who left
+/// the organization does, and is given out again when a provider lets the person in again. What they
+/// asked for with a password goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_run_is_offered_to_no_runner_once_the_identity_provider_is_gone() {
+    let world = world_configured(vec![Arc::new(CodeHost::default())], |config| Config { sso: true, ..config });
+    let (mia, own) = person(&world.app, "Mia Member", "mia@example.com", Role::Member);
+    let inside = let_in(&world, &mia);
+    let beat = json!({ "runnerId": "box", "name": "Mia's box", "kinds": ["implement"], "version": "1", "interactive": false });
+    assert_eq!(world.send(&own, Method::POST, "/runners/heartbeat", Some(beat)).await.0, StatusCode::OK);
+    let start = async |token: &str| {
+        let (status, run) = world.send(token, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "implement", "onRunner": "box", "repo": "acme/shop" }))).await;
+        assert_eq!(status, StatusCode::OK, "{run}");
+
+        run["id"].as_i64().expect("a run id")
+    };
+    let (waiting, with_password) = (start(&inside).await, start(&own).await);
+
+    provider_gone(&world);
+    assert_eq!(claim(&world, &own, "box", json!(["implement"])).await["run"]["id"], with_password);
+    assert_eq!(claim(&world, &own, "box", json!(["implement"])).await, Value::Null);
+    assert_eq!(world.run(waiting).await["run"]["state"], "queued");
+
+    identify(&world, &mia);
+    assert_eq!(claim(&world, &own, "box", json!(["implement"])).await["run"]["id"], waiting);
+}
+
+/// The same while the server's switch for single sign-on is off, though the identities are still stored.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_run_waits_while_single_sign_on_is_switched_off() {
+    let world = world();
+    identify(&world, &world.admin);
+    world.post("/runners/heartbeat", json!({ "runnerId": "desk-1", "name": "Desktop", "kinds": ["implement"], "version": "1" })).await;
+    let id = world.start("WEB-1", "implement", "").await;
+    let confined = |confined: i64| world.app.db.write(|tx| Ok(tx.execute("UPDATE agent_run SET confined = ?1 WHERE id = ?2", (confined, id))?)).unwrap();
+
+    confined(1);
+    assert_eq!(claim(&world, &world.token, "desk-1", json!(["implement"])).await, Value::Null);
+    confined(0);
+    assert_eq!(claim(&world, &world.token, "desk-1", json!(["implement"])).await["run"]["id"], id);
+}
+
+const PROVIDER_GONE: &str = "This run was asked for by somebody signed in through an identity provider that is no longer in use; start it again";
+
+/// The server takes such a run and ends it with the reason, as it does for somebody who left; it asks no
+/// model.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_ends_a_confined_run_with_the_reason_once_the_identity_provider_is_gone() {
+    let world = world_configured(Vec::new(), |config| Config { sso: true, ..config });
+    let (fake, address) = fake_model().await;
+    world.configure(&address).await;
+    let (mia, own) = person(&world.app, "Mia Member", "mia@example.com", Role::Member);
+    let inside = let_in(&world, &mia);
+    let start = async |token: &str| world.send(token, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "summarize" }))).await.1["id"].as_i64().expect("a run id");
+
+    let before = start(&inside).await;
+    assert!(world.work().await);
+    assert_eq!(world.run(before).await["run"]["state"], "succeeded");
+    let asked = fake.requests.lock().unwrap().len();
+
+    let after = start(&inside).await;
+    provider_gone(&world);
+    assert!(world.work().await);
+    let ended = world.run(after).await;
+    assert_eq!((&ended["run"]["state"], texts(&ended["events"]).last()), (&json!("failed"), Some(&PROVIDER_GONE)), "{ended}");
+    assert_eq!(fake.requests.lock().unwrap().len(), asked);
+
+    let with_password = start(&own).await;
+    assert!(world.work().await);
+    assert_eq!(world.run(with_password).await["run"]["state"], "succeeded");
+}
+
+/// A run under way when the provider goes does nothing more in the person's name: what the project trusts
+/// is no longer applied at once but waits for somebody to decide, and what is checked against what the
+/// person may do is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_run_under_way_does_nothing_more_in_its_persons_name_once_the_provider_is_gone() {
+    let world = world_configured(Vec::new(), |config| Config { sso: true, ..config });
+    let (mia, own) = person(&world.app, "Mia Member", "mia@example.com", Role::Member);
+    let inside = let_in(&world, &mia);
+    world.ok(Method::PUT, "/projects/WEB/trust", Some(json!({ "kinds": ["comment"] }))).await;
+    let beat = json!({ "runnerId": "box", "name": "Mia's box", "kinds": ["custom"], "version": "1", "interactive": true });
+    assert_eq!(world.send(&own, Method::POST, "/runners/heartbeat", Some(beat)).await.0, StatusCode::OK);
+    let (_, run) = world.send(&inside, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "custom", "onRunner": "box" }))).await;
+    assert_eq!(claim(&world, &own, "box", json!(["custom"])).await["run"]["id"], run["id"], "{run}");
+    let path = format!("/runs/{}/proposals", run["id"]);
+    let propose = async |body: Value| world.send(&own, Method::POST, &path, Some(body)).await;
+    let comment = json!({ "kind": "comment", "payload": { "body": "Looking into it" } });
+    let issue = json!({ "kind": "create_issue", "payload": { "projectKey": "WEB", "summary": "Found it" } });
+
+    assert_eq!(propose(comment.clone()).await.1["state"], "approved");
+    assert_eq!(propose(issue.clone()).await.0, StatusCode::OK);
+
+    provider_gone(&world);
+    let (status, waits) = propose(comment).await;
+    assert_eq!((status, &waits["state"]), (StatusCode::OK, &json!("pending")), "{waits}");
+    let (status, refused) = propose(issue).await;
+    assert_eq!((status, refused["error"]["message"].as_str()), (StatusCode::FORBIDDEN, Some(PROVIDER_GONE)), "{refused}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

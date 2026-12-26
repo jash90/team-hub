@@ -1421,11 +1421,8 @@ fn set_password(tx: &Tx, org_id: Option<Id>, user_id: Id, email: &str, password:
 fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
     // An organization that is to be deleted takes nobody in (TEAM-63).
     super::org_deletion::refuse_if_frozen(tx, org_id)?;
-    limits::refuse_if_people_full(tx, org_id, Some(user_id))?;
-    tx.execute(
-        "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT (org_id, user_id) DO UPDATE SET active = 1",
-        (org_id, user_id, role.as_str(), now_iso()),
-    )?;
+    orgs::add_member(tx, org_id, user_id, role)?;
+    tx.execute("UPDATE org_member SET active = 1 WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
     // The role they have now, which is the invitation's only when they were none of its people.
     let role: String = tx.query_row("SELECT role FROM org_member WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id), |row| row.get(0))?;
 

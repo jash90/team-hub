@@ -867,6 +867,12 @@ function AppCard() {
       app.set(method === 'post' ? await api.post<GithubAppState>(path, {}) : await api.del<GithubAppState>(path));
       setReturned('');
     });
+  const finish = (installation: number) =>
+    void run(async () => {
+      const started = await api.post<{ url: string }>(`/api/m/github/app/installations/${installation}/finish`, {});
+      setRedirecting(true);
+      window.location.assign(started.url);
+    });
 
   return (
     <SettingsCard
@@ -936,7 +942,13 @@ function AppCard() {
                     date: formatDateTime(unfinished.startedAt),
                     by: unfinished.startedBy ? t(' by {name}', { name: unfinished.startedBy }) : '',
                   })}{' '}
-                  <a href={unfinished.finishUrl}>{t('Finish connecting')}</a>
+                  {unfinished.finishUrl ? (
+                    <a href={unfinished.finishUrl}>{t('Finish connecting')}</a>
+                  ) : (
+                    <button type="button" className="link-button" disabled={busy || redirecting} onClick={() => finish(unfinished.installationId)}>
+                      {t('Finish connecting')}
+                    </button>
+                  )}
                 </span>
               </div>
             ))}

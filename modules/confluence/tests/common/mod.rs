@@ -17,7 +17,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use http_body_util::BodyExt;
 use hub_app::services::users::{create_token, create_user, NewUser};
-use hub_app::{App, AuthUser, Config, Module};
+use hub_app::{Actor, App, AuthUser, Config, Module};
 use hub_core::{Id, Role};
 use hub_mod_confluence::ConfluenceModule;
 use hub_mod_wiki::WikiModule;
@@ -72,7 +72,7 @@ pub fn person(app: &App, name: &str, role: Role) -> Client {
 pub fn person_in(app: &App, org: Id, name: &str, role: Role) -> Client {
     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
     let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role) };
-    let user = app.db.write(|tx| create_user(tx, org, if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, &new)).expect("a user");
+    let user = app.write(Actor::default(), |tx| create_user(tx, org, if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, &new)).expect("a user");
     let token = app.db.write(|tx| create_token(tx, user.id, org, "tests")).expect("a token");
 
     Client {

@@ -19,7 +19,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use hub_app::access::{project_access, project_access_by_id, ProjectAccess};
 use hub_app::db::{query_all, query_one};
-use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
+use hub_app::{ApiError, ApiResult, App, AuthUser, RunRequester, Tx};
 use hub_core::Id;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -475,7 +475,8 @@ pub fn start_run_in(tx: &Tx, user: &AuthUser, id: Id, input: &E2eLibraryScenario
         Some(runner_id) => Some(PinnedRunner::checked(tx, user, &access, runner_id)?),
         None => None,
     };
-    let job_id = start_scenario_run_downloading(tx, scenario.project_id, &scenario.name, &resolved(&steps), user.id, on_runner.as_ref(), download, for_task.map(|task| task.task_id))?;
+    let requester = RunRequester { user_id: user.id, confined: user.confined };
+    let job_id = start_scenario_run_downloading(tx, scenario.project_id, &scenario.name, &resolved(&steps), requester, on_runner.as_ref(), download, for_task.map(|task| task.task_id))?;
 
     if let (Some(expected_file_id), Some(download)) = (saved.expected_file_id, download) {
         crate::result_check::snapshot(tx, job_id, expected_file_id, download)?;

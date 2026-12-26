@@ -7,9 +7,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
-use common::{bare_app, connect_repo, events, member, person, project, switch_module, test_app, test_app_with, Client, CodeHost};
-use hub_app::services::users::create_token_let_in;
-use hub_app::{App, AuthUser, Module};
+use common::{bare_app, connect_repo, events, let_in, member, person, project, provider_gone, switch_module, test_app, test_app_with, Client, CodeHost};
+use hub_app::{App, Module};
 use hub_core::{Id, ProjectRole, Role};
 use hub_mod_e2e::{artifacts, jobs, E2eModule};
 use serde_json::{json, Value};
@@ -811,8 +810,7 @@ async fn a_service_of_ones_own_clones_as_its_owner_and_anybody_elses_job_with_a_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_confined_session_never_gets_the_persons_own_github_token_through_a_job() {
     let Hub { app, dev, .. } = hub().await;
-    let token = app.db.write(|tx| create_token_let_in(tx, dev.user.id, dev.user.org, "let in", true)).expect("a confined token");
-    let inside = Client { bearer: Some(token), user: AuthUser { confined: true, ..dev.user.clone() }, ..dev.clone() };
+    let inside = let_in(&app, &dev);
     let hers = format!("ghu_{}", dev.user.id);
 
     for (requester, holder, runner, expected, case) in [
@@ -827,6 +825,24 @@ async fn a_confined_session_never_gets_the_persons_own_github_token_through_a_jo
         assert_eq!(claimed["job"]["id"], job["id"], "{case}");
         assert_eq!(claimed["credentials"]["githubToken"], expected, "{case}");
     }
+}
+
+/// Once that provider is gone, a job a confined session asked for waits, as one of somebody who left the
+/// organization does, until a provider lets the person in again. One asked for with a password goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_job_is_offered_to_no_runner_once_the_identity_provider_is_gone() {
+    let Hub { app, dev, runner, .. } = hub().await;
+    let inside = let_in(&app, &dev);
+    let waiting = inside.post("/projects/WEB/jobs", json!({})).await["id"].clone();
+    let with_password = dev.post("/projects/WEB/jobs", json!({})).await["id"].clone();
+
+    provider_gone(&app);
+    assert_eq!(runner.post("/jobs/claim", claim_body()).await["job"]["id"], with_password);
+    assert_eq!(runner.post("/jobs/claim", claim_body()).await, Value::Null);
+    assert_eq!(dev.get(&format!("/jobs/{waiting}")).await["job"]["state"], "queued");
+
+    let_in(&app, &dev);
+    assert_eq!(runner.post("/jobs/claim", claim_body()).await["job"]["id"], waiting);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -6,14 +6,17 @@ use hub_core::runners::{PersonalKey, PersonalKeyState};
 use hub_core::Id;
 use rusqlite::Connection;
 
-use crate::app::App;
+use crate::app::{App, Tx};
 use crate::auth::AuthUser;
 use crate::db::query_one;
 use crate::error::{ApiError, ApiResult};
 use crate::secrets::{clear_secret, get_secret, set_secret};
-use crate::services::{accounts, orgs};
+use crate::services::{accounts, notifications, orgs};
 
 const MAX_LENGTH: usize = 2000;
+/// What `notification.kind` calls the news that joining an organization removed keys, and its text.
+const REMOVED: &str = "personal_key";
+const REMOVED_TEXT: &str = "The keys you saved while signed in through another organization were removed when you joined this one; save them again in Settings → My keys";
 
 /// The keys the switched-on modules name, each once, in the modules' order.
 pub fn known(app: &App) -> Vec<PersonalKey> {
@@ -76,7 +79,26 @@ pub fn set(app: &App, connection: &Connection, user: &AuthUser, name: &str, valu
     // Deleted since the request came in, the account would leave the key behind.
     accounts::refuse_work(connection, user.id)?;
 
-    set_secret(connection, &app.config.secret_key, &stored_as(user.id, &key.name), value)
+    let name = stored_as(user.id, &key.name);
+    set_secret(connection, &app.config.secret_key, &name, value)?;
+    // Written each time: saved again after signing in with a password, the key is the person's own.
+    connection.execute("UPDATE secret SET confined_to = ?2 WHERE name = ?1", (&name, user.only_org()))?;
+
+    Ok(())
+}
+
+/// Removes the keys of `user_id` that a session confined to another organization saved
+/// (`secret.confined_to`), now that they are in `org_id` as well, and tells them there: whoever runs
+/// the identity provider of that other one may have chosen the keys.
+pub fn member_joined(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
+    // With the colon after the number: `user:1` begins the keys of user 12 as well.
+    let removed = tx.execute("DELETE FROM secret WHERE name GLOB ?1 AND confined_to != ?2", (stored_as(user_id, "*"), org_id))?;
+
+    if removed > 0 {
+        notifications::notify_in_org(tx, user_id, org_id, REMOVED, REMOVED_TEXT)?;
+    }
+
+    Ok(())
 }
 
 pub fn clear(app: &App, connection: &Connection, user: &AuthUser, name: &str) -> ApiResult<()> {

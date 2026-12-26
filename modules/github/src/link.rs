@@ -14,7 +14,7 @@ use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use hub_app::auth::{session_hash, EvenFrozen, MaybeUser};
 use hub_app::db::{now_iso, query_one};
 use hub_app::secrets::{clear_secret, get_secret, set_secret};
-use hub_app::services::{accounts, orgs};
+use hub_app::services::{accounts, notifications, orgs};
 use hub_app::{AfterDeletion, ApiError, ApiResult, App, AuthUser, Tx, UserToken};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -32,6 +32,9 @@ const PROFILE_PAGE: &str = "/settings/profile";
 /// paste themselves (`services::personal_keys`), whose names have none.
 const USER_TOKEN: &str = "github.user_token";
 const REFRESH_TOKEN: &str = "github.refresh_token";
+/// What `notification.kind` calls the news that joining an organization ended the link, and its text.
+const UNLINKED: &str = "github_link";
+const UNLINKED_TEXT: &str = "The GitHub account you linked while signed in through another organization was unlinked when you joined this one; link it again in Settings → Profile";
 /// A token with less than this left is renewed before it is handed out.
 const REFRESH_MARGIN_MINUTES: i64 = 10;
 
@@ -112,8 +115,10 @@ fn store_tokens(app: &App, connection: &Connection, user_id: Id, grant: &UserGra
 }
 
 /// Links the GitHub account `github_user_id` (`login`) to the person, unless another person on the
-/// instance has it.
-fn link(app: &App, connection: &Connection, user_id: Id, github_user_id: i64, login: &str, grant: &UserGrant) -> ApiResult<()> {
+/// instance has it. One linked in a confined session is marked with its organization
+/// ([`member_joined`]).
+fn link(app: &App, connection: &Connection, user: &AuthUser, github_user_id: i64, login: &str, grant: &UserGrant) -> ApiResult<()> {
+    let user_id = user.id;
     let holder: Option<Id> = query_one(
         connection,
         "SELECT id FROM user WHERE github_login = ?1 AND id != ?2
@@ -128,10 +133,11 @@ fn link(app: &App, connection: &Connection, user_id: Id, github_user_id: i64, lo
 
     let now = Utc::now();
     connection.execute(
-        "INSERT INTO gh_user_link (user_id, github_user_id, login, expires_at, refresh_expires_at, linked_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        "INSERT INTO gh_user_link (user_id, github_user_id, login, expires_at, refresh_expires_at, linked_at, confined_to) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT (user_id) DO UPDATE SET github_user_id = excluded.github_user_id, login = excluded.login,
-             expires_at = excluded.expires_at, refresh_expires_at = excluded.refresh_expires_at, linked_at = excluded.linked_at",
-        (user_id, github_user_id, login, after(now, grant.expires_in), after(now, grant.refresh_token_expires_in), now_iso()),
+             expires_at = excluded.expires_at, refresh_expires_at = excluded.refresh_expires_at, linked_at = excluded.linked_at,
+             confined_to = excluded.confined_to",
+        (user_id, github_user_id, login, after(now, grant.expires_in), after(now, grant.refresh_token_expires_in), now_iso(), user.only_org()),
     )?;
     store_tokens(app, connection, user_id, grant)?;
     connection.execute("UPDATE user SET github_login = ?1 WHERE id = ?2", (login, user_id))?;
@@ -289,6 +295,22 @@ pub fn account_deleting(tx: &Tx, user_id: Id) -> ApiResult<Option<AfterDeletion>
     Ok(token.map(|token| Box::new(move |app: &App| revoke(app, user_id, &token)) as AfterDeletion))
 }
 
+/// Ends the link of `user_id` that a session confined to another organization made, now that they are
+/// in `org_id` as well, and tells them there (`Module::member_joined`): whoever runs the identity
+/// provider of that other one may have chosen the account. The grant at GitHub stays until they end
+/// it there; its tokens are gone from here.
+pub fn member_joined(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
+    let elsewhere: Option<Id> =
+        query_one(tx, "SELECT confined_to FROM gh_user_link WHERE user_id = ?1 AND confined_to != ?2", (user_id, org_id), |row| row.get(0))?;
+
+    if elsewhere.is_some() {
+        unlink(tx, user_id)?;
+        notifications::notify_in_org(tx, user_id, org_id, UNLINKED, UNLINKED_TEXT)?;
+    }
+
+    Ok(())
+}
+
 /// Ends the link of whoever linked GitHub account `github_user_id`, when they revoked the app's
 /// grant on GitHub (`github_app_authorization`): the tokens no longer work. True when somebody had.
 pub fn unlink_github_user(connection: &Connection, github_user_id: i64) -> ApiResult<bool> {
@@ -334,8 +356,10 @@ pub async fn authorized(app: App, user: MaybeUser, session: Option<String>, quer
         app.db.write(|tx| {
             // The account may have been suspended or deleted while GitHub was asked.
             accounts::refuse_work(tx, user.id)?;
+            // Or have joined another organization, which a confined session's link must not reach.
+            orgs::refuse_shared(tx, &user)?;
 
-            link(app, tx, user.id, github_user_id, &login, &grant)
+            link(app, tx, &user, github_user_id, &login, &grant)
         })?;
 
         Ok(back("github", "linked"))

@@ -8,7 +8,7 @@ use hub_app::services::issues::issue_access;
 use hub_app::services::notifications::notify_and_mail;
 use hub_app::services::account_deletion::THEIR_ORGS;
 use hub_app::services::outbox::News;
-use hub_app::services::{orgs, personal_keys, runner_credentials};
+use hub_app::services::{orgs, personal_keys, runner_credentials, sso};
 use hub_app::{ApiError, ApiResult, App, AuthUser, RunRequester, Tx};
 use hub_core::text::truncate;
 use hub_core::{Id, User};
@@ -1213,6 +1213,8 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         // nobody: no runner works on it in their name, and no shared one with their key. Nor on one
         // of somebody the instance's administrator suspended, until they are restored.
         "r.requested_by IN (SELECT m.user_id FROM org_member m JOIN user u ON u.id = m.user_id WHERE m.org_id = p.org_id AND m.active = 1 AND u.active = 1)".to_string(),
+        // The same once the organization's identity provider, which let them in to ask for it, is gone.
+        sso::still_lets_in(tx.app(), "r"),
     ];
     params.push(SqlValue::Text(runner.to_string()));
 

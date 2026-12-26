@@ -277,4 +277,15 @@ CREATE UNIQUE INDEX gh_repo_github ON gh_repo (owner, name) WHERE host = 'github
 ALTER TABLE gh_oauth_state ADD COLUMN session_hash TEXT;
 ALTER TABLE gh_oauth_state ADD COLUMN org_id INTEGER REFERENCES organization (id) ON DELETE CASCADE;
 "#,
+    r#"
+-- Which organization's identity provider let in the session that linked the account (TEAM-220): joining
+-- another organization ends such a link, so that one organization's provider does not choose whose
+-- GitHub account the person works with in the next. Empty for a link made after signing in with a
+-- password. No reference: a deleted organization's number is never given again.
+--
+-- Rolling back: the version before does not read it, and a link stays when its owner joins another
+-- organization. Linked anew there over a marked link, it keeps the mark, and after the next update
+-- goes with the next organization its owner joins.
+ALTER TABLE gh_user_link ADD COLUMN confined_to INTEGER;
+"#,
 ];

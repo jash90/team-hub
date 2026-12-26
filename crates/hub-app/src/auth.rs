@@ -443,8 +443,8 @@ pub fn session_hash(headers: &HeaderMap) -> Option<String> {
     cookie_value(headers, SESSION_COOKIE).map(|token| digest(&digest(&token)))
 }
 
-fn bearer_token(parts: &Parts) -> Option<String> {
-    let value = parts.headers.get(AUTHORIZATION)?.to_str().ok()?;
+fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(AUTHORIZATION)?.to_str().ok()?;
 
     value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer ")).map(|token| token.trim().to_string())
 }
@@ -500,6 +500,21 @@ pub fn refreshed(connection: &Connection, user: &AuthUser) -> ApiResult<Option<A
     Ok(now.map(|now| AuthUser { via_token: user.via_token, through: user.through.clone(), ..now }))
 }
 
+/// What a request signs in with, as its session or API token is kept: the token before the cookie, as
+/// [`authenticate`] takes them.
+pub fn signed_in_with(headers: &HeaderMap) -> Option<String> {
+    bearer_token(headers).or_else(|| cookie_value(headers, SESSION_COOKIE)).map(|token| digest(&token))
+}
+
+/// Whether the session or API token [`signed_in_with`] named is still there.
+pub fn still_signed_in(connection: &Connection, signed_in_with: &str) -> ApiResult<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM session WHERE id = ?1 AND expires_at > ?2) OR EXISTS (SELECT 1 FROM api_token WHERE token_hash = ?1)",
+        (signed_in_with, now_iso()),
+        |row| row.get(0),
+    )?)
+}
+
 /// The user an API token belongs to. Also used by modules that accept tokens on their own routes.
 pub fn user_for_token(app: &App, token: &str) -> ApiResult<Option<AuthUser>> {
     let hash = digest(token);
@@ -526,7 +541,7 @@ pub fn user_for_token(app: &App, token: &str) -> ApiResult<Option<AuthUser>> {
 fn authenticate(app: &App, parts: &Parts) -> ApiResult<MaybeUser> {
     let nobody = || MaybeUser { user: None, csrf: None, newcomer: None };
 
-    if let Some(token) = bearer_token(parts) {
+    if let Some(token) = bearer_token(&parts.headers) {
         let user = user_for_token(app, &token)?.ok_or_else(ApiError::unauthorized)?;
 
         return Ok(MaybeUser { user: Some(user), csrf: None, newcomer: None });
@@ -705,7 +720,7 @@ impl FromRequestParts<App> for RunnerOrMember {
 
 /// The runner whose credential the request carries, on a route that takes one; `None` when it carries none.
 fn signed_runner(app: &App, parts: &Parts) -> ApiResult<Option<AuthUser>> {
-    let Some(token) = bearer_token(parts).filter(|token| token.starts_with(runner_credentials::PREFIX)) else { return Ok(None) };
+    let Some(token) = bearer_token(&parts.headers).filter(|token| token.starts_with(runner_credentials::PREFIX)) else { return Ok(None) };
     let runner = runner_credentials::caller_for(app, &token)?.ok_or_else(ApiError::unauthorized)?;
 
     in_module(app, parts, runner).map(Some)
@@ -796,7 +811,7 @@ impl FromRequestParts<App> for OAuthOrMember {
         let resource = resource_of(app, parts);
         let challenge = |error: ApiError, invalid_token: bool| Challenge { error, metadata: metadata_of(app, &resource), invalid_token };
 
-        if let Some(token) = bearer_token(parts).filter(|token| token.starts_with(crate::services::oauth::ACCESS_PREFIX)) {
+        if let Some(token) = bearer_token(&parts.headers).filter(|token| token.starts_with(crate::services::oauth::ACCESS_PREFIX)) {
             let user = crate::services::oauth::user_for_access_token(app, &token, &resource).map_err(|error| challenge(error, false))?;
             let user = user.ok_or_else(|| challenge(ApiError::new(axum::http::StatusCode::UNAUTHORIZED, "invalid_token", "The access token is wrong, expired or revoked"), true))?;
 

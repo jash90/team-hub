@@ -14,7 +14,7 @@ use hub_app::app::{get_setting, set_setting};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::account_deletion::{DELETED_NAME, THEIR_ORGS};
 use hub_app::services::history::clean_date;
-use hub_app::services::{org_deletion, orgs};
+use hub_app::services::{org_deletion, orgs, sso};
 use hub_app::services::issues;
 use hub_app::services::projects::{load_transitions, strict_workflow};
 use hub_app::services::users::user_name;
@@ -264,11 +264,16 @@ fn new_item(connection: &Connection, project_id: Id, mut item: NewItem, epic: bo
 
 /// The person a run was requested by, as a caller in the organization of the run's project:
 /// proposals are checked against what they may do.
-pub fn person(connection: &Connection, id: Id, project_id: Id) -> ApiResult<AuthUser> {
+pub fn person(app: &App, connection: &Connection, row: &RunRow) -> ApiResult<AuthUser> {
     // With their role in the project's organization; somebody no longer in it is no longer active
     // there.
-    let user = acting_in(connection, id, orgs::project_org(connection, project_id)?)?
+    let user = acting_in(connection, row.run.requested_by, orgs::project_org(connection, row.project_id)?)?
         .ok_or_else(|| ApiError::forbidden("The person who asked for this run is no longer active"))?;
+    let let_in = format!("SELECT {} FROM agent_run r JOIN project p ON p.id = r.project_id WHERE r.id = ?1", sso::still_lets_in(app, "r"));
+
+    if row.confined && !connection.query_row(&let_in, [row.run.id], |row| row.get::<_, bool>(0))? {
+        return Err(ApiError::forbidden("This run was asked for by somebody signed in through an identity provider that is no longer in use; start it again"));
+    }
 
     Ok(user.through(crate::catalog::OWN_MODULE))
 }
@@ -285,7 +290,7 @@ fn default_type(connection: &Connection, project_id: Id, level: TypeLevel) -> Ap
 /// Checks a payload against the issue's project and returns it tidied: names as the tracker
 /// spells them, blanks removed. Anything that could not be applied is refused here, with a
 /// message the agent can act on.
-fn check(connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload: &Value) -> ApiResult<Value> {
+fn check(app: &App, connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload: &Value) -> ApiResult<Value> {
     Ok(match kind {
         AgentProposalKind::Comment => json!(CommentPayload { body: filled(&parse::<CommentPayload>(payload)?.body, "The comment")? }),
         AgentProposalKind::Transition => {
@@ -313,7 +318,7 @@ fn check(connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload
 
             let assignee = match blank_as_none(&fields.assignee) {
                 Some(Some(name)) => {
-                    let requester = person(connection, row.run.requested_by, row.project_id)?;
+                    let requester = person(app, connection, row)?;
 
                     Some(user_name(connection, Some(names::user_id(connection, &requester, name)?))?)
                 }
@@ -353,7 +358,7 @@ fn check(connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload
         }
         AgentProposalKind::CreateIssue => {
             let mut issue: IssuePayload = parse(payload)?;
-            let requester = person(connection, row.run.requested_by, row.project_id)?;
+            let requester = person(app, connection, row)?;
             let access = project_access(connection, &requester, &issue.project_key)?;
             access.require_edit()?;
             issue.project_key = access.key.clone();
@@ -372,7 +377,7 @@ fn check(connection: &Connection, row: &RunRow, kind: AgentProposalKind, payload
         }
         AgentProposalKind::CreateIssues => {
             let wanted: IssuesPayload = parse(payload)?;
-            let requester = person(connection, row.run.requested_by, row.project_id)?;
+            let requester = person(app, connection, row)?;
             project_access_by_id(connection, &requester, row.project_id)?.require_edit()?;
 
             if wanted.epic.is_some() && wanted.parent_key.is_some() {
@@ -880,7 +885,7 @@ pub fn add(tx: &Tx, row: &RunRow, kind: AgentProposalKind, payload: &Value) -> A
         (_, None) => return Err(ApiError::bad_request("A run without an issue can only propose new issues")),
     }
 
-    let payload = check(tx, row, kind, payload)?;
+    let payload = check(tx.app(), tx, row, kind, payload)?;
     let preview = preview(tx, row, kind, &payload)?;
 
     tx.execute(
@@ -916,7 +921,7 @@ pub fn submit(app: &App, actor: Actor, run_id: Id, kind: AgentProposalKind, payl
     })?;
 
     if trusted {
-        let requester = app.read(|connection| person(connection, row.run.requested_by, row.project_id));
+        let requester = app.read(|connection| person(app, connection, &row));
         let decision = Decision { approve: true, note: Some("Applied at once: the project trusts this kind of proposal".to_string()), payload: None };
 
         match requester {
@@ -1032,7 +1037,7 @@ pub fn decide(app: &App, user: &AuthUser, id: Id, decision: &Decision) -> ApiRes
         }
 
         let payload = match &decision.payload {
-            Some(edited) => check(tx, &row, proposal.kind, edited)?,
+            Some(edited) => check(tx.app(), tx, &row, proposal.kind, edited)?,
             None => proposal.payload.clone(),
         };
         let preview = preview(tx, &row, proposal.kind, &payload)?;

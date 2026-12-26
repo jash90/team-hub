@@ -9,8 +9,7 @@ mod common;
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
-use common::{connect_repo, member, person, person_in, project, test_app_with, with_suite, Client, CodeHost};
-use hub_app::services::users::create_token_let_in;
+use common::{connect_repo, let_in, member, person, person_in, project, test_app_with, with_suite, Client, CodeHost};
 use hub_app::{App, Module};
 use hub_core::{ProjectRole, Role};
 use hub_mod_e2e::file_chooser::FILE_CHOOSER_HINT;
@@ -482,8 +481,7 @@ async fn a_requester_without_a_linked_account_gets_the_pull_request_from_the_git
 async fn a_confined_sessions_tests_are_verified_without_the_persons_own_github_token() {
     let Hub { app, dev, runner, .. } = hub().await;
     let run = explored(&dev, &runner).await;
-    let token = app.db.write(|tx| create_token_let_in(tx, dev.user.id, dev.user.org, "let in", true)).expect("a confined token");
-    let inside = Client { bearer: Some(token), ..dev.clone() };
+    let inside = let_in(&app, &dev);
     let mut box_of_hers = claim("darias-box");
     box_of_hers["interactive"] = json!(false);
 
@@ -501,12 +499,7 @@ async fn a_confined_sessions_tests_are_verified_without_the_persons_own_github_t
 async fn the_pull_request_of_the_tests_is_confined_when_a_confined_session_asked_for_them_or_opens_it_again() {
     let Hub { app, host, dev, runner, viewer, .. } = hub().await;
     let run = explored(&dev, &runner).await;
-    let confined = |person: &Client| {
-        let token = app.db.write(|tx| create_token_let_in(tx, person.user.id, person.user.org, "let in", true)).expect("a confined token");
-
-        Client { bearer: Some(token), ..person.clone() }
-    };
-    let (inside, colleague) = (confined(&dev), confined(&runner));
+    let (inside, colleague) = (let_in(&app, &dev), let_in(&app, &runner));
 
     for (nth, (requester, again, expected, case)) in [
         (&dev, None, false, "asked for with the password"),

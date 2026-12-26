@@ -419,11 +419,15 @@ marked failed when it starts again, and one still being made after a day by the 
   other, founds and joins none, sees none of the person's others with their invitations, requests, tokens and
   apps, and changes neither the address nor the password, nor deletes the account. The name, the person's own
   keys, their choices of mail and their GitHub account serve all their organizations, so it changes them only
-  for somebody who is in no other. API tokens, desktop apps, connected apps and scheduled tasks made in it are
+  for somebody who is in no other. Keys and a GitHub account saved in it are marked (`confined_to`) and removed,
+  with a notice, in the transaction in which the person joins another organization, whichever way they join
+  (`orgs::add_member`, `Module::member_joined`); saved again with a password they are the person's own. API tokens, desktop apps, connected apps and scheduled tasks made in it are
   confined as it is. A runner gets the person's own GitHub token only when neither the session that asked for
   the run or test job nor the one the runner works in is confined, otherwise a token for its repository alone;
   with that account a confined session, run or test job comments, reviews and opens pull requests only in a
   repository an installation of the organization reaches (`client::as_person_fits` of the GitHub module);
+  the address GitHub sends an owner to after installing the app only notes the installation in it, and a button
+  finishes, so that no link connects one;
   a shared runner gets their model key for a confined run only while they are in no other organization
   (`agent_run.confined`, `e2e_job.confined`). Who runs the instance is not let in this way, nor from the moment
   they are given the role. Checked with the row `authenticate` reads anyway, so it costs no query. While single
@@ -438,7 +442,9 @@ marked failed when it starts again, and one still being made after a day by the 
   the provider out makes no session, account or identity, and what went wrong is said in words of this server's
   own, never the provider's. Another issuer, or none, ends what the previous one let in: identities, sessions
   and the tokens, desktop apps, connected apps and runners' credentials made in them; scheduled tasks last
-  saved in them are switched off. A domain is proven by a TXT record, or by the word of the instance's
+  saved in them are switched off, live streams of such sessions close, and runs and test jobs asked for in them
+  are offered to no runner until the person has an identity in the organization again (`sso::still_lets_in`), as
+  those of somebody who left it. A domain is proven by a TXT record, or by the word of the instance's
   administrator, for one organization at a time (`org_domain_proven`). The resolver (`TEAM_HUB_DNS_URL`) is the
   operator's choice, so it may be inside the network.
 - A trip to GitHub, Atlassian or an identity provider and back is finished only in the browser session it was

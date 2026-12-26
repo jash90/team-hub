@@ -746,6 +746,8 @@ export const pl: Record<string, string> = {
   'API tokens, paired desktop apps and connected apps made in those sign-ins': 'tokeny API, sparowane aplikacje desktopowe i połączone aplikacje dodane po takim zalogowaniu',
   'runner credentials made in them: the runners that use them stop': 'tokeny runnerów utworzone po takim zalogowaniu: runnery, które ich używają, przestaną działać',
   'scheduled tasks last saved in them: they are switched off': 'zadania z harmonogramu ostatnio zapisane po takim zalogowaniu: zostaną wyłączone',
+  'queued agent runs and test jobs asked for in them: no runner takes them':
+    'zadania agentów i testów zlecone po takim zalogowaniu i czekające w kolejce: nie weźmie ich żaden runner',
   'The domains stay. Signing in with a password works as before.': 'Domeny zostają. Logowanie hasłem działa jak dotąd.',
   'Replace the identity provider?': 'Zmienić dostawcę tożsamości?',
   'Replace the provider': 'Zmień dostawcę',

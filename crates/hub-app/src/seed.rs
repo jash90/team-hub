@@ -666,7 +666,7 @@ fn seed_people(app: &App, language: DemoLanguage, owner_id: Id, org_id: Id) -> A
         // Demo people stand for accounts linked on GitHub: their logins are written as they are,
         // unless somebody on the instance has that login already.
         let login = person.github_login.pick(language);
-        people.push(app.db.write(|tx| {
+        people.push(app.write(Actor::user(owner_id), |tx| {
             let id = create_user(tx, org_id, OrgRole::Member, &new)?.id;
             tx.execute("UPDATE user SET github_login = ?1 WHERE id = ?2 AND NOT EXISTS (SELECT 1 FROM user WHERE github_login = ?1)", (login, id))?;
 

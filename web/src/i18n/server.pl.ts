@@ -429,6 +429,12 @@ export const exact: Record<string, string> = {
   'there are none': 'brak dozwolonych wartości',
   'no details': 'brak szczegółów',
   'The person who asked for this run is no longer active': 'Konto osoby, która zleciła tę pracę, nie jest już aktywne',
+  'This run was asked for by somebody signed in through an identity provider that is no longer in use; start it again':
+    'Tę pracę zlecił ktoś zalogowany przez dostawcę tożsamości, który nie jest już używany; zleć ją ponownie',
+  'The keys you saved while signed in through another organization were removed when you joined this one; save them again in Settings → My keys':
+    'Klucze zapisane po zalogowaniu przez inną organizację zostały usunięte przy dołączeniu do tej; zapisz je ponownie w Ustawienia → Moje klucze',
+  'The GitHub account you linked while signed in through another organization was unlinked when you joined this one; link it again in Settings → Profile':
+    'Konto GitHub połączone po zalogowaniu przez inną organizację zostało odłączone przy dołączeniu do tej; połącz je ponownie w Ustawienia → Profil',
   'The proposal changes no field (it may set summary, description, priority, labels, points, assignee, dueDate)':
     'Propozycja nie zmienia żadnego pola (może ustawić: summary, description, priority, labels, points, assignee, dueDate)',
   'This proposal has already been decided': 'Decyzja w sprawie tej propozycji już zapadła',

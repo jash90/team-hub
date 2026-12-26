@@ -36,8 +36,7 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) 
     let org_role = if role == Role::Admin { OrgRole::Owner } else { OrgRole::Member };
     let new = NewUser { name: name.to_string(), email: email.to_string(), password: None, role: Some(role) };
     let (user, token) = app
-        .db
-        .write(|tx| {
+        .write(Actor::default(), |tx| {
             let user = create_user(tx, FIRST_ORG, org_role, &new)?;
             let token = create_token(tx, user.id, FIRST_ORG, "agent")?;
 

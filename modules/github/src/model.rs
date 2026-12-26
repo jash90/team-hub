@@ -517,8 +517,9 @@ pub struct GithubUnfinishedInstallation {
     pub installation_id: i64,
     pub started_by: Option<String>,
     pub started_at: String,
-    /// Where the connection is taken up again: GitHub's sign-in for that installation.
-    pub finish_url: String,
+    /// Where the connection is taken up again: GitHub's sign-in for that installation. `None` in a
+    /// confined session (`AuthUser::confined`), which finishes it with `POST /app/installations/{id}/finish`.
+    pub finish_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, TS)]
