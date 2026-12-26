@@ -87,6 +87,7 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 orgs: signed_in.map(|user| orgs::memberships(connection, user)).transpose()?.unwrap_or_default(),
                 lobby,
                 new_org_quota_bytes: member_founds.then(|| storage::default_quota(connection, &app.config)).transpose()?,
+                sso: signed_in.filter(|_| app.config.sso).map(|_| true),
                 user,
             })
         })
