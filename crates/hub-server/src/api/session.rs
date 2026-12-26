@@ -13,7 +13,7 @@ use hub_app::services::orgs::{self, OrgRole, FIRST_ORG};
 use hub_app::services::signup::{self, Registered, Registration};
 use hub_app::services::users::NewUser;
 use hub_app::services::{invitations, joining, limits, mail, notifications, projects, storage, users};
-use hub_app::{seed, ApiError, ApiResult, App, AuthUser};
+use hub_app::{seed, Actor, ApiError, ApiResult, App, AuthUser};
 use hub_core::{ApiToken, Bootstrap, DemoLanguage, Id, Legal, Lobby, Role, User};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -140,7 +140,7 @@ async fn setup(State(app): State<App>, Json(request): Json<SetupRequest>) -> Api
     let language = demo_language(request.demo_language.as_deref())?;
     let (user, session) = app
         .run(move |app| {
-            let user = app.db.write(|tx| {
+            let user = app.write(Actor::default(), |tx| {
                 if !users::setup_required(tx)? {
                     return Err(ApiError::conflict("This instance is already set up"));
                 }

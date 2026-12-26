@@ -495,7 +495,7 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
         Ok(())
     })?;
 
-    let requester = app.read(|connection| proposals::person(connection, row.run.requested_by, row.project_id))?;
+    let requester = app.read(|connection| proposals::person(app, connection, row))?;
     let data = context(app, row, &requester)?;
     let system = model::system_prompt(kind);
     let mut messages = vec![model::first_message(kind, &row.run.instructions, &data, row.run.parent_key.as_deref())];

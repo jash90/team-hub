@@ -16,7 +16,7 @@ use hub_app::services::issues::create_issue;
 use hub_app::services::orgs::{add_member, OrgRole, FIRST_ORG};
 use hub_app::services::projects::{create_project, NewProject};
 use hub_app::services::users::{create_token, create_user, NewUser};
-use hub_app::{App, AuthUser, Config, Module};
+use hub_app::{Actor, App, AuthUser, Config, Module};
 use hub_core::{IssuePatch, NewIssue, Role};
 use hub_mod_agents::run_defaults;
 use hub_mod_agents::types::{AgentEngine, AgentProvider, AgentRunChoice, AgentRunDefaultSource};
@@ -37,8 +37,7 @@ fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) 
     let org_role = if role == Role::Admin { OrgRole::Owner } else { OrgRole::Member };
     let new = NewUser { name: name.to_string(), email: email.to_string(), password: None, role: Some(role) };
     let (user, token) = app
-        .db
-        .write(|tx| {
+        .write(Actor::default(), |tx| {
             let user = create_user(tx, FIRST_ORG, org_role, &new)?;
             let token = create_token(tx, user.id, FIRST_ORG, "agent")?;
 
@@ -216,8 +215,7 @@ async fn each_organization_keeps_its_own_defaults() {
     let world = world();
     let other_token = world
         .app
-        .db
-        .write(|tx| {
+        .write(Actor::default(), |tx| {
             tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other', 'other', '2026-01-01')", [])?;
             add_member(tx, 2, world.admin.id, OrgRole::Owner)?;
 

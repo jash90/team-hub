@@ -15,7 +15,7 @@ use common::{person, person_in, project, router, test_app, Client};
 use hub_app::db::query_all;
 use hub_app::services::orgs::{OrgRole, FIRST_ORG};
 use hub_app::services::users::{create_token, create_user, NewUser};
-use hub_app::{access, App, AuthUser};
+use hub_app::{access, Actor, App, AuthUser};
 use hub_core::{Id, Role};
 use hub_mod_e2e::sftp::{self, SshError, Target};
 use hub_mod_e2e::{artifacts, node_transfer};
@@ -150,7 +150,7 @@ async fn fetched(who: &Client, artifact: Id, range: Option<&str>) -> (StatusCode
 /// An owner of the first organization who does not run the instance.
 fn owner_only(app: &App) -> Client {
     let new = NewUser { name: "Olga Owner".to_string(), email: "olga.owner@example.com".to_string(), password: None, role: Some(Role::Member) };
-    let user = app.db.write(|tx| create_user(tx, FIRST_ORG, OrgRole::Owner, &new)).unwrap();
+    let user = app.write(Actor::default(), |tx| create_user(tx, FIRST_ORG, OrgRole::Owner, &new)).unwrap();
     let token = app.db.write(|tx| create_token(tx, user.id, FIRST_ORG, "ci")).unwrap();
 
     Client {

@@ -9,7 +9,7 @@ use hub_app::db::{query_all, Db};
 use hub_app::schema::MIGRATIONS;
 use hub_app::services::orgs::{OrgRole, FIRST_ORG};
 use hub_app::services::users::{create_user, NewUser};
-use hub_app::{App, Config};
+use hub_app::{Actor, App, Config};
 use hub_core::Role;
 
 fn directory() -> PathBuf {
@@ -229,23 +229,22 @@ fn a_new_account_belongs_to_the_organization_it_was_made_in_and_signs_in_there()
     let new =
         |email: &str, role| NewUser { name: "Somebody".to_string(), email: email.to_string(), password: None, role: Some(role) };
 
-    app.db
-        .write(|tx| {
-            let admin = create_user(tx, FIRST_ORG, OrgRole::Owner, &new("anna@example.com", Role::Admin))?;
-            let member = create_user(tx, FIRST_ORG, OrgRole::Member, &new("marek@example.com", Role::Member))?;
-            let roles: Vec<(i64, String)> =
-                query_all(tx, "SELECT user_id, role FROM org_member WHERE org_id = ?1 ORDER BY user_id", [FIRST_ORG], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-            assert_eq!(roles, [(admin.id, "owner".to_string()), (member.id, "member".to_string())]);
+    app.write(Actor::default(), |tx| {
+        let admin = create_user(tx, FIRST_ORG, OrgRole::Owner, &new("anna@example.com", Role::Admin))?;
+        let member = create_user(tx, FIRST_ORG, OrgRole::Member, &new("marek@example.com", Role::Member))?;
+        let roles: Vec<(i64, String)> =
+            query_all(tx, "SELECT user_id, role FROM org_member WHERE org_id = ?1 ORDER BY user_id", [FIRST_ORG], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        assert_eq!(roles, [(admin.id, "owner".to_string()), (member.id, "member".to_string())]);
 
-            auth::create_session(tx, member.id)?;
-            let session_org: i64 = tx.query_row("SELECT org_id FROM session WHERE user_id = ?1", [member.id], |row| row.get(0))?;
-            assert_eq!(session_org, FIRST_ORG);
+        auth::create_session(tx, member.id)?;
+        let session_org: i64 = tx.query_row("SELECT org_id FROM session WHERE user_id = ?1", [member.id], |row| row.get(0))?;
+        assert_eq!(session_org, FIRST_ORG);
 
-            Ok(())
-        })
-        .unwrap();
+        Ok(())
+    })
+    .unwrap();
 }
 
 #[test]

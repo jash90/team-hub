@@ -174,6 +174,7 @@ export function WhatEnds({ issuer }: { issuer: string }) {
         <li>{t('API tokens, paired desktop apps and connected apps made in those sign-ins')}</li>
         <li>{t('runner credentials made in them: the runners that use them stop')}</li>
         <li>{t('scheduled tasks last saved in them: they are switched off')}</li>
+        <li>{t('queued agent runs and test jobs asked for in them: no runner takes them')}</li>
       </ul>
       <p>{t('The domains stay. Signing in with a password works as before.')}</p>
     </>

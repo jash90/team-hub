@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_app::db::{query_all, query_one};
 use hub_app::access::ProjectAccess;
-use hub_app::{ApiError, ApiResult, AuthUser, Tx};
+use hub_app::{ApiError, ApiResult, AuthUser, RunRequester, Tx};
 use hub_core::Id;
 use rusqlite::Connection;
 use serde::Serialize;
@@ -439,7 +439,7 @@ fn handed_files(connection: &Connection, project_id: Id, names: &[String]) -> Ap
 /// Refused: no app's address, no model key or a month's budget spent, whatever `library_test`
 /// refuses, a test file the project does not have, and a runner named that cannot hand over files.
 pub fn start_scenario_run(tx: &Tx, project_id: Id, name: &str, steps: &[ResolvedStep], requested_by: Id, on_runner: Option<&PinnedRunner>) -> ApiResult<Id> {
-    start_scenario_run_downloading(tx, project_id, name, steps, requested_by, on_runner, None, None)
+    start_scenario_run_downloading(tx, project_id, name, steps, RunRequester { user_id: requested_by, confined: false }, on_runner, None, None)
 }
 
 /// `start_scenario_run`, with step `download` the one that downloads the result the run's check
@@ -451,7 +451,7 @@ pub fn start_scenario_run_downloading(
     project_id: Id,
     name: &str,
     steps: &[ResolvedStep],
-    requested_by: Id,
+    requester: RunRequester,
     on_runner: Option<&PinnedRunner>,
     download: Option<i64>,
     task_id: Option<Id>,
@@ -476,17 +476,19 @@ pub fn start_scenario_run_downloading(
     }
 
     tx.execute(
-        "INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at, kind, app_url, own_suite, on_runner, on_runner_name, task_id)
-         VALUES (?1, 'queued', '', '', 'on', 'on', ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8)",
+        "INSERT INTO e2e_job (project_id, state, repo, git_ref, video, trace, requested_by, created_at, kind, app_url, own_suite, on_runner, on_runner_name, task_id, confined)
+         VALUES (?1, 'queued', '', '', 'on', 'on', ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?9)",
         rusqlite::params![
             project_id,
-            requested_by,
+            requester.user_id,
             &tx.now,
             crate::types::E2eJobKind::ScenarioRun.as_str(),
             app_url,
             on_runner.map(|runner| runner.id.as_str()),
             on_runner.map(|runner| runner.name.as_str()),
-            task_id
+            task_id,
+            // It clones nothing, but waits once the identity provider is gone (`jobs::next_for`).
+            requester.confined
         ],
     )?;
     let job_id = tx.last_insert_rowid();

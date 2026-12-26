@@ -84,24 +84,23 @@ fn signed_in(user: MaybeUser) -> ApiResult<AuthUser> {
     user.user.ok_or_else(|| ApiError::forbidden("Sign in to TeamHub as an administrator, then try again"))
 }
 
-/// An owner of the organization the browser acts in: who connects its installations.
-fn owner(user: MaybeUser) -> ApiResult<AuthUser> {
+/// An owner who connects an installation in the browser, signed in: the GitHub account they
+/// linked speaks for them, so an API token of theirs that leaked connects nothing with it.
+fn connecting_owner(user: MaybeUser) -> ApiResult<AuthUser> {
     let user = signed_in(user)?;
-    user.require_owner()?;
+    may_connect(&user)?;
 
     Ok(user)
 }
 
-/// An owner who connects an installation in the browser, signed in: the GitHub account they
-/// linked speaks for them, so an API token of theirs that leaked connects nothing with it.
-fn connecting_owner(user: MaybeUser) -> ApiResult<AuthUser> {
-    let user = owner(user)?;
+fn may_connect(user: &AuthUser) -> ApiResult<()> {
+    user.require_owner()?;
 
     if user.via_token {
         return Err(ApiError::forbidden("Connect an installation in the browser, signed in, not with an API token"));
     }
 
-    Ok(user)
+    Ok(())
 }
 
 /// The app and, for an owner, the installations of the organization they act in. The instance's
@@ -128,7 +127,7 @@ pub fn state(app: &App, connection: &Connection, user: &AuthUser) -> ApiResult<G
                 installation_id,
                 started_by: row.get(1)?,
                 started_at: row.get(2)?,
-                finish_url: format!("/hooks/github/app/setup?installation_id={installation_id}&setup_action=install"),
+                finish_url: (!user.confined).then(|| format!("/hooks/github/app/setup?installation_id={installation_id}&setup_action=install")),
             })
         },
     )?;
@@ -407,6 +406,10 @@ const LINK_FIRST: &str =
 /// the address can be forged, so it is only noted, and the person is sent to authorize the
 /// app; the GitHub account they linked then shows whether they manage that installation. Without
 /// a linked account they are told to link one first, and the note stays for finishing later.
+///
+/// In a confined session (`AuthUser::confined`, TEAM-220) it stays with the note: the address is no
+/// more than a link anybody may have sent, and an installation the person manages for somebody else
+/// would become the organization's. They finish it on the settings page ([`finish_installation`]).
 pub async fn app_setup(State(app): State<App>, user: MaybeUser, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
     let session = session_hash(&headers);
 
@@ -423,30 +426,63 @@ pub async fn app_setup(State(app): State<App>, user: MaybeUser, headers: HeaderM
                 .and_then(|id| id.parse::<i64>().ok())
                 .ok_or_else(|| ApiError::bad_request("GitHub did not say which installation was made"))?;
             let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
-            let state = app
-                .db
-                .write(|tx| {
-                    // A GET from GitHub, which the freeze of an organization that is to be deleted
-                    // (TEAM-63) does not stop on its own.
-                    org_deletion::refuse_if_frozen(tx, user.org)?;
-                    // Noted for the organization until it is claimed, so that it can be finished later.
-                    tx.execute(
-                        "INSERT INTO gh_unfinished_installation (installation_id, org_id, started_by, started_at) VALUES (?1, ?2, ?3, ?4)
-                         ON CONFLICT (installation_id, org_id) DO UPDATE SET started_by = excluded.started_by, started_at = excluded.started_at",
-                        (installation, user.org, user.id, now_iso()),
-                    )?;
+            let linked = app.db.write(|tx| {
+                // A GET from GitHub, which the freeze of an organization that is to be deleted
+                // (TEAM-63) does not stop on its own.
+                org_deletion::refuse_if_frozen(tx, user.org)?;
+                // Noted for the organization until it is claimed, so that it can be finished later.
+                tx.execute(
+                    "INSERT INTO gh_unfinished_installation (installation_id, org_id, started_by, started_at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (installation_id, org_id) DO UPDATE SET started_by = excluded.started_by, started_at = excluded.started_at",
+                    (installation, user.org, user.id, now_iso()),
+                )?;
 
-                    if crate::link::linked_login(tx, user.id)?.is_none() {
-                        return Ok(None);
-                    }
+                Ok(crate::link::linked_login(tx, user.id)?.is_some())
+            })?;
 
-                    new_state(tx, &user, session.as_deref(), "install", Some(installation), &now_iso()).map(Some)
-                })?
-                .ok_or_else(|| ApiError::forbidden(LINK_FIRST))?;
+            if !linked {
+                return Err(ApiError::forbidden(LINK_FIRST));
+            }
+
+            if user.confined {
+                return Ok(redirect(SETTINGS_PAGE.to_string()));
+            }
+
+            let state = app.db.write(|tx| new_state(tx, &user, session.as_deref(), "install", Some(installation), &now_iso()))?;
+
             Ok(redirect(authorize_url(app, &registration.client_id, &state)?))
         })
         .await,
     )
+}
+
+/// Where the browser goes to finish connecting an installation noted for the organization
+/// ([`app_setup`]): the button of the settings page, which no link stands in for.
+pub async fn finish_installation(State(app): State<App>, user: AuthUser, headers: HeaderMap, Path(id): Path<i64>) -> Reply<Value> {
+    let session = session_hash(&headers);
+
+    app.run(move |app| {
+        may_connect(&user)?;
+        let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
+        let state = app.db.write(|tx| {
+            let noted: bool =
+                tx.query_row("SELECT EXISTS (SELECT 1 FROM gh_unfinished_installation WHERE installation_id = ?1 AND org_id = ?2)", (id, user.org), |row| row.get(0))?;
+
+            if !noted {
+                return Err(ApiError::not_found("Installation"));
+            }
+
+            if crate::link::linked_login(tx, user.id)?.is_none() {
+                return Err(ApiError::forbidden(LINK_FIRST));
+            }
+
+            new_state(tx, &user, session.as_deref(), "install", Some(id), &now_iso())
+        })?;
+
+        Ok(json!({ "url": authorize_url(app, &registration.client_id, &state)? }))
+    })
+    .await
+    .map(Json)
 }
 
 /// GitHub sends the person back here after they authorized the app, with the state that shows

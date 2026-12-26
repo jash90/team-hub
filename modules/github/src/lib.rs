@@ -240,6 +240,11 @@ impl Module for GithubModule {
         Ok(removed)
     }
 
+    /// The GitHub account they linked in a session confined to another organization.
+    fn member_joined(&self, tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
+        link::member_joined(tx, org_id, user_id)
+    }
+
     /// The GitHub account they linked, whose grant GitHub is asked to end afterwards, and a trip there
     /// they started. An installation they claimed stays the organization's.
     fn account_deleting(&self, tx: &Tx, person: &User) -> ApiResult<Option<AfterDeletion>> {

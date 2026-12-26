@@ -12,7 +12,7 @@ use hub_app::services::projects::{create_project, set_member, NewProject};
 use hub_app::services::sprints::{create_sprint, start_sprint, SprintInput};
 use hub_app::services::users::{create_token, create_user, NewUser};
 use hub_app::services::versions::{create_version, VersionInput};
-use hub_app::{ApiError, ApiResult, App, AuthUser, Config, Module, ModuleMeta, ToolSpec};
+use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Config, Module, ModuleMeta, ToolSpec};
 use hub_core::{IssueRow, ProjectRole, Role};
 use hub_mod_agents::AgentsModule;
 use rusqlite::Connection;
@@ -172,8 +172,7 @@ struct World {
 fn person(app: &App, name: &str, email: &str, role: Role) -> (AuthUser, String) {
     let new = NewUser { name: name.to_string(), email: email.to_string(), password: None, role: Some(role) };
     let (user, token) = app
-        .db
-        .write(|tx| {
+        .write(Actor::default(), |tx| {
             let user = create_user(tx, hub_app::services::orgs::FIRST_ORG, if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, &new)?;
             let token = create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "agent")?;
 
@@ -577,8 +576,7 @@ async fn an_agent_knows_only_the_people_of_its_own_organization() {
     let world = world();
     world
         .app
-        .db
-        .write(|tx| {
+        .write(Actor::default(), |tx| {
             tx.execute("INSERT INTO organization (id, name, join_code, created_at) VALUES (2, 'Other company', 'other', '2026-01-01')", [])?;
             let new = NewUser { name: "Olga Other".to_string(), email: "olga@other.example".to_string(), password: None, role: None };
             create_user(tx, 2, hub_app::services::orgs::OrgRole::Member, &new)?;

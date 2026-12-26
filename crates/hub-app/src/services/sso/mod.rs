@@ -37,6 +37,10 @@ pub const CALLBACK_PATH: &str = "/api/sso/callback";
 /// request chooses it.
 pub const SETTINGS_PAGE: &str = "/settings/sso";
 
+/// The event that tells the organization's live streams that what its provider let in has ended: each looks
+/// again who listens, and one of a confined session closes. Only its owners hear it.
+const CHANGED: &str = "org.sso";
+
 /// A trip to the provider and back is good for this long.
 const STATE_MINUTES: i64 = 10;
 
@@ -130,7 +134,7 @@ pub fn save(app: &App, user: &AuthUser, input: &ProviderInput) -> ApiResult<SsoS
 
     app.config.outbound.check_url(&issuer)?;
 
-    app.db.write(|tx| {
+    app.write(user.actor(), |tx| {
         let before: Option<(String, String)> =
             query_one(tx, "SELECT issuer, client_id FROM org_sso WHERE org_id = ?1", [user.org], |row| Ok((row.get(0)?, row.get(1)?)))?;
         let same_issuer = before.as_ref().is_some_and(|(before, _)| *before == issuer);
@@ -147,6 +151,7 @@ pub fn save(app: &App, user: &AuthUser, input: &ProviderInput) -> ApiResult<SsoS
 
         if before.is_some() && !same_issuer {
             end_what_it_let_in(tx, user.org)?;
+            tx.emit_to_owners(user.org, CHANGED, json!({}))?;
         }
 
         tx.execute(
@@ -178,7 +183,7 @@ pub fn save(app: &App, user: &AuthUser, input: &ProviderInput) -> ApiResult<SsoS
 pub fn remove(app: &App, user: &AuthUser) -> ApiResult<SsoSettings> {
     may_set_up(user)?;
 
-    app.db.write(|tx| {
+    app.write(user.actor(), |tx| {
         let issuer: Option<String> = query_one(tx, "SELECT issuer FROM org_sso WHERE org_id = ?1", [user.org], |row| row.get(0))?;
         let Some(issuer) = issuer else { return Ok(()) };
         let keys = Snapshot::take(tx, user.org, "sso")?;
@@ -186,6 +191,7 @@ pub fn remove(app: &App, user: &AuthUser) -> ApiResult<SsoSettings> {
         tx.execute("DELETE FROM sso_state WHERE org_id = ?1", [user.org])?;
         clear_org_secret(tx, user.org, CLIENT_SECRET)?;
         end_what_it_let_in(tx, user.org)?;
+        tx.emit_to_owners(user.org, CHANGED, json!({}))?;
         audit::record(tx, &user.actor(), user.org, AuditKind::OrgSsoRemoved, Target::new("provider", None, issuer), json!({}))?;
 
         audit::settings_changed(tx, &user.actor(), user.org, keys)
@@ -196,7 +202,8 @@ pub fn remove(app: &App, user: &AuthUser) -> ApiResult<SsoSettings> {
 
 /// Ends what the provider of `org_id` let in, as it is no longer the organization's: the sessions, and the API
 /// tokens, desktop apps, connected apps and runners' credentials made in them (`AuthUser::confined`). Scheduled
-/// tasks last saved in them are switched off: they are the project's. The identities people have there go too.
+/// tasks last saved in them are switched off: they are the project's. The identities people have there go too, so
+/// that runs and test jobs asked for in those sessions wait ([`still_lets_in`]).
 /// An account that had nothing else stays its owner's all the same (`auth::NO_PASSWORD_FITS`): they set a
 /// password through a link to its address.
 pub fn end_what_it_let_in(tx: &Connection, org_id: Id) -> ApiResult<()> {
@@ -217,6 +224,19 @@ pub fn end_what_it_let_in(tx: &Connection, org_id: Id) -> ApiResult<()> {
     tx.execute("UPDATE scheduled_task SET enabled = 0 WHERE confined = 1 AND project_id IN (SELECT id FROM project WHERE org_id = ?1)", [org_id])?;
 
     Ok(())
+}
+
+/// Whether the provider still lets in whoever asked for `work`, as SQL: a table with `requested_by` and `confined`,
+/// joined with the project it is of as `p`. What was asked for in a confined session (`AuthUser::confined`) goes no
+/// further once the person has no identity in the organization any more, as nothing does of somebody who left it.
+pub fn still_lets_in(app: &App, work: &str) -> String {
+    let let_in = if app.config.sso {
+        format!("EXISTS (SELECT 1 FROM user_identity i WHERE i.org_id = p.org_id AND i.user_id = {work}.requested_by)")
+    } else {
+        "0".to_string()
+    };
+
+    format!("({work}.confined = 0 OR {let_in})")
 }
 
 // ---- Trying it out ----

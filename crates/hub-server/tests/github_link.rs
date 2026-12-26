@@ -9,7 +9,7 @@ use axum::http::{Method, StatusCode};
 use common::github::{parameter, Hub};
 use common::Client;
 use hub_app::services::users::{create_user, NewUser};
-use hub_app::{App, Config, Module, ModuleMeta, UserToken};
+use hub_app::{Actor, App, Config, Module, ModuleMeta, UserToken};
 use hub_core::Role;
 use hub_mod_github::GithubModule;
 use serde_json::{json, Value};
@@ -321,12 +321,11 @@ fn the_migration_forgets_the_logins_people_typed() {
         let app = App::new(Config::for_tests(directory.clone()), vec![Arc::new(Before)]).unwrap();
         for (email, login) in [("ada@example.com", "ada"), ("bob@example.com", "ADA")] {
             let new = NewUser { name: "Somebody".to_string(), email: email.to_string(), password: None, role: Some(Role::Member) };
-            app.db
-                .write(|tx| {
-                    let id = create_user(tx, hub_app::services::orgs::FIRST_ORG, hub_app::services::orgs::OrgRole::Member, &new)?.id;
-                    Ok(tx.execute("UPDATE user SET github_login = ?1 WHERE id = ?2", (login, id))?)
-                })
-                .unwrap();
+            app.write(Actor::default(), |tx| {
+                let id = create_user(tx, hub_app::services::orgs::FIRST_ORG, hub_app::services::orgs::OrgRole::Member, &new)?.id;
+                Ok(tx.execute("UPDATE user SET github_login = ?1 WHERE id = ?2", (login, id))?)
+            })
+            .unwrap();
         }
     }
 
