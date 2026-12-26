@@ -710,7 +710,7 @@ impl Core {
         let settings = self.settings();
         let started = HubClient::start_pairing(&url, &settings.runner_name, &settings.runner_id).map_err(|error| match error {
             error if error.is_not_found() => {
-                CoreError::not_possible("This server is too old to sign in from the window. Connect with an API token instead, under Advanced.")
+                CoreError::not_possible("This server is too old to sign in with the browser. Connect with an API token instead, under Other ways to connect.")
             }
             other => other,
         })?;

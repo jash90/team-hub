@@ -5,6 +5,7 @@ import type { InvitationOffer } from '../bindings/InvitationOffer.ts';
 import type { User } from '../bindings/User.ts';
 import { AcceptTerms, LegalLinks } from '../components/legal.tsx';
 import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, SkeletonText, toast, useBusy, type attempt } from '../components/ui.tsx';
+import { hereRunner } from '../desktop.ts';
 import { currentLanguage, setLanguage, t } from '../i18n/index.ts';
 import { navigate } from '../router.tsx';
 import { invitationStep, registration, signedOutJoin, signUpStep, type Intent } from '../signup.ts';
@@ -240,6 +241,24 @@ export function ForgotView({ mailReady }: { mailReady: boolean }) {
   );
 }
 
+/**
+ * Inside the desktop app, in place of the way to an organization's identity provider (TEAM-220). The provider's page
+ * would open in the browser, and whoever signs in there is signed in there: the app's window does not learn of it. The
+ * app hands a new window of `/login` to the browser (`stage.rs`), except up to 0.7.9, which shows it in place of this page.
+ */
+export function BrowserOnlyNote() {
+  return (
+    <p className="note">
+      <span>
+        {t('You can sign in with a company account only in your browser, not in this window. Your threads in the app work without it. TeamHub in the browser:')}{' '}
+        <a href="/login" target="_blank" rel="noreferrer">
+          {window.location.origin}
+        </a>
+      </span>
+    </p>
+  );
+}
+
 /** `onCompany`: to the page for signing in through one's organization, where some organization has that. */
 export function LoginView({ onDone, registrationOpen = false, onCompany }: { onDone: () => Promise<void>; registrationOpen?: boolean; onCompany?: () => void }) {
   const [form, setForm] = useState({ email: '', password: '' });
@@ -268,7 +287,7 @@ export function LoginView({ onDone, registrationOpen = false, onCompany }: { onD
           <input className="input" type="password" required value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="current-password" />
         </Field>
       </AuthForm>
-      {onCompany && <Button onClick={onCompany}>{t('Sign in with your company')}</Button>}
+      {onCompany && (hereRunner() ? <BrowserOnlyNote /> : <Button onClick={onCompany}>{t('Sign in with your company')}</Button>)}
       <ForgotLink />
       {registrationOpen && (
         <p className="auth-switch muted">

@@ -816,6 +816,9 @@ export const pl: Record<string, string> = {
     'Hasło działa jak dotąd. Ponowne zalogowanie kontem firmowym może je znowu połączyć.',
   // ---- signing in through one's organization ----
   'Sign in with your company': 'Zaloguj się kontem firmowym',
+  'You can sign in with a company account only in your browser, not in this window. Your threads in the app work without it. TeamHub in the browser:':
+    'Kontem firmowym zalogujesz się tylko w przeglądarce, nie w tym oknie. Twoje wątki w aplikacji działają i bez tego. TeamHub w przeglądarce:',
+  'Only a company account lets you into {organization}.': 'Do {organization} wejdziesz tylko kontem firmowym.',
   'Type your work e-mail address. You sign in on your company’s page and come back here.': 'Wpisz swój służbowy adres e-mail. Zalogujesz się na stronie swojej firmy i wrócisz tutaj.',
   'Work e-mail address': 'Służbowy adres e-mail',
   Continue: 'Dalej',

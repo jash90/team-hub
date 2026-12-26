@@ -6,9 +6,9 @@ one without anybody creating a token by hand and pasting it, and without the app
 a password.
 
 The app's first screen asks for an e-mail address and a password, which is the plain way
-(`apps/desktop/README.md`, "Connecting to a server"). This is the other way, under **Other
-ways to connect → Sign in at the tracker**: for whoever will not type a password into an app,
-and for a server that one day signs people in some other way than by password.
+(`apps/desktop/README.md`, "Connecting to a server"). This is the other way, **Sign in with the
+browser**: for whoever [signs in with a company account](../README.md#signing-in-with-a-company-account),
+which works only in a browser, and for whoever will not type a password into an app.
 
 It is the shape of the OAuth device flow (RFC 8628), cut down to what one server and its own
 app need.
@@ -22,8 +22,9 @@ app need.
    - `code`: 8 characters from an alphabet without look-alikes (no `I`, `O`, `0`, `1`). The
      app shows it; so will the server.
    - The request lives 10 minutes.
-2. **The person says yes.** The app opens `/desktop/pair?code=…` in the tracker it has in its
-   window. Signed out, that address shows the sign-in form first and the question after it.
+2. **The person says yes.** The app opens `/desktop/pair?code=…` in the person's own browser.
+   Signed out, that address shows the sign-in form first and the question after it, also after
+   the way through a company's sign-in page: the page waits in that tab meanwhile.
    The page shows the app's name and the code, and has two buttons:
    `POST /api/desktop/pairings/{code}/approve` and `…/decline`. Saying yes records who said
    it. No token exists yet.
@@ -37,6 +38,9 @@ app need.
    - `403` when the secret is not the one the request was made with.
 4. **The app connects** with that token exactly as with a pasted one: the token goes to the
    keychain, the address to the settings. The token's id goes to the keychain too.
+   The tracker in the app's window is not signed in by this: the session is the browser's. It
+   shows its own sign-in form, which takes only a password. Whom no password lets in reads the
+   server's pages in the browser; the rest of the app needs only the token.
 5. **Disconnecting** removes the token on the server (`DELETE /api/me/tokens/{id}`) when the
    app was given it this way and the server can be reached. A token that was pasted is left
    alone: its person made it and may use it elsewhere.
@@ -77,7 +81,7 @@ app need.
   request, ten minutes at a time: 20 requests where callers have no address of their own
   (behind a proxy whose header is not configured), otherwise 3 from each of about 67
   addresses. Nothing is exposed by that, and the app still connects with a pasted token
-  (**Advanced** on its first screen).
+  (**Other ways to connect** on its first screen).
 - **A shared runner.** `hub-runner` and machines without a window still take their token
   from `TEAM_HUB_TOKEN` or `hub connect`: there is nobody there to say yes to. (A shared one's
   is a credential of its own, `docs/runners.md`.)

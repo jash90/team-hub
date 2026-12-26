@@ -556,8 +556,8 @@ arrive, and TeamHub asks them instead: GitHub and GitLab every ten minutes, Jira
   on a local disk and not on a network share.
 - **Only HTTP goes out through a proxy.** The server reaches an SMTP server and a storage node directly, also with
   [a proxy on the way out](#a-proxy-on-the-way-out). Where that proxy is the only way out, send mail through Resend.
-- **Nobody signs in with a company account inside the desktop app**, and
-  [what else is missing](../README.md#what-it-does-not-do-yet).
+- **TeamHub's pages in the desktop app's window open only with a password.** With a company account the app
+  connects through the browser, and those pages are read there. [What else is missing](../README.md#what-it-does-not-do-yet).
 
 ## An instance open to strangers
 

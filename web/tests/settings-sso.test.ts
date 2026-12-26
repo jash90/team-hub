@@ -158,6 +158,20 @@ test('a person connects their company account with their password, and may disco
   assert.equal(card({ issuer, connectedAt: null }, '?sso=Call%20us'), waiting);
 });
 
+test('inside the desktop app nobody is sent to the provider, whose page would open in the browser', () => {
+  const { window } = globalThis as unknown as { window: object };
+  Object.assign(window, { __TEAM_HUB_DESKTOP__: { runnerId: 'laptop' } });
+
+  try {
+    assert.match(provider(tested), /only in your browser[^]*<button[^>]*disabled=""[^>]*>Test the sign-in/);
+    const profile = render(h(CompanyAccount, { own: { issuer: 'https://login.acme.example', connectedAt: null }, returned: '', onChanged: async () => undefined }));
+    assert.match(profile, /only in your browser/);
+    assert.doesNotMatch(profile, /type="password"/);
+  } finally {
+    Reflect.deleteProperty(window, '__TEAM_HUB_DESKTOP__');
+  }
+});
+
 test('the profile has the card only while the server has it on', () => {
   const profile = readFileSync(new URL('../src/views/settings.tsx', import.meta.url), 'utf8');
   assert.match(profile, /\{boot\.sso && <CompanyAccountCard \/>\}/);

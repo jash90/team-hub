@@ -87,6 +87,31 @@ test('the page in between says whose account is connected, and asks only for wha
   assert.match(page('the password', ['Acme', 'Beta']), /<select[^]*Acme[^]*Beta[^]*<\/select>/);
 });
 
+test('inside the desktop app both pages lead to the browser, where alone a company account signs in', () => {
+  const pages = () => [
+    render(h(LoginView, { onDone: async () => undefined, onCompany: () => undefined })),
+    render(h(CompanyOnlyView, { asked: { email: 'ada@acme.example', password: 'the password', organizations: [{ id: 2, name: 'Acme' }] }, signedIn: false, onBack: () => undefined })),
+  ];
+  const toBrowser = /<a href="\/login" target="_blank" rel="noreferrer">https:\/\/hub\.example<\/a>/;
+  Object.assign(browser.location, { origin: 'https://hub.example' });
+  pages().forEach((page) => assert.doesNotMatch(page, toBrowser));
+  Object.assign(browser, { __TEAM_HUB_DESKTOP__: { runnerId: 'laptop' } });
+
+  try {
+    const [login = '', company = ''] = pages();
+
+    assert.match(login, toBrowser);
+    // A password signs in there as before.
+    assert.match(login, /type="password"/);
+    assert.doesNotMatch(login, /Sign in with your company/);
+    assert.match(company, toBrowser);
+    assert.match(company, /Only a company account lets you into Acme\.[^]*Back/);
+    assert.doesNotMatch(company, /Continue/);
+  } finally {
+    Reflect.deleteProperty(browser, '__TEAM_HUB_DESKTOP__');
+  }
+});
+
 test('the page somebody wanted waits for them once, and is a page of this site', () => {
   const from = (pathname: string, search = '') => {
     Object.assign(browser.location, { origin: 'https://hub.example', pathname, search });
@@ -96,6 +121,8 @@ test('the page somebody wanted waits for them once, and is a page of this site',
   };
 
   assert.deepEqual(from('/issue/WEB-1', '?org=2'), ['/issue/WEB-1?org=2', null]);
+  // The desktop app waits for a yes there.
+  assert.deepEqual(from('/desktop/pair', '?code=ABCD2345'), ['/desktop/pair?code=ABCD2345', null]);
   assert.deepEqual(from('/'), ['/', null]);
   assert.deepEqual(from('//evil.example/x'), ['/', null]);
   // Signed in, nobody has anything to do on the pages for signing in.

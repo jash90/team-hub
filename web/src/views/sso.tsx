@@ -4,10 +4,11 @@ import { api, errorMessage, type CompanyAsked } from '../api.ts';
 import type { SsoFinish } from '../bindings/SsoFinish.ts';
 import { AcceptTerms } from '../components/legal.tsx';
 import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, SkeletonText, useBusy } from '../components/ui.tsx';
+import { hereRunner } from '../desktop.ts';
 import { t } from '../i18n/index.ts';
 import { onSite } from '../links.ts';
 import { navigate, useSearchParams } from '../router.tsx';
-import { AuthForm, AuthFrame } from './auth.tsx';
+import { AuthForm, AuthFrame, BrowserOnlyNote } from './auth.tsx';
 
 /** Where the page somebody wanted waits in this tab while they are at the provider, which sends them back to `/`. */
 const WANTED = 'team-hub:wanted';
@@ -125,11 +126,27 @@ export function CompanyOnlyView({ asked, signedIn, onBack }: { asked: CompanyAsk
   const [password, setPassword] = useState(asked.password);
   const [busy, run] = useBusy();
   const several = organizations.length > 1;
+  const back = (
+    <p className="auth-switch muted">
+      <button type="button" className="link-button" onClick={onBack}>
+        {t('Back')}
+      </button>
+    </p>
+  );
 
   async function submit(): Promise<void> {
     const { url } = await api.post<{ url: string }>('/api/sso/required', { email, password, orgId });
     keepPage(!signedIn || new URLSearchParams(window.location.search).has('org'));
     window.location.assign(url);
+  }
+
+  if (hereRunner()) {
+    return (
+      <AuthFrame title={t('Sign in with your company')} lead={t('Only a company account lets you into {organization}.', { organization: organizations.map(({ name }) => name).join(', ') })}>
+        <BrowserOnlyNote />
+        {back}
+      </AuthFrame>
+    );
   }
 
   return (
@@ -171,11 +188,7 @@ export function CompanyOnlyView({ asked, signedIn, onBack }: { asked: CompanyAsk
           {signedIn && t('You are then in this organization alone. To get back to your others, sign out and sign in with your password.')}
         </p>
       </AuthForm>
-      <p className="auth-switch muted">
-        <button type="button" className="link-button" onClick={onBack}>
-          {t('Back')}
-        </button>
-      </p>
+      {back}
     </AuthFrame>
   );
 }

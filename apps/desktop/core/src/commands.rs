@@ -270,7 +270,7 @@ async fn dispatch(desktop: &Desktop, command: &str, args: Value) -> CoreResult<V
                 })
                 .await
         }
-        // Signing in at the tracker instead, where the app never sees the password: docs/desktop-pairing.md.
+        // Signing in with the browser instead, where the app never sees the password: docs/desktop-pairing.md.
         "pair_start" => {
             let ServerUrl { url } = arguments(command, args)?;
 

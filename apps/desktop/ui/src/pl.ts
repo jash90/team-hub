@@ -58,18 +58,17 @@ export const polish: Record<string, string> = {
   'Sign in with the account you use in the browser. The password goes to your server and is kept nowhere; the app gets a token of its own, in the keychain of this computer.':
     'Zaloguj się kontem, którego używasz w przeglądarce. Hasło trafia na Twój serwer i nie jest nigdzie zapisywane; aplikacja dostaje własny token, w pęku kluczy tego komputera.',
   'Other ways to connect': 'Inne sposoby połączenia',
-  'Sign in at the tracker instead: the app shows a code, you sign in on the server’s own page and confirm it there, and the app never sees your password.':
-    'Zaloguj się w trackerze: aplikacja pokazuje kod, logujesz się na stronie samego serwera i tam go potwierdzasz, a aplikacja nie widzi Twojego hasła.',
-  'Sign in at the tracker': 'Zaloguj się w trackerze',
+  'With a company account, or to keep your password out of the app: the app shows a code, you sign in in your browser and confirm the code there.':
+    'Masz konto firmowe albo nie chcesz wpisywać hasła w aplikacji? Aplikacja pokaże kod, a Ty zalogujesz się w przeglądarce i tam go potwierdzisz.',
+  'Sign in with the browser': 'Zaloguj się w przeglądarce',
   'Or paste an API token, for a computer where nobody can sign in. Create one in TeamHub under Settings → API tokens; it is kept in the keychain of this computer and nowhere else.':
     'Albo wklej token API, dla komputera, na którym nikt się nie zaloguje. Utwórz go w TeamHubie w Ustawienia → Tokeny API; jest trzymany w pęku kluczy tego komputera i nigdzie indziej.',
   'Sign in and confirm': 'Zaloguj się i potwierdź',
-  'Sign in to {server} on the right, then confirm that the page shows this code.': 'Zaloguj się na {server} po prawej, a potem potwierdź, że strona pokazuje ten kod.',
-  'Sign in to {server} in the tab that opened, then confirm that the page shows this code.': 'Zaloguj się na {server} w karcie, która się otworzyła, a potem potwierdź, że strona pokazuje ten kod.',
-  'Your password stays between you and the server: the app never sees it. Once you confirm, the server hands the app a token of its own, which is kept in the keychain of this computer.':
-    'Hasło zostaje między Tobą a serwerem: aplikacja go nie widzi. Gdy potwierdzisz, serwer wyda aplikacji jej własny token, trzymany w pęku kluczy tego komputera.',
+  'Sign in to {server} in your browser, then confirm that the page there shows this code.': 'Zaloguj się na {server} w przeglądarce, a potem potwierdź, że strona pokazuje tam ten kod.',
+  'Once you confirm, the server hands the app a token of its own, kept in the keychain of this computer. The tracker in this window stays signed out: it takes only a password, not a company account.':
+    'Gdy potwierdzisz, serwer wyda aplikacji jej własny token, trzymany w pęku kluczy tego komputera. Tracker w tym oknie pozostanie wylogowany: tam zalogujesz się tylko hasłem, a nie kontem firmowym.',
   'Waiting for you to confirm…': 'Czekam na Twoje potwierdzenie…',
-  'The page is open in a tab of your browser.': 'Strona jest otwarta w karcie przeglądarki.',
+  'Open the page again': 'Otwórz stronę ponownie',
   'Server address': 'Adres serwera',
   'API token': 'Token API',
   'Connecting…': 'Łączę…',

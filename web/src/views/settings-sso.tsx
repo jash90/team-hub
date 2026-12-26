@@ -6,10 +6,12 @@ import type { SsoDomain } from '../bindings/SsoDomain.ts';
 import type { SsoSettings as Settings } from '../bindings/SsoSettings.ts';
 import { Icon } from '../components/icon.tsx';
 import { Button, ConfirmDialog, ErrorNote, Field, SettingsCard, SkeletonCard, Tag, copyText, useBusy } from '../components/ui.tsx';
+import { hereRunner } from '../desktop.ts';
 import { t, timeAgo } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
 import { navigate } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
+import { BrowserOnlyNote } from './auth.tsx';
 
 /** Single sign-on (TEAM-220): the organization's identity provider, whom it lets in, and its domains, which its owners set up. */
 export function SsoSettings() {
@@ -338,8 +340,9 @@ export function ProviderCard({ data, returned, onChanged }: { data: Settings; re
               {data.testedAt && <div className="muted">{t('A test last went through {when}.', { when: timeAgo(data.testedAt) })}</div>}
             </div>
             {data.problem && <ErrorNote message={translateServer(data.problem)} />}
+            {hereRunner() && <BrowserOnlyNote />}
             <div className="inline-form">
-              <Button aria-disabled={waits} disabled={unsaved} onClick={test}>
+              <Button aria-disabled={waits} disabled={unsaved || hereRunner() !== null} onClick={test}>
                 {t('Test the sign-in')}
               </Button>
               <Button variant="danger" aria-disabled={waits} onClick={remove}>
@@ -565,6 +568,8 @@ export function CompanyAccount({ own, returned, onChanged }: { own: OwnSso | und
               {t('Disconnect')}
             </Button>
           </div>
+        ) : hereRunner() ? (
+          <BrowserOnlyNote />
         ) : (
           <form className="form" onSubmit={connect}>
             <Field label={t('Current password')} hint={t('You go on to your company’s page, sign in there and come back here.')}>
