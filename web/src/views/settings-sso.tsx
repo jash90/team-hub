@@ -388,7 +388,7 @@ export function DomainsCard({ domains, mayVouch, onChanged }: { domains: SsoDoma
                 onClick={() =>
                   act(async () => onChanged(await api.del<Settings>(`/api/org/sso/domains/${encodeURIComponent(name)}`)), t('Domain removed'), {
                     title: t('Remove the domain {domain}?', { domain: name }),
-                    body: t('Nobody signs in with an address in it through the provider any more, and another organization on this server may prove it. Added again, it needs a new TXT record.'),
+                    body: t('Nobody gets to the provider with an address in it any more. Whoever has a company account connected still signs in by entering an address in another proven domain of your organization; without one, nobody signs in this way. With Google, the Workspace’s own domain has to stay proven too. Another organization on this server may prove the domain. Added again, it needs a new TXT record.'),
                     confirm: t('Remove'),
                     danger: true,
                   })

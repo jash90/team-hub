@@ -450,9 +450,11 @@ marked failed when it starts again, and one still being made after a day by the 
 - Signing in through that provider (`services::sso::sign_in`) starts with an address, of which only the domain is
   looked up: the organization that proved it says where the browser goes. What comes back is believed only about
   addresses in the domains that organization proved, and decided in one place, `decide`, once on the return and
-  again when the person says yes on `/sso/finish`. Known by issuer and subject, an active member goes in. By
-  address the rules are stricter than what the provider vouches for, since it may vouch for another person than
-  the one whose account this is:
+  again when the person says yes on `/sso/finish`. Known by issuer and subject, an active member goes in, whatever
+  address the provider gives: also after the organization gave its domain up, when they start with an address in
+  another domain it has proven, and with none left nobody starts (`domains::remove`; at Google the Workspace's
+  own domain has to stay proven too). By address the rules are stricter than what the provider vouches for, since
+  it may vouch for another person than the one whose account this is:
   1. A member's account is connected by its address only when that address is proven (`user.email_proven`), or when
      nobody can sign in to it: nobody has claimed it yet, or an earlier provider of this very organization, now
      removed, let it in (`auth::no_password_fits`). Anybody can type a colleague's address into an account with a
