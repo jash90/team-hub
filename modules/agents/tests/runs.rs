@@ -2361,7 +2361,7 @@ async fn a_shared_runner_gets_the_model_key_for_a_confined_run_only_of_somebody_
 
 /// The identity provider of organization 1 is removed, or another put in its place.
 fn provider_gone(world: &World) {
-    world.app.db.write(|tx| sso::end_what_it_let_in(tx, hub_app::services::orgs::FIRST_ORG)).expect("the provider's end");
+    world.app.db.write(|tx| sso::end_what_it_let_in(tx, hub_app::services::orgs::FIRST_ORG, None)).expect("the provider's end");
 }
 
 /// What a confined session asked for waits once its provider is gone, as the work of somebody who left

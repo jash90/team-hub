@@ -45,6 +45,11 @@ pub fn is_proven(connection: &Connection, org_id: Id, domain: Option<&str>) -> A
     Ok(found.is_some())
 }
 
+/// The domain of an e-mail address, as [`clean`] has it; none for what is no address.
+pub(super) fn of_address(email: &str) -> Option<String> {
+    email.split_once('@').and_then(|(_, domain)| clean(domain).ok())
+}
+
 /// A domain's name as DNS has it: in lower case, in letters, digits and hyphens (`xn--…` for any other).
 fn clean(text: &str) -> ApiResult<String> {
     let label = |label: &str| (1..=63).contains(&label.len()) && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
@@ -125,7 +130,8 @@ pub fn verify(app: &App, user: &AuthUser, domain: &str, vouch: bool) -> ApiResul
     })
 }
 
-/// Gives a domain up, proven or not; another organization may prove it from now on.
+/// Gives a domain up, proven or not; another organization may prove it from now on. Who has signed in with an address
+/// there before still may: their identity is known.
 pub fn remove(app: &App, user: &AuthUser, domain: &str) -> ApiResult<()> {
     may_set_up(user)?;
     let domain = clean(domain)?;

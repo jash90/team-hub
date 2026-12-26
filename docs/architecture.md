@@ -432,7 +432,7 @@ marked failed when it starts again, and one still being made after a day by the 
   (`agent_run.confined`, `e2e_job.confined`). Who runs the instance is not let in this way, nor from the moment
   they are given the role. Checked with the row `authenticate` reads anyway, so it costs no query. While single
   sign-on is off, such a session and what was made in it are refused, and a scheduled task last saved in one
-  does not run. Nothing makes such a session yet.
+  does not run.
 - An organization's identity provider and its domains (`services::sso`) are set up by an owner who signed in in
   the browser with a password: not with an API token, and not by somebody the provider let in, who could widen
   their own limits. All of it is there only with `TEAM_HUB_SSO` on; off, its routes answer 404 and neither a
@@ -447,6 +447,31 @@ marked failed when it starts again, and one still being made after a day by the 
   those of somebody who left it. A domain is proven by a TXT record, or by the word of the instance's
   administrator, for one organization at a time (`org_domain_proven`). The resolver (`TEAM_HUB_DNS_URL`) is the
   operator's choice, so it may be inside the network.
+- Signing in through that provider (`services::sso::sign_in`) starts with an address, of which only the domain is
+  looked up: the organization that proved it says where the browser goes. What comes back is believed only about
+  addresses in the domains that organization proved, and decided in one place, `decide`, once on the return and
+  again when the person says yes on `/sso/finish`. Known by issuer and subject, an active member goes in. By
+  address the rules are stricter than what the provider vouches for, since it may vouch for another person than
+  the one whose account this is:
+  1. A member's account is connected by its address only when that address is proven (`user.email_proven`), or when
+     nobody can sign in to it: nobody has claimed it yet, or an earlier provider of this very organization, now
+     removed, let it in (`auth::no_password_fits`). Anybody can type a colleague's address into an account with a
+     password of their own. Otherwise whoever has the account connects it in their profile, with the password
+     (`sso::link`).
+  2. An account made for an invitation and not claimed yet is not let in, whatever the organization allows: the
+     link in the invitation proves the address and carries the role, so it is what lets the person in. One that has
+     run out stands in the way too, until an owner sends another or withdraws it.
+  3. An account outside the organization joins only with a proven address, and by an invitation of that
+     organization that still holds, or where the owners let anybody from the provider join (`org_sso.jit`). An
+     invitation gives its role and is used up in the same transaction. Somebody who left, was removed or was
+     switched off needs the invitation in either case. All of them come in through `orgs::add_member`.
+
+  Nobody who runs the instance gets in this way, nor an account another subject of the provider is connected to.
+  Why somebody is refused is written to the log without saying who; the page says the same to all of them, and only
+  after the provider has vouched for the address, never when the sign-in starts. What is left: whoever runs the
+  provider can have it vouch for any address in their own proven domains, and learn from the answer which of them
+  have an account on this instance. The browser is held to its trip by a cookie of its own (`th_sso`), as there is
+  no session yet (`sso_sign_in`).
 - A trip to GitHub, Atlassian or an identity provider and back is finished only in the browser session it was
   started in, while that acts in the same organization (`auth::session_hash`, `gh_oauth_state`,
   `atlassian_oauth_state`, `sso_state`).

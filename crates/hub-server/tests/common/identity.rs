@@ -1,5 +1,5 @@
 //! Accounts and sessions from an organization's identity provider (TEAM-220), put in the database
-//! by hand: nothing signs in that way yet.
+//! by hand, for tests of what they may do. How people get them is `sso_sign_in`'s.
 
 use axum::Router;
 use hub_app::App;

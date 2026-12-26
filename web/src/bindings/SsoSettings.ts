@@ -21,4 +21,12 @@ testedAt: string | null,
 /**
  * What went wrong with the last test, if it failed.
  */
-problem: string | null, domains: Array<SsoDomain>, };
+problem: string | null, 
+/**
+ * The organization's people may sign in there.
+ */
+enabled: boolean, 
+/**
+ * Whoever the provider lets in with an address in a proven domain gets an account and joins as a member.
+ */
+jit: boolean, domains: Array<SsoDomain>, };

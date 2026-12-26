@@ -512,7 +512,8 @@ async fn after_the_week_everything_of_the_organization_goes_and_nothing_of_anoth
     exec(&s.app, "INSERT INTO org_secret (org_id, name, nonce, sealed, hint, updated_at) VALUES (2, 'atlassian.access_token', x'00', x'00', 'abcd', '2027-01-01')", []);
     exec(&s.app, "INSERT INTO org_sso (org_id, issuer, client_id, updated_at) VALUES (2, 'https://login.example', 'c', '2027-01-01')", []);
     exec(&s.app, "INSERT INTO org_domain (org_id, domain, proof_token, verified_at) VALUES (2, 'other.example', 'p', '2027-01-01')", []);
-    for table in ["gh_installation", "atlassian_connection", "org_secret", "org_sso", "org_domain"] {
+    exec(&s.app, "INSERT INTO sso_sign_in (state_hash, browser_hash, org_id, nonce, verifier, created_at) VALUES ('s', 'b', 2, 'n', 'v', '2027-01-01')", []);
+    for table in ["gh_installation", "atlassian_connection", "org_secret", "org_sso", "org_domain", "sso_sign_in"] {
         assert_eq!(count(&s.app, &format!("SELECT count(*) FROM {table} WHERE org_id = 2"), []), 1, "{table}");
     }
 

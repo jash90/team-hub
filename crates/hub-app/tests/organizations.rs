@@ -401,10 +401,10 @@ fn rolling_back_from_identities_leaves_nothing_the_previous_version_takes_for_mo
         let on: Vec<String> = query_all(connection, "SELECT name FROM scheduled_task WHERE enabled = 1", [], |row| row.get(0))?;
         assert_eq!(on, ["own"], "the other scheduled task waits, switched off");
         let hashes: Vec<Option<String>> = query_all(connection, "SELECT password_hash FROM user ORDER BY id", [], |row| row.get(0))?;
-        assert_eq!(hashes, [Some(auth::NO_PASSWORD_FITS.to_string()), None, Some("x".to_string())]);
+        assert_eq!(hashes, [Some("!".to_string()), None, Some("x".to_string())]);
 
         Ok(())
     })
     .unwrap();
-    assert!(!auth::verify_password(auth::NO_PASSWORD_FITS, auth::NO_PASSWORD_FITS));
+    assert!(!auth::verify_password("!", "!"));
 }

@@ -825,6 +825,18 @@ export const exact: Record<string, string> = {
   'Enter the client secret as well: a stored one is not sent to another issuer':
     'Podaj też tajny klucz klienta: zapisany klucz nie jest wysyłany do innego wystawcy',
   'Enter the identity provider first': 'Najpierw podaj dostawcę tożsamości',
+  'Test the sign-in first: people can use it once a test has gone through': 'Najpierw przetestuj logowanie: będzie można z niego korzystać po udanym teście',
+  'This domain has no company sign-in here. Sign in with your password, or ask an owner of your organization':
+    'Ta domena nie ma tu logowania firmowego. Zaloguj się hasłem albo zapytaj właściciela swojej organizacji',
+  "Your company's sign-in does not work right now. Try again in a while, or tell whoever runs your organization in TeamHub":
+    'Logowanie Twojej firmy teraz nie działa. Spróbuj ponownie za jakiś czas albo daj znać osobie, która zarządza Twoją organizacją w TeamHub',
+  'This sign-in took too long or was already finished. Start again': 'To logowanie trwało za długo albo już je dokończono. Zacznij od nowa',
+  "Your company's sign-in does not let this account in here. If you were invited, open the link in the invitation, or ask an owner for a new one if it has run out. If you have a password, sign in with it and connect your company account in your profile":
+    'Logowanie Twojej firmy nie wpuszcza tu tego konta. Jeśli masz zaproszenie, otwórz link, który w nim jest, a gdy wygasł, poproś właściciela o nowy. Jeśli masz hasło, zaloguj się nim i połącz konto firmowe w swoim profilu',
+  'How you sign in is changed in the browser, signed in, not with an API token': 'Sposób logowania zmienia się w przeglądarce, po zalogowaniu, a nie tokenem API',
+  'The administrator of this instance signs in with a password alone': 'Administrator tej instancji loguje się tylko hasłem',
+  'Your company account is connected already': 'Twoje konto firmowe jest już połączone',
+  'The people of this organization do not sign in with a company account': 'Osoby z tej organizacji nie logują się kontem firmowym',
   'The identity provider was changed meanwhile; try again': 'W tym czasie zmieniono dostawcę tożsamości; spróbuj ponownie',
   'The identity provider cannot be reached or does not answer in time; check the issuer, or try again later':
     'Dostawca tożsamości jest nieosiągalny albo nie odpowiada na czas; sprawdź wystawcę albo spróbuj ponownie później',

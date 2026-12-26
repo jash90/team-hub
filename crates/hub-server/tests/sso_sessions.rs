@@ -1,6 +1,6 @@
 //! A session the identity provider of an organization let in (TEAM-220, `AuthUser::confined`): what it
-//! does in that organization, and that neither it nor anything made with it reaches further. Nothing
-//! makes such a session yet, so the tests put it in the database.
+//! does in that organization, and that neither it nor anything made with it reaches further. The
+//! tests put the session in the database; how somebody gets one is `sso_sign_in`'s.
 
 mod common;
 

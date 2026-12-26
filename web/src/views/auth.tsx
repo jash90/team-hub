@@ -240,7 +240,8 @@ export function ForgotView({ mailReady }: { mailReady: boolean }) {
   );
 }
 
-export function LoginView({ onDone, registrationOpen = false }: { onDone: () => Promise<void>; registrationOpen?: boolean }) {
+/** `onCompany`: to the page for signing in through one's organization, where some organization has that. */
+export function LoginView({ onDone, registrationOpen = false, onCompany }: { onDone: () => Promise<void>; registrationOpen?: boolean; onCompany?: () => void }) {
   const [form, setForm] = useState({ email: '', password: '' });
   const [busy, run] = useBusy();
 
@@ -267,6 +268,7 @@ export function LoginView({ onDone, registrationOpen = false }: { onDone: () => 
           <input className="input" type="password" required value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="current-password" />
         </Field>
       </AuthForm>
+      {onCompany && <Button onClick={onCompany}>{t('Sign in with your company')}</Button>}
       <ForgotLink />
       {registrationOpen && (
         <p className="auth-switch muted">

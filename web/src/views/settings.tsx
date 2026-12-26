@@ -28,7 +28,7 @@ import { OrganizationSettings } from './settings-organization.tsx';
 import { InstanceAccountsCard, InstanceOrganizationsTab } from './settings-instance.tsx';
 import { MessagesCard } from './settings-messages.tsx';
 import { LimitsSettings } from './settings-limits.tsx';
-import { SsoReturn, SsoSettings } from './settings-sso.tsx';
+import { CompanyAccountCard, SsoReturn, SsoSettings } from './settings-sso.tsx';
 import { InstanceStorageTab } from './settings-storage.tsx';
 
 export function SettingsView({ tab }: { tab?: string }) {
@@ -186,6 +186,7 @@ function Profile() {
           </Button>
         </form>
       </SettingsCard>
+      {boot.sso && <CompanyAccountCard />}
       <SettingsCard title={t('Language')}>
         <Picker
           value={currentLanguage()}

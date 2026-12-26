@@ -130,7 +130,7 @@ async fn refused(client: &mut Client, method: Method, path: &str, body: Value, s
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owner_enters_the_provider_and_tries_it_out() {
     let mut hub = Hub::bare(Outbound::for_tests()).await;
-    let empty = json!({ "callbackUrl": CALLBACK, "issuer": null, "clientId": null, "clientSecretHint": null, "testedAt": null, "problem": null, "domains": [] });
+    let empty = json!({ "callbackUrl": CALLBACK, "issuer": null, "clientId": null, "clientSecretHint": null, "testedAt": null, "problem": null, "enabled": false, "jit": false, "domains": [] });
     assert_eq!(hub.admin.get(SSO).await, empty);
     refused(&mut hub.admin, Method::POST, TEST, json!({}), StatusCode::CONFLICT, "Enter the identity provider first").await;
 
@@ -483,6 +483,52 @@ async fn an_issuer_is_one_companys_and_the_secret_goes_to_it_alone() {
     assert!(hub.admin.put(SSO, json!({ "issuer": own, "clientId": "another", "clientSecret": "new" })).await["issuer"] == own);
 }
 
+/// What the owner lets the provider do holds for the provider they tested, and for no other.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_switches_it_on_once_it_was_tested() {
+    let mut hub = Hub::bare(Outbound::for_tests()).await;
+    let on = json!({ "enabled": true });
+    refused(&mut hub.admin, Method::PATCH, SSO, on.clone(), StatusCode::CONFLICT, "Enter the identity provider first").await;
+    let entered = hub.entered();
+    hub.admin.put(SSO, entered.clone()).await;
+    let untested = "Test the sign-in first: people can use it once a test has gone through";
+    refused(&mut hub.admin, Method::PATCH, SSO, on.clone(), StatusCode::CONFLICT, untested).await;
+    // One that failed after one that went well tells that it does not work now.
+    hub.trip().await;
+    hub.provider.state().signed = Signed::Forged;
+    hub.problem().await;
+    refused(&mut hub.admin, Method::PATCH, SSO, on.clone(), StatusCode::CONFLICT, untested).await;
+    hub.provider.state().signed = Signed::Rs256;
+    hub.trip().await;
+    let switches = |settings: &Value| [settings["enabled"].clone(), settings["jit"].clone()];
+    assert_eq!(switches(&hub.admin.patch(SSO, json!({ "enabled": true, "jit": true })).await), [json!(true), json!(true)]);
+    assert_eq!(switches(&hub.admin.patch(SSO, json!({ "jit": false })).await), [json!(true), json!(false)], "what is left out stays");
+    hub.admin.patch(SSO, json!({ "jit": false })).await;
+    hub.admin.patch(SSO, json!({ "jit": true })).await;
+
+    // A new secret of the same application, and a test that fails later, leave them as they are.
+    hub.admin.put(SSO, json!({ "issuer": hub.provider.url, "clientId": CLIENT_ID, "clientSecret": "renewed" })).await;
+    hub.problem().await;
+    assert_eq!(switches(&hub.admin.get(SSO).await), [json!(true), json!(true)]);
+    // Another application or issuer has to be tested first; the trips of those on their way end.
+    for changed in [json!({ "issuer": hub.provider.url, "clientId": "another" }), json!({ "issuer": format!("{}/", hub.provider.url), "clientId": CLIENT_ID, "clientSecret": "new" })] {
+        hub.admin.put(SSO, entered.clone()).await;
+        hub.trip().await;
+        hub.admin.patch(SSO, json!({ "enabled": true, "jit": true })).await;
+        hub.exec("INSERT INTO sso_sign_in (state_hash, browser_hash, org_id, nonce, verifier, created_at) VALUES ('s', 'b', 1, 'n', 'v', '2999-01-01')");
+        assert_eq!(switches(&hub.admin.put(SSO, changed).await), [json!(false), json!(false)]);
+        assert_eq!(hub.count("SELECT count(*) FROM sso_sign_in"), 0);
+    }
+
+    let details: String = hub
+        .app
+        .read(|connection| Ok(connection.query_row("SELECT group_concat(detail, char(10)) FROM (SELECT detail FROM org_audit WHERE kind = 'org.sso_changed' ORDER BY id LIMIT 4)", [], |row| row.get(0))?))
+        .unwrap();
+    let changes: Vec<&str> = details.lines().skip(1).collect();
+    assert_eq!(changes[0], r#"{"changes":{"enabled":{"from":false,"to":true},"jit":{"from":false,"to":true}}}"#);
+    assert_eq!(changes[1..], [r#"{"changes":{"jit":{"from":true,"to":false}}}"#, r#"{"changes":{"jit":{"from":false,"to":true}}}"#], "a change that changes nothing is not logged");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_owner_with_a_password_in_a_browser_changes_any_of_it() {
     let mut hub = Hub::start().await;
@@ -491,6 +537,7 @@ async fn only_an_owner_with_a_password_in_a_browser_changes_any_of_it() {
     let changes = |issuer: &str| {
         [
             (Method::PUT, SSO, json!({ "issuer": issuer, "clientId": "another", "clientSecret": "new" })),
+            (Method::PATCH, SSO, json!({ "enabled": true, "jit": true })),
             (Method::DELETE, SSO, json!({})),
             (Method::POST, TEST, json!({})),
             (Method::POST, DOMAINS, json!({ "domain": "other.example" })),
@@ -598,7 +645,7 @@ async fn what_the_provider_let_in_ends_with_it() {
         script.bearer = Some(own.clone());
         script.get("/api/projects").await;
         mia.get("/api/me/orgs").await;
-        assert_eq!(hub.count(&format!("SELECT count(*) FROM user WHERE id = {ida_id} AND password_hash = '!'")), 1, "{how}");
+        assert_eq!(hub.count(&format!("SELECT count(*) FROM user WHERE id = {ida_id} AND password_hash = '!1'")), 1, "{how}");
         hub.exec("DELETE FROM oauth_grant; DELETE FROM desktop_pairing; DELETE FROM runner_credential; DELETE FROM scheduled_task");
 
         let entered = hub.entered();
@@ -713,7 +760,7 @@ async fn the_interface_learns_that_it_is_on_once_somebody_is_signed_in() {
     // Not an owner, she may still come back from a test she started in another organization.
     assert_eq!(mia.get("/api/bootstrap").await["sso"], true);
     let nobody = Client::new(hub.router.clone()).get("/api/bootstrap").await;
-    assert!(nobody.get("sso").is_none(), "nobody can sign in this way yet: {nobody}");
+    assert!(nobody.get("sso").is_none(), "no organization lets its people in this way yet: {nobody}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

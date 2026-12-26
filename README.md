@@ -188,7 +188,7 @@ The desktop app is built separately, from `apps/desktop`; see
 | `TEAM_HUB_SECRET_KEY` | generated into the data directory | 64 hex characters; encrypts stored integration tokens |
 | `TEAM_HUB_SETUP_TOKEN` | none | When set, creating the first account asks for it. Set it wherever the address is reachable by others before you have set the instance up. |
 | `TEAM_HUB_REGISTRATION` | `off` | `on` lets anybody who has the address create an account of their own from `/register` (at most 5 an hour from one address), and found an organization of their own (one per account, at most 3 a day from one address). A new account belongs to no organization: it founds one, as its owner, or asks to join one with its code, and sees nothing of any organization until it is in one. See [Signing up](#signing-up). |
-| `TEAM_HUB_SSO` | `off` | Not finished: nobody can sign in this way yet. `on` lets an organization's owners enter its identity provider (OpenID Connect), test it and prove its domains in Settings → Single sign-on. The server then sends requests to the provider each organization enters, and asks the resolver in `TEAM_HUB_DNS_URL` about their domains; a provider on your own network has to be named in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`. Switched off again, it asks neither, and what a provider let in stops working: sessions, API tokens, connected apps, runners' credentials and scheduled tasks. |
+| `TEAM_HUB_SSO` | `off` | `on` lets an organization's people [sign in with their company account](#signing-in-with-a-company-account): its owners enter the identity provider (OpenID Connect) and prove their domains in Settings → Single sign-on. The server then sends requests to the provider each organization enters, and asks the resolver in `TEAM_HUB_DNS_URL` about their domains; a provider on your own network has to be named in `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`. Switched off again, it asks neither, and what a provider let in stops working: sessions, API tokens, connected apps, runners' credentials and scheduled tasks. |
 | `TEAM_HUB_DNS_URL` | `https://dns.google/resolve` | The DNS-over-HTTPS resolver that is asked for the TXT records proving an organization's domains, and so learns their names, while `TEAM_HUB_SSO` is on. Another one has to answer in JSON as Google's does; it may be on your own network. |
 | `TEAM_HUB_ORG_QUOTA` | `5G` | What the files of one organization (attachments, test run files) may take together, in bytes or with `K`, `M`, `G` or `T` after the number (powers of 1024). Past it, new uploads are refused; nothing is deleted. The instance's administrator sets another default in Settings → Limits, and gives an organization a quota of its own in Settings → Storage. |
 | `TEAM_HUB_DISK_RESERVE` | `2G` | Free disk kept for the database on the disk of the data directory (`TEAM_HUB_DATA_DIR`): once an upload would leave less free, every upload is refused until there is room again. Written like `TEAM_HUB_ORG_QUOTA`. |
@@ -478,6 +478,38 @@ tells nobody which organizations exist. Tries are limited to 10 an hour per acco
 per address (counted only when the address is the caller's own, see
 `TEAM_HUB_CLIENT_IP_HEADER`), a person may have at most 5 requests waiting, and requests are
 made in the browser, not with an API token.
+
+### Signing in with a company account
+
+An organization's people can sign in with their account at the company's identity provider (OpenID Connect:
+Entra ID, Google Workspace, Okta, Keycloak and others) as well as with a password. It is off until whoever runs
+the server switches it on with `TEAM_HUB_SSO`, and teamhub.pl does not offer it. It has been tried only against
+a stand-in, never against a real provider. [How to set it up](docs/self-hosting.md#single-sign-on).
+
+"Sign in with your company" on the sign-in page asks for a work address and looks up only its domain, so it
+tells nobody whether the address has an account. Whom the provider then vouches for gets in like this:
+
+- **Who signed in this way before** goes in.
+- **One of the organization's people, for the first time,** goes in when the address of their account is
+  confirmed. Somebody who has a password and never confirmed the address signs in with the password and connects
+  the company account in Settings → Profile: anybody can type a colleague's address into an account of their own.
+- **Somebody the organization invited** joins with the role of the invitation once they say yes, when their
+  account's address is confirmed. Whoever has no password yet opens the link in the invitation instead, or asks
+  an owner for a new one when it has run out.
+- **Anybody else** joins only where the owners let whoever comes from the provider join as a member. With no
+  account they get one, also while registration is closed; one they have needs a confirmed address.
+- **Somebody removed or switched off** comes back by a new invitation, or when an owner switches them on.
+
+Such a sign-in lasts a day and reaches that organization alone; the API tokens, apps and runners connected in it
+reach no further. The instance's administrator signs in with a password only.
+
+Two things to know:
+
+- **Taking somebody's access away at the provider is not enough.** They cannot sign in again, but their open
+  sessions last up to a day, and their API tokens and connected apps (MCP) keep working: remove them from the
+  organization in TeamHub too.
+- Whoever runs the provider can have it vouch for any address in the domains the organization proved, and so
+  find out which of those addresses have an account on this server.
 
 ### Several organizations
 
@@ -869,13 +901,14 @@ key opens the issue.
 
 ## What it does not do yet
 
-Single sign-on, which is meant to arrive as a module.
-
 Known gaps in what is there:
 
 - Tested only against local fakes, never against the real thing: company-managed Jira
-  projects, Jira Server and Data Center, Confluence, and GitLab (the real Jira Cloud has been
-  tried with team-managed projects).
+  projects, Jira Server and Data Center, Confluence, GitLab, and identity providers for single sign-on
+  (the real Jira Cloud has been tried with team-managed projects).
+- Single sign-on is off until whoever runs the server switches it on, and teamhub.pl does not offer it. It works
+  beside passwords: an organization cannot make it the only way in, and nobody signs in this way inside the
+  desktop app.
 - With GitLab there are no agent runs in code, no test jobs and no delivery of verified tests,
   no page of a merge request (its links open GitLab), and nobody links an account of their own:
   the organization connects with one token.

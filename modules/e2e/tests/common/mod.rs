@@ -245,7 +245,7 @@ pub fn let_in(app: &App, who: &Client) -> Client {
 
 /// The identity provider of organization 1 is removed, or another put in its place.
 pub fn provider_gone(app: &App) {
-    app.db.write(|tx| hub_app::services::sso::end_what_it_let_in(tx, hub_app::services::orgs::FIRST_ORG)).expect("the provider's end");
+    app.db.write(|tx| hub_app::services::sso::end_what_it_let_in(tx, hub_app::services::orgs::FIRST_ORG, None)).expect("the provider's end");
 }
 
 /// Somebody in organization `org`, which must exist, signed in with an API token for it.

@@ -67,7 +67,7 @@ lobby: Lobby | null,
  */
 newOrgQuotaBytes?: number, 
 /**
- * The instance has single sign-on on (TEAM-220), so its owners' settings have a page for it. Absent
- * while it is off, when signed out, and from an older server.
+ * Single sign-on (TEAM-220). Signed in: the instance has it on, so the settings have its pages. Signed out:
+ * some organization's people can sign in that way. Absent otherwise, and from an older server.
  */
 sso?: boolean, };
