@@ -386,7 +386,9 @@ the agent's shell commands: they run with no network at all, may write only insi
 never into `protected` paths (the repository's hooks, config, other branches' refs and other
 worktrees' git folders), and may not read `unreadable` folders. The
 `claude-code` helper hands it to the SDK's sandbox (`failIfUnavailable`, no unsandboxed commands,
-an empty network allow list).
+an empty network allow list). `failIfUnavailable` looks for bubblewrap and socat and does not try them, so
+the core tries the namespaces Claude Code makes before it sets `sandbox` for one of its threads
+(`policy::claude_code_sandbox_probe`, TEAM-228); for another engine it tries bubblewrap alone.
 
 ## Versioning
 

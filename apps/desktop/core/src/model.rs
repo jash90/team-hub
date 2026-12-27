@@ -200,7 +200,11 @@ shared!(
         pub server_version: Option<String>,
         pub error: Option<String>,
         pub cache: CacheMode,
+        /// Whether this system can confine a shell (`policy::sandbox_state`).
         pub sandbox: SandboxState,
+        /// Whether Claude Code's own sandbox starts here, which takes more (TEAM-228): what its
+        /// threads get a shell by.
+        pub claude_code_sandbox: SandboxState,
         pub runner: RunnerStatus,
         pub app_version: String,
     }

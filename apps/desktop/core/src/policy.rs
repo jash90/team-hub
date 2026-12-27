@@ -161,10 +161,12 @@ pub fn repository_instructions(worktree: &Path) -> Option<String> {
     std::fs::read_to_string(file).ok().map(|text| text.trim().to_string()).filter(|text| !text.is_empty())
 }
 
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|folder| folder.join(program).is_file()))
+}
+
 /// Whether this system can confine a thread's shell commands.
 pub fn sandbox_state() -> SandboxState {
-    let on_path =
-        |program: &str| std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|folder| folder.join(program).is_file()));
     let available = if cfg!(target_os = "macos") {
         Path::new("/usr/bin/sandbox-exec").exists()
     } else if cfg!(target_os = "linux") {
@@ -188,8 +190,51 @@ pub fn sandbox_probe() -> SandboxState {
         return sandbox_state();
     }
 
+    bubblewrap_runs(&["true"])
+}
+
+/// What Claude Code's sandbox runs each command through, after bubblewrap's own namespaces: a user
+/// namespace inside them, with process and mount namespaces of its own.
+const NAMESPACES_WITHIN: [&str; 8] = ["unshare", "--user", "--map-root-user", "--pid", "--mount", "--fork", "--", "true"];
+
+/// Whether Claude Code's sandbox starts here (TEAM-228). It needs more than `sandbox_probe` tries: a
+/// user namespace inside bubblewrap's, which Ubuntu 24.04 refuses by its AppArmor rules, also in a
+/// `--privileged` container. Every command of the agent's shell fails there, while Codex, which
+/// makes no second namespace, works. So this makes both the way Claude Code does (sandbox-runtime's
+/// `linux-sandbox-utils.ts` and `apply-seccomp.c`), without the capabilities it drops: with them a
+/// container's root gets the second namespace and Claude Code still does not.
+pub fn claude_code_sandbox_probe() -> SandboxState {
+    if sandbox_state() == SandboxState::Unavailable || !cfg!(target_os = "linux") {
+        return sandbox_state();
+    }
+
+    // Without util-linux the second namespace cannot be tried, only the first.
+    if !on_path("unshare") {
+        return sandbox_probe();
+    }
+
+    #[cfg(unix)]
+    // SAFETY: asks for this process's user id; it cannot fail and touches no memory.
+    let root = unsafe { libc::geteuid() } == 0;
+    #[cfg(not(unix))]
+    let root = false;
+    let mut arguments = vec!["--unshare-user", "--cap-drop", "ALL"];
+
+    // Root maps itself into the second namespace, which takes this one capability.
+    if root {
+        arguments.extend(["--cap-add", "CAP_SETFCAP"]);
+    }
+
+    arguments.extend(NAMESPACES_WITHIN);
+    bubblewrap_runs(&arguments)
+}
+
+/// Whether bubblewrap makes the namespaces of a confined shell and runs what `more` ends with in them;
+/// options of its own may come before.
+fn bubblewrap_runs(more: &[&str]) -> SandboxState {
     let confined = std::process::Command::new("bwrap")
-        .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--unshare-pid", "--die-with-parent", "true"])
+        .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--unshare-pid", "--die-with-parent"])
+        .args(more)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

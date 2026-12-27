@@ -355,7 +355,7 @@ export function SettingsView({ onStatus }: { onStatus: (status: ConnectionStatus
       <section className="panel settings-card">
         <header className="panel-head">
           <h2>{t('Agent')}</h2>
-          <Tag tone={status.sandbox === 'available' ? 'green' : 'amber'}>{status.sandbox === 'available' ? t('shell sandbox available') : t('no shell sandbox here')}</Tag>
+          <Tag tone={status.claudeCodeSandbox === 'available' ? 'green' : 'amber'}>{status.claudeCodeSandbox === 'available' ? t('shell sandbox available') : t('no shell sandbox here')}</Tag>
         </header>
         <div className="form-row">
           <Field label={t('Default model')}>

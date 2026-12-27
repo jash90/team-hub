@@ -228,8 +228,9 @@ bubblewrap.
   each call: not `/proc`, not the runner's state, not another repository's clone or another
   thread's tree. A file named in an issue's text (`@/some/path`) is not attached either. No
   web tools, no sub-agents.
-- **No shell unless it can be confined.** At start the runner tries bubblewrap. Where that
-  works (the platform lets the container make namespaces), a thread's shell has no network
+- **No shell unless it can be confined.** At start the runner tries bubblewrap, and for Claude Code
+  the second namespace its own sandbox makes inside it ([what that takes](../../docs/cloud-runner.md#a-shell-for-claude-code)).
+  Where that works (the platform lets the container make namespaces), a thread's shell has no network
   and writes only in its tree; where it does not (most hosted platforms, Railway among them
   at the time of writing), threads work without a shell: they read and edit files and commit
   through the runner, and cannot run the project's tests. `RUNNER_ALLOW_SHELL=1` gives them
