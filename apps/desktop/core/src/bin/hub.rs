@@ -306,7 +306,7 @@ async fn status(desktop: &Desktop, json: bool) -> CoreResult<()> {
             _ => "",
         }
     );
-    println!("Shell sandbox: {} · stored copy: {}", status.sandbox, status.cache);
+    println!("Shell sandbox: {} · Claude Code's: {} · stored copy: {}", status.sandbox, status.claude_code_sandbox, status.cache);
 
     match dashboard {
         Ok(view) => {

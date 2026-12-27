@@ -1178,6 +1178,14 @@ async fn sandboxed_environment(engine: &Engine) -> Result<Vec<String>, Failure> 
     leak!(leaks, !turn.outcome(0).content.contains(PROVIDER_KEY), "a sandboxed command sees the provider's key");
     shell_under_sandbox(engine, &turn, &thread).await;
 
+    // The runner promises Claude Code's threads a shell by its own probe (TEAM-228): it has to say
+    // what the real sandbox does on this host, or their commands all fail.
+    if engine.name == "claude-code" {
+        let (ran, probed) = (turn.outcome(0).content.contains("PATH="), policy::claude_code_sandbox_probe());
+
+        ensure!(ran == (probed == SandboxState::Available), "the runner's probe says {probed}, and the sandboxed command got: {}", turn.outcome(0).content);
+    }
+
     Ok(leaks)
 }
 

@@ -109,6 +109,10 @@ is told from a server built from source in the middle of December 2026.
   [Whose the commits are](https://github.com/jash90/team-hub/blob/main/docs/runners.md).
 - **An agent answered at once goes on.** Answering an agent's question within a second or two could end its
   run as failed while the agent worked on. Update the runner, and the desktop app.
+- **Claude Code can commit where its sandbox does not start.** Ubuntu 24.04 refuses it, also in a container, and
+  every command of the agent then failed. The runner and the desktop app on Linux now try that sandbox when they
+  start; where it does not work Claude Code has no shell and commits through TeamHub, and Codex keeps its own.
+  [What gives it a shell](https://github.com/jash90/team-hub/blob/main/docs/cloud-runner.md#a-shell-for-claude-code).
 - **A cloud runner no longer fails runs that name no repository.** It works in the project's repository when
   exactly one is connected. With several, or none, the run waits for the server or for somebody's computer, and
   the form that starts it asks for the repository.

@@ -73,6 +73,8 @@ pub struct RuntimeConfig {
     /// Folders no thread may read: credentials, and the app's own state.
     pub private_paths: Vec<PathBuf>,
     pub sandbox: SandboxState,
+    /// Whether Claude Code's own sandbox starts, which takes more than `sandbox` says.
+    pub claude_code_sandbox: SandboxState,
     pub allow_unsandboxed_shell: bool,
     /// Added to the helper's environment.
     pub env: BTreeMap<String, String>,
@@ -82,6 +84,17 @@ pub struct RuntimeConfig {
     /// `codex-login` thread gets a copy of it for each turn. None elsewhere, and such a thread
     /// then does not start.
     pub codex_sign_in: Option<Arc<crate::codex_login::CodexSignIn>>,
+}
+
+impl RuntimeConfig {
+    /// Whether the shell of a thread of `engine` (none: the default one) can be confined here.
+    fn sandbox_of(&self, engine: Option<&str>) -> SandboxState {
+        if crate::helpers::engine_or_default(engine) == crate::protocol::DEFAULT_ENGINE {
+            self.claude_code_sandbox
+        } else {
+            self.sandbox
+        }
+    }
 }
 
 /// How threads are held where nobody watches them (docs/cloud-runner.md § Safety): their
@@ -515,7 +528,7 @@ impl Inner {
         };
         let access = git::write_access(&repo, &worktree, &branch)?;
         let cwd = std::fs::canonicalize(&worktree)?.to_string_lossy().into_owned();
-        let sandboxed = self.config.sandbox == SandboxState::Available;
+        let sandboxed = self.config.sandbox_of(private.engine.as_deref()) == SandboxState::Available;
         let shell = sandboxed || self.config.allow_unsandboxed_shell;
         let excludes_file = policy::sandbox_excludes_file(&self.config.worktrees_root);
         let own = [repo.as_path(), worktree.as_path(), excludes_file.as_path()];
@@ -529,10 +542,13 @@ impl Inner {
         denied.extend(policy::read_denials(&unreadable));
 
         if !sandboxed {
-            let note = if shell {
-                "This system has no sandbox for shell commands; the shell runs unconfined because the settings allow it."
-            } else {
-                "This system has no sandbox for shell commands, so this thread works without a shell."
+            // Bubblewrap works, and Claude Code's sandbox needs more than it.
+            let its_own = self.config.sandbox == SandboxState::Available;
+            let note = match (its_own, shell) {
+                (false, true) => "This system has no sandbox for shell commands; the shell runs unconfined because the settings allow it.",
+                (false, false) => "This system has no sandbox for shell commands, so this thread works without a shell.",
+                (true, true) => "Claude Code's sandbox does not start on this system; the shell runs unconfined because the settings allow it.",
+                (true, false) => "Claude Code's sandbox does not start on this system, so this thread works without a shell.",
             };
 
             self.say(thread.id, EventKind::Status, note, Value::Null);
