@@ -25,8 +25,13 @@ async fn start(bench: &Bench, key: &str, kind: ThreadKind, instructions: &str) -
 }
 
 async fn ready(label: &str) -> (Bench, FakeHub, support::Repo) {
+    ready_with(label, |_| {}).await
+}
+
+/// `ready`, with something of the options changed first.
+async fn ready_with(label: &str, change: impl FnOnce(&mut hub_desktop_core::OpenOptions)) -> (Bench, FakeHub, support::Repo) {
     let hub = FakeHub::start().await;
-    let bench = open(label);
+    let bench = support::open_with(support::TempDir::new(label), change);
     let repo = repo(label);
 
     bench.connect(&hub).await;
@@ -888,10 +893,14 @@ async fn a_question_waits_for_a_person_and_the_answer_from_the_web_resumes_the_s
     assert_eq!(texts(hub.run(run_id)["events"].as_array().unwrap(), "answer"), vec!["Twenty."]);
 }
 
+/// How long a helper that lingers is given in the two tests below: long enough that a busy machine sees
+/// it still there after its question.
+const LINGERS: Duration = Duration::from_secs(3);
+
 /// TEAM-226: the agent asked and its turn is over, but its process is still ending when the answer comes.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_given_while_the_last_turn_still_ends_starts_the_next_turn_after_it() {
-    let (bench, hub, _repo) = ready("answer-early").await;
+    let (bench, hub, _repo) = ready_with("answer-early", |options| options.stop_grace = LINGERS).await;
     let id = start(&bench, "WEB-1", ThreadKind::Implement, "[fake:ends-late]").await;
     let run_id = bench.until_state(id, ThreadState::Waiting).await.run_id.unwrap();
     let first = bench.desktop.helper_pid(id).expect("the process of the turn that asked is still there");
@@ -906,7 +915,7 @@ async fn an_answer_given_while_the_last_turn_still_ends_starts_the_next_turn_aft
     #[cfg(unix)]
     assert!(!support::group_alive(first), "one turn at a time works in the thread's tree");
 
-    // Longer than a process that lingers is given: its end is not taken for the end of this turn.
+    // The end of the first process is not taken for the end of this turn, neither now nor in a while.
     tokio::time::sleep(Duration::from_millis(900)).await;
 
     let detail = bench.desktop.run(move |core| core.thread(id)).await.unwrap();
@@ -929,7 +938,7 @@ async fn an_answer_given_while_the_last_turn_still_ends_starts_the_next_turn_aft
 /// TEAM-226: the same moment, and the person stops the thread instead.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_thread_that_waits_for_an_answer_is_stopped_also_while_its_last_turn_still_ends() {
-    let (bench, _hub, _repo) = ready("stop-early").await;
+    let (bench, _hub, _repo) = ready_with("stop-early", |options| options.stop_grace = LINGERS).await;
     let id = start(&bench, "WEB-1", ThreadKind::Implement, "[fake:ends-late]").await;
 
     bench.until_state(id, ThreadState::Waiting).await;
