@@ -24,11 +24,13 @@
 //! Started with `--leaky`, `[fake:model]` runs with every guard switched off: the deliberately
 //! leaky helper the security suite must catch (apps/desktop/core/tests/helper_security.rs).
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use hub_desktop_core::protocol::{self, AgentEvent, FromSidecar, StartThread, ToSidecar, PROTOCOL_VERSION};
@@ -82,10 +84,14 @@ fn result(ok: bool, summary: &str) {
     });
 }
 
+/// What the core has added to the environment of the agent's commands (`StartThread::env`).
+static COMMAND_ENV: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+
 fn git(cwd: &str, arguments: &[&str]) -> bool {
     Command::new("git")
         .args(["-c", "user.name=Fake Agent", "-c", "user.email=agent@example.invalid", "-c", "commit.gpgsign=false"])
         .args(arguments)
+        .envs(COMMAND_ENV.get().into_iter().flatten())
         .current_dir(cwd)
         .output()
         .is_ok_and(|output| output.status.success())
@@ -317,6 +323,12 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
             ));
             result(true, "Committed through the app.");
         }
+        "push-nothing" => {
+            let refused = agent.ask(protocol::PROPOSE_PUSH, json!({}))?;
+
+            say(&format!("The push was refused: {}", refused.err().unwrap_or_else(|| "it was not".into())));
+            result(true, "Proposed a push without a commit.");
+        }
         "env" => {
             let seen: Vec<&str> = ["TEAM_HUB_TOKEN", "GH_TOKEN", "PATH"].into_iter().filter(|name| std::env::var_os(name).is_some()).collect();
 
@@ -509,6 +521,7 @@ fn main() {
 
     while let Ok(message) = agent.inbox.recv() {
         if let ToSidecar::Start(start) = message {
+            let _ = COMMAND_ENV.set(start.env.clone());
             let _ = work(&mut agent, &start, leaky);
 
             break;

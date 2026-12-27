@@ -20,7 +20,7 @@ use crate::model::{AppEvent, EventKind, SandboxState, Thread, ThreadEvent, Threa
 use crate::policy;
 use crate::protocol::{AgentEvent, FromSidecar, HubTool, SandboxPolicy, StartThread, ToSidecar};
 use crate::providers;
-use crate::runs::ModelKey;
+use crate::runs::{CommitAuthor, ModelKey};
 use crate::secrets::Secret;
 use crate::store::{Store, ThreadSeed};
 
@@ -42,6 +42,11 @@ pub trait Host: Send + Sync + 'static {
     /// runner has no key for: the thread then does not start.
     fn model_key(&self, _thread: &Thread) -> Result<Option<ModelKey>, String> {
         Ok(None)
+    }
+    /// Who the commits of this thread are by, on a runner nobody sits at. None on somebody's computer:
+    /// git knows there whose it is.
+    fn commit_author(&self, _thread: &Thread) -> Option<CommitAuthor> {
+        None
     }
     /// Fetches origin into the thread's clone (`thread.repo_path`) before its working tree is
     /// made or taken over, so the thread continues its branch as origin has it (TEAM-126). Run
@@ -555,6 +560,10 @@ impl Inner {
             // The packs are closed to the thread, so git must not try to repack on its own.
             env.insert("GIT_CONFIG_KEY_1".to_string(), "gc.auto".to_string());
             env.insert("GIT_CONFIG_VALUE_1".to_string(), "0".to_string());
+        }
+
+        if let Some(author) = self.host.commit_author(&thread) {
+            env.extend(author.variables().map(|(name, value)| (name.to_string(), value.to_string())));
         }
 
         Ok(StartThread {

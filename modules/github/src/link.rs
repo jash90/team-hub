@@ -12,15 +12,17 @@ use axum::response::Response;
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use hub_app::auth::{session_hash, EvenFrozen, MaybeUser};
+use hub_app::app::get_setting;
 use hub_app::db::{now_iso, query_one};
 use hub_app::secrets::{clear_secret, get_secret, set_secret};
+use hub_app::services::oauth::host_of;
 use hub_app::services::{accounts, orgs};
 use hub_app::{AfterDeletion, ApiError, ApiResult, App, AuthUser, Tx, UserToken};
 use hub_core::Id;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use crate::app::{exchange_code, fetch_user, new_state, refresh_user_token, registration, revoke_grant, take_state, UserGrant};
+use crate::app::{exchange_code, fetch_user, new_state, refresh_user_token, registration, revoke_grant, take_state, UserGrant, DEFAULT_WEB_URL, WEB_URL_SETTING};
 use crate::app_routes::{authorize_url, encode, redirect};
 use crate::model::GithubLink;
 
@@ -149,6 +151,18 @@ fn renewal_lock(app: &App, user_id: Id) -> ApiResult<Arc<Mutex<()>>> {
     let mut locks = RENEWING.lock().map_err(|_| ApiError::internal("the renewal locks are poisoned"))?;
 
     Ok(locks.entry((app.config.database_path(), user_id)).or_default().clone())
+}
+
+/// The noreply address GitHub gives the account the person linked
+/// (https://docs.github.com/en/account-and-profile/reference/email-addresses-reference): commits with it
+/// are shown as theirs, and it gives no mailbox away.
+pub fn commit_email(connection: &Connection, user_id: Id) -> ApiResult<Option<String>> {
+    let linked: Option<(i64, String)> =
+        query_one(connection, "SELECT github_user_id, login FROM gh_user_link WHERE user_id = ?1", [user_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let Some((id, login)) = linked else { return Ok(None) };
+    let web = get_setting::<String>(connection, WEB_URL_SETTING)?.unwrap_or_else(|| DEFAULT_WEB_URL.to_string());
+
+    Ok(Some(format!("{id}+{login}@users.noreply.{}", host_of(&web))))
 }
 
 /// The person's user token, renewed first when less than ten minutes are left. `None` when they

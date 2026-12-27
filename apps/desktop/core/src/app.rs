@@ -36,7 +36,7 @@ use crate::push_guard;
 use crate::repos::{self, Repos, WorkGit};
 use crate::repos_folder;
 use crate::runs::{
-    AgentRun, AgentRunDetail, NewRun, RunChanges, RunEventKind, RunKind, RunPatch, RunProposal, RunProposalState, RunState, WorkKeys, RUNNER_KINDS,
+    AgentRun, AgentRunDetail, CommitAuthor, NewRun, RunChanges, RunEventKind, RunKind, RunPatch, RunProposal, RunProposalState, RunState, WorkKeys, RUNNER_KINDS,
 };
 use crate::secrets::{self, CacheKey, Keychain, Secret};
 use crate::store::{self, Store, ThreadSeed};
@@ -172,6 +172,8 @@ struct HeadlessState {
     /// for as long as the run lives and written nowhere.
     shared: bool,
     keys: Mutex<HashMap<i64, WorkKeys>>,
+    /// Who every commit here is by, when the runner's keeper set up git with somebody.
+    own_author: Option<CommitAuthor>,
     kinds: Vec<RunKind>,
     projects: Option<Vec<String>>,
     repos: Repos,
@@ -338,6 +340,10 @@ impl Host for Bridge {
         let core = self.0.upgrade().ok_or("The app is closing")?;
 
         core.model_key_of(thread).map_err(|error| error.to_string())
+    }
+
+    fn commit_author(&self, thread: &Thread) -> Option<crate::runs::CommitAuthor> {
+        self.0.upgrade()?.commit_author_of(thread)
     }
 
     fn refresh_clone(&self, thread: &Thread) -> Result<(), String> {
@@ -1867,6 +1873,14 @@ impl Core {
                 // The commit the branch is at now: what a person is shown, and all that an approval covers.
                 let commit = thread.worktree.as_deref().and_then(|worktree| git::head(Path::new(&thread.repo_path), Path::new(worktree)).ok());
 
+                // Said to the agent, which can still commit, and not to the person who would approve it for nothing.
+                if commit.as_deref().is_some_and(|commit| git::on_server(Path::new(&thread.repo_path), &branch, commit, thread.base_commit.as_deref().unwrap_or_default(), thread.base.as_deref())) {
+                    return Err(CoreError::not_possible(
+                        "There is nothing to push: every commit of this branch is on the server already. Commit your changes first; if that failed, say why in your summary.",
+                    ));
+                }
+
+
                 self.propose(thread, ProposalKind::Push, json!({ "branch": branch, "note": hub_core::text::truncate(note, 2000), "commit": commit }))
             }
             protocol::PROPOSE_PULL_REQUEST => {
@@ -1889,7 +1903,9 @@ impl Core {
                     .as_array()
                     .map(|paths| paths.iter().filter_map(|path| path.as_str().map(String::from)).collect())
                     .unwrap_or_default();
-                let made = git::commit(Path::new(&thread.repo_path), Path::new(&worktree), text_of(input, "message", 4000)?, &paths)?;
+                let author = self.commit_author_of(thread);
+                let made =
+                    git::commit(Path::new(&thread.repo_path), Path::new(&worktree), text_of(input, "message", 4000)?, &paths, author.as_ref())?;
                 let event = self.store.add_event(thread.id, EventKind::Status, &format!("Committed {made}"), &Value::Null, false)?;
 
                 self.emit(AppEvent::ThreadEvent { thread_id: thread.id, event });
@@ -3468,6 +3484,25 @@ impl Core {
         Ok(Some(keys.git()))
     }
 
+    /// Who the commits of a thread are by on a headless runner, where git knows nobody (TEAM-225): who
+    /// the runner's keeper set up git with, or else the person who asked for the run, as the server
+    /// says, or else TeamHub. The desktop app leaves it to git: it is on the person's own computer.
+    fn commit_author_of(&self, thread: &Thread) -> Option<CommitAuthor> {
+        let headless = self.headless.as_ref()?;
+        let requester = || {
+            let run_id = thread.run_id?;
+
+            // A runner of somebody's own that restarted asks again, with the git token.
+            if !lock(&headless.keys).contains_key(&run_id) {
+                let _ = self.work_git_of(run_id);
+            }
+
+            lock(&headless.keys).get(&run_id)?.commit_author.clone().filter(CommitAuthor::is_usable)
+        };
+
+        Some(headless.own_author.clone().or_else(requester).unwrap_or_else(CommitAuthor::team_hub))
+    }
+
     /// Forgets the keys of runs that are over: nothing of theirs is left to do here.
     fn forget_keys(&self) {
         let Some(headless) = &self.headless else { return };
@@ -3839,6 +3874,7 @@ impl Desktop {
             credential: headless.credential.then(Mutex::default),
             shared: headless.shared,
             keys: Mutex::new(HashMap::new()),
+            own_author: headless.own_author,
             kinds: headless.kinds,
             projects: headless.projects,
             repos: Repos::new(headless.folders.repos, &headless.git_base),

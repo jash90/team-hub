@@ -6,6 +6,7 @@ use hub_app::access::{project_access, project_access_by_id, visible_projects, Pr
 use hub_app::db::{placeholders, query_all, query_one};
 use hub_app::services::issues::issue_access;
 use hub_app::services::notifications::notify_and_mail;
+use hub_app::services::oauth::host_of;
 use hub_app::services::account_deletion::THEIR_ORGS;
 use hub_app::services::outbox::News;
 use hub_app::services::{orgs, personal_keys, runner_credentials};
@@ -1373,7 +1374,7 @@ fn model_key(app: &App, row: &RunRow) -> ApiResult<serde_json::Map<String, Value
 }
 
 /// A fresh git token for the runner holding a run, for a run that outlasts the one it claimed
-/// with or a runner that restarted (`githubToken`, `githubTokenExpiresAt`, `gitBase`).
+/// with or a runner that restarted (`githubToken`, `githubTokenExpiresAt`, `gitBase`, `commitAuthor`).
 pub fn renewed_git_token(app: &App, id: Id) -> ApiResult<Value> {
     let (row, holder) = app.read(|connection| Ok((load(connection, id)?, holder_of(connection, id)?)))?;
     let Some(holder) = holder.filter(|holder| !holder.interactive) else {
@@ -1385,7 +1386,7 @@ pub fn renewed_git_token(app: &App, id: Id) -> ApiResult<Value> {
     git_access(app, &row, &holder).map(Value::Object)
 }
 
-/// `githubToken` for a run and `gitBase`, where its repository is cloned from. On the
+/// `githubToken` for a run, `gitBase`, where its repository is cloned from, and `commitAuthor`. On the
 /// requester's own runner that is not shared, their own GitHub token (`App::user_token`), so
 /// what the agent pushes is theirs; on any other runner, and for a confined run, a token that
 /// reaches only the run's repository (`App::repository_token`): the requester's token never reaches
@@ -1425,7 +1426,22 @@ fn git_access(app: &App, row: &RunRow, holder: &Holder) -> ApiResult<serde_json:
         Err(error) => tracing::warn!("no git address for run {}: {}", row.run.id, error.message),
     }
 
+    keys.insert("commitAuthor".to_string(), app.read(|connection| commit_author(app, connection, row))?);
+
     Ok(keys)
+}
+
+/// Whose name the run's commits carry: the person who requested it. The address is the one of the
+/// code host account they linked, or else one of this server's that no mail reaches; never the address
+/// of their account here, which the history of a repository would show to everybody who reads it. A
+/// confined run's requester is not named by their GitHub account: it is not that organization's.
+fn commit_author(app: &App, connection: &Connection, row: &RunRow) -> ApiResult<Value> {
+    let person = row.run.requested_by;
+    let name: String = query_one(connection, "SELECT name FROM user WHERE id = ?1", [person], |row| row.get(0))?.unwrap_or_default();
+    let linked = if row.confined { None } else { app.commit_email(connection, person)? };
+    let email = linked.unwrap_or_else(|| format!("{person}@users.noreply.{}", host_of(&app.config.base_url)));
+
+    Ok(json!({ "name": name, "email": email }))
 }
 
 /// Ends a run its runner was just handed and can get nothing to work on with: left claimed it

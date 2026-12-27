@@ -13,7 +13,7 @@ use crate::config::{self, Paths};
 use crate::jobs::JobUser;
 use crate::model::Settings;
 use crate::repos;
-use crate::runs::{RunKind, RUNNER_KINDS};
+use crate::runs::{CommitAuthor, RunKind, RUNNER_KINDS};
 use crate::secrets::{MemoryKeychain, Secret, TOKEN_VARIABLE};
 
 pub const URL_VARIABLE: &str = "TEAM_HUB_URL";
@@ -105,6 +105,8 @@ pub struct Headless {
     pub folders: Folders,
     /// The engines `RUNNER_ENGINES` names; none: every engine it can run (`announcement`).
     pub engines: Option<Vec<String>>,
+    /// Who git on the runner says makes commits, when its keeper set that up (`git::own_author`).
+    pub own_author: Option<CommitAuthor>,
 }
 
 impl Headless {
@@ -339,6 +341,7 @@ impl RunnerEnv {
             git_base: self.git_base.clone(),
             folders: self.folders(),
             engines: self.engines.clone(),
+            own_author: crate::git::own_author(),
         });
 
         Some(options)
