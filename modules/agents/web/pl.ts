@@ -106,6 +106,8 @@ export const polish: Record<string, string> = {
     'Czeka na runnera: może je podjąć dowolna podłączona aplikacja desktopowa albo agent programistyczny pracujący nad tym projektem.',
   'Waiting for one of your runners: the desktop app, or a coding agent connected with your token.':
     'Czeka na jednego z Twoich runnerów: aplikację desktopową albo agenta programistycznego podłączonego Twoim tokenem.',
+  'It names no repository, so a cloud runner takes it only when the project has exactly one connected.':
+    'Zadanie nie podaje repozytorium, więc runner w chmurze podejmie je tylko wtedy, gdy do projektu podłączone jest dokładnie jedno.',
   'It stays queued because the server has no model key yet. An administrator sets one in Settings → AI agents.':
     'Zostaje w kolejce, bo serwer nie ma jeszcze klucza do modelu. Administrator ustawia go w Ustawienia → Agenci AI.',
   'This month’s spending cap for the server’s agent is used up. What the server carries out waits in the queue until next month, or until an administrator raises the cap in Settings → AI agents.':
@@ -157,6 +159,10 @@ export const polish: Record<string, string> = {
   'Extra instructions (optional)': 'Dodatkowe wskazówki (opcjonalnie)',
   'The repository to work in. Empty: the runner chooses.': 'Repozytorium, w którym agent pracuje. Puste: wybiera runner.',
   'The runner chooses': 'Wybiera runner',
+  'Choose the repository: {name} works only in the one a run names.': 'Wybierz repozytorium: runner „{name}” pracuje tylko w tym, które podano w zadaniu.',
+  'Choose the repository, or the run waits for a computer: the runners online now work only in the one a run names.':
+    'Wybierz repozytorium. Bez tego zadanie poczeka na czyjś komputer: dostępne teraz runnery pracują tylko w repozytorium podanym w zadaniu.',
+  'The server cannot take this run now. A runner can, in the repository chosen here.': 'Serwer nie może teraz podjąć tego zadania. Może je podjąć runner, w wybranym tu repozytorium.',
   'Let anyone’s runner take it, not only mine': 'Pozwól podjąć je runnerowi dowolnej osoby, nie tylko mojemu',
   'Runners online for this project': 'Runnery dostępne teraz dla tego projektu',
   'Only other people’s runners are online. Tick the box above to let one of them take it.': 'Dostępne są tylko runnery innych osób. Zaznacz pole powyżej, żeby któryś z nich mógł podjąć zlecenie.',

@@ -18,6 +18,7 @@ import type { AgentRunner } from '@/bindings/AgentRunner.ts';
 import type { PersonalKeyState } from '@/bindings/PersonalKeyState.ts';
 import type { AgentSettings } from '@/bindings/AgentSettings.ts';
 import type { Project } from '@/bindings/Project.ts';
+import type { ProjectRepository } from '@/bindings/ProjectRepository.ts';
 import type { JsonValue } from '@/bindings/serde_json/JsonValue.ts';
 import { hereRunner } from '@/desktop.ts';
 import { Icon } from '@/components/icon.tsx';
@@ -32,7 +33,7 @@ import { useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { activityOfKind, activityProvider } from './activities.ts';
 import { EngineFields, PairReasonNote } from './engine-fields.tsx';
-import { asksEngine, choiceBody, choiceLine, engineLabel, engineLine, engineProvider, enginesText, pairDefaultModel, pairOptions, pickablePairs, retryBody, samePair, seedChoice, showsEngine, skippedPhrase, worksOn } from './engines.ts';
+import { asksEngine, choiceBody, choiceLine, engineLabel, engineLine, engineProvider, enginesText, needsRepository, pairDefaultModel, pairOptions, pickablePairs, retryBody, samePair, seedChoice, showsEngine, skippedPhrase, worksOn } from './engines.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { catalogError, catalogSource, providerLabel, readCatalog, refreshPhrase } from './models.ts';
 import { SettingsMessage } from './settings-link.tsx';
@@ -352,6 +353,7 @@ function QueueNote({ run, settings }: { run: AgentRun; settings: AgentSettings |
     return (
       <p className="muted">
         {run.shared ? t('Waiting for a runner: any connected desktop app or coding agent that works on this project can take it.') : t('Waiting for one of your runners: the desktop app, or a coding agent connected with your token.')}
+        {!run.repo && ` ${t('It names no repository, so a cloud runner takes it only when the project has exactly one connected.')}`}
       </p>
     );
   }
@@ -1277,7 +1279,15 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
   const activity = activityOfKind(preset.kind);
   const asks = settings.data && activity ? activityProvider(settings.data, activity) : undefined;
   const offered = useProviderModels(inCode ? undefined : asks?.provider.id, asks?.provider.apiUrl, asks?.provider.models ?? []);
-  const [repository, setRepository] = useState(repo);
+  // The server's own agent takes a custom run that names no repository; when it cannot now, a runner
+  // may, and a cloud runner needs to know where to work (TEAM-227).
+  const byServer = !inCode && !(preset.kind === 'custom' && settings.data && !(settings.data.serverKinds.includes('custom') && asks?.ready));
+  const connected = useRemote(
+    () => (byServer ? Promise.resolve([] as ProjectRepository[]) : api.get<ProjectRepository[]>(`/api/projects/${encodeURIComponent(projectKey)}/repositories`)),
+    [byServer, projectKey],
+    (event) => event.kind === 'project.repositories',
+  );
+  const [repository, setRepository] = useState(inCode ? repo : '');
   const [shared, setShared] = useState(false);
   // A runner's id when the run is sent to that one; null leaves it to the queue. Inside the
   // desktop app the computer it runs on comes first, when it takes this work.
@@ -1303,6 +1313,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
   const [picked, setPicked] = useState<AgentRunChoice | null>(null);
   const choice = picked ?? seeded.choice;
   const pickedOption = options.find((option) => samePair(option, choice));
+  const homeless = inCode && needsRepository(repository, connected.data?.length, chosen ? [chosen] : usable);
   const blocked = inCode && pickedOption !== undefined && !pickedOption.available;
   const choiceProvider = settings.data?.providers.find((provider) => provider.id === choice.provider);
   const choiceModels = useProviderModels(inCode ? choice.provider : undefined, choiceProvider?.apiUrl, choiceProvider?.models ?? []);
@@ -1314,7 +1325,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
         kind: preset.kind,
         instructions,
         model: inCode ? null : model,
-        repo: inCode ? repository : null,
+        repo: byServer ? null : repository,
         shared: inCode && shared && !chosen,
         onRunner: inCode ? (chosen?.id ?? null) : null,
         ...(inCode ? choiceBody(choice) : {}),
@@ -1331,7 +1342,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
       footer={
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button variant="primary" icon="play" disabled={busy || needsInstructions || blocked} onClick={start}>
+          <Button variant="primary" icon="play" disabled={busy || needsInstructions || blocked || (homeless && !!chosen)} onClick={start}>
             {t('Start')}
           </Button>
         </>
@@ -1347,6 +1358,14 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
             <Field label={t('Repository')} hint={t('The repository to work in. Empty: the runner chooses.')}>
               <ProjectRepositoryPicker projectKey={projectKey} value={repository} onChange={setRepository} emptyLabel={t('The runner chooses')} />
             </Field>
+            {homeless && (
+              <p className="agents-hold">
+                <Icon name="alert" size={14} />
+                {chosen
+                  ? t('Choose the repository: {name} works only in the one a run names.', { name: chosen.name })
+                  : t('Choose the repository, or the run waits for a computer: the runners online now work only in the one a run names.')}
+              </p>
+            )}
             <div className="agents-runner-pick">
               <strong>{t('Where it is carried out')}</strong>
               {!runners.data && !runners.error && <SkeletonRows rows={2} />}
@@ -1423,6 +1442,11 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
           </>
         ) : (
           <>
+            {!byServer && (
+              <Field label={t('Repository')} hint={t('The server cannot take this run now. A runner can, in the repository chosen here.')}>
+                <ProjectRepositoryPicker projectKey={projectKey} value={repository} onChange={setRepository} emptyLabel={t('None')} />
+              </Field>
+            )}
             {asks && (
               <Field label={t('Model')} hint={asks.provider.id === settings.data?.provider ? undefined : t('{provider}, as set for this activity in Settings → AI agents.', { provider: asks.provider.name })}>
                 <ModelPicker

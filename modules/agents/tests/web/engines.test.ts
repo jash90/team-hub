@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import type { AgentRun } from '../../../../web/src/bindings/AgentRun.ts';
 import { serverTranslator } from '../../../../web/src/i18n/server-match.ts';
 import { exact, patterns } from '../../../../web/src/i18n/server.pl.ts';
-import { asksEngine, engineLine, retryBody, showsEngine } from '../../web/engines.ts';
+import { asksEngine, engineLine, needsRepository, retryBody, showsEngine } from '../../web/engines.ts';
 import { polish } from '../../web/pl.ts';
 
 const server = serverTranslator(exact, patterns);
@@ -154,4 +154,24 @@ test('what the server refuses about engines comes out in Polish', () => {
     server.translate("The server carries out a project's run; it takes no engine and no provider"),
     'Run projektu wykonuje serwer; nie przyjmuje silnika ani dostawcy',
   );
+});
+
+test('a run without a repository needs one where only services would take it and the project has not exactly one', () => {
+  const service = { interactive: false };
+  const computer = { interactive: true };
+
+  assert.equal(needsRepository('', 2, [service]), true);
+  assert.equal(needsRepository(' ', 0, [service, service]), true);
+  // The server fills in the only one; a computer has its own clone; a named one is named.
+  assert.equal(needsRepository('', 1, [service]), false);
+  assert.equal(needsRepository('', 2, [service, computer]), false);
+  assert.equal(needsRepository('acme/shop', 2, [service]), false);
+  // Nobody to take it, or the list still loading: nothing to say yet.
+  assert.equal(needsRepository('', 2, []), false);
+  assert.equal(needsRepository('', undefined, [service]), false);
+});
+
+test('what the server says about a run without a repository has its Polish', () => {
+  assert.equal(server.translate("Works in acme/shop, the project's only repository"), 'Pracuje w acme/shop, jedynym repozytorium projektu');
+  assert.match(server.translate('That runner works only in a repository the run names, and this project does not have exactly one connected: choose the repository'), /wybierz repozytorium$/);
 });

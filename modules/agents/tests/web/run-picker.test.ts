@@ -400,7 +400,8 @@ test('the launch form orders the run with the pair picked, holds Start for one t
   assert.ok(dialog.includes('...(inCode ? choiceBody(choice) : {})'));
   // A pair that cannot be picked (no runner offers it, or the key is missing) keeps Start disabled.
   assert.ok(dialog.includes('const blocked = inCode && pickedOption !== undefined && !pickedOption.available;'));
-  assert.ok(dialog.includes('disabled={busy || needsInstructions || blocked}'));
+  // So does a run sent to a runner that would not know where to work (TEAM-227).
+  assert.ok(dialog.includes('disabled={busy || needsInstructions || blocked || (homeless && !!chosen)}'));
   // The options come from the runners, the person's keys and the runner chosen.
   assert.ok(dialog.includes('pairOptions({ pairs, runners: runners.data ?? null, kind: preset.kind, projectKey, userId: user.id, chosen, shared, keys: keys.data })'));
   assert.ok(module.includes('runnerWork: runnerWorkText'));

@@ -490,6 +490,8 @@ export const exact: Record<string, string> = {
   'That runner has not connected to this server': 'Ten runner nie połączył się jeszcze z tym serwerem',
   "That runner is somebody's computer; only its owner sends work to it by name": 'Ten runner to czyjś komputer; pracę może do niego wysłać tylko właściciel',
   'That runner does not take runs of this kind': 'Ten runner nie przyjmuje zadań tego rodzaju',
+  'That runner works only in a repository the run names, and this project does not have exactly one connected: choose the repository':
+    'Ten runner pracuje tylko w repozytorium podanym w zadaniu, a do tego projektu nie jest podłączone dokładnie jedno: wybierz repozytorium',
   'That runner does not work for this project': 'Ten runner nie pracuje dla tego projektu',
   "That runner is from an older desktop app or runner: it cannot find a branch's suites. Update it, or leave the job to any runner that fits":
     'Ten runner to starsza aplikacja desktopowa albo runner: nie umie znaleźć zestawów testów na gałęzi. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
@@ -1416,6 +1418,7 @@ export const patterns: Record<string, string> = {
   // ---- AI agents: what a run reports ----
   'Taken by {name}': 'Podjęte przez: {t:name}',
   'Sent to {name}': 'Wysłane do: {name}',
+  "Works in {repo}, the project's only repository": 'Pracuje w {repo}, jedynym repozytorium projektu',
   'Asking {model}': 'Pytam model {model}',
   'Asking {model} again (step {step})': 'Pytam model {model} ponownie (krok {step})',
   "{provider} has no key any more, so the organization's default model is used": 'Dostawca {provider} nie ma już klucza, więc używam domyślnego modelu organizacji',

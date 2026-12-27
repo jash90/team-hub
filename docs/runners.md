@@ -31,8 +31,12 @@ of the organization and a member.
 - An organization on somebody else's instance therefore runs a container of its own with
   `RUNNER_SHARED=0`. That one never sees a personal key, but its queue is not everybody's: a run of
   somebody else has to name it or be marked as shared.
-- A service only works on a run that names its repository. What it clones with is under
-  "Git access per runner kind" below.
+- A service only works on a run that names its repository (TEAM-227). One that names none gets the project's
+  repository when exactly one is connected, as the service takes it or as it is sent there by name. With none
+  or several connected the service is not given it, and sending it there by name is refused: it waits for
+  somebody's computer, which finds the clone by the project. So does a custom run the server's own agent can
+  carry out: that one is left to the server. What a service clones with is under "Git access per runner kind"
+  below.
 - What runs on a runner is not in the organization's monthly cap (Settings → AI agents): the key in
   a container needs a limit set at Anthropic. An exploration on the organization's own model is
   (below).
@@ -318,8 +322,7 @@ name, email } }` (`commitAuthor` with agent runs only):
 
 When none can be given, the claim answers 409 and the run or job ends as failed with the
 reason: no App installation reaches the repository (connect it through the App), the owner's
-GitHub account is not linked (link it in Settings → Profile), or an agent run names no
-repository and is not the owner's own. Nothing falls back to a key of the runner's own.
+GitHub account is not linked (link it in Settings → Profile). Nothing falls back to a key of the runner's own.
 `gitBase` is where the work's repository is cloned from as `<gitBase>/owner/name.git`: the
 GitHub address the instance's app was made on; without it the runner uses its own
 `RUNNER_GIT_BASE`. The runner gives the token to that address alone, for that run's or job's

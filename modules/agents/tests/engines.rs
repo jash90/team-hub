@@ -464,8 +464,8 @@ async fn a_shared_runner_takes_every_pair_it_announces_for_a_requester_with_that
     shared["interactive"] = json!(false);
     shared["shared"] = json!(true);
     world.beat(&world.token, shared).await;
-    // What `claim` hands the runner, before the route asks for what it works with (these runs
-    // name no repository, so the route would end them for want of git access).
+    // What `claim` hands the runner, before the route asks for what it works with (nothing here
+    // gives git access, so the route would end these runs for want of it).
     let take = || {
         let wanted = runs::Claim { runner_id: "cloud".into(), kinds: vec![AgentRunKind::Implement], projects: None, run_id: None };
 
@@ -480,8 +480,8 @@ async fn a_shared_runner_takes_every_pair_it_announces_for_a_requester_with_that
     );
 
     // Only an Anthropic key is stored: the Codex and OpenRouter runs wait, served but not taken.
-    let codex = world.start("WEB-1", json!({ "kind": "implement", "engine": "codex", "shared": true })).await;
-    let openrouter = world.start("WEB-2", json!({ "kind": "implement", "provider": "openrouter", "shared": true })).await;
+    let codex = world.start("WEB-1", json!({ "kind": "implement", "repo": "acme/shop", "engine": "codex", "shared": true })).await;
+    let openrouter = world.start("WEB-2", json!({ "kind": "implement", "repo": "acme/shop", "provider": "openrouter", "shared": true })).await;
     assert_eq!((&codex["engineUnserved"], &openrouter["engineUnserved"]), (&json!(false), &json!(false)));
     assert_eq!(take(), None);
     assert_eq!(
@@ -525,7 +525,7 @@ async fn a_run_on_the_persons_own_codex_sign_in_goes_only_to_their_own_desktop_a
     assert_eq!(engines_of("cloud"), json!([{ "engine": "claude-code", "providers": ["anthropic"] }, { "engine": "codex", "providers": ["openai"] }]));
 
     // Even a run that lets anyone's runner take it waits for its requester's own desktop app.
-    let run = world.start("WEB-1", json!({ "kind": "implement", "engine": "codex-login", "shared": true })).await;
+    let run = world.start("WEB-1", json!({ "kind": "implement", "repo": "acme/shop", "engine": "codex-login", "shared": true })).await;
     assert_eq!((&run["engine"], &run["provider"], &run["engineUnserved"]), (&json!("codex-login"), &json!("openai"), &json!(false)), "{run}");
     assert_eq!(world.claim(&piotr, "piotr-desk").await, Value::Null, "somebody else's computer would run it on their own sign-in");
     assert_eq!(world.claim(&world.token, "admin-service").await, Value::Null);
