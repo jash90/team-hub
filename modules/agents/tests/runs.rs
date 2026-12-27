@@ -1937,7 +1937,8 @@ async fn the_teams_runner_takes_anyones_run_and_works_on_it_with_the_requesters_
             "modelKey": { "provider": "anthropic", "apiKey": "sk-ant-piotr-0001" },
             "githubToken": "ghs_acme/shop",
             "githubTokenExpiresAt": "2030-01-01T01:00:00Z",
-            "gitBase": "https://github.example"
+            "gitBase": "https://github.example",
+            "commitAuthor": { "name": "Piotr Member", "email": "2@users.noreply.localhost" }
         })
     );
 
@@ -1969,7 +1970,10 @@ async fn the_teams_runner_is_handed_the_requesters_key_for_the_runs_provider_and
     store_key(&world, &piotr, "openai_api_key", "sk-openai-piotr-0002");
     store_key(&world, &piotr, "zai_api_key", "zai-piotr-0003");
     let start = |body: Value| world.send(&piotr_token, Method::POST, "/issues/WEB-1/runs", Some(body));
-    let git = json!({ "githubToken": "ghs_acme/shop", "githubTokenExpiresAt": "2030-01-01T01:00:00Z", "gitBase": "https://github.example" });
+    let git = json!({
+        "githubToken": "ghs_acme/shop", "githubTokenExpiresAt": "2030-01-01T01:00:00Z", "gitBase": "https://github.example",
+        "commitAuthor": { "name": "Piotr Member", "email": "2@users.noreply.localhost" }
+    });
     let with_git = |mut keys: Value| {
         keys.as_object_mut().unwrap().extend(git.as_object().unwrap().clone());
         keys
@@ -2123,7 +2127,10 @@ async fn a_service_of_ones_own_works_on_github_as_its_owner_and_on_anybody_elses
     let admin_token = format!("ghu_{}", world.admin.id);
     assert_eq!(
         taken["credentials"],
-        json!({ "githubToken": admin_token, "githubTokenExpiresAt": "2030-01-01T08:00:00Z", "gitBase": "https://github.example" })
+        json!({
+            "githubToken": admin_token, "githubTokenExpiresAt": "2030-01-01T08:00:00Z", "gitBase": "https://github.example",
+            "commitAuthor": { "name": "Bartek Admin", "email": "1@users.noreply.localhost" }
+        })
     );
     let (status, renewed) = renew(&world.token, own_id).await;
     assert_eq!((status, &renewed["githubToken"]), (StatusCode::OK, &json!(admin_token)), "{renewed}");
