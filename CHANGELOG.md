@@ -104,7 +104,8 @@ is told from a server built from source in the middle of December 2026.
 - **Agents' commits carry the name of whoever asked for them.** On a runner in a container without a sandbox an
   agent could not commit at all, so an approved push had nothing to send; with a sandbox it signed commits with a
   name of its own making. The address is the noreply one of the person's linked GitHub account, never the one they
-  sign in here with. Update the server and the runner both.
+  sign in here with. Update the server and the runner both. Claude Code no longer adds a
+  `Co-Authored-By` line of its own.
   [Whose the commits are](https://github.com/jash90/team-hub/blob/main/docs/runners.md).
 - **Credentials for shared runners.** On the Runners page an organization's owner makes a credential that
   signs a shared runner in to that organization alone, in nobody's name and without anybody's API token. The

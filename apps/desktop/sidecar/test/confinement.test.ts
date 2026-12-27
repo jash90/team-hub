@@ -147,7 +147,7 @@ type StreamEvent = { type: string; [field: string]: unknown };
  * the model that makes the given tool calls one after another. Returns what each call got
  * back and everything the agent process sent to the "model".
  */
-const withScriptedModel = async (calls: Call[], prompt: string) => {
+const withScriptedModel = async (calls: Call[], prompt: string, over: Partial<Start> = {}) => {
   const requests: string[] = [];
   let step = 0;
   const events = (content: StreamEvent[], stop: string): StreamEvent[] => [
@@ -218,7 +218,7 @@ const withScriptedModel = async (calls: Call[], prompt: string) => {
       said.push(message.event);
     }
   });
-  child.stdin.write(`${JSON.stringify(start({ prompt }))}\n`);
+  child.stdin.write(`${JSON.stringify(start({ prompt, ...over }))}\n`);
 
   const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
 
@@ -293,4 +293,13 @@ test('the real helper and SDK refuse a scripted agent every file outside its wor
   // Nothing was written outside it.
   assert.ok(!existsSync(join(data, 'state/planted.txt')) && !existsSync(join(data, 'repos/other/site/planted.txt')));
   assert.equal(readFileSync(state, 'utf8'), 'RUNNER-STATE-CONTENT');
+});
+
+test('the real Claude Code does not tell its agent to put its own name on a commit or a pull request', { timeout: 150_000 }, async () => {
+  const { sent, said } = await withScriptedModel([], 'Issue WEB-1: Login', { allowed_tools: [...allowed, 'Bash'] });
+
+  assert.equal(said.at(-1)?.kind, 'result', 'the turn ran to its end');
+  // How to commit is still explained with the shell; only the signature is gone.
+  assert.match(sent, /git commit/);
+  assert.doesNotMatch(sent, /Co-Authored-By|noreply@anthropic\.com|Generated with/i);
 });
