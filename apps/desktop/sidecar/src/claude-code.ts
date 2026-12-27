@@ -106,6 +106,9 @@ export const optionsFor = (start: Start, turn: Pick<Turn, 'callCore' | 'signal'>
     // The person's own Claude Code settings bring their hooks, plugins and MCP servers, and a
     // repository's settings can bring hooks of its own; a thread gets none of them.
     settingSources: [],
+    // Commits and pull requests are the requester's (docs/runners.md): without this Claude Code
+    // tells its agent to end each with a line naming Claude (TEAM-229).
+    settings: { attribution: { commit: '', pr: '', sessionUrl: false } },
     strictMcpConfig: true,
     mcpServers: { [HUB_SERVER]: hubServer(start.hub_tools, turn.callCore, start.commit_tool) },
   };

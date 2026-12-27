@@ -355,6 +355,10 @@ A helper for any engine must:
 12. **End when told**: on `stop` and when standard input closes, end the engine and every process
     it started, promptly, and send no `result` or `error`.
 13. **Report usage** in `result` when the engine knows it, null when it does not.
+14. **Sign nothing in the engine's name.** Commits and pull requests are the requester's: switch off
+    the lines an engine tells its agent to add to them (`attribution` in Claude Code's settings).
+    Codex adds none with an API key; on somebody's ChatGPT sign-in (`codex-login`) it follows the
+    attribution setting of their ChatGPT account.
 
 ## Tools and rules
 
