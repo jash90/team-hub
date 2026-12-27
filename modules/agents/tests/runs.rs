@@ -24,7 +24,8 @@ use hub_app::services::search::search;
 use hub_app::services::sprints::{create_sprint, SprintInput};
 use hub_app::services::users::{create_token, create_token_let_in, create_user, update_user, NewUser, UserPatch};
 use hub_app::{
-    Actor, ApiError, ApiResult, App, AuthUser, Config, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, RepositoryToken, RunRequester, Tx, UserToken,
+    Actor, ApiError, ApiResult, App, AuthUser, Config, IssueDraft, IssueTicket, KeySource, Module, ModuleMeta, ProjectRepository, RepositoryToken,
+    RunRequester, Tx, UserToken,
 };
 use hub_core::schedule::TaskSlot;
 use hub_core::{Id, IssuePatch, NewIssue, ProjectRole, Role};
@@ -354,6 +355,8 @@ struct Remote {
 #[derive(Default)]
 struct CodeHost {
     unlinked: Mutex<Vec<Id>>,
+    /// The repositories connected to every project.
+    connected: Mutex<Vec<&'static str>>,
 }
 
 impl Module for CodeHost {
@@ -377,6 +380,12 @@ impl Module for CodeHost {
 
     fn git_base(&self, _app: &App, _project_id: Id) -> Option<ApiResult<String>> {
         Some(Ok("https://github.example".to_string()))
+    }
+
+    fn project_repositories(&self, _connection: &Connection, _project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
+        let named = |name: &&str| ProjectRepository { full_name: name.to_string(), default_branch: "main".to_string(), git_base: None };
+
+        Ok(self.connected.lock().unwrap().iter().map(named).collect())
     }
 }
 
@@ -1689,7 +1698,7 @@ async fn a_runner_with_nobody_at_it_has_its_pushes_decided_on_the_web_from_the_c
     let runner = world.get("/runners").await.as_array().unwrap().iter().find(|runner| runner["id"] == "cloud").cloned().unwrap();
     assert_eq!(runner["interactive"], false);
 
-    let run = world.post("/issues/WEB-1/runs", json!({ "kind": "implement", "runnerId": "cloud" })).await;
+    let run = world.post("/issues/WEB-1/runs", json!({ "kind": "implement", "runnerId": "cloud", "repo": "acme/shop" })).await;
     let id = run["id"].as_i64().unwrap();
     assert_eq!((&run["runnerInteractive"], &run["hasChanges"]), (&json!(false), &json!(false)));
 
@@ -1824,7 +1833,7 @@ async fn a_run_sent_to_one_runner_by_name_waits_for_it_and_a_computer_takes_such
     assert_eq!(world.count("SELECT count(*) FROM agent_run"), 0, "a refused run is not left behind");
 
     // A run nobody was named for: the computer that takes only named work is not offered it.
-    let loose = world.post("/issues/WEB-2/runs", json!({ "kind": "implement" })).await;
+    let loose = world.post("/issues/WEB-2/runs", json!({ "kind": "implement", "repo": "acme/shop" })).await;
     assert_eq!((&loose["onRunner"], &loose["onRunnerName"]), (&Value::Null, &Value::Null));
     assert_eq!(claim(&world, &world.token, "laptop", json!(["implement"])).await, Value::Null);
 
@@ -1849,7 +1858,7 @@ async fn a_run_sent_to_one_runner_by_name_waits_for_it_and_a_computer_takes_such
 
     // A service takes named work from anyone who may start it, shared or not; and what is
     // sent to it comes before the older run in the queue.
-    let older = world.post("/issues/WEB-2/runs", json!({ "kind": "implement" })).await;
+    let older = world.post("/issues/WEB-2/runs", json!({ "kind": "implement", "repo": "acme/shop" })).await;
     let (status, theirs) = start(&other_token, json!({ "kind": "implement", "onRunner": "cloud", "repo": "acme/shop" })).await;
     assert_eq!((status, &theirs["shared"]), (StatusCode::OK, &json!(false)), "{theirs}");
     assert_eq!(
@@ -1875,6 +1884,87 @@ fn store_key(world: &World, user: &AuthUser, name: &str, value: &str) {
 
     assert!(app.db.write(|tx| personal_keys::set(&app, tx, user, name, value)).is_err(), "not with an API token");
     app.db.write(|tx| personal_keys::set(&app, tx, &in_the_browser, name, value)).expect("the key is stored");
+}
+
+/// TEAM-227: a runner nobody sits at works only in the repository a run names.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_without_a_repository_gets_the_projects_only_one_on_a_service_or_waits_for_a_computer() {
+    let host = Arc::new(CodeHost::default());
+    let world = world_with(vec![host.clone()]);
+    let beat = |runner: &str, shared: bool, interactive: bool| json!({ "runnerId": runner, "name": runner, "kinds": ["implement", "custom"], "version": "1", "interactive": interactive, "shared": shared });
+    let connect = |repositories: &[&'static str]| *host.connected.lock().unwrap() = repositories.to_vec();
+    let kinds = || json!(["implement", "custom"]);
+
+    store_key(&world, &world.admin, "anthropic_api_key", "sk-ant-admin-9999");
+    world.post("/runners/heartbeat", beat("cloud-1", true, false)).await;
+    world.post("/runners/heartbeat", beat("box-1", false, false)).await;
+    world.post("/runners/heartbeat", beat("desk-1", false, true)).await;
+
+    // None or several connected: which one is meant cannot be told. No service is given the run,
+    // neither the team's nor the person's own; their computer, which has the clone, is.
+    for repositories in [&[][..], &["acme/shop", "acme/api"][..]] {
+        connect(repositories);
+
+        let id = world.start("WEB-1", "implement", "").await;
+
+        for service in ["cloud-1", "box-1"] {
+            assert_eq!(claim(&world, &world.token, service, kinds()).await, Value::Null, "{service} with {repositories:?}");
+
+            // Sent to it by name, the run would wait for ever.
+            let (status, refused) = world.send(&world.token, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "implement", "onRunner": service }))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+            assert!(refused["error"]["message"].as_str().unwrap().contains("choose the repository"), "{refused}");
+        }
+
+        assert_eq!(world.run(id).await["run"]["state"], "queued");
+        let taken = claim(&world, &world.token, "desk-1", kinds()).await;
+        assert_eq!((&taken["run"]["id"], &taken["run"]["repo"]), (&json!(id), &Value::Null));
+    }
+
+    // One it is given does not wait behind one it is not.
+    connect(&["acme/shop", "acme/api"]);
+    let nameless = world.start("WEB-1", "implement", "").await;
+    let named = world.post("/issues/WEB-1/runs", json!({ "kind": "implement", "repo": "acme/shop" })).await;
+    assert_eq!(claim(&world, &world.token, "cloud-1", kinds()).await["run"]["id"], named["id"]);
+
+    // Exactly one connected: that is the one, and the run says so.
+    connect(&["acme/shop"]);
+    let taken = claim(&world, &world.token, "cloud-1", kinds()).await;
+    assert_eq!((&taken["run"]["id"], &taken["run"]["repo"]), (&json!(nameless), &json!("acme/shop")));
+    assert_eq!(taken["credentials"]["githubToken"], "ghs_acme/shop");
+    assert!(texts(&taken["events"]).contains(&"Works in acme/shop, the project's only repository"), "{taken}");
+
+    // The same when it is sent to a service by name, from the start.
+    let sent = world.post("/issues/WEB-1/runs", json!({ "kind": "implement", "onRunner": "box-1" })).await;
+    assert_eq!(sent["repo"], "acme/shop");
+    assert_eq!(claim(&world, &world.token, "box-1", kinds()).await["run"]["id"], sent["id"]);
+
+    // And for one that starts a run for itself.
+    let own = world.post("/issues/WEB-1/runs", json!({ "kind": "implement", "runnerId": "box-1" })).await;
+    assert_eq!((&own["state"], &own["repo"]), (&json!("claimed"), &json!("acme/shop")));
+}
+
+/// TEAM-227: a custom run without a repository is the server's own agent's while it can take it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_custom_run_the_server_can_take_is_left_to_it_and_goes_to_a_service_when_it_cannot() {
+    let host = Arc::new(CodeHost::default());
+    let world = world_with(vec![host.clone()]);
+
+    *host.connected.lock().unwrap() = vec!["acme/shop"];
+    store_key(&world, &world.admin, "anthropic_api_key", "sk-ant-admin-9999");
+    world
+        .post("/runners/heartbeat", json!({ "runnerId": "cloud-1", "name": "Cloud", "kinds": ["implement", "custom"], "version": "1", "interactive": false, "shared": true }))
+        .await;
+    let id = world.start("WEB-1", "custom", "What is this about?").await;
+
+    // The server has a key for it: the runner, which asks more often, does not get there first.
+    world.ok(Method::PUT, "/settings", Some(json!({ "apiKey": "sk-ant-server-0001" }))).await;
+    assert_eq!(claim(&world, &world.token, "cloud-1", json!(["implement", "custom"])).await, Value::Null);
+
+    // Switched off for custom runs: the runner carries it out in the project's repository.
+    world.ok(Method::PUT, "/settings", Some(json!({ "serverKinds": ["refine"] }))).await;
+    let taken = claim(&world, &world.token, "cloud-1", json!(["implement", "custom"])).await;
+    assert_eq!((&taken["run"]["id"], &taken["run"]["repo"]), (&json!(id), &json!("acme/shop")));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1910,19 +2000,13 @@ async fn the_teams_runner_takes_anyones_run_and_works_on_it_with_the_requesters_
     let (_, loose) = start(json!({ "kind": "implement" })).await;
     assert_eq!(claim(&world, &world.token, "cloud-1", json!(["implement"])).await, Value::Null);
 
-    // With it the run that was not shared and not the administrator's is taken; but it names
-    // no repository, so the runner can be given nothing for git: the run ends with the reason
-    // and does not come back to the runner on its next claim.
+    // With it the run would be taken, although it was not shared and is not the administrator's; but
+    // it names no repository, the only thing the runner works in, and the project has none connected:
+    // it waits for somebody's computer (TEAM-227).
     store_key(&world, &piotr, "anthropic_api_key", "sk-ant-piotr-0001");
     store_key(&world, &world.admin, "anthropic_api_key", "sk-ant-admin-9999");
-    let (status, refused) =
-        world.send(&world.token, Method::POST, "/runs/claim", Some(json!({ "runnerId": "cloud-1", "kinds": ["implement"] }))).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert!(refused["error"]["message"].as_str().unwrap().contains("names no repository"), "{refused}");
-    let ended = world.run(loose["id"].as_i64().unwrap()).await;
-    assert_eq!(ended["run"]["state"], "failed");
-    assert!(texts(&ended["events"]).iter().any(|text| text.contains("names no repository")), "{ended}");
     assert_eq!(claim(&world, &world.token, "cloud-1", json!(["implement"])).await, Value::Null);
+    assert_eq!(world.run(loose["id"].as_i64().unwrap()).await["run"]["state"], "queued");
 
     // With a repository: Piotr's model key and, for git, a token of the App for that repository
     // alone, never Piotr's own GitHub token nor the administrator's.
@@ -2120,7 +2204,7 @@ async fn a_service_of_ones_own_works_on_github_as_its_owner_and_on_anybody_elses
 
     // The owner's own run: their own GitHub token, so what the agent pushes is theirs; no model
     // key, the runner has its own.
-    let own = world.post("/issues/WEB-1/runs", json!({ "kind": "implement" })).await;
+    let own = world.post("/issues/WEB-1/runs", json!({ "kind": "implement", "repo": "acme/shop" })).await;
     let own_id = own["id"].as_i64().unwrap();
     let taken = claim(&world, &world.token, "box", json!(["implement"])).await;
     assert_eq!(taken["run"]["id"], own["id"]);
@@ -2161,8 +2245,10 @@ async fn a_service_of_ones_own_works_on_github_as_its_owner_and_on_anybody_elses
     assert_eq!(world.app.run_requester(&world.admin, theirs_id, web2).unwrap(), None, "somebody else's run");
     assert_eq!(world.app.run_requester(&piotr, theirs_id, web2).unwrap(), None, "not the holder");
 
-    // Piotr's run with no repository: nothing for git on somebody else's runner. It ends.
-    let (_, bare) = world.send(&piotr_token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "implement", "onRunner": "box" }))).await;
+    // Piotr's run with a repository the App does not reach: nothing for git on somebody else's runner.
+    // It ends.
+    let (_, bare) =
+        world.send(&piotr_token, Method::POST, "/issues/WEB-2/runs", Some(json!({ "kind": "implement", "onRunner": "box", "repo": "acme/api" }))).await;
     let (status, refused) = world.send(&world.token, Method::POST, "/runs/claim", Some(json!({ "runnerId": "box", "kinds": ["implement"] }))).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(world.run(bare["id"].as_i64().unwrap()).await["run"]["state"], "failed");
@@ -2170,7 +2256,7 @@ async fn a_service_of_ones_own_works_on_github_as_its_owner_and_on_anybody_elses
     // The owner without a linked GitHub account: the run ends, saying what to do, and the
     // runner's queue goes on.
     host.unlinked.lock().unwrap().push(world.admin.id);
-    let unlinked = world.post("/issues/WEB-1/runs", json!({ "kind": "implement" })).await;
+    let unlinked = world.post("/issues/WEB-1/runs", json!({ "kind": "implement", "repo": "acme/shop" })).await;
     let (status, refused) = world.send(&world.token, Method::POST, "/runs/claim", Some(json!({ "runnerId": "box", "kinds": ["implement"] }))).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert!(refused["error"]["message"].as_str().unwrap().contains("Settings → Profile"), "{refused}");

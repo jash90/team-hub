@@ -155,6 +155,15 @@ export function worksOn(runner: Pick<AgentRunner, 'kinds' | 'projects'>, kind: A
   return runner.kinds.includes(kind) && (runner.projects === null || runner.projects.some((key) => key.trim().toUpperCase() === projectKey.toUpperCase()));
 }
 
+/**
+ * Whether a run started without a repository could not go on (TEAM-227). A runner nobody sits at works
+ * only in the repository a run names, and the server fills it in only when the project has exactly one
+ * connected. `takers`: the runner the run is sent to, or those that may take it now.
+ */
+export function needsRepository(repository: string, connected: number | undefined, takers: Pick<AgentRunner, 'interactive'>[]): boolean {
+  return !repository.trim() && connected !== undefined && connected !== 1 && takers.length > 0 && takers.every((runner) => !runner.interactive);
+}
+
 type PairInput = {
   pairs: { engine: AgentEngine; provider: AgentProvider }[];
   /** Null while they load: then nothing is held back. */
