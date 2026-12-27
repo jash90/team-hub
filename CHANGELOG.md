@@ -106,6 +106,8 @@ is told from a server built from source in the middle of December 2026.
   name of its own making. The address is the noreply one of the person's linked GitHub account, never the one they
   sign in here with. Update the server and the runner both.
   [Whose the commits are](https://github.com/jash90/team-hub/blob/main/docs/runners.md).
+- **An agent answered at once goes on.** Answering an agent's question within a second or two could end its
+  run as failed while the agent worked on. Update the runner, and the desktop app.
 - **Credentials for shared runners.** On the Runners page an organization's owner makes a credential that
   signs a shared runner in to that organization alone, in nobody's name and without anybody's API token. The
   administrator of the instance decides whether it takes agent runs as well as test jobs. Runners that sign in

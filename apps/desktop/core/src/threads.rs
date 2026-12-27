@@ -811,11 +811,11 @@ impl Inner {
                 let _ = tokio::time::timeout(Duration::from_millis(500), complaining).await;
             }
 
-            inner.running().remove(&thread_id);
-
             let complaint = complaints.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().cloned().collect::<Vec<_>>().join("\n");
 
+            // Before the thread may start again (`may_start`): its state is still the one this turn left.
             inner.on_exit(thread_id, stopping.load(Ordering::SeqCst), status.and_then(|status| status.code()), &complaint);
+            inner.running().remove(&thread_id);
 
             let _ = exited_tx.send(true);
 
@@ -920,7 +920,12 @@ impl Inner {
 
     fn on_exit(&self, thread_id: i64, stopped: bool, code: Option<i32>, complaint: &str) {
         if stopped {
-            if self.store.move_thread(thread_id, &[ThreadState::Running, ThreadState::Queued], ThreadState::Stopped).unwrap_or(false) {
+            // Waiting too: stopped after the agent asked and before its helper was gone.
+            if self
+                .store
+                .move_thread(thread_id, &[ThreadState::Running, ThreadState::Queued, ThreadState::Waiting], ThreadState::Stopped)
+                .unwrap_or(false)
+            {
                 self.say(thread_id, EventKind::Status, STOPPED, Value::Null);
             }
 
@@ -956,14 +961,20 @@ impl Inner {
         Box::pin(async move { inner.pump_now().await })
     }
 
-    /// A turn on the person's Codex sign-in waits while another turn holds a copy of it, also one
-    /// of the same thread whose helper is still ending: a renewal in one would spend the refresh
-    /// token the other holds (TEAM-100). The turn that gives its copy back starts the queue again.
     fn helpers(&self) -> Helpers {
         self.helpers.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
+    /// A thread waits while the helper of its last turn is still ending: a person may answer the
+    /// moment the agent has asked, and the end of that helper would be taken for the end of the new
+    /// turn (TEAM-226). A turn on the person's Codex sign-in waits while another turn holds a copy of
+    /// it, also one of the same thread: a renewal in one would spend the refresh token the other holds
+    /// (TEAM-100). The turn that ends, and gives its copy back, starts the queue again.
     fn may_start(&self, thread_id: i64) -> bool {
+        if self.running().contains_key(&thread_id) {
+            return false;
+        }
+
         // A thread left by the runner's last start waits for the helper being fetched (TEAM-222).
         if self.store.thread_private(thread_id).is_ok_and(|private| self.helpers().is_coming(private.engine.as_deref())) {
             return false;
