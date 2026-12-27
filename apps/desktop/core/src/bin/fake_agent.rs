@@ -4,7 +4,8 @@
 //! asks, crashes or hangs, depending on a marker in the prompt:
 //!
 //! `[fake:question]` asks and ends its turn, then works when resumed (`[fake:full]`: then
-//! implements and proposes) · `[fake:crash]` dies ·
+//! implements and proposes; `[fake:ends-late]`: its process stays after the question, and
+//! resumed it works until stopped) · `[fake:crash]` dies ·
 //! `[fake:hang]` ignores `stop` · `[fake:slow]` works until stopped · `[fake:detach]` leaves a
 //! program running in a session of its own and ends its turn (`[fake:detach-and-wait]`: then
 //! works until stopped) · `[fake:fail]` reports a
@@ -198,6 +199,11 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
 
     if resumed {
         say(&format!("Continuing. You said: {}", start.prompt.lines().last().unwrap_or_default()));
+
+        if kind == "ends-late" && agent.stopped_within(Duration::from_secs(120)) {
+            return None;
+        }
+
         write(cwd, &format!("agent-notes/{key}-follow-up.md"), &format!("# Follow-up for {key}\n\n{}\n", start.prompt));
         commit(cwd, &format!("{key}: follow up on the answer"));
         result(true, "Followed up on what you said and committed the change.");
@@ -279,9 +285,14 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
 
             result(false, &format!("You've hit your usage limit. Upgrade to Pro (https://openai.com/chatgpt/pricing) or try again at {}.", at.format(&format!("%b %-d{suffix}, %Y %-I:%M %p"))));
         }
-        "question" | "full" => {
+        "question" | "full" | "ends-late" => {
             agent.ask(protocol::ASK_QUESTION, json!({ "question": "Should the limit be 10 or 20 attempts?" }))?.ok();
             result(true, "I need one decision before I can continue: the limit.");
+
+            // The turn is over and its process is not, as with Claude Code for a second or two.
+            if kind == "ends-late" {
+                std::thread::sleep(Duration::from_secs(120));
+            }
         }
         "write-tool" => {
             let refused = agent.ask("read:add_comment", json!({ "key": key, "body": "Posted without asking" }))?;
