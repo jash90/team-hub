@@ -525,7 +525,7 @@ async fn a_run_on_the_persons_own_codex_sign_in_goes_only_to_their_own_desktop_a
     assert_eq!(engines_of("cloud"), json!([{ "engine": "claude-code", "providers": ["anthropic"] }, { "engine": "codex", "providers": ["openai"] }]));
 
     // Even a run that lets anyone's runner take it waits for its requester's own desktop app.
-    let run = world.start("WEB-1", json!({ "kind": "implement", "engine": "codex-login", "shared": true })).await;
+    let run = world.start("WEB-1", json!({ "kind": "implement", "repo": "acme/shop", "engine": "codex-login", "shared": true })).await;
     assert_eq!((&run["engine"], &run["provider"], &run["engineUnserved"]), (&json!("codex-login"), &json!("openai"), &json!(false)), "{run}");
     assert_eq!(world.claim(&piotr, "piotr-desk").await, Value::Null, "somebody else's computer would run it on their own sign-in");
     assert_eq!(world.claim(&world.token, "admin-service").await, Value::Null);

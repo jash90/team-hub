@@ -1838,7 +1838,7 @@ async fn a_run_sent_to_one_runner_by_name_waits_for_it_and_a_computer_takes_such
     assert_eq!(claim(&world, &world.token, "laptop", json!(["implement"])).await, Value::Null);
 
     // Sent to the computer: it waits for it, and the other runner of the same person passes it by.
-    let (status, here) = start(&world.token, json!({ "kind": "implement", "onRunner": "laptop" })).await;
+    let (status, here) = start(&world.token, json!({ "kind": "implement", "onRunner": "laptop", "repo": "acme/shop" })).await;
     assert_eq!(status, StatusCode::OK, "{here}");
     assert_eq!(
         (&here["state"], &here["onRunner"], &here["onRunnerName"], &here["runnerId"]),
@@ -1997,18 +1997,16 @@ async fn the_teams_runner_takes_anyones_run_and_works_on_it_with_the_requesters_
     let (status, refused) = start(json!({ "kind": "implement", "onRunner": "cloud-1" })).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert!(refused["error"]["message"].as_str().unwrap().contains("Settings → My keys"), "{refused}");
-    let (_, loose) = start(json!({ "kind": "implement" })).await;
+    let (_, loose) = start(json!({ "kind": "implement", "repo": "acme/shop" })).await;
     assert_eq!(claim(&world, &world.token, "cloud-1", json!(["implement"])).await, Value::Null);
 
-    // With it the run would be taken, although it was not shared and is not the administrator's; but
-    // it names no repository, the only thing the runner works in, and the project has none connected:
-    // it waits for somebody's computer (TEAM-227).
+    // With it the run is taken, although it was not shared and is not the administrator's.
     store_key(&world, &piotr, "anthropic_api_key", "sk-ant-piotr-0001");
     store_key(&world, &world.admin, "anthropic_api_key", "sk-ant-admin-9999");
+    assert_eq!(claim(&world, &world.token, "cloud-1", json!(["implement"])).await["run"]["id"], loose["id"]);
     assert_eq!(claim(&world, &world.token, "cloud-1", json!(["implement"])).await, Value::Null);
-    assert_eq!(world.run(loose["id"].as_i64().unwrap()).await["run"]["state"], "queued");
 
-    // With a repository: Piotr's model key and, for git, a token of the App for that repository
+    // What it is given: Piotr's model key and, for git, a token of the App for the run's repository
     // alone, never Piotr's own GitHub token nor the administrator's.
     let (status, named) = start(json!({ "kind": "implement", "onRunner": "cloud-1", "repo": "acme/shop" })).await;
     assert_eq!(status, StatusCode::OK, "{named}");
