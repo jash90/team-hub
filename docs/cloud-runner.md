@@ -38,6 +38,7 @@ sets. `apps/runner/README.md` points here.
 | `RUNNER_TEST_JOBS` | `0` to take no test jobs | |
 | `RUNNER_ALLOW_SHELL` | `1` lets agent threads use a shell where no OS sandbox is available. Off by default: see Safety | |
 | `RUNNER_DATA_DIR` | Clones, working trees, browsers, state; default `/data` (mount a volume) | `/data` |
+| `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` | Whom every commit made here is by, author and committer, when it is not to be whoever asked for the run (`docs/runners.md` → Whose the commits are). Both or neither | |
 | `RUNNER_JOB_USER` | The user test jobs run as when the runner is root; default `job`. Root without such a user runs no jobs | `job` |
 | `TEAM_HUB_FFMPEG` | The ffmpeg that compresses recordings before they are sent (Recordings, below); default `ffmpeg` on the `PATH` | |
 | `RUNNER_GIT_BASE` | Where `owner/name` is cloned from when the server says no address with the work; default `https://github.com` | |
@@ -218,6 +219,9 @@ it was working on then fails with "the runner restarted and no longer holds your
 is started again by its requester: the requester's model key cannot be asked for again. A
 runner of somebody's own continues its threads after a restart, in the same session, and
 asks the server for a new git token for each run it still holds.
+
+Commits carry the name of whoever asked for the run (`docs/runners.md` → Whose the commits are). To have a
+runner sign them all with one name instead, a bot's say, give it `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`.
 
 ## What leaves the machine
 

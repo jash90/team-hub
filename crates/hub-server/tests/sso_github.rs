@@ -127,6 +127,22 @@ async fn a_confined_runs_pull_request_is_the_persons_only_where_an_installation_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_commits_of_a_confined_run_do_not_name_the_persons_github_account() {
+    let Scene { hub: _hub, mut mia, mut inside } = scene().await;
+    let mut her_box = own_runner(&mut mia, "box").await;
+    let passwords = held_run(&mut mia, &mut her_box, "box").await;
+    let asked_inside = held_run(&mut inside, &mut her_box, "box").await;
+
+    for (run, confined) in [(passwords, false), (asked_inside, true)] {
+        let author = her_box.post(&format!("/api/m/agents/runs/{run}/git-token"), json!({})).await["commitAuthor"].clone();
+        let email = author["email"].as_str().unwrap();
+
+        // GitHub's noreply address holds the account's login; this server's holds nothing of it.
+        assert_eq!((email.contains('+'), email.ends_with("@users.noreply.hub.example")), (!confined, confined), "{author}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_confined_session_answers_on_a_pull_request_as_the_person_only_where_an_installation_reaches() {
     let Scene { mut hub, mut mia, mut inside } = scene().await;
     // Not her own pull request, which nobody approves.

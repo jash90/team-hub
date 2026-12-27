@@ -623,6 +623,18 @@ impl App {
         Ok(spent)
     }
 
+    /// The address commits made for person `user_id` carry, from the first module switched on that has
+    /// an account of theirs linked (`Module::commit_email`); `None` when none has.
+    pub fn commit_email(&self, connection: &Connection, user_id: Id) -> ApiResult<Option<String>> {
+        for module in self.enabled_modules() {
+            if let Some(email) = module.commit_email(connection, user_id)? {
+                return Ok(Some(email));
+            }
+        }
+
+        Ok(None)
+    }
+
     /// A person's own token for the code host, from the first module switched on that has an
     /// account of theirs linked (`Module::user_token`); `None` when none has. `None` too while the
     /// person's account here is suspended: what a colleague or a runner still finishes of their work

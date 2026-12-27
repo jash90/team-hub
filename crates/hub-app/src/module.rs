@@ -528,6 +528,13 @@ pub trait Module: Send + Sync + 'static {
         None
     }
 
+    /// The address commits made for person `user_id` carry, of the code host account they linked
+    /// through this module: one the code host counts as theirs, and no mailbox of theirs. `None` when
+    /// they linked none. Other modules ask through `App::commit_email`.
+    fn commit_email(&self, _connection: &Connection, _user_id: Id) -> ApiResult<Option<String>> {
+        Ok(None)
+    }
+
     /// The person who requested run `run_id` of this module, when that is `caller`, `caller` is
     /// also the owner of the runner holding it, and the run is for issue `issue_id` and not over
     /// yet; `Some(Ok(None))` for one of the module's runs that does not qualify. Whoever holds

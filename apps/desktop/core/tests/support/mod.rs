@@ -163,6 +163,8 @@ pub struct HubState {
     /// Where the hub says repositories are cloned from (`gitBase`), given with a headless
     /// runner's credentials; null: it says nothing, as a hub older than the runner.
     pub git_base: Value,
+    /// Who asked for the runs, as their commits name them (`commitAuthor`); null: a hub that does not say.
+    pub commit_author: Value,
     /// What headless runners uploaded as their runs' changes: run id → the body.
     pub changes: BTreeMap<i64, Value>,
     /// Test jobs and what runners sent for them (docs/e2e-jobs.md).
@@ -922,6 +924,10 @@ impl HubState {
             credentials["gitBase"] = self.git_base.clone();
         }
 
+        if !self.commit_author.is_null() {
+            credentials["commitAuthor"] = self.commit_author.clone();
+        }
+
         Some(credentials)
     }
 }
@@ -1211,6 +1217,7 @@ impl FakeHub {
             owner_token: json!(cloud::GITHUB_TOKEN),
             renewed_keys: Value::Null,
             git_base: Value::Null,
+            commit_author: json!({ "name": "Ada Lovelace", "email": "1+ada@users.noreply.github.com" }),
             changes: BTreeMap::new(),
             e2e: cloud::E2eState::default(),
             pairings: BTreeMap::new(),

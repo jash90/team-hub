@@ -101,6 +101,11 @@ is told from a server built from source in the middle of December 2026.
   what works differently without it.
 - **A guide to runners.** The Runners page tells you, an organization's owner and a member each which
   runner they can use, and gives the commands to start it.
+- **Agents' commits carry the name of whoever asked for them.** On a runner in a container without a sandbox an
+  agent could not commit at all, so an approved push had nothing to send; with a sandbox it signed commits with a
+  name of its own making. The address is the noreply one of the person's linked GitHub account, never the one they
+  sign in here with. Update the server and the runner both.
+  [Whose the commits are](https://github.com/jash90/team-hub/blob/main/docs/runners.md).
 - **Credentials for shared runners.** On the Runners page an organization's owner makes a credential that
   signs a shared runner in to that organization alone, in nobody's name and without anybody's API token. The
   administrator of the instance decides whether it takes agent runs as well as test jobs. Runners that sign in

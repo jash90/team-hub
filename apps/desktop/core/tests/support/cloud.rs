@@ -988,6 +988,11 @@ pub fn for_tests(options: &mut OpenOptions) {
     options.stop_grace = Duration::from_millis(400);
     options.poll_every = Duration::from_millis(100);
     options.sandbox = Some(SandboxState::Unavailable);
+
+    // Not who the computer the tests run on belongs to.
+    if let Some(headless) = &mut options.headless {
+        headless.own_author = None;
+    }
 }
 
 /// A headless core opened the way `hub-runner` opens it, from variables; `more` adds to or

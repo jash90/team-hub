@@ -170,7 +170,7 @@ Sent once, first. The fields sit beside `type` (`{"type":"start","thread":7,…}
 | `sandbox` | object or null | The operating system's sandbox for the thread's shell commands, see [The sandbox](#the-sandbox). Null: this system has no sandbox, and `allowed_tools` then holds no shell unless the person chose otherwise in the settings. |
 | `hub_tools` | array of `HubTool` | The team-hub server's read-only tools this thread may call: `{ "name", "description", "input_schema" }`, the arguments described in JSON Schema. Empty when the runner has no connection to a server. |
 | `commit_tool` | boolean | Offer the `commit_changes` tool: the thread writes files but has no shell to run git in, so the core commits for it. False: do not offer it (the core itself refuses it only for a thread that writes no files). |
-| `env` | object, string → string | Added to the environment of the agent's commands (its shell and the programs it runs): today git settings that keep the sandbox's placeholder files out of commits. |
+| `env` | object, string → string | Added to the environment of the agent's commands (its shell and the programs it runs): today git settings that keep the sandbox's placeholder files out of commits, and on a headless runner whose the commits are (`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`; docs/runners.md). A helper hands them on as they are. |
 
 ### `stop`
 

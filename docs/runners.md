@@ -306,7 +306,8 @@ limits"); the server does not price runner runs itself yet.
 
 **Git access per runner kind.** The claim's answer of a headless runner (not
 `interactive`) carries `credentials: { anthropicApiKey?: string, modelKey?: { provider, apiKey,
-baseUrl? }, githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }`:
+baseUrl? }, githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string, commitAuthor?: {
+name, email } }` (`commitAuthor` with agent runs only):
 
 | Runner | Work | `githubToken` |
 |---|---|---|
@@ -325,10 +326,23 @@ GitHub address the instance's app was made on; without it the runner uses its ow
 git commands only, and writes it nowhere.
 
 `POST /api/m/agents/runs/{id}/git-token` gives the headless runner holding an unfinished run
-a new `{ githubToken, githubTokenExpiresAt?, gitBase? }` the same way: before the one it holds
+a new `{ githubToken, githubTokenExpiresAt?, gitBase?, commitAuthor }` the same way: before the one it holds
 runs out (within ten minutes, before a fetch or a push), and on a runner of somebody's own
 after a restart lost it. Any other caller, and an interactive runner, is refused (409), as
 is the owner's own run once they unlinked their account.
+
+**Whose the commits are** (TEAM-225). Nobody sits at a headless runner and its git knows nobody, so the
+server says with an agent run whose its commits are: `commitAuthor`, the person who requested the run. The
+address is the noreply one GitHub gives the account they linked
+(`<id>+<login>@users.noreply.github.com`), by which GitHub shows the commits as theirs. Without a linked
+account, and for somebody whom one organization's identity provider signs in, it is
+`<user id>@users.noreply.<this server's host>`, which no mail reaches. The address of their TeamHub account is
+never used: the history of a repository shows it to everybody who can read that. The runner is author and
+committer as that person, both where it commits for the agent (`commit_changes`) and in the agent's own shell,
+through `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, which count more than a name the agent makes up. Whom the
+runner's keeper set git up with (`GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` in its environment, or git's global
+configuration) goes before the requester. With a server that does not say, it is `TeamHub
+<team-hub@localhost>`. The desktop app is told nothing: git on somebody's computer knows whose it is.
 
 **Pull requests** an agent opens through the server (`POST
 /api/m/github/issues/{key}/pull-request` with the run's `runId`) are opened in the name of

@@ -581,6 +581,8 @@ async fn a_shared_runner_gets_a_token_for_the_repository_of_its_work_alone() {
     // It is told where the repository is cloned from: the GitHub the app was made on.
     let git_base = json!(hub.github.url.trim_end_matches('/'));
     assert_eq!(credentials["gitBase"], git_base);
+    // And whose the commits are: nobody's mailbox, as the requester linked no account here.
+    assert_eq!(credentials["commitAuthor"], json!({ "name": "Bartek Admin", "email": "1@users.noreply.hub.example" }));
     // So is the desktop app's Clone…, through the project's repositories.
     let repositories = hub.admin.get("/api/projects/WEB/repositories").await;
     assert_eq!(repositories[0]["fullName"], "acme/web", "{repositories}");
@@ -671,8 +673,11 @@ async fn on_a_runner_of_ones_own_the_work_and_its_pull_request_are_the_requester
     // Linked: the owner's own token, from their link; renewed from it too.
     assert_eq!(hub.link(&mut hub.admin.clone()).await, "/settings/profile?github=linked");
     let (run, credentials) = claimed_run(&mut hub.admin, &mut own, "box", "WEB-1", "acme/web").await;
-    assert_eq!(credentials, json!({ "githubToken": "ghu_user", "gitBase": git_base }));
+    // Their commits are shown as theirs on GitHub, by the noreply address it gives their account.
+    let author = json!({ "name": "Bartek Admin", "email": "583231+octocat@users.noreply.127.0.0.1" });
+    assert_eq!(credentials, json!({ "githubToken": "ghu_user", "gitBase": git_base, "commitAuthor": author }));
     assert_eq!(own.post(&format!("/api/m/agents/runs/{run}/git-token"), json!({})).await["githubToken"], "ghu_user");
+    assert_eq!(own.post(&format!("/api/m/agents/runs/{run}/git-token"), json!({})).await["commitAuthor"], author);
 
     // The pull request the runner opens for that run is the owner's: GitHub is called with their
     // token. Without the run, or from somebody who does not hold it, the app opens it.
@@ -684,6 +689,8 @@ async fn on_a_runner_of_ones_own_the_work_and_its_pull_request_are_the_requester
     // repository does; her pull request is the app's, for she linked no account.
     let (theirs, credentials) = claimed_run(&mut anna, &mut own, "box", "WEB-1", "acme/web").await;
     assert!(credentials["githubToken"].as_str().unwrap().starts_with("ghs_"), "{credentials}");
+    assert_eq!(credentials["commitAuthor"]["name"], "Anna Nowak");
+    assert!(!credentials.to_string().contains("anna@example.com"), "{credentials}");
     assert!(pull_request_by(&mut hub, &mut own, "agent/web-1-d", Some(theirs)).await.starts_with("Bearer ghs_"));
 
     // In a repository the app does not reach, Anna's run gets nothing there: it ends.
