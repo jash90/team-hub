@@ -8,7 +8,7 @@ use axum::http::{Method, StatusCode};
 use common::github::{branch, Hub};
 use common::identity::let_in;
 use common::{join_org, other_org, Client};
-use hub_app::App;
+use hub_app::{Actor, App};
 use serde_json::{json, Value};
 
 const INSTALLATION: i64 = 5;
@@ -571,6 +571,84 @@ async fn it_can_do_no_more_than_its_maker_can_now() {
     assert_eq!(runner.client.refused(Method::GET, "/api/runner", None).await, StatusCode::UNAUTHORIZED);
     assert_eq!(count(&hub.app, &format!("SELECT count(*) FROM runner_credential WHERE user_id = {mia_id}")), 0);
     assert_eq!(count(&hub.app, &format!("SELECT count(*) FROM runner_credential WHERE user_id = {olga_id}")), 0);
+}
+
+/// The agents' own clean-up, which runs twice a minute.
+fn sweep(app: &App) -> usize {
+    app.write(Actor::system("test"), |tx| hub_mod_agents::runs::requeue_stale(tx, chrono::Utc::now())).expect("a sweep")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_of_a_runner_whose_credential_is_gone_ends_with_the_reason_or_goes_back() {
+    let mut hub = scene().await;
+
+    for summary in ["Refunds", "Vouchers", "Invoices"] {
+        hub.admin.post("/api/issues", json!({ "projectKey": "WEB", "summary": summary })).await;
+    }
+
+    let mut runner = Runner::ready(&mut hub.admin, "Cloud").await;
+    assert_eq!(runner.claim_job().await, Value::Null, "it announces itself for test jobs");
+    let by_name = |runner: &Runner| json!({ "kind": "implement", "repo": "acme/web", "onRunner": runner.id });
+    let run_of = |issue: &str| format!("/api/m/agents/issues/{issue}/runs");
+    let job = json!({ "onRunner": runner.id });
+
+    // A run it took from the queue; two sent to it by name that wait for an answer, one of them told to
+    // stop meanwhile; and a run and a job sent to it that it has not taken yet.
+    let taken = ask_run(&mut hub.admin, "WEB-1").await;
+    assert_eq!(runner.claim_run().await["run"]["id"], taken);
+    let mut asked = Vec::new();
+    for issue in ["WEB-2", "WEB-3"] {
+        let id = hub.admin.post(&run_of(issue), by_name(&runner)).await["id"].clone();
+        assert_eq!(runner.claim_run().await["run"]["id"], id);
+        runner.client.post(&format!("/api/m/agents/runs/{id}/events"), json!({ "kind": "question", "text": "Which one?" })).await;
+        runner.client.patch(&format!("/api/m/agents/runs/{id}"), json!({ "state": "waiting" })).await;
+        asked.push(id);
+    }
+    hub.admin.post(&format!("/api/m/agents/runs/{}/cancel", asked[1]), json!({})).await;
+    let sent = hub.admin.post(&run_of("WEB-4"), by_name(&runner)).await["id"].clone();
+    let sent_job = hub.admin.post("/api/m/e2e/projects/WEB/jobs", job.clone()).await["id"].clone();
+    let listed = hub.admin.get("/api/runners").await.to_string();
+    assert!(listed.contains(&runner.id), "{listed}");
+    assert_eq!(sweep(&hub.app), 0, "nothing is wrong with it");
+
+    // A credential that lets nobody in for now is still there, and so is its runner's work.
+    exec(&hub.app, "UPDATE org_member SET role = 'member' WHERE org_id = 1");
+    assert_eq!(runner.client.refused(Method::GET, "/api/runner", None).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(sweep(&hub.app), 0);
+    exec(&hub.app, "UPDATE org_member SET role = 'owner' WHERE org_id = 1");
+
+    let credential = hub.admin.get("/api/runner-credentials").await[0]["id"].clone();
+    hub.admin.delete(&format!("/api/runner-credentials/{credential}")).await;
+
+    // From now on nobody is offered it, nor can send it anything.
+    let listed = hub.admin.get("/api/runners").await.to_string();
+    assert!(!listed.contains(&runner.id), "{listed}");
+    for (path, body) in [(run_of("WEB-5"), by_name(&runner)), ("/api/m/e2e/projects/WEB/jobs".to_string(), job)] {
+        let (status, why) = said(&mut hub.admin, Method::POST, &path, body).await;
+        assert_eq!((status, why.as_str()), (StatusCode::BAD_REQUEST, "The credential of that runner was revoked, so it takes no more work: choose another runner"), "{path}");
+    }
+
+    assert_eq!(sweep(&hub.app), 4);
+    let why = "The credential of the runner Cloud was revoked, so it takes no more work: start the run again on another runner";
+    for id in [&asked[0], &sent] {
+        let run = hub.admin.get(&format!("/api/m/agents/runs/{id}")).await;
+        assert_eq!((&run["run"]["state"], &run["run"]["summary"], &run["run"]["pendingQuestion"]), (&json!("failed"), &json!(why), &json!(false)), "{run}");
+    }
+    let stopped = hub.admin.get(&format!("/api/m/agents/runs/{}", asked[1])).await;
+    assert_eq!(stopped["run"]["state"], "cancelled", "{stopped}");
+    let back = hub.admin.get(&format!("/api/m/agents/runs/{taken}")).await;
+    assert_eq!((&back["run"]["state"], &back["run"]["runnerId"]), (&json!("queued"), &Value::Null), "{back}");
+    let ended = hub.admin.get(&format!("/api/m/e2e/jobs/{sent_job}")).await;
+    assert_eq!(
+        (&ended["job"]["state"], &ended["job"]["error"]),
+        (&json!("failed"), &json!("the credential of its runner was revoked: start it again on another runner")),
+        "{ended}"
+    );
+    assert_eq!(sweep(&hub.app), 0, "once");
+
+    // Another runner takes what went back.
+    let mut other = Runner::ready(&mut hub.admin, "Next").await;
+    assert_eq!(other.claim_run().await["run"]["id"], taken);
 }
 
 #[tokio::test(flavor = "multi_thread")]

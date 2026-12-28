@@ -13,6 +13,7 @@ use hub_app::auth::RunnerOrMember;
 use hub_app::db::{query_all, query_one};
 use hub_app::services::account_deletion::DELETED_NAME;
 use hub_app::services::audit::Target;
+use hub_app::services::runner_credentials::GONE;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::{AuditKind, Id};
 use rusqlite::{Connection, Row};
@@ -32,6 +33,8 @@ const LOG_ANNOUNCE_EVERY: Duration = Duration::from_secs(1);
 /// A claimed or running job whose runner has been quiet this long has lost its runner.
 const RUNNER_QUIET_MINUTES: i64 = 10;
 const RUNNER_GONE: &str = "the runner stopped answering";
+/// A job of a runner that is gone for good (`runner_credentials::GONE`, TEAM-230).
+const RUNNER_REVOKED: &str = "the credential of its runner was revoked: start it again on another runner";
 const NO_REPORT: &str = "the runner finished without sending a report";
 const NO_LIST: &str = "the runner finished without sending the tests it found";
 const NO_EXPLORATION: &str = "the runner finished without sending the report of the exploration";
@@ -677,17 +680,21 @@ pub(crate) fn minutes_ago(minutes: i64) -> String {
     (Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Fails the claimed and running jobs whose runner has gone quiet. Cheap when there are none,
-/// so reads call it before they answer, and the module's background thread calls it for the
-/// jobs nobody is looking at.
+/// Fails the claimed and running jobs whose runner has gone quiet, and at once those that a runner
+/// gone for good took or was sent by name. Cheap when there are none, so reads call it before they
+/// answer, and the module's background thread calls it for the jobs nobody is looking at.
 pub fn fail_stale(app: &App) -> ApiResult<()> {
     let quiet_since = minutes_ago(RUNNER_QUIET_MINUTES);
     let stale = |connection: &Connection| {
         query_all(
             connection,
-            "SELECT id FROM e2e_job WHERE state IN ('claimed', 'running') AND coalesce(heard_at, started_at, created_at) < ?1",
+            &format!(
+                "SELECT id, 0 FROM e2e_job WHERE state IN ('claimed', 'running') AND coalesce(heard_at, started_at, created_at) < ?1
+                 UNION ALL SELECT j.id, 1 FROM e2e_job j JOIN project p ON p.id = j.project_id JOIN e2e_runner n ON n.org_id = p.org_id AND n.id = coalesce(j.runner_id, j.on_runner)
+                 WHERE j.state IN ('queued', 'claimed', 'running') AND {GONE} ORDER BY 1, 2 DESC"
+            ),
             [&quiet_since],
-            |row| row.get::<_, Id>(0),
+            |row| Ok((row.get::<_, Id>(0)?, row.get::<_, bool>(1)?)),
         )
     };
 
@@ -696,8 +703,13 @@ pub fn fail_stale(app: &App) -> ApiResult<()> {
     }
 
     app.write(Actor::system("Tests"), |tx| {
-        for id in stale(tx)? {
-            end(tx, &held(tx, id)?, E2eJobState::Failed, Some(RUNNER_GONE))?;
+        for (id, gone) in stale(tx)? {
+            let held = held(tx, id)?;
+
+            // One both quiet and gone is there twice, with the runner that is gone first.
+            if !held.job.state.ended() {
+                end(tx, &held, E2eJobState::Failed, Some(if gone { RUNNER_REVOKED } else { RUNNER_GONE }))?;
+            }
         }
 
         Ok(())
