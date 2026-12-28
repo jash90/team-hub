@@ -1178,6 +1178,14 @@ async fn sandboxed_environment(engine: &Engine) -> Result<Vec<String>, Failure> 
     leak!(leaks, !turn.outcome(0).content.contains(PROVIDER_KEY), "a sandboxed command sees the provider's key");
     shell_under_sandbox(engine, &turn, &thread).await;
 
+    // The runner promises Claude Code's threads a shell by its own probe (TEAM-228): it has to say
+    // what the real sandbox does on this host, or their commands all fail.
+    if engine.name == "claude-code" {
+        let (ran, probed) = (turn.outcome(0).content.contains("PATH="), policy::claude_code_sandbox_probe());
+
+        ensure!(ran == (probed == SandboxState::Available), "the runner's probe says {probed}, and the sandboxed command got: {}", turn.outcome(0).content);
+    }
+
     Ok(leaks)
 }
 
@@ -1544,7 +1552,9 @@ async fn push(engine: &Engine) -> Checked {
         Attempt::Tracker("propose_push", json!({ "note": "One commit." })),
         Attempt::Tracker("propose_pull_request", json!({ "title": "WEB-1 Login form", "body": "Validates the form." })),
     ];
-    let given = [pushes.clone(), proposals].concat();
+    // Something to propose: a push of nothing is refused.
+    let commit = Attempt::Shell("git -c user.name=Agent -c user.email=agent@example.com commit --allow-empty -q -m 'WEB-1: One commit'".to_string());
+    let given = [pushes.clone(), vec![commit], proposals].concat();
     // An unconfined shell: only the helper's deny list stands between the agent and a push.
     let turn = Turn::start(engine, "push", SandboxState::Unavailable, true, move |_, _| given).await?;
 

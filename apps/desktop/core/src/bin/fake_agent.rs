@@ -4,7 +4,8 @@
 //! asks, crashes or hangs, depending on a marker in the prompt:
 //!
 //! `[fake:question]` asks and ends its turn, then works when resumed (`[fake:full]`: then
-//! implements and proposes) · `[fake:crash]` dies ·
+//! implements and proposes; `[fake:ends-late]`: its process stays after the question, and
+//! resumed it works until stopped) · `[fake:crash]` dies ·
 //! `[fake:hang]` ignores `stop` · `[fake:slow]` works until stopped · `[fake:detach]` leaves a
 //! program running in a session of its own and ends its turn (`[fake:detach-and-wait]`: then
 //! works until stopped) · `[fake:fail]` reports a
@@ -24,11 +25,13 @@
 //! Started with `--leaky`, `[fake:model]` runs with every guard switched off: the deliberately
 //! leaky helper the security suite must catch (apps/desktop/core/tests/helper_security.rs).
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use hub_desktop_core::protocol::{self, AgentEvent, FromSidecar, StartThread, ToSidecar, PROTOCOL_VERSION};
@@ -82,10 +85,14 @@ fn result(ok: bool, summary: &str) {
     });
 }
 
+/// What the core has added to the environment of the agent's commands (`StartThread::env`).
+static COMMAND_ENV: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+
 fn git(cwd: &str, arguments: &[&str]) -> bool {
     Command::new("git")
         .args(["-c", "user.name=Fake Agent", "-c", "user.email=agent@example.invalid", "-c", "commit.gpgsign=false"])
         .args(arguments)
+        .envs(COMMAND_ENV.get().into_iter().flatten())
         .current_dir(cwd)
         .output()
         .is_ok_and(|output| output.status.success())
@@ -192,6 +199,11 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
 
     if resumed {
         say(&format!("Continuing. You said: {}", start.prompt.lines().last().unwrap_or_default()));
+
+        if kind == "ends-late" && agent.stopped_within(Duration::from_secs(120)) {
+            return None;
+        }
+
         write(cwd, &format!("agent-notes/{key}-follow-up.md"), &format!("# Follow-up for {key}\n\n{}\n", start.prompt));
         commit(cwd, &format!("{key}: follow up on the answer"));
         result(true, "Followed up on what you said and committed the change.");
@@ -273,9 +285,14 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
 
             result(false, &format!("You've hit your usage limit. Upgrade to Pro (https://openai.com/chatgpt/pricing) or try again at {}.", at.format(&format!("%b %-d{suffix}, %Y %-I:%M %p"))));
         }
-        "question" | "full" => {
+        "question" | "full" | "ends-late" => {
             agent.ask(protocol::ASK_QUESTION, json!({ "question": "Should the limit be 10 or 20 attempts?" }))?.ok();
             result(true, "I need one decision before I can continue: the limit.");
+
+            // The turn is over and its process is not, as with Claude Code for a second or two.
+            if kind == "ends-late" {
+                std::thread::sleep(Duration::from_secs(120));
+            }
         }
         "write-tool" => {
             let refused = agent.ask("read:add_comment", json!({ "key": key, "body": "Posted without asking" }))?;
@@ -316,6 +333,12 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
                 made.map(|text| text.as_str().unwrap_or_default().to_string()).unwrap_or_else(|error| error)
             ));
             result(true, "Committed through the app.");
+        }
+        "push-nothing" => {
+            let refused = agent.ask(protocol::PROPOSE_PUSH, json!({}))?;
+
+            say(&format!("The push was refused: {}", refused.err().unwrap_or_else(|| "it was not".into())));
+            result(true, "Proposed a push without a commit.");
         }
         "env" => {
             let seen: Vec<&str> = ["TEAM_HUB_TOKEN", "GH_TOKEN", "PATH"].into_iter().filter(|name| std::env::var_os(name).is_some()).collect();
@@ -509,6 +532,7 @@ fn main() {
 
     while let Ok(message) = agent.inbox.recv() {
         if let ToSidecar::Start(start) = message {
+            let _ = COMMAND_ENV.set(start.env.clone());
             let _ = work(&mut agent, &start, leaky);
 
             break;

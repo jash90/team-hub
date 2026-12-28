@@ -38,6 +38,7 @@ sets. `apps/runner/README.md` points here.
 | `RUNNER_TEST_JOBS` | `0` to take no test jobs | |
 | `RUNNER_ALLOW_SHELL` | `1` lets agent threads use a shell where no OS sandbox is available. Off by default: see Safety | |
 | `RUNNER_DATA_DIR` | Clones, working trees, browsers, state; default `/data` (mount a volume) | `/data` |
+| `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL` | Whom every commit made here is by, author and committer, when it is not to be whoever asked for the run (`docs/runners.md` → Whose the commits are). Both or neither | |
 | `RUNNER_JOB_USER` | The user test jobs run as when the runner is root; default `job`. Root without such a user runs no jobs | `job` |
 | `TEAM_HUB_FFMPEG` | The ffmpeg that compresses recordings before they are sent (Recordings, below); default `ffmpeg` on the `PATH` | |
 | `RUNNER_GIT_BASE` | Where `owner/name` is cloned from when the server says no address with the work; default `https://github.com` | |
@@ -219,6 +220,9 @@ is started again by its requester: the requester's model key cannot be asked for
 runner of somebody's own continues its threads after a restart, in the same session, and
 asks the server for a new git token for each run it still holds.
 
+Commits carry the name of whoever asked for the run (`docs/runners.md` → Whose the commits are). To have a
+runner sign them all with one name instead, a bot's say, give it `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL`.
+
 ## What leaves the machine
 
 The runner announces itself with `interactive: false`. Its `push` and `pull_request`
@@ -246,7 +250,8 @@ the commit that was shown, or opens the pull request through the server
   home of its own under the data folder, and the model key of that run. The runner takes
   its own secrets out of its environment at start (also out of `/proc/<pid>/environ`).
 - No shell for agent threads unless the operating system's sandbox works in the container
-  (bubblewrap, tried at start) or `RUNNER_ALLOW_SHELL=1`. With a shell and no sandbox, anything the agent
+  (bubblewrap, tried at start) or `RUNNER_ALLOW_SHELL=1`. For Claude Code its own sandbox has to start, which
+  takes more: see "A shell for Claude Code" below. With a shell and no sandbox, anything the agent
   reads (an issue's text, a file in the repository) could talk it into sending the model
   key somewhere: turn it on only for repositories and people you trust.
 - A test job runs a repository's own code. It runs as a separate unprivileged user, with an
@@ -256,3 +261,31 @@ the commit that was shown, or opens the pull request through the server
   developer's machine) runs jobs as itself and says that they are kept apart by their
   environment only. The suite is run as `npx --no -- e2e run …`: its own `e2e`, never one
   fetched from a registry.
+
+### A shell for Claude Code
+
+Claude Code's sandbox makes a second user namespace inside bubblewrap's (it hides the shell's helpers from the
+command and closes Unix sockets to it). Where the system refuses that one, bubblewrap works and every command of
+the agent fails (`apply-seccomp: write /proc/self/setgroups … Permission denied`). So the runner, and the desktop app
+on Linux, try both when they start (`policy::claude_code_sandbox_probe`, TEAM-228). Where the second is refused:
+
+- Claude Code's threads have no shell. They read and edit files, commit through the runner (`commit_changes`) and
+  cannot run the project's tests. With `RUNNER_ALLOW_SHELL=1` their shell is unconfined.
+- Codex, which makes no second namespace, keeps its confined shell and is announced as before.
+- The runner says so at start: `Claude Code's threads work without a shell and commit through the runner: …`.
+
+What was tried with the real Claude Code (Agent SDK 0.3.323) in the runner's kind of image, each time with the
+same result from the runner's probe:
+
+| Container | Ubuntu 24.04 host | A host without AppArmor's rules (Docker Desktop) |
+|---|---|---|
+| Docker's defaults | no shell | no shell |
+| `--privileged` | no shell | confined shell |
+| `--security-opt` `seccomp=unconfined`, `apparmor=unconfined` and `systempaths=unconfined` | no shell | confined shell |
+
+On Ubuntu 24.04 and later it is the host that refuses: AppArmor gives a program a user namespace without the
+rights in it (`kernel.apparmor_restrict_unprivileged_userns`), and no option of the container changes that. The
+[Claude Code documentation](https://code.claude.com/docs/en/sandbox-troubleshooting#add-an-apparmor-profile-for-bubblewrap)
+has a profile for the host that allows it to bubblewrap, and a setting that lifts the rule for every program.
+Neither was tried with the runner; both loosen the host for more than the runner, so that is its owner's choice.
+Start the runner again afterwards: it tries the sandbox only then.

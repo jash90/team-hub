@@ -6,6 +6,7 @@ use hub_app::access::{project_access, project_access_by_id, visible_projects, Pr
 use hub_app::db::{placeholders, query_all, query_one};
 use hub_app::services::issues::issue_access;
 use hub_app::services::notifications::notify_and_mail;
+use hub_app::services::oauth::host_of;
 use hub_app::services::account_deletion::THEIR_ORGS;
 use hub_app::services::outbox::News;
 use hub_app::services::{orgs, personal_keys, runner_credentials};
@@ -464,13 +465,21 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
             if shared {
                 require_model_key(tx, user, wanted.1)?;
             }
+            if !interactive {
+                name_a_repository(tx, id)?;
+            }
             hold(tx, id, runner, &name, Some(user))?;
         }
         (None, Some(runner)) => {
-            let name = pinnable(tx, user, runner_id(runner)?, new.kind, &access.key, wanted)?;
+            let (name, interactive) = pinnable(tx, user, runner_id(runner)?, new.kind, &access.key, wanted)?;
 
             tx.execute("UPDATE agent_run SET on_runner = ?1, on_runner_name = ?2 WHERE id = ?3", (runner.trim(), &name, id))?;
             add_event(tx, id, AgentEventKind::Status, &format!("Sent to {name}"), None, None)?;
+
+            if !interactive {
+                name_a_repository(tx, id)?;
+            }
+
             announce(tx, id)?;
         }
         (None, None) => announce(tx, id)?,
@@ -1089,10 +1098,90 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
     Ok(())
 }
 
+/// The project's repository, when exactly one is connected to it: the only one a run that names none
+/// can mean.
+fn only_repository(tx: &Tx, project_id: Id) -> ApiResult<Option<String>> {
+    let connected = tx.app().project_repositories(tx, project_id)?;
+
+    Ok(match connected.as_slice() {
+        [only] => Some(only.full_name.clone()),
+        _ => None,
+    })
+}
+
+/// Sees to it that a run going to a runner nobody sits at names a repository, the only thing such a
+/// runner works in (TEAM-227): one that names none gets the project's only one. An error when there is
+/// none to give it.
+fn name_a_repository(tx: &Tx, id: Id) -> ApiResult<()> {
+    let row = load(tx, id)?;
+
+    if row.run.repo.is_some() {
+        return Ok(());
+    }
+
+    let repo = only_repository(tx, row.project_id)?.ok_or_else(|| ApiError::bad_request(CHOOSE_A_REPOSITORY))?;
+
+    tx.execute("UPDATE agent_run SET repo = ?1 WHERE id = ?2", (&repo, id))?;
+
+    add_event(tx, id, AgentEventKind::Status, &format!("Works in {repo}, the project's only repository"), None, None)?;
+
+    Ok(())
+}
+
+/// Which queued runs without a repository are for a runner nobody sits at, as a condition on
+/// `agent_run r` and its parameters: those of a project with one repository connected, which
+/// `name_a_repository` gives them, and not what the server's own agent takes by itself. The others
+/// wait, for the server or for somebody's computer, which finds the clone by the project.
+fn without_a_repository(tx: &Tx, org_id: Id) -> ApiResult<(String, Vec<SqlValue>)> {
+    let waiting: Vec<Id> = query_all(
+        tx,
+        "SELECT DISTINCT r.project_id FROM agent_run r JOIN project p ON p.id = r.project_id
+         WHERE r.state = 'queued' AND r.repo IS NULL AND r.issue_id IS NOT NULL AND p.org_id = ?1",
+        [org_id],
+        |row| row.get(0),
+    )?;
+    let mut named = Vec::new();
+
+    for project_id in waiting {
+        if only_repository(tx, project_id)?.is_some() {
+            named.push(project_id);
+        }
+    }
+
+    if named.is_empty() {
+        return Ok(("r.repo IS NOT NULL".to_string(), Vec::new()));
+    }
+
+    let settings = settings::load(tx.app(), tx, org_id, false, Utc::now())?;
+    let by_the_server: Vec<AgentRunKind> =
+        settings.server_kinds.iter().copied().filter(|kind| settings::refusal_for(&settings, *kind).is_none()).collect();
+    let mut condition = format!("(r.repo IS NOT NULL OR (r.project_id IN ({})", placeholders(named.len()));
+    let mut params: Vec<SqlValue> = named.into_iter().map(SqlValue::Integer).collect();
+
+    if !by_the_server.is_empty() {
+        condition.push_str(&format!(
+            " AND NOT (r.on_runner IS NULL AND r.engine = 'claude-code' AND r.engine_provider IS NULL AND r.kind IN ({}))",
+            placeholders(by_the_server.len())
+        ));
+        params.extend(by_the_server.into_iter().map(|kind| SqlValue::Text(kind.as_str().to_string())));
+    }
+
+    condition.push_str("))");
+
+    Ok((condition, params))
+}
+
 /// The name of the runner a run of this kind in this project, for this engine and provider, may
-/// be sent to by name. Somebody's computer takes such work from its owner only; a service from
-/// anyone who may start the run.
-fn pinnable(tx: &Tx, user: &AuthUser, runner: &str, kind: AgentRunKind, project_key: &str, wanted: (AgentEngine, AgentProvider)) -> ApiResult<String> {
+/// be sent to by name, and whether it is somebody's computer. That takes such work from its owner
+/// only; a service from anyone who may start the run.
+fn pinnable(
+    tx: &Tx,
+    user: &AuthUser,
+    runner: &str,
+    kind: AgentRunKind,
+    project_key: &str,
+    wanted: (AgentEngine, AgentProvider),
+) -> ApiResult<(String, bool)> {
     type Found = (Option<Id>, String, String, Option<String>, bool, bool, Option<String>);
     let found: Option<Found> = query_one(
         tx,
@@ -1127,7 +1216,7 @@ fn pinnable(tx: &Tx, user: &AuthUser, runner: &str, kind: AgentRunKind, project_
         require_model_key(tx, user, wanted.1)?;
     }
 
-    Ok(name)
+    Ok((name, interactive))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1240,6 +1329,13 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         conditions.push(format!("r.engine NOT IN {SIGN_IN_ENGINES}"));
     }
 
+    if !interactive {
+        let (condition, projects) = without_a_repository(tx, user.org)?;
+
+        conditions.push(condition);
+        params.extend(projects);
+    }
+
     if let Some(projects) = wanted.projects.as_ref().filter(|projects| !projects.is_empty()) {
         conditions.push(format!("p.key COLLATE NOCASE IN ({})", placeholders(projects.len())));
         params.extend(projects.iter().map(|key| SqlValue::Text(key.trim().to_string())));
@@ -1257,6 +1353,10 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
 
     hold(tx, row.run.id, runner, &name, Some(user))?;
     name_the_model(tx, &row)?;
+
+    if !interactive {
+        name_a_repository(tx, row.run.id)?;
+    }
 
     Ok(Some(row.run.id))
 }
@@ -1314,6 +1414,8 @@ fn holder_of(connection: &Connection, id: Id) -> ApiResult<Option<Holder>> {
 
 const NOT_LINKED: &str = "This run is on your own runner, which works on GitHub as you, but your GitHub account is not linked; link it in Settings → Profile, then start the run again";
 const KEY_KEPT: &str = "You signed in through your organization, and a shared runner does not get your own model key that way; sign in with a password, or use your own computer";
+const CHOOSE_A_REPOSITORY: &str =
+    "That runner works only in a repository the run names, and this project does not have exactly one connected: choose the repository";
 const NO_REPOSITORY: &str =
     "This run names no repository, and only the requester's own runner works without one; nothing can be given to this runner for git";
 
@@ -1373,7 +1475,7 @@ fn model_key(app: &App, row: &RunRow) -> ApiResult<serde_json::Map<String, Value
 }
 
 /// A fresh git token for the runner holding a run, for a run that outlasts the one it claimed
-/// with or a runner that restarted (`githubToken`, `githubTokenExpiresAt`, `gitBase`).
+/// with or a runner that restarted (`githubToken`, `githubTokenExpiresAt`, `gitBase`, `commitAuthor`).
 pub fn renewed_git_token(app: &App, id: Id) -> ApiResult<Value> {
     let (row, holder) = app.read(|connection| Ok((load(connection, id)?, holder_of(connection, id)?)))?;
     let Some(holder) = holder.filter(|holder| !holder.interactive) else {
@@ -1385,7 +1487,7 @@ pub fn renewed_git_token(app: &App, id: Id) -> ApiResult<Value> {
     git_access(app, &row, &holder).map(Value::Object)
 }
 
-/// `githubToken` for a run and `gitBase`, where its repository is cloned from. On the
+/// `githubToken` for a run, `gitBase`, where its repository is cloned from, and `commitAuthor`. On the
 /// requester's own runner that is not shared, their own GitHub token (`App::user_token`), so
 /// what the agent pushes is theirs; on any other runner, and for a confined run, a token that
 /// reaches only the run's repository (`App::repository_token`): the requester's token never reaches
@@ -1425,7 +1527,22 @@ fn git_access(app: &App, row: &RunRow, holder: &Holder) -> ApiResult<serde_json:
         Err(error) => tracing::warn!("no git address for run {}: {}", row.run.id, error.message),
     }
 
+    keys.insert("commitAuthor".to_string(), app.read(|connection| commit_author(app, connection, row))?);
+
     Ok(keys)
+}
+
+/// Whose name the run's commits carry: the person who requested it. The address is the one of the
+/// code host account they linked, or else one of this server's that no mail reaches; never the address
+/// of their account here, which the history of a repository would show to everybody who reads it. A
+/// confined run's requester is not named by their GitHub account: it is not that organization's.
+fn commit_author(app: &App, connection: &Connection, row: &RunRow) -> ApiResult<Value> {
+    let person = row.run.requested_by;
+    let name: String = query_one(connection, "SELECT name FROM user WHERE id = ?1", [person], |row| row.get(0))?.unwrap_or_default();
+    let linked = if row.confined { None } else { app.commit_email(connection, person)? };
+    let email = linked.unwrap_or_else(|| format!("{person}@users.noreply.{}", host_of(&app.config.base_url)));
+
+    Ok(json!({ "name": name, "email": email }))
 }
 
 /// Ends a run its runner was just handed and can get nothing to work on with: left claimed it

@@ -31,8 +31,12 @@ of the organization and a member.
 - An organization on somebody else's instance therefore runs a container of its own with
   `RUNNER_SHARED=0`. That one never sees a personal key, but its queue is not everybody's: a run of
   somebody else has to name it or be marked as shared.
-- A service only works on a run that names its repository. What it clones with is under
-  "Git access per runner kind" below.
+- A service only works on a run that names its repository (TEAM-227). One that names none gets the project's
+  repository when exactly one is connected, as the service takes it or as it is sent there by name. With none
+  or several connected the service is not given it, and sending it there by name is refused: it waits for
+  somebody's computer, which finds the clone by the project. So does a custom run the server's own agent can
+  carry out: that one is left to the server. What a service clones with is under "Git access per runner kind"
+  below.
 - What runs on a runner is not in the organization's monthly cap (Settings → AI agents): the key in
   a container needs a limit set at Anthropic. An exploration on the organization's own model is
   (below).
@@ -306,7 +310,8 @@ limits"); the server does not price runner runs itself yet.
 
 **Git access per runner kind.** The claim's answer of a headless runner (not
 `interactive`) carries `credentials: { anthropicApiKey?: string, modelKey?: { provider, apiKey,
-baseUrl? }, githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }`:
+baseUrl? }, githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string, commitAuthor?: {
+name, email } }` (`commitAuthor` with agent runs only):
 
 | Runner | Work | `githubToken` |
 |---|---|---|
@@ -317,18 +322,30 @@ baseUrl? }, githubToken?: string, githubTokenExpiresAt?: string, gitBase?: strin
 
 When none can be given, the claim answers 409 and the run or job ends as failed with the
 reason: no App installation reaches the repository (connect it through the App), the owner's
-GitHub account is not linked (link it in Settings → Profile), or an agent run names no
-repository and is not the owner's own. Nothing falls back to a key of the runner's own.
+GitHub account is not linked (link it in Settings → Profile). Nothing falls back to a key of the runner's own.
 `gitBase` is where the work's repository is cloned from as `<gitBase>/owner/name.git`: the
 GitHub address the instance's app was made on; without it the runner uses its own
 `RUNNER_GIT_BASE`. The runner gives the token to that address alone, for that run's or job's
 git commands only, and writes it nowhere.
 
 `POST /api/m/agents/runs/{id}/git-token` gives the headless runner holding an unfinished run
-a new `{ githubToken, githubTokenExpiresAt?, gitBase? }` the same way: before the one it holds
+a new `{ githubToken, githubTokenExpiresAt?, gitBase?, commitAuthor }` the same way: before the one it holds
 runs out (within ten minutes, before a fetch or a push), and on a runner of somebody's own
 after a restart lost it. Any other caller, and an interactive runner, is refused (409), as
 is the owner's own run once they unlinked their account.
+
+**Whose the commits are** (TEAM-225). Nobody sits at a headless runner and its git knows nobody, so the
+server says with an agent run whose its commits are: `commitAuthor`, the person who requested the run. The
+address is the noreply one GitHub gives the account they linked
+(`<id>+<login>@users.noreply.github.com`), by which GitHub shows the commits as theirs. Without a linked
+account, and for somebody whom one organization's identity provider signs in, it is
+`<user id>@users.noreply.<this server's host>`, which no mail reaches. The address of their TeamHub account is
+never used: the history of a repository shows it to everybody who can read that. The runner is author and
+committer as that person, both where it commits for the agent (`commit_changes`) and in the agent's own shell,
+through `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, which count more than a name the agent makes up. Whom the
+runner's keeper set git up with (`GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` in its environment, or git's global
+configuration) goes before the requester. With a server that does not say, it is `TeamHub
+<team-hub@localhost>`. The desktop app is told nothing: git on somebody's computer knows whose it is.
 
 **Pull requests** an agent opens through the server (`POST
 /api/m/github/issues/{key}/pull-request` with the run's `runId`) are opened in the name of

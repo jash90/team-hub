@@ -36,7 +36,7 @@ use crate::push_guard;
 use crate::repos::{self, Repos, WorkGit};
 use crate::repos_folder;
 use crate::runs::{
-    AgentRun, AgentRunDetail, NewRun, RunChanges, RunEventKind, RunKind, RunPatch, RunProposal, RunProposalState, RunState, WorkKeys, RUNNER_KINDS,
+    AgentRun, AgentRunDetail, CommitAuthor, NewRun, RunChanges, RunEventKind, RunKind, RunPatch, RunProposal, RunProposalState, RunState, WorkKeys, RUNNER_KINDS,
 };
 use crate::secrets::{self, CacheKey, Keychain, Secret};
 use crate::store::{self, Store, ThreadSeed};
@@ -80,6 +80,8 @@ pub struct OpenOptions {
     pub stream_silence: Duration,
     /// None: ask the operating system.
     pub sandbox: Option<SandboxState>,
+    /// The same for Claude Code's own sandbox; none: as `sandbox` when that is given, else tried.
+    pub claude_code_sandbox: Option<SandboxState>,
     /// Whether GitHub's `gh` command is used to open pull requests. None: when it is installed.
     pub github_cli: Option<bool>,
     /// Set for a runner nobody sits at (docs/cloud-runner.md); none: the desktop app.
@@ -113,6 +115,7 @@ impl OpenOptions {
             poll_every: Duration::from_secs(5),
             stream_silence: STREAM_SILENCE,
             sandbox: None,
+            claude_code_sandbox: None,
             github_cli: None,
             headless: None,
             clone_base: None,
@@ -172,6 +175,8 @@ struct HeadlessState {
     /// for as long as the run lives and written nowhere.
     shared: bool,
     keys: Mutex<HashMap<i64, WorkKeys>>,
+    /// Who every commit here is by, when the runner's keeper set up git with somebody.
+    own_author: Option<CommitAuthor>,
     kinds: Vec<RunKind>,
     projects: Option<Vec<String>>,
     repos: Repos,
@@ -230,6 +235,7 @@ pub struct Core {
     events: broadcast::Sender<AppEvent>,
     runtime: OnceLock<Runtime>,
     sandbox: SandboxState,
+    claude_code_sandbox: SandboxState,
     github_cli: bool,
     seen_notification: AtomicI64,
     wake: Arc<Notify>,
@@ -338,6 +344,10 @@ impl Host for Bridge {
         let core = self.0.upgrade().ok_or("The app is closing")?;
 
         core.model_key_of(thread).map_err(|error| error.to_string())
+    }
+
+    fn commit_author(&self, thread: &Thread) -> Option<crate::runs::CommitAuthor> {
+        self.0.upgrade()?.commit_author_of(thread)
     }
 
     fn refresh_clone(&self, thread: &Thread) -> Result<(), String> {
@@ -581,6 +591,7 @@ impl Core {
             error: self.credential().and_then(|credential| lock(credential).trouble.clone()).or_else(|| session.error.clone()),
             cache: if self.cache_key.persistent { CacheMode::Encrypted } else { CacheMode::MemoryOnly },
             sandbox: self.sandbox,
+            claude_code_sandbox: self.claude_code_sandbox,
             runner: RunnerStatus {
                 id: self.runner_id().unwrap_or_default(),
                 name: settings.runner_name.clone(),
@@ -1867,6 +1878,14 @@ impl Core {
                 // The commit the branch is at now: what a person is shown, and all that an approval covers.
                 let commit = thread.worktree.as_deref().and_then(|worktree| git::head(Path::new(&thread.repo_path), Path::new(worktree)).ok());
 
+                // Said to the agent, which can still commit, and not to the person who would approve it for nothing.
+                if commit.as_deref().is_some_and(|commit| git::on_server(Path::new(&thread.repo_path), &branch, commit, thread.base_commit.as_deref().unwrap_or_default(), thread.base.as_deref())) {
+                    return Err(CoreError::not_possible(
+                        "There is nothing to push: every commit of this branch is on the server already. Commit your changes first; if that failed, say why in your summary.",
+                    ));
+                }
+
+
                 self.propose(thread, ProposalKind::Push, json!({ "branch": branch, "note": hub_core::text::truncate(note, 2000), "commit": commit }))
             }
             protocol::PROPOSE_PULL_REQUEST => {
@@ -1889,7 +1908,9 @@ impl Core {
                     .as_array()
                     .map(|paths| paths.iter().filter_map(|path| path.as_str().map(String::from)).collect())
                     .unwrap_or_default();
-                let made = git::commit(Path::new(&thread.repo_path), Path::new(&worktree), text_of(input, "message", 4000)?, &paths)?;
+                let author = self.commit_author_of(thread);
+                let made =
+                    git::commit(Path::new(&thread.repo_path), Path::new(&worktree), text_of(input, "message", 4000)?, &paths, author.as_ref())?;
                 let event = self.store.add_event(thread.id, EventKind::Status, &format!("Committed {made}"), &Value::Null, false)?;
 
                 self.emit(AppEvent::ThreadEvent { thread_id: thread.id, event });
@@ -3468,6 +3489,25 @@ impl Core {
         Ok(Some(keys.git()))
     }
 
+    /// Who the commits of a thread are by on a headless runner, where git knows nobody (TEAM-225): who
+    /// the runner's keeper set up git with, or else the person who asked for the run, as the server
+    /// says, or else TeamHub. The desktop app leaves it to git: it is on the person's own computer.
+    fn commit_author_of(&self, thread: &Thread) -> Option<CommitAuthor> {
+        let headless = self.headless.as_ref()?;
+        let requester = || {
+            let run_id = thread.run_id?;
+
+            // A runner of somebody's own that restarted asks again, with the git token.
+            if !lock(&headless.keys).contains_key(&run_id) {
+                let _ = self.work_git_of(run_id);
+            }
+
+            lock(&headless.keys).get(&run_id)?.commit_author.clone().filter(CommitAuthor::is_usable)
+        };
+
+        Some(headless.own_author.clone().or_else(requester).unwrap_or_else(CommitAuthor::team_hub))
+    }
+
     /// Forgets the keys of runs that are over: nothing of theirs is left to do here.
     fn forget_keys(&self) {
         let Some(headless) = &self.headless else { return };
@@ -3780,6 +3820,9 @@ impl Desktop {
         // Where nobody is there to notice a shell that fails to start, the sandbox is tried, not assumed.
         let detect = if options.headless.is_some() { policy::sandbox_probe } else { policy::sandbox_state };
         let sandbox = options.sandbox.unwrap_or_else(detect);
+        // Tried on a computer too: Ubuntu's own rules refuse it on many, and the agent then works
+        // on with a shell in which every command fails (TEAM-228).
+        let claude_code_sandbox = options.claude_code_sandbox.or(options.sandbox).unwrap_or_else(policy::claude_code_sandbox_probe);
         // Variables that are not Unicode cannot name a helper; reading them must not fail.
         let variables: Vec<(String, String)> =
             std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
@@ -3827,6 +3870,7 @@ impl Desktop {
             worktrees_root: options.paths.worktrees.clone(),
             private_paths,
             sandbox,
+            claude_code_sandbox,
             allow_unsandboxed_shell: settings.allow_unsandboxed_shell,
             env: BTreeMap::new(),
             unattended,
@@ -3839,6 +3883,7 @@ impl Desktop {
             credential: headless.credential.then(Mutex::default),
             shared: headless.shared,
             keys: Mutex::new(HashMap::new()),
+            own_author: headless.own_author,
             kinds: headless.kinds,
             projects: headless.projects,
             repos: Repos::new(headless.folders.repos, &headless.git_base),
@@ -3868,6 +3913,7 @@ impl Desktop {
             events: events.clone(),
             runtime: OnceLock::new(),
             sandbox,
+            claude_code_sandbox,
             // A headless runner opens pull requests through the server and never with `gh`.
             github_cli: !is_headless && options.github_cli.unwrap_or_else(Core::gh_installed),
             seen_notification: AtomicI64::new(-1),

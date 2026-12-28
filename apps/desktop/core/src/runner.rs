@@ -169,6 +169,26 @@ fn status_line(desktop: &Desktop, test_jobs: bool) -> String {
     }
 }
 
+/// What shell agent threads get, for the log. `sandbox`: whether a shell can be confined here at all
+/// (Codex); `claude_code`: whether Claude Code's own sandbox starts, which takes more (TEAM-228).
+fn shell_line(sandbox: SandboxState, claude_code: SandboxState, allow_shell: bool) -> &'static str {
+    use SandboxState::{Available, Unavailable};
+
+    match (claude_code, sandbox, allow_shell) {
+        (Available, _, _) => "Agent threads get a shell inside the operating system's sandbox.",
+        (Unavailable, Available, true) => {
+            "Claude Code's threads get an unconfined shell (RUNNER_ALLOW_SHELL), because Claude Code's sandbox does not start here: only for repositories and people you trust. Codex keeps its sandbox."
+        }
+        (Unavailable, Available, false) => {
+            "Claude Code's threads work without a shell and commit through the runner: Claude Code's sandbox does not start here (docs/cloud-runner.md, Safety). Codex keeps its sandbox."
+        }
+        (Unavailable, Unavailable, true) => {
+            "Agent threads get an unconfined shell (RUNNER_ALLOW_SHELL): only for repositories and people you trust."
+        }
+        (Unavailable, Unavailable, false) => "Agent threads work without a shell: there is no working sandbox here and RUNNER_ALLOW_SHELL is off.",
+    }
+}
+
 /// The engines a runner announces, for its log.
 fn engines_line(engines: &[String]) -> String {
     match engines {
@@ -220,13 +240,7 @@ pub async fn headless(env: &RunnerEnv, adjust: impl FnOnce(&mut OpenOptions, &mu
     }
 
     say(&last_status);
-    say(match (status.sandbox, env.allow_shell) {
-        (SandboxState::Available, _) => "Agent threads get a shell inside the operating system's sandbox.",
-        (SandboxState::Unavailable, true) => {
-            "Agent threads get an unconfined shell (RUNNER_ALLOW_SHELL): only for repositories and people you trust."
-        }
-        (SandboxState::Unavailable, false) => "Agent threads work without a shell: there is no working sandbox here and RUNNER_ALLOW_SHELL is off.",
-    });
+    say(shell_line(status.sandbox, status.claude_code_sandbox, env.allow_shell));
 
     if let Some(announcement) = desktop.core().engine_announcement() {
         say(&engines_line(&announcement.engines));
@@ -298,4 +312,25 @@ pub async fn headless(env: &RunnerEnv, adjust: impl FnOnce(&mut OpenOptions, &mu
     say("Stopped.");
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_log_says_which_threads_get_a_shell() {
+        use SandboxState::{Available, Unavailable};
+
+        assert!(shell_line(Available, Available, false).contains("inside the operating system's sandbox"));
+        // A container's root without the first probe's namespaces can still have both of Claude Code's.
+        assert!(shell_line(Unavailable, Available, false).contains("inside the operating system's sandbox"));
+
+        let alone = shell_line(Available, Unavailable, false);
+
+        assert!(alone.starts_with("Claude Code's threads work without a shell") && alone.ends_with("Codex keeps its sandbox."), "{alone}");
+        assert!(shell_line(Available, Unavailable, true).starts_with("Claude Code's threads get an unconfined shell (RUNNER_ALLOW_SHELL)"));
+        assert!(shell_line(Unavailable, Unavailable, true).starts_with("Agent threads get an unconfined shell"));
+        assert!(shell_line(Unavailable, Unavailable, false).starts_with("Agent threads work without a shell"));
+    }
 }

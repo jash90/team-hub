@@ -286,6 +286,11 @@ impl Module for GithubModule {
         Some(link::user_token(app, user_id))
     }
 
+    /// GitHub's own noreply address of the account the person linked.
+    fn commit_email(&self, connection: &Connection, user_id: Id) -> ApiResult<Option<String>> {
+        link::commit_email(connection, user_id)
+    }
+
     /// Only the address the app was made on: an instance without one says nothing, and the
     /// runner keeps to the address it was set up with.
     fn git_base(&self, app: &App, _project_id: Id) -> Option<ApiResult<String>> {

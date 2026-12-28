@@ -170,7 +170,7 @@ Sent once, first. The fields sit beside `type` (`{"type":"start","thread":7,…}
 | `sandbox` | object or null | The operating system's sandbox for the thread's shell commands, see [The sandbox](#the-sandbox). Null: this system has no sandbox, and `allowed_tools` then holds no shell unless the person chose otherwise in the settings. |
 | `hub_tools` | array of `HubTool` | The team-hub server's read-only tools this thread may call: `{ "name", "description", "input_schema" }`, the arguments described in JSON Schema. Empty when the runner has no connection to a server. |
 | `commit_tool` | boolean | Offer the `commit_changes` tool: the thread writes files but has no shell to run git in, so the core commits for it. False: do not offer it (the core itself refuses it only for a thread that writes no files). |
-| `env` | object, string → string | Added to the environment of the agent's commands (its shell and the programs it runs): today git settings that keep the sandbox's placeholder files out of commits. |
+| `env` | object, string → string | Added to the environment of the agent's commands (its shell and the programs it runs): today git settings that keep the sandbox's placeholder files out of commits, and on a headless runner whose the commits are (`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`; docs/runners.md). A helper hands them on as they are. |
 
 ### `stop`
 
@@ -355,6 +355,10 @@ A helper for any engine must:
 12. **End when told**: on `stop` and when standard input closes, end the engine and every process
     it started, promptly, and send no `result` or `error`.
 13. **Report usage** in `result` when the engine knows it, null when it does not.
+14. **Sign nothing in the engine's name.** Commits and pull requests are the requester's: switch off
+    the lines an engine tells its agent to add to them (`attribution` in Claude Code's settings).
+    Codex adds none with an API key; on somebody's ChatGPT sign-in (`codex-login`) it follows the
+    attribution setting of their ChatGPT account.
 
 ## Tools and rules
 
@@ -382,7 +386,9 @@ the agent's shell commands: they run with no network at all, may write only insi
 never into `protected` paths (the repository's hooks, config, other branches' refs and other
 worktrees' git folders), and may not read `unreadable` folders. The
 `claude-code` helper hands it to the SDK's sandbox (`failIfUnavailable`, no unsandboxed commands,
-an empty network allow list).
+an empty network allow list). `failIfUnavailable` looks for bubblewrap and socat and does not try them, so
+the core tries the namespaces Claude Code makes before it sets `sandbox` for one of its threads
+(`policy::claude_code_sandbox_probe`, TEAM-228); for another engine it tries bubblewrap alone.
 
 ## Versioning
 

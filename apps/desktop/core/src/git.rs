@@ -6,6 +6,7 @@
 //! settings included, so the app's calls run no hook, no file-system monitor, no pager and no
 //! external diff, and name the tree's administrative folder themselves.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -14,6 +15,7 @@ use crate::diff::{parse_patch, untracked_file};
 use crate::error::{CoreError, CoreResult};
 use crate::model::{CommitInfo, PatchFile};
 use crate::push_guard::CommitReading;
+use crate::runs::CommitAuthor;
 use crate::secrets::Secret;
 
 const FALLBACK_BASES: [&str; 3] = ["origin/main", "origin/master", "origin/develop"];
@@ -730,21 +732,19 @@ fn admin_dir(repo: &Path, worktree: &Path) -> CoreResult<PathBuf> {
 }
 
 fn git_in_tree(repo: &Path, worktree: &Path, arguments: &[&str]) -> CoreResult<String> {
-    in_tree(repo, worktree, None, arguments)
+    in_tree(repo, worktree, &[], arguments)
 }
 
 /// [`git_in_tree`] with `index` as the index instead of the tree's own.
 fn git_in_tree_with_index(repo: &Path, worktree: &Path, index: &Path, arguments: &[&str]) -> CoreResult<String> {
-    in_tree(repo, worktree, Some(index), arguments)
+    in_tree(repo, worktree, &[("GIT_INDEX_FILE", index.as_os_str())], arguments)
 }
 
-fn in_tree(repo: &Path, worktree: &Path, index: Option<&Path>, arguments: &[&str]) -> CoreResult<String> {
+fn in_tree(repo: &Path, worktree: &Path, variables: &[(&str, &OsStr)], arguments: &[&str]) -> CoreResult<String> {
     let admin = admin_dir(repo, worktree)?;
     let mut command = hardened_git();
 
-    if let Some(index) = index {
-        command.env("GIT_INDEX_FILE", index);
-    }
+    command.envs(variables.iter().copied());
 
     let output = command.arg("--git-dir").arg(admin).arg("--work-tree").arg(worktree).args(arguments).current_dir(worktree).output()?;
 
@@ -852,7 +852,9 @@ pub fn write_access(repo: &Path, worktree: &Path, branch: &str) -> CoreResult<Wr
 /// app itself, so with the same precautions as every other call here: no hooks, the tree's
 /// administrative folder named from the clone's side. With no paths, everything changed in
 /// the tree is committed. Returns the new commit as `abc1234 Subject`.
-pub fn commit(repo: &Path, worktree: &Path, message: &str, paths: &[String]) -> CoreResult<String> {
+///
+/// `author` is who made it where nobody sits; none leaves it to git, which knows whose computer it is on.
+pub fn commit(repo: &Path, worktree: &Path, message: &str, paths: &[String], author: Option<&CommitAuthor>) -> CoreResult<String> {
     if message.trim().is_empty() {
         return Err(CoreError::git("commit", "the commit needs a message"));
     }
@@ -870,8 +872,22 @@ pub fn commit(repo: &Path, worktree: &Path, message: &str, paths: &[String]) -> 
     }
 
     git_in_tree(repo, worktree, &add)?;
-    git_in_tree(repo, worktree, &["commit", "--quiet", "--message", message.trim()])?;
+
+    let variables: Vec<(&str, &OsStr)> = author.iter().flat_map(|author| author.variables()).map(|(name, value)| (name, OsStr::new(value))).collect();
+
+    in_tree(repo, worktree, &variables, &["commit", "--quiet", "--message", message.trim()])?;
     git_in_tree(repo, worktree, &["log", "-1", "--format=%h %s"])
+}
+
+/// Who git says makes commits on this machine, when its keeper said so: in `GIT_AUTHOR_*` or in the
+/// global configuration. Never what git makes up of the machine's name, nor what a clone's own
+/// configuration holds: a clone is shared by the work of many people, and an agent's shell may write there.
+pub fn own_author() -> Option<CommitAuthor> {
+    let identity = git(Path::new("/"), &["-c", "user.useConfigOnly=true", "var", "GIT_AUTHOR_IDENT"]).ok()?;
+    let (name, rest) = identity.split_once(" <")?;
+    let (email, _) = rest.split_once("> ")?;
+
+    Some(CommitAuthor { name: name.to_string(), email: email.to_string() }).filter(CommitAuthor::is_usable)
 }
 
 fn commits_between(repo: &Path, range: &str) -> CoreResult<Vec<CommitInfo>> {
@@ -969,6 +985,11 @@ fn pushed_base(repo: &Path, branch: &str, fallback: &str, base: Option<&str>) ->
 /// read on its own against its parent, because a push sends history, not only the final state.
 pub fn read_push(repo: &Path, branch: &str, commit: Option<&str>, fork_point: &str) -> CoreResult<PushRead> {
     read_push_onto(repo, branch, commit, fork_point, None)
+}
+
+/// Whether the server has `commit` already, so that pushing `branch` at it would send nothing.
+pub fn on_server(repo: &Path, branch: &str, commit: &str, fork_point: &str, base: Option<&str>) -> bool {
+    pushed_base(repo, branch, fork_point, base).is_ok_and(|known| known == commit)
 }
 
 /// [`read_push`] of a branch that started from `base`, e.g. `origin/develop`: until the server

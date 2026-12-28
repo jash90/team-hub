@@ -238,7 +238,7 @@ async fn what_the_thread_committed_is_uploaded_and_again_when_it_commits_more() 
     let changes = hub.state().changes[&run_id].clone();
 
     assert_eq!((&changes["base"], &changes["head"]), (&json!(thread.base_commit), &json!(head)));
-    assert_eq!(changes["commits"], json!([{ "sha": head, "subject": "WEB-1: implement Login form validation", "author": "Fake Agent" }]));
+    assert_eq!(changes["commits"], json!([{ "sha": head, "subject": "WEB-1: implement Login form validation", "author": "Ada Lovelace" }]));
     assert_eq!(changes["files"], json!([{ "path": "agent-notes/WEB-1.md", "status": "added", "additions": 5, "deletions": 0 }]));
     assert!(changes["patch"].as_str().unwrap().starts_with("diff --git a/agent-notes/WEB-1.md b/agent-notes/WEB-1.md"));
     assert_eq!(changes["truncated"], false);
@@ -1149,4 +1149,70 @@ mod shared {
         assert_eq!(back.thread(thread.id).await.state, ThreadState::Failed);
         drop(TempDir::new("unused"));
     }
+}
+
+// ---------- whose the commits are ----------
+
+/// The author and the committer of the last commit of a thread's branch.
+fn signed(thread: &Thread) -> String {
+    git(Path::new(thread.worktree.as_deref().unwrap()), &["log", "-1", "--format=%an <%ae> / %cn <%ce>"])
+}
+
+const ADA: &str = "Ada Lovelace <1+ada@users.noreply.github.com>";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commits_carry_the_name_of_whoever_asked_for_the_run_with_a_shell_and_without_one() {
+    // No shell: the runner commits, and its git knows nobody (TEAM-225).
+    let (bench, hub, _host) = ready("author-app").await;
+    let (_, thread) = carried_out(&bench, &hub, "[fake:no-shell]").await;
+
+    assert_eq!(signed(&thread), format!("{ADA} / {ADA}"));
+    assert_eq!(git(Path::new(thread.worktree.as_deref().unwrap()), &["log", "-1", "--format=%s"]), "WEB-1: note the change");
+
+    // The agent commits in its own shell, under a name of its own making.
+    let (bench, hub, _host) = ready("author-shell").await;
+    let (_, thread) = carried_out(&bench, &hub, "").await;
+
+    assert_eq!(signed(&thread), format!("{ADA} / {ADA}"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_nobody_is_named_for_is_committed_by_team_hub() {
+    let unnamed = [Value::Null, json!({ "name": " <> ", "email": "1@users.noreply.hub.example" }), json!({ "name": "Ada", "email": "" })];
+
+    for (index, author) in unnamed.into_iter().enumerate() {
+        let (bench, hub, _host) = ready(&format!("author-none-{index}")).await;
+
+        hub.state().commit_author = author;
+
+        let (_, thread) = carried_out(&bench, &hub, "[fake:no-shell]").await;
+
+        assert_eq!(signed(&thread), "TeamHub <team-hub@localhost> / TeamHub <team-hub@localhost>");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_the_runners_keeper_set_git_up_with_makes_its_commits() {
+    let hub = FakeHub::start().await;
+    let host = github("author-keeper").await;
+    let bench = open_headless("author-keeper", &hub, &host, &[], |options| {
+        let keeper = hub_desktop_core::runs::CommitAuthor { name: "Build bot".to_string(), email: "bot@example.invalid".to_string() };
+
+        options.headless.as_mut().unwrap().own_author = Some(keeper);
+    })
+    .await;
+    let (_, thread) = carried_out(&bench, &hub, "[fake:no-shell]").await;
+
+    assert_eq!(signed(&thread), "Build bot <bot@example.invalid> / Build bot <bot@example.invalid>");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_of_nothing_is_refused_to_the_agent_and_never_proposed() {
+    let (bench, hub, host) = ready("author-nothing").await;
+    let (run_id, thread) = carried_out(&bench, &hub, "[fake:push-nothing]").await;
+    let events = bench.desktop.run(move |core| core.thread(thread.id)).await.unwrap().events;
+
+    assert!(said(&events, "The push was refused: ").contains("There is nothing to push: every commit of this branch is on the server already."), "{events:#?}");
+    assert!(hub.proposal_on_run(run_id, "push").is_null());
+    assert_eq!(host.refs(), "refs/heads/main");
 }

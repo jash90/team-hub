@@ -25,8 +25,13 @@ async fn start(bench: &Bench, key: &str, kind: ThreadKind, instructions: &str) -
 }
 
 async fn ready(label: &str) -> (Bench, FakeHub, support::Repo) {
+    ready_with(label, |_| {}).await
+}
+
+/// `ready`, with something of the options changed first.
+async fn ready_with(label: &str, change: impl FnOnce(&mut hub_desktop_core::OpenOptions)) -> (Bench, FakeHub, support::Repo) {
     let hub = FakeHub::start().await;
-    let bench = open(label);
+    let bench = support::open_with(support::TempDir::new(label), change);
     let repo = repo(label);
 
     bench.connect(&hub).await;
@@ -886,6 +891,61 @@ async fn a_question_waits_for_a_person_and_the_answer_from_the_web_resumes_the_s
     assert_eq!(hub.run(run_id)["run"]["state"], "succeeded");
     // The answer came from the server, so it is not sent back to it.
     assert_eq!(texts(hub.run(run_id)["events"].as_array().unwrap(), "answer"), vec!["Twenty."]);
+}
+
+/// How long a helper that lingers is given in the two tests below: long enough that a busy machine sees
+/// it still there after its question.
+const LINGERS: Duration = Duration::from_secs(3);
+
+/// TEAM-226: the agent asked and its turn is over, but its process is still ending when the answer comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_given_while_the_last_turn_still_ends_starts_the_next_turn_after_it() {
+    let (bench, hub, _repo) = ready_with("answer-early", |options| options.stop_grace = LINGERS).await;
+    let id = start(&bench, "WEB-1", ThreadKind::Implement, "[fake:ends-late]").await;
+    let run_id = bench.until_state(id, ThreadState::Waiting).await.run_id.unwrap();
+    let first = bench.desktop.helper_pid(id).expect("the process of the turn that asked is still there");
+
+    bench.desktop.run(move |core| core.say_to_thread(id, Some("Twenty."))).await.unwrap();
+    bench.until(id, "the answer to be heard", |thread| thread.last_text.as_deref() == Some("Continuing. You said: Twenty.")).await;
+
+    let second = bench.desktop.helper_pid(id).expect("the turn with the answer can be reached");
+
+    assert_ne!(first, second);
+
+    #[cfg(unix)]
+    assert!(!support::group_alive(first), "one turn at a time works in the thread's tree");
+
+    // The end of the first process is not taken for the end of this turn, neither now nor in a while.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+
+    let detail = bench.desktop.run(move |core| core.thread(id)).await.unwrap();
+
+    assert_eq!(detail.thread.state, ThreadState::Running, "{:?}", detail.thread);
+    assert!(!detail.events.iter().any(|event| event.kind == EventKind::Error), "{:?}", detail.events);
+    assert_eq!(bench.desktop.helper_pid(id), Some(second));
+
+    // And a stop still reaches the turn that works.
+    assert_eq!(bench.desktop.stop_thread(id).await.unwrap().state, ThreadState::Stopped);
+
+    #[cfg(unix)]
+    assert!(!support::group_alive(second));
+
+    bench.desktop.tick(true).await.unwrap();
+
+    assert_eq!(hub.run(run_id)["run"]["state"], "cancelled");
+}
+
+/// TEAM-226: the same moment, and the person stops the thread instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_that_waits_for_an_answer_is_stopped_also_while_its_last_turn_still_ends() {
+    let (bench, _hub, _repo) = ready_with("stop-early", |options| options.stop_grace = LINGERS).await;
+    let id = start(&bench, "WEB-1", ThreadKind::Implement, "[fake:ends-late]").await;
+
+    bench.until_state(id, ThreadState::Waiting).await;
+
+    assert!(bench.desktop.helper_pid(id).is_some(), "the process of the turn that asked is still there");
+    assert_eq!(bench.desktop.stop_thread(id).await.unwrap().state, ThreadState::Stopped);
+    assert_eq!(bench.desktop.helper_pid(id), None);
 }
 
 /// TEAM-197: the language may change while the app runs, so every notification looks it up.
