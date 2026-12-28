@@ -166,6 +166,8 @@ function fieldShown(kind: AuditKind, field: string): string {
       return t('Sign-in with a company account');
     case 'jit':
       return t('Joining from there without an invitation');
+    case 'required':
+      return t('Company account only');
     default:
       return field;
   }
