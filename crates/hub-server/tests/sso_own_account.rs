@@ -503,6 +503,13 @@ async fn it_ends_with_the_account_and_not_with_the_membership() {
     assert_eq!(ona.send(Method::POST, "/api/session/org", Some(json!({ "orgId": 2 }))).await.0, StatusCode::NOT_FOUND);
     hub.admin.post("/api/admin/accounts/suspend", json!({ "email": ONA, "reason": "Spam" })).await;
     assert_eq!(acts_in(&mut ona).await, Acts::SignedOut);
+    // One that was being opened as the suspension came is nobody's either.
+    hub.exec(&format!(
+        "INSERT INTO session (id, user_id, csrf, created_at, expires_at, org_id) VALUES ('{}', {id}, 'csrf', '2026-01-01', '2999-01-01', NULL)",
+        digest("late"),
+    ));
+    let mut late = Client { cookie: Some("th_session=late".to_string()), ..Client::new(hub.router.clone()) };
+    assert_eq!(acts_in(&mut late).await, Acts::SignedOut);
 }
 
 // ---- What a company session tells people to do ----
