@@ -651,6 +651,53 @@ async fn work_of_a_runner_whose_credential_is_gone_ends_with_the_reason_or_goes_
     assert_eq!(other.claim_run().await["run"]["id"], taken);
 }
 
+/// Runs a scheduled task from its button and returns it once the attempt is over.
+async fn run_task(client: &mut Client, id: &Value) -> Value {
+    assert_eq!(client.post(&format!("/api/tasks/{id}/run"), json!({})).await["state"], "running");
+
+    for _ in 0..400 {
+        let tasks = client.get("/api/projects/WEB/tasks").await;
+        let task = tasks.as_array().unwrap().iter().find(|task| &task["id"] == id).expect("the task");
+
+        if task["state"] != "running" {
+            return task.clone();
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    panic!("the attempt never ended");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_task_that_names_a_runner_whose_credential_is_gone_says_so() {
+    let mut hub = scene().await;
+    let mut runner = Runner::ready(&mut hub.admin, "Cloud").await;
+    assert_eq!(runner.claim_job().await, Value::Null, "it announces itself for test jobs");
+    let task = |kind: &str, config: Value| json!({ "kind": kind, "name": kind, "slot": "on_demand", "config": config });
+    let on_runs = task("agents.run", json!({ "query": "key = WEB-1", "kind": "implement", "repo": "acme/web", "onRunner": runner.id }));
+    let on_jobs = task("e2e.job", json!({ "onRunner": runner.id }));
+    let mut tasks = Vec::new();
+
+    for task in [on_runs, on_jobs] {
+        tasks.push(hub.admin.post("/api/projects/WEB/tasks", task).await["id"].clone());
+    }
+
+    let credential = hub.admin.get("/api/runner-credentials").await[0]["id"].clone();
+    hub.admin.delete(&format!("/api/runner-credentials/{credential}")).await;
+
+    for id in &tasks {
+        let task = run_task(&mut hub.admin, id).await;
+        assert_eq!(task["state"], "failed", "{task}");
+        assert!(
+            task["lastError"].as_str().unwrap_or_default().contains("The credential of that runner was revoked, so it takes no more work: choose another runner"),
+            "{task}"
+        );
+    }
+
+    assert_eq!(count(&hub.app, "SELECT (SELECT count(*) FROM agent_run) + (SELECT count(*) FROM e2e_job)"), 0, "nothing is left that waits for it");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_organization_that_waits_or_is_suspended_gives_its_runner_nothing() {
     let mut hub = scene().await;
