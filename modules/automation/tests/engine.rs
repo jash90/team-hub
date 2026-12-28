@@ -12,7 +12,7 @@ use hub_app::services::issues::update_issue;
 use hub_app::services::limits::set_org_module;
 use hub_app::services::orgs::{OrgRole, FIRST_ORG};
 use hub_app::services::project_modules::set_project_module;
-use hub_app::{ApiResult, App, Event, FieldSql, Module, ModuleChange, ModuleMeta, QueryScope, Tx};
+use hub_app::{Actor, ApiResult, App, Event, FieldSql, Module, ModuleChange, ModuleMeta, QueryScope, Tx};
 use hub_core::query::Clause;
 use hub_core::{Id, IssuePatch, ProjectRole};
 use hub_mod_automation::engine::run_due;
@@ -362,7 +362,7 @@ async fn somebody_of_two_organizations_acts_with_the_rights_they_have_in_the_pro
     let eve = person_in(&app, OTHER_ORG, "Eve", true);
     project(&app, &eve, "OTH", false);
     // Eve owns the other organization and is a plain member here, outside the private project.
-    app.db.write(|tx| hub_app::services::orgs::add_member(tx, FIRST_ORG, eve.user.id, OrgRole::Member)).expect("a membership");
+    app.write(Actor::default(), |tx| hub_app::services::orgs::add_member(tx, FIRST_ORG, eve.user.id, OrgRole::Member)).expect("a membership");
     project(&app, &ada, "SEC", true);
     let rule = ada.rule("SEC", created(), "", commented("Welcome")).await;
     execute(&app, "UPDATE automation_rule SET run_as = ?2 WHERE id = ?1", (rule, eve.user.id));

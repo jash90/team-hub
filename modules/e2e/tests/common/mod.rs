@@ -11,7 +11,7 @@ use hub_app::auth::ModuleScope;
 use hub_app::services::issues::{create_issue, update_issue};
 use hub_app::services::projects::{create_project, set_member, NewProject};
 use hub_app::services::search::search;
-use hub_app::services::users::{create_token, create_user, NewUser};
+use hub_app::services::users::{create_token, create_token_let_in, create_user, NewUser};
 use hub_app::{
     access, Actor, ApiError, ApiResult, App, AuthUser, Config, FilesPullRequest, Module, ModuleMeta, OpenedFilesPullRequest, ProjectRepository,
     RepositoryBranch, RepositoryBranches, RepositoryToken, UserToken,
@@ -218,7 +218,7 @@ pub struct Client {
 pub fn person(app: &App, name: &str, role: Role) -> Client {
     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
     let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role) };
-    let user = app.db.write(|tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, &new)).expect("a user");
+    let user = app.write(Actor::default(), |tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, &new)).expect("a user");
     let token = app.db.write(|tx| create_token(tx, user.id, hub_app::services::orgs::FIRST_ORG, "ci")).expect("a token");
 
     Client {
@@ -228,12 +228,32 @@ pub fn person(app: &App, name: &str, role: Role) -> Client {
     }
 }
 
+/// `who` signed in through the identity provider of organization 1 (TEAM-220): their identity there, and an
+/// API token made in such a session, confined as it is.
+pub fn let_in(app: &App, who: &Client) -> Client {
+    let sql = "INSERT INTO user_identity (org_id, user_id, issuer, subject, created_at) VALUES (1, ?1, 'https://login.example', 'subject-' || ?1, '2026-01-01')";
+    let token = app
+        .db
+        .write(|tx| {
+            tx.execute(sql, [who.user.id])?;
+            create_token_let_in(tx, who.user.id, hub_app::services::orgs::FIRST_ORG, "let in", true)
+        })
+        .expect("a confined token");
+
+    Client { bearer: Some(token), user: AuthUser { confined: true, ..who.user.clone() }, ..who.clone() }
+}
+
+/// The identity provider of organization 1 is removed, or another put in its place.
+pub fn provider_gone(app: &App) {
+    app.db.write(|tx| hub_app::services::sso::end_what_it_let_in(tx, hub_app::services::orgs::FIRST_ORG)).expect("the provider's end");
+}
+
 /// Somebody in organization `org`, which must exist, signed in with an API token for it.
 pub fn person_in(app: &App, org: Id, name: &str, role: Role) -> Client {
     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
     let org_role = if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member };
     let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role) };
-    let user = app.db.write(|tx| create_user(tx, org, org_role, &new)).expect("a user");
+    let user = app.write(Actor::default(), |tx| create_user(tx, org, org_role, &new)).expect("a user");
     let token = app.db.write(|tx| create_token(tx, user.id, org, "ci")).expect("a token");
 
     Client {

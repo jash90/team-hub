@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
-use common::{other_org, test_app, Client};
+use common::identity::{identify, let_in};
+use common::{join_org, other_org, test_app, test_app_with, Client};
 use http_body_util::BodyExt;
-use hub_app::{Actor, Module, ModuleMeta};
+use hub_app::{Actor, Config, Module, ModuleMeta};
 use hub_server::build_router;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -21,11 +22,11 @@ struct Listener {
 
 impl Listener {
     async fn open(client: &Client) -> Self {
-        let request = Request::builder()
-            .uri("/api/stream")
-            .header(header::COOKIE, client.cookie.clone().expect("a signed-in client"))
-            .body(Body::empty())
-            .expect("a valid request");
+        let (name, value) = match &client.bearer {
+            Some(token) => (header::AUTHORIZATION, format!("Bearer {token}")),
+            None => (header::COOKIE, client.cookie.clone().expect("a signed-in client")),
+        };
+        let request = Request::builder().uri("/api/stream").header(name, value).body(Body::empty()).expect("a valid request");
         let response = client.router.clone().oneshot(request).await.expect("the router answers");
         assert_eq!(response.status(), StatusCode::OK);
 
@@ -195,6 +196,51 @@ async fn a_stream_follows_its_listener_being_demoted_and_removed() {
     app.write(Actor::system("test"), |tx| tx.emit_in(1, "instance.note", None, json!({}))).expect("an event");
     assert!(removed.ended().await, "the stream of somebody no longer in the organization ends");
     assert!(!demoted.ended().await, "the member's goes on");
+}
+
+/// A stream of somebody the organization's identity provider let in, by a session or by an API token made in
+/// one, ends at once with what let them in (TEAM-220): when the provider goes, and when another one takes its
+/// place. One they opened with their password goes on, as does another organization's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_a_provider_let_in_ends_with_the_provider() {
+    let app = test_app_with(Vec::new(), |config| Config { sso: true, ..config });
+    let mut admin = Client::new(build_router(app.clone()));
+    admin.setup(false).await;
+    let (mia, mia_id) = admin.member("Mia Member", "mia@example.com").await;
+    let (olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
+    join_org(&app, 2, mia_id);
+    let provider = |issuer: &str| json!({ "issuer": issuer, "clientId": "team-hub", "clientSecret": "secret" });
+    admin.put("/api/org/sso", provider("https://login.example")).await;
+
+    for how in ["another issuer", "removed"] {
+        identify(&app, 1, mia_id);
+        let mut inside = let_in(&app, &admin.router, 1, mia_id).await;
+        let token = inside.post("/api/me/tokens", json!({ "name": "made inside" })).await["token"].as_str().unwrap().to_string();
+        let script = Client { bearer: Some(token), ..Client::new(admin.router.clone()) };
+        let mut confined = [Listener::open(&inside).await, Listener::open(&script).await];
+        let mut others = [Listener::open(&mia).await, Listener::open(&admin).await, Listener::open(&olga).await];
+
+        // What changes nothing about who was let in ends nothing.
+        admin.post("/api/projects", json!({ "key": if how == "removed" { "TWO" } else { "ONE" }, "name": how })).await;
+
+        for listener in &mut confined {
+            assert_eq!(listener.heard().await, ["project.created"], "{how}");
+        }
+
+        if how == "removed" {
+            admin.delete("/api/org/sso").await;
+        } else {
+            admin.put("/api/org/sso", provider("https://other.example")).await;
+        }
+
+        for listener in &mut confined {
+            assert!(listener.ended().await, "{how}");
+        }
+
+        for listener in &mut others {
+            assert!(!listener.ended().await, "{how}: opened with a password");
+        }
+    }
 }
 
 /// A module that does nothing but can be switched on and off.

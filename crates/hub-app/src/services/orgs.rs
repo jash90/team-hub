@@ -12,6 +12,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{change, Target};
 use crate::services::limits;
 use crate::services::membership::CLAIMED;
+use crate::services::personal_keys;
 
 /// The organization everything belonged to before there were organizations. Code that does not
 /// know a better one yet names it, so that the later steps of TEAM-52 can find every such place.
@@ -176,13 +177,21 @@ pub fn switch(connection: &Connection, caller: &AuthUser, org_id: Id, session_to
 }
 
 /// Makes `user_id` a member of `org_id`; one who already is keeps their role. Refused while the
-/// organization has as many people as it may.
-pub fn add_member(connection: &Connection, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
-    limits::refuse_if_people_full(connection, org_id, Some(user_id))?;
-    connection.execute(
+/// organization has as many people as it may. Every way into an organization passes here, so what the
+/// identity provider of another one could put on the account, the keys of theirs and the accounts linked
+/// elsewhere that a confined session saved (`AuthUser::confined`), goes in the same transaction: it
+/// must not serve them in this one. The person reads that it went.
+pub fn add_member(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
+    limits::refuse_if_people_full(tx, org_id, Some(user_id))?;
+    tx.execute(
         "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT (org_id, user_id) DO NOTHING",
         (org_id, user_id, role.as_str(), now_iso()),
     )?;
+    personal_keys::member_joined(tx, org_id, user_id)?;
+
+    for module in &tx.app().modules {
+        module.member_joined(tx, org_id, user_id)?;
+    }
 
     Ok(())
 }

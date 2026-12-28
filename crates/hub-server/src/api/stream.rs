@@ -3,6 +3,7 @@
 use std::convert::Infallible;
 
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::routing::get;
 use axum::Router;
@@ -28,16 +29,20 @@ fn signal(name: &str) -> SseEvent {
 /// Server-sent events: every change the caller may see, as it commits. Who the caller is gets
 /// read again for each event of their organization: an owner who is made a member stops getting
 /// what only owners see, and the stream ends once they are switched off in the organization or
-/// taken out of it (the page then asks how its session stands before it connects again).
+/// taken out of it (the page then asks how its session stands before it connects again). The stream of
+/// a caller the organization's identity provider let in (`AuthUser::confined`) ends with their session
+/// or API token as well, which go when the provider does (TEAM-220).
 ///
 /// Beside the changes (`change`) the stream says `gap` when it could not keep up and has lost some,
 /// so that the page loads again what it shows; `alive` at first and while there is nothing to tell, by which a page
 /// knows a quiet stream from a dead one (a comment would not reach it); and `reload` for [`RELOAD`].
-async fn stream(State(app): State<App>, user: AuthUser) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+async fn stream(State(app): State<App>, user: AuthUser, headers: HeaderMap) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+    let let_in_with = auth::signed_in_with(&headers).filter(|_| user.confined);
     let events = BroadcastStream::new(app.subscribe())
         .filter_map(move |event| {
             let app = app.clone();
             let user = user.clone();
+            let let_in_with = let_in_with.clone();
 
             async move {
                 let Ok(event) = event else { return Some(Some(signal("gap"))) };
@@ -46,7 +51,11 @@ async fn stream(State(app): State<App>, user: AuthUser) -> Sse<impl Stream<Item 
                     return None;
                 }
 
-                let Ok(Some(now)) = app.read(|connection| auth::refreshed(connection, &user)) else { return Some(None) };
+                let now = app.read(|connection| match &let_in_with {
+                    Some(credential) if !auth::still_signed_in(connection, credential)? => Ok(None),
+                    _ => auth::refreshed(connection, &user),
+                });
+                let Ok(Some(now)) = now else { return Some(None) };
 
                 if event.owners_only && !now.is_owner() {
                     return None;

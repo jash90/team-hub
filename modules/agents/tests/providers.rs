@@ -580,13 +580,12 @@ struct World {
 fn user(app: &App, org: Id, name: &str, email: &str, role: OrgRole) -> String {
     let new = NewUser { name: name.to_string(), email: email.to_string(), password: None, role: Some(if role == OrgRole::Owner { Role::Admin } else { Role::Member }) };
 
-    app.db
-        .write(|tx| {
-            let user = create_user(tx, org, role, &new)?;
+    app.write(Actor::default(), |tx| {
+        let user = create_user(tx, org, role, &new)?;
 
-            create_token(tx, user.id, org, "agent")
-        })
-        .expect("a user with a token")
+        create_token(tx, user.id, org, "agent")
+    })
+    .expect("a user with a token")
 }
 
 fn owner_of(app: &App, org: Id, email: &str) -> AuthUser {

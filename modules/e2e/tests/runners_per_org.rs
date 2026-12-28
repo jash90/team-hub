@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use hub_app::services::orgs::{OrgRole, FIRST_ORG};
 use hub_app::services::users::{create_user, NewUser};
-use hub_app::{App, Config, Module, ModuleMeta};
+use hub_app::{Actor, App, Config, Module, ModuleMeta};
 use hub_mod_e2e::E2eModule;
 use rusqlite::types::Value;
 
@@ -44,7 +44,7 @@ fn a_runner_keeps_its_id_and_the_same_id_may_then_be_another_organizations_runne
     let before = {
         let app = App::new(Config::for_tests(directory.clone()), vec![Arc::new(Before)]).expect("the application before");
         let new = NewUser { name: "Ada".to_string(), email: "ada@example.com".to_string(), password: None, role: None };
-        app.db.write(|tx| create_user(tx, FIRST_ORG, OrgRole::Owner, &new)).expect("a user");
+        app.write(Actor::default(), |tx| create_user(tx, FIRST_ORG, OrgRole::Owner, &new)).expect("a user");
         app.db.write(|tx| Ok(tx.execute(&format!(r#"INSERT INTO e2e_runner ({COLUMNS}) VALUES ('r-1', 1, 'Mac', '["WEB"]', 0, 1, '0.1.0', '2026-12-01T10:00:00Z', 1, '["run","suites"]', 1)"#), [])?)).expect("a runner");
 
         runners(&app)

@@ -129,9 +129,17 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         assert_eq!(row.pop().as_deref(), Some("NULL"), "session: sso_org_id is empty: {row:?}");
     }
 
-    for table in ["api_token", "desktop_pairing", "scheduled_task", "agent_run", "e2e_job"] {
+    // `agent_run` twice: how a run was asked for (`asked_confined`) comes after what it is given.
+    for table in ["api_token", "desktop_pairing", "scheduled_task", "agent_run", "agent_run", "e2e_job"] {
         for row in dump.get_mut(table).into_iter().flatten() {
             assert_eq!(row.pop().as_deref(), Some("0"), "{table}: confined is 0: {row:?}");
+        }
+    }
+
+    // No key and no linked account was saved in a session an identity provider let in: they are the person's own.
+    for table in ["secret", "gh_user_link"] {
+        for row in dump.get_mut(table).into_iter().flatten() {
+            assert_eq!(row.pop().as_deref(), Some("NULL"), "{table}: confined_to is empty: {row:?}");
         }
     }
 

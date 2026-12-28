@@ -14,7 +14,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use hub_app::services::users::{create_token, create_user, NewUser};
-use hub_app::{App, AuthUser, Config, Module};
+use hub_app::{Actor, App, AuthUser, Config, Module};
 use hub_core::Role;
 use hub_mod_jira::JiraModule;
 use serde_json::Value;
@@ -72,7 +72,7 @@ pub fn person(app: &App, name: &str, role: Role) -> Client {
 pub fn person_in(app: &App, org: i64, name: &str, role: Role) -> Client {
     let email = format!("{}@example.com", name.to_lowercase().replace(' ', "."));
     let new = NewUser { name: name.to_string(), email: email.clone(), password: None, role: Some(role) };
-    let user = app.db.write(|tx| create_user(tx, org, if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, &new)).expect("a user");
+    let user = app.write(Actor::default(), |tx| create_user(tx, org, if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, &new)).expect("a user");
     let token = app.db.write(|tx| create_token(tx, user.id, org, "tests")).expect("a token");
 
     Client { router: router(app), bearer: Some(token), user: AuthUser { id: user.id, name: user.name, email, role, org, org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, via_token: true, confined: false, runner: None, through: Vec::new() } }

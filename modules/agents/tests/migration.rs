@@ -6,7 +6,7 @@ use std::sync::Arc;
 use hub_app::services::issues::create_issue;
 use hub_app::services::projects::{create_project, NewProject};
 use hub_app::services::users::{create_user, NewUser};
-use hub_app::{App, AuthUser, Config, Module, ModuleMeta};
+use hub_app::{Actor, App, AuthUser, Config, Module, ModuleMeta};
 use hub_core::{IssuePatch, NewIssue, Role};
 use hub_mod_agents::AgentsModule;
 use rusqlite::types::Value;
@@ -66,7 +66,7 @@ fn runs_and_what_hangs_on_them_survive_the_rebuild_and_a_run_may_then_have_no_is
         let app = App::new(Config::for_tests(directory.clone()), vec![Arc::new(Before)]).expect("the application before");
         let new =
             NewUser { name: "Ada".to_string(), email: "ada@example.com".to_string(), password: None, role: Some(Role::Admin) };
-        let user = app.db.write(|tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, hub_app::services::orgs::OrgRole::Owner, &new)).expect("a user");
+        let user = app.write(Actor::default(), |tx| create_user(tx, hub_app::services::orgs::FIRST_ORG, hub_app::services::orgs::OrgRole::Owner, &new)).expect("a user");
         let admin = AuthUser { id: user.id, name: user.name, email: user.email, role: Role::Admin, org: hub_app::services::orgs::FIRST_ORG, org_role: hub_app::services::orgs::OrgRole::Owner, via_token: false, confined: false, runner: None, through: Vec::new() };
         let project = NewProject {
             key: "WEB".to_string(),

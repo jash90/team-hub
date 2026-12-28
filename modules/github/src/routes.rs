@@ -57,6 +57,7 @@ pub fn routes() -> Router<App> {
         .route("/app", get(app_routes::get_app).delete(app_routes::remove_app))
         .route("/app/manifest", post(app_routes::create_manifest))
         .route("/app/installations/{id}/refresh", post(app_routes::refresh_installation))
+        .route("/app/installations/{id}/finish", post(app_routes::finish_installation))
         .route("/app/installations/{id}", delete(app_routes::disconnect_installation))
         .route("/me/link", get(link::get_link).post(link::start_link).delete(link::remove_link))
 }

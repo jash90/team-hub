@@ -841,8 +841,10 @@ function Notifications() {
                   } else if (item.kind === 'join_request') {
                     // Somebody asks to join: the requests are answered on the organization's page.
                     navigate('/settings/organization');
-                  } else if (item.kind === 'join_answer') {
+                  } else if (item.kind === 'join_answer' || item.kind === 'github_link') {
                     navigate('/settings/profile');
+                  } else if (item.kind === 'personal_key') {
+                    navigate('/settings/keys');
                   }
                 }}
               >

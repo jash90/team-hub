@@ -1319,4 +1319,14 @@ CREATE TABLE sso_state (
     created_at TEXT NOT NULL
 );
 "#,
+    r#"
+-- Which organization's identity provider let in the session that saved a person's own key (TEAM-220,
+-- `services::personal_keys`): joining another organization removes such a key, so that one organization's provider
+-- does not choose what the person works with in the next. Empty for a key saved after signing in with a password and
+-- for every other secret; a deleted organization's number is never given again, so nothing has to follow it.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and reads none of this: a
+-- key stays when its owner joins another organization, as it did there. One saved there over a marked key keeps the
+-- mark, and after the next update goes with the next organization its owner joins.
+ALTER TABLE secret ADD COLUMN confined_to INTEGER;
+"#,
 ];

@@ -137,14 +137,14 @@ pub struct NewUser {
 
 /// Creates an account and makes it a member of `org_id` with `org_role`. `new.role` is its role on
 /// the instance: whoever calls this decides whether the caller may give that one.
-pub fn create_user(connection: &Connection, org_id: Id, org_role: OrgRole, new: &NewUser) -> ApiResult<User> {
+pub fn create_user(tx: &Tx, org_id: Id, org_role: OrgRole, new: &NewUser) -> ApiResult<User> {
     let name = clean_name(&new.name)?;
     let email = clean_email(&new.email)?;
     let hash = new.password.as_deref().map(auth::hash_password).transpose()?;
-    let id = insert_account(connection, &name, &email, hash, new.role.unwrap_or(Role::Member))?;
-    orgs::add_member(connection, org_id, id, org_role)?;
+    let id = insert_account(tx, &name, &email, hash, new.role.unwrap_or(Role::Member))?;
+    orgs::add_member(tx, org_id, id, org_role)?;
 
-    get_member(connection, org_id, id)
+    get_member(tx, org_id, id)
 }
 
 /// The account an import makes for somebody known only where it reads from: no password, and switched
