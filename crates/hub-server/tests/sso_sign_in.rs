@@ -19,6 +19,7 @@ use http_body_util::BodyExt;
 use hub_app::config::{LegalText, LegalTexts};
 use hub_app::outbound::Outbound;
 use hub_app::services::outbox::Postman;
+use hub_app::services::retention;
 use hub_app::{App, Config};
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
@@ -754,6 +755,22 @@ async fn a_yes_in_two_browsers_makes_one_account() {
     assert_eq!(one["user"]["id"], two["user"]["id"], "{one} {two}");
     assert_eq!(hub.count("SELECT count(*) FROM user WHERE email = 'ada@acme.example'"), 1);
     assert_eq!(hub.count("SELECT count(*) FROM user_identity"), 1);
+}
+
+/// Somebody may close the page that asks them. What the provider said of them goes with the next round of the clean-up,
+/// also where nobody signs in any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_provider_said_of_somebody_who_never_says_yes_is_not_kept() {
+    let mut hub = Hub::start().await;
+    hub.olga.patch(SSO, json!({ "jit": true })).await;
+    let mut browser = hub.browser();
+    assert_eq!(hub.arrive(&mut browser).await, ASKED);
+    let kept = "SELECT count(*) FROM sso_sign_in WHERE email = 'ada@acme.example' AND name IS NOT NULL";
+
+    retention::clean(&hub.app, chrono::Utc::now()).unwrap();
+    assert_eq!(hub.count(kept), 1, "they may still say yes");
+    retention::clean(&hub.app, chrono::Utc::now() + chrono::Duration::minutes(11)).unwrap();
+    assert_eq!(hub.count("SELECT (SELECT count(*) FROM sso_sign_in) + (SELECT count(*) FROM sso_state)"), 0);
 }
 
 // ---- What the start says ----

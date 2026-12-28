@@ -16,7 +16,9 @@
 //!   results, its screenshots and its other files stay;
 //! - the log of the automation rules, 30 days after each run (the automation module);
 //! - an archive of the organization's data that an owner asked for, 7 days after it was ready,
-//!   from disk too, and a failed one 7 days after it was asked for (`services::exports`).
+//!   from disk too, and a failed one 7 days after it was asked for (`services::exports`);
+//! - a sign-in through an identity provider that came to nothing, once its 10 minutes are over, with the name
+//!   and address the provider gave of somebody who never said yes (`services::sso`).
 //!
 //! What belongs to no organization: the log and the installations of GitHub that nobody has
 //! connected, as above; accounts without a password that no organization has any more, in the next
@@ -120,6 +122,7 @@ pub fn clean_org(app: &App, org_id: Option<Id>, now: DateTime<Utc>) -> ApiResult
         removed.extend(notifications(app, org_id, now)?);
         removed.push(audit_log(app, org_id, now)?);
         removed.extend(super::exports::clean_up(app, org_id, now)?);
+        removed.push(super::sso::clean_up(app, org_id, now)?);
     }
 
     for module in &app.modules {

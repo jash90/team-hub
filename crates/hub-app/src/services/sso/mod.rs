@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use chrono::{Duration as ChronoDuration, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use hub_core::{AuditKind, Id, SsoSettings};
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -30,6 +30,7 @@ use crate::db::{now_iso, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::secrets::{clear_org_secret, get_org_secret, org_secret_hint, set_org_secret};
 use crate::services::audit::{self, Snapshot, Target};
+use crate::services::retention::Removed;
 use crate::services::{accounts, org_deletion};
 use oidc::{Identity, Problem, Provider, Trip};
 
@@ -131,7 +132,23 @@ fn count(limiter: &Limiter, key: impl ToString) -> ApiResult<()> {
 
 /// What started before this has taken too long.
 fn cutoff() -> String {
-    (Utc::now() - ChronoDuration::minutes(STATE_MINUTES)).to_rfc3339_opts(SecondsFormat::Millis, true)
+    cutoff_at(Utc::now())
+}
+
+fn cutoff_at(now: DateTime<Utc>) -> String {
+    (now - ChronoDuration::minutes(STATE_MINUTES)).to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// Removes the trips to the provider of `org_id` that took too long, with what the provider said of somebody who never
+/// said yes: `retention` calls it, as nobody may start another trip for months.
+pub(crate) fn clean_up(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<Removed> {
+    let rows = app.db.write(|tx| {
+        let tests = tx.execute("DELETE FROM sso_state WHERE org_id = ?1 AND created_at < ?2", (org_id, cutoff_at(now)))?;
+
+        Ok(tests + tx.execute("DELETE FROM sso_sign_in WHERE org_id = ?1 AND created_at < ?2", (org_id, cutoff_at(now)))?)
+    })?;
+
+    Ok(Removed::rows("sign-ins through an identity provider that came to nothing", rows as u64))
 }
 
 /// Refuses anybody but an owner of the organization who signed in in a browser with a password: an API token, and
