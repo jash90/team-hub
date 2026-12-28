@@ -64,6 +64,10 @@ test('the page somebody wanted waits for them once, and is a page of this site',
   assert.deepEqual(from('/issue/WEB-1', '?org=2'), ['/issue/WEB-1?org=2', null]);
   assert.deepEqual(from('/'), ['/', null]);
   assert.deepEqual(from('//evil.example/x'), ['/', null]);
+  // Signed in, nobody has anything to do on the pages for signing in, nor on a page they wanted before those.
+  Object.assign(browser.location, { pathname: '/issue/WEB-1', search: '' });
+  toCompanySignIn();
+  assert.deepEqual(from('/login'), [null, null]);
 });
 
 test('every phrase of these pages has Polish', () => {

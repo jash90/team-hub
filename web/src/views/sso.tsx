@@ -12,10 +12,17 @@ import { AuthForm, AuthFrame } from './auth.tsx';
 /** Where the page somebody wanted waits in this tab while they are at the provider, which sends them back to `/`. */
 const WANTED = 'team-hub:wanted';
 
+/** The pages for whoever is not signed in: nothing to come back to once they are. */
+const OUTSIDE = ['/login', '/register', '/invite', '/join', '/confirm'];
+
 /** To the page that asks for a company address, keeping the one on screen for after it. */
 export function toCompanySignIn(): void {
   try {
-    window.sessionStorage.setItem(WANTED, window.location.pathname + window.location.search);
+    if (OUTSIDE.includes(window.location.pathname)) {
+      window.sessionStorage.removeItem(WANTED);
+    } else {
+      window.sessionStorage.setItem(WANTED, window.location.pathname + window.location.search);
+    }
   } catch {
     // Storage may be switched off: they come in on the start page.
   }
