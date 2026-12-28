@@ -444,7 +444,8 @@ marked failed when it starts again, and one still being made after a day by the 
   and the tokens, desktop apps, connected apps and runners' credentials made in them; scheduled tasks last
   saved in them are switched off, live streams of such sessions close, and runs and test jobs asked for in them
   are offered to no runner until the person has an identity in the organization again (`sso::still_lets_in`), as
-  those of somebody who left it. A domain is proven by a TXT record, or by the word of the instance's
+  those of somebody who left it; what was sent by name to a runner whose credential went too ends as failed
+  (docs/runners.md). A domain is proven by a TXT record, or by the word of the instance's
   administrator, for one organization at a time (`org_domain_proven`). The resolver (`TEAM_HUB_DNS_URL`) is the
   operator's choice, so it may be inside the network.
 - A trip to GitHub, Atlassian or an identity provider and back is finished only in the browser session it was

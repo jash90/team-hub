@@ -6,9 +6,10 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::github::{branch, Hub};
-use common::identity::let_in;
+use common::identity::{identify, let_in};
 use common::{join_org, other_org, Client};
-use hub_app::{Actor, App};
+use hub_app::{Actor, App, Config};
+use hub_server::{build_router, modules};
 use serde_json::{json, Value};
 
 const INSTALLATION: i64 = 5;
@@ -696,6 +697,94 @@ async fn a_scheduled_task_that_names_a_runner_whose_credential_is_gone_says_so()
     }
 
     assert_eq!(count(&hub.app, "SELECT (SELECT count(*) FROM agent_run) + (SELECT count(*) FROM e2e_job)"), 0, "nothing is left that waits for it");
+}
+
+/// Ola, an owner beside the administrator, in a session of the organization's identity provider: her model key
+/// and a runner's credential she made in it, which the administrator lets take agent runs.
+async fn let_in_with_a_runner(hub: &mut Hub) -> (Client, i64, Runner) {
+    let provider = json!({ "issuer": "https://login.example", "clientId": "team-hub", "clientSecret": "secret" });
+    hub.admin.put("/api/org/sso", provider).await;
+    let (_, ola_id) = hub.admin.member("Ola Owner", "ola@example.com").await;
+    hub.admin.patch(&format!("/api/users/{ola_id}"), json!({ "orgRole": "owner" })).await;
+    identify(&hub.app, 1, ola_id);
+    let mut inside = let_in(&hub.app, &hub.admin.router, 1, ola_id).await;
+    inside.put("/api/me/keys/anthropic_api_key", json!({ "value": "sk-ant-ola-0001" })).await;
+    let mut runner = Runner::made_by(&mut inside, "Cloud", false).await;
+    let credential = hub.admin.get("/api/runner-credentials").await[0]["id"].clone();
+    hub.admin.patch(&format!("/api/runner-credentials/{credential}"), json!({ "agentRuns": true })).await;
+    let beat = beat(&runner.id);
+    runner.client.post("/api/m/agents/runners/heartbeat", beat).await;
+    assert_eq!(runner.claim_job().await, Value::Null, "it announces itself for test jobs");
+
+    (inside, ola_id, runner)
+}
+
+/// Two rules meet when the provider goes: its credentials go with it, so their runners are gone for good
+/// (TEAM-230), and what was asked for in its sessions is offered to nobody (TEAM-220). What went back to the
+/// queue for another runner must not reach one.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_of_a_session_whose_provider_is_gone_leaves_its_runner_and_reaches_no_other() {
+    let mut hub = scene().await;
+    let (mut inside, ola_id, mut runner) = let_in_with_a_runner(&mut hub).await;
+    let by_name = json!({ "kind": "implement", "repo": "acme/web", "onRunner": runner.id });
+
+    let taken = ask_run(&mut inside, "WEB-1").await;
+    assert_eq!(runner.claim_run().await["run"]["id"], taken);
+    let sent = inside.post("/api/m/agents/issues/WEB-2/runs", by_name).await["id"].clone();
+    let taken_job = ask_job(&mut inside).await;
+    assert_eq!(runner.claim_job().await["job"]["id"], taken_job);
+    let waiting_job = ask_job(&mut inside).await;
+    assert_eq!(count(&hub.app, "SELECT (SELECT count(*) FROM agent_run WHERE confined = 1) * 10 + (SELECT count(*) FROM e2e_job WHERE confined = 1)"), 22);
+    assert_eq!(sweep(&hub.app), 0);
+
+    hub.admin.delete("/api/org/sso").await;
+    assert_eq!(runner.client.refused(Method::GET, "/api/runner", None).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(sweep(&hub.app), 2);
+
+    let ended = hub.admin.get(&format!("/api/m/agents/runs/{sent}")).await;
+    let why = "The credential of the runner Cloud was revoked, so it takes no more work: start the run again on another runner";
+    assert_eq!((&ended["run"]["state"], &ended["run"]["summary"]), (&json!("failed"), &json!(why)), "{ended}");
+    let failed = hub.admin.get(&format!("/api/m/e2e/jobs/{taken_job}")).await;
+    assert_eq!(failed["job"]["state"], "failed", "{failed}");
+
+    // The administrator's runner takes what was asked for with a password, and none of what was not.
+    let mut other = Runner::ready(&mut hub.admin, "Next").await;
+    assert_eq!((other.claim_run().await, other.claim_job().await), (Value::Null, Value::Null));
+    let back = hub.admin.get(&format!("/api/m/agents/runs/{taken}")).await;
+    assert_eq!((&back["run"]["state"], &back["run"]["runnerId"]), (&json!("queued"), &Value::Null), "{back}");
+    let own = ask_run(&mut hub.admin, "WEB-2").await;
+    assert_eq!(other.claim_run().await["run"]["id"], own);
+
+    // A provider lets her in again, and her work goes on.
+    identify(&hub.app, 1, ola_id);
+    assert_eq!(other.claim_run().await["run"]["id"], taken);
+    assert_eq!(other.claim_job().await["job"]["id"], waiting_job);
+}
+
+/// Single sign-on switched off refuses the credential and keeps it: its runner is not gone, only quiet, and what it
+/// held goes back after ten minutes as from any other, to be offered to nobody while the switch is off.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_of_a_confined_session_reaches_no_runner_while_single_sign_on_is_off() {
+    let mut hub = scene().await;
+    let (mut inside, _, mut runner) = let_in_with_a_runner(&mut hub).await;
+    let taken = ask_run(&mut inside, "WEB-1").await;
+    assert_eq!(runner.claim_run().await["run"]["id"], taken);
+    let waiting_job = ask_job(&mut inside).await;
+
+    // The same instance started again without `TEAM_HUB_SSO`.
+    let app = App::new(Config { sso: false, ..hub.app.config.clone() }, modules()).unwrap();
+    let router = build_router(app.clone());
+    let mut admin = Client { router: router.clone(), ..hub.admin.clone() };
+    let mut off = Client { router, ..runner.client.clone() };
+    assert_eq!(off.refused(Method::POST, "/api/m/agents/runs/claim", Some(run_claim(&runner.id))).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(sweep(&app), 0, "its runner may come back");
+    let later = chrono::Utc::now() + chrono::Duration::minutes(11);
+    assert_eq!(app.write(Actor::system("test"), |tx| hub_mod_agents::runs::requeue_stale(tx, later)).unwrap(), 1);
+
+    let mut other = Runner::ready(&mut admin, "Next").await;
+    assert_eq!((other.claim_run().await, other.claim_job().await), (Value::Null, Value::Null));
+    assert_eq!(admin.get(&format!("/api/m/agents/runs/{taken}")).await["run"]["state"], "queued");
+    assert_eq!(admin.get(&format!("/api/m/e2e/jobs/{waiting_job}")).await["job"]["state"], "queued");
 }
 
 #[tokio::test(flavor = "multi_thread")]
