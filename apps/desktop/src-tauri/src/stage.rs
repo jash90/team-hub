@@ -89,6 +89,13 @@ fn legal_text(url: &Url, server: &Url) -> bool {
     same_origin(url, server) && matches!(url.path(), "/terms" | "/privacy" | "/pl/terms" | "/pl/privacy")
 }
 
+/// Whether a page of the server that a link opens in a new window belongs in the person's browser:
+/// its texts, to read beside the page, and its sign-in form, for a company account signs in only
+/// there (TEAM-220): the provider sends the browser it was opened in back to the server, not this window.
+fn for_the_browser(url: &Url, server: &Url) -> bool {
+    legal_text(url, server) || (same_origin(url, server) && url.path() == START)
+}
+
 /// Whether a link may be handed to the system: a page for the person's browser, or an address
 /// for their mail program. Nothing else a page names is started.
 fn opens_outside(url: &Url) -> bool {
@@ -157,10 +164,9 @@ async fn web(app: &AppHandle, shell: &Shell, stage: &Stage) -> Result<(Webview, 
             false
         })
         // There is one window. A link that asks for a new one opens here when it is the
-        // server's (an attachment), and in the browser when it is not, or is a text to read
-        // beside the page.
+        // server's (an attachment), and in the browser when it is not, or belongs there.
         .on_new_window(move |url, _| {
-            if same_origin(&url, &opened) && !legal_text(&url, &opened) {
+            if same_origin(&url, &opened) && !for_the_browser(&url, &opened) {
                 if let Some(view) = opener.get_webview(WEB) {
                     let _ = view.navigate(url);
                 }
@@ -573,6 +579,21 @@ mod tests {
         }
 
         assert!(!legal_text(&url("https://evil.test/terms"), &server));
+    }
+
+    #[test]
+    fn a_new_window_of_the_servers_sign_in_or_of_its_texts_opens_in_the_browser() {
+        let server = url("https://hub.example.com");
+
+        for path in ["/login", "/terms", "/pl/privacy"] {
+            assert!(for_the_browser(&url(&format!("https://hub.example.com{path}")), &server), "{path}");
+        }
+
+        for path in ["/", "/login/x", "/api/attachments/7"] {
+            assert!(!for_the_browser(&url(&format!("https://hub.example.com{path}")), &server), "{path}");
+        }
+
+        assert!(!for_the_browser(&url("https://evil.test/login"), &server));
     }
 
     #[test]
