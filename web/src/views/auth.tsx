@@ -244,7 +244,7 @@ export function ForgotView({ mailReady }: { mailReady: boolean }) {
 /**
  * Inside the desktop app, in place of the way to an organization's identity provider (TEAM-220). The provider's page
  * would open in the browser, and whoever signs in there is signed in there: the app's window does not learn of it. The
- * app hands a new window of `/login` to the browser (`stage.rs`), except up to 0.7.9, which shows it in place of this page.
+ * app hands a new window of `/login` to the browser (`stage.rs`), except up to 0.8.0, which shows it in place of this page.
  */
 export function BrowserOnlyNote() {
   return (
