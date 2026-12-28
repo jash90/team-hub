@@ -307,10 +307,12 @@ takes two steps there (TEAM-235).
 
    It is loaded at every start of the host from then on. `sudo aa-status | grep bwrap` says whether it is loaded.
 2. The runner's container, made anew with the three options of the last row, which leave it fewer rights than
-   `--privileged` does. In `compose.yml`, under `runner`:
+   `--privileged` does. In `compose.override.yml` beside `compose.yml`, which an upgrade leaves as it is:
 
    ```yaml
-   security_opt: [seccomp=unconfined, apparmor=unconfined, systempaths=unconfined]
+   services:
+     runner:
+       security_opt: [seccomp=unconfined, apparmor=unconfined, systempaths=unconfined]
    ```
 
    The runner is root there, and Codex's sandbox does not start with these options alone. For a runner that is to
