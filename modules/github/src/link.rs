@@ -56,7 +56,7 @@ fn in_person(app: &App, user: &AuthUser) -> ApiResult<()> {
         return Err(ApiError::forbidden("Your GitHub account is linked in the browser, signed in, not with an API token"));
     }
 
-    app.read(|connection| orgs::refuse_shared(connection, user))
+    app.read(|connection| orgs::refuse_shared(app, connection, user))
 }
 
 struct Stored {
@@ -371,7 +371,7 @@ pub async fn authorized(app: App, user: MaybeUser, session: Option<String>, quer
             // The account may have been suspended or deleted while GitHub was asked.
             accounts::refuse_work(tx, user.id)?;
             // Or have joined another organization, which a confined session's link must not reach.
-            orgs::refuse_shared(tx, &user)?;
+            orgs::refuse_shared(app, tx, &user)?;
 
             link(app, tx, &user, github_user_id, &login, &grant)
         })?;

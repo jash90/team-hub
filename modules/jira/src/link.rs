@@ -109,7 +109,7 @@ pub fn finish(app: &App, job_id: Id, requester: &AuthUser, mode: JiraImportMode)
         }
 
         // The import may have run for hours: whoever asked for it must still own the organization.
-        let requester = auth::refreshed(tx, requester)?
+        let requester = auth::refreshed(tx.app(), tx, requester)?
             .filter(AuthUser::is_owner)
             .ok_or_else(|| ApiError::conflict("Whoever started the import no longer owns the organization"))?;
         let project_id: Id = query_one(tx, "SELECT project_id FROM jira_job WHERE id = ?1", [job_id], |row| row.get::<_, Option<Id>>(0))?

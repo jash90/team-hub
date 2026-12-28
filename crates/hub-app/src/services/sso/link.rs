@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::oidc::{self, Problem, Trip};
 use super::sign_in::unavailable;
-use super::{callback_url, count, end_what_it_let_in, is_foreign, keep_trip, still_open, stored, take_trip, Finished, Purpose, CHANGED};
+use super::{callback_url, count, end_what_it_let_in, is_foreign, keep_trip, required, still_open, stored, take_trip, Finished, Purpose, CHANGED};
 use crate::app::{Actor, App, Tx};
 use crate::auth::{self, AuthUser};
 use crate::client::ClientIp;
@@ -37,18 +37,23 @@ pub fn own(connection: &Connection, user: &AuthUser) -> ApiResult<OwnSso> {
 }
 
 /// Refuses whoever is not signed in with their password in the browser: neither a token that leaked nor somebody a
-/// provider let in changes how the account is signed in to.
-fn in_person(user: &AuthUser) -> ApiResult<()> {
+/// provider let in changes how the account is signed in to. While a password does not open the organization
+/// (`required`), nobody is told to sign in with one.
+fn in_person(app: &App, connection: &Connection, user: &AuthUser) -> ApiResult<()> {
     if user.via_token {
         return Err(ApiError::forbidden("How you sign in is changed in the browser, signed in, not with an API token"));
+    }
+
+    if user.confined && required::refusal(app, connection, user.id, Some(user.org))?.is_some() {
+        return Err(ApiError::forbidden("Your company account is the only way into this organization. You can change it while an owner lets members' passwords in"));
     }
 
     user.refuse_confined()
 }
 
 /// Refuses whoever may not connect a company account to their own.
-pub fn may_connect(user: &AuthUser) -> ApiResult<()> {
-    in_person(user)?;
+pub fn may_connect(app: &App, connection: &Connection, user: &AuthUser) -> ApiResult<()> {
+    in_person(app, connection, user)?;
 
     if user.is_operator() {
         return Err(ApiError::forbidden("The administrator of this instance signs in with a password alone"));
@@ -60,7 +65,7 @@ pub fn may_connect(user: &AuthUser) -> ApiResult<()> {
 /// Where the person goes to sign in at the provider and so connect it, once they have given their `password`: a
 /// session left open somewhere must not be enough to add another way into the account.
 pub fn start(app: &App, user: &AuthUser, session_hash: &str, password: &str, client: &ClientIp) -> ApiResult<String> {
-    may_connect(user)?;
+    app.read(|connection| may_connect(app, connection, user))?;
     count(&app.sso.trips, format!("person {}", user.id))?;
     users::confirm_password(app, user.id, password, client)?;
     let (provider, own) = app.read(|connection| Ok((stored(app, connection, user.org)?, own(connection, user)?)))?;
@@ -98,7 +103,7 @@ pub enum Connected {
 
 /// The provider sent the person back with `query`: connects the account they signed in to there.
 pub fn finish(app: &App, user: &AuthUser, session_hash: &str, query: &HashMap<String, String>) -> ApiResult<Connected> {
-    may_connect(user)?;
+    app.read(|connection| may_connect(app, connection, user))?;
     let state = query.get("state").map(String::as_str).unwrap_or_default();
     let taken = app.db.write(|tx| Ok((take_trip(tx, user, session_hash, Purpose::Connect, state)?, stored(app, tx, user.org)?)))?;
     let (trip, provider, updated_at) = match taken {
@@ -125,7 +130,7 @@ pub fn finish(app: &App, user: &AuthUser, session_hash: &str, query: &HashMap<St
         // from the provider on its own, or the person's place in it.
         org_deletion::refuse_if_frozen(tx, user.org)?;
         let now = auth::acting_in(tx, user.id, user.org)?.ok_or_else(ApiError::unauthorized)?;
-        may_connect(&now)?;
+        may_connect(app, tx, &now)?;
 
         if !still_open(tx, user.org, &updated_at)? {
             return Ok(Connected::State);
@@ -170,7 +175,7 @@ pub(super) fn connect(tx: &Tx, org_id: Id, issuer: &str, subject: &str, user_id:
 /// Disconnects the company account of `user`, with everything it let in (`end_what_it_let_in`). They have their
 /// password, which this very session was opened with.
 pub fn disconnect(app: &App, user: &AuthUser) -> ApiResult<()> {
-    in_person(user)?;
+    app.read(|connection| in_person(app, connection, user))?;
 
     app.write(user.actor(), |tx| {
         let connected: i64 = tx.query_row("SELECT count(*) FROM user_identity WHERE org_id = ?1 AND user_id = ?2", (user.org, user.id), |row| row.get(0))?;

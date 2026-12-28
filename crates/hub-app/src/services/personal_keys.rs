@@ -59,16 +59,16 @@ pub fn list(app: &App, connection: &Connection, user: &AuthUser) -> ApiResult<Ve
 /// A person changes their keys where they signed in themselves: a token that leaked should
 /// not be enough to swap the key their work is billed to. Nor is a session confined to one
 /// organization while the keys serve the person in another too (`orgs::refuse_shared`).
-fn in_person(connection: &Connection, user: &AuthUser) -> ApiResult<()> {
+fn in_person(app: &App, connection: &Connection, user: &AuthUser) -> ApiResult<()> {
     if user.via_token {
         return Err(ApiError::forbidden("Your keys are changed in the browser, signed in, not with an API token"));
     }
 
-    orgs::refuse_shared(connection, user)
+    orgs::refuse_shared(app, connection, user)
 }
 
 pub fn set(app: &App, connection: &Connection, user: &AuthUser, name: &str, value: &str) -> ApiResult<()> {
-    in_person(connection, user)?;
+    in_person(app, connection, user)?;
     let key = spec(app, name)?;
     let value = value.trim();
 
@@ -102,7 +102,7 @@ pub fn member_joined(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
 }
 
 pub fn clear(app: &App, connection: &Connection, user: &AuthUser, name: &str) -> ApiResult<()> {
-    in_person(connection, user)?;
+    in_person(app, connection, user)?;
     let key = spec(app, name)?;
 
     clear_secret(connection, &stored_as(user.id, &key.name))

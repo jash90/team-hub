@@ -12,9 +12,9 @@ use hub_app::client::ClientIp;
 use hub_app::services::orgs::{self, OrgRole, FIRST_ORG};
 use hub_app::services::signup::{self, Registered, Registration};
 use hub_app::services::users::NewUser;
-use hub_app::services::{invitations, joining, limits, mail, notifications, projects, sso, storage, users};
+use hub_app::services::{invitations, joining, limits, mail, membership, notifications, projects, sso, storage, users};
 use hub_app::{seed, Actor, ApiError, ApiResult, App, AuthUser};
-use hub_core::{ApiToken, Bootstrap, DemoLanguage, Id, Legal, Lobby, Role, User};
+use hub_core::{ApiToken, Bootstrap, DemoLanguage, Id, Legal, Lobby, NamedOrganization, Role, User};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -50,15 +50,23 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 .as_ref()
                 .map(|newcomer| -> ApiResult<Lobby> {
                     let can_found = signup::can_found(app, connection, newcomer.id, false)?;
+                    let company_only = sso::required::closed_to(app, connection, newcomer.id, None)?;
+                    let opens = sso::required::open_org(app, connection, newcomer.id)?;
+                    // Somebody new says yes with the link in the letter; whoever is in an organization reads them in
+                    // the profile, which this session has none of.
+                    let is_new = membership::is_newcomer(connection, newcomer.id)?;
 
                     Ok(Lobby {
                         user: users::get_user(connection, newcomer.id)?,
                         needs_confirmation: signup::needs_confirmation(connection, newcomer.id)?,
-                        pending_join: signup::has_pending_join(connection, newcomer.id)?,
+                        pending_join: is_new && signup::has_pending_join(connection, newcomer.id)?,
                         can_found,
                         org_quota_bytes: can_found.then(|| storage::default_quota(connection, &app.config)).transpose()?,
                         join_requests: joining::own(connection, newcomer.id)?,
                         declined_requests: joining::declined(connection, newcomer.id)?,
+                        company_only,
+                        opens: opens.map(|org_id| orgs::organization(connection, org_id)).transpose()?.map(|org| NamedOrganization { id: org.id, name: org.name }),
+                        invitations: if is_new { Vec::new() } else { invitations::received(connection, newcomer.id)? },
                     })
                 })
                 .transpose()?;
@@ -173,7 +181,7 @@ async fn setup(State(app): State<App>, Json(request): Json<SetupRequest>) -> Api
                 seed::seed_demo(app, user.id, language)?;
             }
 
-            let session = app.db.write(|tx| auth::create_session(tx, user.id))?;
+            let session = app.db.write(|tx| auth::create_session(app, tx, user.id))?;
 
             Ok((user, session))
         })
@@ -317,10 +325,14 @@ async fn request_password_reset(State(app): State<App>, client: ClientIp, Json(r
 struct LoginRequest {
     email: String,
     password: String,
+    /// Where every organization of theirs lets its members in only with a company account, the person asks for a
+    /// session of their own account alone. Without it they are refused with `sso_required`.
+    #[serde(default, rename = "ownAccount")]
+    own_account: bool,
 }
 
 async fn login(State(app): State<App>, client: ClientIp, Json(request): Json<LoginRequest>) -> ApiResult<Response> {
-    let (user, session) = app.run(move |app| users::login(app, &request.email, &request.password, &client)).await?;
+    let (user, session) = app.run(move |app| users::login(app, &request.email, &request.password, request.own_account, &client)).await?;
 
     Ok(signed_in(&app, user, session))
 }

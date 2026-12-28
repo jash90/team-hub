@@ -14,8 +14,10 @@ what to know before you upgrade. The versions after this one are in
 - **Signing in with a company account.** With `TEAM_HUB_SSO=on` an organization's owners enter its identity
   provider (OpenID Connect: Entra ID, Google Workspace, Okta, Keycloak and others), prove the company's domains and
   let people sign in there, beside their passwords. They also choose whether whoever comes from the provider may
-  join without an invitation. It is off until you switch it on, and while it is off the server asks no provider. It
-  has been tried only against a stand-in, never against a real provider.
+  join without an invitation, and whether members get in only this way; owners and you keep your passwords, and a
+  member's password still opens their own account, with nothing of the company in it. It is off until you switch it
+  on, and while it is off the server asks no provider. It has been tried only against a stand-in, never against a
+  real provider.
   [How to set it up](https://github.com/jash90/team-hub/blob/main/docs/self-hosting.md#single-sign-on).
 
 ## 1.0.0

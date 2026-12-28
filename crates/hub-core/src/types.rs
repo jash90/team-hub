@@ -1277,8 +1277,9 @@ pub struct Legal {
     pub contact: Option<String>,
 }
 
-/// A signed-in account that belongs to no organization yet (TEAM-64): it founds one or asks to
-/// join one with its code, and reaches nothing else until it is in one.
+/// A signed-in account whose session acts in no organization: it belongs to none yet (TEAM-64), or to such alone as
+/// let their members in only with a company account (`company_only`). It founds one or asks to
+/// join one with its code, and reaches nothing else but itself until it is in one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -1302,6 +1303,26 @@ pub struct Lobby {
     pub join_requests: Vec<OwnJoinRequest>,
     /// Its requests an owner declined lately: it has no notifications to hear of them in.
     pub declined_requests: Vec<OwnJoinRequest>,
+    /// The organizations it is in that let their members in only with a company account (TEAM-220): this session is
+    /// the person's own account alone. Empty for an account in none, and from an older server.
+    #[serde(default)]
+    pub company_only: Vec<NamedOrganization>,
+    /// The one its password opens by now, which this session may go into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub opens: Option<NamedOrganization>,
+    /// The invitations it answers here, beside those it has by their links: of somebody who is in an organization.
+    #[serde(default)]
+    pub invitations: Vec<ReceivedInvitation>,
+}
+
+/// An organization by its name alone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct NamedOrganization {
+    pub id: Id,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -1428,6 +1449,8 @@ pub struct SsoSettings {
     pub enabled: bool,
     /// Whoever the provider lets in with an address in a proven domain gets an account and joins as a member.
     pub jit: bool,
+    /// Its members come in only there: their passwords open no session in the organization.
+    pub required: bool,
     pub domains: Vec<SsoDomain>,
 }
 
@@ -1501,6 +1524,9 @@ string_enum!(
         /// disconnected it.
         MemberSsoConnected => "member.sso_connected",
         MemberSsoDisconnected => "member.sso_disconnected",
+        /// An owner, or the instance's administrator, came into the organization with a password although it lets its
+        /// members in only through its identity provider.
+        MemberPasswordUsed => "member.password_used",
         MemberPasswordLinkSent => "member.password_link_sent",
         MemberPasswordLinkWithdrawn => "member.password_link_withdrawn",
         InvitationSent => "invitation.sent",

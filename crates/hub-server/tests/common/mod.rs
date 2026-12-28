@@ -1,12 +1,14 @@
 #![allow(dead_code)]
 
 pub mod atlassian;
+pub mod company;
 pub mod github;
 #[cfg(feature = "gitlab")]
 pub mod gitlab;
 pub mod identity;
 pub mod oidc;
 pub mod resend;
+pub mod routes;
 pub mod smtp;
 
 use std::sync::atomic::{AtomicU32, Ordering};

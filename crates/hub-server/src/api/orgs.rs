@@ -174,10 +174,11 @@ struct SwitchRequest {
 /// the CSRF token the answer carries (`orgs::switch`). The person's other sessions stay where they
 /// are; a tab of this browser still showing the old organization is told to load again (`X-Org`).
 ///
-/// A session in an organization that is to be deleted switches away from it too (TEAM-63).
-async fn switch(State(app): State<App>, EvenFrozen(user): EvenFrozen, headers: HeaderMap, Json(request): Json<SwitchRequest>) -> Reply<Value> {
+/// A session in an organization that is to be deleted switches away from it too (TEAM-63), and one in none goes into
+/// an organization that lets its person in with a password by now.
+async fn switch(State(app): State<App>, user: Account, headers: HeaderMap, Json(request): Json<SwitchRequest>) -> Reply<Value> {
     let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
-    let csrf = app.run(move |app| app.db.write(|tx| orgs::switch(tx, &user, request.org_id, session.as_deref()))).await?;
+    let csrf = app.run(move |app| app.db.write(|tx| orgs::switch(app, tx, &user, request.org_id, session.as_deref()))).await?;
 
     Ok(Json(json!({ "csrf": csrf })))
 }

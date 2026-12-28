@@ -193,6 +193,9 @@ const ORG_SCOPED: &[(&str, &str)] = &[
     ("POST", "/api/issues"),
     ("POST", "/api/me/tokens"),
     ("POST", "/api/session/org"),
+    // Answered with the link of the letter: a session in none answers them only for somebody who is in one (TEAM-220).
+    ("POST", "/api/me/invitations/1/accept"),
+    ("DELETE", "/api/me/invitations/1"),
     ("POST", "/api/org/leave"),
     ("POST", "/api/notifications/read"),
     ("POST", "/api/users"),

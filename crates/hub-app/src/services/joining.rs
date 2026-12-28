@@ -20,6 +20,7 @@ use crate::client::{ClientIp, Limiter};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
+use crate::services::sso::required;
 use crate::services::{accounts, invitations, notifications, orgs, outbox, signup};
 
 /// How many requests one person may have waiting at a time, in all organizations together.
@@ -271,8 +272,10 @@ pub fn decide(tx: &Tx, caller: &AuthUser, request_id: Id, approve: Option<OrgRol
         // A former member's record stays, as when one comes back through an invitation: the pages
         // show nobody who is a member as a former one (`users::former_members`).
         orgs::add_member(tx, org_id, user_id, role)?;
-        // A newcomer waiting in no organization finds themselves in this one.
-        orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
+        // Somebody waiting in no organization finds themselves in this one, if a password lets them in.
+        if orgs::adopt_newcomer_sessions(tx, user_id, org_id)? {
+            required::note(tx.app(), tx, org_id, user_id)?;
+        }
         // An invitation into this organization has nothing left to offer but its projects.
         invitations::use_up(tx, org_id, user_id)?;
     }
@@ -304,20 +307,21 @@ pub fn decide(tx: &Tx, caller: &AuthUser, request_id: Id, approve: Option<OrgRol
 }
 
 /// Where the person who asked hears the answer: the organization they asked from, while they are
-/// still active in it, otherwise the first one they are active in. Not the one they asked to join:
-/// one that said no is not theirs to look at, and one that said yes they reach only once they
-/// switch to it.
-fn told_in(connection: &Connection, user_id: Id, asked_from: Option<Id>) -> ApiResult<Option<Id>> {
+/// still active in it, otherwise the first one they are active in and their password lets them into. Not the
+/// one they asked to join: one that said no is not theirs to look at, and one that said yes they reach only once they
+/// switch to it. Nor one that lets them in only with a company account (`sso::required`): who else they asked is not
+/// for whoever runs its provider to read. They hear it where they asked, in no organization, and by mail.
+fn told_in(tx: &Tx, user_id: Id, asked_from: Option<Id>) -> ApiResult<Option<Id>> {
     if let Some(org_id) = asked_from {
         let active: Option<i64> =
-            query_one(connection, "SELECT 1 FROM org_member WHERE org_id = ?1 AND user_id = ?2 AND active = 1", (org_id, user_id), |row| row.get(0))?;
+            query_one(tx, "SELECT 1 FROM org_member WHERE org_id = ?1 AND user_id = ?2 AND active = 1", (org_id, user_id), |row| row.get(0))?;
 
         if active.is_some() {
             return Ok(Some(org_id));
         }
     }
 
-    orgs::home_org(connection, user_id)
+    required::open_org(tx.app(), tx, user_id)
 }
 
 /// The signed-in `caller` withdraws one of their requests that still waits. It stays on record as

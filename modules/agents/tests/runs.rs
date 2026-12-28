@@ -2409,6 +2409,7 @@ async fn a_scheduled_task_reaches_no_further_than_the_session_that_saved_it() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shared_runner_gets_the_model_key_for_a_confined_run_only_of_somebody_in_one_organization() {
     const REFUSED: &str = "You signed in through your organization, and a shared runner does not get your own model key that way; sign in with a password, or use your own computer";
+    const REFUSED_HERE: &str = "This organization lets you in only with a company account, and a shared runner does not get your own model key that way, as it serves your other organizations too; use your own computer";
     let world = world_configured(vec![Arc::new(CodeHost::default())], |config| Config { sso: true, ..config });
     let (mia, own) = person(&world.app, "Mia Member", "mia@example.com", Role::Member);
     let inside = let_in(&world, &mia);
@@ -2446,6 +2447,16 @@ async fn a_shared_runner_gets_the_model_key_for_a_confined_run_only_of_somebody_
     // Sent to it by name she is told at once.
     let (status, refused) = start(&inside, Some("cloud")).await;
     assert_eq!((status, refused["error"]["message"].as_str()), (StatusCode::CONFLICT, Some(REFUSED)), "{refused}");
+    // Where her password opens nothing, she is not told to sign in with it.
+    let required = |on: bool| {
+        let sql = "INSERT INTO org_sso (org_id, issuer, client_id, updated_at, enabled, required) VALUES (1, 'https://login.example', 'c', '2026-01-01', 1, ?1)
+                   ON CONFLICT (org_id) DO UPDATE SET required = ?1";
+        world.app.db.write(|tx| Ok(tx.execute(sql, [on])?)).unwrap();
+    };
+    required(true);
+    let (status, refused) = start(&inside, Some("cloud")).await;
+    assert_eq!((status, refused["error"]["message"].as_str()), (StatusCode::CONFLICT, Some(REFUSED_HERE)), "{refused}");
+    required(false);
 
     // The way out it names: her own computer, connected from the same session, is handed nothing and works.
     let laptop = json!({ "runnerId": "laptop", "name": "Mia's laptop", "kinds": ["implement"], "version": "1", "interactive": true });

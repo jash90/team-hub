@@ -27,7 +27,7 @@ type Lobby = Parameters<typeof lobbyScreen>[0];
 
 const nothing = async () => undefined;
 const user = { id: 7, name: 'Nina Newcomer', email: 'nina@newco.dev', role: 'member' as const, active: true, color: '#888', githubLogin: null };
-const base: Lobby = { user, needsConfirmation: false, pendingJoin: false, canFound: true, joinRequests: [], declinedRequests: [] };
+const base: Lobby = { user, needsConfirmation: false, pendingJoin: false, canFound: true, joinRequests: [], declinedRequests: [], companyOnly: [], invitations: [] };
 const request = { id: 3, organization: 'Acme', createdAt: '2026-12-08T10:00:00.000Z' };
 const form = { name: 'Nina', email: 'nina@newco.dev', password: 'long enough' };
 
@@ -158,7 +158,7 @@ test('while the instance takes no accounts, the link to join offers signing in a
 });
 
 test('a lobby whose request waits names the organization and offers withdrawing and founding instead', () => {
-  const html = render(h(LobbyView, { lobby: { ...base, joinRequests: [request] }, onChange: nothing }));
+  const html = render(h(LobbyView, { lobby: { ...base, joinRequests: [request] }, onChange: nothing, onCompany: () => undefined }));
 
   assert.match(html, /Waiting for an answer/);
   assert.match(html, /Acme/);
@@ -166,12 +166,12 @@ test('a lobby whose request waits names the organization and offers withdrawing 
   assert.match(html, /Found my own instead/);
   assert.doesNotMatch(html, /Organization name/, 'founding is a click away, not on the page');
 
-  const founded = render(h(LobbyView, { lobby: { ...base, canFound: false, joinRequests: [request] }, onChange: nothing }));
+  const founded = render(h(LobbyView, { lobby: { ...base, canFound: false, joinRequests: [request] }, onChange: nothing, onCompany: () => undefined }));
   assert.doesNotMatch(founded, /Found my own instead/, 'an account founds one organization');
 });
 
 test('a lobby that registered with a code says the request goes out once the address is confirmed', () => {
-  const html = render(h(LobbyView, { lobby: { ...base, needsConfirmation: true, pendingJoin: true }, onChange: nothing }));
+  const html = render(h(LobbyView, { lobby: { ...base, needsConfirmation: true, pendingJoin: true }, onChange: nothing, onCompany: () => undefined }));
 
   assert.match(html, /goes to its owners by itself/);
   // The code may have been typed as well as come in a link: the page does not say which.
@@ -185,20 +185,20 @@ test('a lobby that registered with a code says the request goes out once the add
 });
 
 test('a lobby that may not found an organization offers joining alone', () => {
-  const html = render(h(LobbyView, { lobby: { ...base, canFound: false }, onChange: nothing }));
+  const html = render(h(LobbyView, { lobby: { ...base, canFound: false }, onChange: nothing, onCompany: () => undefined }));
 
   assert.doesNotMatch(html, /Found one of your own|Organization name/);
   assert.match(html, /Join with a code or link/);
-  assert.match(render(h(LobbyView, { lobby: base, onChange: nothing })), /Organization name/);
+  assert.match(render(h(LobbyView, { lobby: base, onChange: nothing, onCompany: () => undefined })), /Organization name/);
 });
 
 test('founding an organization says how much room for files it gets, as the server says', () => {
   const room = /You become its owner\. It starts empty\. It has 1\.25\u00a0GB of room for files\./;
   const lobby = { ...base, orgQuotaBytes: 1.25 * 1024 ** 3 };
 
-  assert.match(render(h(LobbyView, { lobby, onChange: nothing })), room);
-  assert.doesNotMatch(render(h(LobbyView, { lobby: base, onChange: nothing })), /room for files/, 'a server that does not say');
-  assert.doesNotMatch(render(h(LobbyView, { lobby: { ...lobby, canFound: false }, onChange: nothing })), /room for files/, 'nothing to found');
+  assert.match(render(h(LobbyView, { lobby, onChange: nothing, onCompany: () => undefined })), room);
+  assert.doesNotMatch(render(h(LobbyView, { lobby: base, onChange: nothing, onCompany: () => undefined })), /room for files/, 'a server that does not say');
+  assert.doesNotMatch(render(h(LobbyView, { lobby: { ...lobby, canFound: false }, onChange: nothing, onCompany: () => undefined })), /room for files/, 'nothing to found');
   assert.ok('It has {size} of room for files.' in pl);
 });
 

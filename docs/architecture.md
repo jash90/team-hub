@@ -454,9 +454,9 @@ marked failed when it starts again, and one still being made after a day by the 
   addresses in the domains that organization proved, and decided in one place, `decide`, once on the return and
   again when the person says yes on `/sso/finish`. Known by issuer and subject, an active member goes in, whatever
   address the provider gives: also after the organization gave its domain up, when they start with an address in
-  another domain it has proven, and with none left nobody starts (`domains::remove`; at Google the Workspace's
-  own domain has to stay proven too). By address the rules are stricter than what the provider vouches for, since
-  it may vouch for another person than the one whose account this is:
+  another domain it has proven, and with none left no address leads there (`domains::remove`; at Google the
+  Workspace's own domain has to stay proven too). By address the rules are stricter than what the provider vouches
+  for, since it may vouch for another person than the one whose account this is:
   1. A member's account is connected by its address only when that address is proven (`user.email_proven`), or when
      nobody can sign in to it: nobody has claimed it yet, or an earlier provider of this very organization, now
      removed, let it in (`auth::no_password_fits`). Anybody can type a colleague's address into an account with a
@@ -476,6 +476,33 @@ marked failed when it starts again, and one still being made after a day by the 
   provider can have it vouch for any address in their own proven domains, and learn from the answer which of them
   have an account on this instance. The browser is held to its trip by a cookie of its own (`th_sso`), as there is
   no session yet (`sso_sign_in`).
+- An organization may let its members in only through its provider (`org_sso.required`, `services::sso::required`):
+  an owner switches it on with their password typed again, while people sign in there and the last test went
+  through, and it goes with the switch for signing in, with the provider and with another issuer or client. One
+  rule, `password_enters`, then says that a member's password opens no session there, whereas an owner's and the
+  instance's administrator's do. `authenticate` asks it with the row it reads anyway, so sessions that were open
+  are refused there too, until the rule goes; the live stream asks it with each event. Every place that makes a
+  session or moves one asks it as well (`auth::create_session`, `orgs::switch`, `invitations::accept`,
+  `membership`, `org_deletion`): it picks an organization the password opens, and with none left the answer is
+  `403 sso_required`, which names the organizations. Only a right password gets it, so it tells nobody else that
+  the account exists, and an invitation is accepted all the same. `POST /api/sso/required` then takes the password
+  once more and sends the browser to the provider; on the return the account is connected to the subject, unless
+  either has another or the password was changed meanwhile, and the session is confined like any other of that kind.
+  An owner's or administrator's password that opens such an organization is recorded there (`member.password_used`).
+  API tokens, desktop apps, connected apps and runners do not ask the rule. While single sign-on is off on the
+  instance, what is stored locks nobody out.
+- Somebody no organization of theirs lets in with a password still has an account of their own. When they ask for it
+  (`POST /api/login` with `ownAccount`; without it the answer stays `403 sso_required`) they get a session that acts
+  in no organization, as a newcomer's does (`auth::create_account_session`, `auth::Newcomer`). It reaches their name,
+  address and password, the deletion of the account, their invitations, and asking to join or founding an
+  organization; every other route answers `no_organization`, and
+  `crates/hub-server/tests/sso_own_account.rs` asks all of them. It goes into an organization only where a password
+  does: by joining one (`orgs::adopt_newcomer_sessions`, `invitations::move_in`), or, when an owner lets passwords in
+  again, once the person says so (`orgs::switch`, `Lobby::opens`). The answer to a request to join is not told in an
+  organization that wants a company account, where whoever runs its provider could read it. A confined session is
+  told to sign in with a password only where that helps: not for the company account itself while it is the only way
+  in (`sso::link`), nor for what serves all organizations of somebody no password lets into any of them
+  (`orgs::refuse_shared`).
 - A trip to GitHub, Atlassian or an identity provider and back is finished only in the browser session it was
   started in, while that acts in the same organization (`auth::session_hash`, `gh_oauth_state`,
   `atlassian_oauth_state`, `sso_state`).

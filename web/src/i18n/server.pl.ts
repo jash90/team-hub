@@ -234,6 +234,12 @@ export const exact: Record<string, string> = {
     'Zalogowano Cię przez Twoją organizację, a to daje dostęp tylko do niej. Żeby to zrobić, zaloguj się hasłem; jeśli go nie masz, ustawisz je przez „Nie pamiętasz hasła?”',
   'You signed in through your organization, and a shared runner does not get your own model key that way; sign in with a password, or use your own computer':
     'Zalogowano Cię przez Twoją organizację, a wtedy wspólny runner nie dostaje Twojego własnego klucza modelu; zaloguj się hasłem albo użyj własnego komputera',
+  'This organization lets you in only with a company account, and a shared runner does not get your own model key that way, as it serves your other organizations too; use your own computer':
+    'Do tej organizacji wejdziesz tylko kontem firmowym, a wtedy wspólny runner nie dostaje Twojego własnego klucza modelu, bo służy on też Twoim innym organizacjom; użyj własnego komputera',
+  'This is the same in all your organizations, and each of them lets you in only with a company account. You can change it once an owner of one of them lets its members\' passwords in again':
+    'To ustawienie jest wspólne dla wszystkich Twoich organizacji, a do każdej z nich wejdziesz tylko kontem firmowym. Zmienisz je, gdy właściciel którejś z nich znowu pozwoli członkom logować się hasłem',
+  'Your company account is the only way into this organization. You can change it while an owner lets members\' passwords in':
+    'Konto firmowe to jedyny sposób wejścia do tej organizacji. Zmienisz je wtedy, gdy właściciel pozwoli członkom logować się hasłem',
   'No message can reach that address; type the one this person reads': 'Pod ten adres nic nie dojdzie; wpisz ten, który ta osoba czyta',
   'This invitation does not work any more; ask for a new one': 'To zaproszenie już nie działa; poproś o nowe',
   'Invitations are answered in the browser, signed in, not with an API token': 'Na zaproszenia odpowiada się w przeglądarce, po zalogowaniu, a nie tokenem API',
@@ -298,7 +304,8 @@ export const exact: Record<string, string> = {
   'The board of this project has no backlog of its own': 'Tablica tego projektu nie ma własnego backlogu',
   'Only a project administrator can do that': 'To może zrobić tylko administrator projektu',
   'You are not a member of any organization': 'Nie należysz do żadnej organizacji',
-  'You are not in any organization yet; found one or ask to join one': 'Nie należysz jeszcze do żadnej organizacji; załóż własną albo poproś o dołączenie do istniejącej',
+  'This session acts in no organization; sign in to one, found one or ask to join one':
+    'Ta sesja nie działa w żadnej organizacji; zaloguj się do jednej, załóż własną albo poproś o dołączenie do istniejącej',
   'Too many organizations were founded from here; try again tomorrow': 'Z tego adresu założono już zbyt wiele organizacji; spróbuj ponownie jutro',
   'Too many links were sent; try again in an hour': 'Wysłano już zbyt wiele linków; spróbuj ponownie za godzinę',
   'This instance sends no e-mail; ask whoever runs the server for a link to set a new password':
@@ -836,10 +843,14 @@ export const exact: Record<string, string> = {
   "Your company's sign-in does not work right now. Try again in a while, or tell whoever runs your organization in TeamHub":
     'Logowanie Twojej firmy teraz nie działa. Spróbuj ponownie za jakiś czas albo daj znać osobie, która zarządza Twoją organizacją w TeamHub',
   'This sign-in took too long or was already finished. Start again': 'To logowanie trwało za długo albo już je dokończono. Zacznij od nowa',
-  "Your company's sign-in does not let this account in here. If you were invited, open the link in the invitation, or ask an owner for a new one if it has run out. If you have a password, sign in with it and connect your company account in your profile":
-    'Logowanie Twojej firmy nie wpuszcza tu tego konta. Jeśli masz zaproszenie, otwórz link, który w nim jest, a gdy wygasł, poproś właściciela o nowy. Jeśli masz hasło, zaloguj się nim i połącz konto firmowe w swoim profilu',
+  "Your company's sign-in does not let this account in here. If you were invited, open the link in the invitation, or ask an owner for a new one if it has run out. If you have a password, sign in with it: you are then led to your company's page, or you connect your company account in your profile":
+    'Logowanie Twojej firmy nie wpuszcza tu tego konta. Jeśli masz zaproszenie, otwórz link, który w nim jest, a gdy wygasł, poproś właściciela o nowy. Jeśli masz hasło, zaloguj się nim: przejdziesz wtedy na stronę swojej firmy albo połączysz konto firmowe w swoim profilu',
   'How you sign in is changed in the browser, signed in, not with an API token': 'Sposób logowania zmienia się w przeglądarce, po zalogowaniu, a nie tokenem API',
   'The administrator of this instance signs in with a password alone': 'Administrator tej instancji loguje się tylko hasłem',
+  'Let your organization’s people sign in there first': 'Najpierw pozwól osobom z organizacji logować się kontem firmowym',
+  'Your organization lets its members in only with a company account. Sign in with it in the browser':
+    'Twoja organizacja wpuszcza członków tylko kontem firmowym. Zaloguj się nim w przeglądarce',
+  'This organization does not ask you for a company account. Sign in with your password': 'Ta organizacja nie wymaga od Ciebie konta firmowego. Zaloguj się hasłem',
   'Your company account is connected already': 'Twoje konto firmowe jest już połączone',
   'The people of this organization do not sign in with a company account': 'Osoby z tej organizacji nie logują się kontem firmowym',
   'The identity provider was changed meanwhile; try again': 'W tym czasie zmieniono dostawcę tożsamości; spróbuj ponownie',
@@ -1586,6 +1597,8 @@ export const patterns: Record<string, string> = {
   'No GitHub App installation of this organization reaches {repo}': 'Żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}',
   'You signed in through your organization, and no GitHub App installation of it reaches {repo}, so comments and reviews there are not sent as you; sign in with a password to send them':
     'Zalogowano Cię przez Twoją organizację, a żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}, więc komentarze i recenzje nie są tam wysyłane w Twoim imieniu; żeby je wysłać, zaloguj się hasłem',
+  'This organization lets you in only with a company account, and no GitHub App installation of it reaches {repo}, so comments and reviews there are not sent as you; write them on GitHub, or ask an owner to install the app there':
+    'Do tej organizacji wejdziesz tylko kontem firmowym, a żadna jej instalacja aplikacji GitHub nie sięga do {repo}, więc komentarze i recenzje nie są tam wysyłane w Twoim imieniu; napisz je na GitHubie albo poproś właściciela o zainstalowanie tam aplikacji',
 
   // ---- Jira: sending changes ----
   "Jira's answer could not be read ({error})": 'Nie udało się odczytać odpowiedzi Jiry ({error})',

@@ -178,6 +178,14 @@ async fn a_confined_session_answers_on_a_pull_request_as_the_person_only_where_a
         assert_eq!(said(&mut mia, path, body.clone()).await, (StatusCode::OK, String::new()), "{path}");
         assert_eq!(sent_with(&hub), [HERS], "{path}: with the password as before");
     }
+
+    // Where her password opens nothing, she is not told to sign in with it.
+    let required = "INSERT INTO org_sso (org_id, issuer, client_id, updated_at, enabled, required) VALUES (1, 'https://login.example', 'c', '2026-01-01', 1, 1)";
+    hub.app.db.write(|tx| Ok(tx.execute(required, [])?)).unwrap();
+    for (path, body) in &answers {
+        let why = "This organization lets you in only with a company account, and no GitHub App installation of it reaches acme/web, so comments and reviews there are not sent as you; write them on GitHub, or ask an owner to install the app there";
+        assert_eq!(said(&mut inside, path, body.clone()).await, (StatusCode::FORBIDDEN, why.to_string()), "{path}");
+    }
 }
 
 /// Where GitHub sends the browser back to after an authorization, with the value `url` carries.

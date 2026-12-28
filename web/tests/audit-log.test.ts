@@ -62,10 +62,11 @@ test('what changed reads as before → after, field by field', () => {
     ['Project: WEB', 'env added: BASE_URL', 'env removed: OLD, GONE'],
   );
   // The switches of single sign-on in words, whose names in the database say nothing to an owner.
-  const switched = { enabled: { from: false, to: true }, jit: { from: true, to: false } };
+  const switched = { enabled: { from: false, to: true }, jit: { from: true, to: false }, required: { from: false, to: true } };
   assert.deepEqual(auditDetails({ ...base, kind: 'org.sso_changed', detail: { changes: { ...switched, issuer: { from: null, to: 'https://login.example' } } } }), [
     'Sign-in with a company account: no → yes',
     'Joining from there without an invitation: yes → no',
+    'Company account only: no → yes',
     'issuer: — → https://login.example',
   ]);
   // A storage quota in bytes, or none for the instance's default.

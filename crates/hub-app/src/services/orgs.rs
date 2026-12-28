@@ -5,14 +5,15 @@ use hub_core::{AuditKind, Id, MyOrganization, Organization};
 use rusqlite::Connection;
 use serde_json::json;
 
-use crate::app::Tx;
-use crate::auth::{self, AuthUser};
+use crate::app::{App, Tx};
+use crate::auth::{self, Account, AuthUser};
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{change, Target};
 use crate::services::limits;
-use crate::services::membership::CLAIMED;
+use crate::services::membership::{self, CLAIMED};
 use crate::services::personal_keys;
+use crate::services::sso::required;
 
 /// The organization everything belonged to before there were organizations. Code that does not
 /// know a better one yet names it, so that the later steps of TEAM-52 can find every such place.
@@ -114,59 +115,77 @@ pub fn clean_name(name: &str) -> ApiResult<&str> {
     Ok(name)
 }
 
-/// The sessions of `user_id` that act in no organization (a newcomer's, TEAM-64) act in `org_id`
+/// The sessions of `user_id` that act in no organization (`auth::Newcomer`) act in `org_id`
 /// from now on, which the person has just become an active member of: the page they wait on finds
 /// them there when it loads again. A session in no organization holds nothing of any, so it keeps
 /// its CSRF token. None of them is confined (`AuthUser::confined`): one that was ends with its organization.
-pub fn adopt_newcomer_sessions(connection: &Connection, user_id: Id, org_id: Id) -> ApiResult<()> {
-    connection.execute("UPDATE session SET org_id = ?1 WHERE user_id = ?2 AND org_id IS NULL AND sso_org_id IS NULL", (org_id, user_id))?;
+/// Where a password does not let them in (`sso::required`) they stay as they are. Whether any moved.
+pub fn adopt_newcomer_sessions(tx: &Tx, user_id: Id, org_id: Id) -> ApiResult<bool> {
+    if required::refusal(tx.app(), tx, user_id, Some(org_id))?.is_some() {
+        return Ok(false);
+    }
 
-    Ok(())
+    Ok(tx.execute("UPDATE session SET org_id = ?1 WHERE user_id = ?2 AND org_id IS NULL AND sso_org_id IS NULL", (org_id, user_id))? > 0)
 }
 
 /// Moves the browser session `session_token` of `user_id` to `org_id` under a new CSRF token, and
 /// answers that token: a page still open on the organization it acted in would otherwise send its
 /// writes there. Nothing else of the person moves: their other sessions and their API tokens stay
 /// where they were. `None` when there is no such session (an API token has none), or when it is
-/// confined to another organization (`AuthUser::confined`; whoever moves one refuses it first).
-pub fn move_session(connection: &Connection, user_id: Id, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
+/// confined to another organization (`AuthUser::confined`; whoever moves one refuses it first). Whether
+/// their password lets them in there (`sso::required`) is asked before as well.
+pub fn move_session(app: &App, connection: &Connection, user_id: Id, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
     let Some(session_token) = session_token else { return Ok(None) };
     let csrf = auth::random_token()?;
-    let moved = connection.execute(
-        "UPDATE session SET org_id = ?1, csrf = ?2 WHERE id = ?3 AND user_id = ?4 AND (sso_org_id IS NULL OR sso_org_id = ?1)",
+    let by_password: Option<bool> = query_one(
+        connection,
+        "UPDATE session SET org_id = ?1, csrf = ?2 WHERE id = ?3 AND user_id = ?4 AND (sso_org_id IS NULL OR sso_org_id = ?1) RETURNING sso_org_id IS NULL",
         (org_id, &csrf, auth::digest(session_token), user_id),
+        |row| row.get(0),
     )?;
 
-    Ok((moved > 0).then_some(csrf))
+    if by_password == Some(true) {
+        required::note(app, connection, org_id, user_id)?;
+    }
+
+    Ok(by_password.map(|_| csrf))
 }
 
 /// The browser session of `caller` (`session_token`) acts in `org_id` from now on, which they are
 /// an active member of; answers the session's new CSRF token. An organization they are not in, or
 /// no longer active in, is refused as one that does not exist, so that trying numbers tells nobody
 /// which organizations there are, and so is every other one for a confined caller
-/// (`AuthUser::confined`). Switching to the one the session is in changes nothing.
-pub fn switch(connection: &Connection, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
-    if caller.via_token {
+/// (`AuthUser::confined`). One that asks its members for its own sign-in says so (`sso::required`).
+/// Switching to the one the session is in changes nothing. A session in none goes into one the same way: its
+/// person may be let in with a password by now.
+pub fn switch(app: &App, connection: &Connection, caller: &Account, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
+    if caller.via_token() {
         return Err(ApiError::forbidden("An API token acts in its own organization; only a browser session switches"));
     }
 
+    membership::refuse_newcomer(connection, caller)?;
+
     // Before the organization is looked for: which others the person is in is not told either.
-    if org_id != caller.org {
+    if Some(org_id) != caller.org() {
         caller.refuse_confined()?;
     }
 
     let active: Option<i64> =
-        query_one(connection, "SELECT 1 FROM org_member WHERE org_id = ?1 AND user_id = ?2 AND active = 1", (org_id, caller.id), |row| row.get(0))?;
+        query_one(connection, "SELECT 1 FROM org_member WHERE org_id = ?1 AND user_id = ?2 AND active = 1", (org_id, caller.id()), |row| row.get(0))?;
 
     if active.is_none() {
         return Err(ApiError::not_found("Organization"));
     }
 
-    if org_id == caller.org {
+    if Some(org_id) == caller.org() {
         return Ok(None);
     }
 
-    let csrf = move_session(connection, caller.id, org_id, session_token)?;
+    if let Some(refusal) = required::refusal(app, connection, caller.id(), Some(org_id))? {
+        return Err(refusal);
+    }
+
+    let csrf = move_session(app, connection, caller.id(), org_id, session_token)?;
 
     if csrf.is_none() {
         // The session ended meanwhile: the browser signs in again.
@@ -196,7 +215,8 @@ pub fn add_member(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<
     Ok(())
 }
 
-/// The organization a new session of `user_id` starts in: the first of theirs.
+/// The first organization `user_id` is active in. A session starts in the first one their password lets them into
+/// (`sso::required::open_org`).
 pub fn home_org(connection: &Connection, user_id: Id) -> ApiResult<Option<Id>> {
     query_one(connection, "SELECT org_id FROM org_member WHERE user_id = ?1 AND active = 1 ORDER BY org_id LIMIT 1", [user_id], |row| row.get(0))
 }
@@ -251,14 +271,21 @@ pub fn belongs_elsewhere(connection: &Connection, org_id: Id, user_id: Id) -> Ap
 }
 
 /// Refuses a confined `caller` (`AuthUser::confined`) what the account has once for all its
-/// organizations, their name and their own keys say, while they belong to another one too: the
-/// identity provider of one organization must not decide what the others see and use.
-pub fn refuse_shared(connection: &Connection, caller: &AuthUser) -> ApiResult<()> {
-    if caller.confined && belongs_elsewhere(connection, caller.org, caller.id)? {
-        return caller.refuse_confined();
+/// organizations, their own keys and their GitHub account say, while they belong to another one too: the
+/// identity provider of one organization must not decide what the others see and use. A password changes it in
+/// an organization it opens; where it opens none, the refusal does not send them to sign in with one.
+pub fn refuse_shared(app: &App, connection: &Connection, caller: &AuthUser) -> ApiResult<()> {
+    if !caller.confined || !belongs_elsewhere(connection, caller.org, caller.id)? {
+        return Ok(());
     }
 
-    Ok(())
+    if required::open_org(app, connection, caller.id)?.is_none() {
+        return Err(ApiError::forbidden(
+            "This is the same in all your organizations, and each of them lets you in only with a company account. You can change it once an owner of one of them lets its members' passwords in again",
+        ));
+    }
+
+    caller.refuse_confined()
 }
 
 /// The organization of the project an issue is in.
