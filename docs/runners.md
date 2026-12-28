@@ -193,6 +193,8 @@ offered to nobody else; without it, any runner that fits takes it, as before.
 - The runner being offline is not an error: the work waits, and the page says for whom.
 - A run or job pinned to a runner stays pinned when the runner stops answering and it is
   queued again. To move it, cancel it and start another.
+- A runner whose own credential is gone never comes back (below), so work cannot be sent to it (400), and
+  what was sent to it ends as failed.
 
 `AgentRun.onRunner` / `E2eJob.onRunner` hold the id (`null` when not pinned), and
 `onRunnerName` the name it had when the work was sent.
@@ -442,9 +444,16 @@ is stored. API tokens (`th_…`) go on working as before, and a runner of somebo
   its threads and its test job without sending a result, forgets the keys it was handed, and asks again
   every half minute. A run it held goes back to the queue after ten minutes, one that waits for a
   person's answer or decision only once it has that, a job it held fails, and what was sent to it by
-  name waits until somebody cancels it. When only agent runs are taken back, it stops those threads
-  and goes on with test jobs. If it is accepted again while a run is still its own, it ends that run as
-  failed, because the keys are gone, and the requester starts it again.
+  name waits, as whoever made the credential may own the organization again. When only agent runs are
+  taken back, it stops those threads and goes on with test jobs.
+- **Once the credential is gone, so is the runner** (TEAM-230): when it is revoked, when whoever made it
+  leaves the organization or sets a new password through a link, and when the identity provider their
+  session came from is removed. A new credential makes a new runner. The old one is not listed any more and
+  work cannot be sent to it. Within half a minute a run it took from the queue goes back there, and what was
+  sent to it by name ends as failed and says why, a run that waits for a person's answer too; its requester
+  is told and starts it again on another runner. The job it was on fails.
+- **Accepted again while a run is still its own**, it ends that run as failed, because the keys are gone,
+  and the requester starts it again.
 
 **Switching a runner that signs in with an API token.** It becomes a new runner, so do it while it
 carries out nothing:

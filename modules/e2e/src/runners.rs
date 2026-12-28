@@ -5,7 +5,7 @@
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use hub_app::access::{visible_projects, ProjectAccess};
 use hub_app::db::{query_all, query_one};
-use hub_app::services::runner_credentials;
+use hub_app::services::runner_credentials::{self, GONE};
 use hub_app::{ApiError, ApiResult, AuthUser, Tx};
 use hub_core::runners::{Runner, RunnerActive, RunnerWork};
 use hub_core::Id;
@@ -385,6 +385,10 @@ pub fn pinnable(connection: &Connection, user: &AuthUser, project: &ProjectAcces
         return Err(ApiError::forbidden("That runner is somebody's computer; only its owner sends work to it by name"));
     }
 
+    if query_one(connection, &format!("SELECT 1 FROM e2e_runner n WHERE n.id = ?1 AND n.org_id = ?2 AND {GONE}"), (runner_id, user.org), |_| Ok(()))?.is_some() {
+        return Err(ApiError::bad_request("The credential of that runner was revoked, so it takes no more work: choose another runner"));
+    }
+
     if !works_for(runner.projects.as_deref(), &project.key) {
         return Err(ApiError::bad_request("That runner does not work for this project"));
     }
@@ -399,7 +403,7 @@ pub fn can_list(connection: &Connection, project: &ProjectAccess, on_runner: Opt
     let online_since = iso(now - Duration::minutes(ONLINE_MINUTES));
     let runners = query_all(
         connection,
-        &format!("SELECT {COLUMNS} FROM e2e_runner WHERE last_seen_at >= ?1 AND org_id = (SELECT org_id FROM project WHERE id = ?2)"),
+        &format!("SELECT {COLUMNS} FROM e2e_runner n WHERE last_seen_at >= ?1 AND org_id = (SELECT org_id FROM project WHERE id = ?2) AND NOT {GONE}"),
         (&online_since, project.id),
         map_known,
     )?;
@@ -440,7 +444,7 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
     )?;
     let runners = query_all(
         connection,
-        &format!("SELECT {COLUMNS} FROM e2e_runner WHERE org_id = ?3 AND (user_id = ?1 OR last_seen_at >= ?2) ORDER BY name, id"),
+        &format!("SELECT {COLUMNS} FROM e2e_runner n WHERE org_id = ?3 AND (user_id = ?1 OR last_seen_at >= ?2) AND NOT {GONE} ORDER BY name, id"),
         (viewer.id, &online_since, viewer.org),
         map_known,
     )?;

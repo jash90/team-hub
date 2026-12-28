@@ -532,6 +532,9 @@ export const exact: Record<string, string> = {
   'Reading the issue': 'Czytam zadanie',
   Cancelled: 'Anulowano',
   'Asked to stop': 'Poproszono o zatrzymanie',
+  'The credential of the runner was revoked; the run is queued again': 'Token runnera unieważniono; zlecenie wróciło do kolejki',
+  'The credential of that runner was revoked, so it takes no more work: choose another runner':
+    'Token tego runnera unieważniono, więc nie bierze on już pracy: wybierz innego runnera',
   'The runner stopped answering; the run is queued again': 'Runner przestał odpowiadać; zlecenie wróciło do kolejki',
   'The server restarted; the run is queued again': 'Serwer został uruchomiony ponownie; zlecenie wróciło do kolejki',
   'The organization can only be read now; the run is queued again': 'Dane organizacji można teraz tylko przeglądać; zlecenie wróciło do kolejki',
@@ -960,6 +963,7 @@ export const exact: Record<string, string> = {
   "A runner sets a job's state to running or failed; finish ends it": 'Runner ustawia stan uruchomienia na running albo failed; kończy je finish',
   'That job belongs to another project': 'To uruchomienie należy do innego projektu',
   'Only a runner of an owner of the organization, with nobody at it, can be shared': 'Wspólny może być tylko runner właściciela organizacji, przy którym nikt nie siedzi',
+  'the credential of its runner was revoked: start it again on another runner': 'token jego runnera unieważniono: uruchom je ponownie na innym runnerze',
   'the runner stopped answering': 'runner przestał odpowiadać',
   'the runner finished without sending a report': 'runner zakończył pracę, nie przysyłając raportu',
   'the runner finished without sending the tests it found': 'runner zakończył pracę, nie przysyłając znalezionych testów',
@@ -1474,6 +1478,8 @@ export const patterns: Record<string, string> = {
   // ---- AI agents: what a run reports ----
   'Taken by {name}': 'Podjęte przez: {t:name}',
   'Sent to {name}': 'Wysłane do: {name}',
+  'The credential of the runner {name} was revoked, so it takes no more work: start the run again on another runner':
+    'Token runnera {name} unieważniono, więc nie bierze on już pracy: uruchom zlecenie ponownie na innym runnerze',
   "Works in {repo}, the project's only repository": 'Pracuje w {repo}, jedynym repozytorium projektu',
   'Asking {model}': 'Pytam model {model}',
   'Asking {model} again (step {step})': 'Pytam model {model} ponownie (krok {step})',

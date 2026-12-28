@@ -31,6 +31,12 @@ const AGENT_RUNS: &str = "EXISTS (SELECT 1 FROM user a WHERE a.id = c.agent_runs
 
 const JOINED: &str = "runner_credential c JOIN user u ON u.id = c.user_id LEFT JOIN org_member m ON m.org_id = c.org_id AND m.user_id = c.user_id";
 
+/// Whether the runner of row `n` in a module's table of runners (`org_id`, `id`, `user_id`) is gone for good
+/// (TEAM-230): it signed in with a credential of its own, as only such a runner is nobody's, and that was
+/// revoked or went with whoever made it. A new credential makes a new runner, so nobody takes what was
+/// left for this one. A credential that lets nobody in for now ([`WORKS`]) is still there.
+pub const GONE: &str = "(n.user_id IS NULL AND NOT EXISTS (SELECT 1 FROM runner_credential c WHERE c.org_id = n.org_id AND c.runner_id = n.id))";
+
 /// The credentials of the caller's organization, for its owners, and for the instance's administrator
 /// acting in it, who decides which take agent runs. `sso`: whether the instance has single sign-on on.
 pub fn list(connection: &Connection, caller: &AuthUser, sso: bool) -> ApiResult<Vec<RunnerCredential>> {
@@ -106,7 +112,8 @@ pub fn set_agent_runs(tx: &Tx, caller: &AuthUser, id: Id, allowed: bool) -> ApiR
     Ok(())
 }
 
-/// Revokes a credential of the caller's organization: its runner is refused from its next request on.
+/// Revokes a credential of the caller's organization: its runner is refused from its next request on, and
+/// the modules end or give back what it was to do ([`GONE`]).
 pub fn revoke(tx: &Tx, caller: &AuthUser, id: Id) -> ApiResult<()> {
     in_person(caller)?;
     caller.require_owner()?;

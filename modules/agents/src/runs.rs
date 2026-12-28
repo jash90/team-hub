@@ -9,6 +9,7 @@ use hub_app::services::notifications::notify_and_mail;
 use hub_app::services::oauth::host_of;
 use hub_app::services::account_deletion::THEIR_ORGS;
 use hub_app::services::outbox::News;
+use hub_app::services::runner_credentials::GONE;
 use hub_app::services::{orgs, personal_keys, runner_credentials};
 use hub_app::{ApiError, ApiResult, App, AuthUser, RunRequester, Tx};
 use hub_core::text::truncate;
@@ -1182,16 +1183,20 @@ fn pinnable(
     project_key: &str,
     wanted: (AgentEngine, AgentProvider),
 ) -> ApiResult<(String, bool)> {
-    type Found = (Option<Id>, String, String, Option<String>, bool, bool, Option<String>);
+    type Found = (Option<Id>, String, String, Option<String>, bool, bool, Option<String>, bool);
     let found: Option<Found> = query_one(
         tx,
-        "SELECT user_id, name, kinds, projects, interactive, shared, engines FROM agent_runner WHERE id = ?1 AND org_id = ?2",
+        &format!("SELECT user_id, name, kinds, projects, interactive, shared, engines, {GONE} FROM agent_runner n WHERE id = ?1 AND org_id = ?2"),
         (runner, user.org),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
     )?;
-    let Some((owner, name, kinds, projects, interactive, shared, engines)) = found else {
+    let Some((owner, name, kinds, projects, interactive, shared, engines, gone)) = found else {
         return Err(ApiError::bad_request("That runner has not connected to this server"));
     };
+
+    if gone {
+        return Err(ApiError::bad_request("The credential of that runner was revoked, so it takes no more work: choose another runner"));
+    }
 
     if interactive && owner != Some(user.id) {
         return Err(ApiError::forbidden("That runner is somebody's computer; only its owner sends work to it by name"));
@@ -1711,10 +1716,40 @@ fn requeue(tx: &Tx, id: Id, why: &str) -> ApiResult<()> {
     announce(tx, id)
 }
 
+/// Settles the runs of runners that are gone for good (`runner_credentials::GONE`, TEAM-230). One sent to
+/// such a runner by name ends with the reason, whether it waits for the runner or for a person's answer,
+/// which would reach nobody: whom to send it to instead is its requester's choice. One the runner took from
+/// the queue goes back there, unless it waits for a person: it does once it has the answer.
+fn settle_gone(tx: &Tx) -> ApiResult<usize> {
+    let left: Vec<(Id, Option<String>, bool)> = query_all(
+        tx,
+        &format!(
+            "SELECT r.id, CASE WHEN r.on_runner IS NOT NULL THEN coalesce(r.on_runner_name, n.name) END, r.cancel_requested
+             FROM agent_run r JOIN project p ON p.id = r.project_id JOIN agent_runner n ON n.org_id = p.org_id AND n.id = coalesce(r.on_runner, r.runner_id)
+             WHERE r.state NOT IN ('succeeded', 'failed', 'cancelled') AND {GONE}
+               AND (r.on_runner IS NOT NULL OR r.state IN ('claimed', 'running') OR r.cancel_requested) ORDER BY r.id"
+        ),
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+
+    for (id, sent_to, cancelled) in &left {
+        match sent_to {
+            Some(name) if !cancelled => {
+                refuse(tx, *id, &format!("The credential of the runner {name} was revoked, so it takes no more work: start the run again on another runner"))?
+            }
+            _ => requeue(tx, *id, "The credential of the runner was revoked; the run is queued again")?,
+        }
+    }
+
+    Ok(left.len())
+}
+
 /// Runs whose runner has not been heard from for ten minutes, neither on the run nor with a
-/// heartbeat, go back to the queue for another runner. `now` is a parameter so that tests
-/// need not wait.
+/// heartbeat, go back to the queue for another runner; so do, at once, those of a runner that will
+/// never be heard from ([`settle_gone`]). `now` is a parameter so that tests need not wait.
 pub fn requeue_stale(tx: &Tx, now: DateTime<Utc>) -> ApiResult<usize> {
+    let gone = settle_gone(tx)?;
     let cutoff = iso(now - Duration::minutes(STALE_AFTER_MINUTES));
     let stale: Vec<Id> = query_all(
         tx,
@@ -1730,7 +1765,7 @@ pub fn requeue_stale(tx: &Tx, now: DateTime<Utc>) -> ApiResult<usize> {
         requeue(tx, *id, "The runner stopped answering; the run is queued again")?;
     }
 
-    Ok(stale.len())
+    Ok(gone + stale.len())
 }
 
 /// Runs the server was carrying out when it stopped start over.
@@ -1758,12 +1793,12 @@ pub fn requeue_suspended(tx: &Tx, id: Id) -> ApiResult<()> {
 }
 
 /// The caller's own runners, and other people's that are online (those can take shared runs):
-/// those working for the caller's organization.
+/// those working for the caller's organization, and none that is gone for good.
 pub fn runners(connection: &Connection, user: &AuthUser, now: DateTime<Utc>) -> ApiResult<Vec<AgentRunner>> {
     let online_since = iso(now - Duration::seconds(ONLINE_FOR_SECONDS));
     let all = query_all(
         connection,
-        "SELECT id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, engines FROM agent_runner WHERE org_id = ?1 ORDER BY last_seen_at DESC",
+        &format!("SELECT id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, engines FROM agent_runner n WHERE org_id = ?1 AND NOT {GONE} ORDER BY last_seen_at DESC"),
         [user.org],
         |row| {
             let kinds: String = row.get(3)?;

@@ -127,6 +127,7 @@ is told from a server built from source in the middle of December 2026.
   administrator of the instance decides whether it takes agent runs as well as test jobs. Runners that sign in
   with an API token work as before. To switch one, update it first, and do it while it carries out nothing: it
   becomes a new runner, so what was sent to it by name has to be sent again.
+  Work sent by name to a runner whose credential is revoked ends with the reason, and its requester is told.
   [How to switch a runner](https://github.com/jash90/team-hub/blob/main/docs/runners.md#a-shared-runners-own-credential).
 - **An open tab keeps up by itself.** After the server was restarted, or the network was gone, whatever
   is on screen catches up without a reload; until now such a tab could go quiet for good. An issue's page
