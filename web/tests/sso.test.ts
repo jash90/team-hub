@@ -95,7 +95,7 @@ test('the page in between says whose account is connected, and asks only for wha
 test('inside the desktop app both pages lead to the browser, where alone a company account signs in', () => {
   const pages = () => [
     render(h(LoginView, { onDone: async () => undefined, onCompany: () => undefined })),
-    render(h(CompanyOnlyView, { asked: { email: 'ada@acme.example', password: 'the password', organizations: [{ id: 2, name: 'Acme' }] }, signedIn: false, onBack: () => undefined })),
+    render(h(CompanyOnlyView, { asked: { email: 'ada@acme.example', password: 'the password', organizations: [{ id: 2, name: 'Acme' }] }, signedIn: null, onBack: () => undefined, onOwnAccount: async () => undefined })),
   ];
   const toBrowser = /<a href="\/login" target="_blank" rel="noreferrer">https:\/\/hub\.example<\/a>/;
   Object.assign(browser.location, { origin: 'https://hub.example' });
@@ -110,7 +110,8 @@ test('inside the desktop app both pages lead to the browser, where alone a compa
     assert.match(login, /type="password"/);
     assert.doesNotMatch(login, /Sign in with your company/);
     assert.match(company, toBrowser);
-    assert.match(company, /Only a company account lets you into Acme\.[^]*Back/);
+    // The second choice is there too: a password is what this window takes.
+    assert.match(company, /Only a company account lets you into Acme\.[^]*Open only my own account<\/button>[^]*Back/);
     assert.doesNotMatch(company, /Continue/);
   } finally {
     Reflect.deleteProperty(browser, '__TEAM_HUB_DESKTOP__');
