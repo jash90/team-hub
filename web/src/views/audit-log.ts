@@ -154,6 +154,22 @@ function isChange(value: unknown): value is { from: unknown; to: unknown } {
   return typeof value === 'object' && value !== null && !Array.isArray(value) && 'from' in value && 'to' in value;
 }
 
+/** What a field of an entry's changes is called: its own name, but for the switches of single sign-on (TEAM-220). */
+function fieldShown(kind: AuditKind, field: string): string {
+  if (kind !== 'org.sso_changed') {
+    return field;
+  }
+
+  switch (field) {
+    case 'enabled':
+      return t('Sign-in with a company account');
+    case 'jit':
+      return t('Joining from there without an invitation');
+    default:
+      return field;
+  }
+}
+
 /**
  * What changed, one line per field: `role: member → owner`. The changes of a save (`changes`)
  * are listed field by field, a field of names by what happened to them; a switch says on or off.
@@ -165,7 +181,7 @@ export function auditDetails(entry: AuditEntry): string[] {
     if (key === 'changes' && typeof value === 'object' && value !== null) {
       for (const [field, change] of Object.entries(value)) {
         if (isChange(change)) {
-          lines.push(`${field}: ${shown(change.from)} → ${shown(change.to)}`);
+          lines.push(`${fieldShown(entry.kind, field)}: ${shown(change.from)} → ${shown(change.to)}`);
         } else if (typeof change === 'object' && change !== null && !Array.isArray(change)) {
           // Names grouped by what happened to them: the variables of a project's tests.
           for (const [what, names] of Object.entries(change)) {

@@ -1160,6 +1160,8 @@ export const pl: Record<string, string> = {
     'Ile zajmują pliki przebiegów testów i pliki testowe każdego projektu. Projekt bez własnego limitu ogranicza tylko limit organizacji.',
   'Limit per file': 'Limit na plik',
   'Limit per run': 'Limit na przebieg',
+  'Sign-in with a company account': 'Logowanie kontem firmowym',
+  'Joining from there without an invitation': 'Dołączanie stamtąd bez zaproszenia',
   'Limit per file (MB)': 'Limit na plik (MB)',
   'Limit per run (MB)': 'Limit na przebieg (MB)',
   'The organization’s': 'Limit organizacji',
