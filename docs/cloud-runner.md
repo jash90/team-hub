@@ -278,15 +278,50 @@ on Linux, try both when they start (`policy::claude_code_sandbox_probe`, TEAM-22
 What was tried with the real Claude Code (Agent SDK 0.3.323) in the runner's kind of image, each time with the
 same result from the runner's probe:
 
-| Container | Ubuntu 24.04 host | A host without AppArmor's rules (Docker Desktop) |
-|---|---|---|
-| Docker's defaults | no shell | no shell |
-| `--privileged` | no shell | confined shell |
-| `--security-opt` `seccomp=unconfined`, `apparmor=unconfined` and `systempaths=unconfined` | no shell | confined shell |
+| Container | Ubuntu 24.04 host | Ubuntu 24.04 host with the profile below | A host without AppArmor's rules (Docker Desktop) |
+|---|---|---|---|
+| Docker's defaults | no shell | no shell | no shell |
+| `--privileged` | no shell | confined shell | confined shell |
+| `--security-opt` `seccomp=unconfined`, `apparmor=unconfined` and `systempaths=unconfined` | no shell | confined shell | confined shell |
 
 On Ubuntu 24.04 and later it is the host that refuses: AppArmor gives a program a user namespace without the
-rights in it (`kernel.apparmor_restrict_unprivileged_userns`), and no option of the container changes that. The
-[Claude Code documentation](https://code.claude.com/docs/en/sandbox-troubleshooting#add-an-apparmor-profile-for-bubblewrap)
-has a profile for the host that allows it to bubblewrap, and a setting that lifts the rule for every program.
-Neither was tried with the runner; both loosen the host for more than the runner, so that is its owner's choice.
-Start the runner again afterwards: it tries the sandbox only then.
+rights in it (`kernel.apparmor_restrict_unprivileged_userns`), and no option of the container changes that. So it
+takes two steps there (TEAM-235).
+
+1. On the host, a profile that allows bubblewrap its namespaces, as the
+   [Claude Code documentation](https://code.claude.com/docs/en/sandbox-troubleshooting#add-an-apparmor-profile-for-bubblewrap)
+   has it:
+
+   ```bash
+   sudo tee /etc/apparmor.d/bwrap > /dev/null <<'EOF'
+   abi <abi/4.0>,
+   include <tunables/global>
+
+   profile bwrap /usr/bin/bwrap flags=(unconfined) {
+     userns,
+     include if exists <local/bwrap>
+   }
+   EOF
+   sudo apparmor_parser -r /etc/apparmor.d/bwrap
+   ```
+
+   It is loaded at every start of the host from then on. `sudo aa-status | grep bwrap` says whether it is loaded.
+2. The runner's container, made anew with the three options of the last row, which leave it fewer rights than
+   `--privileged` does. In `compose.override.yml` beside `compose.yml`, which an upgrade leaves as it is:
+
+   ```yaml
+   services:
+     runner:
+       security_opt: [seccomp=unconfined, apparmor=unconfined, systempaths=unconfined]
+   ```
+
+   The runner is root there, and Codex's sandbox does not start with these options alone. For a runner that is to
+   take Codex runs too, write `privileged: true` instead.
+
+The runner tries the sandbox when it starts, and then no longer says that Claude Code works without a shell.
+
+Both steps loosen something, so they are the choice of whoever keeps the host. With the profile every program on
+it, and in its containers without AppArmor's own profile, may make namespaces by way of `/usr/bin/bwrap`, which is
+what Ubuntu's rule is there to prevent. With the three options, and more so with `privileged`, Docker's own limits
+no longer stand around the runner. What an agent runs is then held by the sandbox of its engine: in the trials
+Claude Code's commands could write in the working tree, and reached neither the runner's state nor the network.

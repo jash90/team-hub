@@ -477,7 +477,7 @@ runner that works for everybody, day and night, is a third container of this fil
    [what it does when it cannot](cloud-runner.md#claude-code-in-the-published-image).
 4. `docker compose logs runner` says what it takes, and the Runners page shows it. Here its agents work without
    a shell, and it takes no Codex runs: [both need a sandbox](cloud-runner.md#engines) that Docker does not allow
-   by default.
+   by default. [What gives them one](cloud-runner.md#a-shell-for-claude-code) is a step on the host and one here.
 
 A runner that signs in with an administrator's API token goes on working. To give it a credential, update it
 first and switch it while it carries out nothing: it becomes a new runner
