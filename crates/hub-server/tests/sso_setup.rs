@@ -702,7 +702,19 @@ async fn a_resolver_that_fails_proves_nothing_and_the_administrator_may_vouch() 
     refused(&mut hub.admin, Method::POST, VERIFY, json!({ "domain": "d1.example" }), StatusCode::TOO_MANY_REQUESTS, "Too many attempts").await;
 }
 
-// ---- Off ----
+// ---- On and off ----
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_interface_learns_that_it_is_on_once_somebody_is_signed_in() {
+    let mut hub = Hub::start().await;
+    let (mut mia, _) = hub.admin.member("Mia Member", "mia@one.example").await;
+
+    assert_eq!(hub.admin.get("/api/bootstrap").await["sso"], true);
+    // Not an owner, she may still come back from a test she started in another organization.
+    assert_eq!(mia.get("/api/bootstrap").await["sso"], true);
+    let nobody = Client::new(hub.router.clone()).get("/api/bootstrap").await;
+    assert!(nobody.get("sso").is_none(), "nobody can sign in this way yet: {nobody}");
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn while_it_is_off_there_is_nothing_of_it() {
@@ -747,9 +759,11 @@ async fn while_it_is_off_there_is_nothing_of_it() {
         assert_eq!(admin.refused(method.clone(), path, Some(sent)).await, StatusCode::NOT_FOUND, "{method} {path}");
     }
 
-    // Not a word about it in what every page starts with, on or off.
+    // Not a word about it in what every page starts with, which is otherwise what it was.
     let without = admin.get("/api/bootstrap").await;
-    assert_eq!(without, with);
+    let mut other = with.clone();
+    assert_eq!(other.as_object_mut().unwrap().remove("sso"), Some(json!(true)));
+    assert_eq!(without, other);
     let nobody = Client::new(router.clone()).get("/api/bootstrap").await;
     assert!(!format!("{without}{nobody}").to_lowercase().contains("sso"), "{without}");
     assert_eq!(hub.provider.state().asked.len(), asked, "neither the provider nor the resolver was asked");

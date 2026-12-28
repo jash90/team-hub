@@ -28,10 +28,11 @@ import { OrganizationSettings } from './settings-organization.tsx';
 import { InstanceAccountsCard, InstanceOrganizationsTab } from './settings-instance.tsx';
 import { MessagesCard } from './settings-messages.tsx';
 import { LimitsSettings } from './settings-limits.tsx';
+import { SsoReturn, SsoSettings } from './settings-sso.tsx';
 import { InstanceStorageTab } from './settings-storage.tsx';
 
 export function SettingsView({ tab }: { tab?: string }) {
-  const { user } = useSession();
+  const { boot, user } = useSession();
   const modules = useModules();
   // The organization's owners run it; the instance's administrator runs what is every
   // organization's at once (TEAM-62).
@@ -56,6 +57,7 @@ export function SettingsView({ tab }: { tab?: string }) {
           { id: 'limits', label: t('Limits') },
         ]
       : []),
+    ...(owner && boot.sso ? [{ id: 'sso', label: t('Single sign-on') }] : []),
     // The organization's connection is its owners'; the app it goes through, the operator's.
     ...(owner || operator ? [{ id: 'atlassian', label: 'Atlassian' }] : []),
     ...moduleTabs.map((entry) => ({ id: entry.id, label: entry.label() })),
@@ -74,7 +76,14 @@ export function SettingsView({ tab }: { tab?: string }) {
       </header>
       <Tabs tabs={tabs} active={active} onChange={(id) => navigate(`/settings/${id}`)} />
       <div className="settings-body">
-        {active === 'profile' && <Profile />}
+        {active === 'profile' &&
+          (wanted === 'sso' && boot.sso ? (
+            <SsoReturn>
+              <Profile />
+            </SsoReturn>
+          ) : (
+            <Profile />
+          ))}
         {active === 'notifications' && <NotificationsCard />}
         {active === 'tokens' && (
           <>
@@ -97,6 +106,7 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'modules' && operator && <Modules />}
         {active === 'storage' && operator && <InstanceStorageTab />}
         {active === 'limits' && operator && <LimitsSettings />}
+        {active === 'sso' && <SsoSettings />}
         {active === 'atlassian' && (owner || operator) && <AtlassianSettings />}
         {moduleTabs.find((entry) => entry.id === active)?.render()}
       </div>

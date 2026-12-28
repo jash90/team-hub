@@ -65,4 +65,9 @@ lobby: Lobby | null,
  * bytes: the instance's default quota. Absent when they may found none, and from an older
  * server; a newcomer's is in `lobby`.
  */
-newOrgQuotaBytes?: number, };
+newOrgQuotaBytes?: number, 
+/**
+ * The instance has single sign-on on (TEAM-220), so its owners' settings have a page for it. Absent
+ * while it is off, when signed out, and from an older server.
+ */
+sso?: boolean, };
