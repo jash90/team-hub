@@ -2,10 +2,10 @@
 //! `run` (move a request onto the Rayon pool) and `write` (a transaction that emits events).
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Deref;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use hub_core::{Id, ModuleInfo};
 use rusqlite::Connection;
@@ -18,6 +18,7 @@ use crate::db::{now_iso, query_one, Db};
 use crate::error::{ApiError, ApiResult};
 use crate::module::{IssueDraft, IssueTicket, KeySource, Module};
 use crate::schema;
+use crate::services::backups;
 
 /// Who is doing something: a signed-in person, or a system acting under a label.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -142,23 +143,31 @@ impl Tx<'_> {
     /// An event in the organization of the project it is about. One about no project names its
     /// organization with `emit_in`.
     pub fn emit(&self, kind: &str, project_id: Option<Id>, issue_id: Option<Id>, payload: serde_json::Value) -> ApiResult<()> {
-        self.announce(None, kind, project_id, issue_id, payload, false)
+        self.announce(&self.actor, None, kind, project_id, issue_id, payload, false)
     }
 
     /// An event in `org_id`, about a project of it or about none (a space of no project, a
     /// project being deleted, the organization's settings).
     pub fn emit_in(&self, org_id: Id, kind: &str, project_id: Option<Id>, payload: serde_json::Value) -> ApiResult<()> {
-        self.announce(Some(org_id), kind, project_id, None, payload, false)
+        self.announce(&self.actor, Some(org_id), kind, project_id, None, payload, false)
     }
 
     /// An event about the administration of `org_id` (an import under way, say), which is
     /// about no project and is no business of anybody but its owners.
     pub fn emit_to_owners(&self, org_id: Id, kind: &str, payload: serde_json::Value) -> ApiResult<()> {
-        self.announce(Some(org_id), kind, None, None, payload, true)
+        self.emit_to_owners_as(&self.actor, org_id, kind, payload)
     }
 
+    /// The same said to be done by `actor`, where the owners are not to hear that somebody else did it
+    /// (what the person withdrew, though the administrator of the instance had it withdrawn).
+    pub fn emit_to_owners_as(&self, actor: &Actor, org_id: Id, kind: &str, payload: serde_json::Value) -> ApiResult<()> {
+        self.announce(actor, Some(org_id), kind, None, None, payload, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn announce(
         &self,
+        actor: &Actor,
         org_id: Option<Id>,
         kind: &str,
         project_id: Option<Id>,
@@ -174,13 +183,13 @@ impl Tx<'_> {
 
         self.connection.execute(
             "INSERT INTO event (at, actor_id, actor_label, kind, project_id, issue_id, payload, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            (&self.now, self.actor.user_id, &self.actor.label, kind, project_id, issue_id, payload.to_string(), org_id),
+            (&self.now, actor.user_id, &actor.label, kind, project_id, issue_id, payload.to_string(), org_id),
         )?;
         self.events.borrow_mut().push(Event {
             id: self.connection.last_insert_rowid(),
             at: self.now.clone(),
-            actor_id: self.actor.user_id,
-            actor_label: self.actor.label.clone(),
+            actor_id: actor.user_id,
+            actor_label: actor.label.clone(),
             kind: kind.to_string(),
             project_id,
             issue_id,
@@ -198,6 +207,8 @@ pub struct AppInner {
     pub config: Config,
     pub modules: Vec<Arc<dyn Module>>,
     enabled: RwLock<HashMap<String, bool>>,
+    /// The modules whose background work has begun; none until `start_modules`.
+    started: Mutex<Option<HashSet<&'static str>>>,
     stream: broadcast::Sender<Event>,
     /// Tries at joining an organization with a code, per account and per address.
     pub join_limits: crate::services::joining::JoinLimits,
@@ -208,6 +219,8 @@ pub struct AppInner {
     pub signup_limits: crate::services::signup::SignupLimits,
     /// Tries at signing in and registering, per account and per address.
     pub sign_in_limits: crate::auth::SignInLimits,
+    /// What organizations' identity providers were asked lately (TEAM-220).
+    pub sso: crate::services::sso::Lately,
 }
 
 #[derive(Clone)]
@@ -228,6 +241,11 @@ fn module_setting(id: &str) -> String {
 impl App {
     pub fn new(config: Config, modules: Vec<Arc<dyn Module>>) -> ApiResult<Self> {
         let db = Db::open(&config.database_path())?;
+        let mut known = vec![("core", schema::MIGRATIONS.len())];
+        known.extend(modules.iter().map(|module| (module.meta().id, module.migrations().len())));
+
+        // Before the first migration of the core and of every module: they are one upgrade.
+        backups::before_migrating(&config, &db, &known)?;
         db.migrate("core", schema::MIGRATIONS)?;
 
         let mut enabled = HashMap::new();
@@ -240,9 +258,11 @@ impl App {
             enabled.insert(meta.id.to_string(), stored.unwrap_or(meta.default_enabled));
         }
 
+        backups::migrated(&config);
+
         let (stream, _) = broadcast::channel(256);
 
-        Ok(Self(Arc::new(AppInner { db, config, modules, enabled: RwLock::new(enabled), stream, join_limits: Default::default(), invitation_limits: Default::default(), sign_in_limits: Default::default(), signup_limits: Default::default() })))
+        Ok(Self(Arc::new(AppInner { db, config, modules, enabled: RwLock::new(enabled), started: Default::default(), stream, join_limits: Default::default(), invitation_limits: Default::default(), sign_in_limits: Default::default(), signup_limits: Default::default(), sso: Default::default() })))
     }
 
     /// Runs request work off the async runtime, on one of Tokio's blocking threads. A panic
@@ -605,9 +625,27 @@ impl App {
         Ok(spent)
     }
 
+    /// The address commits made for person `user_id` carry, from the first module switched on that has
+    /// an account of theirs linked (`Module::commit_email`); `None` when none has.
+    pub fn commit_email(&self, connection: &Connection, user_id: Id) -> ApiResult<Option<String>> {
+        for module in self.enabled_modules() {
+            if let Some(email) = module.commit_email(connection, user_id)? {
+                return Ok(Some(email));
+            }
+        }
+
+        Ok(None)
+    }
+
     /// A person's own token for the code host, from the first module switched on that has an
-    /// account of theirs linked (`Module::user_token`); `None` when none has.
+    /// account of theirs linked (`Module::user_token`); `None` when none has. `None` too while the
+    /// person's account here is suspended: what a colleague or a runner still finishes of their work
+    /// is not done there in their name.
     pub fn user_token(&self, user_id: Id) -> ApiResult<Option<crate::module::UserToken>> {
+        if self.read(|connection| crate::services::accounts::is_suspended(connection, user_id))? {
+            return Ok(None);
+        }
+
         for module in self.enabled_modules() {
             match module.user_token(self, user_id) {
                 Some(Ok(Some(token))) => return Ok(Some(token)),
@@ -621,7 +659,7 @@ impl App {
 
     /// The person who requested a run, when that is `caller`, they hold it on a runner of their
     /// own, and it is for issue `issue_id` (`Module::run_requester`); `None` otherwise.
-    pub fn run_requester(&self, caller: &crate::auth::AuthUser, run_id: Id, issue_id: Id) -> ApiResult<Option<Id>> {
+    pub fn run_requester(&self, caller: &crate::auth::AuthUser, run_id: Id, issue_id: Id) -> ApiResult<Option<crate::module::RunRequester>> {
         for module in self.enabled_modules() {
             if let Some(requester) = module.run_requester(self, caller, run_id, issue_id) {
                 return requester;
@@ -629,6 +667,12 @@ impl App {
         }
 
         Ok(None)
+    }
+
+    /// Whether `caller`, a runner with a credential of its own, carries out a run that is for issue
+    /// `issue_id` and works on `repo` (`Module::holds_run`).
+    pub fn holds_run(&self, caller: &crate::auth::AuthUser, run_id: Id, issue_id: Id, repo: &str) -> ApiResult<bool> {
+        self.enabled_modules().find_map(|module| module.holds_run(self, caller, run_id, issue_id, repo)).unwrap_or(Ok(false))
     }
 
     /// The branches of one repository connected to the project, from the first module switched
@@ -742,11 +786,29 @@ impl App {
             map.insert(id.to_string(), enabled);
         }
 
+        if enabled {
+            self.start_module(module);
+        }
+
         Ok(())
     }
 
+    /// Begins the background work of the modules that are switched on. One switched on later begins
+    /// its own then (`set_module_enabled`).
     pub fn start_modules(&self) {
+        self.started.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_default();
+
         for module in self.enabled_modules() {
+            self.start_module(module);
+        }
+    }
+
+    /// Begins the background work of a module, once in the life of the process: its work asks itself
+    /// whether the module is still on.
+    fn start_module(&self, module: &Arc<dyn Module>) {
+        let first = self.started.lock().unwrap_or_else(PoisonError::into_inner).as_mut().is_some_and(|started| started.insert(module.meta().id));
+
+        if first {
             module.start(self);
         }
     }

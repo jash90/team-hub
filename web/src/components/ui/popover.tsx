@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
+import { besideAnchor, whileMoving } from './place.ts';
 import { useEscape } from './use-escape.ts';
 
 type PopoverProps = {
@@ -13,30 +14,27 @@ type PopoverProps = {
   className?: string;
 };
 
-/** A panel attached to an element; closes on a click elsewhere or Escape, and stays on screen. */
+/** A panel attached to an element; closes on a click elsewhere or Escape, and stays at it while the page moves. */
 export function Popover({ anchor, onClose, children, align = 'start', width, className }: PopoverProps) {
   const panel = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   useEscape(onClose);
 
   useLayoutEffect(() => {
-    if (!anchor || !panel.current) {
-      return;
+    const own = panel.current;
+
+    if (!anchor || !own) {
+      return undefined;
     }
 
-    const box = anchor.getBoundingClientRect();
-    const own = panel.current.getBoundingClientRect();
-    const margin = 8;
-    let left = align === 'end' ? box.right - own.width : box.left;
-    let top = box.bottom + 4;
+    const place = () => {
+      const next = besideAnchor(anchor.getBoundingClientRect(), own.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }, align);
+      setPosition((current) => (current?.top === next.top && current.left === next.left ? current : next));
+    };
 
-    left = Math.max(margin, Math.min(left, window.innerWidth - own.width - margin));
+    place();
 
-    if (top + own.height > window.innerHeight - margin && box.top - own.height - 4 > margin) {
-      top = box.top - own.height - 4;
-    }
-
-    setPosition({ top, left });
+    return whileMoving(own, place);
   }, [anchor, align, children]);
 
   useEffect(() => {

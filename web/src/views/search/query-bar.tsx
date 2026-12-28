@@ -58,7 +58,7 @@ export function QueryBar({ advanced, setAdvanced, text, setText, error, run, chi
           <div className="search-chips">
             <div className="filter-search">
               <Icon name="search" />
-              <input className="input" placeholder={t('Words in the summary, description or comments')} value={words} onChange={(event) => setWords(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && applyChips(chips, words)} />
+              <input className="input" enterKeyHint="search" placeholder={t('Words in the summary, description or comments')} value={words} onChange={(event) => setWords(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && applyChips(chips, words)} />
             </div>
             <Picker
               value={chips.status}

@@ -961,7 +961,7 @@ fn has_built_in(connection: &Connection, project_id: Id) -> ApiResult<bool> {
 
 /// Makes the built-in steps for a person who only reads the library, when one is missing. Nothing
 /// the person reads depends on them being written now: an organization that may only be read (it
-/// is to be deleted, `org_deletion::is_frozen`) lists its library without them.
+/// is to be deleted or suspended, `org_deletion::is_frozen`) lists its library without them.
 fn ensure_built_in_on_read(app: &App, user: &AuthUser, project_id: Id) {
     let missing = app.read(|connection| Ok(!has_built_in(connection, project_id)? && !org_deletion::is_frozen(connection, user.org)?)).unwrap_or(false);
 

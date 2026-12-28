@@ -1,14 +1,111 @@
 import { useSyncExternalStore, type AnchorHTMLAttributes, type MouseEvent } from 'react';
 
+import { closeForBack, whenOpens } from './components/ui/use-escape.ts';
+
+/** What an entry of the browser's history keeps: its number, and how far down its page was when it was left. */
+type Step = { n: number; y?: number };
+
 const listeners = new Set<() => void>();
 
+const step = () => window.history.state as Step | null;
+
+// The page on the screen. Between Back pressed over a dialog and the return to the page under it,
+// the browser's address is another page's: whatever renders in that moment must not follow it.
+let at = step()?.n ?? 0;
+let { pathname: path, search } = window.location;
+
+// How far down the pages left since this one was loaded were: Back changes the entry before it can
+// be written to. In that moment over a dialog the browser would also scroll to the other page's place.
+const places = new Map<number, number>();
+window.history.scrollRestoration = 'manual';
+
+/** Remembers how far down the page on the screen is, also for after a reload. */
+function markPlace(): void {
+  places.set(at, window.scrollY);
+  window.history.replaceState({ n: at, y: window.scrollY } satisfies Step, '');
+}
+
 function notify(): void {
+  ({ pathname: path, search } = window.location);
+
   for (const listener of listeners) {
     listener();
   }
 }
 
-window.addEventListener('popstate', notify);
+window.addEventListener('popstate', () => {
+  const now = step()?.n ?? 0;
+  const close = closeForBack();
+  const samePage = window.location.pathname + window.location.search === path + search;
+
+  // An entry with no number is a page the desktop app has just opened, not Back.
+  if (close && step() && now !== at) {
+    window.history.go(at - now);
+  } else if (samePage && now === at) {
+    // Back on the page Back was pressed on: only now, because closing may itself go to another page.
+    close?.();
+  } else if (samePage && step() && now === 0 && at === 1) {
+    // From the second entry of the first page (below) to its first: the same page, so Back goes on.
+    at = 0;
+    window.history.back();
+  } else {
+    // Also an entry with no number, left by the interface from before there were any.
+    places.set(at, window.scrollY);
+    at = now;
+    notify();
+    returnTo(places.get(at) ?? step()?.y ?? 0);
+  }
+});
+
+window.addEventListener('pagehide', markPlace);
+
+// From the page a tab starts at, Back leaves the interface without a word. Once something opens on it that
+// page gets a second entry, so that Back closes what is open there as well.
+whenOpens(() => {
+  if (at === 0) {
+    markPlace();
+    at = 1;
+    window.history.pushState({ n: at } satisfies Step, '');
+  }
+});
+
+/** Scrolls to where the page was left, once what it loads has made it long enough; the person's own move ends it. */
+function returnTo(y: number): void {
+  const until = performance.now() + 3000;
+  const entry = at;
+  const moved = new AbortController();
+
+  for (const type of ['pointerdown', 'wheel', 'keydown']) {
+    window.addEventListener(type, () => moved.abort(), { signal: moved.signal, passive: true });
+  }
+
+  function scroll(): void {
+    if (moved.signal.aborted) {
+      return;
+    }
+
+    if (at === entry) {
+      window.scrollTo(0, y);
+
+      if (window.scrollY < y - 1 && performance.now() < until) {
+        requestAnimationFrame(scroll);
+
+        return;
+      }
+    }
+
+    moved.abort();
+  }
+
+  requestAnimationFrame(scroll);
+}
+
+const left = step()?.y;
+
+if (left) {
+  // Loaded anew, or come back to from another site.
+  returnTo(left);
+}
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
@@ -17,41 +114,48 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function navigate(to: string, options: { replace?: boolean } = {}): void {
-  if (to === window.location.pathname + window.location.search) {
+  if (to === path + search) {
     return;
   }
 
   if (options.replace) {
-    window.history.replaceState(null, '', to);
-  } else {
-    window.history.pushState(null, '', to);
+    window.history.replaceState(step(), '', to);
+    notify();
+
+    return;
   }
 
+  const from = path;
+  markPlace();
+  at += 1;
+  window.history.pushState({ n: at } satisfies Step, '', to);
   notify();
+
+  if (path !== from) {
+    window.scrollTo(0, 0);
+  }
 }
 
 export function usePath(): string {
-  return useSyncExternalStore(subscribe, () => window.location.pathname);
+  return useSyncExternalStore(subscribe, () => path);
 }
 
 export function useSearchParams(): URLSearchParams {
-  const search = useSyncExternalStore(subscribe, () => window.location.search);
-
-  return new URLSearchParams(search);
+  return new URLSearchParams(useSyncExternalStore(subscribe, () => search));
 }
 
 /** Sets or removes one query parameter, keeping the path and the others. */
 export function setParam(name: string, value: string | null, options: { replace?: boolean } = {}): void {
-  const search = new URLSearchParams(window.location.search);
+  const params = new URLSearchParams(search);
 
   if (value === null || value === '') {
-    search.delete(name);
+    params.delete(name);
   } else {
-    search.set(name, value);
+    params.set(name, value);
   }
 
-  const text = search.toString();
-  navigate(window.location.pathname + (text ? `?${text}` : ''), options);
+  const text = params.toString();
+  navigate(path + (text ? `?${text}` : ''), options);
 }
 
 export type Params = Record<string, string>;

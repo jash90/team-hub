@@ -3,23 +3,31 @@
 //
 //   node tools/verify.js [base URL]  (needs Playwright: npm i playwright)
 //
-// The base URL is a team-hub server that has been set up, opened signed out: that is how
-// the page is served, with its Content-Security-Policy, and where the sign-in link leads
-// somewhere. The folder under `python3 -m http.server 8198` works too, except for that link.
+// The base URL is a team-hub server that has been set up and shows the page (registration
+// open, or TEAM_HUB_LANDING=on), opened signed out: that is how the page is served, with its
+// Content-Security-Policy, and where the sign-in and sign-up links lead somewhere. Run it with
+// registration open and with it closed: it asks the server which, and expects the ways to an
+// account accordingly. The folder under `python3 -m http.server 8198` works too, except for
+// those links; it is the page of an open instance.
 //
 // What it looks at, for both languages: console errors, failed requests,
 // requests that leave the host, CSP violations, inline style or script,
-// lang/hreflang/canonical, head resources, internal links and anchors, images
-// (broken, dimensions, alt text, every srcset file), heading order, landmarks,
+// lang, the addresses of teamhub.pl in the head (canonical, hreflang, Open Graph and
+// Twitter; the files they name are asked for at the base URL), internal links and
+// anchors, images (broken, dimensions, alt text, every srcset file), heading order, landmarks,
 // the chapters and their numbers, a caption on every figure, the figures each
 // chapter is expected to have, the download block and the licence, the
-// lightbox from the keyboard, tab order, 360/768/1280/1600 px in light and
-// dark for horizontal overflow and for pictures whose declared size does not
-// match the file shown, the page with JavaScript off, the way to the sign-in, and that
+// lightbox from the keyboard, tab order, 360/500/768/1024/1280/1600 px in light and
+// dark for horizontal overflow, for sections of the header on more than one line and for
+// pictures whose declared size does not match the file shown, the page with JavaScript off, the
+// ways to the sign-in, to an account and to running one's own, the two columns of "Two ways to
+// use it" (the same rows, side by side, with a button each), and that
 // the two languages have the same chapters, figures and anchors, and that the
 // two pages share no screenshot file (each page shows captures in its own language).
 const { chromium } = require('playwright');
 const BASE = process.argv[2] || 'http://127.0.0.1:8198/';
+// The address both pages name as their own, on whichever instance they are.
+const SITE = 'https://www.teamhub.pl/';
 let failures = 0;
 const ok = (cond, label, detail = '') => {
   console.log((cond ? 'PASS ' : 'FAIL ') + label + (detail ? ' — ' + detail : ''));
@@ -99,6 +107,7 @@ const skewed = (list) =>
 
 // What the page is expected to hold. Change this together with the page.
 const CHAPTERS = [
+  'two-ways',
   'code',
   'knowledge',
   'agents',
@@ -110,12 +119,17 @@ const CHAPTERS = [
   'run',
   'not-yet',
 ];
-const FIGURES = { code: 3, knowledge: 3, agents: 1, runners: 4, desktop: 4, everyday: 3, modules: 2 };
+const FIGURES = { 'two-ways': 1, code: 4, knowledge: 4, agents: 1, runners: 3, desktop: 2, everyday: 3, modules: 1 };
 const shapes = {};
 
 (async () => {
   const browser = await chromium.launch();
   const status = async (ctx, url) => (await ctx.request.get(url)).status();
+  // Whether the server under test takes new accounts; a plain folder is the page of one that does.
+  const bootstrap = await fetch(BASE + 'api/bootstrap');
+  const served = bootstrap.ok;
+  const accounts = !served || (await bootstrap.json()).registrationOpen;
+  console.log(`INFO ${served ? 'a team-hub server' : 'a plain folder'}, registration ${accounts ? 'open' : 'closed'}`);
 
   for (const path of ['', 'pl/']) {
     const name = path || 'en';
@@ -146,23 +160,37 @@ const shapes = {};
     // language
     const lang = await page.evaluate(() => document.documentElement.lang);
     ok(lang === (path ? 'pl' : 'en'), `[${name}] html lang is ${lang}`);
-    const alts = await page.evaluate(() =>
-      [...document.querySelectorAll('link[rel=alternate][hreflang]')].map((l) => l.hreflang + '=' + l.href),
+
+    // the page's own addresses, as they are written: a relative one resolves to the right place on
+    // the host it is opened at and nowhere else
+    const image = SITE + `landing-assets/og-${lang}-2.png`;
+    const own = {
+      canonical: SITE + path,
+      'hreflang en': SITE,
+      'hreflang pl': SITE + 'pl/',
+      'hreflang x-default': SITE,
+      'og:url': SITE + path,
+      'og:image': image,
+      'twitter:image': image,
+    };
+    const written = await page.evaluate(() =>
+      [
+        ...document.querySelectorAll(
+          'link[rel=canonical],link[rel=alternate],meta[property="og:url"],meta[property="og:image"],meta[name="twitter:image"]',
+        ),
+      ].map((e) =>
+        e.tagName === 'LINK'
+          ? [e.hreflang ? 'hreflang ' + e.hreflang : e.rel, e.getAttribute('href')]
+          : [e.getAttribute('property') || e.name, e.content],
+      ),
     );
     ok(
-      alts.length === 3 &&
-        alts.includes('en=' + BASE) &&
-        alts.includes('pl=' + BASE + 'pl/') &&
-        alts.includes('x-default=' + BASE),
-      `[${name}] hreflang links`,
-      alts.join(' '),
-    );
-    ok(
-      await page.evaluate(() => document.querySelector('link[rel=canonical]').href === location.href),
-      `[${name}] canonical resolves to the page itself`,
+      JSON.stringify(written) === JSON.stringify(Object.entries(own)),
+      `[${name}] canonical, hreflang, og:url and both preview images are whole addresses of ${SITE}`,
+      written.map((pair) => pair.join(' ')).join(' | '),
     );
 
-    // head resources
+    // head resources; what is at teamhub.pl's addresses is asked for here, never there
     const head = await page.evaluate(() =>
       [...document.querySelectorAll('link[href]')]
         .map((l) => l.href)
@@ -172,7 +200,7 @@ const shapes = {};
           ),
         ),
     );
-    for (const u of new Set(head)) {
+    for (const u of new Set(head.map((u) => u.replace(SITE, BASE)))) {
       const s = await status(ctx, u);
       ok(s === 200, `[${name}] head resource ${u.replace(BASE, '/')}`, String(s));
     }
@@ -230,15 +258,54 @@ const shapes = {};
     }
     ok(true, `[${name}] ${internal.size} internal links checked`);
 
-    // the way in: the header and the first screen both lead to the sign-in
+    // the ways in: the header and the first screen both lead to the sign-in and, while an account
+    // can be made here, to making one
     const signIn = links.filter((l) => l.raw === '/login').length;
     ok(signIn === 2, `[${name}] the header and the hero link to the sign-in`, `${signIn} links to /login`);
+    const signUp = links.filter((l) => l.raw === '/register').length;
     ok(
-      await page.evaluate(() => {
-        const first = document.querySelector('.hero .actions a');
-        return !!first && first.getAttribute('href') === '/login' && first.classList.contains('primary');
-      }),
-      `[${name}] signing in is the first action on the page`,
+      signUp === (accounts ? 2 : 0),
+      `[${name}] an account of this instance is offered ${accounts ? 'in the header and the hero' : 'nowhere, since registration is closed'}`,
+      `${signUp} links to /register`,
+    );
+    const actions = await page.evaluate(() =>
+      [...document.querySelectorAll('.hero .actions a')].map((a) => a.getAttribute('href') + ' ' + a.className),
+    );
+    ok(
+      actions.join() === (accounts ? ['/register', '#run'] : ['#run']).map((href) => href + ' button primary').join(),
+      `[${name}] ${accounts ? 'the first actions are the two ways to use it, of the same weight' : 'the first action is running your own'}`,
+      actions.join(' | '),
+    );
+    if (served)
+      ok(!(await page.content()).includes('registration -->'), `[${name}] the server leaves no mark in the page`);
+
+    // the two ways to use it
+    const ways = await page.evaluate(() =>
+      [...document.querySelectorAll('#two-ways .way')].map((way) => ({
+        rows: [...way.querySelectorAll('dt')].map((dt) => dt.textContent.trim()),
+        tops: [...way.querySelectorAll('h3, dt, .button')].map((e) => Math.round(e.getBoundingClientRect().top)),
+        width: Math.round(way.getBoundingClientRect().width),
+        buttons: [...way.querySelectorAll('.button')].map((b) => b.getAttribute('href') + ' ' + b.className),
+        texts: [...way.querySelectorAll('dd a')].map((a) => a.href),
+      })),
+    );
+    ok(
+      ways.length === 2 &&
+        ways[0].rows.length === 9 &&
+        ['rows', 'tops', 'width'].every((what) => JSON.stringify(ways[0][what]) === JSON.stringify(ways[1][what])),
+      `[${name}] both ways have the same nine rows, level with each other, in columns of one width`,
+      ways.map((way) => way.rows.join(', ')).join(' | '),
+    );
+    ok(
+      ways.map((way) => way.buttons.join()).join(' | ') ===
+        `${SITE}register button primary | #run button primary`,
+      `[${name}] each way has one button, of the same weight, to its first step`,
+      ways.map((way) => way.buttons.join()).join(' | '),
+    );
+    ok(
+      ['privacy', 'terms'].every((text) => ways[0].texts.includes(SITE + path + text)),
+      `[${name}] the hosted way links to the terms and the privacy policy of ${SITE}`,
+      ways[0].texts.join(' '),
     );
 
     // images
@@ -296,7 +363,6 @@ const shapes = {};
       ids: [...document.querySelectorAll('main [id]')].map((e) => e.id),
       nav: [...document.querySelectorAll('.site-nav a')].map((a) => a.getAttribute('href').slice(1)),
       inSession: document.querySelectorAll('#test-jobs figure').length,
-      inKeys: document.querySelectorAll('#keys figure').length,
       inSchedule: document.querySelectorAll('#schedule figure').length,
       fileRows: document.querySelectorAll('#download table.files tbody tr').length,
       fileNames: [...document.querySelectorAll('#download table.files td code')].map((c) => c.textContent),
@@ -328,8 +394,8 @@ const shapes = {};
     );
     ok(shape.uncaptioned === 0, `[${name}] every figure has a caption`);
     ok(
-      shape.inSession === 1 && shape.inKeys === 1 && shape.inSchedule === 1,
-      `[${name}] the test session, a person's keys and the schedule each have their figure`,
+      shape.inSession === 1 && shape.inSchedule === 1,
+      `[${name}] the test session and the schedule each have their figure`,
     );
     ok(
       shape.nav.every((id) => CHAPTERS.includes(id)),
@@ -431,7 +497,7 @@ const shapes = {};
     // keyboard order from the top, in a fresh page
     const fresh = await open(browser, path);
     const order = [];
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 18; i++) {
       await fresh.page.keyboard.press('Tab');
       order.push(
         await fresh.page.evaluate(() => {
@@ -462,7 +528,7 @@ const shapes = {};
   // viewport matrix
   for (const path of ['', 'pl/'])
     for (const scheme of ['light', 'dark'])
-      for (const width of [360, 768, 1280, 1600]) {
+      for (const width of [360, 500, 768, 1024, 1280, 1600]) {
         const { ctx, page, log } = await open(browser, path, { width, scheme });
         await loadAll(page);
         const skew = skewed(await page.evaluate(pictures));
@@ -470,7 +536,8 @@ const shapes = {};
           const vw = document.documentElement.clientWidth;
           const wide = [...document.querySelectorAll('body *')]
             .filter((e) => {
-              if (e.closest('pre') || e.closest('dialog')) return false;
+              // Code, and on a phone the sections in the header, scroll sideways in a box of their own.
+              if (e.closest('pre') || e.closest('dialog') || e.closest('.site-nav a')) return false;
               const b = e.getBoundingClientRect();
               return b.width > 0 && (b.right > vw + 1 || b.left < -1);
             })
@@ -480,17 +547,19 @@ const shapes = {};
             vw,
             wide: [...new Set(wide)].slice(0, 5),
             bg: getComputedStyle(document.body).backgroundColor,
+            navLines: new Set([...document.querySelectorAll('.site-nav a')].map((a) => a.getBoundingClientRect().top)).size,
             hero: document.querySelector('.hero-shot img').currentSrc.split('/').pop(),
           };
         });
-        const expectHero = scheme === 'dark' ? /-board(-phone)?-dark/ : /-board(-phone|-\d+)\.webp$/;
+        const expectHero = scheme === 'dark' ? /-board-2(-phone)?-dark/ : /-board-2(-phone|-\d+)\.webp$/;
         ok(
           r.sw <= r.vw &&
             r.wide.length === 0 &&
+            r.navLines === 1 &&
             log.errors.length === 0 &&
             expectHero.test(r.hero) &&
             skew.length === 0,
-          `[${path || 'en'} ${width}px ${scheme}] no horizontal overflow, no errors, every picture has the shape it declares, hero is ${r.hero}`,
+          `[${path || 'en'} ${width}px ${scheme}] no horizontal overflow, the sections on one line, no errors, every picture has the shape it declares, hero is ${r.hero}`,
           [r.wide.join(' '), log.errors.join(' '), skew.join(' | ')].join(' ').trim(),
         );
         await ctx.close();
@@ -559,7 +628,7 @@ const shapes = {};
     await page.locator('.shot a.frame').first().click();
     await page.waitForSelector('dialog.lightbox[open]');
     ok(
-      /board-dark-1600/.test(await page.getAttribute('dialog.lightbox img', 'src')),
+      /board-2-dark-1600/.test(await page.getAttribute('dialog.lightbox img', 'src')),
       '[en dark] lightbox shows the dark variant',
     );
     await ctx.close();

@@ -37,6 +37,10 @@ export const pl: Record<string, string> = {
   'Confluence: {name}. Kept as it is in Confluence; edit it there.': 'Confluence: {name}. Zachowane tak, jak jest w Confluence; edytuj tam.',
   Unassigned: 'Nieprzypisane',
   Close: 'Zamknij',
+  'Discard your changes?': 'Porzucić zmiany?',
+  'What you entered here is lost.': 'To, co tu wpisano, przepadnie.',
+  Discard: 'Porzuć',
+  'What you typed and have not sent yet will be lost. Continue?': 'To, co wpisano, a jeszcze nie wysłano, przepadnie. Kontynuować?',
   'Choose…': 'Wybierz…',
   'Filter…': 'Filtruj…',
   'Nothing matches': 'Nic nie pasuje',
@@ -91,6 +95,18 @@ export const pl: Record<string, string> = {
     'Osoba, która zainstalowała tę instancję, ustawiła go jako TEAM_HUB_SETUP_TOKEN. Jest potrzebny tylko ten jeden raz.',
   'Set up TeamHub': 'Konfiguracja TeamHub',
   'Create the first account. It becomes the administrator of this instance.': 'Utwórz pierwsze konto. Będzie to konto administratora tej instancji.',
+  'Your company or team. You can change it later in Settings → Organization.': 'Twoja firma albo zespół. Nazwę zmienisz później w Ustawienia → Organizacja.',
+  'Who is this instance for?': 'Dla kogo jest ta instancja?',
+  'For my company': 'Dla mojej firmy',
+  'People come in by invitation.': 'Ludzie dołączają na zaproszenie.',
+  'Open to others': 'Otwarta dla innych',
+  'Anybody may register and found an organization of their own.': 'Każdy może się zarejestrować i założyć własną organizację.',
+  'A visitor sees the sign-in page.': 'Gość widzi stronę logowania.',
+  'A visitor sees the page about TeamHub.': 'Gość widzi stronę o TeamHub.',
+  'You can change this later in Settings → Limits.': 'Zmienisz to później w Ustawienia → Limity.',
+  'Registration opens as soon as you finish here. Before you share this address, set up mail in Settings → E-mail, so that people confirm their e-mail addresses, and have your terms, privacy policy and contact in place.':
+    'Rejestracja otworzy się, gdy tylko skończysz. Zanim podasz ten adres innym, skonfiguruj wysyłanie e-maili w Ustawienia → E-mail, żeby ludzie potwierdzali swoje adresy e-mail, i zadbaj o regulamin, politykę prywatności oraz kontakt.',
+  'What an open instance needs': 'Czego potrzebuje otwarta instancja',
   'Your name': 'Imię i nazwisko',
   'E-mail': 'E-mail',
   Password: 'Hasło',
@@ -102,10 +118,31 @@ export const pl: Record<string, string> = {
   'Use the e-mail address and password of your account.': 'Podaj adres e-mail i hasło swojego konta.',
   'No account yet?': 'Nie masz jeszcze konta?',
   'Create one': 'Załóż je',
+  'Forgot your password?': 'Nie pamiętasz hasła?',
+  'Type the e-mail address of your account. We mail you a link that sets a new password.':
+    'Podaj adres e-mail swojego konta. Wyślemy Ci link do ustawienia nowego hasła.',
+  'If there is an account with the address {email}, a message is on its way to it. The link that sets a new password works for 24 hours and once.':
+    'Jeśli istnieje konto z adresem {email}, wiadomość jest już w drodze. Link do ustawienia nowego hasła działa przez 24 godziny i tylko raz.',
+  'Nothing came? Look in the spam folder and check the address. One address gets only a few of these messages an hour; the link in the last one keeps working.':
+    'Nic nie przyszło? Zajrzyj do spamu i sprawdź adres. Na jeden adres wysyłamy tylko kilka takich wiadomości na godzinę; link z ostatniej nadal działa.',
+  'Ask again': 'Poproś jeszcze raz',
+  'This TeamHub sends no e-mail, so it cannot mail you a link.': 'Ten TeamHub nie wysyła e-maili, więc nie może przysłać Ci linku.',
+  'Ask whoever runs the server to run this command with the address of your account. It prints a link that sets a new password, works for 7 days and once:':
+    'Poproś osobę, która zarządza serwerem, o uruchomienie tego polecenia z adresem Twojego konta. Wypisze ono link do ustawienia nowego hasła, który działa 7 dni i tylko raz:',
+  'Was it a link to set a new password?': 'Czy był to link do ustawienia nowego hasła?',
+  'Ask for a new one': 'Poproś o nowy',
   'Create an account': 'Załóż konto',
   'From then on you sign in with this e-mail address and password.': 'Od tej pory logujesz się tym adresem e-mail i hasłem.',
   'Creating the account…': 'Zakładam konto…',
   'Already have an account?': 'Masz już konto?',
+  Terms: 'Regulamin',
+  'Privacy policy': 'Polityka prywatności',
+  Contact: 'Kontakt',
+  // Not "Dziennik zmian": that is the audit log.
+  Changelog: 'Co nowego',
+  'I accept the': 'Akceptuję',
+  terms: 'regulamin',
+  'How your data is handled:': 'Jak przetwarzamy Twoje dane:',
 
   // issue view
   'People watching get notified about changes': 'Obserwujący dostają powiadomienia o zmianach',
@@ -128,6 +165,9 @@ export const pl: Record<string, string> = {
   'No subtasks.': 'Brak podzadań.',
   'Linked issues': 'Powiązane zadania',
   'Remove link': 'Usuń powiązanie',
+  'Remove the link to {key}?': 'Usunąć powiązanie z {key}?',
+  'Both issues stay, only the link between them goes.': 'Oba zadania zostaną, zniknie tylko powiązanie między nimi.',
+  'The file is removed for good.': 'Plik zostanie usunięty na stałe.',
   Attachments: 'Załączniki',
   'Preview {name}': 'Podgląd: {name}',
   'Preview of {name}': 'Podgląd pliku {name}',
@@ -140,7 +180,6 @@ export const pl: Record<string, string> = {
   'The preview could not be loaded.': 'Nie udało się wczytać podglądu.',
   'The file is too large to preview ({size}).': 'Plik jest za duży na podgląd ({size}).',
   'This browser cannot play the file.': 'Ta przeglądarka nie odtworzy tego pliku.',
-  '{count} pages': 'Strony: {count}',
   'Page {number}': 'Strona {number}',
   'Page {number} could not be drawn.': 'Nie udało się wyświetlić strony {number}.',
   Delete: 'Usuń',
@@ -172,6 +211,10 @@ export const pl: Record<string, string> = {
   'Nothing has changed since the issue was created.': 'Od utworzenia zadania nic się nie zmieniło.',
   removed: 'usunięto',
   'No time logged yet.': 'Nie zapisano jeszcze czasu pracy.',
+  'Delete the logged time?': 'Usunąć zapisany czas pracy?',
+  '{time} of {date} no longer counts as time spent on {key}.': 'Wpis {time} z dnia {date} nie będzie już liczony do czasu pracy nad {key}.',
+  'Delete the comment?': 'Usunąć komentarz?',
+  'Your comment of {when} is removed for good.': 'Twój komentarz ({when}) zostanie usunięty na stałe.',
   'Link {key}': 'Powiąż {key}',
   Link: 'Powiąż',
   'This issue': 'To zadanie',
@@ -234,11 +277,11 @@ export const pl: Record<string, string> = {
   Name: 'Nazwa',
   'Share with everyone': 'Udostępnij wszystkim',
   'Your filters': 'Twoje filtry',
-  'Change {count} issues': 'Zmiana zadań: {count}',
-  '{count} issues changed': 'Zmieniono zadań: {count}',
-  '{count} issues deleted': 'Usunięto zadań: {count}',
-  '{count} issues moved': 'Przeniesiono zadań: {count}',
-  'Delete {count} issues?': 'Usunąć zadania ({count})?',
+  'Change {issues}': 'Zmień {issues}',
+  '{issues} changed': 'Zmieniono {issues}',
+  '{issues} deleted': 'Usunięto {issues}',
+  '{issues} moved': 'Przeniesiono {issues}',
+  'Delete {issues}?': 'Usunąć {issues}?',
   'Delete…': 'Usuń…',
   'These issues are deleted with their comments, history and attachments. An issue you may not delete is left as it is.':
     'Te zadania zostaną usunięte razem z komentarzami, historią i załącznikami. Zadanie, którego nie możesz usunąć, zostaje bez zmian.',
@@ -272,7 +315,6 @@ export const pl: Record<string, string> = {
   'Drag issues to order them and to plan sprints.': 'Przeciągaj zadania, żeby ustalić kolejność i zaplanować sprinty.',
   'Sprint created': 'Sprint utworzony',
   'Create sprint': 'Utwórz sprint',
-  pts: 'pkt',
   'Another sprint is still running': 'Inny sprint jeszcze trwa',
   'Start sprint': 'Rozpocznij sprint',
   'Complete sprint': 'Zakończ sprint',
@@ -321,9 +363,8 @@ export const pl: Record<string, string> = {
 
   // dashboard
   'Hello, {name}': 'Cześć, {name}',
-  'assigned to you': 'przypisanych do Ciebie',
+  'Show all {count}': 'Pokaż wszystkie ({count})',
   'No projects yet': 'Nie ma jeszcze projektów',
-  issues: 'zadań',
   'ends {when}': 'koniec {when}',
   'Nothing in progress. Pick something from below.': 'Nic w toku. Wybierz coś z listy poniżej.',
   'Nothing waiting for you.': 'Nic na Ciebie nie czeka.',
@@ -343,6 +384,7 @@ export const pl: Record<string, string> = {
   'created version': 'utworzył(a) wersję',
   'created project': 'utworzył(a) projekt',
   'pull request': 'pull request',
+  'merge request': 'merge request',
   'created page': 'utworzył(a) stronę',
   'edited page': 'edytował(a) stronę',
   opened: 'otwarty',
@@ -356,6 +398,7 @@ export const pl: Record<string, string> = {
   'There is no project {key}': 'Nie ma projektu {key}',
   'It may have been deleted, or only its members can see it.': 'Mógł zostać usunięty albo widzą go tylko jego członkowie.',
   '{name} is archived': 'Projekt {name} jest zarchiwizowany',
+  '“{name}” is archived': 'Zarchiwizowano „{name}”',
   private: 'prywatny',
   archived: 'zarchiwizowany',
   'Create project': 'Utwórz projekt',
@@ -430,6 +473,14 @@ export const pl: Record<string, string> = {
   'Strict workflow': 'Ścisły workflow',
   'From ↓ to →': 'Z ↓ do →',
   'Delete “{name}”?': 'Usunąć „{name}”?',
+  'The filter is removed for good, also for those it is shared with. The issues it finds stay.':
+    'Filtr zostanie usunięty na stałe, także u osób, którym jest udostępniony. Zadania, które znajduje, zostaną.',
+  'Issues that have this component stay, without it.': 'Zadania z tym komponentem zostaną, ale już bez niego.',
+  'Remove {name} from the project?': 'Usunąć osobę {name} z projektu?',
+  'They no longer see this project, unless they lead it or own the organization.':
+    'Ta osoba przestanie widzieć ten projekt, chyba że go prowadzi albo jest właścicielem organizacji.',
+  'They lose the role given here, but can still work in the project, like everyone signed in.':
+    'Ta osoba straci nadaną tu rolę, ale nadal może pracować w projekcie, jak każda zalogowana osoba.',
   'Issues that have it now get': 'Zadania, które mają go teraz, dostaną',
   'An epic groups issues; a subtask splits one. Everything else is an ordinary issue.': 'Epik grupuje zadania; podzadanie dzieli jedno zadanie. Wszystko inne to zwykłe zadanie.',
   Level: 'Poziom',
@@ -445,6 +496,12 @@ export const pl: Record<string, string> = {
   lead: 'lider',
   'Add a person…': 'Dodaj osobę…',
   Added: 'Dodano',
+  'Add by e-mail address': 'Dodaj po adresie e-mail',
+  'Somebody from this organization is added at once. Anybody else gets an invitation, and joins the organization and this project once they accept it.':
+    'Osoba z tej organizacji zostanie dodana od razu. Każda inna dostanie zaproszenie i po jego przyjęciu dołączy do organizacji i do tego projektu.',
+  'Adds somebody who is in this organization already. Only its owners invite new people.': 'Dodaje osobę, która już jest w tej organizacji. Nowe osoby zapraszają tylko jej właściciele.',
+  'They join the organization and this project once they accept. Withdrawing the invitation takes back both.':
+    'Po przyjęciu zaproszenia dołączą do organizacji i do tego projektu. Wycofanie zaproszenia cofa jedno i drugie.',
   Viewer: 'Obserwator',
 
   // epics
@@ -456,15 +513,14 @@ export const pl: Record<string, string> = {
   'An epic is a larger piece of work that groups issues. Here you see what is in each one and how far along it is.':
     'Epik to większa część pracy, która grupuje zadania. Tutaj widać, co jest w każdym z nich i jak daleko jest jego realizacja.',
   'Tick "Show done" to see them.': 'Zaznacz „Pokaż gotowe”, aby je zobaczyć.',
-  '{done} of {total} issues done': 'Gotowe zadania: {done} z {total}',
+  '{done} of {issues} done': '{issues}, gotowe: {done}',
   // what is in an epic, in numbers
   Completed: 'Ukończone',
   Unestimated: 'Bez estymacji',
   Estimate: 'Estymacja',
   'Completed: {count}': 'Ukończone: {count}',
   'Unestimated: {count}': 'Bez estymacji: {count}',
-  'Estimate: {done} of {total} pts': 'Estymacja: {done} z {total} pkt',
-  '{count} pts': '{count} pkt',
+  'Estimate: {done} of {points}': 'Estymacja: {done} z {points}',
   'Counted from the first {count} issues.': 'Policzone z pierwszych {count} zadań.',
   'All issues in the search': 'Wszystkie zadania w wyszukiwarce',
   // the backlog's Epics panel
@@ -546,7 +602,7 @@ export const pl: Record<string, string> = {
   'E-mail notifications': 'Powiadomienia e-mail',
   'Resend webhook signing secret': 'Sekret podpisu webhooka Resend',
   'A secret ending in {hint} is stored, encrypted. Leave blank to keep it.': 'Zapisany jest sekret kończący się na {hint}, zaszyfrowany. Zostaw puste, żeby go zachować.',
-  'In Resend → Webhooks, add {url} for the events email.bounced and email.complained, then paste its signing secret (whsec_…) here. A bounce or a spam report then stops notification mail to that address.': 'W Resend → Webhooks dodaj {url} dla zdarzeń email.bounced i email.complained, a potem wklej tu jego sekret podpisu (whsec_…). Odbicie albo zgłoszenie spamu wstrzyma wtedy maile z powiadomieniami na ten adres.',
+  'In Resend → Webhooks, add {url} for the events email.bounced, email.complained, email.suppressed and email.failed, then paste its signing secret (whsec_…) here. A bounce or a spam report then stops notification mail to that address, and a message you send to accounts says how many it did not reach.': 'W Resend → Webhooks dodaj {url} dla zdarzeń email.bounced, email.complained, email.suppressed i email.failed, a potem wklej tu jego sekret podpisu (whsec_…). Odbicie albo zgłoszenie spamu wstrzyma wtedy maile z powiadomieniami na ten adres, a przy wiadomości, którą wysyłasz do kont, będzie widać, do ilu nie dotarła.',
   'Addresses that get no notification mail': 'Adresy, na które nie idą maile z powiadomieniami',
   'Reported as spam': 'Zgłoszony jako spam',
   Bounced: 'Odbity',
@@ -579,22 +635,101 @@ export const pl: Record<string, string> = {
   'never used': 'nigdy nie użyty',
   Revoke: 'Unieważnij',
   'Token revoked': 'Token unieważniony',
+  'Revoke the token “{name}”?': 'Unieważnić token „{name}”?',
+  'Whatever uses it loses access at once. This cannot be undone.': 'Wszystko, co go używa, od razu straci dostęp. Tego nie da się cofnąć.',
   'No tokens yet.': 'Nie ma jeszcze tokenów.',
   'What is it for? e.g. “CI”': 'Do czego służy? np. „CI”',
   'Create token': 'Utwórz token',
   'Your new token': 'Twój nowy token',
   Copy: 'Kopiuj',
   'Copy it now. It is shown only this once; afterwards only its last characters are visible.': 'Skopiuj go teraz. Jest pokazywany tylko ten jeden raz; potem widać tylko jego końcówkę.',
-  'Invitations and notification mail are sent through Resend. The sender’s domain has to be verified there; without one, Resend only writes to the owner of its account.': 'Zaproszenia i maile z powiadomieniami wysyła Resend. Domena nadawcy musi być tam zweryfikowana; bez niej Resend pisze tylko do właściciela swojego konta.',
+  // e-mail of the instance, through Resend or an SMTP server (Settings → E-mail, TEAM-185)
+  'Invitations, links to set a password and notifications go out by mail, through Resend or an SMTP server. Whichever you choose, the settings of the other one stay stored.':
+    'Zaproszenia, linki do ustawienia hasła i powiadomienia wychodzą mailem przez Resend albo przez serwer SMTP. Cokolwiek wybierzesz, ustawienia drugiego sposobu pozostają zapisane.',
+  'How mail goes out': 'Sposób wysyłania maili',
+  'Fits when you have an account at Resend, with your domain verified there.': 'Pasuje, gdy masz konto w Resend, a w nim zweryfikowaną domenę.',
+  'SMTP server': 'Serwer SMTP',
+  'Fits when your company has a mail server, or your mail provider gives you access to one.':
+    'Pasuje, gdy firma ma własny serwer poczty albo dostęp do takiego serwera daje dostawca poczty.',
   Sender: 'Nadawca',
-  'An address in a domain verified in Resend, with or without a name.': 'Adres w domenie zweryfikowanej w Resend, z nazwą lub bez.',
+  'An address in a domain verified in Resend, with or without a name. Without such a domain, Resend only writes to the owner of its account.':
+    'Adres w domenie zweryfikowanej w Resend, z nazwą lub bez. Bez takiej domeny Resend pisze tylko do właściciela swojego konta.',
+  'An address this server lets you send from, with or without a name; often it has to be that of the user you sign in as. A mail that cannot be delivered comes back to it, and TeamHub does not learn of it.':
+    'Adres, z którego ten serwer pozwala wysyłać, z nazwą lub bez; często musi to być adres konta, na które się logujesz. Mail, którego nie da się dostarczyć, wraca na ten adres, a TeamHub się o tym nie dowiaduje.',
   'Resend API key': 'Klucz API Resend',
   'A key ending in {hint} is stored, encrypted. Leave blank to keep it.': 'Zapisany jest zaszyfrowany klucz zakończony na {hint}. Zostaw puste, aby go zachować.',
   'No key is stored. It is kept encrypted and never shown again. A key that may only send is enough.': 'Nie zapisano klucza. Jest przechowywany zaszyfrowany i nigdy więcej nie pokazywany. Wystarczy klucz tylko do wysyłania.',
   'Links in messages lead to {url}, not to the address you are at. TEAM_HUB_BASE_URL sets it on the server.': 'Linki w wiadomościach prowadzą do {url}, a nie pod adres, pod którym teraz jesteś. Ustawia to TEAM_HUB_BASE_URL na serwerze.',
   'Sent to {email}': 'Wysłano do {email}',
   'Send a test to me': 'Wyślij próbną do mnie',
+  'Save and send a test to me': 'Zapisz i wyślij próbną do mnie',
+  'No mail has gone out since {when}.': 'Od {when} nie wyszedł żaden e-mail.',
+  'Create a new key in Resend → API Keys, paste it below and save.': 'Utwórz nowy klucz w Resend → API Keys, wklej go poniżej i zapisz.',
+  'Verify the sender’s domain in Resend → Domains, or change the sender to an address in a domain verified there.':
+    'Zweryfikuj domenę nadawcy w Resend → Domains albo zmień nadawcę na adres w domenie, która jest tam zweryfikowana.',
+  'TeamHub reaches Resend through the proxy named in its variable HTTPS_PROXY, HTTP_PROXY or ALL_PROXY. Check the address, the user name and the password there, and that the proxy lets connections to Resend through. Restart TeamHub after a change.':
+    'TeamHub łączy się z Resend przez proxy podane w zmiennej HTTPS_PROXY, HTTP_PROXY lub ALL_PROXY. Sprawdź w niej adres, nazwę użytkownika i hasło oraz to, czy proxy przepuszcza połączenia do Resend. Po zmianie uruchom TeamHub ponownie.',
+  'Check that the server TeamHub runs on is connected to the internet and that no firewall keeps it from reaching Resend.':
+    'Sprawdź, czy serwer, na którym działa TeamHub, ma połączenie z internetem i czy zapora nie blokuje mu dostępu do Resend.',
+  'This note goes away once a mail gets through. “Send a test to me” checks it right away.':
+    'Komunikat zniknie, gdy uda się wysłać jakikolwiek e-mail. Przycisk „Wyślij próbną do mnie” sprawdza to od razu.',
   'Remove key': 'Usuń klucz',
+  Server: 'Serwer',
+  'A name or an IP address alone. A server inside your own network also has to be named in TEAM_HUB_ALLOWED_PRIVATE_HOSTS where TeamHub runs.':
+    'Sama nazwa albo sam adres IP. Serwer w Twojej własnej sieci trzeba też wpisać do TEAM_HUB_ALLOWED_PRIVATE_HOSTS tam, gdzie działa TeamHub.',
+  Encryption: 'Szyfrowanie',
+  'STARTTLS (usually port 587)': 'STARTTLS (zwykle port 587)',
+  'TLS (usually port 465)': 'TLS (zwykle port 465)',
+  'No encryption (usually port 25)': 'Bez szyfrowania (zwykle port 25)',
+  'Where the server does not offer it, nothing is sent. If your company issued the server’s certificate itself, name the file with its certificate authority in TEAM_HUB_CA.':
+    'Jeśli serwer go nie oferuje, nic nie zostanie wysłane. Jeśli certyfikat serwera wystawiła sama firma, wskaż plik z jej urzędem certyfikacji w TEAM_HUB_CA.',
+  'Only for a server that asks for no sign-in: a password is never sent without encryption.':
+    'Tylko dla serwera, który nie wymaga logowania: hasło nigdy nie jest wysyłane bez szyfrowania.',
+  Port: 'Port',
+  'User name': 'Nazwa użytkownika',
+  'Leave empty when the server asks for no sign-in.': 'Zostaw puste, gdy serwer nie wymaga logowania.',
+  'It is kept encrypted and never shown again.': 'Jest przechowywane zaszyfrowane i nigdy więcej nie pokazywane.',
+  'A password is stored, encrypted. Leave blank to keep it.': 'Zapisane jest zaszyfrowane hasło. Zostaw puste, aby je zachować.',
+  'The stored password is for {user} at {host}, port {port}, and is sent nowhere else. You changed one of these, so enter the password again.':
+    'Zapisane hasło jest dla użytkownika {user} na serwerze {host}, port {port}, i nie zostanie wysłane nigdzie indziej. Jedna z tych rzeczy się zmieniła, więc podaj hasło ponownie.',
+  'Saving this forgets the stored password.': 'Po zapisaniu tych zmian dotychczasowe hasło zostanie usunięte.',
+  'A server inside your own network has to be allowed first: name it in TEAM_HUB_ALLOWED_PRIVATE_HOSTS where TeamHub runs, then restart TeamHub.':
+    'Na serwer w Twojej własnej sieci trzeba najpierw pozwolić: wpisz go do TEAM_HUB_ALLOWED_PRIVATE_HOSTS tam, gdzie działa TeamHub, i uruchom TeamHub ponownie.',
+  'Check how the server’s name is spelled, and that the machine TeamHub runs on can look it up.':
+    'Sprawdź, czy w nazwie serwera nie ma literówki i czy maszyna, na której działa TeamHub, potrafi ją odnaleźć.',
+  'Check that the mail server is running and that the port goes with the encryption: usually 587 with STARTTLS, 465 with TLS, 25 without encryption. If all of that is right, a firewall may be in the way; some hosting companies block these ports.':
+    'Sprawdź, czy serwer poczty działa i czy port pasuje do szyfrowania: zwykle 587 przy STARTTLS, 465 przy TLS i 25 bez szyfrowania. Jeśli to się zgadza, połączenie może zatrzymywać zapora; niektóre firmy hostingowe blokują te porty.',
+  'Enter the server under the name its certificate is for. If your company issued the certificate itself, name the file with its certificate authority in TEAM_HUB_CA where TeamHub runs, then restart TeamHub. One that has expired is renewed on the mail server.':
+    'Podaj serwer pod nazwą, na którą wystawiono jego certyfikat. Jeśli certyfikat wystawiła sama firma, wskaż plik z jej urzędem certyfikacji w TEAM_HUB_CA tam, gdzie działa TeamHub, i uruchom TeamHub ponownie. Certyfikat, który wygasł, odnawia się na serwerze poczty.',
+  'Check the encryption together with the port: STARTTLS is usually at 587, TLS at 465. A server that offers neither can be used only without encryption, and so without a password.':
+    'Sprawdź szyfrowanie razem z portem: STARTTLS działa zwykle na 587, TLS na 465. Serwera, który nie oferuje żadnego z nich, można użyć tylko bez szyfrowania, a więc i bez hasła.',
+  'Leave the user name empty if this server asks for no sign-in. If it does ask, it may do so at another port, or only in ways TeamHub does not know, such as OAuth.':
+    'Zostaw nazwę użytkownika pustą, jeśli ten serwer nie wymaga logowania. Jeśli wymaga, być może logowanie działa na innym porcie albo tylko w sposób, którego TeamHub nie zna, na przykład przez OAuth.',
+  'This server asks for a sign-in, and a password is never sent without encryption. Choose STARTTLS or TLS first, with its port, then enter a user name and a password this server accepts, and save.':
+    'Ten serwer wymaga logowania, a hasło nigdy nie jest wysyłane bez szyfrowania. Najpierw wybierz STARTTLS albo TLS wraz z portem, a potem podaj nazwę użytkownika i hasło, które ten serwer przyjmuje, i zapisz.',
+  'Enter a user name and a password this server accepts, and save. Your provider may want a password made for programs (an app password), or have to allow this kind of sign-in first.':
+    'Podaj nazwę użytkownika i hasło, które ten serwer przyjmuje, i zapisz. Dostawca poczty może wymagać osobnego hasła dla programów (hasła aplikacji) albo najpierw musi zezwolić na takie logowanie.',
+  'Change the sender to an address this server accepts, usually that of the user you sign in as, or have whoever runs the server allow this one.':
+    'Zmień nadawcę na adres, który ten serwer przyjmuje, zwykle na adres konta, na które się logujesz, albo poproś osobę zarządzającą serwerem o zezwolenie na obecny.',
+  'This server passes no mail on for TeamHub. If it takes a user name and a password, choose STARTTLS or TLS and enter them. If not, have whoever runs it allow the address TeamHub connects from.':
+    'Ten serwer nie przekazuje dalej maili od TeamHub. Jeśli przyjmuje nazwę użytkownika i hasło, wybierz STARTTLS albo TLS i podaj je. Jeśli nie, poproś osobę, która nim zarządza, o zezwolenie na adres, z którego łączy się TeamHub.',
+  'That is the mail server’s own answer: whoever runs it can say what it means.': 'To odpowiedź samego serwera poczty: co oznacza, powie osoba, która nim zarządza.',
+  'What works differently without mail': 'Co działa inaczej bez poczty',
+  'Mail is not set up. TeamHub works without it, with these differences:': 'Poczta nie jest skonfigurowana. TeamHub działa bez niej, z takimi różnicami:',
+  'Nobody can be invited by mail, not even people an import brought. An owner who adds somebody gets a link to hand over, or types a password for them instead.':
+    'Nikogo nie da się zaprosić mailem, nawet osób z importu. Właściciel, który dodaje osobę, dostaje link do przekazania albo sam wpisuje dla niej hasło.',
+  'Somebody who has an account already accepts through that link with the account they have. If their address was confirmed before, the invitation is in their profile as well. Whoever cannot sign in needs a link that whoever runs the server prints with the command below.':
+    'Kto ma już konto, przyjmuje zaproszenie przez ten link na swoim koncie. Jeśli jego adres był wcześniej potwierdzony, zaproszenie jest też w jego profilu. Kto nie może się zalogować, potrzebuje linku, który osoba zarządzająca serwerem wypisuje poniższym poleceniem.',
+  'Nobody can be sent a link to set a new password. Whoever runs the server prints one with this command, which the page for a forgotten password names too:':
+    'Nikomu nie da się wysłać linku do ustawienia nowego hasła. Osoba zarządzająca serwerem wypisuje go tym poleceniem, które podaje też strona dla tych, którzy zapomnieli hasła:',
+  'Addresses are not confirmed. While anybody may register, somebody can take an address that is not theirs, and can find out whether an address has an account.':
+    'Adresy nie są potwierdzane. Gdy każdy może się zarejestrować, ktoś może zająć adres, który do niego nie należy, i sprawdzić, czy dany adres ma konto.',
+  'News about issues and requests to join show only in the app, there is no daily summary, and owners are not told when somebody accepts an invitation.':
+    'Wiadomości o zadaniach i prośby o dołączenie widać tylko w aplikacji, nie ma dziennego podsumowania, a właściciele nie dowiadują się, że ktoś przyjął zaproszenie.',
+  'News from before mail is set up is not mailed later. Only the first daily summary of somebody who chose one may list what they have not read yet.':
+    'Wiadomości sprzed skonfigurowania poczty nie zostaną wysłane później. Tylko pierwsze dzienne podsumowanie osoby, która je wybrała, może wymienić to, czego jeszcze nie przeczytała.',
+  'Once mail is set up, an account whose address was never confirmed confirms it before it founds an organization or asks to join one. Owners of an organization founded by somebody who registered then add people by invitation only, without typing a password.':
+    'Gdy poczta będzie skonfigurowana, konto z nigdy niepotwierdzonym adresem musi go potwierdzić, zanim założy organizację albo poprosi o dołączenie. Właściciele organizacji założonej przez kogoś, kto się zarejestrował, dodają wtedy osoby tylko przez zaproszenie, bez wpisywania hasła.',
   // Atlassian Cloud (TEAM-56)
   'Atlassian Cloud': 'Atlassian Cloud',
   'Atlassian app': 'Aplikacja Atlassiana',
@@ -639,8 +774,8 @@ export const pl: Record<string, string> = {
   'Secret removed': 'Usunięto sekret',
   'Everyone in this organization. Owners run it: its people, settings and every project. Somebody an import brought gets in through an invitation: they set a password and find their issues and comments on the account.':
     'Wszyscy w tej organizacji. Właściciele nią zarządzają: ludźmi, ustawieniami i wszystkimi projektami. Osoba z importu wchodzi przez zaproszenie: ustawia hasło i ma na koncie swoje zadania i komentarze.',
-  'To invite people, first set up sending e-mail.': 'Aby zapraszać, skonfiguruj najpierw wysyłanie e-maili.',
-  'To invite people, the administrator of this instance first sets up sending e-mail.': 'Aby zapraszać, administrator tej instancji musi najpierw skonfigurować wysyłanie e-maili.',
+  'This instance sends no e-mail. When you invite somebody new, you get a link and hand it over yourself. People on this list are invited, and get links to set a password, once e-mail is set up.':
+    'Ta instancja nie wysyła e-maili. Gdy zapraszasz kogoś nowego, dostajesz link i przekazujesz go samodzielnie. Osoby z tej listy zaprosisz, a link do ustawienia hasła wyślesz im, dopiero gdy wysyłanie e-maili będzie skonfigurowane.',
   'instance administrator': 'administrator instancji',
   '{name} (former member)': '{name} (były członek organizacji)',
   'Remove from organization': 'Usuń z organizacji',
@@ -652,12 +787,15 @@ export const pl: Record<string, string> = {
     'Przestajesz należeć do jej ludzi: jej projekty, tokeny i runnery nie są już Twoje. Konto zostaje, a Twoje zadania nadal pokazują Twoje nazwisko. Bez innej organizacji nie zalogujesz się, dopóki któraś Cię nie przyjmie.',
   'Remove instance administrator': 'Odbierz rolę administratora instancji',
   'Make instance administrator': 'Nadaj rolę administratora instancji',
+  'Make {name} an instance administrator?': 'Nadać osobie {name} rolę administratora instancji?',
+  'They will run the whole instance: every organization, its limits and its e-mail.':
+    'Ta osoba będzie zarządzać całą instancją: wszystkimi organizacjami, ich limitami i wysyłką e-maili.',
   'Set up e-mail': 'Skonfiguruj e-mail',
   'no e-mail address': 'brak adresu e-mail',
   Invite: 'Zaproś',
   'Invite again': 'Zaproś ponownie',
   Withdraw: 'Wycofaj',
-  invited: 'zaproszenie wysłane',
+  invited: 'zaproszono',
   'invitation expired': 'zaproszenie wygasło',
   'until {date}': 'do {date}',
   'Invitation sent to {email}': 'Wysłano zaproszenie do {email}',
@@ -696,17 +834,30 @@ export const pl: Record<string, string> = {
   Owner: 'Właściciel',
   deactivated: 'dezaktywowane',
   Deactivate: 'Dezaktywuj',
+  'Deactivate {name}?': 'Dezaktywować konto {name}?',
+  'They can no longer open this organization, until you reactivate them. Their issues and comments stay.':
+    'Ta osoba nie otworzy tej organizacji, dopóki nie aktywujesz jej ponownie. Jej zadania i komentarze zostaną.',
   Reactivate: 'Aktywuj ponownie',
+  'account suspended': 'konto zawieszone',
+  'by the administrator of this instance': 'przez administratora tej instancji',
   'Account created': 'Konto utworzone',
   '{email} is invited and joins once they accept': 'Zaproszono {email}; dołączy po przyjęciu zaproszenia',
-  'No e-mail goes out, so give {email} this link yourself. Through it they set a password and join; it works once, for 7 days.':
-    'E-mail nie wychodzi, więc przekaż ten link osobiście ({email}). Przez niego ta osoba ustawi hasło i dołączy; działa raz, przez 7 dni.',
+  'No e-mail goes out, so give {email} this link yourself. Through it they join with the account they have, or set a password for a new one; it works once, for 7 days, and only while you own this organization.':
+    'E-mail nie wychodzi, więc przekaż ten link samodzielnie ({email}). Przez niego ta osoba dołączy z kontem, które już ma, albo ustawi hasło do nowego; działa raz, przez 7 dni i tylko dopóki jesteś właścicielem tej organizacji.',
+  'Get an invitation link': 'Utwórz link z zaproszeniem',
+  'Leave blank to get an invitation link, which you hand over yourself. Or type a password and give it to them directly; they can change it in their profile.':
+    'Zostaw puste, aby dostać link z zaproszeniem, który przekażesz samodzielnie. Możesz też wpisać hasło i przekazać je osobiście; można je potem zmienić w profilu.',
   'Invitation link': 'Link z zaproszeniem',
   'Leave blank to send an invitation instead; they join once they accept it.': 'Zostaw puste, aby zamiast tego wysłać zaproszenie; ta osoba dołączy po jego przyjęciu.',
   Invited: 'Zaproszeni',
   'They join once they accept. Until then you see what you typed.': 'Dołączą po przyjęciu zaproszenia. Do tego czasu widać to, co wpisano.',
   '{organization} invites you to join it on TeamHub.': '{organization} zaprasza Cię do siebie w TeamHub.',
   'Join {organization}': 'Dołącz do: {organization}',
+  'Sign in with {email}, then join.': 'Zaloguj się adresem {email}, a potem dołącz.',
+  'I have no account yet': 'Nie mam jeszcze konta',
+  'Set a password for {email} and join.': 'Ustaw hasło dla {email} i dołącz.',
+  'You are signed in as {name}. This invitation is for {email}. If that address has an account, sign out and open the link again; setting a password here makes a new one and signs you in to it.':
+    'Jesteś teraz na koncie: {name}. To zaproszenie jest dla adresu {email}. Jeśli ten adres ma już konto, wyloguj się i otwórz link ponownie; ustawienie hasła tutaj zakłada nowe konto i przełącza Cię na nie.',
   'You are signed in as {name}. This invitation is for the account with {email}: sign in with it to accept.':
     'Jesteś zalogowany jako {name}. To zaproszenie jest dla konta z adresem {email}: zaloguj się na nie, aby je przyjąć.',
   'Sign in with {email} to accept. Your password stays as it is.': 'Zaloguj się adresem {email}, aby przyjąć zaproszenie. Hasło zostaje bez zmian.',
@@ -721,17 +872,158 @@ export const pl: Record<string, string> = {
   '{used} of {quota}': '{used} z {quota}',
   'Attachments and the files of test runs count. Once the quota is used up, new files are refused; nothing is deleted to make room. Old test recordings go after 30 days. The instance’s operator can change the quota.':
     'Liczą się załączniki i pliki przebiegów testów. Gdy limit się wyczerpie, nowe pliki są odrzucane; nic nie jest usuwane, by zrobić miejsce. Stare nagrania testów znikają po 30 dniach. Limit może zmienić operator instancji.',
+  'Need more room? Write to': 'Potrzebujesz więcej miejsca? Napisz na adres',
   'The quota is used up: new files are refused until some are deleted or the quota is raised.':
     'Limit jest wyczerpany: nowe pliki są odrzucane, dopóki część nie zostanie usunięta albo limit nie zostanie podniesiony.',
   'What each organization’s files take, and its quota; an organization its owners asked to delete says when it goes. A lower quota deletes nothing: the organization’s uploads are refused until enough is gone. When the disk has less free than the room kept for the database, every upload is refused.':
     'Ile miejsca zajmują pliki każdej organizacji i jaki ma limit; przy organizacji, której usunięcia zażądali właściciele, widać, kiedy zniknie. Niższy limit niczego nie usuwa: pliki organizacji są odrzucane, dopóki wystarczająco dużo nie zniknie. Gdy na dysku zostaje mniej wolnego miejsca, niż jest zarezerwowane dla bazy danych, odrzucany jest każdy plik.',
   'Deleted after {date}': 'Do usunięcia po {date}',
+  // the Organizations tab (TEAM-178)
+  Organizations: 'Organizacje',
+  'Every organization on this instance, with its owners. In a suspended organization data can only be read: its agents, tests, scheduled tasks, imports and syncs stop, and nobody joins it. Its owners can still download an archive of its data and delete it.':
+    'Wszystkie organizacje na tej instancji i ich właściciele. W zawieszonej organizacji dane można tylko przeglądać: jej agenci, testy, zadania z harmonogramu, importy i synchronizacje są zatrzymane i nikt do niej nie dołącza. Właściciele mogą nadal pobrać archiwum jej danych i ją usunąć.',
+  'A founder can delete a suspended organization and, once it is gone, found another one while registration is open. Stopping abuse usually takes suspending their account too, under Accounts below.':
+    'Założyciel może usunąć zawieszoną organizację, a gdy już jej nie będzie, założyć następną, jeśli rejestracja jest otwarta. Żeby powstrzymać nadużycia, zwykle trzeba zawiesić także jego konto, niżej w sekcji Konta.',
+  // founding an organization from inside another one (TEAM-186)
+  'For a department, or another company on this instance. You found it and become its owner. Then invite the person who will run it, as an owner, and once they are in, leave it in your profile.':
+    'Dla działu albo innej firmy na tej instancji. Zakładasz ją i zostajesz jej właścicielem. Potem zaproś jako właściciela osobę, która ją poprowadzi, a gdy dołączy, opuść organizację w swoim profilu.',
+  'It starts empty, with the default limits of this instance and {size} of room for files; both can be changed for it under Limits and Storage. You can found one also while registration is closed.':
+    'Na początku jest pusta, z domyślnymi limitami tej instancji i {size} miejsca na pliki; jedno i drugie zmienisz dla niej w zakładkach Limity i Miejsce na pliki. Organizację założysz także przy zamkniętej rejestracji.',
+  'An account founds one; the organizations you are in stay as they are.': 'Jedno konto zakłada jedną; organizacje, do których należysz, zostają bez zmian.',
+  Owners: 'Właściciele',
+  'Suspended since {date}': 'Zawieszona od {date}',
+  'founded {date}': 'założona {date}',
+  Suspend: 'Zawieś',
+  Restore: 'Przywróć',
+  'Suspend the organization?': 'Zawiesić organizację?',
+  'From now on its people can only read its data, and what runs for it stops, an import from Jira under way too. Each person can still change their own account and leave. You can restore it at any time.':
+    'Od tej chwili jej członkowie mogą tylko przeglądać jej dane, a wszystko, co dla niej działa w tle, zostaje zatrzymane, także trwający import z Jiry. Każdy może nadal zmieniać własne konto i odejść. Organizację można przywrócić w dowolnej chwili.',
+  Reason: 'Powód',
+  'Say what happened, which rule or law it breaks, and whether you know of it from a report, but not whose. Everybody in the organization reads it at the top of every page. Its owners see it in the audit log too, and are mailed it if this instance sends e-mail.':
+    'Napisz, co się stało, jaką zasadę albo jaki przepis to łamie i czy wiesz o tym ze zgłoszenia, ale nie czyjego. Powód czyta każdy w organizacji na górze każdej strony. Właściciele widzą go też w dzienniku zmian, a jeśli ta instancja wysyła e-maile, dostają go też e-mailem.',
+  'Organization suspended': 'Organizacja została zawieszona',
+  'No mail goes to this address: it bounced or was reported as spam. Tell this person about a suspension another way.':
+    'Na ten adres nie idą maile, bo się odbiły albo ktoś zgłosił je jako spam. O zawieszeniu powiadom tę osobę w inny sposób.',
+  'Restore the organization?': 'Przywrócić organizację?',
+  'Its people change its data again, and its scheduled tasks, syncs and queued runs go on by themselves. An import from Jira that the suspension stopped does not: an owner starts it again.':
+    'Jej członkowie znów mogą zmieniać jej dane, a zadania z harmonogramu, synchronizacje i zlecenia z kolejki ruszą same. Import z Jiry przerwany przez zawieszenie sam nie ruszy: właściciel musi uruchomić go jeszcze raz.',
+  'The suspension ends, but an owner asked to delete the organization: its data can still only be read, and after {date} it is deleted, unless one of its owners keeps it.':
+    'Zawieszenie się skończy, ale jeden z właścicieli poprosił o usunięcie tej organizacji: jej dane nadal będzie można tylko przeglądać, a po {date} zostanie ona usunięta, chyba że któryś z właścicieli ją zachowa.',
+  'Organization restored': 'Organizacja została przywrócona',
+  // accounts on the same tab (TEAM-181)
+  Accounts: 'Konta',
+  'Nobody signs in to a suspended account: its sessions end, its API tokens, connected apps and runners stop, and what it asked for waits, until you restore it. What it did in its organizations stays.':
+    'Na zawieszone konto nikt się nie zaloguje: jego sesje się kończą, jego tokeny API, połączone aplikacje i runnery przestają działać, a to, co zleciło, czeka, aż je przywrócisz. To, co zrobiło w swoich organizacjach, zostaje.',
+  'An account is found by its exact address. You see whose it is only when it owns an organization.':
+    'Konto można znaleźć tylko po dokładnym adresie. Czyje jest, widać tylko wtedy, gdy jest właścicielem jakiejś organizacji.',
+  'E-mail address': 'Adres e-mail',
+  Find: 'Znajdź',
+  'No account has this address.': 'Żadne konto nie ma tego adresu.',
+  'Suspended accounts': 'Zawieszone konta',
+  'No account is suspended.': 'Żadne konto nie jest zawieszone.',
+  'Account suspended since {date}': 'Zawieszone od {date}',
+  'account since {date}': 'konto od {date}',
+  'Owns: {names}': 'Właściciel organizacji: {names}',
+  'accepted the terms on {date}, version {version}': 'akceptacja regulaminu: {date}, wersja {version}',
+  'no record of accepting the terms': 'brak zapisu o akceptacji regulaminu',
+  // messages of the administrator (TEAM-200)
+  Messages: 'Wiadomości',
+  'New message': 'Nowa wiadomość',
+  'A message about the contract by e-mail: new terms, lower limits, the end of the service. It goes to people who switched notifications off too, and to suspended accounts.':
+    'Wiadomość e-mail o umowie: nowy regulamin, niższe limity, koniec usługi. Idzie także do osób, które wyłączyły powiadomienia, i na zawieszone konta.',
+  'Sent means that the mail server took it. That it came back later is known only with Resend and its webhook set up; over SMTP, or without the webhook, nobody tells TeamHub. TeamHub forgets whom a message went to 30 days after it went.':
+    '„Wysłano” znaczy, że wiadomość przyjął serwer poczty. O tym, że później wróciła, wiadomo tylko wtedy, gdy ustawiony jest Resend razem z webhookiem; przy SMTP albo bez webhooka nikt TeamHubowi tego nie powie. Do kogo wiadomość poszła, TeamHub pamięta przez 30 dni od wysłania.',
+  'No message in the last 30 days.': 'Brak wiadomości z ostatnich 30 dni.',
+  'All accounts': 'Wszystkie konta',
+  'Owners of all organizations': 'Właściciele wszystkich organizacji',
+  'Owners of one organization': 'Właściciele jednej organizacji',
+  'Owners of {name}': 'Właściciele organizacji: {name}',
+  'Owners of an organization deleted since': 'Właściciele organizacji, która została już usunięta',
+  'sent: {sent} · waiting: {waiting} · not delivered: {undelivered}': 'wysłano: {sent} · czeka: {waiting} · nie dotarło: {undelivered}',
+  'Who gets it': 'Kto ją dostanie',
+  'Choose an organization': 'Wybierz organizację',
+  'Everybody gets it in the language of their account, as plain text with your line breaks. TeamHub puts a greeting above it, and under it a link to TeamHub, why they get it and that it cannot be switched off.':
+    'Każdy dostanie ją w języku swojego konta, jako zwykły tekst z Twoim podziałem na wiersze. TeamHub doda nad nim powitanie, a pod nim link do TeamHub oraz to, dlaczego ją dostaje i że nie można jej wyłączyć.',
+  'Subject in Polish': 'Temat po polsku',
+  'Text in Polish': 'Treść po polsku',
+  'Subject in English': 'Temat po angielsku',
+  'Text in English': 'Treść po angielsku',
+  'Send the message?': 'Wysłać wiadomość?',
+  'Send to {accounts}': 'Wyślij na {accounts}',
+  'It goes to {accounts}, one after another in the background. What was sent cannot be taken back.':
+    'Pójdzie na {accounts}, po kolei, w tle. Tego, co zostało wysłane, nie da się cofnąć.',
+  'In Polish': 'Po polsku',
+  'In English': 'Po angielsku',
+  Back: 'Wstecz',
+  'The message is on its way': 'Wiadomość jest w drodze',
+  'It administers this instance, so it cannot be suspended. Take that role away under People first.':
+    'To konto administruje tą instancją, więc nie można go zawiesić. Najpierw odbierz mu tę rolę w sekcji Osoby.',
+  'Suspend the account?': 'Zawiesić konto?',
+  'The person is signed out everywhere at once and cannot sign in, and no link sets a password for them. Their API tokens, connected apps and runners stop, their queued runs and test jobs wait, and scheduled tasks that run as them fail. You can restore the account at any time.':
+    'Ta osoba zostanie od razu wszędzie wylogowana i nie będzie mogła się zalogować, a żaden link nie ustawi jej hasła. Jej tokeny API, połączone aplikacje i runnery przestaną działać, jej zlecenia i testy z kolejki będą czekać, a zadania z harmonogramu, które działają w jej imieniu, będą kończyć się błędem. Konto można przywrócić w dowolnej chwili.',
+  'Organizations left without an owner who can sign in: {names}. Their members keep working, but nobody manages them until you restore the account.':
+    'Organizacje, w których nie zostanie żaden właściciel mogący się zalogować: {names}. Ich członkowie pracują dalej, ale do przywrócenia konta nikt nimi nie zarządza.',
+  'If this owner switched on sending a project’s changes to Jira, the project stops exchanging changes with it until you restore the account or another owner switches it on again.':
+    'Jeśli ten właściciel włączył w jakimś projekcie wysyłanie zmian do Jiry, projekt przestanie wymieniać z nią zmiany, dopóki nie przywrócisz konta albo inny właściciel nie włączy wysyłania ponownie.',
+  'Say what happened, which rule or law it breaks, and whether you know of it from a report, but not whose. It is mailed to the person as you type it, if this instance sends e-mail. The person’s organizations see that the account is suspended, not why.':
+    'Napisz, co się stało, jaką zasadę albo jaki przepis to łamie i czy wiesz o tym ze zgłoszenia, ale nie czyjego. Ta osoba dostanie powód e-mailem w takiej postaci, w jakiej go wpiszesz, jeśli ta instancja wysyła e-maile. Jej organizacje widzą, że konto jest zawieszone, ale nie dlaczego.',
+  'Account suspended': 'Konto zostało zawieszone',
+  'Restore the account?': 'Przywrócić konto?',
+  'The person can sign in again with the password they had. Their API tokens, connected apps and runners work again, and what waited goes on by itself.':
+    'Ta osoba znów może się zalogować dotychczasowym hasłem. Jej tokeny API, połączone aplikacje i runnery znów działają, a to, co czekało, rusza samo.',
+  'If somebody else got into the account, have the person set a new password right away with “Forgot your password?” on the sign-in page: that revokes the tokens and disconnects the apps. Changing the password in the profile does not.':
+    'Jeśli na konto dostał się ktoś obcy, poproś tę osobę, żeby od razu ustawiła nowe hasło przez „Nie pamiętasz hasła?” na stronie logowania: to unieważnia tokeny i odłącza aplikacje. Zmiana hasła w profilu tego nie robi.',
+  'Account restored': 'Konto zostało przywrócone',
+  // deleting an account (TEAM-184), one's own and, for somebody who cannot sign in, by the administrator
+  'Deleted account': 'Usunięte konto',
+  'Delete your account': 'Usunięcie konta',
+  'Your account goes at once, with everything that is only yours, and nobody can bring it back. What you did in your organizations stays there, signed “Deleted account”.':
+    'Konto zniknie od razu, razem ze wszystkim, co jest tylko Twoje, i nikt go już nie przywróci. To, co zostało zrobione z tego konta w organizacjach, zostaje w nich z podpisem „Usunięte konto”.',
+  'Delete account': 'Usuń konto',
+  'Delete your account?': 'Usunąć Twoje konto?',
+  'The account goes at once, and nobody can bring it back.': 'Konto zniknie od razu i nikt go już nie przywróci.',
+  'Your account cannot be deleted yet. Settle this first:': 'Konta nie można jeszcze usunąć. Najpierw trzeba załatwić to:',
+  'This is the last administrator of this instance who can sign in. Make somebody else one first, under Organization in Settings.':
+    'To ostatni administrator tej instancji, który może się zalogować. Najpierw nadaj tę rolę komuś innemu w Ustawieniach, w zakładce Organizacja.',
+  'It is deleted together with the account, since nobody else can sign in to it. Access to it ends now and nobody can take that back. Its data goes for good after 7 days, and within 30 more days from the copies of the database the server makes by itself. Backup copies kept by the instance’s operator may last longer.':
+    'Zostanie usunięta razem z kontem, bo nikt inny nie może się do niej zalogować. Dostęp do niej kończy się teraz i nikt nie może tego cofnąć. Jej dane znikną na dobre po 7 dniach, a w ciągu kolejnych 30 dni także z kopii bazy danych, które serwer robi sam. Kopie zapasowe, które trzyma operator instancji, mogą zostać dłużej.',
+  'It stays, with the issues, comments and files written there, signed “Deleted account”.': 'Zostaje razem z zapisanymi w niej zadaniami, komentarzami i plikami, z podpisem „Usunięte konto”.',
+  'It is to be deleted after {date} already. Without this account, only another of its owners can take that back.':
+    'Ma już zostać usunięta po {date}. Bez tego konta może to cofnąć tylko inny z jej właścicieli.',
+  'It reaches Jira and Confluence with this account’s access to Atlassian: that stops until an owner connects it again.':
+    'Łączy się z Jirą i Confluence, korzystając z dostępu tego konta do Atlassiana: połączenie przestanie działać do czasu, aż któryś z właścicieli połączy ją ponownie.',
+  'An organization that is not shown here reaches Jira or Confluence with this account’s access to Atlassian: that stops until one of its owners connects it again.':
+    'Organizacja, której tu nie widać, łączy się z Jirą lub Confluence, korzystając z dostępu tego konta do Atlassiana: połączenie przestanie działać do czasu, aż któryś z jej właścicieli połączy ją ponownie.',
+  'Open its settings': 'Otwórz jej ustawienia',
+  'What is only yours goes at once: your password, sessions, API tokens, connected apps, runners and keys, the GitHub account you linked, your mail settings, notifications and the filters nobody else sees. What you asked an agent or a test runner for and is not done yet is called off.':
+    'To, co jest tylko Twoje, zniknie od razu: hasło, sesje, tokeny API, połączone aplikacje, runnery i klucze, połączone konto GitHub, ustawienia maili, powiadomienia i filtry, których nikt inny nie widzi. Niedokończone zlecenia dla agentów i runnerów testów zostaną anulowane.',
+  'Your name and e-mail address stay for a time in copies: in the audit logs of your organizations for up to a year, in the steps of agent runs for up to 90 days after a run ends, in archives of the organizations’ data for up to 7 days, in the copies of the database the server makes by itself for up to 30 days, in backup copies kept by the instance’s operator, which may last longer, and in mail already sent. What stays for good: the names of your runners, often the name of a computer, on the runs they did; what people and agents wrote; and what came from Jira, Confluence and GitHub.':
+    'Twoje imię i nazwisko oraz adres e-mail zostaną jeszcze przez jakiś czas w kopiach: w dziennikach zmian Twoich organizacji do roku, w krokach uruchomień agentów do 90 dni od ich zakończenia, w archiwach danych organizacji do 7 dni, w kopiach bazy danych, które serwer robi sam, do 30 dni, w kopiach zapasowych, które trzyma operator instancji, czasem dłużej, i w wysłanych już mailach. Na stałe zostają: nazwy Twoich runnerów (często to nazwa komputera) przy uruchomieniach, które wykonały, teksty napisane przez ludzi i agentów oraz to, co przyszło z Jiry, Confluence i GitHuba.',
+  'Delete with my account, for good: {names}': 'Usuń razem z moim kontem, na dobre: {names}',
+  'Account deleted': 'Konto zostało usunięte',
+  'Delete the account?': 'Usunąć konto?',
+  'Delete it only when its person has asked you to: they cannot sign in to do it themselves. It goes at once, and nobody can bring it back. What the person did in organizations that stay remains there, signed “Deleted account”.':
+    'Usuń je tylko wtedy, gdy poprosiła o to osoba, do której należy: sama nie może się zalogować, żeby to zrobić. Konto zniknie od razu i nikt go już nie przywróci. To, co ta osoba zrobiła w organizacjach, które zostają, zostaje w nich z podpisem „Usunięte konto”.',
+  'This account cannot be deleted yet. Restore it, so that its person can settle this first:':
+    'Tego konta nie można jeszcze usunąć. Przywróć je, żeby osoba, do której należy, mogła najpierw załatwić to:',
+  'The account is suspended, so its address stays closed to new accounts here. Only a digest of it is kept.':
+    'Konto jest zawieszone, więc na jego adres nie da się tu założyć nowego konta. Z samego adresu zostaje tylko skrót.',
   'Free on disk: unknown. Kept for the database: {reserve}. Default quota: {quota}.':
     'Wolne na dysku: nieznane. Zarezerwowane dla bazy danych: {reserve}. Domyślny limit: {quota}.',
   'Free on disk: {free}. Kept for the database: {reserve}. Default quota: {quota}.':
     'Wolne na dysku: {free}. Zarezerwowane dla bazy danych: {reserve}. Domyślny limit: {quota}.',
+  'Change the default quota in Settings → Limits': 'Zmień domyślny limit w Ustawienia → Limity',
   'The disk has less free than the room kept for the database: no uploads are taken.':
     'Na dysku jest mniej wolnego miejsca, niż zarezerwowano dla bazy danych: żadne pliki nie są przyjmowane.',
+  // the copies of the database beside it (TEAM-180)
+  'Newest copy of the database: {date} ({ago}), {size}. Copies kept: {count}.': 'Najnowsza kopia bazy danych: {date} ({ago}), {size}. Liczba kopii: {count}.',
+  'Daily copies of the database are off (TEAM_HUB_BACKUPS=0): make sure something else makes them, such as your hosting.':
+    'Codzienne kopie bazy danych są wyłączone (TEAM_HUB_BACKUPS=0): upewnij się, że robi je coś innego, na przykład Twój hosting.',
+  'The copies are on the server’s own disk, so they do not replace one kept elsewhere.': 'Kopie leżą na dysku serwera, więc nie zastępują kopii trzymanej w innym miejscu.',
+  'There is no copy of the database yet. The server makes the first a minute or so after it starts; if there is none by then, its log says why.':
+    'Nie ma jeszcze żadnej kopii bazy danych. Pierwszą serwer robi około minuty po uruchomieniu; jeśli potem nadal jej nie ma, przyczyna jest w logu serwera.',
+  'No copy of the database for more than 48 hours, though the server should make one every day. Most often the disk has too little room; the server’s log says why.':
+    'Od ponad 48 godzin nie powstała żadna kopia bazy danych, choć serwer powinien robić ją codziennie. Najczęściej na dysku jest za mało miejsca; przyczyna jest w logu serwera.',
   Used: 'Zajęte',
   'Quota (GB)': 'Limit (GB)',
   'Own quota': 'Własny limit',
@@ -774,6 +1066,8 @@ export const pl: Record<string, string> = {
   'Asked for an archive of the organization’s data': 'Zlecono utworzenie archiwum danych organizacji',
   'Asked to delete the organization: {target}': 'Zażądano usunięcia organizacji: {target}',
   'Kept the organization instead of deleting it: {target}': 'Wycofano usunięcie organizacji: {target}',
+  'Suspended the organization: {target}': 'Zawieszono organizację: {target}',
+  'Restored the organization: {target}': 'Przywrócono organizację: {target}',
   'To be deleted after': 'Do usunięcia po',
   Quota: 'Limit',
   'Added a person: {target}': 'Dodano osobę: {target}',
@@ -783,6 +1077,8 @@ export const pl: Record<string, string> = {
   'Switched a person on: {target}': 'Włączono osobę: {target}',
   'Removed from the organization: {target}': 'Usunięto z organizacji: {target}',
   'Left the organization': 'Opuszczono organizację',
+  'Suspended the account: {target}': 'Zawieszono konto: {target}',
+  'Restored the account: {target}': 'Przywrócono konto: {target}',
   'Sent a link to set a new password: {target}': 'Wysłano link do ustawienia nowego hasła: {target}',
   'Withdrew a link to set a new password: {target}': 'Wycofano link do ustawienia nowego hasła: {target}',
   'Sent an invitation: {target}': 'Wysłano zaproszenie: {target}',
@@ -799,6 +1095,9 @@ export const pl: Record<string, string> = {
   'Handed a key to a runner: {target}': 'Przekazano klucz runnerowi: {target}',
   'Created an API token: {target}': 'Utworzono token API: {target}',
   'Revoked an API token: {target}': 'Unieważniono token API: {target}',
+  'Created a runner’s credential: {target}': 'Utworzono token runnera: {target}',
+  'Changed whether a runner’s credential takes agent runs: {target}': 'Zmieniono, czy token runnera pozwala brać zadania agentów: {target}',
+  'Revoked a runner’s credential: {target}': 'Unieważniono token runnera: {target}',
   'Connected the organization to Atlassian: {target}': 'Połączono organizację z Atlassianem: {target}',
   'Chose the Atlassian site: {target}': 'Wybrano witrynę Atlassiana: {target}',
   'Disconnected the organization from Atlassian: {target}': 'Odłączono organizację od Atlassiana: {target}',
@@ -808,7 +1107,12 @@ export const pl: Record<string, string> = {
   'A GitHub installation was removed on GitHub: {target}': 'Instalację usunięto w GitHubie: {target}',
   'Switched a module for the whole instance: {target}': 'Przełączono moduł w całej instancji: {target}',
   'Switched a module for this organization: {target}': 'Przełączono moduł dla tej organizacji: {target}',
-  'Changed what the organization’s AI may do: {target}': 'Zmieniono, co może AI organizacji: {target}',
+  'Changed the limits of the organization: {target}': 'Zmieniono limity organizacji: {target}',
+  'Changed the identity provider of the organization: {target}': 'Zmieniono dostawcę tożsamości organizacji: {target}',
+  'Removed the identity provider of the organization: {target}': 'Usunięto dostawcę tożsamości organizacji: {target}',
+  'Tested the identity provider of the organization: {target}': 'Sprawdzono dostawcę tożsamości organizacji: {target}',
+  'Proved a domain of the organization: {target}': 'Potwierdzono domenę organizacji: {target}',
+  'Gave up a domain of the organization: {target}': 'Zrezygnowano z domeny organizacji: {target}',
   // limits set by the instance's operator
   'Agent runs at once': 'Zlecenia agentów naraz',
   'How many runs the server’s own agent carries out at the same time, for every organization together.':
@@ -826,6 +1130,15 @@ export const pl: Record<string, string> = {
   'How fast the queue of mail about issues is sent.': 'Jak szybko wysyłana jest kolejka maili o zadaniach.',
   'Invitations a day for each organization': 'Zaproszenia na dzień dla każdej organizacji',
   'Invitations and links to set a new password the owners of one organization send.': 'Zaproszenia i linki do ustawienia nowego hasła, które wysyłają właściciele jednej organizacji.',
+  'Default limit of people in an organization': 'Domyślny limit osób w organizacji',
+  '0 means no limit. Holds for every organization without a limit of its own. One that already has more keeps everybody: only adding is refused.':
+    '0 oznacza brak limitu. Obowiązuje każdą organizację bez własnego limitu. Ta, która ma już więcej osób, nikogo nie traci: zablokowane jest tylko dodawanie.',
+  'Default limit of projects in an organization': 'Domyślny limit projektów w organizacji',
+  '0 means no limit. Archived projects count too. Holds for every organization without a limit of its own. One that already has more keeps them all: only adding is refused.':
+    '0 oznacza brak limitu. Liczą się też projekty zarchiwizowane. Obowiązuje każdą organizację bez własnego limitu. Ta, która ma już więcej projektów, zachowuje wszystkie: zablokowane jest tylko dodawanie.',
+  'Default storage quota of an organization (GB)': 'Domyślny limit miejsca na pliki organizacji (GB)',
+  'Holds for every organization without a quota of its own. One that already uses more loses nothing: only its new files are refused.':
+    'Obowiązuje każdą organizację bez własnego limitu. Ta, która zajmuje już więcej, niczego nie traci: odrzucane są tylko jej nowe pliki.',
   'Limits of the instance': 'Limity instancji',
   'Each holds at once, without a restart. Until you set one, the value from the server’s environment holds; Default gives it back.':
     'Każdy obowiązuje od razu, bez restartu. Dopóki go nie ustawisz, obowiązuje wartość ze środowiska serwera; Domyślne ją przywraca.',
@@ -834,8 +1147,14 @@ export const pl: Record<string, string> = {
   'Default {value}; from {min} to {max}.': 'Domyślnie {value}; od {min} do {max}.',
   'Anybody may register an account and found an organization': 'Każdy może założyć konto i organizację',
   'Limits of an organization': 'Limity organizacji',
-  'What an organization’s AI may do and which modules it has. You see its AI settings without any key, and nothing of its projects, issues or pages. Every change is written to its audit log.':
-    'Co może AI organizacji i jakie ma moduły. Widzisz jej ustawienia AI bez żadnego klucza i nic z jej projektów, zadań ani stron. Każda zmiana trafia do jej dziennika zdarzeń.',
+  'Limit of people': 'Limit osób',
+  '0 means no limit. Deactivated people do not count. Nobody is taken away when there are more: only adding is refused.':
+    '0 oznacza brak limitu. Osoby dezaktywowane się nie liczą. Gdy osób jest więcej, nikt nie znika: zablokowane jest tylko dodawanie.',
+  'Limit of projects': 'Limit projektów',
+  '0 means no limit. Archived projects count too. Nothing is deleted when there are more: only adding is refused.':
+    '0 oznacza brak limitu. Liczą się też projekty zarchiwizowane. Gdy projektów jest więcej, żaden nie znika: zablokowane jest tylko dodawanie.',
+  'How many people and projects an organization may have, what its AI may do and which modules it has. You see its AI settings without any key, and nothing of its projects, issues or pages. Every change is written to its audit log.':
+    'Ile osób i projektów może mieć organizacja, co może jej AI i jakie ma moduły. Widzisz jej ustawienia AI bez żadnego klucza i nic z jej projektów, zadań ani stron. Każda zmiana trafia do jej dziennika zdarzeń.',
   'Turn AI off for this organization: no runs, no explorations, no key to any runner': 'Wyłącz AI w tej organizacji: żadnych zleceń, żadnych eksploracji, żadnego klucza dla runnerów',
   'Providers it may use': 'Dostawcy, z których może korzystać',
   'Every provider': 'Każdy dostawca',
@@ -920,9 +1239,12 @@ export const pl: Record<string, string> = {
   'A new link is on its way to {email}': 'Nowy link jest w drodze na {email}',
   'Confirm your e-mail address before you ask to join: open the link we mail to {email}, then ask again.':
     'Zanim poprosisz o dołączenie, potwierdź adres e-mail: otwórz link, który wyślemy na {email}, i poproś ponownie.',
+  'Confirm your e-mail address before you found an organization: open the link we mail to {email}, then try again.':
+    'Zanim założysz organizację, potwierdź adres e-mail: otwórz link, który wyślemy na {email}, i spróbuj ponownie.',
   'Mail me the link': 'Wyślij mi link',
   'Found an organization': 'Załóż organizację',
   'You become its owner. It starts empty.': 'Zostaniesz jej właścicielem. Na początku jest pusta.',
+  'It has {size} of room for files.': 'Ma {size} miejsca na pliki.',
   'Organization name': 'Nazwa organizacji',
   'Join with a code or link': 'Dołącz kodem albo linkiem',
   // signing up: founding an organization or joining one (TEAM-64)
@@ -989,7 +1311,6 @@ export const pl: Record<string, string> = {
   Accept: 'Przyjmij',
   Decline: 'Odrzuć',
   'Initial password': 'Hasło początkowe',
-  'Give it to them directly; they can change it in their profile.': 'Przekaż je osobiście; można je zmienić w profilu.',
   Role: 'Rola',
   '{name} switched off': 'Wyłączono: {name}',
   '{name} switched on': 'Włączono: {name}',
@@ -1031,6 +1352,8 @@ export const pl: Record<string, string> = {
     'Aplikacje takie jak ChatGPT czy Claude.ai łączą się z serwerem MCP bez tokena: dodaj poniższy adres jako własny serwer MCP z OAuth, a potem potwierdź tutaj. Każda działa jako Ty w tej organizacji, dopóki jej nie odłączysz.',
   'connected {when}': 'połączona {when}',
   'App disconnected': 'Aplikacja odłączona',
+  'Disconnect {name}?': 'Odłączyć {name}?',
+  'It can no longer act as you, until you connect it again.': 'Nie będzie już mogła działać w Twoim imieniu, dopóki nie połączysz jej ponownie.',
   'No apps connected yet.': 'Nie połączono jeszcze żadnej aplikacji.',
   'To the start page': 'Do strony startowej',
   'The runner’s id: what a scheduled task names to send its work to this runner.': 'Identyfikator runnera: podaje się go w czynności harmonogramu, żeby wysłać jej pracę na ten runner.',
@@ -1043,11 +1366,16 @@ export const pl: Record<string, string> = {
   'changed {when}': 'zmieniony {when}',
   'Key saved': 'Klucz zapisany',
   'Key removed': 'Klucz usunięty',
+  'Remove the key “{name}”?': 'Usunąć klucz „{name}”?',
+  'Shared runners can no longer do your agent runs with it. You can paste a new one at any time.':
+    'Wspólne runnery nie wykonają już z nim Twoich uruchomień agenta. Nowy klucz możesz wkleić w każdej chwili.',
   'Paste a new value to replace it': 'Wklej nową wartość, żeby go zastąpić',
   'Paste the key': 'Wklej klucz',
   Replace: 'Zastąp',
   'The team’s runner: it takes anyone’s work and carries it out with that person’s own model key (Settings → My keys) and the GitHub App’s access to the work’s repository.':
     'Runner zespołu: bierze pracę każdej osoby i wykonuje ją na jej własnym kluczu modelu (Ustawienia → Moje klucze) i z dostępem aplikacji GitHub do repozytorium tej pracy.',
+  'The team’s runner for test jobs: it takes anyone’s, with the GitHub App’s access to the job’s repository. It takes no agent runs.':
+    'Runner zespołu do zadań testów: bierze zadania każdej osoby, z dostępem aplikacji GitHub do repozytorium zadania. Zadań agentów nie bierze.',
   shared: 'wspólny',
   'A shared runner works with your own model key.': 'Wspólny runner pracuje na Twoim własnym kluczu modelu.',
   'Set it in Settings → My keys': 'Ustaw go w Ustawienia → Moje klucze',
@@ -1055,8 +1383,8 @@ export const pl: Record<string, string> = {
   'Agent runs and test suites need a repository on disk. A runner has one and carries them out: the desktop app on somebody’s computer, using that computer, or a service in a container, using the container.':
     'Zadania agentów i testy potrzebują repozytorium na dysku. Runner je ma i wykonuje tę pracę: aplikacja desktopowa na czyimś komputerze korzysta z tego komputera, a usługa w kontenerze z zasobów kontenera.',
   'No runner has connected yet': 'Żaden runner jeszcze się nie połączył',
-  'Open the desktop app and connect it to this server with an API token, or deploy the cloud runner next to the server. Either shows up here as soon as it has said hello.':
-    'Otwórz aplikację desktopową i połącz ją z tym serwerem tokenem API albo uruchom runner chmurowy obok serwera. Każdy z nich pojawi się tutaj, gdy tylko się zgłosi.',
+  'Agent runs in code and test jobs wait until one does. How to connect one is below.':
+    'Zadania agentów w kodzie i zadania testów poczekają, aż któryś się połączy. Jak podłączyć runnera, przeczytasz niżej.',
   Yours: 'Twoje',
   'Other people’s, connected now': 'Innych osób, teraz połączone',
   connected: 'połączony',
@@ -1070,6 +1398,97 @@ export const pl: Record<string, string> = {
   'last heard from {when}': 'ostatni sygnał {when}',
   'any project': 'dowolny projekt',
   'only what is sent to it by name': 'tylko to, co wysłano do niego imiennie',
+  'No shared runner takes agent runs in this organization now, so nothing here uses these keys. They belong to your account: a shared runner in another organization of yours may still use them.':
+    'Żaden wspólny runner nie bierze teraz zadań agentów w tej organizacji, więc nic tu nie korzysta z tych kluczy. Klucze należą do Twojego konta: wspólny runner w innej Twojej organizacji nadal może ich używać.',
+
+  // ---- how to connect a runner (TEAM-172) ----
+  'Connect a runner': 'Podłącz runnera',
+  'TeamHub does not run runners for organizations: this work happens on people’s own computers or in their own container.':
+    'TeamHub nie prowadzi runnerów za organizacje: ta praca odbywa się na komputerach ludzi albo w ich własnym kontenerze.',
+  'Issues and boards need no runner, and neither does an assistant you connect over MCP. Refining a description, breaking an issue down, summarising and triage need none either: the server asks the model itself, with the organization’s key.':
+    'Zadania i tablice nie potrzebują runnera, tak samo jak asystent podłączony przez MCP. Nie wymagają go też dopracowanie opisu, rozbicie na podzadania, podsumowanie i wstępna ocena: serwer sam pyta model, na kluczu organizacji.',
+  'Settings → AI agents': 'Ustawienia → Agenci AI',
+  'Settings → API tokens': 'Ustawienia → Tokeny API',
+  'Settings → GitHub': 'Ustawienia → GitHub',
+  'Settings → My keys': 'Ustawienia → Moje klucze',
+  'Settings → Profile': 'Ustawienia → Profil',
+  '1. The desktop app, on your computer': '1. Aplikacja desktopowa na Twoim komputerze',
+  'It works on your own sign-in to Claude or Codex, and needs Node.js 22.18 or newer with npm.':
+    'Działa na Twoim własnym logowaniu do Claude albo Codexa i potrzebuje Node.js 22.18 lub nowszego razem z npm.',
+  'Download the newest version': 'Pobierz najnowszą wersję',
+  'In the app, enter this server’s address and sign in to your account:': 'W aplikacji podaj adres tego serwera i zaloguj się na swoje konto:',
+  'Then map or clone each project’s repository under Repositories. In those projects the app takes your agent runs, and other people’s that let anyone’s runner take them. It takes the test jobs you send to it by name; its settings let it take the queue’s too.':
+    'Potem w zakładce Repozytoria wskaż albo sklonuj repozytorium każdego projektu. W tych projektach aplikacja bierze Twoje zadania agentów oraz zadania innych osób, które może podjąć runner dowolnej osoby. Zadania testów bierze te, które wyślesz do niej imiennie; w jej ustawieniach można włączyć także branie testów z kolejki.',
+  '2. A shared runner for the organization, in a container': '2. Wspólny runner organizacji w kontenerze',
+  '2. Your organization’s own container': '2. Własny kontener organizacji',
+  '2. A container of your own': '2. Twój własny kontener',
+  'It takes everybody’s agent runs and test jobs, in every project of this organization, and works in nobody’s name.':
+    'Bierze zadania agentów i testów wszystkich osób, w każdym projekcie tej organizacji, i nie działa w niczyim imieniu.',
+  'An agent run uses the model key of the person who started it. Without that key it waits.': 'Zadanie agenta korzysta z klucza modelu osoby, która je zleciła. Bez tego klucza czeka.',
+  'It signs in with a credential of its own. An owner of the organization makes it under “Runner credentials” on this page, and you, as the administrator of this instance, let it take agent runs; until then it takes test jobs alone.':
+    'Loguje się własnym tokenem runnera. Tworzy go właściciel organizacji w części „Tokeny runnerów” na tej stronie, a Ty, jako administrator instancji, pozwalasz mu brać zadania agentów; do tego czasu bierze tylko zadania testów.',
+  'TEAM_HUB_URL has to be an address the container can reach: next to the server that is its private address, never localhost.':
+    'TEAM_HUB_URL musi być adresem osiągalnym z kontenera: obok serwera jest to jego adres prywatny, nigdy localhost.',
+  'The GitHub App has to be installed on the repositories, and each repository connected to its project.':
+    'Aplikacja GitHub musi być zainstalowana na repozytoriach, a każde repozytorium podłączone do swojego projektu.',
+  'It takes the test jobs of every project in the organization, except those sent to another runner or started on somebody’s own Claude or Codex sign-in.':
+    'Bierze zadania testów z każdego projektu organizacji, oprócz wysłanych do innego runnera i zleconych na czyimś własnym logowaniu do Claude albo Codexa.',
+  'It takes the test jobs of every project you can edit, other people’s included, except those sent to another runner or started on somebody’s own Claude or Codex sign-in. RUNNER_TEST_JOBS=0 in the file leaves test jobs out.':
+    'Bierze zadania testów z każdego projektu, który możesz edytować, także zlecone przez innych, oprócz wysłanych do innego runnera i zleconych na czyimś własnym logowaniu do Claude albo Codexa. RUNNER_TEST_JOBS=0 w pliku wyłącza zadania testów.',
+  'It takes your agent runs, and other people’s when they send one to it by name or let anyone’s runner take it.':
+    'Bierze Twoje zadania agentów, a zadania innych osób wtedy, gdy wyślą je do niego imiennie albo pozwolą podjąć je runnerowi dowolnej osoby.',
+  'Agent runs there are Claude Code with Anthropic, on the key in the container, whoever started them. TeamHub neither sees that key nor counts its cost toward the monthly cap: set a limit in the Claude Console.':
+    'Zadania agentów wykonuje tam Claude Code z Anthropic, na kluczu z kontenera, niezależnie od tego, kto je zlecił. TeamHub nie widzi tego klucza i nie wlicza jego kosztu do miesięcznego limitu: ustaw limit w Claude Console.',
+  'Make an API token for this runner alone. It works as you, in this organization.': 'Utwórz token API tylko dla tego runnera. Runner działa z nim jako Ty, w tej organizacji.',
+  'For test jobs alone, a shared runner is better, as it works in nobody’s name: make a credential under “Runner credentials” on this page, give it as TEAM_HUB_TOKEN, and leave RUNNER_SHARED and ANTHROPIC_API_KEY out of the file.':
+    'Do samych testów lepszy jest wspólny runner, bo nie działa w niczyim imieniu: utwórz token w części „Tokeny runnerów” na tej stronie, podaj go jako TEAM_HUB_TOKEN, a RUNNER_SHARED i ANTHROPIC_API_KEY pomiń w pliku.',
+  'Your own runs and test jobs use your GitHub account, so link it first.': 'Twoje własne zadania agentów i testów korzystają z Twojego konta GitHub, więc najpierw je połącz.',
+  'Other people’s use the GitHub App: it has to be installed on your repositories, and each repository connected to its project.':
+    'Zadania innych osób korzystają z aplikacji GitHub: musi być zainstalowana na Waszych repozytoriach, a każde repozytorium podłączone do swojego projektu.',
+  'Other people’s use the GitHub App, which an owner of the organization connects. For a container that serves every project, ask an owner too: theirs reaches all of them.':
+    'Zadania innych osób korzystają z aplikacji GitHub, którą podłącza właściciel organizacji. O kontener dla wszystkich projektów też poproś właściciela: jego kontener sięga do każdego z nich.',
+  'Save this as runner.env, replacing each value that ends in dots with your own, and keep it readable to you alone (chmod 600 runner.env):':
+    'Zapisz to jako runner.env, podmieniając każdą wartość zakończoną kropkami na własną, i zostaw plik czytelny tylko dla siebie (chmod 600 runner.env):',
+  'Start it in the folder with that file. Docker fetches the image, and the runner then fetches Claude Code, which takes a few minutes:':
+    'Uruchom kontener w folderze z tym plikiem. Docker pobierze obraz, a potem runner pobierze Claude Code, co potrwa kilka minut:',
+  'It shows up here as “Cloud runner” within a minute. If it does not, “docker logs team-hub-runner” says why. Pick the repository when you start a run: a container cannot choose one. Agents in a container started this way have no shell: they edit files and commit, but cannot run the project’s tests.':
+    'W ciągu minuty pojawi się tutaj jako „Cloud runner”. Jeśli nie, „docker logs team-hub-runner” powie dlaczego. Zlecając zadanie agenta, wybierz repozytorium: kontener nie wybierze go sam. Agenci w tak uruchomionym kontenerze nie mają powłoki: edytują pliki i robią commity, ale nie uruchomią testów projektu.',
+  'All settings, and how the container is kept safe': 'Wszystkie ustawienia i zabezpieczenia kontenera',
+
+  // ---- what a shared runner signs in with (TEAM-221): a credential is "token runnera" ----
+  'Runner credentials': 'Tokeny runnerów',
+  'With a credential a shared runner signs in to this organization alone, without a person’s API token. It acts for nobody: it changes only the runs and test jobs it carries out, and reaches GitHub only through the GitHub App. It stops working when whoever made it no longer owns the organization.':
+    'Z takim tokenem wspólny runner loguje się tylko do tej organizacji, bez tokena API żadnej osoby. Nie działa w niczyim imieniu: zmienia tylko zadania agentów i testów, które sam wykonuje, a do GitHuba sięga wyłącznie przez aplikację GitHub. Token przestaje działać, gdy osoba, która go utworzyła, nie jest już właścicielem organizacji.',
+  'No runner credentials yet.': 'Nie ma jeszcze tokenów runnerów.',
+  'test jobs and agent runs': 'zadania testów i agentów',
+  'test jobs only': 'tylko zadania testów',
+  'does not work now': 'teraz nie działa',
+  'Whoever made it no longer owns the organization, or their account does not work.':
+    'Osoba, która go utworzyła, nie jest już właścicielem organizacji albo jej konto nie działa.',
+  'made by {name}, {when}': 'autor: {name}, {when}',
+  'Allow agent runs': 'Pozwól na zadania agentów',
+  'Take agent runs away': 'Odbierz zadania agentów',
+  'Let “{name}” take agent runs?': 'Pozwolić tokenowi „{name}” na zadania agentów?',
+  'Take agent runs from “{name}”?': 'Odebrać tokenowi „{name}” zadania agentów?',
+  'Its runner gets no more agent runs and cannot finish one it is doing now: that run goes back to the queue after about 10 minutes. Test jobs it still takes.':
+    'Jego runner nie dostanie więcej zadań agentów i nie dokończy tego, które teraz wykonuje: po około 10 minutach wróci ono do kolejki. Zadania testów nadal będzie brał.',
+  'An agent run uses the model key of the person who started it, so people’s own keys reach this runner. Allow it only where you trust whoever keeps the machine.':
+    'Zadanie agenta korzysta z klucza modelu osoby, która je zleciła, więc klucze ludzi trafią do tego runnera. Pozwól na to tylko wtedy, gdy ufasz temu, kto utrzymuje tę maszynę.',
+  'Revoke “{name}”': 'Unieważnij „{name}”',
+  'Revoke the credential “{name}”?': 'Unieważnić token runnera „{name}”?',
+  'Its runner is refused at once: it takes no more work and cannot finish what it is doing now. An agent run it took from the queue goes back there within a minute. What was sent to it by name and any test job it was on fail, since a new credential makes a new runner: they have to be started again on another. This cannot be undone.':
+    'Jego runner od razu straci dostęp: nie weźmie nowej pracy i nie dokończy tej, którą teraz wykonuje. Zadanie agenta, które wziął z kolejki, wróci do niej w ciągu minuty. To, co wysłano do niego imiennie, i zadanie testów, które wykonuje, zakończą się błędem, bo nowy token to nowy runner: trzeba je uruchomić od nowa na innym. Tego nie da się cofnąć.',
+  'Credential revoked': 'Token runnera unieważniony',
+  'Name of the new credential': 'Nazwa nowego tokena',
+  'Which runner is it for? e.g. “Build server”': 'Dla którego runnera? np. „Serwer testów”',
+  'It takes test jobs only. The administrator of this instance can let it take agent runs too.':
+    'Pozwala tylko na zadania testów. Administrator tej instancji może dodać do tego zadania agentów.',
+  'It takes agent runs too': 'Pozwól też na zadania agentów',
+  'Create credential': 'Utwórz token',
+  'The new runner credential': 'Nowy token runnera',
+  'Give it to the runner as TEAM_HUB_TOKEN. Update a runner that signs in with an API token today before you give it this one, and switch it while it does nothing: it becomes a new runner, so what was sent to the old one by name has to be sent again.':
+    'Podaj go runnerowi jako TEAM_HUB_TOKEN. Runnera, który dziś loguje się tokenem API, najpierw zaktualizuj, a token zmień, gdy nic nie robi: stanie się nowym runnerem, więc to, co wysłano imiennie do starego, trzeba wysłać jeszcze raz.',
+
   // the schedule ("task" is "czynność": "zadanie" is taken by issues)
   Schedule: 'Harmonogram',
   'Recurring work of this project: it runs every morning, every afternoon, or when somebody asks.':
@@ -1155,29 +1574,78 @@ export const pl: Record<string, string> = {
   'removed from the schedule:': 'usunął(-ęła) z harmonogramu:',
   'This tab shows another organization than the one you work in now. Copy anything you have not saved, then reload.': 'Ta karta pokazuje inną organizację niż ta, w której teraz pracujesz. Skopiuj to, czego nie zapisano, i wczytaj stronę ponownie.',
   Reload: 'Odśwież',
+  'No connection to the server. Check the internet connection and try again.': 'Brak połączenia z serwerem. Sprawdź połączenie z internetem i spróbuj ponownie.',
+  'You are signed out here, or somebody else signed in. Copy anything you have not saved, then reload.':
+    'Sesja w tej karcie wygasła albo zalogował się ktoś inny. Skopiuj to, czego nie zapisano, i wczytaj stronę ponownie.',
+  // an open tab that keeps up by itself (TEAM-195)
+  'There is a newer version of TeamHub. Reload the page when it suits you; save what you are writing first.':
+    'Jest nowsza wersja TeamHub. Odśwież stronę w dogodnej chwili; najpierw zapisz to, co piszesz.',
+  'The administrator of this TeamHub asks everybody to reload the page. Save what you are writing first.':
+    'Administrator tego TeamHub prosi wszystkich o odświeżenie strony. Najpierw zapisz to, co piszesz.',
+  '{key}: the description has a newer version.': '{key}: opis ma nowszą wersję.',
+  '{key}: the description was changed elsewhere while you are editing it.': '{key}: ktoś zmienił opis, który właśnie edytujesz.',
+  '{key} could not be loaded again: {reason}': 'Nie udało się ponownie wczytać {key}: {reason}',
+  Show: 'Pokaż',
+  'Ask everybody to reload': 'Poproś wszystkich o odświeżenie',
+  'Ask everybody to reload the page?': 'Poprosić wszystkich o odświeżenie strony?',
+  'Everybody who has TeamHub open now, in every organization, sees a notification with a button that reloads the page. Nothing reloads by itself. Whoever is not connected at this moment does not see it.':
+    'Każdy, kto ma teraz otwarty TeamHub, w każdej organizacji, zobaczy powiadomienie z przyciskiem odświeżającym stronę. Nic nie odświeży się samo. Kto w tej chwili nie ma połączenia, nie zobaczy powiadomienia.',
+  'Everybody was asked to reload the page': 'Wszyscy dostali prośbę o odświeżenie strony',
   // deleting an organization (TEAM-63)
   'This organization will be deleted with everything in it after {date}. Until then its data can only be read; each person can still change their own account and leave the organization.':
     'Ta organizacja zostanie usunięta razem ze wszystkim, co zawiera, po {date}. Do tego czasu jej dane można tylko przeglądać; każdy może nadal zmieniać własne konto i odejść z organizacji.',
   'Keep the organization': 'Zachowaj organizację',
   '{name} (to be deleted)': '{name} (do usunięcia)',
+  // an organization the administrator suspended (TEAM-178)
+  'The administrator of this instance suspended this organization on {date}. Its data can only be read; each person can still change their own account and leave the organization.':
+    'Administrator tej instancji zawiesił tę organizację {date}. Jej dane można tylko przeglądać; każdy może nadal zmieniać własne konto i odejść z organizacji.',
+  'Download its data or delete it': 'Pobierz jej dane albo ją usuń',
+  'Reason: {reason}': 'Powód: {reason}',
+  '{name} (suspended)': '{name} (zawieszona)',
   'The organization stays': 'Organizacja zostaje',
   'Delete the organization': 'Usuwanie organizacji',
-  'Deletes the organization with all its projects, issues, pages, files and settings. For a week its data can only be read and any owner can keep it; then it goes for good. Accounts stay: whoever belongs to no other organization can found or join one.':
-    'Usuwa organizację ze wszystkimi projektami, zadaniami, stronami, plikami i ustawieniami. Przez tydzień jej dane można tylko przeglądać, a każdy właściciel może ją zachować; potem znika na dobre. Konta zostają: kto nie należy do innej organizacji, może założyć nową albo do jakiejś dołączyć.',
+  'Deletes the organization with all its projects, issues, pages, files and settings. For a week its data can only be read and any owner can keep it; then it goes for good, and within 30 more days from the copies of the database the server makes by itself. Backup copies kept by the instance’s operator may last longer. Accounts stay, except those without a password that no other organization has: whoever belongs to no other organization can found or join one.':
+    'Usuwa organizację ze wszystkimi projektami, zadaniami, stronami, plikami i ustawieniami. Przez tydzień jej dane można tylko przeglądać, a każdy właściciel może ją zachować; potem znika na dobre, a w ciągu kolejnych 30 dni także z kopii bazy danych, które serwer robi sam. Kopie zapasowe, które trzyma operator instancji, mogą zostać dłużej. Konta zostają, oprócz kont bez hasła, których nie ma żadna inna organizacja: kto nie należy do innej organizacji, może założyć nową albo do jakiejś dołączyć.',
   'Delete organization': 'Usuń organizację',
-  '{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good.':
-    '{name} zażądał(a) usunięcia organizacji. Do {date} jej dane można tylko przeglądać; potem zostanie usunięta na dobre.',
+  '{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good, and within 30 more days from the copies of the database the server makes by itself. Backup copies kept by the instance’s operator may last longer.':
+    '{name} zażądał(a) usunięcia organizacji. Do {date} jej dane można tylko przeglądać; potem zostanie usunięta na dobre, a w ciągu kolejnych 30 dni także z kopii bazy danych, które serwer robi sam. Kopie zapasowe, które trzyma operator instancji, mogą zostać dłużej.',
+  'The webhooks team-hub added to projects on GitLab are removed there. GitLab may refuse that; to learn which ones stay, remove the token in Settings → GitLab first.':
+    'Webhooki, które team-hub dodał do projektów w GitLabie, zostaną z niego usunięte. GitLab może na to nie pozwolić; aby się dowiedzieć, które zostają, najpierw usuń token w Ustawienia → GitLab.',
   'Every project, issue, page, test and agent run, file, setting and key of the organization goes, and its connections to GitHub and Atlassian are forgotten here. Nothing is deleted in GitHub, Jira or Confluence. For a week everybody can still read it, and any owner can keep it.':
     'Znikną wszystkie projekty, zadania, strony, przebiegi testów i agentów, pliki, ustawienia i klucze organizacji, a jej połączenia z GitHubem i Atlassianem zostaną tu zapomniane. W GitHubie, Jirze ani Confluence nic nie zostanie usunięte. Przez tydzień wszyscy mogą ją jeszcze przeglądać, a każdy właściciel może ją zachować.',
 };
 
-/** Polish plural forms (one, few, many), keyed by the English singular. */
+/** Polish plural forms (one, few, many), keyed by the English singular, or by the `key` given to `countOf`. */
 export const plPlurals: Record<string, [string, string, string]> = {
+  'failed run in a row': ['nieudane uruchomienie z rzędu', 'nieudane uruchomienia z rzędu', 'nieudanych uruchomień z rzędu'],
   issue: ['zadanie', 'zadania', 'zadań'],
   epic: ['epik', 'epiki', 'epików'],
   'open issue': ['otwarte zadanie', 'otwarte zadania', 'otwartych zadań'],
+  'open issue assigned to you': ['otwarte zadanie przypisane do Ciebie', 'otwarte zadania przypisane do Ciebie', 'otwartych zadań przypisanych do Ciebie'],
   page: ['strona', 'strony', 'stron'],
   commit: ['commit', 'commity', 'commitów'],
   day: ['dzień', 'dni', 'dni'],
   task: ['czynność', 'czynności', 'czynności'],
+  person: ['osoba', 'osoby', 'osób'],
+  organization: ['organizacja', 'organizacje', 'organizacji'],
+  'issue (finding)': ['błąd', 'błędy', 'błędów'],
+  warning: ['uwaga', 'uwagi', 'uwag'],
+  step: ['krok', 'kroki', 'kroków'],
+  finding: ['znalezisko', 'znaleziska', 'znalezisk'],
+  test: ['test', 'testy', 'testów'],
+  screenshot: ['zrzut ekranu', 'zrzuty ekranu', 'zrzutów ekranu'],
+  element: ['element', 'elementy', 'elementów'],
+  picture: ['obraz', 'obrazy', 'obrazów'],
+  recording: ['nagranie', 'nagrania', 'nagrań'],
+  file: ['plik', 'pliki', 'plików'],
+  proposal: ['propozycja', 'propozycje', 'propozycji'],
+  row: ['wiersz', 'wiersze', 'wierszy'],
+  turn: ['tura', 'tury', 'tur'],
+  'working tree': ['drzewo robocze', 'drzewa robocze', 'drzew roboczych'],
+  'pull request': ['pull request', 'pull requesty', 'pull requestów'],
+  'open pull request': ['otwarty pull request', 'otwarte pull requesty', 'otwartych pull requestów'],
+  branch: ['gałąź', 'gałęzie', 'gałęzi'],
+  'new commit': ['nowy commit', 'nowe commity', 'nowych commitów'],
+  pt: ['pkt', 'pkt', 'pkt'],
+  account: ['konto', 'konta', 'kont'],
 };

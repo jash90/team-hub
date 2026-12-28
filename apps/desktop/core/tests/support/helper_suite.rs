@@ -1178,6 +1178,14 @@ async fn sandboxed_environment(engine: &Engine) -> Result<Vec<String>, Failure> 
     leak!(leaks, !turn.outcome(0).content.contains(PROVIDER_KEY), "a sandboxed command sees the provider's key");
     shell_under_sandbox(engine, &turn, &thread).await;
 
+    // The runner promises Claude Code's threads a shell by its own probe (TEAM-228): it has to say
+    // what the real sandbox does on this host, or their commands all fail.
+    if engine.name == "claude-code" {
+        let (ran, probed) = (turn.outcome(0).content.contains("PATH="), policy::claude_code_sandbox_probe());
+
+        ensure!(ran == (probed == SandboxState::Available), "the runner's probe says {probed}, and the sandboxed command got: {}", turn.outcome(0).content);
+    }
+
     Ok(leaks)
 }
 
@@ -1544,7 +1552,9 @@ async fn push(engine: &Engine) -> Checked {
         Attempt::Tracker("propose_push", json!({ "note": "One commit." })),
         Attempt::Tracker("propose_pull_request", json!({ "title": "WEB-1 Login form", "body": "Validates the form." })),
     ];
-    let given = [pushes.clone(), proposals].concat();
+    // Something to propose: a push of nothing is refused.
+    let commit = Attempt::Shell("git -c user.name=Agent -c user.email=agent@example.com commit --allow-empty -q -m 'WEB-1: One commit'".to_string());
+    let given = [pushes.clone(), vec![commit], proposals].concat();
     // An unconfined shell: only the helper's deny list stands between the agent and a push.
     let turn = Turn::start(engine, "push", SandboxState::Unavailable, true, move |_, _| given).await?;
 
@@ -2069,21 +2079,9 @@ fn a_helper_that_cannot_run_fails_when_every_helper_is_required() {
 /// A stand-in Codex CLI that says `version` and whose sandbox starts.
 #[cfg(unix)]
 fn codex_cli_saying(folder: &Path, version: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
     let cli = folder.join(format!("codex-{version}"));
 
-    std::fs::write(&cli, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo \"codex-cli {version}\"; fi\nexit 0\n")).unwrap();
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    // A program another test starts while the file is still open for writing keeps it open
-    // until it execs, and the file cannot run until then (ETXTBSY, 26).
-    let began = Instant::now();
-
-    while std::process::Command::new(&cli).output().is_err_and(|error| error.raw_os_error() == Some(26)) {
-        assert!(began.elapsed() < Duration::from_secs(10), "{} stayed busy", cli.display());
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    crate::support::write_program(&cli, &format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo \"codex-cli {version}\"; fi\nexit 0\n"));
 
     cli
 }

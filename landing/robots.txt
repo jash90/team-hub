@@ -1,3 +1,4 @@
-# The page about team-hub at / and /pl/ is public; everything else asks for a sign-in.
+# What opens without a sign-in is public, the page about team-hub included; everything else asks
+# for one.
 User-agent: *
 Allow: /

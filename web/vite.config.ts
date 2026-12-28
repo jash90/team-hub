@@ -1,6 +1,8 @@
 import react from '@vitejs/plugin-react';
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
+
+import { buildId } from './scripts/build-id.mjs';
 
 const api = process.env.TEAM_HUB_API ?? 'http://127.0.0.1:8080';
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -10,8 +12,22 @@ function moduleOf(path: string | null | undefined): string | undefined {
   return /(?:^|[\\/])modules[\\/]([^\\/]+)[\\/]web[\\/]index\.tsx$/.exec(path ?? '')?.[1];
 }
 
+/**
+ * Writes into the built page which build it is (`scripts/build-id.mjs`): the server reads it there
+ * and says it in `/api/bootstrap`, so that a tab knows when it runs an older one (TEAM-195). Vite's own
+ * server writes nothing: its pages follow the sources by themselves.
+ */
+const namesTheBuild: Plugin = {
+  name: 'team-hub-build',
+  apply: 'build',
+  transformIndexHtml: {
+    order: 'post',
+    handler: (html, { bundle }) => [{ tag: 'meta', attrs: { name: 'team-hub-build', content: buildId(html, Object.keys(bundle ?? {})) }, injectTo: 'head' }],
+  },
+};
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), namesTheBuild],
   resolve: {
     alias: { '@': `${root}src` },
     // Module screens live outside this folder; they must use this folder's copy of React.

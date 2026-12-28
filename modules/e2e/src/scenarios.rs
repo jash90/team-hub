@@ -12,7 +12,9 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_app::access::{project_access_by_id, ProjectAccess};
+use hub_app::auth::RunnerOrMember;
 use hub_app::db::{query_all, query_one};
+use hub_app::services::org_deletion::WORKING_ORGS;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, FilesPullRequest, Tx};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -86,7 +88,7 @@ const UNCONFIRMED_BY_GITHUB: &str = "GitHub did not confirm it took this, but it
 /// How it says that GitHub took the pull request but did not say which (`files.rs`, `OPENED_UNSAID`):
 /// it is open.
 const OPENED_UNSAID: &str = "GitHub did not say which pull request it opened";
-const NO_REPOSITORY: &str = "Tests made from an exploration go to the project's repository as a pull request, and this project has none: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub";
+const NO_REPOSITORY: &str = "Tests made from an exploration go to the project's repository as a pull request, and this project has none: a project administrator sets it in Project settings → Tests, or connects one in Project settings → Code";
 /// How long after its job ended a pull request may still be `opening`: `deliver` asks GitHub a few
 /// times, each within the client's 20 seconds. One left `opening` longer was cut short.
 const OPENING_MINUTES: i64 = 15;
@@ -705,8 +707,8 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
     // Nothing of the verification is uploaded, so nothing is recorded.
     tx.execute(
         "INSERT INTO e2e_job (project_id, state, repo, git_ref, branch, video, trace, requested_by, on_runner, on_runner_name, created_at, kind, goal, source_run_id, scenario_folder,
-                             app_url, own_suite, model, model_source)
-         VALUES (?1, 'queued', ?2, ?3, ?4, 'off', 'off', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                             app_url, own_suite, model, model_source, confined)
+         VALUES (?1, 'queued', ?2, ?3, ?4, 'off', 'off', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
         rusqlite::params![
             access.id,
             repo,
@@ -723,7 +725,8 @@ pub fn start_job(tx: &Tx, user: &AuthUser, run_id: Id, request: &E2eScenarioRequ
             app_url,
             own_suite,
             model,
-            model_source
+            model_source,
+            user.confined
         ],
     )?;
     let job_id = tx.last_insert_rowid();
@@ -994,7 +997,7 @@ pub fn record_report(tx: &Tx, user: &AuthUser, job_id: Id, suite: &str, scaffold
     Ok((verified, rejected))
 }
 
-async fn post_report(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Query(of): Query<ReportOf>, body: Bytes) -> Reply<Verified> {
+async fn post_report(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, Query(of): Query<ReportOf>, body: Bytes) -> Reply<Verified> {
     app.run(move |app| {
         let run = report::parse_json(&body)?;
         let suite = of.suite.unwrap_or_default();
@@ -1051,8 +1054,8 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
         return Ok(None);
     }
 
-    let (suite, scaffolded): (Option<String>, bool) =
-        connection.query_row("SELECT scenario_suite, scenario_scaffold FROM e2e_job WHERE id = ?1", [job.id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let (suite, scaffolded, confined): (Option<String>, bool, bool) =
+        connection.query_row("SELECT scenario_suite, scenario_scaffold, confined FROM e2e_job WHERE id = ?1", [job.id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
     let suite = suite.ok_or_else(|| ApiError::conflict(NO_SUITE))?;
     let parent = job.commit.clone().ok_or_else(|| ApiError::conflict(NO_COMMIT))?;
 
@@ -1180,6 +1183,7 @@ fn pull_request_of(connection: &Connection, app: &App, job: &E2eJob, project_id:
         body: body.chars().take(60_000).collect(),
         files,
         as_user: Some(job.requested_by),
+        confined,
     }))
 }
 
@@ -1250,8 +1254,10 @@ enum Claim {
 /// marked `opening` in the same write that finds it unclaimed (`Claim::First`: none yet; or
 /// `Claim::Again`: failed), so two callers never both open it. Without anything to open, what
 /// came of it is kept at once: `none` when no test was verified, `failed` when what it needs is
-/// missing. Only the database: `open` asks GitHub, never inside a write.
-fn claim(tx: &Tx, job_id: Id, which: Claim) -> ApiResult<Option<Delivery>> {
+/// missing. Only the database: `open` asks GitHub, never inside a write. The pull request is confined
+/// (`FilesPullRequest::confined`) when the job is, or whoever opens it again (`confined`), for that
+/// attempt alone.
+fn claim(tx: &Tx, job_id: Id, which: Claim, confined: bool) -> ApiResult<Option<Delivery>> {
     // Marked before the claim is written: `recover_deliveries` never sees it `opening` and unmarked.
     let marked = Opening::start(tx.app(), job_id);
     let unclaimed = match which {
@@ -1269,7 +1275,7 @@ fn claim(tx: &Tx, job_id: Id, which: Claim) -> ApiResult<Option<Delivery>> {
 
     let held = jobs::held(tx, job_id)?;
     let planned = match pull_request_of(tx, tx.app(), &held.job, held.project_id) {
-        Ok(Some(request)) => Some(request),
+        Ok(Some(request)) => Some(FilesPullRequest { confined: request.confined || confined, ..request }),
         Ok(None) => {
             tx.execute("UPDATE e2e_job SET pull_request_state = 'none', pull_request_error = ?1 WHERE id = ?2", (NONE_VERIFIED, job_id))?;
             None
@@ -1289,7 +1295,7 @@ fn claim(tx: &Tx, job_id: Id, which: Claim) -> ApiResult<Option<Delivery>> {
 /// succeeds (`jobs::finish_job`): the caller hands it to `open_in_background` once the write is
 /// done, and the job is answered `opening` without waiting for GitHub.
 pub fn claim_first(tx: &Tx, job_id: Id) -> ApiResult<Option<Delivery>> {
-    claim(tx, job_id, Claim::First)
+    claim(tx, job_id, Claim::First, false)
 }
 
 /// Asks GitHub for the pull request `delivery` planned: in the name of whoever asked for it when
@@ -1340,7 +1346,7 @@ pub fn open_in_background(app: &App, delivery: Delivery) {
 /// and nobody claimed it (`claim`, then `open`), for `recover_deliveries`: only once, since it is
 /// claimed first, so a second call does nothing.
 pub fn deliver(app: &App, job_id: Id) {
-    match app.write(Actor::system("Tests"), |tx| claim(tx, job_id, Claim::First)) {
+    match app.write(Actor::system("Tests"), |tx| claim(tx, job_id, Claim::First, false)) {
         Ok(Some(delivery)) => open(app, delivery),
         Ok(None) => {}
         Err(error) => tracing::warn!("the pull request of test job {job_id} could not be planned: {}", error.message),
@@ -1359,14 +1365,17 @@ fn can_open_again(state: Option<&str>, error: Option<&str>) -> bool {
 /// that succeeded without `deliver` starting (the server stopped between the two) is opened now;
 /// one the server stopped in the middle of opening is marked failed rather than opened again, since
 /// it may exist already. One this process is still opening (`OPENING`), such as one opened again
-/// long after its job ended, is left alone.
+/// long after its job ended, is left alone; and one of an organization that can only be read now (to
+/// be deleted, or suspended) is opened once the organization works again.
 pub fn recover_deliveries(app: &App) -> ApiResult<()> {
     let (opening_since, undelivered_since) = (jobs::minutes_ago(OPENING_MINUTES), jobs::minutes_ago(UNDELIVERED_MINUTES));
     let ended = "kind = 'scenarios' AND state = 'succeeded' AND coalesce(finished_at, created_at) < ?1";
     let (cut_short, undelivered) = app.read(|connection| {
         let cut_short: Vec<(Id, Id)> =
             query_all(connection, &format!("SELECT id, project_id FROM e2e_job WHERE {ended} AND pull_request_state = 'opening'"), [&opening_since], |row| Ok((row.get(0)?, row.get(1)?)))?;
-        let undelivered: Vec<Id> = query_all(connection, &format!("SELECT id FROM e2e_job WHERE {ended} AND pull_request_state IS NULL"), [&undelivered_since], |row| row.get(0))?;
+        let working = format!("project_id IN (SELECT id FROM project WHERE org_id IN {WORKING_ORGS})");
+        let undelivered: Vec<Id> =
+            query_all(connection, &format!("SELECT id FROM e2e_job WHERE {ended} AND pull_request_state IS NULL AND {working}"), [&undelivered_since], |row| row.get(0))?;
 
         Ok((cut_short, undelivered))
     })?;
@@ -1418,7 +1427,7 @@ fn claim_again(tx: &Tx, user: &AuthUser, job_id: Id) -> ApiResult<(E2eScenarioJo
         return Err(ApiError::conflict(MAY_EXIST));
     }
 
-    let delivery = claim(tx, job_id, Claim::Again)?;
+    let delivery = claim(tx, job_id, Claim::Again, user.confined)?;
 
     Ok((scenario_job(tx, job_id)?, delivery))
 }

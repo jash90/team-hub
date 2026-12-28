@@ -20,7 +20,7 @@ use crate::client::{ClientIp, Limiter};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, Target};
-use crate::services::{notifications, orgs, outbox, signup};
+use crate::services::{accounts, invitations, notifications, orgs, outbox, signup};
 
 /// How many requests one person may have waiting at a time, in all organizations together.
 pub const MAX_WAITING: i64 = 5;
@@ -73,13 +73,14 @@ impl JoinLimits {
 }
 
 /// Requests to join are made and withdrawn by the person in their browser: a token that leaked
-/// must not knock on other organizations' doors in their name.
+/// must not knock on other organizations' doors in their name, nor a session confined to one
+/// organization (`AuthUser::confined`).
 pub fn in_person(caller: &Account) -> ApiResult<()> {
     if caller.via_token() {
         return Err(ApiError::forbidden("Requests to join are made in the browser, signed in, not with an API token"));
     }
 
-    Ok(())
+    caller.refuse_confined()
 }
 
 /// The code out of what the person typed or pasted: the code itself, or a link that ends in
@@ -124,6 +125,8 @@ pub fn new_join_code(connection: &Connection, actor: &Actor, org_id: Id) -> ApiR
 /// somebody else's.
 pub fn ask(tx: &Tx, caller: &Account, code: &str) -> ApiResult<()> {
     in_person(caller)?;
+    // It may have been suspended or deleted since the request came in: nobody would be let in.
+    accounts::refuse_work(tx, caller.id())?;
     signup::require_confirmed(tx, caller.id())?;
 
     let waiting: i64 = tx.query_row("SELECT count(*) FROM org_join_request WHERE user_id = ?1 AND decision IS NULL", [caller.id()], |row| row.get(0))?;
@@ -270,8 +273,8 @@ pub fn decide(tx: &Tx, caller: &AuthUser, request_id: Id, approve: Option<OrgRol
         orgs::add_member(tx, org_id, user_id, role)?;
         // A newcomer waiting in no organization finds themselves in this one.
         orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
-        // An invitation into this organization has nothing left to offer.
-        tx.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
+        // An invitation into this organization has nothing left to offer but its projects.
+        invitations::use_up(tx, org_id, user_id)?;
     }
 
     let (decided, details) = match approve {
@@ -335,7 +338,9 @@ pub fn withdraw(tx: &Tx, caller: &Account, request_id: Id) -> ApiResult<()> {
 
 /// Withdraws every request of `user_id` that still waits: their address has changed, and the
 /// owners were shown the old one, which may be all that made them say yes. Asking again shows the
-/// new one, confirmed first while the instance sends mail (`ask`).
+/// new one, confirmed first while the instance sends mail (`ask`). Also once their account is
+/// suspended (`accounts`): nobody is let in as it, and the owners read what they would had the person
+/// withdrawn it.
 pub fn withdraw_all(tx: &Tx, user_id: Id) -> ApiResult<()> {
     let waiting: Vec<(Id, Id)> =
         query_all(tx, "SELECT id, org_id FROM org_join_request WHERE user_id = ?1 AND decision IS NULL", [user_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -359,7 +364,7 @@ fn close_as_withdrawn(tx: &Tx, user_id: Id, request_id: Id, org_id: Id) -> ApiRe
         (org_id, ASKED, user_id),
     )?;
 
-    tx.emit_to_owners(org_id, CHANGED, json!({}))
+    tx.emit_to_owners_as(&Actor::user(user_id), org_id, CHANGED, json!({}))
 }
 
 /// Closes the request of `user_id` waiting in `org_id`, if any, once they have become one of its

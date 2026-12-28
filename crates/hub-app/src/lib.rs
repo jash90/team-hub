@@ -20,6 +20,7 @@ pub use auth::AuthUser;
 pub use config::Config;
 pub use error::{ApiError, ApiResult};
 pub use module::{
-    FieldSql, FilesPullRequest, IssueDraft, IssueTicket, KeySource, KnownModel, ModelPrices, Module, ModuleMeta, OpenedFilesPullRequest, OrgModel, ProjectRepository,
-    QueryScope, RepositoryBranch, RepositoryBranches, RepositoryToken, ToolSpec, UserToken,
+    AfterDeletion,
+    FieldSql, FilesPullRequest, IssueDraft, IssueTicket, KeySource, KnownModel, ModelPrices, Module, ModuleChange, ModuleMeta, OpenedFilesPullRequest, OrgModel, ProjectRepository,
+    QueryScope, RepositoryBranch, RepositoryBranches, RepositoryToken, RunRequester, ToolSpec, UserToken,
 };

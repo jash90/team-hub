@@ -19,7 +19,7 @@ import type { Runner } from '@/bindings/Runner.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Button, Dialog, ErrorNote, Field, Skeleton, SkeletonGroup, SkeletonRows, useBusy } from '@/components/ui.tsx';
 import { hereRunner } from '@/desktop.ts';
-import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
+import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link, navigate } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
@@ -154,6 +154,9 @@ function useCatalog(project: Project, target: Target | null, onRunner: string | 
     // A new target, another runner, or "find again", asks afresh.
     [key],
     (event) => (event.kind === 'e2e.job' || event.kind === 'e2e.job.log' || event.kind === 'e2e.catalog') && event.payload.jobId === job.current,
+    undefined,
+    // Only a job at work has news; without one, loading again would ask for the list anew.
+    () => job.current !== null && job.current > 0,
   );
 }
 
@@ -415,8 +418,8 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
           )}
           {found && !useKnown && (
             <p className="muted e2e-pick-filter" title={formatDateTime(found.listedAt)}>
-              {t('{count} tests found in {commit}, {when}.', {
-                count: tests.length,
+              {t('{tests} found in {commit}, {when}.', {
+                tests: countOf(tests.length, 'test', 'tests'),
                 commit: found.commit.slice(0, 7),
                 when: timeAgo(found.listedAt),
               })}{' '}
@@ -499,7 +502,9 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
         {!pinned && runners.data && !takesQueue && (
           <p className="e2e-hold">
             <Icon name="alert" size={14} />
-            {t('No runner that takes jobs from the queue is connected right now. The job waits until one connects.')}
+            <span>
+              {t('No runner that takes jobs from the queue is connected right now. The job waits until one connects.')} <Link href="/runners">{t('How to connect a runner')}</Link>
+            </span>
           </p>
         )}
         {pinned && !pinned.online && (

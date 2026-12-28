@@ -7,6 +7,7 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use super::current::{status_category, type_level};
+use super::ext::write_ext;
 use super::fields::{
     clean_labels, clean_points, clean_priority, clean_summary, require_sprint, require_user, require_version, resolve_parent, set_components,
     set_labels,
@@ -150,6 +151,10 @@ pub fn create_issue(tx: &Tx, org_id: Id, new: &NewIssue) -> ApiResult<Id> {
 
     if let Some(component_ids) = &fields.component_ids {
         set_components(tx, id, project_id, component_ids)?;
+    }
+
+    if let Some(ext) = &fields.ext {
+        write_ext(tx, project_id, id, ext)?;
     }
 
     watch(tx, id, reporter_id)?;

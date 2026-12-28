@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 
 import { api } from '../api.ts';
 import type { IssueRow } from '../bindings/IssueRow.ts';
 import type { Version } from '../bindings/Version.ts';
+import { Icon } from '../components/icon.tsx';
 import { IssueLine, canEdit } from '../components/issue-bits.tsx';
 import { Markdown } from '../components/markdown.tsx';
-import { Button, ConfirmDialog, Dialog, Empty, Field, Menu, ErrorNote, Picker, ProgressBar, SkeletonRows, SkeletonText, Tag, attempt, copyText, useBusy } from '../components/ui.tsx';
+import { Button, ConfirmDialog, Dialog, Empty, Field, Menu, ErrorNote, Picker, ProgressBar, SkeletonRows, SkeletonText, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
 import { countOf, formatDate, t } from '../i18n/index.ts';
-import { changesIssues, useLive, useProject, useProjectReload, useRemote, useStored } from '../session.tsx';
+import { ISSUES_PACE, changesIssues, useLivePace, useProject, useProjectReload, useRemote, useStored } from '../session.tsx';
 import { DEFAULT_RELEASE_SORT, readReleaseSort, sortVersions, type ReleaseSort, type ReleaseSortKey } from './releases-sort.ts';
 
 type Open = { kind: 'new' } | { kind: 'edit' | 'release' | 'notes' | 'delete'; version: Version };
@@ -26,10 +27,22 @@ export function ReleasesView() {
     sort,
   );
   useFreshCounts(project.id, reload);
+
+  /** An archived version leaves this page, and no other shows it: the way back is here. */
+  async function archive(version: Version): Promise<void> {
+    const set = (archived: boolean) => attempt(() => api.patch(`/api/versions/${version.id}`, { archived }));
+
+    if ((await set(true)) !== undefined) {
+      toast(t('“{name}” is archived', { name: version.name }), 'info', { label: t('Undo'), run: () => void set(false).then(reload) });
+    }
+
+    await reload();
+  }
+
   const today = new Date().toISOString().slice(0, 10);
 
   return (
-    <div className="view">
+    <div className="view releases-view">
       <header className="view-head">
         <div>
           <h1>{t('Releases')}</h1>
@@ -73,6 +86,7 @@ export function ReleasesView() {
           <section key={version.id} className="panel release">
             <header className="release-head">
               <button type="button" className="fold" onClick={() => setExpanded(expanded === version.id ? null : version.id)} aria-expanded={expanded === version.id}>
+                <Icon name={expanded === version.id ? 'chevronDown' : 'chevronRight'} />
                 <strong className="release-name">{version.name}</strong>
               </button>
               {version.released ? <Tag tone="green">{t('released')}</Tag> : late ? <Tag tone="red">{t('overdue')}</Tag> : <Tag tone="blue">{t('unreleased')}</Tag>}
@@ -101,7 +115,7 @@ export function ReleasesView() {
                     ...(version.released
                       ? [{ label: t('Mark as unreleased'), icon: 'refresh' as const, onSelect: () => void attempt(() => api.post(`/api/versions/${version.id}/release`, { released: false })).then(reload) }]
                       : []),
-                    { label: t('Archive'), icon: 'folder', onSelect: () => void attempt(() => api.patch(`/api/versions/${version.id}`, { archived: true })).then(reload) },
+                    { label: t('Archive'), icon: 'folder', onSelect: () => void archive(version) },
                     { label: t('Delete'), icon: 'trash', danger: true, onSelect: () => setDialog({ kind: 'delete', version }) },
                   ]}
                 />
@@ -138,24 +152,13 @@ export function ReleasesView() {
  * the board a moment ago: reload on entry and on every issue change in the project.
  */
 function useFreshCounts(projectId: number, reload: () => Promise<void>): void {
-  const timer = useRef<number | undefined>(undefined);
-
   useEffect(() => {
     void reload();
-
-    return () => window.clearTimeout(timer.current);
     // Once per visit of the view; the live events below cover the rest.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useLive((event) => {
-    if (event.projectId !== projectId || !changesIssues(event)) {
-      return;
-    }
-
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => void reload(), 300);
-  });
+  useLivePace((event) => event.projectId === projectId && changesIssues(event), () => void reload(), ISSUES_PACE);
 }
 
 function VersionIssues({ version }: { version: Version }) {
@@ -164,6 +167,7 @@ function VersionIssues({ version }: { version: Version }) {
     () => api.get<{ issues: IssueRow[] }>(`/api/search?limit=200&q=${encodeURIComponent(`project = ${project.key} AND version = "${version.name}" ORDER BY status, rank`)}`).then((result) => result.issues),
     [version.id],
     (event) => event.projectId === project.id && changesIssues(event),
+    ISSUES_PACE,
   );
 
   if (issues.error && !issues.data) {

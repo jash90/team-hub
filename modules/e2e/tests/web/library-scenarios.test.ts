@@ -433,6 +433,10 @@ test('a run in the history shows its verdict and the check of its result above i
   const plain = row(null);
   assert.match(plain, />Scenario passed</);
   assert.doesNotMatch(plain, /expected file/);
+
+  // How many steps passed agrees with the number of steps (TEAM-196).
+  assert.match(plain, / · 2 of 2 steps passed</);
+  assert.match(render(h(RunRow, { project: { id: 1, key: 'WEB' } as never, run: { ...base, steps: [step(1)], resultCheck: null } as never })), / · 1 of 1 step passed</);
 });
 
 test('the editor of a scenario with an expected file offers the step that downloads it, the last by default', () => {

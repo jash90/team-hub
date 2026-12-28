@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use hub_core::{
-    BoardMode, Bootstrap, Comment, Dashboard, Issue, IssueRow, IssueType, Notification, Project, ProjectSummary, Role, SearchResult, Status,
+    BoardMode, Bootstrap, Comment, Dashboard, Issue, IssueRow, IssueType, Legal, Notification, Project, ProjectSummary, Role, SearchResult, Status,
     StatusCategory, SubtaskTally, TypeLevel, User,
 };
 use hub_desktop_core::config::Paths;
@@ -78,6 +78,19 @@ pub fn write(folder: &Path, name: &str, content: &str) {
 
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(file, content).unwrap();
+}
+
+/// Writes a program for a test to start, and the folder it is in. A shell writes it, not this process:
+/// a file open for writing here is also open in a process another test has just forked, until that one
+/// executes its own program, and nobody can start the file before ("Text file busy").
+pub fn write_program(file: &Path, content: &str) {
+    let write = "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\"";
+
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+
+    let written = Command::new("sh").args(["-c", write]).arg(file).arg(content).status().unwrap();
+
+    assert!(written.success(), "{}", file.display());
 }
 
 /// A clone with one commit on `main`, whose origin is a bare repository beside it.
@@ -150,6 +163,8 @@ pub struct HubState {
     /// Where the hub says repositories are cloned from (`gitBase`), given with a headless
     /// runner's credentials; null: it says nothing, as a hub older than the runner.
     pub git_base: Value,
+    /// Who asked for the runs, as their commits name them (`commitAuthor`); null: a hub that does not say.
+    pub commit_author: Value,
     /// What headless runners uploaded as their runs' changes: run id → the body.
     pub changes: BTreeMap<i64, Value>,
     /// Test jobs and what runners sent for them (docs/e2e-jobs.md).
@@ -165,6 +180,11 @@ pub struct HubState {
     pub sessions: i64,
     /// The User-Agent of every `GET /api/bootstrap`, in order.
     pub user_agents: Vec<String>,
+    /// What `GET /api/runner` says of a runner that signs in with a credential of its own; null:
+    /// a server from before those, which answers 404.
+    pub signed_runner: Value,
+    /// How often it was asked.
+    pub signed_runner_asked: usize,
     pub(crate) next_id: i64,
     pub(crate) live: broadcast::Sender<String>,
 }
@@ -202,6 +222,7 @@ fn user() -> User {
         github_login: None,
         org_role: None,
         former: None,
+        deleted: None,
     }
 }
 
@@ -323,7 +344,9 @@ impl HubState {
     pub(crate) fn runs_api(&mut self, headers: &HeaderMap) -> Result<(), Box<Response>> {
         self.authorised(headers)?;
 
-        if self.runs_api {
+        if self.signed_runner["agentRuns"] == false {
+            Err(Box::new(error(StatusCode::FORBIDDEN, "This runner's credential is for test jobs only")))
+        } else if self.runs_api {
             Ok(())
         } else {
             Err(Box::new(error(StatusCode::NOT_FOUND, "Not found")))
@@ -469,7 +492,10 @@ async fn bootstrap(State(state): Shared, headers: HeaderMap) -> Response {
     Json(Bootstrap {
         setup_required: false,
         setup_token_required: false,
+        landing_shown: None,
         registration_open: false,
+        mail_ready: false,
+        legal: Legal::default(),
         user: signed_in.then(user),
         csrf: None,
         users: if signed_in { vec![user()] } else { Vec::new() },
@@ -477,12 +503,30 @@ async fn bootstrap(State(state): Shared, headers: HeaderMap) -> Response {
         projects: if signed_in { vec![state.project.summary.clone()] } else { Vec::new() },
         modules: Vec::new(),
         version: "0.1.0".into(),
+        web_build: None,
         unread_notifications: 0,
         org: None,
         orgs: Vec::new(),
         lobby: None,
+        new_org_quota_bytes: None,
     })
     .into_response()
+}
+
+async fn signed_runner(State(state): Shared, headers: HeaderMap) -> Response {
+    let mut state = lock(&state);
+
+    state.signed_runner_asked += 1;
+
+    if state.signed_runner.is_null() {
+        return error(StatusCode::NOT_FOUND, "No such endpoint");
+    }
+
+    if let Err(refused) = state.authorised(&headers) {
+        return *refused;
+    }
+
+    Json(state.signed_runner.clone()).into_response()
 }
 
 async fn start_pairing(State(state): Shared, Json(body): Json<Value>) -> Response {
@@ -880,6 +924,10 @@ impl HubState {
             credentials["gitBase"] = self.git_base.clone();
         }
 
+        if !self.commit_author.is_null() {
+            credentials["commitAuthor"] = self.commit_author.clone();
+        }
+
         Some(credentials)
     }
 }
@@ -1169,6 +1217,7 @@ impl FakeHub {
             owner_token: json!(cloud::GITHUB_TOKEN),
             renewed_keys: Value::Null,
             git_base: Value::Null,
+            commit_author: json!({ "name": "Ada Lovelace", "email": "1+ada@users.noreply.github.com" }),
             changes: BTreeMap::new(),
             e2e: cloud::E2eState::default(),
             pairings: BTreeMap::new(),
@@ -1177,6 +1226,8 @@ impl FakeHub {
             made_tokens: Vec::new(),
             sessions: 0,
             user_agents: Vec::new(),
+            signed_runner: Value::Null,
+            signed_runner_asked: 0,
             next_id: 100,
             live,
         }));
@@ -1198,6 +1249,7 @@ impl FakeHub {
             .route("/proposals/{id}/result", post(cloud::report_result));
         let api = Router::new()
             .route("/bootstrap", get(bootstrap))
+            .route("/runner", get(signed_runner))
             .route("/desktop/pairings", post(start_pairing))
             .route("/desktop/pairings/{id}/token", post(claim_pairing))
             .route("/me/tokens/{id}", axum::routing::delete(revoke_token))

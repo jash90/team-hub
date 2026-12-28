@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, watch, Notify};
 
-use crate::api::{AnnouncedEngine, HubClient, LiveEvent, PairingStarted, ProjectRepository, RunnerIdentity, WebSession};
+use crate::api::{AnnouncedEngine, HubClient, LiveEvent, PairingStarted, ProjectRepository, RunnerIdentity, SignedRunner, WebSession};
 use crate::claude_login::ClaudeLogin;
 use crate::codex_login::CodexSignIn;
 use crate::config::{self, Paths};
@@ -36,13 +36,17 @@ use crate::push_guard;
 use crate::repos::{self, Repos, WorkGit};
 use crate::repos_folder;
 use crate::runs::{
-    AgentRun, AgentRunDetail, NewRun, RunChanges, RunEventKind, RunKind, RunPatch, RunProposal, RunProposalState, RunState, WorkKeys, RUNNER_KINDS,
+    AgentRun, AgentRunDetail, CommitAuthor, NewRun, RunChanges, RunEventKind, RunKind, RunPatch, RunProposal, RunProposalState, RunState, WorkKeys, RUNNER_KINDS,
 };
 use crate::secrets::{self, CacheKey, Keychain, Secret};
 use crate::store::{self, Store, ThreadSeed};
 use crate::threads::{Host, Runtime, RuntimeConfig, Unattended};
 
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
+/// The server says something on the live stream every 15 seconds, news or not. Three times that in
+/// silence means the connection is gone without the system having noticed: the computer slept or
+/// changed networks, or a proxy dropped it.
+const STREAM_SILENCE: Duration = Duration::from_secs(45);
 const MAX_CLAIMS_PER_TICK: usize = 20;
 const MAX_SUBTASKS: usize = 20;
 const RECORDED: &str = "A person will decide; do not wait for the decision.";
@@ -50,6 +54,10 @@ const RECORDED: &str = "A person will decide; do not wait for the decision.";
 /// command it is wanted for takes.
 const TOKEN_RENEWAL_MINUTES: i64 = 10;
 const LOST_KEYS: &str = "The runner restarted and no longer holds your keys; start the run again.";
+const LET_GO: &str = "The runner was not allowed to go on for a while and no longer holds your keys; start the run again.";
+const CREDENTIAL_REFUSED: &str = "The server does not accept this runner's credential (TEAM_HUB_TOKEN): it is mistyped or was revoked, whoever made it no longer owns the organization, or the organization is suspended. The runner does no work until the server accepts it again. An owner of the organization can make a new one on the Runners page.";
+const NO_RUNNER_CREDENTIALS: &str = "This server does not know runner credentials (TEAM_HUB_TOKEN=thr_…): update the server first, or set TEAM_HUB_TOKEN to a person's API token. Trying again.";
+const NOT_FOR_A_PERSON: &str = "This is the credential of a shared runner (thr_…), which signs in no person. Connect with an API token of yours: create one in TeamHub under Settings → API tokens";
 
 /// How the core is opened. Tests and the command line replace the keychain and the helper.
 pub struct OpenOptions {
@@ -67,8 +75,13 @@ pub struct OpenOptions {
     pub stop_grace: Duration,
     /// How often the runner looks at the server when nothing wakes it.
     pub poll_every: Duration,
+    /// How long the live stream may bring nothing before it is taken for dead and opened again
+    /// (`STREAM_SILENCE`).
+    pub stream_silence: Duration,
     /// None: ask the operating system.
     pub sandbox: Option<SandboxState>,
+    /// The same for Claude Code's own sandbox; none: as `sandbox` when that is given, else tried.
+    pub claude_code_sandbox: Option<SandboxState>,
     /// Whether GitHub's `gh` command is used to open pull requests. None: when it is installed.
     pub github_cli: Option<bool>,
     /// Set for a runner nobody sits at (docs/cloud-runner.md); none: the desktop app.
@@ -84,6 +97,10 @@ pub struct OpenOptions {
     /// from its tray menu (an installed app). False: the helper comes from `TEAM_HUB_SIDECAR` or
     /// the source tree, and nothing brings a missing Codex helper (TEAM-117).
     pub fetches_agent_runtime: bool,
+    /// Why Claude Code cannot run when the core opens, though a helper is named for it: a cloud
+    /// runner is fetching it and says how that went (`Core::claude_code_here`,
+    /// `Core::claude_code_missing`). None: the helper runs as it is named.
+    pub claude_code_absent: Option<helpers::Absent>,
 }
 
 impl OpenOptions {
@@ -96,12 +113,15 @@ impl OpenOptions {
             sidecar_script: None,
             stop_grace: Duration::from_secs(5),
             poll_every: Duration::from_secs(5),
+            stream_silence: STREAM_SILENCE,
             sandbox: None,
+            claude_code_sandbox: None,
             github_cli: None,
             headless: None,
             clone_base: None,
             codex_cli: None,
             fetches_agent_runtime: false,
+            claude_code_absent: None,
         }
     }
 }
@@ -131,12 +151,32 @@ struct RunnerState {
     announced_claude: Option<bool>,
 }
 
+/// What the server says about a runner that signs in with a credential of its own
+/// (`TEAM_HUB_TOKEN=thr_…`, docs/runners.md). Asked for and never kept on disk, so a runner
+/// given another credential, or a person's token again, does not go by the wrong id.
+#[derive(Default)]
+struct Credential {
+    /// None until the server has said it: until then nothing is announced, claimed or told.
+    runner: Option<SignedRunner>,
+    /// When the server last answered; none: it is asked on the next round.
+    asked: Option<Instant>,
+    /// The server does not take the credential (any more). It is asked again all the same: an
+    /// organization that was suspended comes back.
+    refused: bool,
+    /// Why the runner cannot work with it, for the log.
+    trouble: Option<String>,
+}
+
 /// What a runner nobody sits at keeps beside the rest.
 struct HeadlessState {
+    /// None: it signs in with a person's API token.
+    credential: Option<Mutex<Credential>>,
     /// The team's runner: every run comes with its requester's keys, held here in memory
     /// for as long as the run lives and written nowhere.
     shared: bool,
     keys: Mutex<HashMap<i64, WorkKeys>>,
+    /// Who every commit here is by, when the runner's keeper set up git with somebody.
+    own_author: Option<CommitAuthor>,
     kinds: Vec<RunKind>,
     projects: Option<Vec<String>>,
     repos: Repos,
@@ -146,16 +186,31 @@ struct HeadlessState {
     changes_sent: Mutex<HashMap<i64, String>>,
     /// How approved pushes and pull requests went, where the server has not heard it yet.
     unreported: Mutex<Vec<(i64, Result<Value, String>)>>,
-    /// Threads the runner was working on when it last stopped. They are continued once the
-    /// server says their runs are still this runner's; until then the runs are told nothing.
+    /// Threads the runner was working on when it last stopped, or when it had to let go of its
+    /// runs. They are continued once the server says their runs are still this runner's; until
+    /// then the runs are told nothing.
     interrupted: Mutex<Vec<i64>>,
-    /// Whether runs this runner holds without a thread have been looked for since it started.
+    /// Whether runs this runner holds without a thread have been looked for since it started,
+    /// and since it had to let go of its runs.
     orphans_adopted: AtomicBool,
+    /// Whether it had to let go of its runs since it started (`let_go_of_runs`).
+    let_go: AtomicBool,
     /// Set when the runner is told to stop: from then on the server hears nothing about
     /// threads, so that stopping for a redeploy does not read as cancelling them.
     suspended: AtomicBool,
     /// The engines `RUNNER_ENGINES` names; none: every engine it can run.
     engines: Option<Vec<String>>,
+}
+
+impl HeadlessState {
+    /// Why a shared runner holds no keys for a run it was given.
+    fn lost_keys(&self) -> &'static str {
+        if self.let_go.load(Ordering::SeqCst) {
+            LET_GO
+        } else {
+            LOST_KEYS
+        }
+    }
 }
 
 /// The logic. Its methods block (network, git, disk); `Desktop` gives them a thread.
@@ -180,6 +235,7 @@ pub struct Core {
     events: broadcast::Sender<AppEvent>,
     runtime: OnceLock<Runtime>,
     sandbox: SandboxState,
+    claude_code_sandbox: SandboxState,
     github_cli: bool,
     seen_notification: AtomicI64,
     wake: Arc<Notify>,
@@ -290,10 +346,35 @@ impl Host for Bridge {
         core.model_key_of(thread).map_err(|error| error.to_string())
     }
 
+    fn commit_author(&self, thread: &Thread) -> Option<crate::runs::CommitAuthor> {
+        self.0.upgrade()?.commit_author_of(thread)
+    }
+
     fn refresh_clone(&self, thread: &Thread) -> Result<(), String> {
         let core = self.0.upgrade().ok_or("The app is closing")?;
 
         core.refresh_clone(thread).map_err(|error| error.to_string())
+    }
+
+    fn language(&self) -> Option<String> {
+        self.0.upgrade()?.settings().language
+    }
+}
+
+/// What a notification about a mention or an assignment says, in the Polish words of the web interface
+/// (`web/src/i18n/server.pl.ts`): the server writes it in English. A text of another form stays as it came.
+fn news_in_polish(notification: &Notification) -> String {
+    let text = &notification.text;
+    let Some(key) = &notification.issue_key else { return text.clone() };
+
+    if let Some(summary) = text.strip_prefix(&format!("{key} was assigned to you: ")) {
+        format!("Przypisano Ci {key}: {summary}")
+    } else if let Some(summary) = text.strip_prefix(&format!("You were mentioned in {key}: ")) {
+        format!("Wspomniano o Tobie w {key}: {summary}")
+    } else if let Some((author, comment)) = text.split_once(&format!(" mentioned you in {key}: ")) {
+        format!("{author} wspomina o Tobie w {key}: {comment}")
+    } else {
+        text.clone()
     }
 }
 
@@ -392,7 +473,16 @@ impl Core {
         self.settings.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
-    /// Saves what the person changed. The server address and the runner's id are not changed here.
+    /// Keeps the language the interface says it is in.
+    pub fn set_language(&self, language: &str) -> CoreResult<()> {
+        let mut settings = self.settings.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        settings.language = Some(language.to_string());
+
+        config::save_settings(&self.paths, &settings)
+    }
+
+    /// Saves what the person changed. The server address, the runner's id and the language are not changed here.
     /// A repositories folder set or changed is looked into at once.
     pub fn save_settings(&self, wanted: Settings) -> CoreResult<Settings> {
         let mut settings = self.settings.write().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -402,7 +492,13 @@ impl Core {
         } else {
             Self::repositories_folder_of(wanted.repositories_folder.as_deref())?
         };
-        let kept = Settings { server_url: settings.server_url.clone(), runner_id: settings.runner_id.clone(), repositories_folder, ..wanted };
+        let kept = Settings {
+            server_url: settings.server_url.clone(),
+            runner_id: settings.runner_id.clone(),
+            language: settings.language.clone(),
+            repositories_folder,
+            ..wanted
+        };
 
         if kept.max_running == 0 || kept.max_running > 16 {
             return Err(CoreError::not_possible("Between 1 and 16 threads can work at once"));
@@ -466,6 +562,8 @@ impl Core {
 
             session.online = online;
             session.error = match &result {
+                // Whether it is the credential that was refused is asked, and then said once.
+                Err(error) if online && self.doubt_credential(error) => None,
                 Err(error) if !online || error.is_unauthorized() => Some(error.to_string()),
                 _ => None,
             };
@@ -490,11 +588,12 @@ impl Core {
             online: session.online,
             user: session.user.clone(),
             server_version: session.version.clone(),
-            error: session.error.clone(),
+            error: self.credential().and_then(|credential| lock(credential).trouble.clone()).or_else(|| session.error.clone()),
             cache: if self.cache_key.persistent { CacheMode::Encrypted } else { CacheMode::MemoryOnly },
             sandbox: self.sandbox,
+            claude_code_sandbox: self.claude_code_sandbox,
             runner: RunnerStatus {
-                id: settings.runner_id.clone(),
+                id: self.runner_id().unwrap_or_default(),
                 name: settings.runner_name.clone(),
                 enabled: settings.runner_enabled,
                 runs_api: runner.runs_api,
@@ -526,6 +625,10 @@ impl Core {
 
         if token.expose().is_empty() {
             return Err(CoreError::not_possible("An API token is needed: create one in TeamHub under Settings → API tokens"));
+        }
+
+        if token.is_runner_credential() {
+            return Err(CoreError::not_possible(NOT_FOR_A_PERSON));
         }
 
         let client = HubClient::new(&url, token.clone());
@@ -943,6 +1046,14 @@ impl Core {
         let token = secrets::load_token(self.keychain.as_ref());
 
         match (url, token) {
+            (Some(url), Ok(Some(token))) if token.is_runner_credential() => {
+                if self.credential().is_some() {
+                    self.adopt_session(HubClient::new(&url, token), None);
+                    self.ask_who();
+                } else {
+                    self.session.write().unwrap_or_else(|poisoned| poisoned.into_inner()).error = Some(NOT_FOR_A_PERSON.to_string());
+                }
+            }
             (Some(url), Ok(Some(token))) => {
                 let client = HubClient::new(&url, token);
                 let boot = self.seen(client.bootstrap());
@@ -1767,6 +1878,14 @@ impl Core {
                 // The commit the branch is at now: what a person is shown, and all that an approval covers.
                 let commit = thread.worktree.as_deref().and_then(|worktree| git::head(Path::new(&thread.repo_path), Path::new(worktree)).ok());
 
+                // Said to the agent, which can still commit, and not to the person who would approve it for nothing.
+                if commit.as_deref().is_some_and(|commit| git::on_server(Path::new(&thread.repo_path), &branch, commit, thread.base_commit.as_deref().unwrap_or_default(), thread.base.as_deref())) {
+                    return Err(CoreError::not_possible(
+                        "There is nothing to push: every commit of this branch is on the server already. Commit your changes first; if that failed, say why in your summary.",
+                    ));
+                }
+
+
                 self.propose(thread, ProposalKind::Push, json!({ "branch": branch, "note": hub_core::text::truncate(note, 2000), "commit": commit }))
             }
             protocol::PROPOSE_PULL_REQUEST => {
@@ -1789,7 +1908,9 @@ impl Core {
                     .as_array()
                     .map(|paths| paths.iter().filter_map(|path| path.as_str().map(String::from)).collect())
                     .unwrap_or_default();
-                let made = git::commit(Path::new(&thread.repo_path), Path::new(&worktree), text_of(input, "message", 4000)?, &paths)?;
+                let author = self.commit_author_of(thread);
+                let made =
+                    git::commit(Path::new(&thread.repo_path), Path::new(&worktree), text_of(input, "message", 4000)?, &paths, author.as_ref())?;
                 let event = self.store.add_event(thread.id, EventKind::Status, &format!("Committed {made}"), &Value::Null, false)?;
 
                 self.emit(AppEvent::ThreadEvent { thread_id: thread.id, event });
@@ -2116,7 +2237,8 @@ impl Core {
         self.client().ok()?.issue(&thread.issue_key).ok()?.panels.get("github").cloned()
     }
 
-    /// The pull request of this thread's branch that the server already knows, if any.
+    /// The pull request of this thread's branch that the server already knows on GitHub, where the
+    /// app opens them, if any.
     fn known_pull_request(code: Option<&Value>, thread: &Thread) -> Option<String> {
         let branch = thread.branch.as_deref()?;
 
@@ -2124,7 +2246,7 @@ impl Core {
             .get("prs")?
             .as_array()?
             .iter()
-            .find(|pr| pr["headRef"].as_str() == Some(branch) && pr["state"].as_str() == Some("open"))
+            .find(|pr| pr["headRef"].as_str() == Some(branch) && pr["state"].as_str() == Some("open") && pr["host"].as_str() != Some("gitlab"))
             .and_then(|pr| pr["url"].as_str().map(String::from))
     }
 
@@ -2278,7 +2400,34 @@ impl Core {
     pub fn engine_announcement(&self) -> Option<crate::headless::Announcement> {
         let headless = self.headless.as_ref()?;
 
-        Some(crate::headless::announcement(&self.runtime().engines(), headless.shared, headless.engines.as_deref(), self.codex_note_text().as_deref()))
+        Some(self.announcement_of(headless))
+    }
+
+    fn announcement_of(&self, headless: &HeadlessState) -> crate::headless::Announcement {
+        let helpers = self.runtime().helpers();
+        let engines: Vec<String> = helpers.engines().into_iter().map(String::from).collect();
+        let notes = crate::headless::Notes { codex: self.codex_note_text(), claude_code: helpers.why_absent(crate::protocol::DEFAULT_ENGINE).map(String::from) };
+
+        crate::headless::announcement(&engines, headless.shared, headless.engines.as_deref(), &notes)
+    }
+
+    /// Claude Code is on this runner now (TEAM-222): `helper` runs its threads from here on, those
+    /// that waited for it first, and the server hears at once that it is offered. Call it inside
+    /// the Tokio runtime.
+    pub fn claude_code_here(&self, helper: Helper) {
+        self.claude_code_changed(self.runtime().helpers().with(crate::protocol::DEFAULT_ENGINE, helper));
+    }
+
+    /// Claude Code could not be fetched (TEAM-222): the threads that waited for it end with `why`.
+    /// Call it inside the Tokio runtime.
+    pub fn claude_code_missing(&self, why: &str) {
+        self.claude_code_changed(self.runtime().helpers().without(crate::protocol::DEFAULT_ENGINE, helpers::Absent { why: why.to_string(), coming: false }));
+    }
+
+    fn claude_code_changed(&self, helpers: helpers::Helpers) {
+        self.runtime().set_helpers(helpers);
+        self.runtime().kick();
+        self.announce_soon();
     }
 
     fn identity(&self) -> CoreResult<RunnerIdentity> {
@@ -2298,7 +2447,8 @@ impl Core {
             // only the default engine; the desktop app works with the person's own sign-ins and
             // announces the engines alone (each with its own provider).
             // `RUNNER_ENGINES` narrows that further (TEAM-40): `headless::announcement`.
-            let engines = crate::headless::announcement(&engines, headless.shared, headless.engines.as_deref(), self.codex_note_text().as_deref())
+            let engines = self
+                .announcement_of(headless)
                 .engines
                 .into_iter()
                 .map(|engine| match (headless.shared, engine.as_str()) {
@@ -2309,7 +2459,7 @@ impl Core {
                 .collect();
 
             return Ok(RunnerIdentity {
-                id: settings.runner_id,
+                id: self.runner_id()?,
                 name: settings.runner_name,
                 kinds: headless.kinds.clone(),
                 projects: headless.projects.clone(),
@@ -2405,10 +2555,12 @@ impl Core {
                 runner.runs_api = Some(false);
                 runner.error = Some("This server has no agent runs API; threads work locally and are not shown on the web.".to_string());
             }
-            // Only an administrator's token may run the team's runner. Asked again with the next heartbeat.
-            Err(CoreError::Api { status: 403, message, .. }) if self.headless.as_ref().is_some_and(|headless| headless.shared) => {
+            // Only the instance administrator's token may run a shared runner that takes agent runs;
+            // an owner's still takes test jobs. Asked again with the next heartbeat.
+            // One with a credential of its own is asked who it is instead (`seen`).
+            Err(CoreError::Api { status: 403, message, .. }) if self.credential().is_none() && self.headless.as_ref().is_some_and(|headless| headless.shared) => {
                 runner.error = Some(format!(
-                    "The server does not take this runner as a shared one: {message}. Give it an administrator's API token (TEAM_HUB_TOKEN), or set RUNNER_SHARED=0 and a model key of its own (ANTHROPIC_API_KEY). Trying again."
+                    "The server gives this shared runner no agent runs: {message}. For agent runs set RUNNER_SHARED=0 and a model key of its own (ANTHROPIC_API_KEY); a shared runner takes them only with the API token of the instance's administrator (TEAM_HUB_TOKEN), and with an organization owner's it takes test jobs alone. Trying again."
                 ));
             }
             Err(error) => runner.error = Some(error.to_string()),
@@ -2418,6 +2570,10 @@ impl Core {
     /// Takes queued runs from the server: first the ones this app created for its own
     /// threads, then delegated ones while a slot is free. Returns how many were taken.
     pub fn claim_runs(&self) -> usize {
+        if !self.takes_agent_runs() {
+            return 0;
+        }
+
         let Ok(client) = self.client() else { return 0 };
         let Ok(identity) = self.identity() else { return 0 };
         let settings = self.settings();
@@ -2603,8 +2759,14 @@ impl Core {
         };
         let thread = self.runtime().enqueue(&seed)?;
 
+        let titles = [
+            format!("{} was delegated to this {}", thread.issue_key, if self.headless.is_some() { "runner" } else { "computer" }),
+            // A headless runner has no interface to say a language, so it never says this one.
+            format!("{} zlecono temu komputerowi", thread.issue_key),
+        ];
+
         self.emit(AppEvent::Notify {
-            title: format!("{} was delegated to this {}", thread.issue_key, if self.headless.is_some() { "runner" } else { "computer" }),
+            title: config::in_language(self.settings().language.as_deref(), titles),
             body: thread.issue_summary.clone(),
             thread_id: Some(thread.id),
             issue_key: Some(thread.issue_key),
@@ -2675,7 +2837,7 @@ impl Core {
 
             match outcome {
                 Ok(_) => posted = true,
-                Err(error) if error.is_offline() => return false,
+                Err(error) if error.is_offline() || self.is_shut_out(&error) => return false,
                 // The server refused this one (the run is over, or it is not ours any more);
                 // sending it again would not change that.
                 Err(_) => {}
@@ -2711,7 +2873,7 @@ impl Core {
 
                 run.cancel_requested && !run.state.is_finished()
             }
-            Err(error) if error.is_offline() => false,
+            Err(error) if error.is_offline() || self.is_shut_out(&error) => false,
             Err(_) => {
                 let _ = self.store.set_run_sent(thread.id, &serde_json::to_value(&now).unwrap_or_default());
 
@@ -2794,11 +2956,13 @@ impl Core {
             return;
         }
 
+        let language = self.settings().language;
+
         for notification in notifications.iter().filter(|notification| notification.id > seen && notification.read_at.is_none()) {
             if matches!(notification.kind.as_str(), "mention" | "assigned") {
                 self.emit(AppEvent::Notify {
                     title: notification.issue_key.clone().unwrap_or_else(|| "TeamHub".to_string()),
-                    body: notification.text.clone(),
+                    body: config::in_language(language.as_deref(), [notification.text.clone(), news_in_polish(notification)]),
                     thread_id: None,
                     issue_key: notification.issue_key.clone(),
                 });
@@ -2816,6 +2980,14 @@ impl Core {
 
         let Ok(client) = self.client() else { return Vec::new() };
         let mut to_stop = Vec::new();
+
+        if full {
+            self.ask_who_when_due();
+        }
+
+        if !self.takes_agent_runs() {
+            return self.let_go_of_runs();
+        }
 
         if full {
             self.heartbeat(&client);
@@ -2874,6 +3046,162 @@ impl Core {
 
         self.data_changed(scope, key);
         self.wake.notify_one();
+    }
+}
+
+// ---------- a shared runner that signs in with a credential of its own: docs/runners.md ----------
+
+impl Core {
+    fn credential(&self) -> Option<&Mutex<Credential>> {
+        self.headless.as_ref()?.credential.as_ref()
+    }
+
+    /// Who the server last said this runner is; none for one that signs in with a person's token.
+    pub fn signed_runner(&self) -> Option<SignedRunner> {
+        self.credential().and_then(|credential| lock(credential).runner.clone())
+    }
+
+    /// The id this runner goes by at the server: the one its credential stands for, else the
+    /// installation's own.
+    fn runner_id(&self) -> CoreResult<String> {
+        match self.credential() {
+            Some(_) => self.signed_runner().map(|runner| runner.id).ok_or_else(|| CoreError::not_possible("The server has not said yet who this runner is")),
+            None => Ok(self.settings().runner_id),
+        }
+    }
+
+    /// Whether agent runs are this runner's work: with a credential only while the server takes
+    /// it and says it is for agent runs too.
+    fn takes_agent_runs(&self) -> bool {
+        self.credential().is_none_or(|credential| {
+            let credential = lock(credential);
+
+            !credential.refused && credential.runner.as_ref().is_some_and(|runner| runner.agent_runs)
+        })
+    }
+
+    /// Asks the server who this runner is, and notes what the answer changes.
+    fn ask_who(&self) {
+        let (Some(credential), Ok(client)) = (self.credential(), self.client()) else { return };
+        let answer = client.signed_runner();
+        let changed = {
+            let mut credential = lock(credential);
+            let before = (credential.runner.clone(), credential.refused, credential.trouble.clone());
+
+            match &answer {
+                Ok(runner) => {
+                    *credential = Credential { runner: Some(runner.clone()), asked: Some(Instant::now()), refused: false, trouble: None };
+                }
+                // What is known still holds, and the next round asks again.
+                Err(error) if error.is_offline() => {}
+                Err(error) => {
+                    credential.asked = Some(Instant::now());
+                    credential.refused = error.is_unauthorized();
+                    credential.trouble = Some(match error {
+                        error if error.is_unauthorized() => CREDENTIAL_REFUSED.to_string(),
+                        // One that has answered before is not older: something on the way says 404.
+                        error if error.is_not_found() && credential.runner.is_none() => NO_RUNNER_CREDENTIALS.to_string(),
+                        error => error.to_string(),
+                    });
+                }
+            }
+
+            before != (credential.runner.clone(), credential.refused, credential.trouble.clone())
+        };
+        let online = !answer.as_ref().is_err_and(CoreError::is_offline);
+        let _ = self.seen(answer);
+
+        // What the last heartbeat said, and how it went, is from before this answer.
+        if changed {
+            {
+                let mut runner = lock(&self.runner);
+
+                runner.last_beat = None;
+                runner.error = None;
+            }
+
+            self.emit(AppEvent::Connection { online });
+        }
+    }
+
+    /// `ask_who` at every heartbeat's distance, because what the credential may do is changed
+    /// while the runner works, and sooner when it is in doubt.
+    fn ask_who_when_due(&self) {
+        let due = |credential: &Mutex<Credential>| lock(credential).asked.is_none_or(|at| at.elapsed() >= HEARTBEAT_EVERY);
+
+        if self.credential().is_some_and(due) {
+            self.ask_who();
+        }
+    }
+
+    /// Notes that a call was refused, so that the next round asks who this runner is. Says whether
+    /// that is the way to find out: a person's token is not asked about.
+    fn doubt_credential(&self, error: &CoreError) -> bool {
+        let refused = error.is_unauthorized() || matches!(error, CoreError::Api { status: 403, .. });
+        let Some(credential) = self.credential().filter(|_| refused) else { return false };
+        let mut credential = lock(credential);
+
+        // One that is known to be refused is asked about at its own pace.
+        if !credential.refused {
+            credential.asked = None;
+        }
+
+        true
+    }
+
+    /// Whether a call about a run failed because the server takes no agent runs from this runner
+    /// now, asked right away, and not because of the run: it is told again if that changes.
+    fn is_shut_out(&self, error: &CoreError) -> bool {
+        self.doubt_credential(error) && {
+            self.ask_who();
+
+            !self.takes_agent_runs()
+        }
+    }
+
+    /// Whether the server refuses this runner's credential, asked right away: for work that was
+    /// just answered 401 and must not be finished if so.
+    pub(crate) fn credential_is_refused(&self) -> bool {
+        self.ask_who();
+        self.credential().is_some_and(|credential| lock(credential).refused)
+    }
+
+    /// Stops the threads that work for runs this runner may no longer carry out: its credential
+    /// was refused, or takes test jobs alone now. The server would take nothing more of theirs,
+    /// and the keys that came with them are forgotten. If the runner may go on before the server
+    /// gave the runs to another one, it ends them (`continue_interrupted`): the server would count
+    /// it as alive and wait for it. Nothing is stopped while the server has not said who this
+    /// runner is.
+    fn let_go_of_runs(&self) -> Vec<i64> {
+        let Some(headless) = &self.headless else { return Vec::new() };
+        let why = match headless.credential.as_ref().map(lock) {
+            Some(credential) if credential.refused => "The server does not accept this runner's credential any more: this thread is stopped.",
+            Some(credential) if credential.runner.is_some() => "This runner's credential takes no agent runs any more: this thread is stopped.",
+            _ => return Vec::new(),
+        };
+        let mut to_stop = Vec::new();
+
+        lock(&headless.keys).clear();
+        headless.let_go.store(true, Ordering::SeqCst);
+        headless.orphans_adopted.store(false, Ordering::SeqCst);
+
+        for thread in self.store.threads().unwrap_or_default() {
+            let active = matches!(thread.state, ThreadState::Queued | ThreadState::Running | ThreadState::Waiting);
+
+            if thread.run_id.is_none() || !active || self.holds_back(thread.id) {
+                continue;
+            }
+
+            lock(&headless.interrupted).push(thread.id);
+
+            if let Ok(event) = self.store.add_event(thread.id, EventKind::Error, why, &Value::Null, true) {
+                self.emit(AppEvent::ThreadEvent { thread_id: thread.id, event });
+            }
+
+            to_stop.push(thread.id);
+        }
+
+        to_stop
     }
 }
 
@@ -2936,9 +3264,17 @@ impl Core {
         }
     }
 
-    /// Whether this runner takes test jobs now. The desktop app can be told not to.
+    /// Whether this runner takes test jobs now. The desktop app can be told not to, and one with
+    /// a credential of its own takes none before the server has said who it is, or once it is refused.
     pub fn takes_test_jobs(&self) -> bool {
-        self.headless.is_some() || self.settings().test_jobs
+        match self.credential() {
+            Some(credential) => {
+                let credential = lock(credential);
+
+                credential.runner.is_some() && !credential.refused
+            }
+            None => self.headless.is_some() || self.settings().test_jobs,
+        }
     }
 
     /// How this runner announces itself when it asks for a test job: the same id and name
@@ -3101,7 +3437,7 @@ impl Core {
             )));
         };
         let keys = lock(&headless.keys);
-        let held = thread.run_id.and_then(|run_id| keys.get(&run_id)).ok_or_else(|| CoreError::not_possible(LOST_KEYS))?;
+        let held = thread.run_id.and_then(|run_id| keys.get(&run_id)).ok_or_else(|| CoreError::not_possible(headless.lost_keys()))?;
 
         held.run_key(&provider).map(Some).ok_or_else(|| {
             CoreError::not_possible(format!(
@@ -3122,7 +3458,7 @@ impl Core {
         let held = lock(&headless.keys).get(&run_id).cloned();
         let mut keys = match held {
             Some(keys) => keys,
-            None if headless.shared => return Err(CoreError::not_possible(LOST_KEYS)),
+            None if headless.shared => return Err(CoreError::not_possible(headless.lost_keys())),
             None => {
                 let renewed = self.seen(self.client()?.renew_git_token(run_id))?;
 
@@ -3151,6 +3487,25 @@ impl Core {
         }
 
         Ok(Some(keys.git()))
+    }
+
+    /// Who the commits of a thread are by on a headless runner, where git knows nobody (TEAM-225): who
+    /// the runner's keeper set up git with, or else the person who asked for the run, as the server
+    /// says, or else TeamHub. The desktop app leaves it to git: it is on the person's own computer.
+    fn commit_author_of(&self, thread: &Thread) -> Option<CommitAuthor> {
+        let headless = self.headless.as_ref()?;
+        let requester = || {
+            let run_id = thread.run_id?;
+
+            // A runner of somebody's own that restarted asks again, with the git token.
+            if !lock(&headless.keys).contains_key(&run_id) {
+                let _ = self.work_git_of(run_id);
+            }
+
+            lock(&headless.keys).get(&run_id)?.commit_author.clone().filter(CommitAuthor::is_usable)
+        };
+
+        Some(headless.own_author.clone().or_else(requester).unwrap_or_else(CommitAuthor::team_hub))
     }
 
     /// Forgets the keys of runs that are over: nothing of theirs is left to do here.
@@ -3247,11 +3602,12 @@ impl Core {
     fn report_outcome(&self, remote_id: i64, outcome: Result<Value, String>) {
         let Some(headless) = &self.headless else { return };
         let sent = self.client().and_then(|client| self.seen(client.report_proposal(remote_id, &outcome)));
+        let later = sent.is_err_and(|error| error.is_offline() || self.is_shut_out(&error));
         let mut unreported = lock(&headless.unreported);
 
         unreported.retain(|(id, _)| *id != remote_id);
 
-        if sent.is_err_and(|error| error.is_offline()) {
+        if later {
             unreported.push((remote_id, outcome));
         }
     }
@@ -3348,14 +3704,14 @@ impl Core {
         Ok(json!({ "url": url }))
     }
 
-    /// After a restart: threads that were working when the runner stopped go on where they
-    /// were, in the same session, when the server says their runs are still this runner's.
+    /// After a restart, and once a runner that had to let go of its runs may go on: threads that
+    /// were working then go on where they were, in the same session, when the server says their
+    /// runs are still this runner's.
     /// A run that went back to the queue or to another runner meanwhile is let go, and one
     /// that was cancelled is told so by the ordinary round. Runs this runner holds without
     /// a thread (it stopped while cloning for them) are taken up again.
     fn continue_interrupted(&self, client: &HubClient) {
-        let Some(headless) = &self.headless else { return };
-        let runner_id = self.settings().runner_id;
+        let (Some(headless), Ok(runner_id)) = (&self.headless, self.runner_id()) else { return };
         let waiting = lock(&headless.interrupted).clone();
         let settled = |thread_id: i64| lock(&headless.interrupted).retain(|id| *id != thread_id);
 
@@ -3373,10 +3729,10 @@ impl Core {
             match detail {
                 // The keys the run came with went with the process that held them.
                 Some(detail) if still_ours && !detail.run.cancel_requested && headless.shared => {
-                    let _ = self.store.add_event(thread_id, EventKind::Error, LOST_KEYS, &Value::Null, false);
+                    let _ = self.store.add_event(thread_id, EventKind::Error, headless.lost_keys(), &Value::Null, false);
                     let _ = self.store.move_thread(thread_id, &[ThreadState::Stopped], ThreadState::Failed);
 
-                    self.end_failed(client, detail.run.id, LOST_KEYS.to_string());
+                    self.end_failed(client, detail.run.id, headless.lost_keys().to_string());
                 }
                 Some(detail) if still_ours && !detail.run.cancel_requested => {
                     let _ = self.runtime().resume(thread_id, None, true);
@@ -3397,7 +3753,10 @@ impl Core {
             settled(thread_id);
         }
 
-        if !headless.orphans_adopted.load(Ordering::SeqCst) {
+        // On a runner of somebody's own such a run waits for Claude Code instead of going back.
+        let waits = !headless.shared && self.runtime().helpers().is_coming(None);
+
+        if !waits && !headless.orphans_adopted.load(Ordering::SeqCst) {
             let Ok(runs) = self.seen(client.runs(false, 100)) else { return };
 
             headless.orphans_adopted.store(true, Ordering::SeqCst);
@@ -3407,7 +3766,7 @@ impl Core {
 
                 match (known, headless.shared, client.run(run.id)) {
                     (true, _, _) | (_, _, Err(_)) => {}
-                    (false, true, Ok(_)) => self.end_failed(client, run.id, LOST_KEYS.to_string()),
+                    (false, true, Ok(_)) => self.end_failed(client, run.id, headless.lost_keys().to_string()),
                     (false, false, Ok(detail)) => {
                         if let Err(error) = self.adopt(client, &detail) {
                             self.refuse_run(client, run.id, &error);
@@ -3433,6 +3792,7 @@ fn url_encode(text: &str) -> String {
 pub struct Desktop {
     core: Arc<Core>,
     poll_every: Duration,
+    stream_silence: Duration,
     job_options: Arc<JobOptions>,
     jobs_stop: Arc<watch::Sender<bool>>,
 }
@@ -3460,6 +3820,9 @@ impl Desktop {
         // Where nobody is there to notice a shell that fails to start, the sandbox is tried, not assumed.
         let detect = if options.headless.is_some() { policy::sandbox_probe } else { policy::sandbox_state };
         let sandbox = options.sandbox.unwrap_or_else(detect);
+        // Tried on a computer too: Ubuntu's own rules refuse it on many, and the agent then works
+        // on with a shell in which every command fails (TEAM-228).
+        let claude_code_sandbox = options.claude_code_sandbox.or(options.sandbox).unwrap_or_else(policy::claude_code_sandbox_probe);
         // Variables that are not Unicode cannot name a helper; reading them must not fail.
         let variables: Vec<(String, String)> =
             std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))).collect();
@@ -3474,6 +3837,11 @@ impl Desktop {
         // looked for again when the agent runtime is placed (`Core::look_for_codex`).
         let codex = CodexProbe { cli: codex_cli, node_command: node_command.clone(), sidecar_script, sandboxed: sandbox == SandboxState::Available };
         let (helpers, codex_note) = codex.find(helpers);
+        // Only now: the Codex helper is found beside the script of the agent's.
+        let helpers = match options.claude_code_absent {
+            Some(absent) => helpers.without(crate::protocol::DEFAULT_ENGINE, absent),
+            None => helpers,
+        };
         // On the desktop app the person can sign in to Codex, and Codex then runs on that sign-in
         // too, through the same helper (TEAM-100). A runner nobody sits at never has a sign-in.
         // Where Codex cannot run, a sign-in kept from before can still be signed out of, and what
@@ -3502,6 +3870,7 @@ impl Desktop {
             worktrees_root: options.paths.worktrees.clone(),
             private_paths,
             sandbox,
+            claude_code_sandbox,
             allow_unsandboxed_shell: settings.allow_unsandboxed_shell,
             env: BTreeMap::new(),
             unattended,
@@ -3511,8 +3880,10 @@ impl Desktop {
         // An exploration the person asks for on their Codex sign-in explores on it (TEAM-134).
         let job_options = JobOptions { codex_sign_in: codex_sign_in.clone(), claude_login: claude_login.clone(), ..JobOptions::for_desktop(&options.paths, sandbox) };
         let headless = options.headless.map(|headless| HeadlessState {
+            credential: headless.credential.then(Mutex::default),
             shared: headless.shared,
             keys: Mutex::new(HashMap::new()),
+            own_author: headless.own_author,
             kinds: headless.kinds,
             projects: headless.projects,
             repos: Repos::new(headless.folders.repos, &headless.git_base),
@@ -3521,6 +3892,7 @@ impl Desktop {
             unreported: Mutex::new(Vec::new()),
             interrupted: Mutex::new(Vec::new()),
             orphans_adopted: AtomicBool::new(false),
+            let_go: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
             engines: headless.engines,
         });
@@ -3541,6 +3913,7 @@ impl Desktop {
             events: events.clone(),
             runtime: OnceLock::new(),
             sandbox,
+            claude_code_sandbox,
             // A headless runner opens pull requests through the server and never with `gh`.
             github_cli: !is_headless && options.github_cli.unwrap_or_else(Core::gh_installed),
             seen_notification: AtomicI64::new(-1),
@@ -3584,7 +3957,7 @@ impl Desktop {
 
         let (jobs_stop, _) = watch::channel(false);
 
-        Ok(Self { core, poll_every: options.poll_every, job_options: Arc::new(job_options), jobs_stop: Arc::new(jobs_stop) })
+        Ok(Self { core, poll_every: options.poll_every, stream_silence: options.stream_silence, job_options: Arc::new(job_options), jobs_stop: Arc::new(jobs_stop) })
     }
 
     /// What carries out test jobs on this computer (docs/runners.md): the executor of the
@@ -3694,13 +4067,20 @@ impl Desktop {
             }
         });
 
+        // The live stream is a person's: a runner with a credential of its own looks every
+        // `poll_every` instead.
+        if self.core.credential().is_some() {
+            return;
+        }
+
         let core = Arc::clone(&self.core);
+        let silence = self.stream_silence;
 
         std::thread::spawn(move || {
             let mut pause = Duration::from_secs(2);
 
             while !core.closing.load(Ordering::SeqCst) {
-                let outcome = core.client().and_then(|client| client.stream(&core.closing, |event| core.on_live(&event)));
+                let outcome = core.client().and_then(|client| client.stream(&core.closing, silence, |event| core.on_live(&event)));
 
                 // A stream that ended cleanly reconnects soon; a failing one backs off.
                 pause = if outcome.is_ok() { Duration::from_secs(2) } else { (pause * 2).min(Duration::from_secs(30)) };

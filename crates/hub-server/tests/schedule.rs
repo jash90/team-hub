@@ -882,7 +882,13 @@ async fn a_task_never_runs_as_somebody_who_is_gone() {
         failed["lastError"],
         "Ola Lis has been deactivated, and the task runs with their permissions; save the task again to run it as yourself"
     );
-    assert_eq!(scene.probe.names(), Vec::<String>::new(), "the module was not asked either time");
+
+    // The instance's administrator suspended her account (TEAM-181): the same once more.
+    scene.admin.patch(&format!("/api/users/{ola_id}"), json!({ "active": true })).await;
+    scene.admin.post("/api/admin/accounts/suspend", json!({ "email": "ola@example.com", "reason": "Spam" })).await;
+    assert_eq!(run(&mut scene, id).await, "failed");
+    assert!(task(&mut scene.admin, "SEC", id).await["lastError"].as_str().unwrap().starts_with("Ola Lis has been deactivated"));
+    assert_eq!(scene.probe.names(), Vec::<String>::new(), "the module was not asked any of the times");
 
     // Changing its name does not change whose it is; saving its settings does.
     let me = scene.admin.get("/api/bootstrap").await["user"]["id"].clone();
@@ -890,6 +896,26 @@ async fn a_task_never_runs_as_somebody_who_is_gone() {
     assert_eq!(scene.admin.patch(&format!("/api/tasks/{id}"), json!({ "config": { "say": "mine now" } })).await["runAs"], me);
     assert_eq!(run(&mut scene, id).await, "ok");
     assert_eq!(task(&mut scene.admin, "SEC", id).await["result"]["summary"], "mine now");
+}
+
+/// One last saved in a session an identity provider let in (TEAM-220) stops while the instance has single
+/// sign-on off, as that session does, until somebody saves it with their password.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_saved_through_single_sign_on_stops_while_that_is_off() {
+    let mut scene = scene().await;
+    let id = make(&mut scene.admin.clone(), "WEB", now_task("Let in", "morning")).await;
+    let (mut ola, ola_id) = scene.admin.member("Ola Lis", "ola@example.com").await;
+    scene.app.db.write(|tx| Ok(tx.execute("UPDATE scheduled_task SET run_as = ?1, confined = 1 WHERE id = ?2", [ola_id, id])?)).unwrap();
+
+    assert_eq!(run(&mut scene, id).await, "failed");
+    assert_eq!(
+        task(&mut ola, "WEB", id).await["lastError"],
+        "Ola Lis saved this task signed in through single sign-on, which is switched off now; save the task again to run it as yourself"
+    );
+    assert_eq!(scene.probe.names(), Vec::<String>::new(), "the module was not asked");
+
+    scene.admin.patch(&format!("/api/tasks/{id}"), json!({ "config": { "say": "mine now" } })).await;
+    assert_eq!(run(&mut scene, id).await, "ok");
 }
 
 /// A task acts with the role its person has in the project's organization (TEAM-62): an owner

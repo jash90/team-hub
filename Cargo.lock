@@ -1193,6 +1193,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "email-encoding"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a39e1f97267413d1585683852a5abb1dd99046e53ad175512f193565a1edc2b"
+dependencies = [
+ "base64",
+ "memchr",
+]
+
+[[package]]
+name = "email_address"
+version = "0.2.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ab6bbd053d3cdc62ba3de82aae11530a97bbd5b3a572fbdbcd0f0e545e3ff21"
+
+[[package]]
 name = "encoding_rs"
 version = "0.8.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1697,10 +1713,13 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "hub-core",
+ "jsonwebtoken",
+ "lettre",
  "rayon",
  "regex",
  "rusqlite",
  "rustix",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1710,6 +1729,8 @@ dependencies = [
  "ts-rs",
  "ureq",
  "url",
+ "webpki-root-certs",
+ "webpki-roots",
  "zip",
 ]
 
@@ -1729,26 +1750,35 @@ dependencies = [
 
 [[package]]
 name = "hub-desktop-core"
-version = "0.7.9"
+version = "0.8.0"
 dependencies = [
  "axum",
+ "base64",
  "chacha20poly1305",
  "chrono",
  "clap",
  "dirs",
  "getrandom 0.3.4",
+ "hex",
+ "hmac 0.12.1",
+ "http-body-util",
+ "hub-app",
  "hub-core",
+ "hub-server",
  "keyring",
  "libc",
  "rayon",
  "regex",
+ "ring",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror",
  "tokio",
  "tokio-stream",
+ "tower",
  "tracing",
  "ts-rs",
  "ureq",
@@ -1773,6 +1803,24 @@ dependencies = [
  "tracing-subscriber",
  "ts-rs",
  "ureq",
+]
+
+[[package]]
+name = "hub-mod-automation"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "http-body-util",
+ "hub-app",
+ "hub-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "ts-rs",
 ]
 
 [[package]]
@@ -1828,7 +1876,22 @@ dependencies = [
  "tracing",
  "ts-rs",
  "unicode-normalization",
+ "url",
  "zip",
+]
+
+[[package]]
+name = "hub-mod-fields"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "hub-app",
+ "hub-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "ts-rs",
 ]
 
 [[package]]
@@ -1854,6 +1917,28 @@ dependencies = [
  "tracing",
  "ts-rs",
  "ureq",
+]
+
+[[package]]
+name = "hub-mod-gitlab"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64",
+ "chrono",
+ "hmac 0.12.1",
+ "hub-app",
+ "hub-core",
+ "hub-mod-github",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tracing",
+ "ts-rs",
+ "ureq",
+ "url",
 ]
 
 [[package]]
@@ -1937,7 +2022,7 @@ dependencies = [
 
 [[package]]
 name = "hub-server"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "axum",
  "base64",
@@ -1949,9 +2034,12 @@ dependencies = [
  "hub-app",
  "hub-core",
  "hub-mod-agents",
+ "hub-mod-automation",
  "hub-mod-confluence",
  "hub-mod-e2e",
+ "hub-mod-fields",
  "hub-mod-github",
+ "hub-mod-gitlab",
  "hub-mod-jira",
  "hub-mod-reports",
  "hub-mod-timeline",
@@ -1959,6 +2047,7 @@ dependencies = [
  "rayon",
  "ring",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2313,6 +2402,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsonwebtoken"
+version = "12.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f347a975eb5fa8f5c4eadce6c1152c11c326cf32cf839fb64ff12d5cb8f4ce8b"
+dependencies = [
+ "base64",
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "hmac 0.13.0",
+ "js-sys",
+ "p256",
+ "p384",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "signature",
+ "zeroize",
+]
+
+[[package]]
 name = "keccak"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2344,6 +2454,29 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
+name = "lettre"
+version = "0.11.26"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35263186e88019728d6587ceb8f70b0ce8fd1b9eb53de5b0707fbf9aecff237e"
+dependencies = [
+ "base64",
+ "email-encoding",
+ "email_address",
+ "fastrand",
+ "httpdate",
+ "idna",
+ "mime",
+ "nom",
+ "percent-encoding",
+ "quoted_printable",
+ "rustls",
+ "socket2",
+ "tokio",
+ "url",
+ "webpki-roots",
+]
 
 [[package]]
 name = "libc"
@@ -3077,6 +3210,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "quoted_printable"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "478e0585659a122aa407eb7e3c0e1fa51b1d8a870038bd29f0cf4a8551eea972"
 
 [[package]]
 name = "r-efi"

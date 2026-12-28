@@ -85,3 +85,12 @@ test('a request to delete the organization says when it goes, and the undo has w
   assert.ok(!lines[0].includes('T10:00'), 'a date as people read it, not the stored one');
   assert.equal(auditSummary({ ...base, kind: 'org.deletion_cancelled', targetLabel: 'Acme' }), 'Kept the organization instead of deleting it: Acme');
 });
+
+test('a suspension says why, and by whom without an account', () => {
+  const entry = { ...base, actorId: null, actorName: null, actorLabel: 'instance', kind: 'org.suspended' as const, targetType: 'organization', targetLabel: 'Acme', detail: { reason: 'Spam' } };
+
+  assert.equal(auditSummary(entry), 'Suspended the organization: Acme');
+  assert.equal(auditActor(entry), 'The administrator of this instance');
+  assert.deepEqual(auditDetails(entry), ['Reason: Spam']);
+  assert.equal(auditSummary({ ...entry, kind: 'org.restored', detail: {} }), 'Restored the organization: Acme');
+});

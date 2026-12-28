@@ -9,6 +9,7 @@ use hub_app::services::issues::{
     add_attachment, add_comment, add_link, add_worklog, create_issue, delete_comment, delete_issue, delete_link, move_issue, update_comment,
     update_issue, MoveRequest,
 };
+use hub_app::services::account_deletion;
 use hub_app::services::projects::{add_component, update_component, ComponentInput};
 use hub_app::services::sprints::{complete_sprint, create_sprint, start_sprint, update_sprint, SprintInput};
 use hub_app::services::versions::{create_version, delete_version, update_version, VersionInput};
@@ -228,6 +229,12 @@ async fn somebody_taken_out_of_the_organization_is_not_looked_up_in_jira_but_kee
     assert_ne!(there(&setup, "WEB-7", |issue| issue.assignee.clone()).as_deref(), Some("acc-nina"));
     assert_eq!(problems(app), ["assignee: Nina New has no account in Jira that is known here"]);
     assert_eq!(count(app, &format!("SELECT count(*) FROM jira_user WHERE user_id = {nina}")), 0, "nothing learnt of her");
+
+    // Her account deleted (TEAM-184), what is said of the issue does not name her any more, nor after the next round.
+    account_deletion::delete_for(app, "nina@example.com", &[]).expect("she has no password, so the administrator deletes it");
+    assert_eq!(problems(app), ["assignee: Deleted account has no account in Jira that is known here"]);
+    round(app, false).await;
+    assert_eq!(problems(app), ["assignee: Deleted account has no account in Jira that is known here"]);
 
     edit(&setup, "WEB-7", &IssuePatch { assignee_id: Some(Some(marek)), ..Default::default() });
     out(marek);

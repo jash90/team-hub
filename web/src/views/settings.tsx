@@ -5,19 +5,28 @@ import type { ApiToken } from '../bindings/ApiToken.ts';
 import type { ModuleInfo } from '../bindings/ModuleInfo.ts';
 import type { PersonalKeyState } from '../bindings/PersonalKeyState.ts';
 import type { ReceivedInvitation } from '../bindings/ReceivedInvitation.ts';
-import { Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
+import type { Runner } from '../bindings/Runner.ts';
+import { DeleteAccountCard } from '../components/delete-account.tsx';
+import { LegalLinks } from '../components/legal.tsx';
+import { ServerVersion } from '../components/server-version.tsx';
+import { AskButton, Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
+import { changeSession } from '../drafts.ts';
 import { currentLanguage, formatDate, setLanguage, t, timeAgo } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
 import { useModules } from '../modules.ts';
 import { navigate } from '../router.tsx';
+import { sharesAgentRuns } from '../runner-guide.ts';
 import { useRemote, useSession } from '../session.tsx';
 import { ConnectedAppsCard } from './settings-apps.tsx';
 import { AtlassianSettings } from './settings-atlassian.tsx';
 import { AuditLog } from './settings-audit.tsx';
 import { MailCard } from './settings-mail.tsx';
+import { FoundForOthersCard, FoundOwnCard } from './settings-founding.tsx';
 import { NotificationsCard } from './settings-notifications.tsx';
 import { JoinAnotherCard } from './settings-joining.tsx';
 import { OrganizationSettings } from './settings-organization.tsx';
+import { InstanceAccountsCard, InstanceOrganizationsTab } from './settings-instance.tsx';
+import { MessagesCard } from './settings-messages.tsx';
 import { LimitsSettings } from './settings-limits.tsx';
 import { InstanceStorageTab } from './settings-storage.tsx';
 
@@ -39,6 +48,7 @@ export function SettingsView({ tab }: { tab?: string }) {
     ...(owner || operator ? [{ id: 'audit', label: t('Audit log') }] : []),
     ...(operator
       ? [
+          { id: 'organizations', label: t('Organizations') },
           { id: 'mail', label: t('E-mail') },
           { id: 'modules', label: t('Modules') },
           { id: 'storage', label: t('Storage') },
@@ -75,6 +85,14 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'keys' && <Keys />}
         {active === 'organization' && <OrganizationSettings />}
         {active === 'audit' && (owner || operator) && <AuditLog />}
+        {active === 'organizations' && operator && (
+          <>
+            <InstanceOrganizationsTab />
+            <FoundForOthersCard />
+            <InstanceAccountsCard />
+            <MessagesCard />
+          </>
+        )}
         {active === 'mail' && operator && <MailCard />}
         {active === 'modules' && operator && <Modules />}
         {active === 'storage' && operator && <InstanceStorageTab />}
@@ -82,12 +100,14 @@ export function SettingsView({ tab }: { tab?: string }) {
         {active === 'atlassian' && (owner || operator) && <AtlassianSettings />}
         {moduleTabs.find((entry) => entry.id === active)?.render()}
       </div>
+      <LegalLinks />
+      <ServerVersion />
     </div>
   );
 }
 
 function Profile() {
-  const { user, refresh } = useSession();
+  const { boot, user, refresh } = useSession();
   const modules = useModules();
   const [form, setForm] = useState({ name: user.name, email: user.email });
   const [password, setPassword] = useState('');
@@ -167,6 +187,8 @@ function Profile() {
         />
       </SettingsCard>
       <JoinAnotherCard />
+      {/* The administrator founds one on the Organizations tab, for others too. */}
+      {boot.newOrgQuotaBytes !== undefined && user.role !== 'admin' && <FoundOwnCard />}
       <SettingsCard
         title={t('Leave the organization')}
         lead={t('You stop being one of its people: its projects, tokens and runners are no longer yours. Your account stays, and the issues you worked on keep your name. Without another organization you cannot sign in until one takes you in.')}
@@ -178,10 +200,11 @@ function Profile() {
             onClick={() => {
               if (window.confirm(t('Leave this organization?'))) {
                 void run(async () => {
-                  await api.post('/api/org/leave', {});
-                  // The session now acts in another organization, or has ended: the whole page,
-                  // its live stream too, starts again there.
-                  window.location.assign('/');
+                  if (await changeSession(() => api.post('/api/org/leave', {}))) {
+                    // The session now acts in another organization, or has ended: the whole page,
+                    // its live stream too, starts again there.
+                    window.location.assign('/');
+                  }
                 });
               }
             }}
@@ -190,6 +213,7 @@ function Profile() {
           </Button>
         </div>
       </SettingsCard>
+      <DeleteAccountCard />
     </>
   );
 }
@@ -223,9 +247,10 @@ function ReceivedInvitations() {
                   disabled={busy}
                   onClick={() =>
                     void run(async () => {
-                      await api.post(`/api/me/invitations/${invitation.orgId}/accept`, {});
-                      // This browser acts in the organization it joined from now on.
-                      window.location.assign('/');
+                      if (await changeSession(() => api.post(`/api/me/invitations/${invitation.orgId}/accept`, {}))) {
+                        // This browser acts in the organization it joined from now on.
+                        window.location.assign('/');
+                      }
                     })
                   }
                 >
@@ -259,6 +284,7 @@ function ReceivedInvitations() {
  */
 function Keys() {
   const keys = useRemote(() => api.get<PersonalKeyState[]>('/api/me/keys'), []);
+  const runners = useRemote(() => api.get<Runner[]>('/api/runners'), []);
 
   return (
     <SettingsCard
@@ -267,6 +293,9 @@ function Keys() {
     >
       {keys.error && <p className="muted">{keys.error}</p>}
       {keys.data?.length === 0 && <p className="muted">{t('No module that is switched on uses personal keys.')}</p>}
+      {runners.data && !runners.data.some((runner) => runner.online && sharesAgentRuns(runner)) && (
+        <p className="note">{t('No shared runner takes agent runs in this organization now, so nothing here uses these keys. They belong to your account: a shared runner in another organization of yours may still use them.')}</p>
+      )}
       {keys.data?.map((key) => (
         <KeyRow key={key.name} state={key} onChanged={() => void keys.reload()} />
       ))}
@@ -316,9 +345,23 @@ function KeyRow({ state, onChanged }: { state: PersonalKeyState; onChanged: () =
           {state.set ? t('Replace') : t('Save')}
         </Button>
         {state.set && (
-          <Button variant="ghost" icon="trash" disabled={busy} onClick={() => void run(() => api.del(path), t('Key removed')).then(onChanged)}>
+          <AskButton
+            variant="ghost"
+            icon="trash"
+            disabled={busy}
+            question={{
+              title: t('Remove the key “{name}”?', { name: translateServer(state.label) }),
+              body: t('Shared runners can no longer do your agent runs with it. You can paste a new one at any time.'),
+              confirm: t('Remove'),
+            }}
+            onConfirm={async () => {
+              await api.del(path);
+              toast(t('Key removed'));
+              onChanged();
+            }}
+          >
             {t('Remove')}
-          </Button>
+          </AskButton>
         )}
       </form>
     </div>
@@ -348,7 +391,18 @@ function Tokens() {
                 {token.lastUsedAt ? ` · ${t('last used {when}', { when: timeAgo(token.lastUsedAt) })}` : ` · ${t('never used')}`}
               </td>
               <td className="cell-actions">
-                <Button size="sm" variant="ghost" icon="trash" aria-label={t('Revoke')} onClick={() => void attempt(() => api.del(`/api/me/tokens/${token.id}`), t('Token revoked')).then(() => tokens.reload())} />
+                <AskButton
+                  size="sm"
+                  variant="ghost"
+                  icon="trash"
+                  aria-label={t('Revoke')}
+                  question={{ title: t('Revoke the token “{name}”?', { name: token.name }), body: t('Whatever uses it loses access at once. This cannot be undone.'), confirm: t('Revoke') }}
+                  onConfirm={async () => {
+                    await api.del(`/api/me/tokens/${token.id}`);
+                    toast(t('Token revoked'));
+                    void tokens.reload();
+                  }}
+                />
               </td>
             </tr>
           ))}
@@ -416,7 +470,7 @@ function Modules() {
         {boot.modules.map((module) => (
           <div key={module.id} className="module-row">
             <div>
-              <strong>{translateServer(module.name)}</strong> <span className="muted">v{module.version}</span>
+              <strong>{translateServer(module.name)}</strong>
               {module.dependsOn.length > 0 && (
                 <span className="muted">
                   {' '}

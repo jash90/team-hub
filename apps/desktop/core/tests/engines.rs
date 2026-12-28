@@ -8,9 +8,10 @@ mod support;
 use std::collections::BTreeMap;
 
 use hub_desktop_core::helpers::Helper;
-use hub_desktop_core::model::{EventKind, ThreadState};
+use hub_desktop_core::model::{EventKind, SandboxState, ThreadState};
+use hub_desktop_core::OpenOptions;
 use serde_json::json;
-use support::{fake_agent, open_with, repo, Bench, FakeHub, TempDir};
+use support::{fake_agent, git, open_with, repo, Bench, FakeHub, TempDir};
 
 /// An engine no shell names a helper for (`TEAM_HUB_SIDECAR_<ENGINE>`): the runner reads the
 /// whole environment, and a developer may well have `TEAM_HUB_SIDECAR_CODEX` set.
@@ -23,11 +24,22 @@ fn fake_as(engine: &str) -> (String, Vec<String>) {
 
 /// A runner whose default helper and engine helpers are the ones given, connected and mapped.
 async fn runner(label: &str, default: (String, Vec<String>), engines: &[(&str, (String, Vec<String>))]) -> (Bench, FakeHub, support::Repo) {
+    runner_with(label, default, engines, |_| {}).await
+}
+
+/// `runner`, with something of the options changed first.
+async fn runner_with(
+    label: &str,
+    default: (String, Vec<String>),
+    engines: &[(&str, (String, Vec<String>))],
+    change: impl FnOnce(&mut OpenOptions),
+) -> (Bench, FakeHub, support::Repo) {
     let hub = FakeHub::start().await;
     let engines: BTreeMap<String, Helper> = engines.iter().map(|(engine, helper)| (engine.to_string(), Helper::from(helper.clone()))).collect();
     let bench = open_with(TempDir::new(label), move |options| {
         options.helper = Some(default);
         options.engine_helpers = engines;
+        change(options);
     });
     let repo = repo(label);
 
@@ -257,4 +269,53 @@ async fn a_finished_thread_of_the_default_engine_told_more_names_no_engine_on_it
 
     assert_eq!(created.len(), 1, "{created:?}");
     assert!(created[0].get("engine").is_none() && created[0].get("provider").is_none(), "{}", created[0]);
+}
+
+/// TEAM-228: Ubuntu 24.04 lets bubblewrap make its namespaces and Claude Code's sandbox none within
+/// them. Claude Code then works without a shell and commits through the runner; Codex, which needs
+/// only the first, keeps its confined shell.
+#[tokio::test(flavor = "multi_thread")]
+async fn where_only_claude_codes_sandbox_does_not_start_its_threads_commit_through_the_runner_and_codex_keeps_its_shell() {
+    let refused = |options: &mut OpenOptions| {
+        options.sandbox = Some(SandboxState::Available);
+        options.claude_code_sandbox = Some(SandboxState::Unavailable);
+    };
+    let (bench, hub, repo) = runner_with("engine-sandbox", fake_as("default"), &[("codex", fake_as("codex"))], refused).await;
+
+    for (setting, value) in [("commit.gpgsign", "false"), ("user.name", "Ada"), ("user.email", "ada@example.invalid")] {
+        git(&repo.clone, &["config", setting, value]);
+    }
+
+    let line = |lines: Vec<String>, start: &str| lines.into_iter().find(|line| line.starts_with(start)).unwrap_or_default();
+
+    for engine in [None, Some("claude-code")] {
+        let id = thread_of(&bench, delegate(&hub, "[fake:permissions]", engine)).await;
+
+        bench.until_state(id, ThreadState::Done).await;
+        assert!(!line(said(&bench, id).await, "Allowed: ").contains("Bash"), "{engine:?}");
+        assert_eq!(line(said(&bench, id).await, "Closed to the shell: "), "Closed to the shell: no sandbox");
+
+        let events = bench.desktop.run(move |core| core.thread(id)).await.unwrap().events;
+        let why = "Claude Code's sandbox does not start on this system, so this thread works without a shell.";
+
+        assert!(events.iter().any(|event| event.kind == EventKind::Status && event.text == why), "{events:?}");
+    }
+
+    let committing = thread_of(&bench, delegate(&hub, "[fake:no-shell]", None)).await;
+
+    bench.until_state(committing, ThreadState::Done).await;
+
+    let committed = line(said(&bench, committing).await, "commit_changes offered: ");
+
+    assert!(committed.starts_with("commit_changes offered: true; answer: Committed"), "{committed}");
+
+    let codex = thread_of(&bench, delegate(&hub, "[fake:permissions]", Some("codex"))).await;
+
+    bench.until_state(codex, ThreadState::Done).await;
+    assert!(line(said(&bench, codex).await, "Allowed: ").ends_with(" | Bash"));
+    assert_ne!(line(said(&bench, codex).await, "Closed to the shell: "), "Closed to the shell: no sandbox");
+
+    let status = bench.desktop.core().status();
+
+    assert_eq!((status.sandbox, status.claude_code_sandbox), (SandboxState::Available, SandboxState::Unavailable));
 }

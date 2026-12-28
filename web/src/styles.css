@@ -93,6 +93,12 @@ body,
   height: 100%;
 }
 
+/* An iPhone held sideways would otherwise enlarge the text of wide blocks, and only of those. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 body {
   margin: 0;
   background: var(--bg);
@@ -354,6 +360,79 @@ textarea.input {
 .settings-subhead {
   margin: 20px 0 8px;
   font-size: 14px;
+}
+
+/* A mail as it goes out: its own colors, which are for a white page, in the dark theme too. */
+.mail-preview {
+  display: block;
+  width: 100%;
+  height: 320px;
+  margin-top: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: #fff;
+}
+
+.message-content {
+  min-width: 0;
+  outline: none;
+}
+
+/* On a phone, upright or on its side, the dialog is as tall as the screen lets it and the two letters
+   share its room, so that a letter scrolls in its frame and nothing scrolls around it. */
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  .dialog:has(.letters) {
+    height: 100dvh;
+  }
+
+  .dialog:has(.letters) :is(.dialog-body, .message-content) {
+    display: flex;
+    flex: 1;
+  }
+
+  .letters {
+    display: grid;
+    flex: 1;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+    grid-template-rows: auto;
+    grid-auto-rows: 1fr;
+  }
+
+  .letters > p {
+    grid-column: 1 / -1;
+  }
+
+  /* The language and the subject on one line leave the frame the rest. */
+  .letters > section {
+    display: grid;
+    grid-template: auto minmax(120px, 1fr) / auto minmax(0, 1fr);
+    gap: 6px 8px;
+    align-items: baseline;
+  }
+
+  .letters .settings-subhead {
+    margin: 0;
+  }
+
+  .letters strong {
+    overflow-wrap: anywhere;
+  }
+
+  /* As tall as its row and never what makes the row taller: a frame is 150 px high on its own. */
+  .letters .mail-preview {
+    grid-column: 1 / -1;
+    height: 0;
+    min-height: 100%;
+    margin: 0;
+  }
+}
+
+.without-mail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 0;
+  padding-left: 18px;
 }
 
 .notification-row {
@@ -801,6 +880,19 @@ a.issue-key:hover {
   color: var(--red);
 }
 
+/* Whom to ask for more room; what the projects take comes right under it. */
+.storage-contact {
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+
+/* The copies of the database (TEAM-180), apart from the disk they are on. */
+.storage-copies {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .storage-table .inline-form {
   margin-top: 0;
 }
@@ -808,6 +900,12 @@ a.issue-key:hover {
 .storage-table .inline-form > .input {
   flex-grow: 0;
   width: 96px;
+}
+
+/* The organization's name opens its projects together with the arrow, and still reads as a name. */
+.storage-name {
+  color: var(--ink);
+  font-size: 14px;
 }
 
 /* Work under way with nothing to sketch (components/ui/feedback.tsx, `Working`): a pulsing dot
@@ -1032,6 +1130,11 @@ a.issue-key:hover {
   color: var(--muted);
 }
 
+/* Centred, and no wider than their box. */
+.empty > * {
+  max-width: 100%;
+}
+
 .empty-text {
   max-width: 46ch;
   margin: 0 auto;
@@ -1101,6 +1204,18 @@ a.issue-key:hover {
   overflow-wrap: anywhere;
 }
 
+/* A note with links of its own: they stand in a line under its words, and a form they open under them. */
+.note:has(> .link-button) {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.note:has(> .link-button) > :is(p, .form) {
+  flex: 1 0 100%;
+  min-width: 0;
+  margin: 0;
+}
+
 .tabs {
   display: flex;
   gap: 2px;
@@ -1124,7 +1239,7 @@ a.issue-key:hover {
   cursor: pointer;
 }
 
-.tab:hover {
+.tab:hover:not(.tab-active) {
   color: var(--ink);
 }
 
@@ -1225,9 +1340,9 @@ a.issue-key:hover {
 
 .dialog-head {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 14px 18px 0;
 }
 
@@ -1235,6 +1350,10 @@ a.issue-key:hover {
   min-width: 0;
   font-size: 17px;
   overflow-wrap: break-word;
+}
+
+.dialog-head > .button {
+  flex: none;
 }
 
 .dialog-body {
@@ -1270,7 +1389,7 @@ a.issue-key:hover {
   margin: 0;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .bulk-form {
     grid-template-columns: 1fr;
   }
@@ -1524,6 +1643,11 @@ td > .picker-field {
   font-weight: 600;
 }
 
+/* The end of a path names the project, so a long one takes more lines instead of losing it. */
+.suggest-option .repo-path {
+  white-space: normal;
+}
+
 .inline-edit {
   display: block;
   width: 100%;
@@ -1546,6 +1670,7 @@ td > .picker-field {
   margin-left: -6px;
 }
 
+/* Only the notices themselves take taps: the space around them, also when there are none, lies over the page. */
 .toaster {
   position: fixed;
   right: 16px;
@@ -1554,6 +1679,41 @@ td > .picker-field {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+}
+
+/* What stays until it is closed (TEAM-195) is above what passes. */
+.toaster-standing,
+.toaster-passing {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+/* With an issue open at the side it moves across, away from the comment being written there and its
+   buttons; the backdrop covers the navigation under it. */
+@media (min-width: 1024px), (min-width: 761px) and (min-height: 501px) {
+  body:has(.drawer) .toaster-standing {
+    position: fixed;
+    bottom: 16px;
+    left: 16px;
+    align-items: flex-start;
+  }
+}
+
+.toast-close {
+  display: flex;
+  flex: none;
+  padding: 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
 }
 
 .toast {
@@ -1566,6 +1726,11 @@ td > .picker-field {
   background: var(--ink);
   color: var(--bg);
   box-shadow: var(--shadow);
+}
+
+/* A name without a space must not push the buttons out. */
+.toast > span {
+  overflow-wrap: anywhere;
 }
 
 .toast-error {
@@ -1624,13 +1789,16 @@ td > .picker-field {
   padding-left: 22px;
 }
 
-.markdown li > input[type='checkbox'] {
+.markdown li > input[type='checkbox'],
+.markdown li > p:first-child > input[type='checkbox'] {
+  margin-left: -23px;
   margin-right: 6px;
 }
 
+/* Room for the boxes, so that an item's next line starts under its words. */
 .markdown .contains-task-list {
   list-style: none;
-  padding-left: 4px;
+  padding-left: 31px;
 }
 
 .markdown code {
@@ -1682,10 +1850,12 @@ td > .picker-field {
   overflow-x: auto;
 }
 
+/* Cells keep their words whole; a table wider than its place scrolls sideways. */
 .markdown th,
 .markdown td {
   padding: 5px 10px;
   border: 1px solid var(--line);
+  overflow-wrap: break-word;
   text-align: left;
 }
 
@@ -1954,7 +2124,8 @@ td > .picker-field {
 
 .quick-icon {
   position: absolute;
-  top: 8px;
+  top: 50%;
+  transform: translateY(-50%);
   left: 10px;
   color: var(--muted);
 }
@@ -2126,7 +2297,8 @@ td > .picker-field {
 
 .filter-search .icon {
   position: absolute;
-  top: 8px;
+  top: 50%;
+  transform: translateY(-50%);
   left: 9px;
   color: var(--muted);
 }
@@ -2260,11 +2432,24 @@ td > .picker-field {
   color: #fff;
 }
 
+/* The lane's name stays in view while the columns are swiped. */
 .lane-head {
+  position: sticky;
+  left: 0;
   display: flex;
   align-items: center;
+  justify-self: start;
   gap: 8px;
+  max-width: calc(100vw - 24px);
   padding: 12px 4px 6px;
+}
+
+.lane-head > strong {
+  min-width: 0;
+}
+
+.lane-head > span:last-child {
+  flex: none;
 }
 
 .column {
@@ -2521,7 +2706,7 @@ td > .picker-field {
   margin: 0;
 }
 
-.backlog-row .backlog-check + .issue-line {
+.backlog-row > .check-target + .issue-line {
   padding-left: 10px;
 }
 
@@ -2636,6 +2821,11 @@ td > .picker-field {
   flex-direction: column;
   gap: 22px;
   min-width: 0;
+}
+
+/* The modules' panels stand in the column themselves; on a phone the group goes after the comments. */
+.issue-panels {
+  display: contents;
 }
 
 .issue-title {
@@ -2802,6 +2992,12 @@ td > .picker-field {
   .attachment-delete {
     opacity: 1;
   }
+}
+
+/* The page behind the preview stays where it is. Not with a style on the body: together with the
+   lock under a phone's dialogs it would send the page to its top. */
+html:has(.lightbox) {
+  overflow: hidden;
 }
 
 /* The preview: dark in both themes, the way image viewers are. */
@@ -3208,6 +3404,15 @@ td > .picker-field {
   width: 34px;
 }
 
+/* On a phone the label makes the box's target larger, and the one over the list says what it does. */
+.check-target {
+  display: contents;
+}
+
+.check-all {
+  display: none;
+}
+
 .cell-key,
 .cell-date,
 .cell-narrow {
@@ -3304,14 +3509,22 @@ td > .picker-field {
 /* A person's role, state and buttons go under the name when the card is too narrow for one line,
    whatever the window's width (the card is narrower beside the sidebar). */
 @container settings-card (max-width: 600px) {
+  /* The cells no longer stand in columns for a head to name. */
+  .people-table thead {
+    display: none;
+  }
+
   .people-table tr {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    column-gap: 16px;
     border-bottom: 1px solid var(--line);
   }
 
+  /* In line with the card's text above. */
   .people-table tr > td {
+    padding-inline: 0;
     border: 0;
   }
 
@@ -3496,6 +3709,15 @@ td > .picker-field {
   border-bottom: 0;
 }
 
+.show-all {
+  width: 100%;
+  border-radius: 0;
+}
+
+.feed > .show-all {
+  border-top: 1px solid var(--line);
+}
+
 .feed-text {
   flex: 1;
   min-width: 0;
@@ -3565,6 +3787,8 @@ td > .picker-field {
 }
 
 .release-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 16px;
 }
 
@@ -3577,6 +3801,47 @@ td > .picker-field {
 
 .release-issues {
   border-top: 1px solid var(--line);
+}
+
+/* Phones: a version's name, state and date in the first line, then its description, then progress and buttons. */
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  .releases-view .view-head-side > .button-primary {
+    order: -1;
+  }
+
+  .release > .release-head > .fold {
+    min-height: 44px;
+    margin: -8px 0;
+    text-align: left;
+  }
+
+  .release > .release-head > :is(.release-description, .release-progress, .button-sm) {
+    order: 1;
+  }
+
+  /* Empty too, it is the break between the lines. */
+  .release > .release-head > .release-description {
+    flex: 1 0 100%;
+    white-space: normal;
+  }
+
+  .release > .release-head > .release-progress {
+    flex: 1;
+  }
+
+  .release > .release-head .progress {
+    flex: 1;
+    width: auto;
+    min-width: 40px;
+  }
+
+  .release > .release-head > .filter-spacer {
+    display: none;
+  }
+
+  .release > .release-head > .button-icon {
+    margin: -8px -10px -8px auto;
+  }
 }
 
 /* One line per epic: the summary takes the free width (so most of the row opens it) and gives
@@ -3619,9 +3884,48 @@ td > .picker-field {
   background: var(--line);
 }
 
+/* The name on up to two lines beside the arrow; the status and the progress under it. */
 @media (max-width: 640px) {
   .epic-row > .release-head {
     flex-wrap: wrap;
+    row-gap: 2px;
+    padding: 8px 12px;
+  }
+
+  .epic-row > .release-head > .epic-row-summary {
+    flex: 1 1 0;
+    min-width: 50%;
+  }
+
+  .epic-row-summary strong {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+  }
+
+  .epic-row > .release-head::after {
+    content: '';
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .epic-row > .release-head > .epic-row-summary ~ * {
+    order: 2;
+  }
+
+  .epic-row > .release-head > .epic-row-summary + * {
+    margin-left: 34px;
+  }
+
+  .epic-row > .release-head > .release-progress {
+    flex: 1 1 70px;
+  }
+
+  .epic-row .release-progress .progress {
+    flex: 1;
+    width: auto;
+    max-width: 120px;
   }
 }
 
@@ -3916,6 +4220,16 @@ td > .picker-field {
   overflow-x: auto;
 }
 
+/* The name of a field in a cell, shown where the table has no columns left to say it (below). */
+.field-name {
+  display: none;
+}
+
+td .inline-field > .input {
+  flex: none;
+  width: 96px;
+}
+
 /* On a phone-sized card the cells keep less room on their sides, so a short table still fits, and a
    field with its button stack: the field, then the button, both as wide as the card. */
 @container settings-card (max-width: 420px) {
@@ -3928,6 +4242,137 @@ td > .picker-field {
   .inline-form:not(.table .inline-form) > :is(.input, .suggest-input, .button, code) {
     flex: 1 1 100%;
     max-width: none;
+  }
+
+  .inline-form:not(.table .inline-form) > .picker {
+    flex: 1 1 auto;
+    max-width: none;
+  }
+
+  /* A button beside a named field stands at the field's own line, under the name. */
+  .inline-form:not(.table .inline-form) > .field ~ .button {
+    flex: none;
+    align-self: flex-start;
+    margin-top: 20px;
+  }
+
+  .settings-card .key-row {
+    padding-inline: 0;
+  }
+
+  /* A row with values in columns becomes a block: its name on top, then each value beside the name of
+     its column, which the cell carries in `data-label`. */
+  .settings-rows thead {
+    display: none;
+  }
+
+  .settings-rows tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 16px;
+    padding: 10px 0;
+  }
+
+  .settings-rows tr + tr {
+    border-top: 1px solid var(--line);
+  }
+
+  .settings-rows tr > td {
+    order: 1;
+    padding: 0;
+    border: 0;
+  }
+
+  .settings-rows tr > td:first-child {
+    order: 0;
+    flex: 1 1 100%;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  /* The buttons of a row end the line of its name; with one button too, no value slips in after it. */
+  .settings-rows tr > td.cell-actions {
+    order: 0;
+    min-width: 126px;
+    margin-left: auto;
+  }
+
+  .settings-rows tr:has(> .cell-actions) > td:first-child {
+    flex-basis: calc(100% - 142px);
+  }
+
+  .settings-rows tr > td[data-label] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .settings-rows tr > td[data-label]::before {
+    content: attr(data-label);
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 400;
+  }
+
+  /* A whole row that is one text, or another such table. */
+  .settings-rows tr > td[colspan] {
+    font-weight: 400;
+    overflow-wrap: normal;
+  }
+
+  .settings-rows .settings-rows .inline-form {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .settings-rows .settings-rows tr > td:last-child,
+  .settings-rows .inline-field {
+    flex: 1 1 100%;
+  }
+
+  .settings-rows .inline-field {
+    justify-content: space-between;
+  }
+
+  .settings-rows .field-name {
+    display: inline;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .settings-rows .inline-field > .input {
+    width: 160px;
+  }
+
+  /* The log: when and who in a small line, what happened under it. */
+  .audit-table thead {
+    display: none;
+  }
+
+  .audit-table tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    padding: 10px 0;
+  }
+
+  .audit-table tr + tr {
+    border-top: 1px solid var(--line);
+  }
+
+  .audit-table td {
+    padding: 0;
+    border: 0;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  .audit-table td:last-child {
+    flex: 1 1 100%;
+    color: var(--ink);
+    font-size: inherit;
+    overflow-wrap: anywhere;
   }
 }
 
@@ -3971,6 +4416,7 @@ td > .picker-field {
 }
 
 .auth-card {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -4002,6 +4448,25 @@ td > .picker-field {
 .auth-language {
   align-self: center;
   margin-top: 6px;
+}
+
+/* The operator's terms, privacy policy and contact, at the bottom of a page. */
+.legal-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 16px;
+  font-size: 13px;
+}
+
+/* The server's version, under everything else in Settings. */
+.server-version {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 12px;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 /* The two ways into an organization the sign-up page offers (TEAM-64). */
@@ -4237,6 +4702,11 @@ td > .picker-field {
   margin: 6px 0 0;
 }
 
+/* A column of states lines up in a list; here the next word follows. */
+.pr-meta .pr-state {
+  min-width: 0;
+}
+
 .pr-section {
   margin-bottom: 16px;
 }
@@ -4447,8 +4917,16 @@ td > .picker-field {
   white-space: nowrap;
 }
 
+/* The path of a project on GitLab can name many groups, so it breaks where it has to. */
+.pr-ref,
+.repo-name > a,
+.repo-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .pr-ref {
-  flex: none;
+  flex: 0 1 auto;
   font-size: 12.5px;
 }
 
@@ -4488,6 +4966,139 @@ td > .picker-field {
   .issue-side {
     position: static;
   }
+
+  /* Under the title now, so they start where it does. */
+  .pr-head-actions {
+    justify-content: flex-start;
+    max-width: none;
+  }
+
+  .pr-blocked {
+    text-align: left;
+  }
+}
+
+/* Phones: pull requests, commits and changed files, and tables whose rows stack. */
+@media (max-width: 640px) {
+  /* The title first, whole and across; what else is known of a pull request under it. */
+  .pr-row:has(> .pr-external) > :is(.pr-state, .pr-ref, .pr-branches, .pr-tags) {
+    order: 1;
+  }
+
+  .pr-row:has(> .pr-external) > .pr-title {
+    flex: 1 1 calc(100% - 60px);
+    padding: 6px 0;
+    white-space: normal;
+  }
+
+  .pr-reply-actions > .button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  /* A commit's message whole, then who and when. */
+  .pr-commit-row {
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    padding: 8px 14px;
+  }
+
+  .pr-commit-message {
+    order: -1;
+    flex: 1 0 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* The end of a path is the file's name. */
+  .pr-file-path {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* One column of line numbers: the old one beside what went, the new one everywhere else. */
+  .diff-line:not(.diff-del) > .diff-num:first-child,
+  .diff-del > .diff-num:nth-child(2) {
+    display: none;
+  }
+
+  .diff-num {
+    width: auto;
+    min-width: 34px;
+    padding: 0 5px;
+  }
+
+  .diff-hunk .diff-text {
+    padding-left: 10px;
+  }
+}
+
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  .pr-back {
+    min-height: 44px;
+    margin-block: -12px -5px;
+  }
+
+  .pr-file-head {
+    min-height: 44px;
+  }
+
+  /* Rows that stack: no heads, each row's cells one after another, a value that needs it with the
+     name of its column (data-label) before it. */
+  .table-stack,
+  .table-stack tbody,
+  .table-stack td {
+    display: block;
+  }
+
+  .table-stack thead,
+  .table-stack td:empty {
+    display: none;
+  }
+
+  .table-stack tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 10px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .table-stack tr:last-child {
+    border-bottom: 0;
+  }
+
+  .table-stack td {
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+  }
+
+  .table-stack .cell-actions {
+    margin-left: auto;
+    white-space: normal;
+  }
+
+  .table-stack td[data-label]::before {
+    content: attr(data-label) ' ';
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 400;
+  }
+
+  /* A field stands under the name of its column, as in a form, and the row's own name over them. */
+  .table-stack td:has(> .input, > .picker) {
+    flex: 1 1 130px;
+  }
+
+  .table-stack td:has(> .input, > .picker)::before {
+    display: block;
+  }
+
+  .table-stack tr:has(.input, .picker) > td:first-child {
+    flex: 1 0 100%;
+  }
 }
 
 
@@ -4499,6 +5110,10 @@ td > .picker-field {
   gap: 6px;
   padding: 14px 16px;
   border-top: 1px solid var(--line);
+}
+
+.note + .key-row {
+  margin-top: 12px;
 }
 
 .key-row > p {
@@ -4550,6 +5165,46 @@ td > .picker-field {
   padding: 14px 16px;
 }
 
+.runner-guide {
+  padding: 12px 16px;
+}
+
+.runner-guide > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.runner-guide h2 {
+  margin: 22px 0 8px;
+  font-size: 14px;
+}
+
+.runner-guide > p {
+  margin: 8px 0;
+}
+
+.runner-guide ul,
+.runner-guide ol {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+  padding-left: 20px;
+}
+
+.runner-guide .inline-form {
+  margin-top: 8px;
+}
+
+/* The file keeps its lines; a long command breaks between its words, and takes the whole width of a
+   phone with its button under it. */
+.runner-guide .code-block {
+  flex-basis: 260px;
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
 .runner-head {
   display: flex;
   flex-wrap: wrap;
@@ -4563,6 +5218,12 @@ td > .picker-field {
   letter-spacing: 0;
   text-transform: none;
   color: var(--ink);
+}
+
+/* The name breaks beside its dot, not under it. */
+.runner-head h3,
+.runner-work-line strong {
+  max-width: calc(100% - 20px);
 }
 
 .runner-id {
@@ -4586,6 +5247,21 @@ td > .picker-field {
 .runner-dot-small {
   width: 7px;
   height: 7px;
+}
+
+.runner-credentials {
+  margin-top: 28px;
+}
+
+.runner-credentials > p,
+.runner-keys {
+  margin: 0;
+}
+
+.runner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .runner-work {
@@ -4870,14 +5546,34 @@ td > .picker-field {
   gap: 3px;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .schedule .view-head {
     flex-direction: column;
+  }
+
+  .schedule .view-head > :first-child {
+    flex: none;
+    max-width: 100%;
   }
 
   .schedule .view-head-side {
     flex-wrap: wrap;
     justify-content: flex-start;
+  }
+
+  .schedule-group-head .filter-spacer {
+    display: none;
+  }
+
+  /* What the agent is told, whole: a phone has no pointer to hover for the rest. */
+  .task-what {
+    display: block;
+    line-clamp: none;
+  }
+
+  .task-kind-chosen {
+    flex-direction: column;
+    gap: 6px;
   }
 
   .task-query {
@@ -4886,7 +5582,7 @@ td > .picker-field {
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .form-row {
     flex-direction: column;
   }
@@ -5217,6 +5913,114 @@ td > .picker-field {
   color: var(--accent);
 }
 
+/* Where the epics lie above the list, a row is the issue and, under it, the four fields to fill in:
+   as columns they would stand past the edge of a phone. */
+@media (max-width: 960px) {
+  .refine-table,
+  .refine-narrow {
+    display: block;
+    min-width: 0;
+  }
+
+  .refine-table thead {
+    display: none;
+  }
+
+  .refine-table tbody {
+    display: block;
+  }
+
+  .refine-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 6px;
+    padding: 10px 12px 4px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .refine-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+
+  /* The line break between the title and the fields. */
+  .refine-table tbody tr::after {
+    content: '';
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .refine-table td[class] {
+    width: auto;
+    height: auto;
+    padding: 0;
+    border: 0;
+  }
+
+  .refine-table tbody tr:is(:hover, :focus-visible, .is-selected) td {
+    background: none;
+    box-shadow: none;
+  }
+
+  .refine-table tbody tr.is-selected {
+    background: var(--accent-soft);
+  }
+
+  .refine-table .refine-summary {
+    flex: 1 1 0;
+    min-width: 40%;
+  }
+
+  .refine-table .refine-summary-button {
+    min-height: 40px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* On what is in the button: Safari does not shorten the text of a button itself. */
+  .refine-summary-button > span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+
+  .refine-table td[data-cell] {
+    order: 2;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .refine-table td.refine-epic {
+    flex: 1 1 58px;
+  }
+
+  .refine-table td.refine-assignee {
+    max-width: max(35%, 109px);
+  }
+
+  .refine-table .picker-inline {
+    padding: 0 2px;
+  }
+
+  .refine-missing {
+    padding: 2px 6px;
+  }
+
+  .refine-table .refine-priority .picker-value .with-avatar {
+    font-size: 0;
+  }
+
+  .refine-table .refine-priority .picker-value .with-avatar > :first-child {
+    margin-right: 0;
+  }
+
+  .refine-table .refine-check .backlog-check {
+    width: 24px;
+    height: 24px;
+  }
+}
+
 .refine-keys {
   display: flex;
   flex-wrap: wrap;
@@ -5235,15 +6039,80 @@ td > .picker-field {
   font: 11px var(--mono);
 }
 
+/* Hints about keys are for those who have a keyboard. */
+@media (hover: none) {
+  .refine-keys,
+  .composer .row-end > .muted {
+    display: none;
+  }
+}
+
 @media (max-width: 640px) {
+  .readiness {
+    gap: 8px;
+    margin-bottom: 0;
+    padding: 10px 12px;
+  }
+
+  .readiness > .filter-spacer {
+    display: none;
+  }
+
+  .readiness-sum {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+  }
+
   .readiness-bar {
     width: 100%;
   }
 
-  /* A page's buttons go under its title instead of squeezing it into a narrow column. */
-  .view-head {
+  /* The search across, the people under it, then the lists side by side with their names on top. */
+  .filter-bar > .filter-search {
+    width: 100%;
+  }
+
+  .filter-bar > .filter-spacer {
+    flex: none;
+    width: 100%;
+  }
+
+  .filter-bar > .filter-spacer:last-child {
+    display: none;
+  }
+
+  .filter-bar > .inline-field {
+    flex: 1 1 28%;
     flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    min-width: 0;
+    font-size: 12px;
+  }
+
+  .filter-bar > .inline-field > .picker {
+    width: 100%;
+  }
+
+  .epic-filter-note {
+    flex-wrap: wrap;
+    padding-top: 10px;
+  }
+
+  .epic-filter-note > .icon + span {
+    flex: 1 1 calc(100% - 30px);
+  }
+
+  /* A page's buttons stay beside its title when both fit on one line, and go under it otherwise. */
+  .view-head {
+    align-items: center;
     gap: 10px;
+  }
+
+  .view-head > :first-child {
+    flex: 1 1 auto;
+    max-width: 100%;
   }
 
   .view-head .view-head-side {
@@ -5272,11 +6141,21 @@ td > .picker-field {
   background: var(--amber-soft);
 }
 
+/* One the instance's administrator suspended (TEAM-178). It lasts, and the reason may be long: it
+   stays at the top of the page and scrolls away, so that a phone keeps its screen for the data. */
+.org-suspension {
+  position: static;
+  background: var(--red-soft);
+  overflow-wrap: anywhere;
+}
+
 /* ---------- phones ----------
- * Up to 760px the navigation is not a column beside the page: it slides in over it from the
- * menu button in the top bar, with its words, the project and the organization switchers. Every
- * rule here sits inside max-width queries, so wider screens look as they did. Controls grow to a
- * finger's size, and fields are 16px, below which iOS zooms the page when one takes the focus. */
+ * Up to 760px, or on a phone held sideways, the navigation is not a column beside the page: it
+ * slides in over it from the menu button in the top bar, with its words, the project and the
+ * organization switchers. Every rule here sits inside such queries, so other screens look as they
+ * did. The modules and src/phone.ts ask the same: change them together. The height counts only up to
+ * 1023px, for a tablet's keyboard leaves it no more either. Controls grow to a finger's size, and
+ * fields are 16px, below which iOS zooms the page when one takes the focus. */
 
 .nav-open,
 .nav-close,
@@ -5284,7 +6163,33 @@ td > .picker-field {
   display: none;
 }
 
-@media (max-width: 760px) {
+/* A row of tabs fades out where more of them are hidden, over as much as is hidden: nothing at its end. */
+@property --tabs-fade {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes tabs-fade {
+  from {
+    --tabs-fade: 40px;
+  }
+
+  to {
+    --tabs-fade: 0px;
+  }
+}
+
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  /* What lies over the page keeps it where it was. */
+  html:has(.overlay, .nav-backdrop) {
+    overflow: hidden;
+  }
+
+  .popover {
+    overscroll-behavior: contain;
+  }
+
   .shell,
   .shell-collapsed {
     grid-template-columns: minmax(0, 1fr);
@@ -5381,9 +6286,32 @@ td > .picker-field {
   }
 
   .topbar {
-    position: relative;
+    position: sticky;
+    top: 0;
+    z-index: 20;
     gap: 4px;
-    padding: 6px 10px;
+    padding: 6px 4px;
+  }
+
+  /* Whatever the page is moved to stops under the bar, not behind it. */
+  .content * {
+    scroll-margin-top: 65px;
+  }
+
+  /* The theme is switched in the account's menu. */
+  .topbar-theme {
+    display: none;
+  }
+
+  /* The avatar, as wide as the buttons beside it. */
+  .topbar > .button:last-child {
+    width: 44px;
+    padding: 0;
+  }
+
+  .bell-count {
+    top: 5px;
+    right: 3px;
   }
 
   /* The boot frame's top bar (placeholders.tsx) fits the same width. */
@@ -5394,13 +6322,19 @@ td > .picker-field {
 
   /* "Create" keeps its name for screen readers and its title; on screen it is the plus. */
   .topbar-create {
+    gap: 0;
     width: 44px;
     padding: 0;
     font-size: 0;
   }
 
+  .quick-input {
+    text-overflow: ellipsis;
+  }
+
   .quick {
     min-width: 0;
+    max-width: none;
     margin-right: 4px;
   }
 
@@ -5442,12 +6376,38 @@ td > .picker-field {
     min-height: 36px;
   }
 
+  /* Seven digits of the larger text. */
+  .input-number {
+    width: 112px;
+  }
+
   .tab {
     padding: 12px 14px;
   }
 
-  .menu-item {
+  .tabs {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - var(--tabs-fade)), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - var(--tabs-fade)), transparent);
+    animation: tabs-fade linear both;
+    animation-timeline: scroll(self inline);
+    animation-range: calc(100% - 40px) 100%;
+  }
+
+  .menu-item,
+  .picker-option {
     min-height: 44px;
+  }
+
+  /* A long name ends in an ellipsis, which a flex box does not draw; its gap comes back as a margin. */
+  .picker-value .with-avatar {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .picker-value .with-avatar > :first-child {
+    margin-right: 7px;
+    vertical-align: middle;
   }
 
   .segmented button {
@@ -5488,6 +6448,22 @@ td > .picker-field {
     max-width: calc(100vw - 16px);
   }
 
+  /* A list opened from a narrow field is wide enough for names, and a long one wraps. */
+  .popover:has(> .picker-panel) {
+    min-width: min(340px, calc(100vw - 16px));
+  }
+
+  .picker-option-body {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .org-deletion {
+    position: static;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
   .notifications header {
     flex-wrap: wrap;
     gap: 4px 12px;
@@ -5495,16 +6471,40 @@ td > .picker-field {
 
   .toaster {
     right: 12px;
-    bottom: calc(12px + env(safe-area-inset-bottom));
+    bottom: calc(12px + var(--lift, 0px) + env(safe-area-inset-bottom));
     left: 12px;
+  }
+
+  .toaster-standing,
+  .toaster-passing {
+    align-items: stretch;
   }
 
   .toast {
     max-width: none;
   }
+
+  .toast-action {
+    min-height: 44px;
+  }
+
+  .toast-close {
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    margin: -6px -10px -6px 0;
+  }
 }
 
-@media (max-width: 760px) and (prefers-reduced-motion: reduce) {
+/* The activity's three tabs, with their counts, fit the narrowest phones. */
+@media (max-width: 400px) {
+  .tab {
+    padding: 12px 5px;
+  }
+}
+
+@media (max-width: 760px) and (prefers-reduced-motion: reduce), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) and (prefers-reduced-motion: reduce) {
   .sidebar,
   .sidebar-open {
     transition: none;
@@ -5513,14 +6513,89 @@ td > .picker-field {
 
 /* Phones: lists. An issue's line, a pull request's row and a test's row wrap instead of
    squeezing the title to a few letters; search results become one card per issue. */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  /* One column and the edge of the next. */
+  .board {
+    --board-column: min(300px, 82vw);
+  }
+
+  /* A tap on a card opens its issue; what else is on it is too small to hit on purpose. */
+  .card-tags,
+  .card-foot {
+    pointer-events: none;
+  }
+
+  .card .pr-github,
+  .card .card-version-empty {
+    display: none;
+  }
+
+  /* Only the chosen template explains itself, so that the fields under the list are on the screen. */
+  .template-choices:has(.template-choice-facts) > .template-choice:not(:has(input:checked)) {
+    align-items: center;
+    min-height: 44px;
+  }
+
+  .template-choices:has(.template-choice-facts) > .template-choice:not(:has(input:checked)) > input {
+    margin-top: 0;
+  }
+
+  .template-choices:has(.template-choice-facts) > .template-choice:not(:has(input:checked)) :is(.muted, .template-choice-facts) {
+    display: none;
+  }
+
+  .project-card-head {
+    align-items: flex-start;
+  }
+
   .pr-row {
-    flex-wrap: wrap;
+    position: relative;
     row-gap: 2px;
   }
 
   .pr-title {
-    flex: 1 1 60%;
+    flex: 1 1 70%;
+  }
+
+  /* A row opens its pull request, branch or commit wherever it is tapped; what else is on it lies over that. */
+  .pr-row > a:not(.pr-external)::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+
+  .pr-external,
+  .pr-tags :is(a, button) {
+    position: relative;
+    z-index: 1;
+  }
+
+  .pr-external {
+    margin: -5px -14px -19px;
+    padding: 5px 14px 19px;
+  }
+
+  /* Too small and too close to the number for a finger; the pull request's page leads to GitHub. */
+  .pr-pair > .pr-github {
+    display: none;
+  }
+
+  /* A row opens its issue wherever it is tapped, not only at the small key: the key's link lies
+     over the whole row, the row's other links and buttons over that. */
+  .issue-line,
+  .feed-row {
+    position: relative;
+  }
+
+  :is(.issue-line, .feed-row) .issue-key::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+
+  :is(.issue-line-meta, .feed-text) :is(a:not(.issue-key), button) {
+    position: relative;
+    z-index: 1;
   }
 }
 
@@ -5538,11 +6613,36 @@ td > .picker-field {
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .issue-line-meta {
     flex-basis: 100%;
     justify-content: flex-start;
+    gap: 4px 6px;
+  }
+
+  /* The count stays beside a title that wraps. */
+  .panel-head > h2:has(+ .tab-count) {
+    max-width: calc(100% - 40px);
+  }
+
+  .pr-state {
+    min-width: 0;
+  }
+
+  .pr-title {
+    white-space: normal;
+  }
+}
+
+/* The issue lists: also on a phone held sideways, where the table is twice as wide as the screen. */
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  /* Not a table's columns any more: one title without a space would make every row as wide as it is. */
+  .table-results,
+  .table-results thead,
+  .table-results tbody {
+    display: block;
   }
 
   .table-results thead tr {
@@ -5565,6 +6665,18 @@ td > .picker-field {
     column-gap: 6px;
     padding: 6px 4px;
     border-bottom: 1px solid var(--line);
+    position: relative;
+  }
+
+  .table-results .issue-key::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+
+  .table-results :is(.check-target, .summary-extra a) {
+    position: relative;
+    z-index: 1;
   }
 
   .table-results tbody tr:last-child {
@@ -5578,21 +6690,23 @@ td > .picker-field {
 
   .table-results .cell-status {
     margin-left: auto;
+    order: 1;
   }
 
   .table-results .cell-summary {
-    order: 1;
+    order: 2;
     flex-basis: 100%;
     width: auto;
     padding-left: 42px;
+    overflow-wrap: anywhere;
   }
 
   .table-results .cell-assignee,
-  .table-results .cell-assignee ~ td {
-    order: 2;
+  .table-results .cell-assignee ~ .cell-date {
+    order: 3;
   }
 
-  /* The assignee, priority, points and last change on one line: a long name gives way. */
+  /* The assignee and the last change on one line: a long name gives way. */
   .table-results .cell-assignee {
     flex: 1;
     min-width: 0;
@@ -5610,27 +6724,77 @@ td > .picker-field {
     text-overflow: ellipsis;
   }
 
+  /* The priority and the points stand beside the key. */
   .table-results .cell-narrow {
     width: auto;
+    padding-inline: 0;
+  }
+
+  .table-results .cell-narrow:empty {
+    display: none;
   }
 
   .table-results .cell-check input {
     width: 20px;
     height: 20px;
   }
+
+  /* 50px for the finger around the box, and no taller row. */
+  .check-target {
+    display: flex;
+    align-items: center;
+    margin: -12px;
+    padding: 12px;
+  }
+
+  /* Only the label takes the finger: a browser that looks for the nearest control skips a label whose own box is in reach and ticks the next row's. */
+  .check-target > input {
+    pointer-events: none;
+  }
+
+  .check-all {
+    display: inline;
+    margin-left: 10px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+}
+
+@media (max-width: 640px) {
+  /* The search's filters: the words across, the four lists two in a row. */
+  .search-chips {
+    flex: 1 1 100%;
+  }
+
+  .search-chips .filter-search {
+    width: 100%;
+  }
+
+  .search-chips > .picker {
+    flex: 1 1 calc(50% - 4px);
+    min-width: 0;
+  }
+
+  /* A query takes a row of its own, its buttons the next one. */
+  .search-query {
+    display: contents;
+  }
+
+  .search-query .input {
+    flex: 1 0 100%;
+  }
 }
 
 /* Phones: an issue, on its page and in the drawer. The breadcrumb keeps its line and the buttons
    go under it; the fields (status, assignee, sprint…) come right after the description instead
    of below every comment, so changing the status needs no long scroll. */
-@media (max-width: 640px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .issue-drawer {
     padding: 12px 14px 32px;
   }
 
   .issue-head {
     flex-wrap: wrap;
-    align-items: flex-start;
     row-gap: 4px;
   }
 
@@ -5639,7 +6803,7 @@ td > .picker-field {
     flex-wrap: wrap;
   }
 
-  .crumb-current {
+  .issue-head .crumb-current {
     white-space: nowrap;
   }
 
@@ -5672,6 +6836,76 @@ td > .picker-field {
     order: -1;
   }
 
+  /* While it is edited, a long title shows whole too. */
+  textarea.issue-title {
+    field-sizing: content;
+  }
+
+  /* What people wrote comes before what the modules know, which often is that there is nothing. */
+  .issue-panels > * {
+    order: 1;
+    min-width: 0;
+  }
+
+  /* The drawer covers the screen: its × stays in reach. */
+  .issue-drawer .issue-head {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    margin: -12px -14px 0;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  /* A finger's height around a small link; nothing beside it moves. */
+  .crumbs > a,
+  .section-head > a,
+  .search-box > .link-button,
+  .fields dd > .link-button {
+    padding-block: 13px;
+    margin-block: -13px;
+  }
+
+  .chips {
+    gap: 6px;
+  }
+
+  .chips > .label {
+    min-height: 32px;
+    padding: 0 0 0 8px;
+    font-size: 13px;
+  }
+
+  .chips > .label > button {
+    width: 32px;
+    height: 32px;
+    font-size: 16px;
+  }
+
+  /* The values start where the pickers' text does. */
+  .fields dd > .chips {
+    flex: 1;
+  }
+
+  .fields dd > .link-button,
+  .fields dd > .chips:has(> .label) {
+    margin-left: 7px;
+  }
+
+  .side-status .picker {
+    margin-left: -7px;
+  }
+
+  /* An entry's trash stands at the end of its first line. */
+  .history-row > .button {
+    margin-left: auto;
+  }
+
+  .history-what {
+    order: 1;
+  }
+
   /* The pickers of the fields and filters, finger-sized like the other controls. */
   .picker {
     min-height: 44px;
@@ -5683,16 +6917,33 @@ td > .picker-field {
 }
 
 /* Phones: the backlog's list keeps each row's checkbox beside its issue, not on a line of its own. */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .backlog-check {
-    align-self: flex-start;
     width: 20px;
     height: 20px;
-    margin-top: 9px;
   }
 
-  .backlog-row .backlog-check + .issue-line {
+  /* The whole column left of the issue ticks it: over the link that covers the rest of the row. */
+  .backlog-row > .check-target {
+    position: relative;
+    z-index: 1;
+    align-self: stretch;
+    align-items: flex-start;
+    margin: 0 -10px 0 0;
+    padding: 9px 10px 0 14px;
+  }
+
+  .backlog-row .backlog-check {
+    margin: 0;
+  }
+
+  .backlog-row > .check-target + .issue-line {
     flex-basis: calc(100% - 34px);
+  }
+
+  /* The key's link covers the row; what is dragged is still the row. */
+  .backlog-row .issue-key {
+    -webkit-user-drag: none;
   }
 
   /* The bar of what to do with the chosen issues wraps rather than running off the screen. */
@@ -5751,9 +7002,103 @@ td > .picker-field {
 }
 
 /* A notification's choice goes under its words, at their left, once the row stacks. */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
   .notification-row {
     align-items: flex-start;
     gap: 6px;
+  }
+
+  /* A finger hits the links under a form and at the bottom of a page: taller, in almost the same room. */
+  .auth-card .link-button,
+  .legal-links a,
+  .server-version .link-button {
+    margin-block: -4px;
+    padding-block: 10px;
+  }
+
+  .legal-links,
+  .server-version {
+    align-items: center;
+    row-gap: 12px;
+  }
+
+  /* What stood too low for a finger: ticks with their words, an editor's tabs, the lines that add an issue. */
+  .check {
+    min-height: 36px;
+  }
+
+  .editor-tab {
+    min-height: 40px;
+  }
+
+  .column-add {
+    min-height: 44px;
+  }
+
+  .commits summary {
+    padding-block: 11px;
+  }
+
+  /* The same without moving anything: only the area around a small control grows. */
+  .switch::after {
+    content: '';
+    position: absolute;
+    inset: -11px -5px;
+  }
+
+  .backlog-head .fold {
+    margin-block: -8px;
+    padding-block: 10px;
+  }
+
+  .refine-table :is(.refine-priority, .refine-points) .picker {
+    position: relative;
+  }
+
+  .refine-table :is(.refine-priority, .refine-points) .picker::after {
+    content: '';
+    position: absolute;
+    inset: 0 -3px;
+  }
+
+  td :is(.inline-edit, .link-button),
+  .filter-bar .link-button,
+  .task-kind-chosen .link-button {
+    margin-block: -8px;
+    padding-block: 11px;
+  }
+
+  .runner-guide > summary {
+    margin-block: -12px;
+    padding-block: 12px;
+  }
+
+  .suggest-input-toggle {
+    right: 0;
+    width: 44px;
+    height: 100%;
+  }
+
+  .suggest-input-field {
+    padding-right: 44px;
+  }
+
+  /* The faces stand side by side here, not over each other. */
+  .filter-people {
+    padding-left: 0;
+  }
+
+  .avatar-toggle {
+    margin-left: 0;
+    padding: 4px;
+  }
+
+  /* A finger's room between the boxes, and four statuses fit without sliding. */
+  .matrix th {
+    padding-inline: 4px;
+  }
+
+  .matrix td {
+    padding-block: 14px;
   }
 }

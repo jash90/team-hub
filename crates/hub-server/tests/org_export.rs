@@ -257,6 +257,8 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
     app.db
         .write(|tx| {
             hub_app::secrets::set_org_secret(tx, &app.config.secret_key, 1, "jira.token", "org-jira-token-value-4711")?;
+            hub_app::secrets::set_org_secret(tx, &app.config.secret_key, 1, "gitlab.token", "org-gitlab-token-value-4711")?;
+            hub_app::secrets::set_org_secret(tx, &app.config.secret_key, 1, "sso.client_secret", "org-sso-secret-value-4711")?;
             hub_app::secrets::set_secret(tx, &app.config.secret_key, "user:1:anthropic_key", "personal-key-value-4711")?;
             Ok(())
         })
@@ -270,8 +272,14 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
          INSERT INTO address_link (user_id, token_hash, email, sent_at, expires_at) VALUES (1, 'address-link-digest-4711', 'admin@example.com', '2026-01-01', '2099-01-01');
          INSERT INTO desktop_pairing (id, code, secret_hash, name, user_id, org_id, created_at, expires_at)
              VALUES ('pairing-id-4711', 'PAIR-4711', 'pairing-digest-4711', 'Laptop', 1, 1, '2026-01-01', '2099-01-01');
+         INSERT INTO runner_credential (org_id, user_id, name, runner_id, token_hash, hint, created_at)
+             VALUES (1, 1, 'Cloud', 'runner-4711', 'runner-credential-digest-4711', '…4711', '2026-01-01');
          INSERT INTO atlassian_oauth_state (state_hash, org_id, user_id, session_hash, created_at) VALUES ('atlassian-state-4711', 1, 1, 'atlassian-session-4711', '2026-01-01');
          INSERT INTO gh_oauth_state (state, user_id, kind, created_at) VALUES ('github-state-4711', 1, 'link', '2026-01-01');
+         INSERT INTO org_sso (org_id, issuer, client_id, updated_at) VALUES (1, 'https://login.example', 'team-hub', '2026-01-01');
+         INSERT INTO org_domain (org_id, domain, proof_token) VALUES (1, 'acme.example', 'domain-proof-4711');
+         INSERT INTO sso_state (state_hash, org_id, user_id, session_hash, nonce, verifier, created_at)
+             VALUES ('sso-state-4711', 1, 1, 'sso-session-4711', 'sso-nonce-4711', 'sso-verifier-4711', '2026-01-01');
          INSERT INTO signup_join_code (user_id, code, created_at) VALUES (1, 'signup-join-code-4711', '2026-01-01');",
     );
 
@@ -283,6 +291,8 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
         "e2e-secret-value-4711",
         "e2e-account-password-4711",
         "org-jira-token-value-4711",
+        "org-gitlab-token-value-4711",
+        "org-sso-secret-value-4711",
         "jira-api-token-value-4711",
         "signup-join-code-4711",
         "personal-key-value-4711",
@@ -290,9 +300,15 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
         "password-link-digest-4711",
         "address-link-digest-4711",
         "pairing-digest-4711",
+        "runner-credential-digest-4711",
         "atlassian-state-4711",
         "atlassian-session-4711",
         "github-state-4711",
+        "domain-proof-4711",
+        "sso-state-4711",
+        "sso-session-4711",
+        "sso-nonce-4711",
+        "sso-verifier-4711",
         "$argon2",
     ]
     .iter()
@@ -331,13 +347,15 @@ async fn no_secret_token_password_hash_or_session_is_anywhere_in_the_archive() {
 
     // The tables that hold only such things are left out, and say why.
     let manifest: Value = serde_json::from_slice(&entries["manifest.json"]).unwrap();
-    for left in ["session", "api_token", "org_secret", "secret", "password_link", "address_link", "signup_join_code", "desktop_pairing", "atlassian_oauth_state", "gh_oauth_state"] {
+    for left in ["session", "api_token", "org_secret", "secret", "password_link", "address_link", "signup_join_code", "desktop_pairing", "atlassian_oauth_state", "gh_oauth_state", "sso_state"] {
         assert!(manifest["leftOut"][left].is_string(), "{left} is left out: {manifest}");
         assert!(!entries.contains_key(&format!("data/{left}.json")), "{left}");
     }
     // An invitation goes, without its digest; the audit log goes whole, and it named the token,
     // the keys and the new join code, never what they are.
     assert_eq!(table(&entries, "invitation").len(), 1);
+    // And the settings of single sign-on, which are the organization's own.
+    assert_eq!([table(&entries, "org_sso").len(), table(&entries, "org_domain").len()], [1, 1]);
     let kinds: BTreeSet<String> = table(&entries, "org_audit").iter().map(|entry| entry["kind"].as_str().unwrap().to_string()).collect();
     for kind in ["api_token.created", "secret.set", "join_code.renewed"] {
         assert!(kinds.contains(kind), "{kind} is in the archived log: {kinds:?}");
@@ -586,9 +604,11 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
         app,
         &format!(
             "INSERT INTO org_former_member (org_id, user_id, left_at) VALUES ({org}, {user}, {at});
+             INSERT INTO user_identity (org_id, user_id, issuer, subject, created_at) VALUES ({org}, {user}, 'https://login.example', 'subject-{tag}', {at});
              INSERT INTO org_join_request (org_id, user_id, created_at) VALUES ({org}, {user}, {at});
              INSERT INTO org_setting (org_id, key, value) VALUES ({org}, 'test:{tag}', '\"x\"');
              INSERT INTO invitation (org_id, user_id, token_hash, email, sent_at, expires_at) VALUES ({org}, {user}, 'digest-{tag}', 'x@{tag}.example', {at}, {at});
+             INSERT INTO invitation_project (org_id, user_id, project_id, role) VALUES ({org}, {user}, {project}, 'member');
              INSERT INTO atlassian_connection (org_id, state, connected_at) VALUES ({org}, 'connected', {at});
              INSERT OR IGNORE INTO project_member (project_id, user_id, role) VALUES ({project}, {user}, 'admin');
              INSERT INTO project_module_off (project_id, module_id) VALUES ({project}, 'timeline');
@@ -629,6 +649,12 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO gh_installation (id, account_login, account_type, claimed_by, created_at, updated_at, org_id) VALUES ({n}, 'acct-{tag}', 'Organization', {user}, {at}, {at}, {org});
              INSERT INTO gh_installation_repo (installation_id, github_id, owner, name) VALUES ({n}, {n}, 'acme', 'r');
              INSERT INTO gh_unfinished_installation (installation_id, org_id, started_at) VALUES ({n}, {org}, {at});
+             INSERT INTO gl_connection (org_id, base_url, connected_at) VALUES ({org}, 'https://gitlab.example', {at});
+             INSERT INTO gl_project (repo_id, org_id, remote_id) SELECT id, {org}, 7 FROM gh_repo WHERE project_id = {project};
+             INSERT INTO gl_left (repo_id, kind, name) SELECT id, 'pr', '7' FROM gh_repo WHERE project_id = {project};
+
+             INSERT INTO org_sso (org_id, issuer, client_id, updated_at) VALUES ({org}, 'https://login.example', 'c', {at});
+             INSERT INTO org_domain (org_id, domain, proof_token) VALUES ({org}, 'acme.example', 'p');
 
              INSERT INTO jira_project (project_id, remote_key) VALUES ({project}, 'R{tag}');
              INSERT INTO jira_issue (issue_id, remote_id, remote_key, imported_at) VALUES ({issue}, '1', 'R-1', {at});
@@ -664,6 +690,13 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO confluence_push (page_id, state, reason, base_version, local_body, since) VALUES ({page}, 'conflict', 'r', 1, 'b', {at});
              INSERT INTO confluence_create (page_id, since) VALUES ({page}, {at});
              INSERT INTO timeline_span (issue_id, start_date) VALUES ({issue}, '2026-01-01');
+             INSERT INTO automation_rule (project_id, name, trigger, actions, run_as, seen_event, created_at, updated_at)
+                 VALUES ({project}, 'Rule {tag}', 'issueCreated', '[{{\"kind\":\"unassign\"}}]', {user}, 0, {at}, {at});
+             INSERT INTO automation_run (rule_id, issue_id, event_id, at, state) SELECT id, {issue}, 1, {at}, 'done' FROM automation_rule WHERE project_id = {project};
+
+             INSERT INTO fields_field (project_id, key, name, type, position) VALUES ({project}, 'severity', 'Severity', 'select', 0);
+             INSERT INTO fields_option (field_id, name, position) SELECT id, 'High', 0 FROM fields_field WHERE project_id = {project};
+             INSERT INTO fields_value (issue_id, field_id, option_id) SELECT {issue}, o.field_id, o.id FROM fields_option o JOIN fields_field f ON f.id = o.field_id WHERE f.project_id = {project};
 
              INSERT INTO e2e_run (project_id, format, status, started_at, created_at) VALUES ({project}, 'json', 'passed', {at}, {at});
              INSERT INTO e2e_test (project_id, file, title, created_at) VALUES ({project}, 'a.spec', 't', {at});

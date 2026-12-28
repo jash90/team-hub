@@ -19,7 +19,8 @@ function grouped(code: string): string {
  */
 export function PairView() {
   const { user } = useSession();
-  const code = useSearchParams().get('code') ?? '';
+  // An address without a code is answered as one with a wrong code: start again in the app.
+  const code = useSearchParams().get('code') || '-';
   const pairing = useRemote(() => api.get<DesktopPairing>(`/api/desktop/pairings/${encodeURIComponent(code)}`), [code]);
   const [done, setDone] = useState<'approved' | 'declined' | undefined>();
   const [busy, setBusy] = useState(false);

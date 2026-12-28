@@ -8,6 +8,8 @@ name: 'Desktop: builds on every system'
 
 on:
   push:
+    # Not on tags: the paths below are not asked about for a tag, so every one of them would run it.
+    branches: ['**']
     paths:
       - 'apps/desktop/src-tauri/**'
       - 'apps/desktop/ui/**'

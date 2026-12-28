@@ -90,6 +90,34 @@ commit the events go to the enabled modules (`on_event`) and to the live stream
 (`GET /api/stream`, server-sent events), which the interface uses to refresh what is on
 screen. A person only receives events of projects they may see.
 
+A tab left open keeps up by itself (TEAM-195, `web/src/live.ts`). Beside `change` the stream has three
+messages for the page, with no JSON in them, so that desktop apps and runners skip them:
+
+- `alive`, at first and every 15 seconds while nothing changes. A page that has heard one and then nothing for 45
+  seconds takes the connection for dead.
+- `gap`, when the listener could not keep up and lost events. The stream keeps 256 for whoever is
+  behind, those of all organizations together, so a large change of one can cost another its own.
+- `reload`, when the administrator asks everybody to load the page again (`POST /api/admin/reload`, the
+  button beside the version in Settings). Said once: a tab that is away does not hear it.
+
+After an error the page closes the stream and comes back in growing, partly random pauses of up to
+30 seconds. First it asks `GET /api/org` how its session stands, because an `EventSource` does not say
+why it was refused: it goes on through a proxy's 502 and stops when the server says that nobody is
+signed in or that the session acts in another organization. Back again, or after a `gap`, everything on
+screen that follows changes is loaded again with ordinary requests. Events are never sent again from the
+`event` table: it does not say which were for owners only, and the requests check access themselves.
+
+While changes keep coming (a bulk edit, Jira taking one), what is on screen is not asked for after each:
+the first change shows after 200 ms, the next ones at most once a second, lists of issues once in three
+seconds, and once more after the last (`web/src/pace.ts`). What a person did themselves in another place
+shows within a second, unless the list was loaded less than a second before: then it waits like the rest.
+
+What refreshes by itself is what one takes in at a glance: statuses, people, titles, lists. A long text
+(an issue's description, a wiki page) stays as it is while somebody reads it, and a notification offers
+the newer version (`web/src/held.ts`). What somebody types is never replaced, and the page never loads
+again by itself. `vite build` writes the name of the build into `index.html`; `/api/bootstrap` says which
+one the server serves (`webBuild`), and a tab loaded from another one offers to load again.
+
 ## Data
 
 SQLite in one file under the data directory, with FTS5 for text search (text is folded, so
@@ -105,12 +133,25 @@ up is removed once it is older than a fixed period, set in one place
 (`crates/hub-app/src/services/retention.rs`) and the same for every organization: read
 notifications 90 days after they were read, unread ones after a year, the entries of an
 organization's audit log a year after they were written, the GitHub delivery log
-after 30 days, the transcript of a finished agent run 90 days after it ended (the run and its
+after 30 days, the record of a GitHub App installation 30 days after it was disconnected or uninstalled, or
+after GitHub last reported one nobody has connected, a CSV file uploaded from Jira after 7 days, the
+transcript of a finished agent run 90 days after it ended (the run and its
 summary stay), and the recordings of test runs 30 days after they were uploaded, from disk too
 (the run, its results, screenshots and other files stay; its page says the recording was
-removed), and an organization's archive 7 days after it was ready. A thread of its own looks once an hour, organization by organization, and deletes in
+removed), the log of a project's automation rules 30 days after each run, and an organization's archive 7 days
+after it was ready. A thread of its own looks once an hour, organization by organization, and deletes in
 batches of 500 rows, each in a transaction of its own, so it never holds the writing connection
-for long. It logs what it removed. Mail in the outbox goes 30 days after it was sent or given up.
+for long. It logs what it removed. The same thread deletes the organizations whose week is over, and after
+them the accounts nobody has claimed ("Sign-in and safety") that no organization has any more
+(`crates/hub-app/src/services/org_deletion.rs`). Mail in the outbox goes 30 days after it was sent or given up.
+
+The server copies the database into `backups/` under the data directory by itself
+(`crates/hub-app/src/services/backups.rs`; the README's "Copies of the database"): a start that has
+migrations to run does so first, and the same thread makes one a day at the end of its round, on a reading
+connection, so that no write waits. At most three copies from before a migration and
+`TEAM_HUB_BACKUPS` daily ones stay, none longer than 30 days. A copy belongs to no organization and
+holds the rows of all, so what was deleted in any of these ways, or with its organization, may be in
+one for up to 30 days more. One made by hand (`team-hub backup`) stays until somebody deletes it.
 
 ### How much an organization may store
 
@@ -119,11 +160,13 @@ The files people upload count against their organization's storage quota
 Files a Jira import brings (TEAM-87, `modules/jira/src/import.rs`) are attachments like any
 other: at most 25 MB each and within the quota. One that is larger, or finds no room, stays in
 Jira, linked from the issue's description on the Jira site and named in the import's report. The
-quota is 5 GB unless the instance sets another default (`TEAM_HUB_ORG_QUOTA`); the instance's
+quota is 5 GB unless the instance sets another default (`TEAM_HUB_ORG_QUOTA`, or its operator in
+Settings → Limits, which holds at once for every organization without a quota of its own); the
 operator raises or lowers it per organization (Settings → Storage, `PUT /api/admin/orgs/{id}/quota`),
-and owners see their usage on the organization's page (`GET /api/org/storage`). An upload that would
-go past the quota is refused with 413 before its bytes are kept, and nothing is ever deleted to make
-room. A lower quota deletes nothing either. What an organization uses is the sum of running
+owners see their usage on the organization's page (`GET /api/org/storage`), and whoever founds an
+organization sees the default on the founding form. An upload that would go past the quota is
+refused with 413 before its bytes are kept, and nothing is ever deleted to make room. A lower quota
+deletes nothing either, nor does a lower default. What an organization uses is the sum of running
 totals kept by triggers on the rows that name files: `org_storage.attachment_bytes` for
 attachments, and one table per module that keeps files (`e2e_storage`: the files of test runs and
 the test files of projects). Each row keeps its
@@ -168,7 +211,10 @@ members see none of it.
 
 The database and the files share one disk. The instance keeps room on it for the database
 (`TEAM_HUB_DISK_RESERVE`, 2 GB): once a file would leave less free than that, every upload is
-refused with 507, whatever the quotas say, while everything else goes on writing. The Jira CSV
+refused with 507, whatever the quotas say, while everything else goes on writing. The daily copies
+of the database do not count: they go, the oldest first, when a file that every check let in needs
+their room. The others are part of the disk that is kept, up to half of it, and never of what a
+migration takes. The Jira CSV
 export, which waits in the database for a few days, is refused then too, but counts against no quota.
 
 Recordings of test runs need not stay on that disk. The instance's operator can add **storage
@@ -197,7 +243,137 @@ administrator of the instance acting in it read it (`GET /api/org/audit`, newest
 by person; Settings → Audit log); members cannot, and no organization reads another's. A module
 switched for the whole instance is in every organization's log; one the administrator is not in
 reads that the administrator of the instance did it, not which account; so does a storage quota the
-administrator changes.
+administrator changes, and suspending the organization or restoring it, with the reason
+(`org.suspended`, `org.restored`), or the account of one of its people, without it
+(`member.suspended`, `member.restored`).
+
+### A suspended organization
+
+The instance's operator suspends an organization, with a reason, and restores it (Settings →
+Organizations, `POST /api/admin/organizations/{id}/suspend` `{ reason }` and
+`POST /api/admin/organizations/{id}/restore`, in the browser alone;
+`crates/hub-app/src/services/suspension.rs`). Suspended, it is frozen as one that is to be deleted
+is (`services::org_deletion::is_frozen` knows both causes, and work in the background picks from
+`WORKING_ORGS`): its people read everything and see the reason at the top of every page, its owners
+are mailed it too, every write answers 423 `org_frozen` (the browser, API tokens and the tools of the
+agents' endpoint alike), its runners are given nothing, its schedule and its syncs with Jira, GitHub,
+GitLab and Confluence stop, webhooks are acknowledged and ignored, and nobody joins it. Each person still
+changes their own account and leaves, and its owners still download an archive of its data and ask
+for its deletion; a deletion asked for before goes on, and is touched neither by the suspension nor
+by restoring.
+
+What is under way stops at its next step: an import from Jira ends as failed and says why, with what
+it had stored; a read or a push of the worker, and a synchronisation with GitHub, store and send
+nothing more and note no error (a read from Jira that stops still links the issues it had stored to
+each other); a run of the server's agent goes back to the queue. A run or a test job on somebody's
+runner is not reached: what it reports is refused, and once it has been silent for its usual time the
+run is queued again and the test job ends as failed. Restored, the organization works again by itself,
+but for an import, which an owner starts again, and a test job that ended so. Mail queued before, the
+cleanup of old data and an archive being made go on.
+
+The first organization of the instance is never suspended. A suspension closes no account: its
+founder can delete the organization and, once it is gone, found another while registration is open.
+Stopping abuse usually takes suspending their account too.
+
+### A suspended account
+
+The instance's operator suspends an account by its exact address, with a reason that the operators read
+and the person is mailed, and restores it (Settings → Organizations,
+`POST /api/admin/accounts/find` `{ email }`,
+`POST /api/admin/accounts/suspend` `{ email, reason }`, `GET /api/admin/accounts/suspended` and
+`POST /api/admin/accounts/{id}/restore`, in the browser alone;
+`crates/hub-app/src/services/accounts.rs`). Suspended is `user.active = 0`, which every way in asks
+for: the sessions are deleted, the live streams end, and API tokens, the access and refresh tokens of
+connected apps, the agents' endpoint and the person's runners answer 401. Links to set a password and
+to confirm the address are deleted, none is made (`team-hub reset-password` says so), and an
+invitation, which stays the organization's, works for nobody until the account is restored. Signing in
+says "Wrong e-mail or password"; asking for a new password is answered as for any address, and the
+mailbox alone is told that the account is suspended. The address cannot be registered again, also for
+an account that nobody has claimed yet.
+
+Nothing is begun in the person's name meanwhile: no runner and no agent of the server takes their
+queued runs, no runner their test jobs, which wait; their scheduled tasks fail and say why. Of what is
+under way, a run of the server's agent goes back to the queue, an import from Jira ends as failed and a
+push to Confluence sends nothing more, each saying why; a run or a test job that somebody else's runner
+already holds goes on to its end, but what the agent proposes waits for a person even where the project
+trusts it, and the pull request of verified tests is opened by the GitHub App, not with the person's
+GitHub account. In a project whose changes go to Jira because the person switched that on, nobody's
+changes are sent there nor Jira's read, until the account is restored or another owner switches sending
+on again; what was not sent waits, and a new issue still gets its key from Jira. A project only read
+from Jira is read in the name of another owner who imported it or connected the organization to
+Atlassian, and not at all while there is none. Its Jira settings say why in either case. A request of the
+person to join an organization is withdrawn. Restored, the person signs in again, their tokens, apps and
+runners work, and what waited goes on. A password changed in the profile leaves the tokens, apps and
+runners' credentials as they are; one set through a link ("Forgot your password?", "Send password link",
+`team-hub reset-password`) ends them, which is what an account somebody else got into needs once it is
+restored.
+
+Every organization the person is one of the people of learns that the operator suspended or restored
+them, by the live event `member.suspension`, on People and in its audit log, and never why: that is
+mailed to the account's address alone. The others learn nothing: an invitation to the address is
+answered as for any, and a request to join reads as withdrawn by the person. An organization whose
+only owner is suspended has none who can sign in; the operator is shown which ones before suspending.
+The operator's own account and another operator's are refused.
+
+### A deleted account
+
+A person deletes their own account (Settings → Profile, or the lobby; `GET /api/me/deletion` for the
+plan and `POST /api/me/deletion` `{ password, organizations }`, in the browser alone;
+`crates/hub-app/src/services/account_deletion.rs`). The plan says of each organization that the
+person leaves it, that it is deleted with the account, or why the account cannot go yet, with the
+reasons `org_deletion::request` would give. The request names the organizations the person read
+would go; when they are others by then, it is refused and nothing changes. Somebody who can sign in
+nowhere asks the operator (`POST /api/admin/accounts/delete` `{ email, organizations }`), who is
+refused for anybody who can. An operator could suspend somebody first: each of the person's
+organizations reads that in its log.
+
+The row of `user` stays, emptied (`deleted_at`, no password, inactive, "Deleted account", an address
+in `deleted.invalid`, which `users::clean_email` refuses to everybody): issues, comments, tasks,
+runs and jobs point at it, and SQLite would give its number to somebody else. An organization that
+goes with the account waits its week like any other. What the core wrote with the name in it is
+written again without it, found by the ids beside it (the history of assignees, other people's
+notifications, a task's last failure), and each module does the same (`Module::account_deleting`),
+which also calls off runs and jobs that are not over. Where nothing but the name tells whose it is (an
+agent's proposal to change an assignee, a page's history, an import's report), it is looked for in the
+person's organizations alone, present and former (`account_deletion::THEIR_ORGS`), so that somebody of
+the same name elsewhere keeps it. The names of their runners stay on what those did. The organization's log keeps the name until
+its entries go, a year later; the entry of the deletion itself has "Deleted account" already. The
+live event is `member.suspension`, so that open pages load the people again.
+
+The connection of an organization to Atlassian that the person made, and an API token for Jira or
+Confluence entered beside their address (`atlassian::tokens_of`), act there as the person, and go, from
+organizations they left before too: the plan says when one that it does not list is among them. While
+the instance sends mail, an address the account has not confirmed counts only in the organizations it
+owns, or anybody could take the token of an organization they were in by giving their account the
+address it uses. The address of an account deleted while it is
+suspended leaves a keyed digest (`user.barred_address`): it is not registered again, nor taken by
+another account, and an invitation to it makes an account that is suspended from the start; the address
+is mailed that and why, and whoever sent the invitation cannot tell.
+
+Mail about a suspension (`outbox::ACCOUNT_SUSPENDED`, `ORG_SUSPENDED`) goes through the queue, which does
+not hold the reason: the letter reads it as it goes out, and only while the suspension it is about lasts.
+Unlike the rest of the queue it also goes to an account that cannot sign in. Nobody chooses it off;
+without mail, or for an address on the list of those not written to, nothing goes and the suspension is
+the same.
+
+### A message to every account
+
+The operator writes to every account, to the owners of all organizations or to those of one (Settings →
+Organizations, `POST /api/admin/messages/preview`, `POST /api/admin/messages` and
+`GET /api/admin/messages`, in the browser alone; `crates/hub-app/src/services/messages.rs`). Who gets it is
+settled when the operator confirms: one transaction stores the message (`instance_message`) and a row of
+`mail_outbox` for each account, unique by message and account. The page sends a key of its own with the
+request, so that one sent twice makes one message. The queue of all mail sends the rows, after any other mail
+that is due, so it goes on after a restart. The function that writes the letter also writes the preview.
+
+The rows are the record as well: `address` is where the mail went, `sent_at` when the mail server took it,
+`given_up_at` and `error` that it did not. They go after 30 days as other mail does, or with the account, and
+the message goes with the last of them. A refusal of an SMTP
+server that is not about the address, such as a daily limit, never uses up the tries of such a row. Each mail
+to Resend carries a tag made of the row's idempotency key, and the webhook's events name it: a permanent
+bounce (`email.bounced`), `email.suppressed` and `email.failed` set `bounced_at` on that row alone,
+beside `sent_at`. `email.complained` does not: that mail arrived. The operator sees numbers alone, so that
+this makes no list of accounts.
 
 ### An organization's archive
 
@@ -232,9 +408,55 @@ marked failed when it starts again, and one still being made after a day by the 
 - Browser sessions are an HttpOnly cookie plus a CSRF token required on every write; API
   tokens are Bearer tokens, stored hashed and shown once.
 - Passwords are hashed with Argon2; sign-in attempts are rate limited.
-- Tokens of other systems (GitHub, Confluence) are encrypted at rest with the instance key and
+- An account is claimed once it has a password, or an identity at the identity provider of an
+  organization (`user_identity`, found by issuer and subject, never by address): one rule,
+  `membership::CLAIMED`. A link handed to an owner sets no password of a claimed account, an invitation
+  does not move its address, and it is never dropped as one nobody came for. Without a password a person
+  sets the first one through a link to their own address alone. When the organization with the identity is
+  deleted the account stays its owner's, with a hash that fits no password.
+- A session the identity provider of an organization let in (`session.sso_org_id`) is confined to that
+  organization, since the provider vouches for the person there alone (`AuthUser::confined`): it acts in no
+  other, founds and joins none, sees none of the person's others with their invitations, requests, tokens and
+  apps, and changes neither the address nor the password, nor deletes the account. The name, the person's own
+  keys, their choices of mail and their GitHub account serve all their organizations, so it changes them only
+  for somebody who is in no other. API tokens, desktop apps, connected apps and scheduled tasks made in it are
+  confined as it is. A runner gets the person's own GitHub token only when neither the session that asked for
+  the run or test job nor the one the runner works in is confined, otherwise a token for its repository alone;
+  with that account a confined session, run or test job comments, reviews and opens pull requests only in a
+  repository an installation of the organization reaches (`client::as_person_fits` of the GitHub module);
+  a shared runner gets their model key for a confined run only while they are in no other organization
+  (`agent_run.confined`, `e2e_job.confined`). Who runs the instance is not let in this way, nor from the moment
+  they are given the role. Checked with the row `authenticate` reads anyway, so it costs no query. While single
+  sign-on is off, such a session and what was made in it are refused, and a scheduled task last saved in one
+  does not run. Nothing makes such a session yet.
+- An organization's identity provider and its domains (`services::sso`) are set up by an owner who signed in in
+  the browser with a password: not with an API token, and not by somebody the provider let in, who could widen
+  their own limits. All of it is there only with `TEAM_HUB_SSO` on; off, its routes answer 404 and neither a
+  provider nor a resolver is asked, whatever is stored. The provider's addresses, also those it names itself,
+  go through `Outbound::agent`. An ID token counts only signed with RS256 or ES256 by a key the provider
+  publishes for that algorithm, and only for this issuer, client, trip and time (`services::sso::oidc`). Trying
+  the provider out makes no session, account or identity, and what went wrong is said in words of this server's
+  own, never the provider's. Another issuer, or none, ends what the previous one let in: identities, sessions
+  and the tokens, desktop apps, connected apps and runners' credentials made in them; scheduled tasks last
+  saved in them are switched off. A domain is proven by a TXT record, or by the word of the instance's
+  administrator, for one organization at a time (`org_domain_proven`). The resolver (`TEAM_HUB_DNS_URL`) is the
+  operator's choice, so it may be inside the network.
+- A trip to GitHub, Atlassian or an identity provider and back is finished only in the browser session it was
+  started in, while that acts in the same organization (`auth::session_hash`, `gh_oauth_state`,
+  `atlassian_oauth_state`, `sso_state`).
+- Tokens of other systems (GitHub, GitLab, Confluence) are encrypted at rest with the instance key and
   never returned by any route; forms show a hint and treat a blank field as "keep it".
 - Webhooks are only read when signed with the configured secret, and each delivery once.
+- The webhook of a GitLab project (`modules/gitlab/src/webhook.rs`) only wakes a read: nothing in the body it sends
+  is stored or acted on, not even once its signature held, and what changed is asked of GitLab. Its signing key
+  is made from a secret of the organization's (encrypted like the tokens above), the repository's id and the
+  project's number on GitLab, so it is stored nowhere and is good for that one project. A GitLab older than 19.0
+  does not sign; it sends a token made the same way. A delivery that does not hold (no signature, a wrong one, one
+  more than five minutes old) gets the same 401 as one for a project that does not exist. However many hold, the
+  project is read at most once in 30 seconds.
+- The module `gitlab` is off until the instance's administrator switches it on (`default_enabled: false`), and while
+  it is off, for the instance, an organization or a project, no request goes to any GitLab, not even to remove a
+  webhook.
 - The instance's GitHub App (Settings → GitHub) is registered from a manifest; its private key,
   webhook secret and client secret are stored like the tokens above, and installation tokens
   live only in memory, for at most an hour. An installation number GitHub puts in a browser
@@ -251,13 +473,21 @@ marked failed when it starts again, and one still being made after a day by the 
   organization here has claimed stays its own until it disconnects it. A new key cannot be
   pasted in yet: removing the app here and registering it again makes a new app, which every
   account then installs again.
-- The instance's operator (its administrator) sees the name and storage use of every
-  organization and sets its quota (Settings → Storage), and the key, name, storage use and limits
+- The instance's operator (its administrator) sees of every organization when it was made, how many
+  people it has, and the names and e-mail addresses of its owners and of nobody else in it
+  (Settings → Organizations, `GET /api/admin/organizations`), so that there is somebody to write
+  to, and suspends it or restores it there (above). An account they find by its exact address alone,
+  to suspend it, or to delete it for somebody who cannot sign in, and see its name and organizations only when it owns one; there is no list of
+  accounts, but for the suspended ones. They also see which versions of the terms the account accepted and
+  when (`terms_acceptance`), and the text of each as it was (`terms_text`,
+  `GET /api/admin/terms/{version}/{en|pl}`). The operator also sees the name and storage use of
+  every organization and sets its quota (Settings → Storage), and the key, name, storage use and limits
   of each of its projects, and limits what costs (Settings → Limits, `services::limits`,
   `/api/admin/limits` and `/api/admin/orgs/{id}/…`):
   - for the whole instance, without a restart: agent runs the server carries out at once,
     comparisons at once, the most tokens of a run and of one answer and the most steps of a run,
-    whether anybody may register, mails a second and invitations a day for each organization.
+    whether anybody may register, mails a second, invitations a day for each organization, and
+    the storage quota and the most people and projects of an organization without ones of its own.
     Each is the environment's value until the operator sets it (`setting`, `limits:…`); the free
     disk kept for the database stays the environment's alone and is only shown;
   - for each organization, overriding what its owners chose: its AI turned off (no runs, no
@@ -267,7 +497,16 @@ marked failed when it starts again, and one still being made after a day by the 
     The owners' own settings are never rewritten: what points outside the limits stays and is
     refused, with the reason, when a run would use it. Every such change is written to that
     organization's audit log, by "the administrator of this instance" unless the operator is one
-    of its people.
+    of its people;
+  - for each organization as well, how many people and projects it may have, 0 (out of the box) for
+    no limit. People are its active members (`org_member.active`), the number the operator sees;
+    projects are all of its own, archived ones included. The two checks
+    (`limits::refuse_if_people_full`, `limits::refuse_if_projects_full`) stand where people and
+    projects come in (`orgs::add_member`, `membership::set_active`, `invitations::join`,
+    `projects::create_project`), inside the transaction that adds, so a limit lowered below what
+    there is takes nothing away. An invitation is refused before it goes out, and an import from Jira
+    before it starts, when there is no room for its project. The accounts such an import makes are
+    switched off from the start and take no place.
 
   The operator sees an organization's AI settings without any key (whether each provider has
   one, yes or no, never the key or its last characters), and nothing of its content: an

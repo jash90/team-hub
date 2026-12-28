@@ -7,18 +7,22 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::Json;
 use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
-use hub_app::auth::{EvenFrozen, MaybeUser};
+use hub_app::auth::{session_hash, EvenFrozen, MaybeUser};
+use hub_app::app::get_setting;
 use hub_app::db::{now_iso, query_one};
 use hub_app::secrets::{clear_secret, get_secret, set_secret};
-use hub_app::{ApiError, ApiResult, App, AuthUser, UserToken};
+use hub_app::services::oauth::host_of;
+use hub_app::services::{accounts, orgs};
+use hub_app::{AfterDeletion, ApiError, ApiResult, App, AuthUser, Tx, UserToken};
 use hub_core::Id;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 
-use crate::app::{exchange_code, fetch_user, new_state, refresh_user_token, registration, revoke_grant, take_state, UserGrant};
+use crate::app::{exchange_code, fetch_user, new_state, refresh_user_token, registration, revoke_grant, take_state, UserGrant, DEFAULT_WEB_URL, WEB_URL_SETTING};
 use crate::app_routes::{authorize_url, encode, redirect};
 use crate::model::GithubLink;
 
@@ -42,13 +46,14 @@ fn back(parameter: &str, value: &str) -> Response {
 }
 
 /// A person links and unlinks their account where they signed in themselves: a leaked API token
-/// should not be enough to put somebody else's GitHub account in their name.
-fn in_person(user: &AuthUser) -> ApiResult<()> {
+/// should not be enough to put somebody else's GitHub account in their name. Nor is a session
+/// confined to one organization, while the link serves the person in another too.
+fn in_person(app: &App, user: &AuthUser) -> ApiResult<()> {
     if user.via_token {
         return Err(ApiError::forbidden("Your GitHub account is linked in the browser, signed in, not with an API token"));
     }
 
-    Ok(())
+    app.read(|connection| orgs::refuse_shared(connection, user))
 }
 
 struct Stored {
@@ -148,6 +153,18 @@ fn renewal_lock(app: &App, user_id: Id) -> ApiResult<Arc<Mutex<()>>> {
     Ok(locks.entry((app.config.database_path(), user_id)).or_default().clone())
 }
 
+/// The noreply address GitHub gives the account the person linked
+/// (https://docs.github.com/en/account-and-profile/reference/email-addresses-reference): commits with it
+/// are shown as theirs, and it gives no mailbox away.
+pub fn commit_email(connection: &Connection, user_id: Id) -> ApiResult<Option<String>> {
+    let linked: Option<(i64, String)> =
+        query_one(connection, "SELECT github_user_id, login FROM gh_user_link WHERE user_id = ?1", [user_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let Some((id, login)) = linked else { return Ok(None) };
+    let web = get_setting::<String>(connection, WEB_URL_SETTING)?.unwrap_or_else(|| DEFAULT_WEB_URL.to_string());
+
+    Ok(Some(format!("{id}+{login}@users.noreply.{}", host_of(&web))))
+}
+
 /// The person's user token, renewed first when less than ten minutes are left. `None` when they
 /// linked no account, or when GitHub no longer renews it: the link goes then, and they link again.
 /// GitHub is asked outside any write.
@@ -233,12 +250,13 @@ pub async fn get_link(State(app): State<App>, user: AuthUser) -> ApiResult<Json<
 
 /// Where the browser goes to link the person's GitHub account. Also while their organization is to
 /// be deleted (TEAM-63), as the way back from GitHub ([`authorized`]) is: the link is the account's.
-pub async fn start_link(State(app): State<App>, EvenFrozen(user): EvenFrozen) -> ApiResult<Json<Value>> {
-    in_person(&user)?;
+pub async fn start_link(State(app): State<App>, EvenFrozen(user): EvenFrozen, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    let session = session_hash(&headers);
 
     app.run(move |app| {
+        in_person(app, &user)?;
         let registration = app.read(registration)?.ok_or_else(|| ApiError::conflict("No GitHub App is registered"))?;
-        let state = app.db.write(|tx| new_state(tx, user.id, LINK_STATE, None, &now_iso()))?;
+        let state = app.db.write(|tx| new_state(tx, &user, session.as_deref(), LINK_STATE, None, &now_iso()))?;
 
         Ok(json!({ "url": authorize_url(app, &registration.client_id, &state)? }))
     })
@@ -249,9 +267,8 @@ pub async fn start_link(State(app): State<App>, EvenFrozen(user): EvenFrozen) ->
 /// Also while the person's organization is to be deleted (TEAM-63): unlinking takes access away, as
 /// revoking an API token does.
 pub async fn remove_link(State(app): State<App>, EvenFrozen(user): EvenFrozen) -> ApiResult<Json<GithubLink>> {
-    in_person(&user)?;
-
     app.run_blocking(move |app| {
+        in_person(app, &user)?;
         // Read before the link goes: GitHub is asked only once nothing is held.
         let token = stored(app, user.id)?.map(|found| found.token);
         let state = app.db.write(|tx| {
@@ -261,15 +278,29 @@ pub async fn remove_link(State(app): State<App>, EvenFrozen(user): EvenFrozen) -
         })?;
 
         if let Some(token) = token {
-            if let Err(error) = revoke_grant(app, &token) {
-                tracing::warn!("the GitHub grant of user {} was not revoked: {}", user.id, error.message);
-            }
+            revoke(app, user.id, &token);
         }
 
         Ok(state)
     })
     .await
     .map(Json)
+}
+
+fn revoke(app: &App, user_id: Id, token: &str) {
+    if let Err(error) = revoke_grant(app, token) {
+        tracing::warn!("the GitHub grant of user {user_id} was not revoked: {}", error.message);
+    }
+}
+
+/// Forgets the GitHub account of `user_id`, whose account here is being deleted, and answers ending the
+/// app's grant at GitHub, for when that has committed (`Module::account_deleting`).
+pub fn account_deleting(tx: &Tx, user_id: Id) -> ApiResult<Option<AfterDeletion>> {
+    let token = get_secret(tx, &tx.app().config.secret_key, &stored_as(user_id, USER_TOKEN))?;
+    unlink(tx, user_id)?;
+    tx.execute("DELETE FROM gh_oauth_state WHERE user_id = ?1", [user_id])?;
+
+    Ok(token.map(|token| Box::new(move |app: &App| revoke(app, user_id, &token)) as AfterDeletion))
 }
 
 /// Ends the link of whoever linked GitHub account `github_user_id`, when they revoked the app's
@@ -296,13 +327,13 @@ pub fn unlink_everyone(connection: &Connection) -> ApiResult<()> {
 
 /// GitHub sends the person back here, through the app's one callback address, once they have
 /// authorized the app to link their account. It neither makes nor claims an installation.
-pub async fn authorized(app: App, user: MaybeUser, query: HashMap<String, String>) -> Response {
+pub async fn authorized(app: App, user: MaybeUser, session: Option<String>, query: HashMap<String, String>) -> Response {
     app.run(move |app| {
         let user = user.user.ok_or_else(|| ApiError::forbidden("Sign in to TeamHub, then link your GitHub account again"))?;
-        in_person(&user)?;
+        in_person(app, &user)?;
         let given = query.get("state").ok_or_else(|| ApiError::bad_request("GitHub did not send the sign-in back"))?;
 
-        if app.db.write(|tx| take_state(tx, given, user.id, LINK_STATE))?.is_none() {
+        if app.db.write(|tx| take_state(tx, given, &user, session.as_deref(), LINK_STATE))?.is_none() {
             return Err(ApiError::forbidden("This link did not start here, or took over an hour; link your account again"));
         }
 
@@ -314,7 +345,12 @@ pub async fn authorized(app: App, user: MaybeUser, query: HashMap<String, String
         let grant = exchange_code(app, code)?;
         let (github_user_id, login) = fetch_user(app, &grant.access_token)?;
 
-        app.db.write(|tx| link(app, tx, user.id, github_user_id, &login, &grant))?;
+        app.db.write(|tx| {
+            // The account may have been suspended or deleted while GitHub was asked.
+            accounts::refuse_work(tx, user.id)?;
+
+            link(app, tx, user.id, github_user_id, &login, &grant)
+        })?;
 
         Ok(back("github", "linked"))
     })

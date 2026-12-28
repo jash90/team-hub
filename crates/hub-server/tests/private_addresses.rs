@@ -1,5 +1,5 @@
 //! The addresses an organization or the instance's administrator sets for Jira, Confluence, the AI
-//! provider and GitHub cannot lead to the server's own network (TEAM-90): such an address is
+//! provider, GitHub, GitLab and the SMTP server cannot lead to the server's own network (TEAM-90): such an address is
 //! refused when it is saved, and a request is refused when its name leads there by the time it is
 //! sent. Only the operator allows hosts or ranges, with `TEAM_HUB_ALLOWED_PRIVATE_HOSTS`.
 
@@ -25,7 +25,7 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 fn lookup(name: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
     let address = match name {
         "localhost" => "127.0.0.1",
-        "jira.example.com" | "wiki.example.com" | "ai.example.com" | "ghes.example.com" => "93.184.215.14",
+        "jira.example.com" | "wiki.example.com" | "ai.example.com" | "ghes.example.com" | "gitlab.example.com" => "93.184.215.14",
         "jira.corp.local" => "10.20.1.5",
         "metadata.example.com" => "169.254.169.254",
         _ => return Err(io::Error::new(io::ErrorKind::NotFound, "no such name")),
@@ -138,6 +138,22 @@ async fn github_addresses_on_the_servers_network_are_refused_when_saved() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_gitlab_on_the_servers_network_is_refused_when_saved() {
+    let mut admin = signed_in(strict()).await;
+    let path = "/api/m/gitlab/connection";
+    // The module is off until the instance's administrator switches it on.
+    admin.put("/api/admin/modules/gitlab", json!({ "enabled": true })).await;
+
+    for url in INTERNAL {
+        let (status, body) = save(&mut admin, Method::PUT, path, json!({ "baseUrl": url, "token": "secret-token" })).await;
+        assert_internal(path, url, status, &body);
+    }
+
+    let kept = admin.get(path).await;
+    assert_eq!((&kept["baseUrl"], &kept["tokenHint"]), (&json!("https://gitlab.com"), &Value::Null), "nothing refused was stored");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_operator_allows_named_hosts_and_ranges_and_nothing_else() {
     let mut admin = signed_in(Outbound::parse("jira.corp.local, 10.30.0.0/16").unwrap().with_lookup(lookup)).await;
 
@@ -157,6 +173,46 @@ async fn the_operator_allows_named_hosts_and_ranges_and_nothing_else() {
         let (status, body) = save(&mut admin, Method::PUT, "/api/m/jira/settings", jira(url)).await;
         assert_internal("/api/m/jira/settings", url, status, &body);
     }
+}
+
+fn mail_through(host: &str, port: u16) -> Value {
+    json!({ "transport": "smtp", "from": "hello@hub.dev", "smtp": { "host": host, "port": port, "security": "none" } })
+}
+
+/// The SMTP server is no web address and no agent of `Outbound` connects to it, but the same rules
+/// hold: when it is saved, and for the addresses its name leads to when a mail goes out.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mail_server_is_not_on_the_servers_own_network_unless_the_operator_allows_it() {
+    let mut admin = signed_in(strict()).await;
+    let path = "/api/admin/mail";
+
+    for host in ["localhost", "127.0.0.1", "::1", "[::1]", "10.1.2.3", "0x7f.1", "::ffff:10.1.2.3", "jira.corp.local", "metadata.example.com"] {
+        let (status, body) = save(&mut admin, Method::PUT, path, mail_through(host, 25)).await;
+        assert_internal(path, host, status, &body);
+    }
+
+    assert_eq!(admin.get(path).await["smtp"], Value::Null, "nothing refused was stored");
+    let mut admin = signed_in(Outbound::parse("jira.corp.local").unwrap().with_lookup(lookup)).await;
+    assert_eq!(admin.put(path, mail_through("jira.corp.local", 25)).await["ready"], true);
+
+    // A name that leads to this machine only once it was saved gets no connection.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let lookups = Arc::new(AtomicUsize::new(0));
+    let counted = lookups.clone();
+    let mut admin = signed_in(Outbound::strict().with_lookup(move |_, port| {
+        let address = if counted.fetch_add(1, Ordering::SeqCst) == 0 { "93.184.215.14" } else { "127.0.0.1" };
+
+        Ok(vec![SocketAddr::new(address.parse().unwrap(), port)])
+    }))
+    .await;
+    admin.put(path, mail_through("smtp.example.com", listener.local_addr().unwrap().port())).await;
+    let (status, body) = save(&mut admin, Method::POST, "/api/admin/mail/test", json!({})).await;
+    assert_eq!((status, &body["error"]["message"]), (StatusCode::BAD_GATEWAY, &json!(INTERNAL_ADDRESS)));
+    let trouble = admin.get(path).await["trouble"].clone();
+    assert_eq!((&trouble["cause"], &trouble["said"]), (&json!("connection"), &json!(INTERNAL_ADDRESS)));
+    assert_eq!(lookups.load(Ordering::SeqCst), 2, "looked up once for the mail, and not again");
+    assert!(listener.accept().is_err(), "nothing connected to this machine");
 }
 
 /// The catalog of OpenRouter models is fetched from the organization's address with the same

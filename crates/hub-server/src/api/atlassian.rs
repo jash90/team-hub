@@ -17,7 +17,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use hub_app::auth::{cookie_value, digest, MaybeUser, SESSION_COOKIE};
+use hub_app::auth::{session_hash, MaybeUser};
 use hub_app::services::atlassian::{self, AppPatch, Finished, SETTINGS_PAGE, SIGNED_OUT};
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::{AtlassianApp, AtlassianConnection};
@@ -48,12 +48,6 @@ async fn save_app_settings(State(app): State<App>, user: AuthUser, Json(patch): 
 async fn connection(State(app): State<App>, user: AuthUser) -> Reply<AtlassianConnection> {
     user.require_owner()?;
     app.run(move |app| app.read(|connection| atlassian::status(app, connection, user.org))).await.map(Json)
-}
-
-/// The browser session a request comes from, as the trip to Atlassian is bound to it: a digest of
-/// its id, never the cookie itself.
-fn session_hash(headers: &HeaderMap) -> Option<String> {
-    cookie_value(headers, SESSION_COOKIE).map(|token| digest(&digest(&token)))
 }
 
 async fn connect(State(app): State<App>, user: AuthUser, headers: HeaderMap) -> Reply<Value> {

@@ -8,7 +8,7 @@
 //   2. before anything is fetched, the launcher answers a thread with a sentence, not a crash;
 //   3. the runtime is fetched: by the app itself (`--app <program>`, which is started with
 //      --fetch-agent-runtime), or else with the same npm command the app runs, read from
-//      src-tauri/src/runtime.rs;
+//      core/src/agent_runtime.rs;
 //   4. the agent's program in what was fetched answers as itself;
 //   5. the launcher starts the helper from the fetched runtime, and Node gets "ready".
 //
@@ -124,7 +124,7 @@ if (values.app !== undefined) {
   }
 } else {
   // The app's own command, from the app's source.
-  const source = join(dirname(fileURLToPath(import.meta.url)), '..', 'src-tauri', 'src', 'runtime.rs');
+  const source = join(dirname(fileURLToPath(import.meta.url)), '..', 'core', 'src', 'agent_runtime.rs');
   const list = readFileSync(source, 'utf8').match(/NPM_ARGUMENTS: \[&str; \d+\] = \[([^\]]+)\]/)?.[1];
   const args = list?.split(',').map((arg) => arg.trim().replace(/^"|"$/g, '')).filter(Boolean);
 

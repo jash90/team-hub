@@ -5,18 +5,27 @@
 //! write with `FROZEN`, but for what [`EvenFrozen`](crate::auth::EvenFrozen) lets through: what
 //! is each person's own, and leaving it), and any owner can take the request back (`cancel`). The
 //! administrator of the instance sees the pending deletions with each organization's storage. The
+//! freeze has a second cause, the administrator's suspension of an organization
+//! (`services::suspension`), whose owners may still ask for its deletion. An organization nobody but one
+//! person can sign in to goes with that person's account (`services::account_deletion`), and then nobody
+//! is left to take the deletion back. The
 //! first organization of the instance is never deleted. The request and its withdrawal are written
 //! to the organization's audit log, which goes with it.
 //!
 //! Once the grace period is over the cleanup of old data deletes it (`run_due`, at most once an
 //! hour): first its people, so that nobody reads a half-deleted organization (each session moves to
 //! another organization of the person's, or to none for somebody who belonged to this one alone,
-//! who lands where a new account does; their account stays), then what each module keeps
+//! who lands where a new account does; their account stays, unless it never had a password: see
+//! below), then what each module keeps
 //! (`Module::org_deleting`), then each project a few issues at a time, then every row left with
 //! its `org_id`, and the organization's row last. Its GitHub installations are forgotten here and
 //! stay installed on GitHub; its Atlassian connection and every key go with its settings, and
 //! nothing is said to Atlassian; its registration of Jira's webhooks (`jira_webhook`) goes with
 //! the rest of its rows, and nothing is said to Jira either.
+//!
+//! An account without a password that no organization has any more (somebody brought from Jira, or
+//! invited, who never came in) goes at the end of the same round (`users::drop_all_unclaimed`,
+//! TEAM-201). A suspended one stays while the suspension lasts, which would go with it.
 //!
 //! Its archives (`services::exports`) go right after its people, rows first and then their files
 //! and its folder of archives (`exports/<organization>`). The deletion is not asked for while an
@@ -28,6 +37,10 @@
 //! the next round, because the organization's row is still there. Files go after the rows naming
 //! them, through a journal written in the same transaction (`org_deletion_file`), so a file is
 //! never left behind for good.
+//!
+//! The copies of the database (`services::backups`) are not touched: one made while the organization was
+//! there holds its rows until the copy goes. One the server made by itself goes at most
+//! `backups::KEPT_DAYS` days after it was made, and one made by hand when somebody deletes it.
 
 use std::path::{Component, Path};
 
@@ -44,12 +57,16 @@ use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
 use crate::services::orgs::{self, FIRST_ORG};
 use crate::services::retention::BATCH;
-use crate::services::{exports, membership, projects};
+use crate::services::{exports, membership, projects, sso, users};
 
 /// How long an organization waits, frozen, between an owner's request and its deletion.
 pub const GRACE_DAYS: i64 = 7;
-/// The code of the refusal of a write to an organization that is to be deleted.
+/// The code of the refusal of a write to an organization whose data can only be read: one that is
+/// to be deleted, or that the instance's administrator suspended (`services::suspension`).
 pub const FROZEN: &str = "org_frozen";
+/// The organizations that go on working, for a query of background work to choose from: neither to
+/// be deleted nor suspended, as `is_frozen` asks of one.
+pub const WORKING_ORGS: &str = "(SELECT id FROM organization WHERE delete_after IS NULL AND suspended_at IS NULL)";
 /// The event that tells an organization's people that a deletion was requested or taken back:
 /// the pages load the organization again.
 pub const CHANGED: &str = "org.deletion";
@@ -74,6 +91,12 @@ pub fn frozen() -> ApiError {
     )
 }
 
+/// The refusal of a write to an organization the instance's administrator suspended. It does not say
+/// why: somebody invited into the organization reads it too, and the reason is for its people.
+pub fn suspended() -> ApiError {
+    ApiError::new(StatusCode::LOCKED, FROZEN, "The administrator of this instance suspended this organization: its data can only be read")
+}
+
 /// The deletion an owner of `org_id` asked for, while it waits; none otherwise.
 pub fn pending(connection: &Connection, org_id: Id) -> ApiResult<Option<OrgDeletion>> {
     query_one(
@@ -85,27 +108,47 @@ pub fn pending(connection: &Connection, org_id: Id) -> ApiResult<Option<OrgDelet
     )
 }
 
-/// Whether `org_id` is to be deleted, and so its data can only be read.
+/// Whether the data of `org_id` can only be read: it is to be deleted, or suspended by the
+/// instance's administrator. Whatever works for an organization in the background asks this again
+/// before each step that writes for it, since either may come while it is at work.
 pub fn is_frozen(connection: &Connection, org_id: Id) -> ApiResult<bool> {
-    let found: Option<i64> = query_one(connection, "SELECT 1 FROM organization WHERE id = ?1 AND delete_after IS NOT NULL", [org_id], |row| row.get(0))?;
-
-    Ok(found.is_some())
+    Ok(causes(connection, org_id)? != (false, false))
 }
 
-/// Refuses a write to `org_id` while it is to be deleted.
+/// The two causes of the freeze of `org_id`: whether it is suspended, and whether it is to be deleted.
+fn causes(connection: &Connection, org_id: Id) -> ApiResult<(bool, bool)> {
+    let found: Option<(bool, bool)> = query_one(
+        connection,
+        "SELECT suspended_at IS NOT NULL, delete_after IS NOT NULL FROM organization WHERE id = ?1",
+        [org_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+
+    Ok(found.unwrap_or_default())
+}
+
+/// Refuses a write to `org_id` while its data can only be read. Of an organization that is both to
+/// be deleted and suspended it says the suspension, which no owner can lift.
 pub fn refuse_if_frozen(connection: &Connection, org_id: Id) -> ApiResult<()> {
-    if is_frozen(connection, org_id)? {
-        Err(frozen())
-    } else {
-        Ok(())
+    match causes(connection, org_id)? {
+        (true, _) => Err(suspended()),
+        (false, true) => Err(frozen()),
+        (false, false) => Ok(()),
+    }
+}
+
+/// Refuses what an organization still does while it is suspended, but not while it is to be deleted:
+/// starting an archive of its data.
+pub fn refuse_if_to_be_deleted(connection: &Connection, org_id: Id) -> ApiResult<()> {
+    match causes(connection, org_id)? {
+        (_, true) => Err(frozen()),
+        (_, false) => Ok(()),
     }
 }
 
 /// An owner of the caller's organization asks to delete it, typing its name as `confirmed`; it is
 /// deleted `GRACE_DAYS` after `now` unless an owner takes the request back. Refused for the first
-/// organization of the instance, while a module is busy with it (`Module::org_deletion_refused`),
-/// while an archive of it is being made (`exports::refuse_deletion_while_running`), and while it
-/// holds the last administrator of the instance (`membership::may_go`).
+/// organization of the instance, and while it cannot go yet (`refuse_if_busy`).
 pub fn request(tx: &Tx, caller: &AuthUser, confirmed: &str, now: DateTime<Utc>) -> ApiResult<OrgDeletion> {
     caller.require_owner()?;
 
@@ -123,23 +166,41 @@ pub fn request(tx: &Tx, caller: &AuthUser, confirmed: &str, now: DateTime<Utc>) 
         return Err(ApiError::conflict("The organization is to be deleted already"));
     }
 
-    for module in &tx.app().modules {
-        module.org_deletion_refused(tx.app(), tx, caller.org)?;
+    refuse_if_busy(tx.app(), tx, caller.org)?;
+    set_off(tx, caller.org, caller.id, now)?;
+
+    pending(tx, caller.org)?.ok_or_else(|| ApiError::internal("the deletion just requested is not there"))
+}
+
+/// Refuses to let `org_id` be deleted for now: while a module is busy with it
+/// (`Module::org_deletion_refused`), while an archive of it is being made
+/// (`exports::refuse_deletion_while_running`), and while it holds the last administrator of the
+/// instance (`membership::may_go`).
+pub(crate) fn refuse_if_busy(app: &App, connection: &Connection, org_id: Id) -> ApiResult<()> {
+    for module in &app.modules {
+        module.org_deletion_refused(app, connection, org_id)?;
     }
 
-    exports::refuse_deletion_while_running(tx, caller.org)?;
-    membership::may_go(tx, caller.org)?;
+    exports::refuse_deletion_while_running(connection, org_id)?;
 
+    membership::may_go(connection, org_id)
+}
+
+/// Freezes `org_id` at the request of its owner `user_id`, to be deleted `GRACE_DAYS` after `now`. The
+/// caller has checked that it may go: an owner's own request (`request`), or the deletion of the account
+/// of the only person in it (`account_deletion`), after which nobody is left to take it back.
+pub(crate) fn set_off(tx: &Tx, org_id: Id, user_id: Id, now: DateTime<Utc>) -> ApiResult<()> {
+    let name = orgs::organization(tx, org_id)?.name;
     let delete_after = stamp(now + Duration::days(GRACE_DAYS));
     tx.execute(
         "UPDATE organization SET deletion_requested_at = ?1, deletion_requested_by = ?2, delete_after = ?3, deleting_since = NULL WHERE id = ?4",
-        (stamp(now), caller.id, &delete_after, caller.org),
+        (stamp(now), user_id, &delete_after, org_id),
     )?;
-    tx.audit(caller.org, AuditKind::OrgDeletionRequested, Target::new("organization", Some(caller.org), org.name), json!({ "deleteAfter": delete_after }))?;
-    tx.emit_in(caller.org, CHANGED, None, json!({ "deleteAfter": delete_after }))?;
-    tracing::info!("organization {} is to be deleted after {delete_after}, at the request of user {}", caller.org, caller.id);
+    tx.audit(org_id, AuditKind::OrgDeletionRequested, Target::new("organization", Some(org_id), name), json!({ "deleteAfter": delete_after }))?;
+    tx.emit_in(org_id, CHANGED, None, json!({ "deleteAfter": delete_after }))?;
+    tracing::info!("organization {org_id} is to be deleted after {delete_after}, at the request of user {user_id}");
 
-    pending(tx, caller.org)?.ok_or_else(|| ApiError::internal("the deletion just requested is not there"))
+    Ok(())
 }
 
 /// An owner takes the request to delete the caller's organization back, while the deletion has not
@@ -265,8 +326,9 @@ pub fn in_batches(app: &App, mut batch: impl FnMut(&Tx) -> ApiResult<usize>) -> 
 }
 
 /// Deletes every organization whose grace period was over by `now`, and carries on with any whose
-/// deletion stopped half way. One that fails is logged and tried again in the next round. Answers
-/// the organizations deleted.
+/// deletion stopped half way. One that fails is logged and tried again in the next round. Then the
+/// accounts without a password go that no organization has any more. Answers the organizations
+/// deleted.
 pub fn run_due(app: &App, now: DateTime<Utc>) -> ApiResult<Vec<Id>> {
     remove_noted_files(app)?;
 
@@ -286,6 +348,13 @@ pub fn run_due(app: &App, now: DateTime<Utc>) -> ApiResult<Vec<Id>> {
             Ok(false) => {}
             Err(error) => tracing::warn!("the deletion of organization {org_id} stopped ({}); it carries on in the next round", error.message),
         }
+    }
+
+    // In every round, so that an account a link or a suspension kept goes once that is over.
+    let accounts = in_batches(app, |tx| users::drop_all_unclaimed(tx, SMALL_BATCH))?;
+
+    if accounts > 0 {
+        tracing::info!("{accounts} accounts without a password, which no organization has any more, went");
     }
 
     Ok(deleted)
@@ -360,8 +429,10 @@ pub fn purge(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
 /// The first step, in one transaction: the deletion starts, after which it is not taken back, and
 /// the organization's people go. Each of their sessions in it moves to another organization they are
 /// active in; one of somebody who now belongs to none acts in none, as a new account's does
-/// (`membership::NEWCOMER`); any other ends. Its API tokens, paired desktop apps, invitations and
-/// requests to join go too. `false` when it is not due after all (taken back meanwhile).
+/// (`membership::NEWCOMER`); any other ends, and so does one its identity provider let in. The identities
+/// people have there go with it. An account that had nothing else stays its owner's all the same
+/// (`auth::NO_PASSWORD_FITS`): they set a password through a link to its address. Its API tokens, runners'
+/// credentials, paired desktop apps, invitations and requests to join go too. `false` when it is not due after all (taken back meanwhile).
 fn begin(tx: &Tx, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
     let started = tx.execute(
         "UPDATE organization SET deleting_since = coalesce(deleting_since, ?2)
@@ -380,6 +451,7 @@ fn begin(tx: &Tx, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
         |row| row.get(0),
     )?;
 
+    sso::end_what_it_let_in(tx, org_id)?;
     tx.execute("DELETE FROM org_member WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM org_former_member WHERE org_id = ?1", [org_id])?;
 
@@ -404,6 +476,7 @@ fn begin(tx: &Tx, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
 
     tx.execute("DELETE FROM session WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM api_token WHERE org_id = ?1", [org_id])?;
+    tx.execute("DELETE FROM runner_credential WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM desktop_pairing WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM oauth_grant WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM oauth_request WHERE org_id = ?1", [org_id])?;

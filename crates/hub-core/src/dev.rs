@@ -8,6 +8,22 @@ use ts_rs::TS;
 
 use crate::types::{string_enum, Id, StatusCategory};
 
+string_enum!(
+    /// Where a repository and its pull requests live.
+    #[derive(Default)]
+    CodeHost { #[default] Github => "github", Gitlab => "gitlab" }
+);
+
+impl CodeHost {
+    /// The host's own name, for what a person reads.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Github => "GitHub",
+            Self::Gitlab => "GitLab",
+        }
+    }
+}
+
 string_enum!(PrState { Open => "open", Merged => "merged", Closed => "closed" });
 string_enum!(
     /// Where a pull request's review stands. A verdict outranks a plain comment review: a request
@@ -41,6 +57,9 @@ string_enum!(
 pub struct PrBadge {
     /// The pull request's own id here, which its page in Teamhub is under.
     pub id: Id,
+    /// Where it is. Absent from a server of before there were two hosts: GitHub.
+    #[serde(default)]
+    pub host: CodeHost,
     pub repo: String,
     pub number: i64,
     pub title: String,
@@ -171,6 +190,7 @@ mod tests {
     fn pr(state: PrState) -> PrBadge {
         PrBadge {
             id: 1,
+            host: CodeHost::Github,
             repo: "acme/web".into(),
             number: 1,
             title: "WEB-1 login".into(),

@@ -306,3 +306,78 @@ fn hub_app_knows_no_module() {
         assert_ne!(name, "hub-server", "hub-app depends on hub-server");
     }
 }
+
+/// What code may name of ureq: the types it handles, and the settings it hands `Outbound`, which makes the
+/// client of them. With anything else it could make a client, or a request without one.
+const OF_UREQ: &[&str] = &["Agent", "Agent::config_builder", "Body", "RequestBuilder"];
+const FAMILIES_OF_UREQ: &[&str] = &["Error", "http::", "typestate::"];
+
+/// The lines of `source` that could make an HTTP client past `Outbound`, or change whom one trusts.
+fn own_clients(source: &str) -> Vec<&str> {
+    let suspicious = |line: &&str| {
+        let named = line.split("ureq::").skip(1).any(|rest| {
+            let path = rest.split(|character: char| !character.is_ascii_alphanumeric() && !"_:".contains(character)).next().unwrap_or_default();
+
+            !OF_UREQ.contains(&path) && !FAMILIES_OF_UREQ.iter().any(|family| path.starts_with(family))
+        });
+
+        // Under a name of its own a client could be made unseen; the rest makes one of a finished configuration.
+        named || ["use ureq", "extern crate ureq", "new_agent(", ".build().into()", "tls_config("].iter().any(|sign| line.contains(sign))
+    };
+
+    source.lines().map(str::trim).filter(|line| !line.starts_with("//")).filter(suspicious).collect()
+}
+
+#[test]
+fn every_http_client_of_the_server_is_made_by_outbound() {
+    let mut files = Vec::new();
+
+    for parent in ["crates", "modules"] {
+        for entry in std::fs::read_dir(root().join(parent)).expect("the folder of the packages") {
+            sources(&entry.expect("a folder entry").path().join("src"), &mut files);
+        }
+    }
+
+    let (outbound, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| file.ends_with("crates/hub-app/src/outbound.rs"));
+    assert!(outbound.len() == 1 && !own_clients(&read(&outbound[0])).is_empty(), "`Outbound` makes them, and the reader sees it");
+
+    for file in others {
+        assert_eq!(
+            own_clients(&read(&file)),
+            Vec::<&str>::new(),
+            "{}: name what you need of ureq in full (`ureq::Error`), and have the client made by `app.config.outbound.agent(…)`, \
+             or by `unguarded_agent(…)` for an address only the operator sets",
+            file.display()
+        );
+    }
+}
+
+#[test]
+fn the_reader_of_http_clients_sees_every_way_of_making_one() {
+    for made in [
+        "let agent = ureq::Agent::new_with_defaults();",
+        "let agent = ureq::Agent::new_with_config(config);",
+        "let agent = ureq::Agent::with_parts(config, connector, resolver);",
+        "let agent = ureq::agent();",
+        "let answer = ureq::get(url).call()?;",
+        "let answer = ureq::run(request)?;",
+        "let agent = map(url, ureq::Agent::new_with_config);",
+        "use ureq::Agent;",
+        "use ureq as http;",
+        "let agent: ureq::Agent = ureq::Agent::config_builder().build().into();",
+        "let agent = config.build().new_agent();",
+        "let agent = outbound.agent(ureq::Agent::config_builder().tls_config(unchecked));",
+    ] {
+        assert_eq!(own_clients(made), [made]);
+    }
+
+    for other in [
+        "/// Never `ureq::Agent::new_with_config`.",
+        "fn send(agent: &ureq::Agent, url: &str) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {",
+        "let agent = app.config.outbound.agent(ureq::Agent::config_builder().max_redirects(0));",
+        "Err(ureq::Error::BodyExceedsLimit(_)) => too_much(),",
+        "fn signed<B>(request: ureq::RequestBuilder<ureq::typestate::WithoutBody>) {",
+    ] {
+        assert_eq!(own_clients(other), Vec::<&str>::new());
+    }
+}

@@ -4,6 +4,7 @@ use axum::extract::{Path, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use hub_app::access::project_access;
+use hub_app::auth::RunnerOrMember;
 use hub_app::services::issues;
 use hub_app::{ApiError, App, AuthUser};
 use hub_core::{Id, Issue, IssuePatch, IssueRow, NewIssue};
@@ -35,7 +36,9 @@ async fn create_issue(State(app): State<App>, user: AuthUser, Json(new): Json<Ne
     .map(Json)
 }
 
-async fn get_issue(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Issue> {
+/// Also for a runner with a credential of its own that takes agent runs.
+async fn get_issue(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(key): Path<String>) -> Reply<Issue> {
+    user.require_agent_runs()?;
     app.run(move |app| issues::issue_detail(app, &user, &key)).await.map(Json)
 }
 

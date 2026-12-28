@@ -1,0 +1,57 @@
+# Builds the server image of the `development` branch, which the development instance runs.
+#
+# Pull requests go into `development`. The instance looks for a newer image every few minutes
+# and takes it on its own, so a merge there is what puts a change up for testing. Once it has
+# been tried, `development` is merged into `main`, and production deploys from `main` as before:
+# this workflow never touches it, and the image is a package of its own, not a release.
+name: Development image
+
+on:
+  push:
+    branches: [development]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: development-image
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: Build and push
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/jash90/team-hub-dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # One plain image, without an attestation manifest beside it: the instance compares the
+      # id of the image it runs with the one it pulled.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          provenance: false
+          tags: |
+            ${{ env.IMAGE }}:development
+            ${{ env.IMAGE }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

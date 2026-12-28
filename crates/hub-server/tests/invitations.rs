@@ -94,7 +94,7 @@ async fn an_imported_person_comes_in_through_an_invitation() {
     let offer = guest.post("/api/invitations/offer", json!({ "token": token })).await;
     assert_eq!(
         offer,
-        json!({ "kind": "invite", "name": "Zofia <b>Maj</b>", "email": "zofia@hub.dev", "organization": "team-hub", "needsPassword": true, "yours": false })
+        json!({ "kind": "invite", "name": "Zofia <b>Maj</b>", "email": "zofia@hub.dev", "organization": "team-hub", "needsPassword": true, "yours": false, "handedOver": false, "asksTerms": true })
     );
     assert_eq!(
         guest.refused(Method::POST, "/api/invitations/accept", Some(json!({ "token": token, "password": "short" }))).await,
@@ -195,6 +195,7 @@ async fn who_may_invite_whom_and_where() {
         (Method::GET, "/api/admin/access", None),
         (Method::GET, "/api/admin/mail", None),
         (Method::PUT, "/api/admin/mail", Some(json!({ "from": "x@hub.dev" }))),
+        (Method::PUT, "/api/admin/mail", Some(json!({ "transport": "smtp", "smtp": { "host": "localhost", "port": 25, "security": "none" } }))),
         (Method::POST, "/api/admin/mail/test", Some(json!({}))),
     ] {
         assert_eq!(member.refused(method, path, body).await, StatusCode::FORBIDDEN, "{path}");

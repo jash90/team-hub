@@ -2,6 +2,7 @@ mod common;
 
 use common::{connected, fake, local, small, Setup};
 use hub_app::db::{query_all, query_one};
+use hub_app::services::account_deletion;
 use hub_app::services::issues::{add_comment, create_issue, issue_detail, update_issue};
 use hub_app::services::membership;
 use hub_app::services::projects::{create_project, get_project, NewProject};
@@ -532,6 +533,39 @@ async fn an_import_after_somebody_left_names_the_former_member_and_makes_nobody_
     assert_eq!(count(&app, "SELECT user_id FROM jira_user WHERE account = 'acc-marek'"), marek);
     assert_eq!(count(&app, "SELECT user_id FROM jira_user WHERE account = 'acc-zofia'"), zofia);
     assert_eq!((named(&app, marek), named(&app, zofia)), named_before, "their issues still name them");
+}
+
+/// Somebody whose account was deleted (TEAM-184) is still who Jira's account was, so that no import makes
+/// them again, but under no name Jira gives: neither beside the account of Jira nor in the history
+/// it brings in later.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_after_an_account_was_deleted_finds_it_and_writes_no_name_down() {
+    let Setup { app, admin, member, fake, .. } = connected(small(true)).await;
+    admin.import(json!({ "projectKey": "WEB" })).await;
+    let marek = member.user.id;
+    let name = member.user.name.clone();
+    account_deletion::delete_for(&app, &member.user.email, &[]).expect("he has no password, so the administrator deletes it");
+    let people = count(&app, "SELECT count(*) FROM user");
+
+    fake.with(|upstream| {
+        let text = |text: &str| Some(text.to_string());
+        let issue = upstream.issue("WEB-2");
+        issue.updated = local("03-25T10:00");
+        issue.history.push(fake::FakeHistory {
+            id: 9001,
+            author: "acc-zofia".to_string(),
+            created: local("03-25T10:00"),
+            items: vec![("assignee".to_string(), text("acc-marek"), text(&name), text("acc-zofia"), text("Zofia Maj"))],
+        });
+    });
+    let again = admin.import(json!({ "projectKey": "WEB" })).await;
+    assert_eq!(again["report"]["usersCreated"], json!([]), "{again}");
+
+    assert_eq!(count(&app, "SELECT count(*) FROM user"), people, "nobody new");
+    assert_eq!(count(&app, "SELECT user_id FROM jira_user WHERE account = 'acc-marek' AND name = 'Deleted account'"), marek);
+    assert_eq!(count(&app, &format!("SELECT count(*) FROM change WHERE old_ref = '{marek}' AND new_value = 'Zofia Maj' AND old_value = 'Deleted account'")), 1);
+    assert_eq!(count(&app, &format!("SELECT count(*) FROM change WHERE '{name}' IN (old_value, new_value)")), 0);
+    assert_eq!(count(&app, &format!("SELECT count(*) FROM jira_project WHERE instr(mapping, '{name}') > 0")), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -25,6 +25,7 @@ mod search;
 mod session;
 mod shared;
 mod sprints;
+mod sso;
 mod stream;
 mod tasks;
 mod users;
@@ -36,8 +37,9 @@ use axum::{Json, Router};
 use hub_app::App;
 use serde_json::{json, Value};
 
-pub fn router() -> Router<App> {
-    Router::new()
+/// Without the routes of single sign-on unless `sso`: while the instance has it off they are no routes.
+pub fn router(sso: bool) -> Router<App> {
+    let router = Router::new()
         .merge(session::routes())
         .merge(users::routes())
         .merge(invitations::routes())
@@ -65,7 +67,13 @@ pub fn router() -> Router<App> {
         .merge(tasks::routes())
         .merge(stream::routes())
         .merge(admin::routes())
-        .merge(atlassian::routes())
+        .merge(atlassian::routes());
+
+    if sso {
+        router.merge(sso::routes())
+    } else {
+        router
+    }
 }
 
 pub async fn not_found() -> (StatusCode, Json<Value>) {

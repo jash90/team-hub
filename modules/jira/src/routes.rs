@@ -23,6 +23,8 @@ use hub_app::app::set_org_setting;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::secrets::{clear_org_secret, org_secret_hint, set_org_secret};
 use hub_app::services::audit;
+use hub_app::services::backups;
+use hub_app::services::limits;
 use hub_app::services::orgs::project_org;
 use hub_app::services::storage;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
@@ -322,6 +324,7 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
                     return Err(ApiError::conflict("Changes in this project go to Jira; switch that off first"));
                 }
 
+                refuse_without_room(tx, user.org, &key)?;
                 jobs::create(tx, "api", &key, &user)
             })
         })
@@ -335,6 +338,18 @@ async fn start_import(State(app): State<App>, user: AuthUser, Json(request): Jso
     import::spawn_then(&app, Request { job_id: job.id, admin, project_key, options, mapping: request.mapping }, Source::Api, mode)?;
 
     Ok(Json(job))
+}
+
+/// Refuses an import that would make the project `key` in an organization that has as many as it may,
+/// before anything of it is written. `create_project` holds the limit itself, for a place taken since.
+fn refuse_without_room(connection: &Connection, org_id: Id, key: &str) -> ApiResult<()> {
+    let here: Option<Id> = query_one(connection, "SELECT id FROM project WHERE key = ?1 AND org_id = ?2", (key, org_id), |row| row.get(0))?;
+
+    if here.is_none() {
+        limits::refuse_if_projects_full(connection, org_id)?;
+    }
+
+    Ok(())
 }
 
 /// Whether an import of Jira's project `key` into `org_id` would write into a project whose changes
@@ -502,14 +517,11 @@ async fn upload_csv(State(app): State<App>, user: AuthUser, headers: HeaderMap, 
         // The file waits in the database, which a full disk would stop: no quota counts it (it
         // goes within days), but the room kept for the database does (TEAM-63).
         storage::check_disk(&app.config, body.len() as u64)?;
+        backups::give_way(&app.config, body.len() as u64);
 
         let filename: String =
             filename.rsplit(['/', '\\']).next().unwrap_or("").chars().filter(|character| !character.is_control()).take(120).collect();
         let upload_id = app.db.write(|tx| {
-            // Files nobody came back to are not kept.
-            let stale = (chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-
-            tx.execute("DELETE FROM jira_upload WHERE created_at < ?1", [stale])?;
             tx.execute(
                 "INSERT INTO jira_upload (filename, content, uploaded_by, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5)",
                 (if filename.is_empty() { "export.csv" } else { &filename }, &content, user.id, now_iso(), user.org),
@@ -552,7 +564,10 @@ async fn import_csv(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, 
                 return Err(ApiError::bad_request(format!("The file has no issues of {}", preview.project_key)));
             }
 
-            let job = app.write(user.actor(), |tx| jobs::create(tx, "csv", &preview.project_key, &user))?;
+            let job = app.write(user.actor(), |tx| {
+                refuse_without_room(tx, user.org, &preview.project_key)?;
+                jobs::create(tx, "csv", &preview.project_key, &user)
+            })?;
 
             Ok((job, parsed, request.mapping))
         })
@@ -658,7 +673,7 @@ fn describe_write_back(app: &App, connection: &Connection, org_id: Id) -> ApiRes
                     problems: Vec::new(),
                     local_issues: Vec::new(),
                     clashes: Vec::new(),
-                    // Switched off for the project, or the organization is to be deleted: not read.
+                    // Switched off for the project, or the organization can only be read now: not read.
                     freshness: None,
                 },
             ))

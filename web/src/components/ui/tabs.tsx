@@ -5,14 +5,13 @@ export type TabItem = { id: string; label: string; count?: number };
 export function Tabs({ tabs, active, onChange }: { tabs: TabItem[]; active: string; onChange: (id: string) => void }) {
   const list = useRef<HTMLDivElement>(null);
 
-  // On a phone a row of tabs wider than the screen scrolls sideways, and the chosen one is brought
-  // into it, again when the tabs or their labels change. Wider screens keep the row as it is (the
-  // same width as the `phones` rules in styles.css).
+  // A row of tabs wider than its place scrolls sideways, and the chosen one is brought into it,
+  // again when the tabs or their labels change.
   useLayoutEffect(() => {
     const row = list.current;
     const tab = row?.querySelector<HTMLElement>('.tab-active');
 
-    if (!row || !tab || !window.matchMedia('(max-width: 760px)').matches || row.scrollWidth <= row.clientWidth) {
+    if (!row || !tab || row.scrollWidth <= row.clientWidth) {
       return;
     }
 

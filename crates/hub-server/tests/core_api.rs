@@ -299,6 +299,56 @@ async fn queries_filter_and_order() {
     assert_eq!(client.get("/api/search?q=nonsense%20%3D%201").await["error"]["message"], "Unknown field \"nonsense\"");
 }
 
+/// Digits without quotes are a number where numbers are compared, and a name as it was typed
+/// everywhere else: `1.10` and `1.1` are two versions.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_made_of_digits_is_found_as_it_was_typed() {
+    let mut client = fresh().await;
+    client.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
+
+    for (name, points) in [("1.1", 1.1), ("1.10", 7.0), ("2.0", 2.0), ("007", 3.0)] {
+        let version = client.post("/api/projects/WEB/versions", json!({ "name": name })).await["id"].clone();
+        let issue = json!({ "projectKey": "WEB", "summary": "An issue", "versionId": version, "labels": [name], "points": points, "priority": 2 });
+        client.post("/api/issues", issue).await;
+    }
+
+    for (query, found) in [
+        ("version = 1.1", "WEB-1"),
+        ("version = 1.10", "WEB-2"),
+        ("version = 2.0", "WEB-3"),
+        ("version = 007", "WEB-4"),
+        ("label = 1.1", "WEB-1"),
+        ("label = 1.10", "WEB-2"),
+        ("label in (2.0, nothing)", "WEB-3"),
+        ("label = 007", "WEB-4"),
+        // Numbers are compared as numbers, however they are written.
+        ("points = 1.10", "WEB-1"),
+        ("points = 7", "WEB-2"),
+        ("points = 2", "WEB-3"),
+        ("priority = 2.0 AND points = 3.0", "WEB-4"),
+    ] {
+        assert_eq!(client.search_keys(query).await, [found], "{query}");
+    }
+
+    for (query, why) in [
+        ("version = 2", "There is no version called \"2\""),
+        ("key = 7", "\"7\" is not an issue key"),
+        ("priority = 2.5", "Priority is one of: Highest, High, Medium, Low, Lowest"),
+        ("priority = 6", "Priority is one of: Highest, High, Medium, Low, Lowest"),
+    ] {
+        let answer = client.get(&format!("/api/search?q={}", query.replace(' ', "%20").replace('=', "%3D"))).await;
+        assert_eq!(answer["error"]["message"], why, "{query}");
+    }
+
+    // A sprint is also found by its id.
+    let sprint = client.post("/api/projects/WEB/sprints", json!({ "name": "1.10" })).await["id"].clone();
+    client.post("/api/projects/WEB/sprints", json!({ "name": "1.1" })).await;
+    client.post("/api/issues/WEB-3/move", json!({ "sprintId": sprint })).await;
+    assert_eq!(client.search_keys("sprint = 1.10").await, ["WEB-3"]);
+    assert_eq!(client.search_keys("sprint = 1.1").await, Vec::<String>::new());
+    assert_eq!(client.search_keys(&format!("sprint = {sprint}")).await, ["WEB-3"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn private_projects_and_viewers() {
     let mut admin = fresh().await;
@@ -386,6 +436,7 @@ async fn people_hear_about_what_concerns_them() {
 
     assert_eq!(kinds, ["mention", "comment", "assigned"]);
     assert_eq!(anna.get("/api/bootstrap").await["unreadNotifications"], 3);
+    assert_eq!(anna.get("/api/notifications/unread").await, 3);
     assert_eq!(admin.get("/api/notifications").await, json!([]), "nobody is told about their own actions");
 
     anna.patch("/api/issues/WEB-1", json!({ "statusId": done })).await;
@@ -393,6 +444,7 @@ async fn people_hear_about_what_concerns_them() {
 
     anna.post("/api/notifications/read", json!({})).await;
     assert_eq!(anna.get("/api/bootstrap").await["unreadNotifications"], 0);
+    assert_eq!(anna.get("/api/notifications/unread").await, 0);
 
     let dashboard = anna.get("/api/dashboard").await;
     assert_eq!(keys(&dashboard["recentlyDone"]), ["WEB-1"]);
@@ -444,14 +496,17 @@ async fn nobody_hears_about_a_private_project_they_are_not_in() {
     admin.patch("/api/issues/SEC-1", json!({ "assigneeId": piotr_id })).await;
     assert_eq!(piotr.get("/api/notifications").await, json!([]));
     assert_eq!(piotr.get("/api/bootstrap").await["unreadNotifications"], 0);
+    assert_eq!(piotr.get("/api/notifications/unread").await, 0);
 
     assert_eq!(anna.get("/api/notifications").await.as_array().unwrap().len(), 1);
     assert_eq!(anna.get("/api/bootstrap").await["unreadNotifications"], 1);
+    assert_eq!(anna.get("/api/notifications/unread").await, 1);
 
     // Let go, she keeps nothing of what she was told, and hears nothing new.
     admin.put(&format!("/api/projects/SEC/members/{anna_id}"), json!({ "role": null })).await;
     assert_eq!(anna.get("/api/notifications").await, json!([]));
     assert_eq!(anna.get("/api/bootstrap").await["unreadNotifications"], 0);
+    assert_eq!(anna.get("/api/notifications/unread").await, 0);
     admin.post("/api/issues/SEC-1/comments", json!({ "body": "The board said yes" })).await;
 
     // Taken back in, each sees only what was sent while they could see the project: nothing was
@@ -789,6 +844,34 @@ async fn an_instance_with_a_setup_token_gives_its_first_account_only_to_whoever_
     let bootstrap = client.get("/api/bootstrap").await;
     assert_eq!((&bootstrap["setupRequired"], &bootstrap["setupTokenRequired"]), (&json!(false), &json!(false)));
     assert_eq!(bootstrap["user"]["role"], "admin");
+}
+
+/// The name goes with everything else in the request: one that will not do keeps nothing of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_setup_names_the_first_organization() {
+    let app = test_app(Vec::new());
+    let mut client = Client::new(build_router(app.clone()));
+    let request = |organization: &str| {
+        let mut request = json!({ "name": "Bartek Admin", "email": "admin@example.com", "password": "correct horse", "demo": true });
+        request["organization"] = json!(organization);
+        request["openToOthers"] = json!(true);
+
+        request
+    };
+    let count = |sql: &str| app.read(|connection| Ok(connection.query_row(sql, [], |row| row.get::<_, i64>(0))?)).unwrap();
+
+    for refused in ["", "   ", &"x".repeat(81)] {
+        assert_eq!(client.refused(Method::POST, "/api/setup", Some(request(refused))).await, StatusCode::BAD_REQUEST, "{refused:?}");
+        assert_eq!(client.get("/api/bootstrap").await["setupRequired"], true);
+    }
+    assert_eq!(count("SELECT count(*) FROM setting WHERE key = 'limits:registration'"), 0);
+
+    client.post("/api/setup", request("  Pracownia Łąkowa  ")).await;
+
+    let bootstrap = client.get("/api/bootstrap").await;
+    assert_eq!(bootstrap["org"], json!({ "id": 1, "name": "Pracownia Łąkowa" }));
+    assert!(!bootstrap["projects"].as_array().unwrap().is_empty(), "the example data is in it");
+    assert_eq!(count("SELECT count(*) FROM org_audit WHERE kind = 'org.renamed'"), 0, "its first name is no change of name");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1337,6 +1337,14 @@ impl JobRunner {
         tokio::task::spawn_blocking(move || call(core.client()?.as_ref())).await?
     }
 
+    /// Whether a call was refused because the server does not accept the runner's own credential
+    /// any more: then nothing more of this work is told to it, and the runner's status says why.
+    async fn is_signed_out(&self, error: &CoreError) -> bool {
+        let core = Arc::clone(&self.core);
+
+        error.is_unauthorized() && tokio::task::spawn_blocking(move || core.credential_is_refused()).await.unwrap_or(false)
+    }
+
     /// Carries out queued jobs, one at a time, until `stop` is set.
     pub async fn run(&self, mut stop: watch::Receiver<bool>) {
         let wake = self.core.jobs_wake();
@@ -1347,6 +1355,7 @@ impl JobRunner {
             let pause = match outcome {
                 Ok(true) => continue,
                 Ok(false) => self.options.idle_every,
+                Err(error) if self.is_signed_out(&error).await => self.options.idle_every,
                 // A server without test jobs (an older one, or the module is off) is asked rarely.
                 Err(error) => {
                     let problem = if error.is_not_found() { "This server has no test jobs API.".to_string() } else { format!("Test jobs: {error}") };
@@ -1538,7 +1547,13 @@ impl JobRunner {
             let reason = error.clone();
             let finished = self.api(move |client| client.finish_job(id, reason.as_deref())).await;
 
+            let signed_out = match &finished {
+                Err(unsent) => self.is_signed_out(unsent).await,
+                Ok(_) => false,
+            };
+
             say(&match (&error, finished) {
+                _ if signed_out => format!("Test job {id} was stopped and its result was not sent: the server does not accept this runner's credential any more."),
                 (None, Ok(_)) => format!("Test job {id} is done; its report is on the server."),
                 (Some(error), Ok(_)) => format!("Test job {id} failed: {error}"),
                 (_, Err(unsent)) => format!("Test job {id} ended, but the server could not be told: {unsent}"),
@@ -1611,7 +1626,7 @@ impl JobRunner {
         match self.api(move |client| client.patch_job(id, &patch)).await {
             Ok(job) if job.is_called_off() => Err(Failure::Cancelled),
             Ok(_) => Ok(()),
-            Err(error) if is_over(&error) => Err(Failure::Cancelled),
+            Err(error) if is_over(&error) || self.is_signed_out(&error).await => Err(Failure::Cancelled),
             Err(error) => Err(Failure::because(format!("The server could not be told about the job: {error}"))),
         }
     }
@@ -1637,7 +1652,7 @@ impl JobRunner {
 
         match self.api(move |client| client.patch_job(id, &patch)).await {
             Ok(job) => job.is_called_off(),
-            Err(error) => is_over(&error),
+            Err(error) => is_over(&error) || self.is_signed_out(&error).await,
         }
     }
 

@@ -23,6 +23,11 @@ pendingJoin: boolean,
  */
 canFound: boolean, 
 /**
+ * What the files of the organization it founds may take together, in bytes: the instance's
+ * default quota. Absent when it may found none, and from an older server.
+ */
+orgQuotaBytes?: number, 
+/**
  * Its requests to join that still wait for an owner's answer.
  */
 joinRequests: Array<OwnJoinRequest>, 

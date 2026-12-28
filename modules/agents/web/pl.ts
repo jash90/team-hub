@@ -100,14 +100,14 @@ export const polish: Record<string, string> = {
   'An AI agent is working on this': 'Agent AI pracuje nad tym zadaniem',
   'Waiting for your decision': 'Czeka na Twoją decyzję',
   'asks a question': 'zadaje pytanie',
-  '1 proposal': '1 propozycja',
-  '{count} proposals': 'propozycje: {count}',
 
   // a run
   'Waiting for a runner: any connected desktop app or coding agent that works on this project can take it.':
     'Czeka na runnera: może je podjąć dowolna podłączona aplikacja desktopowa albo agent programistyczny pracujący nad tym projektem.',
   'Waiting for one of your runners: the desktop app, or a coding agent connected with your token.':
     'Czeka na jednego z Twoich runnerów: aplikację desktopową albo agenta programistycznego podłączonego Twoim tokenem.',
+  'It names no repository, so a cloud runner takes it only when the project has exactly one connected.':
+    'Zadanie nie podaje repozytorium, więc runner w chmurze podejmie je tylko wtedy, gdy do projektu podłączone jest dokładnie jedno.',
   'It stays queued because the server has no model key yet. An administrator sets one in Settings → AI agents.':
     'Zostaje w kolejce, bo serwer nie ma jeszcze klucza do modelu. Administrator ustawia go w Ustawienia → Agenci AI.',
   'This month’s spending cap for the server’s agent is used up. What the server carries out waits in the queue until next month, or until an administrator raises the cap in Settings → AI agents.':
@@ -159,6 +159,10 @@ export const polish: Record<string, string> = {
   'Extra instructions (optional)': 'Dodatkowe wskazówki (opcjonalnie)',
   'The repository to work in. Empty: the runner chooses.': 'Repozytorium, w którym agent pracuje. Puste: wybiera runner.',
   'The runner chooses': 'Wybiera runner',
+  'Choose the repository: {name} works only in the one a run names.': 'Wybierz repozytorium: runner „{name}” pracuje tylko w tym, które podano w zadaniu.',
+  'Choose the repository, or the run waits for a computer: the runners online now work only in the one a run names.':
+    'Wybierz repozytorium. Bez tego zadanie poczeka na czyjś komputer: dostępne teraz runnery pracują tylko w repozytorium podanym w zadaniu.',
+  'The server cannot take this run now. A runner can, in the repository chosen here.': 'Serwer nie może teraz podjąć tego zadania. Może je podjąć runner, w wybranym tu repozytorium.',
   'Let anyone’s runner take it, not only mine': 'Pozwól podjąć je runnerowi dowolnej osoby, nie tylko mojemu',
   'Runners online for this project': 'Runnery dostępne teraz dla tego projektu',
   'Only other people’s runners are online. Tick the box above to let one of them take it.': 'Dostępne są tylko runnery innych osób. Zaznacz pole powyżej, żeby któryś z nich mógł podjąć zlecenie.',
@@ -243,8 +247,8 @@ export const polish: Record<string, string> = {
     'Dla planu GLM Coding Plan ustaw https://api.z.ai/api/coding/paas/v4; poza tym zmień tylko wtedy, gdy ruch ma iść przez własną bramkę. Adres musi zaczynać się od https.',
   'Key removed': 'Klucz usunięty',
   'Remove key': 'Usuń klucz',
-  'Work in a repository (implementing an issue, reviewing a pull request) is carried out by a runner on someone’s machine: the TeamHub desktop app, or a coding agent connected as above, which finds its work with the list_my_runs tool. A runner signs in with your API token and takes the runs you delegate, or anyone’s that are marked as shared.':
-    'Pracę w repozytorium (implementację zadania, przegląd pull requesta) wykonuje runner na czyimś komputerze: aplikacja desktopowa TeamHub albo agent programistyczny podłączony jak wyżej, który znajduje swoje zlecenia narzędziem list_my_runs. Runner loguje się Twoim tokenem API i podejmuje zlecenia, które zlecasz Ty, albo dowolne oznaczone jako wspólne.',
+  'Work in a repository (implementing an issue, reviewing a pull request) is carried out by a runner: the TeamHub desktop app, a container, or a coding agent connected as above, which finds its work with the list_my_runs tool.':
+    'Pracę w repozytorium (implementację zadania, przegląd pull requesta) wykonuje runner: aplikacja desktopowa TeamHub, kontener albo agent programistyczny podłączony jak wyżej, który znajduje swoje zlecenia narzędziem list_my_runs.',
   'No runner has connected yet.': 'Żaden runner jeszcze się nie podłączył.',
   'What agents may do without asking': 'Co agenci mogą robić bez pytania',
   'An agent proposes and a person decides. For the kinds ticked here, this project skips the decision: the proposal is applied at once, in the name of whoever asked for the run. Leave everything unticked to review every change.':
@@ -278,6 +282,8 @@ export const polish: Record<string, string> = {
   'Asked to stop': 'Poproszono o zatrzymanie',
   'The runner stopped answering; the run is queued again': 'Runner przestał odpowiadać; zlecenie wróciło do kolejki',
   'The server restarted; the run is queued again': 'Serwer został uruchomiony ponownie; zlecenie wróciło do kolejki',
+  'The organization can only be read now; the run is queued again': 'Dane organizacji można teraz tylko przeglądać; zlecenie wróciło do kolejki',
+  'The account of whoever asked for this run is suspended; the run is queued again': 'Konto osoby, która zleciła tę pracę, jest zawieszone; zlecenie wróciło do kolejki',
   'Push the branch': 'Wypchnij gałąź',
   'Open a pull request': 'Otwórz pull request',
   'Done in the desktop app: {what}': 'Wykonano w aplikacji desktopowej: {what}',
@@ -295,7 +301,6 @@ export const polish: Record<string, string> = {
   'Carried out: {what}': 'Wykonano: {what}',
   'Could not carry out ({what}): {why}': 'Nie udało się wykonać ({what}): {why}',
   Changes: 'Zmiany',
-  '{commits} commits, {files} files': 'commity: {commits}, pliki: {files}',
   modified: 'zmieniony',
   deleted: 'usunięty',
   renamed: 'przeniesiony',

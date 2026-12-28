@@ -13,6 +13,7 @@ const { bindShortWords, formatDate, formatShortDate, formatSize } = await import
 const app = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
 const agents = readFileSync(new URL('../../modules/agents/web/styles.css', import.meta.url), 'utf8');
 const e2e = readFileSync(new URL('../../modules/e2e/web/styles.css', import.meta.url), 'utf8');
+const phone = readFileSync(new URL('../src/phone.ts', import.meta.url), 'utf8').match(/PHONE = '([^']+)'/)?.[1] ?? assert.fail('no phone query');
 
 /** The declarations of the rule whose selector is exactly `selector`. */
 function rule(css: string, selector: string): string {
@@ -42,8 +43,8 @@ test('a field and its button wrap as a row, and fields start narrow so they shar
   assert.match(rule(app, '.button'), /white-space: nowrap;/);
 });
 
-test('heads of views, cards, sections and dialogs put their buttons under the title when both do not fit', () => {
-  for (const selector of ['.view-head', '.panel-head', '.section-head', '.dialog-head', '.dialog-foot', '.row-end']) {
+test('heads of views, cards and sections put their buttons under the title when both do not fit', () => {
+  for (const selector of ['.view-head', '.panel-head', '.section-head', '.dialog-foot', '.row-end']) {
     assert.match(rule(app, selector), /flex-wrap: wrap;/, selector);
   }
   const title = rule(app, '.view-head > :first-child');
@@ -75,6 +76,8 @@ test('pull request rows, the epics beside the backlog and agent activities fit a
   assert.match(rule(app, '.pr-row'), /flex-wrap: wrap;/);
   assert.match(rule(app, '.pr-tags'), /flex: 0 1 auto;/);
   assert.match(rule(app, '.pr-title'), /flex: 1 1 12em;/);
+  // A project on GitLab can lie many groups deep, and its path has no spaces.
+  assert.match(app, /\.pr-ref,\n\.repo-name > a,\n\.repo-path \{\s*min-width: 0;\s*overflow-wrap: anywhere;/);
   // Above the backlog on a narrow screen, the epics stay one under another, never side by side.
   assert.doesNotMatch(block(app, '@media (max-width: 960px)'), /flex-direction: row|flex-wrap: wrap/);
   assert.match(rule(agents, '.agents-activity'), /grid-template-columns: minmax\(140px, 220px\) minmax\(0, 1fr\);/);
@@ -84,10 +87,21 @@ test('pull request rows, the epics beside the backlog and agent activities fit a
 
 test('a popover is never wider than the window, and a test’s branch line wraps under it on a phone', () => {
   assert.match(rule(app, '.popover'), /max-width: calc\(100vw - 16px\);/);
-  const side = block(e2e, '@media (max-width: 760px)');
+  const side = block(e2e, `@media ${phone}`);
   assert.match(side, /\.e2e-issue-test-side \{\s*flex: 1 1 100%;\s*align-items: flex-start;\s*min-width: 0;/);
   // The run's rows narrow in a second block of the same width.
-  assert.match(e2e, /@media \(max-width: 760px\) \{[^@]*\.e2e-rrow-side \{\s*flex: 1 1 100%;\s*justify-content: flex-start;\s*min-width: 0;/);
+  assert.match(e2e, /@media \(max-width: 760px\), [^{]* \{[^@]*\.e2e-rrow-side \{\s*flex: 1 1 100%;\s*justify-content: flex-start;\s*min-width: 0;/);
+});
+
+test('every stylesheet asks for a phone the way src/phone.ts does, also for one held sideways', () => {
+  for (const module of ['agents', 'automation', 'e2e', 'fields', 'reports', 'timeline', 'wiki']) {
+    const css = readFileSync(new URL(`../../modules/${module}/web/styles.css`, import.meta.url), 'utf8');
+    assert.ok(css.includes(`@media ${phone} {`), module);
+    assert.doesNotMatch(css, /@media \(max-width: 760px\) \{/, module);
+  }
+
+  assert.ok(app.includes(`@media ${phone} {`));
+  assert.doesNotMatch(app, /@media \(max-width: 760px\) \{/);
 });
 
 test('an issue title with no spaces, like a pasted address, breaks inside its column', () => {

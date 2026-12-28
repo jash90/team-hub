@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
 
 import { currentLanguage, formatDate, formatShortDate, t } from '@/i18n/index.ts';
 
@@ -37,9 +37,10 @@ function useWidth<T extends HTMLElement>(): [RefObject<T | null>, number] {
 }
 
 /** Round axis values from zero to at least `max`. */
-function axisTicks(max: number, integers: boolean): number[] {
+export function axisTicks(max: number, integers: boolean): number[] {
   const wanted = 4;
-  const rough = Math.max(max, integers ? wanted : 0.0001) / wanted;
+  // The ticks are rounded to thousandths: a smaller step would leave an axis of zeros.
+  const rough = Math.max(max, integers ? wanted : 0.4) / wanted;
   const power = 10 ** Math.floor(Math.log10(rough));
   const multiples = integers && power < 2 ? [1, 2, 5, 10] : [1, 2, 2.5, 5, 10];
   const step = (multiples.find((multiple) => multiple * power >= rough) ?? 10) * power;
@@ -202,7 +203,7 @@ export function TimeChart({ label, dates, series, stacked = false, integers = tr
   const legendIndex = legendAt ?? count - 1;
   const kind = (entry: TimeSeries): SwatchKind => (stacked ? 'box' : entry.dashed ? 'dash' : 'line');
 
-  function locate(event: PointerEvent<SVGSVGElement>): void {
+  function locate(event: MouseEvent<SVGSVGElement>): void {
     const position = event.clientX - event.currentTarget.getBoundingClientRect().left;
     const index = count > 1 ? Math.round(((position - MARGIN.left) / frame.plotWidth) * (count - 1)) : 0;
 
@@ -238,7 +239,7 @@ export function TimeChart({ label, dates, series, stacked = false, integers = tr
         onBlur={() => setActive(null)}
       >
         {width > 0 && (
-          <svg viewBox={`0 0 ${width} ${HEIGHT}`} width={width} height={HEIGHT} onPointerMove={locate} onPointerLeave={() => setActive(null)}>
+          <svg viewBox={`0 0 ${width} ${HEIGHT}`} width={width} height={HEIGHT} onPointerMove={locate} onPointerLeave={() => setActive(null)} onClick={locate}>
             <Grid frame={frame} />
             {dates.map(
               (date, index) =>
@@ -341,7 +342,7 @@ export function ColumnChart({ label, groups, series, reference, detail }: Column
           <svg viewBox={`0 0 ${width} ${HEIGHT}`} width={width} height={HEIGHT} onPointerLeave={() => setActive(null)}>
             <Grid frame={frame} />
             {groups.map((group, index) => (
-              <g key={group.key} className="reports-group" tabIndex={0} onFocus={() => setActive(index)} onBlur={() => setActive(null)} onPointerEnter={() => setActive(index)}>
+              <g key={group.key} className="reports-group" tabIndex={0} onFocus={() => setActive(index)} onBlur={() => setActive(null)} onPointerEnter={() => setActive(index)} onClick={() => setActive(index)}>
                 <rect className={active === index ? 'reports-slot reports-slot-on' : 'reports-slot'} x={MARGIN.left + band * index} y={MARGIN.top} width={band} height={frame.plotHeight} />
                 {group.values.map((value, position) => {
                   const left = center(index) - groupWidth / 2 + position * (thickness + BAR_GAP);
@@ -418,7 +419,8 @@ export function ScatterChart({ label, points, from, until, color, guides, detail
       return merged;
     }, []);
 
-  function locate(event: PointerEvent<SVGSVGElement>): void {
+  /** The dot under the pointer. A tap asks again: before its click come a leave and a focus, which choose the last dot. */
+  function locate(event: MouseEvent<SVGSVGElement>): number | null {
     const box = event.currentTarget.getBoundingClientRect();
     const [pointerX, pointerY] = [event.clientX - box.left, event.clientY - box.top];
     let nearest: number | null = null;
@@ -433,6 +435,16 @@ export function ScatterChart({ label, points, from, until, color, guides, detail
     });
 
     setActive(nearest);
+
+    return nearest;
+  }
+
+  function openAt(event: MouseEvent<SVGSVGElement>): void {
+    const hit = locate(event);
+
+    if (hit !== null) {
+      onSelect(hit);
+    }
   }
 
   function onKey(event: KeyboardEvent): void {
@@ -465,7 +477,7 @@ export function ScatterChart({ label, points, from, until, color, guides, detail
           className={active === null ? undefined : 'reports-pointing'}
           onPointerMove={locate}
           onPointerLeave={() => setActive(null)}
-          onClick={() => active !== null && onSelect(active)}
+          onClick={openAt}
         >
           <Grid frame={frame} />
           {Array.from({ length: labels + 1 }, (_, index) => {

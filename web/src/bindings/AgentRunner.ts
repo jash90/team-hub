@@ -6,7 +6,11 @@ export type AgentRunner = {
 /**
  * Stable per installation.
  */
-id: string, name: string, userId: number, kinds: Array<AgentRunKind>, 
+id: string, name: string, 
+/**
+ * Whose it is; null for a runner that signs in with a credential of its own (TEAM-221).
+ */
+userId: number | null, kinds: Array<AgentRunKind>, 
 /**
  * Project keys it has repositories for; null means any.
  */

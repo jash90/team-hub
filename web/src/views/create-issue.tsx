@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import type { IssueRow } from '../bindings/IssueRow.ts';
 import type { Project } from '../bindings/Project.ts';
+import { IssueInputs, type Ext } from '../components/issue-inputs.tsx';
 import { PriorityPicker, SprintPicker, TypePicker, UserPicker, canEdit, openIssue } from '../components/issue-bits.tsx';
 import { MarkdownEditor } from '../components/markdown.tsx';
 import { NoProjects } from '../components/no-projects.tsx';
@@ -23,9 +24,17 @@ type Draft = {
   parentKey: string | null;
   points: string;
   labels: string;
+  ext?: Ext;
 };
 
 const EMPTY: Draft = { summary: '', description: '', typeId: null, priority: 3, assigneeId: null, sprintId: null, parentKey: null, points: '', labels: '' };
+
+/**
+ * What was typed in a form closed without creating the issue: Back, Escape or a tap beside the
+ * dialog must not cost a text. The next form starts with it; Cancel and creating the issue let it go.
+ */
+const NOTHING = { summary: '', description: '' };
+let kept = NOTHING;
 
 export type CreateDefaults = Partial<Pick<Draft, 'sprintId' | 'parentKey' | 'typeId'>> & { statusId?: number; onBoard?: boolean };
 
@@ -34,7 +43,7 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
   const projects = boot.projects.filter((project) => !project.archived && canEdit(project));
   const [key, setKey] = useState(projectKey && projects.some((project) => project.key === projectKey) ? projectKey : (projects[0]?.key ?? ''));
   const project = useRemote<Project | null>(() => (key ? api.get<Project>(`/api/projects/${key}`) : Promise.resolve(null)), [key]);
-  const [draft, setDraft] = useState<Draft>({ ...EMPTY, ...defaults });
+  const [draft, setDraft] = useState<Draft>({ ...EMPTY, ...kept, ...defaults });
   const [another, setAnother] = useState(false);
   const [busy, run] = useBusy();
   // Other ways of creating issues that modules offer, as tabs beside the form; not when the
@@ -45,6 +54,15 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
   const mode = modes.find((candidate) => candidate.id === modeId) ?? null;
   const loaded = project.data ?? null;
   const type = loaded?.types.find((candidate) => candidate.id === draft.typeId);
+
+  useEffect(() => {
+    kept = { summary: draft.summary, description: draft.description };
+  }, [draft.summary, draft.description]);
+
+  function leave(): void {
+    kept = NOTHING;
+    onClose();
+  }
 
   // A type, sprint or parent chosen for one project means nothing in another.
   useEffect(() => {
@@ -83,7 +101,10 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
         statusId: defaults?.statusId,
         points: draft.points.trim() ? Number(draft.points.replace(',', '.')) : null,
         labels: draft.labels.split(/[\s,]+/).filter(Boolean),
+        ext: draft.ext,
       });
+
+      kept = NOTHING;
 
       // It is created, whatever becomes of this: sent once more, the form would create another.
       if (defaults?.onBoard && loaded?.boardMode === 'kanban' && loaded.kanbanBacklog && type?.level === 'standard') {
@@ -101,11 +122,18 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
     });
   }
 
+  function chooseProject(chosen: string): void {
+    setKey(chosen);
+    // The modules' values are those of the other project's fields.
+    setDraft({ ...draft, ext: undefined });
+  }
+
   return (
     <Dialog
       title={t('Create issue')}
       onClose={onClose}
       wide
+      losesNothing
       footer={
         mode ? undefined : (
           <>
@@ -113,7 +141,7 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
               <input type="checkbox" checked={another} onChange={(event) => setAnother(event.target.checked)} />
               <span>{t('Create another')}</span>
             </label>
-            <Button onClick={onClose}>{t('Cancel')}</Button>
+            <Button onClick={leave}>{t('Cancel')}</Button>
             <Button variant="primary" type="submit" form="create-issue" disabled={busy || !loaded || !draft.summary.trim()}>
               {t('Create')}
             </Button>
@@ -133,7 +161,7 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
           {modes.length > 0 && <ModeTabs modes={modes} active="form" onChange={setModeId} />}
           <div className="form-row">
             <Field label={t('Project')}>
-              <Picker value={key} options={projects.map((candidate) => ({ value: candidate.key, label: `${candidate.name} (${candidate.key})` }))} onChange={setKey} />
+              <Picker value={key} options={projects.map((candidate) => ({ value: candidate.key, label: `${candidate.name} (${candidate.key})` }))} onChange={chooseProject} />
             </Field>
             <Field label={t('Type')}>
               {loaded && draft.typeId !== null ? (
@@ -191,6 +219,7 @@ export function CreateIssueDialog({ projectKey, onClose, defaults }: { projectKe
               <input className="input" value={draft.labels} onChange={(event) => setDraft({ ...draft, labels: event.target.value })} />
             </Field>
           </div>
+          <IssueInputs projectKey={key} ext={draft.ext} onChange={(ext) => setDraft({ ...draft, ext })} />
         </form>
       )}
     </Dialog>

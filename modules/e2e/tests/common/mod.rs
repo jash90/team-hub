@@ -187,7 +187,8 @@ fn application(modules: Vec<Arc<dyn Module>>) -> App {
     let directory = std::env::temp_dir().join(format!("team-hub-e2e-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
 
-    App::new(Config::for_tests(directory), modules).expect("the test application starts")
+    // With single sign-on on, for the tests with a confined token.
+    App::new(Config { sso: true, ..Config::for_tests(directory) }, modules).expect("the test application starts")
 }
 
 /// The module's routes as the server mounts them: each request is marked as the module's, so
@@ -223,7 +224,7 @@ pub fn person(app: &App, name: &str, role: Role) -> Client {
     Client {
         router: router(app),
         bearer: Some(token),
-        user: AuthUser { id: user.id, name: user.name, email, role, org: hub_app::services::orgs::FIRST_ORG, org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, via_token: true, through: Vec::new() },
+        user: AuthUser { id: user.id, name: user.name, email, role, org: hub_app::services::orgs::FIRST_ORG, org_role: if role == Role::Admin { hub_app::services::orgs::OrgRole::Owner } else { hub_app::services::orgs::OrgRole::Member }, via_token: true, confined: false, runner: None, through: Vec::new() },
     }
 }
 
@@ -238,7 +239,7 @@ pub fn person_in(app: &App, org: Id, name: &str, role: Role) -> Client {
     Client {
         router: router(app),
         bearer: Some(token),
-        user: AuthUser { id: user.id, name: user.name, email, role, org, org_role, via_token: true, through: Vec::new() },
+        user: AuthUser { id: user.id, name: user.name, email, role, org, org_role, via_token: true, confined: false, runner: None, through: Vec::new() },
     }
 }
 

@@ -12,7 +12,7 @@ import { canEdit } from '../components/issue-bits.tsx';
 import { Avatar, Button, Dialog, Empty, personName, ErrorNote, Field, Picker, ProgressBar, attempt, useBusy } from '../components/ui.tsx';
 import { countOf, formatDate, t } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
-import { changesIssues, useProject, useRemote, useSession, useStored } from '../session.tsx';
+import { ISSUES_PACE, changesIssues, useProject, useRemote, useSession, useStored } from '../session.tsx';
 import { Card } from './board-card.tsx';
 import { BOARD_ORDER, isBoardOrder, moveBody, movedRow, placeInColumn, readSort, sortIssues, type BoardSort, type SortKey } from './board-sort.ts';
 import type { CreateDefaults } from './create-issue.tsx';
@@ -99,6 +99,7 @@ export function BoardView() {
     () => api.get<Board>(`/api/projects/${project.key}/board`),
     [project.key],
     (event) => event.projectId === project.id && changesIssues(event),
+    ISSUES_PACE,
   );
   const [filter, setFilter] = useState<IssueFilter>({ text: '', assignees: [], unassigned: false });
   const [grouping, setGrouping] = useStored<Grouping>(`board-group:${project.key}`, 'none');
@@ -310,7 +311,7 @@ export function BoardView() {
 
           {sorted && editable && <p className="muted board-sort-hint">{t('The cards are sorted, so dragging one does not change their order. Switch back to board order to reorder them.')}</p>}
 
-          <div className="board" style={{ gridTemplateColumns: `repeat(${data.columns.length}, minmax(240px, 1fr))` }}>
+          <div className="board" style={{ gridTemplateColumns: `repeat(${data.columns.length}, minmax(var(--board-column, 240px), 1fr))` }}>
             {data.columns.map((column) => {
               const over = column.status.wipLimit !== null && column.issues.length > column.status.wipLimit;
 

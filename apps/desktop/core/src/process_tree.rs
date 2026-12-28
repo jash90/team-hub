@@ -850,8 +850,11 @@ mod tests {
     use super::*;
 
     /// A program in a session of its own, in the background, the way Claude Code's shell leaves
-    /// one (TEAM-41): `setsid -f` forks, so it is not even the shell's child. It says its pid.
-    const ESCAPED: &str = "setsid -f sh -c 'echo $$; exec sleep 300'; sleep 0.2";
+    /// one (TEAM-41): `setsid -f` forks, so it is not even the shell's child. The shell says the
+    /// program's pid, and goes on only then: it reads the pid from a pipe, which closes once the
+    /// program has said it and takes the shell's own output (3) instead. After a mere pause, a busy
+    /// machine lets the shell say `ready` or end while the program has said nothing yet.
+    const ESCAPED: &str = "exec 3>&1; echo \"$(setsid -f sh -c 'echo $$; exec sleep 300 >&3')\"";
 
     /// `(process group, session)` of a process.
     fn group_and_session(pid: u32) -> (u32, u32) {

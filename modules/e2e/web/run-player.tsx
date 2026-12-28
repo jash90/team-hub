@@ -58,6 +58,7 @@ export function RunPlayer({ flows, project, onClose }: { flows: Flow<E2eRunResul
   const [loaded, setLoaded] = useState<Record<number, Loaded>>({});
   const asked = useRef(new Set<number>());
   const videoRef = useRef<HTMLVideoElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   // Which way a result with nothing to play is passed over: on, back, or not at all when it was picked from the list.
   const direction = useRef<1 | -1 | 0>(1);
   const flow = flows[at];
@@ -198,7 +199,7 @@ export function RunPlayer({ flows, project, onClose }: { flows: Flow<E2eRunResul
         <Button size="sm" variant="ghost" icon="x" aria-label={t('Close')} title={t('Close')} onClick={onClose} />
       </header>
       <div className="e2e-run-player-body">
-        <div className="e2e-run-player-stage">
+        <div className="e2e-run-player-stage" ref={stage}>
           {recordings === undefined ? (
             <SkeletonGroup>
               <Skeleton width="100%" height={220} />
@@ -238,7 +239,16 @@ export function RunPlayer({ flows, project, onClose }: { flows: Flow<E2eRunResul
 
             return (
               <li key={item.test.id}>
-                <button type="button" className="e2e-playlist-item" aria-current={index === at ? 'true' : undefined} onClick={() => go(index, true, 0)}>
+                <button
+                  type="button"
+                  className="e2e-playlist-item"
+                  aria-current={index === at ? 'true' : undefined}
+                  onClick={() => {
+                    go(index, true, 0);
+                    // On a narrow screen the list stands under the film, which may be out of sight. Once drawn: the title above it may take fewer lines.
+                    requestAnimationFrame(() => stage.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+                  }}
+                >
                   <span className="e2e-playlist-number muted">{index + 1}</span>
                   <StatusMark status={item.status} label={false} />
                   <span className="e2e-playlist-title" title={item.title}>

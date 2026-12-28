@@ -15,10 +15,10 @@ use rusqlite::Connection;
 use super::tasks::{announce, exists, list, load, owns, startable, task_access, TaskRow};
 use crate::access::{project_access, project_access_by_id};
 use crate::app::{Actor, App, Tx};
-use crate::auth::{acting_in, AuthUser};
+use crate::auth::{acting_as_let_in, AuthUser};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
-use crate::services::orgs;
+use crate::services::{org_deletion, orgs};
 use crate::services::users::get_user;
 
 /// Who the journal names for what the schedule does by itself.
@@ -98,12 +98,15 @@ fn unavailable() -> ApiError {
 }
 
 /// The person the task runs as, acting through the task's module. A task never runs as
-/// nobody: when that person is gone or can no longer see the project, the attempt fails and
-/// says what to do about it.
-fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str) -> ApiResult<AuthUser> {
+/// nobody: when that person is gone or can no longer see the project, or saved it through single
+/// sign-on and the instance has that off (`sso`, `Config::sso`), the attempt fails and says what to do about it.
+fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str, sso: bool) -> ApiResult<AuthUser> {
     let person = get_user(connection, row.task.run_as)?;
     let name = &person.name;
     let org_id = orgs::project_org(connection, row.project_id)?;
+    // Several tasks start one after another: their organization may have been suspended, or asked to be
+    // deleted, since they were marked as running.
+    org_deletion::refuse_if_frozen(connection, org_id)?;
     // Whether they are active is their membership's in the project's organization (TEAM-62).
     let active: Option<bool> = query_one(
         connection,
@@ -118,6 +121,12 @@ fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str
         )));
     }
 
+    if row.confined && !sso {
+        return Err(ApiError::forbidden(format!(
+            "{name} saved this task signed in through single sign-on, which is switched off now; save the task again to run it as yourself"
+        )));
+    }
+
     let gone = || {
         ApiError::forbidden(format!(
             "{name} can no longer see this project, and the task runs with their permissions; save the task again to run it as yourself"
@@ -125,7 +134,8 @@ fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str
     };
     // In the project's organization, never the person's, with their role there: work in the
     // background acts where the project is. Somebody no longer in it sees none of its projects.
-    let actor = acting_in(connection, person.id, org_id)?.ok_or_else(gone)?.through(module_id);
+    // Confined when the task was saved in a confined session.
+    let actor = acting_as_let_in(connection, person.id, org_id, row.confined)?.ok_or_else(gone)?.through(module_id);
 
     project_access_by_id(connection, &actor, row.project_id).map_err(|_| gone())?;
 
@@ -137,7 +147,7 @@ fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str
 fn start(app: &App, id: Id) -> ApiResult<TaskStarted> {
     let row = app.read(|connection| load(app, connection, id))?;
     let module = app.enabled_modules().find(|module| row.task.kind_available && owns(module.meta().id, &row.task.kind)).ok_or_else(unavailable)?;
-    let actor = app.read(|connection| acting_person(connection, &row, module.meta().id))?;
+    let actor = app.read(|connection| acting_person(connection, &row, module.meta().id, app.config.sso))?;
 
     match std::panic::catch_unwind(AssertUnwindSafe(|| module.start_task(app, &row.task, &actor))) {
         Ok(Some(answer)) => answer,

@@ -13,7 +13,7 @@ import { Button, ErrorNote, ProgressBar, SkeletonCard, SkeletonGroup, SkeletonTe
 import { epicTypesKey, loadEpics } from '../../epics.ts';
 import { t } from '../../i18n/index.ts';
 import { Link } from '../../router.tsx';
-import { changesIssues, useRemote } from '../../session.tsx';
+import { ISSUES_PACE, changesIssues, useRemote } from '../../session.tsx';
 import { CreateIssueDialog } from '../lazy.ts';
 
 /** The choice that keeps the issues without an epic; `null` keeps every issue. */
@@ -36,7 +36,7 @@ type PanelProps = {
 };
 
 export function EpicsPanel({ project, editable, choice, onChoose, drag, onHide }: PanelProps) {
-  const epics = useRemote(() => loadEpics(project, { open: true }), [project.key, epicTypesKey(project)], (event) => event.projectId === project.id && changesIssues(event));
+  const epics = useRemote(() => loadEpics(project, { open: true }), [project.key, epicTypesKey(project)], (event) => event.projectId === project.id && changesIssues(event), ISSUES_PACE);
   const [creating, setCreating] = useState(false);
   const epicType = project.types.find((type) => type.level === 'epic');
   const dropProps = (zone: string) => (editable ? drag.zone(zone) : {});

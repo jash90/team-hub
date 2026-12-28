@@ -64,6 +64,23 @@ pub struct LiveEvent {
     pub payload: Value,
 }
 
+/// Who a runner that signs in with a credential of its own is, as `GET /api/runner` says.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignedRunner {
+    /// The id it goes by in every claim and heartbeat; the server takes no other from it.
+    pub id: String,
+    /// Whether it takes agent runs beside test jobs.
+    pub agent_runs: bool,
+    pub organization: RunnerOrganization,
+}
+
+/// The one organization a runner's credential is for.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct RunnerOrganization {
+    pub name: String,
+}
+
 /// What the runner says about itself on every heartbeat and claim.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunnerIdentity {
@@ -464,6 +481,11 @@ impl HubClient {
         self.get("/api/bootstrap")
     }
 
+    /// Who the server takes this runner for. Servers from before runner credentials answer 404.
+    pub fn signed_runner(&self) -> CoreResult<SignedRunner> {
+        self.get("/api/runner")
+    }
+
     pub fn dashboard(&self) -> CoreResult<Dashboard> {
         self.get("/api/dashboard")
     }
@@ -777,13 +799,18 @@ impl HubClient {
     // ---------- the live stream ----------
 
     /// Reads `GET /api/stream` until the connection ends or `stop` is set, calling `on_event`
-    /// for every change. The server's keep-alive comments wake the loop to look at `stop`.
-    pub fn stream(&self, stop: &AtomicBool, mut on_event: impl FnMut(LiveEvent)) -> CoreResult<()> {
+    /// for every change. What the server sends while nothing changes wakes the loop to look at `stop`.
+    /// A connection that brings nothing at all for `silence` is dead and ends as offline: without
+    /// that, a read of a connection lost without a word would wait for ever.
+    pub fn stream(&self, stop: &AtomicBool, silence: Duration, mut on_event: impl FnMut(LiveEvent)) -> CoreResult<()> {
         let response = self
             .stream_agent
             .get(format!("{}/api/stream", self.base))
             .header("Authorization", self.authorization())
             .header("Accept", "text/event-stream")
+            .config()
+            .timeout_per_read(Some(silence))
+            .build()
             .call()
             .map_err(offline)?;
         let status = response.status().as_u16();

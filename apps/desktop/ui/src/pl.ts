@@ -96,7 +96,6 @@ export const polish: Record<string, string> = {
   'local only': 'tylko lokalnie',
   'The server has no run for this thread, so the web does not show it.': 'Serwer nie ma zlecenia dla tego wątku, więc nie widać go w przeglądarce.',
   'The engine and the model provider its run asked for, chosen when it was ordered.': 'Silnik i dostawca modelu, o które prosi zlecenie tego wątku; wybrane przy zlecaniu.',
-  '{count} turns': 'tury: {count}',
   Stop: 'Zatrzymaj',
   Resume: 'Wznów',
   'Push…': 'Wypchnij…',
@@ -124,7 +123,7 @@ export const polish: Record<string, string> = {
   Send: 'Wyślij',
   'The thread has no working tree (not started yet, or removed).': 'Wątek nie ma drzewa roboczego (jeszcze nie wystartował albo zostało usunięte).',
   'Against {base}': 'Względem {base}',
-  '{count} files not committed': 'niezacommitowane pliki: {count}',
+  '{files} not committed': '{files} bez commita',
   Commits: 'Commity',
   'No commits yet.': 'Nie ma jeszcze commitów.',
   'No changes.': 'Brak zmian.',
@@ -192,7 +191,6 @@ export const polish: Record<string, string> = {
   'Remove the mapping (the folder stays)': 'Usuń przypisanie (folder zostaje)',
   'default branch': 'gałąź domyślna',
   'checked out': 'wybrana',
-  '{count} working trees': 'drzewa robocze: {count}',
   '(detached)': '(bez gałęzi)',
   'thread #{id}': 'wątek #{id}',
   'not a thread of this app': 'nie jest wątkiem tej aplikacji',
@@ -350,7 +348,7 @@ export const polish: Record<string, string> = {
   'Recordings of test jobs stay in the app’s data folder. A lighter copy of each goes to the server too, so the run can be watched there; these jobs have recordings only on this computer.':
     'Nagrania jobów testowych zostają w katalogu danych aplikacji. Lżejsza kopia każdego trafia też na serwer, żeby run dało się tam obejrzeć; te joby mają nagrania tylko na tym komputerze.',
   'Every recording on this computer is on the server too.': 'Każde nagranie z tego komputera jest też na serwerze.',
-  'Job {id}: {count} recordings, {size} MB': 'Job {id}: nagrania: {count}, {size} MB',
+  'Job {id}: {recordings}, {size} MB': 'Job {id}: {recordings}, {size} MB',
   'Send recordings to the server': 'Wyślij nagrania na serwer',
   'Send all of them': 'Wyślij wszystkie',
 };

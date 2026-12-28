@@ -7,12 +7,24 @@
 //! - read notifications, 90 days after they were read; unread ones a year after they came;
 //! - the entries of the audit log (`services::audit`), a year after they were written;
 //! - the GitHub delivery log, after 30 days (the github module);
+//! - the record of a GitHub App installation, 30 days after it was disconnected or uninstalled, or
+//!   after GitHub last reported one nobody has connected (the github module);
+//! - a CSV file uploaded from Jira, 7 days after the upload (the jira module);
 //! - the transcript of finished agent runs, after 90 days (the agents module); the run itself,
 //!   with its summary, stays;
 //! - the recordings of test runs, after 30 days, from disk too (the e2e module); the run, its
 //!   results, its screenshots and its other files stay;
+//! - the log of the automation rules, 30 days after each run (the automation module);
 //! - an archive of the organization's data that an owner asked for, 7 days after it was ready,
 //!   from disk too, and a failed one 7 days after it was asked for (`services::exports`).
+//!
+//! What belongs to no organization: the log and the installations of GitHub that nobody has
+//! connected, as above; accounts without a password that no organization has any more, in the next
+//! round (`services::org_deletion`); and the copies of the database the server makes by itself, before a
+//! start migrates it and every day, after 30 days at the latest (`services::backups`). Each holds
+//! everything that was in the database, so data that went in any of these ways, or with its
+//! organization, may still be in a copy for up to 30 days more. A copy somebody made with
+//! `team-hub backup` stays until they delete it.
 //!
 //! Files removed here stop counting against the organization's storage quota (`services::storage`);
 //! each round ends by counting every organization's usage again.
@@ -37,11 +49,18 @@ pub const READ_NOTIFICATION_DAYS: i64 = 90;
 pub const UNREAD_NOTIFICATION_DAYS: i64 = 365;
 /// The log of deliveries from GitHub (`gh_delivery`).
 pub const GITHUB_DELIVERY_DAYS: i64 = 30;
+/// The record of a GitHub App installation nobody has connected (`gh_installation`), after it was
+/// disconnected or uninstalled, or GitHub last reported it.
+pub const GITHUB_INSTALLATION_DAYS: i64 = 30;
+/// A CSV export uploaded from Jira (`jira_upload`), which waits there between its preview and its import.
+pub const JIRA_UPLOAD_DAYS: i64 = 7;
 /// What a finished agent run said and did, step by step (`agent_run_event`).
 pub const AGENT_RUN_EVENT_DAYS: i64 = 90;
 /// The recordings a test run uploaded (`e2e_artifact` of kind `video`, and the bytes on disk); an
 /// exploration's stay as long as its run (TEAM-161).
 pub const RECORDING_DAYS: i64 = 30;
+/// What the rules of a project did, run by run (`automation_run`).
+pub const AUTOMATION_RUN_DAYS: i64 = 30;
 /// The entries of an organization's audit log (`org_audit`).
 pub const AUDIT_DAYS: i64 = 365;
 
@@ -133,6 +152,10 @@ pub fn clean(app: &App, now: DateTime<Utc>) -> ApiResult<Vec<(Option<Id>, Vec<Re
         }
     }
 
+    if let Err(error) = super::backups::clean_up(&app.config, now) {
+        tracing::warn!("retention: copies of the database: {}", error.message);
+    }
+
     // What went no longer counts against the quotas: the triggers took it off as the rows went.
     // Counting again from the rows puts right a total that went wrong some other way.
     match super::storage::recount(app) {
@@ -216,6 +239,11 @@ impl Janitor {
 
                 if let Err(error) = clean(&self.app, (self.clock)()) {
                     tracing::warn!("retention: {}", error.message);
+                }
+
+                // After both, so that what they removed is not in the copy.
+                if let Err(error) = super::backups::run_due(&self.app.config, &self.app.db, (self.clock)()) {
+                    tracing::warn!("no daily copy of the database was made: {}", error.message);
                 }
 
                 std::thread::sleep(EVERY);

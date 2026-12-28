@@ -1,4 +1,4 @@
-import { formatBytes } from '../bytes.ts';
+import { bytesToGb, formatBytes } from '../bytes.ts';
 import { pl, plPlurals } from './pl.ts';
 
 export type Language = 'en' | 'pl';
@@ -78,10 +78,13 @@ function polishForm(count: number, forms: [string, string, string]): string {
   return last >= 2 && last <= 4 && (lastTwo < 12 || lastTwo > 14) ? forms[1] : forms[2];
 }
 
-/** "1 issue", "5 issues"; in Polish "1 zadanie", "2 zadania", "5 zadań". */
-export function countOf(count: number, one: string, many: string): string {
+/**
+ * "1 issue", "5 issues"; in Polish "1 zadanie", "2 zadania", "5 zadań". `key` names the Polish forms
+ * where the English word has another meaning than the one they are kept under.
+ */
+export function countOf(count: number, one: string, many: string, key = one): string {
   if (language === 'pl') {
-    const forms = plPlurals[one];
+    const forms = plPlurals[key];
 
     if (forms) {
       return `${count} ${polishForm(count, forms)}`;
@@ -95,9 +98,17 @@ function locale(): string {
   return language === 'pl' ? 'pl-PL' : 'en-GB';
 }
 
-/** A size of files in the interface's language: "1.5 GB", "1,5 GB"; the number and its unit stay on one line. */
-export function formatSize(bytes: number): string {
-  return formatBytes(bytes, locale()).replace(' ', '\u00a0');
+/**
+ * A size of files in the interface's language: "1.5 GB", "1,5 GB"; the number and its unit stay on
+ * one line. A limit somebody typed takes two decimals, so it reads as it was set.
+ */
+export function formatSize(bytes: number, decimals = 1): string {
+  return formatBytes(bytes, locale(), decimals).replace(' ', '\u00a0');
+}
+
+/** A size as a field of gigabytes shows it, with the decimals of the interface's language: "1.5", "1,5". */
+export function formatGb(bytes: number): string {
+  return bytesToGb(bytes, locale());
 }
 
 /** Joins the words of a short value (a date) with no-break spaces. */

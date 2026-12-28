@@ -26,11 +26,11 @@ use hub_app::db::query_all;
 use hub_app::services::issues::{issue_access, row_by_id};
 use hub_app::services::org_deletion;
 use hub_app::services::retention::{self, Removed};
-use hub_app::{ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, ProjectRepository, QueryScope, ToolSpec};
+use hub_app::{AfterDeletion, ApiError, ApiResult, App, AuthUser, Event, FieldSql, Module, ModuleMeta, ProjectRepository, QueryScope, ToolSpec, Tx};
 use hub_app::services::exports::{OrgTable, ORG_PROJECTS};
 use hub_core::dev::DriftKind;
 use hub_core::query::{Clause, ClauseOp, QueryFieldInfo, QueryValue};
-use hub_core::{DemoLanguage, Id, IssueRow};
+use hub_core::{DemoLanguage, Id, IssueRow, User};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -173,8 +173,10 @@ impl Module for GithubModule {
         ]
     }
 
-    /// The organization's log of deliveries, once older than `GITHUB_DELIVERY_DAYS`; with `None`,
-    /// those of installations nobody has claimed.
+    /// The organization's log of deliveries, once older than `GITHUB_DELIVERY_DAYS`, and its
+    /// installations that are disconnected or uninstalled, once GitHub has said nothing of them for
+    /// `GITHUB_INSTALLATION_DAYS`; with `None`, those of installations nobody has claimed. One that
+    /// went comes back when GitHub reports it again or somebody connects it.
     fn clean_up(&self, app: &App, org_id: Option<Id>, now: DateTime<Utc>) -> ApiResult<Vec<Removed>> {
         let before = retention::cutoff(now, retention::GITHUB_DELIVERY_DAYS);
         let rows = retention::in_batches(app, |tx| {
@@ -185,7 +187,17 @@ impl Module for GithubModule {
             )?)
         })?;
 
-        Ok(vec![Removed::rows("GitHub deliveries", rows)])
+        let before = retention::cutoff(now, retention::GITHUB_INSTALLATION_DAYS);
+        let installations = retention::in_batches(app, |tx| {
+            Ok(tx.execute(
+                "DELETE FROM gh_installation WHERE id IN (
+                     SELECT id FROM gh_installation
+                     WHERE org_id IS ?1 AND (claimed_by IS NULL OR removed_at IS NOT NULL) AND updated_at < ?2 ORDER BY id LIMIT ?3)",
+                (org_id, &before, retention::BATCH as i64),
+            )?)
+        })?;
+
+        Ok(vec![Removed::rows("GitHub deliveries", rows), Removed::rows("GitHub installations nobody connected", installations)])
     }
 
     /// What an organization that is being deleted kept of GitHub (TEAM-63): its log of deliveries,
@@ -228,18 +240,27 @@ impl Module for GithubModule {
         Ok(removed)
     }
 
+    /// The GitHub account they linked, whose grant GitHub is asked to end afterwards, and a trip there
+    /// they started. An installation they claimed stays the organization's.
+    fn account_deleting(&self, tx: &Tx, person: &User) -> ApiResult<Option<AfterDeletion>> {
+        link::account_deleting(tx, person.id)
+    }
+
     fn routes(&self) -> Option<Router<App>> {
         Some(routes::routes())
     }
 
-    /// The repositories connected in the project's GitHub settings, in the order they were,
+    /// The repositories on GitHub connected in the project's settings, in the order they were,
     /// with the address the app was made on (as `git_base` gives runners) when there is one.
     fn project_repositories(&self, connection: &Connection, project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
         let git_base = hub_app::app::get_setting::<String>(connection, app::WEB_URL_SETTING)?;
 
-        query_all(connection, "SELECT owner || '/' || name, default_branch FROM gh_repo WHERE project_id = ?1 ORDER BY id", [project_id], |row| {
-            Ok(ProjectRepository { full_name: row.get(0)?, default_branch: row.get(1)?, git_base: git_base.clone() })
-        })
+        query_all(
+            connection,
+            "SELECT owner || '/' || name, default_branch FROM gh_repo WHERE project_id = ?1 AND host = 'github' ORDER BY id",
+            [project_id],
+            |row| Ok(ProjectRepository { full_name: row.get(0)?, default_branch: row.get(1)?, git_base: git_base.clone() }),
+        )
     }
 
     fn repository_token(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<hub_app::RepositoryToken>> {
@@ -263,6 +284,11 @@ impl Module for GithubModule {
     /// The token of the GitHub account the person linked through the app.
     fn user_token(&self, app: &App, user_id: Id) -> Option<ApiResult<Option<hub_app::UserToken>>> {
         Some(link::user_token(app, user_id))
+    }
+
+    /// GitHub's own noreply address of the account the person linked.
+    fn commit_email(&self, connection: &Connection, user_id: Id) -> ApiResult<Option<String>> {
+        link::commit_email(connection, user_id)
     }
 
     /// Only the address the app was made on: an instance without one says nothing, and the
@@ -400,7 +426,10 @@ impl Module for GithubModule {
         let login: Option<String> = connection.query_row("SELECT github_login FROM user WHERE id = ?1", [viewer.id], |row| row.get(0))?;
         let pulls = match login.filter(|login| login.chars().all(|character| character.is_ascii_alphanumeric() || character == '-')) {
             Some(login) => {
-                pulls_where(connection, &format!("p.state = 'open' AND p.author = '{login}' COLLATE NOCASE AND {}", on("r.project_id")), 20)?
+                // The same login on another host may be somebody else.
+                let mine = format!("p.state = 'open' AND r.host = 'github' AND p.author = '{login}' COLLATE NOCASE AND {}", on("r.project_id"));
+
+                pulls_where(connection, &mine, 20)?
             }
             None => Vec::new(),
         };

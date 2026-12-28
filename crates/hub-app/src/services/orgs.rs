@@ -10,6 +10,8 @@ use crate::auth::{self, AuthUser};
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{change, Target};
+use crate::services::limits;
+use crate::services::membership::CLAIMED;
 
 /// The organization everything belonged to before there were organizations. Code that does not
 /// know a better one yet names it, so that the later steps of TEAM-52 can find every such place.
@@ -39,27 +41,38 @@ pub fn issue_url(base: &str, key: &str, org_id: Id) -> String {
 }
 
 /// The organization `org_id`, as its people see it, with the deletion its owners asked for while
-/// it waits (TEAM-63).
+/// it waits (TEAM-63) and its suspension while it lasts (TEAM-178).
 pub fn organization(connection: &Connection, org_id: Id) -> ApiResult<Organization> {
     let organization = query_one(connection, "SELECT id, name FROM organization WHERE id = ?1", [org_id], |row| {
-        Ok(Organization { id: row.get(0)?, name: row.get(1)?, deletion: None })
+        Ok(Organization { id: row.get(0)?, name: row.get(1)?, deletion: None, suspension: None })
     })?
     .ok_or_else(|| ApiError::not_found("Organization"))?;
 
-    Ok(Organization { deletion: crate::services::org_deletion::pending(connection, org_id)?, ..organization })
+    Ok(Organization {
+        deletion: crate::services::org_deletion::pending(connection, org_id)?,
+        suspension: crate::services::suspension::of(connection, org_id)?,
+        ..organization
+    })
 }
 
-/// The organizations `user_id` is an active member of, with their role in each, by name.
-pub fn memberships(connection: &Connection, user_id: Id) -> ApiResult<Vec<MyOrganization>> {
+/// The organizations `caller` is an active member of, with their role in each, by name; the one they
+/// act in alone when they are confined to it (`AuthUser::confined`).
+pub fn memberships(connection: &Connection, caller: &AuthUser) -> ApiResult<Vec<MyOrganization>> {
     query_all(
         connection,
-        "SELECT o.id, o.name, m.role, o.delete_after FROM org_member m JOIN organization o ON o.id = m.org_id
-         WHERE m.user_id = ?1 AND m.active = 1 ORDER BY o.name COLLATE NOCASE, o.id",
-        [user_id],
+        "SELECT o.id, o.name, m.role, o.delete_after, o.suspended_at IS NOT NULL FROM org_member m JOIN organization o ON o.id = m.org_id
+         WHERE m.user_id = ?1 AND m.active = 1 AND (?2 IS NULL OR o.id = ?2) ORDER BY o.name COLLATE NOCASE, o.id",
+        (caller.id, caller.only_org()),
         |row| {
             let role: String = row.get(2)?;
 
-            Ok(MyOrganization { id: row.get(0)?, name: row.get(1)?, role: OrgRole::parse(&role).unwrap_or(OrgRole::Member), delete_after: row.get(3)? })
+            Ok(MyOrganization {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                role: OrgRole::parse(&role).unwrap_or(OrgRole::Member),
+                delete_after: row.get(3)?,
+                suspended: row.get(4)?,
+            })
         },
     )
 }
@@ -80,6 +93,15 @@ pub fn rename(tx: &Tx, org_id: Id, name: &str) -> ApiResult<Organization> {
     organization(tx, org_id)
 }
 
+/// The name whoever sets the instance up gives its first organization, in the place of the one every
+/// instance starts with: nobody was there to hear of another, so no event and no entry in the audit
+/// log tells of it, unlike [`rename`].
+pub fn name_first(connection: &Connection, name: &str) -> ApiResult<()> {
+    connection.execute("UPDATE organization SET name = ?1 WHERE id = ?2", (clean_name(name)?, FIRST_ORG))?;
+
+    Ok(())
+}
+
 /// An organization's name as typed: trimmed, 1 to `LONGEST_NAME` characters.
 pub fn clean_name(name: &str) -> ApiResult<&str> {
     let name = name.trim();
@@ -94,9 +116,9 @@ pub fn clean_name(name: &str) -> ApiResult<&str> {
 /// The sessions of `user_id` that act in no organization (a newcomer's, TEAM-64) act in `org_id`
 /// from now on, which the person has just become an active member of: the page they wait on finds
 /// them there when it loads again. A session in no organization holds nothing of any, so it keeps
-/// its CSRF token.
+/// its CSRF token. None of them is confined (`AuthUser::confined`): one that was ends with its organization.
 pub fn adopt_newcomer_sessions(connection: &Connection, user_id: Id, org_id: Id) -> ApiResult<()> {
-    connection.execute("UPDATE session SET org_id = ?1 WHERE user_id = ?2 AND org_id IS NULL", (org_id, user_id))?;
+    connection.execute("UPDATE session SET org_id = ?1 WHERE user_id = ?2 AND org_id IS NULL AND sso_org_id IS NULL", (org_id, user_id))?;
 
     Ok(())
 }
@@ -104,12 +126,13 @@ pub fn adopt_newcomer_sessions(connection: &Connection, user_id: Id, org_id: Id)
 /// Moves the browser session `session_token` of `user_id` to `org_id` under a new CSRF token, and
 /// answers that token: a page still open on the organization it acted in would otherwise send its
 /// writes there. Nothing else of the person moves: their other sessions and their API tokens stay
-/// where they were. `None` when there is no such session (an API token has none).
+/// where they were. `None` when there is no such session (an API token has none), or when it is
+/// confined to another organization (`AuthUser::confined`; whoever moves one refuses it first).
 pub fn move_session(connection: &Connection, user_id: Id, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
     let Some(session_token) = session_token else { return Ok(None) };
     let csrf = auth::random_token()?;
     let moved = connection.execute(
-        "UPDATE session SET org_id = ?1, csrf = ?2 WHERE id = ?3 AND user_id = ?4",
+        "UPDATE session SET org_id = ?1, csrf = ?2 WHERE id = ?3 AND user_id = ?4 AND (sso_org_id IS NULL OR sso_org_id = ?1)",
         (org_id, &csrf, auth::digest(session_token), user_id),
     )?;
 
@@ -119,10 +142,16 @@ pub fn move_session(connection: &Connection, user_id: Id, org_id: Id, session_to
 /// The browser session of `caller` (`session_token`) acts in `org_id` from now on, which they are
 /// an active member of; answers the session's new CSRF token. An organization they are not in, or
 /// no longer active in, is refused as one that does not exist, so that trying numbers tells nobody
-/// which organizations there are. Switching to the one the session is in changes nothing.
+/// which organizations there are, and so is every other one for a confined caller
+/// (`AuthUser::confined`). Switching to the one the session is in changes nothing.
 pub fn switch(connection: &Connection, caller: &AuthUser, org_id: Id, session_token: Option<&str>) -> ApiResult<Option<String>> {
     if caller.via_token {
         return Err(ApiError::forbidden("An API token acts in its own organization; only a browser session switches"));
+    }
+
+    // Before the organization is looked for: which others the person is in is not told either.
+    if org_id != caller.org {
+        caller.refuse_confined()?;
     }
 
     let active: Option<i64> =
@@ -146,8 +175,10 @@ pub fn switch(connection: &Connection, caller: &AuthUser, org_id: Id, session_to
     Ok(csrf)
 }
 
-/// Makes `user_id` a member of `org_id`; one who already is keeps their role.
+/// Makes `user_id` a member of `org_id`; one who already is keeps their role. Refused while the
+/// organization has as many people as it may.
 pub fn add_member(connection: &Connection, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
+    limits::refuse_if_people_full(connection, org_id, Some(user_id))?;
     connection.execute(
         "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT (org_id, user_id) DO NOTHING",
         (org_id, user_id, role.as_str(), now_iso()),
@@ -178,11 +209,14 @@ pub fn is_member(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<
 }
 
 /// How many active owners `org_id` has, besides `user_id`, who can sign in: an organization
-/// keeps at least one. An owner who has not set a password yet may never come.
+/// keeps at least one. An owner whose account nobody has claimed yet (`membership::CLAIMED`) may
+/// never come.
 pub fn other_owners(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<i64> {
     Ok(connection.query_row(
-        "SELECT count(*) FROM org_member m JOIN user u ON u.id = m.user_id
-         WHERE m.org_id = ?1 AND m.user_id != ?2 AND m.role = 'owner' AND m.active = 1 AND u.active = 1 AND u.password_hash IS NOT NULL",
+        &format!(
+            "SELECT count(*) FROM org_member m JOIN user u ON u.id = m.user_id
+             WHERE m.org_id = ?1 AND m.user_id != ?2 AND m.role = 'owner' AND m.active = 1 AND u.active = 1 AND {CLAIMED}"
+        ),
         (org_id, user_id),
         |row| row.get(0),
     )?)
@@ -205,6 +239,17 @@ pub fn belongs_elsewhere(connection: &Connection, org_id: Id, user_id: Id) -> Ap
         query_one(connection, "SELECT 1 FROM org_member WHERE user_id = ?1 AND org_id != ?2 LIMIT 1", (user_id, org_id), |row| row.get(0))?;
 
     Ok(found.is_some())
+}
+
+/// Refuses a confined `caller` (`AuthUser::confined`) what the account has once for all its
+/// organizations, their name and their own keys say, while they belong to another one too: the
+/// identity provider of one organization must not decide what the others see and use.
+pub fn refuse_shared(connection: &Connection, caller: &AuthUser) -> ApiResult<()> {
+    if caller.confined && belongs_elsewhere(connection, caller.org, caller.id)? {
+        return caller.refuse_confined();
+    }
+
+    Ok(())
 }
 
 /// The organization of the project an issue is in.

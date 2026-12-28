@@ -60,7 +60,7 @@ test('the page lists each clash with Jira\'s key, the issue here and since when,
     assert.ok(table.includes(shown), shown);
   }
   // "Waiting since" takes a date, not "3 hours ago"; how long ago is the hint.
-  assert.ok(table.includes('<td title={timeAgo(taken.since)}>{formatDateTime(taken.since)}</td>'), table);
+  assert.ok(table.includes("<td data-label={t('Waiting since')} title={timeAgo(taken.since)}>{formatDateTime(taken.since)}</td>"), table);
 });
 
 test('every phrase about keys and key clashes has Polish', () => {

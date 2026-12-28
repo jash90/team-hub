@@ -313,8 +313,14 @@ async fn a_check_left_behind_is_compared_by_the_background_work_and_written_once
     hub_mod_e2e::result_check::compare_job(&hub.app, job).unwrap();
     assert_eq!(checked(&hub, id).await["differences"], json!(["kept"]));
 
-    // A job that ended with a report and was never compared (the server stopped in between) is.
+    // A job that ended with a report and was never compared (the server stopped in between) is, but
+    // not while its organization is suspended (TEAM-178).
     hub.app.db.write(|tx| Ok(tx.execute("UPDATE e2e_scenario_run_check SET outcome = NULL, differences = '[]', download_artifact_id = NULL, compare_started_at = NULL WHERE job_id = ?1", [job])?)).unwrap();
+    hub.app.db.write(|tx| Ok(tx.execute("UPDATE organization SET suspended_at = '2026-01-01T00:00:00.000Z' WHERE id = 1", [])?)).unwrap();
+    pending(&hub);
+    hub_mod_e2e::result_check::compare_job(&hub.app, job).unwrap();
+    assert_eq!(hub.dev.get(&format!("/library/scenarios/{id}/runs")).await[0]["resultCheck"]["outcome"], Value::Null);
+    hub.app.db.write(|tx| Ok(tx.execute("UPDATE organization SET suspended_at = NULL WHERE id = 1", [])?)).unwrap();
     pending(&hub);
     let runs = hub.dev.get(&format!("/library/scenarios/{id}/runs")).await;
     assert_eq!(runs[0]["resultCheck"]["outcome"], json!("matches"));

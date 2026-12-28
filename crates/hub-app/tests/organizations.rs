@@ -32,6 +32,11 @@ fn before_the_triggers() -> usize {
     MIGRATIONS.iter().position(|sql| sql.contains("CREATE TRIGGER project_needs_org")).expect("the triggers migration")
 }
 
+/// The migration that says who signs in through an organization's identity provider (TEAM-220).
+fn identities() -> usize {
+    MIGRATIONS.iter().position(|sql| sql.contains("CREATE TABLE user_identity")).expect("the identities migration")
+}
+
 #[test]
 fn a_database_from_before_organizations_moves_into_the_first_one() {
     let config = Config::for_tests(directory());
@@ -305,4 +310,102 @@ fn what_an_older_version_wrote_during_a_rollback_gets_an_organization_and_nothin
         Ok(())
     });
     assert!(cleared.is_err(), "a project cannot lose its organization");
+}
+
+/// Sessions and tokens from before identity providers (TEAM-220) go on, confined to nothing.
+#[test]
+fn a_database_from_before_identities_keeps_its_sessions_and_tokens() {
+    let config = Config::for_tests(directory());
+    let old = Db::open(&config.database_path()).unwrap();
+
+    old.migrate("core", &MIGRATIONS[..identities()]).unwrap();
+    old.write(|tx| {
+        tx.execute_batch(&format!(
+            "INSERT INTO user (id, email, name, password_hash, role, active, color, created_at) VALUES
+                 (1, 'anna@example.com', 'Anna', 'x', 'admin', 1, '#fff', '2026-01-01'),
+                 (2, 'bob@example.com', 'Bob', NULL, 'member', 1, '#fff', '2026-01-01');
+             INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (1, 1, 'owner', 1, '2026-01-01');
+             INSERT INTO session (id, user_id, csrf, created_at, expires_at, org_id) VALUES ('old', 1, 'csrf', '2026-01-01', '2999-01-01', 1);
+             INSERT INTO api_token (user_id, name, token_hash, hint, created_at, org_id) VALUES (1, 'laptop', '{}', '', '2026-01-01', 1);
+             INSERT INTO desktop_pairing (id, code, secret_hash, name, user_id, org_id, created_at, expires_at)
+                 VALUES ('p', 'CODE', 's', 'Laptop', 1, 1, '2026-01-01', '2999-01-01');
+             INSERT INTO project (id, key, name, created_at, org_id) VALUES (1, 'WEB', 'Web', '2026-01-01', 1);
+             INSERT INTO scheduled_task (project_id, kind, name, slot, run_as, created_at) VALUES (1, 'k', 'Nightly', 'day', 1, '2026-01-01');
+             INSERT INTO oauth_client (id, name, redirect_uris, created_at) VALUES ('c', 'App', '[]', '2026-01-01');
+             INSERT INTO oauth_request (id, client_id, redirect_uri, code_challenge, resource, scope, created_at, expires_at)
+                 VALUES ('r', 'c', 'u', 'x', 'r', 's', '2026-01-01', '2999-01-01');
+             INSERT INTO oauth_grant (client_id, user_id, org_id, scope, resource, access_hash, access_expires_at, refresh_hash, refresh_expires_at, created_at)
+                 VALUES ('c', 1, 1, 's', 'r', 'a', '2999-01-01', 'b', '2999-01-01', '2026-01-01');",
+            auth::digest("th_old")
+        ))?;
+
+        Ok(())
+    })
+    .unwrap();
+    drop(old);
+
+    let app = App::new(config, Vec::new()).expect("the new version starts on the old database");
+
+    let token = auth::user_for_token(&app, "th_old").unwrap().expect("the old token still works");
+    assert!(token.is_operator() && !token.confined, "also for the instance's administrator");
+    app.read(|connection| {
+        let let_in: Option<i64> = connection.query_row("SELECT sso_org_id FROM session WHERE id = 'old'", [], |row| row.get(0))?;
+        assert_eq!(let_in, None);
+        for table in ["api_token", "desktop_pairing", "scheduled_task", "oauth_request", "oauth_grant"] {
+            let confined: Vec<bool> = query_all(connection, &format!("SELECT confined FROM {table}"), [], |row| row.get(0))?;
+            assert_eq!(confined, [false], "{table}");
+        }
+
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// What the migration tells to run before the previous version starts: nothing is left that it would take
+/// for more than it is, and an account with an identity alone is still nobody's to claim.
+#[test]
+fn rolling_back_from_identities_leaves_nothing_the_previous_version_takes_for_more() {
+    let app = App::new(Config::for_tests(directory()), Vec::new()).unwrap();
+    let comment = MIGRATIONS[identities()].split_once("Rolling back:").expect("how to roll back").1;
+    let statements: String = comment
+        .lines()
+        .filter_map(|line| line.strip_prefix("-- "))
+        .filter(|line| line.ends_with(';') && (line.starts_with("DELETE") || line.starts_with("UPDATE")))
+        .collect();
+    assert_eq!(statements.matches(';').count(), 7, "{statements}");
+
+    app.db
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO user (id, email, name, password_hash, role, active, color, created_at) VALUES
+                     (1, 'ida@example.com', 'Ida', NULL, 'member', 1, '#fff', '2026-01-01'),
+                     (2, 'bob@example.com', 'Bob', NULL, 'member', 1, '#fff', '2026-01-01'),
+                     (3, 'mia@example.com', 'Mia', 'x', 'member', 1, '#fff', '2026-01-01');
+                 INSERT INTO user_identity (org_id, user_id, issuer, subject, created_at) VALUES (1, 1, 'i', '1', '2026-01-01'), (1, 3, 'i', '3', '2026-01-01');
+                 INSERT INTO session (id, user_id, csrf, created_at, expires_at, org_id, sso_org_id) VALUES
+                     ('in', 1, 'c', '2026-01-01', '2999-01-01', 1, 1), ('own', 3, 'c', '2026-01-01', '2999-01-01', 1, NULL);
+                 INSERT INTO api_token (user_id, name, token_hash, hint, created_at, org_id, confined) VALUES
+                     (1, 'in', 'a', '', '2026-01-01', 1, 1), (3, 'own', 'b', '', '2026-01-01', 1, 0);
+                 INSERT INTO project (id, key, name, created_at, org_id) VALUES (1, 'WEB', 'Web', '2026-01-01', 1);
+                 INSERT INTO scheduled_task (project_id, kind, name, slot, run_as, created_at, confined) VALUES
+                     (1, 'k', 'in', 'day', 1, '2026-01-01', 1), (1, 'k', 'own', 'day', 3, '2026-01-01', 0);",
+            )?;
+            tx.execute_batch(&statements)?;
+
+            Ok(())
+        })
+        .unwrap();
+
+    app.read(|connection| {
+        let left: Vec<String> = query_all(connection, "SELECT id FROM session UNION ALL SELECT name FROM api_token", [], |row| row.get(0))?;
+        assert_eq!(left, ["own", "own"]);
+        let on: Vec<String> = query_all(connection, "SELECT name FROM scheduled_task WHERE enabled = 1", [], |row| row.get(0))?;
+        assert_eq!(on, ["own"], "the other scheduled task waits, switched off");
+        let hashes: Vec<Option<String>> = query_all(connection, "SELECT password_hash FROM user ORDER BY id", [], |row| row.get(0))?;
+        assert_eq!(hashes, [Some(auth::NO_PASSWORD_FITS.to_string()), None, Some("x".to_string())]);
+
+        Ok(())
+    })
+    .unwrap();
+    assert!(!auth::verify_password(auth::NO_PASSWORD_FITS, auth::NO_PASSWORD_FITS));
 }

@@ -9,8 +9,8 @@ const UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'] as const;
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
 
-/** `bytes` in the largest unit it fills at least once, with at most one decimal: "1.5 GB". */
-export function formatBytes(bytes: number, locale = 'en-GB'): string {
+/** `bytes` in the largest unit it fills at least once, with at most `decimals` decimals: "1.5 GB". */
+export function formatBytes(bytes: number, locale = 'en-GB', decimals = 1): string {
   let value = Math.max(0, bytes);
   let unit = 0;
 
@@ -19,14 +19,14 @@ export function formatBytes(bytes: number, locale = 'en-GB'): string {
     unit += 1;
   }
 
-  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: unit === 0 ? 0 : 1, useGrouping: false }).format(value);
+  const number = new Intl.NumberFormat(locale, { maximumFractionDigits: unit === 0 ? 0 : decimals, useGrouping: false }).format(value);
 
   return `${number} ${UNITS[unit]}`;
 }
 
-/** Bytes as whole gigabytes with at most two decimals, for a field that asks for gigabytes. */
-export function bytesToGb(bytes: number): string {
-  return String(Math.round((bytes / GB) * 100) / 100);
+/** Bytes as gigabytes with at most two decimals, for a field that asks for gigabytes: "1.5", in Polish "1,5". */
+export function bytesToGb(bytes: number, locale = 'en-GB'): string {
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 2, useGrouping: false }).format(bytes / GB);
 }
 
 /** Bytes as whole megabytes with at most two decimals, for a field that asks for megabytes. */
@@ -37,7 +37,7 @@ export function bytesToMb(bytes: number): string {
 function unitsToBytes(text: string, unit: number): number | null {
   const trimmed = text.trim().replace(',', '.');
 
-  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+  if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) {
     return null;
   }
 
@@ -46,7 +46,8 @@ function unitsToBytes(text: string, unit: number): number | null {
 
 /**
  * What a person typed into a field of gigabytes, in bytes: a number of 0 or more, with a dot or
- * a comma before the decimals. `null` when it is not one.
+ * a comma before at most two decimals, as the field shows it. `null` when it is not one: "1,000"
+ * may mean a thousand as well as one.
  */
 export function gbToBytes(text: string): number | null {
   return unitsToBytes(text, GB);

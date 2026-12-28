@@ -48,9 +48,13 @@ registerHooks({
   },
 });
 
-// What `i18n/index.ts` reads when it loads; the interface is in English.
+// What `i18n/index.ts` and `router.tsx` read when they load; the interface is in English.
 Object.assign(globalThis, {
-  window: { localStorage: { getItem: () => 'en', setItem: () => undefined } },
+  window: {
+    localStorage: { getItem: () => 'en', setItem: () => undefined },
+    location: { pathname: '/', search: '' },
+    history: { state: null },
+  },
   document: { documentElement: {} },
 });
 

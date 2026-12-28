@@ -1,0 +1,63 @@
+/* The names are the project's own, so they take more room than those of the built-in fields. */
+.fields.fields-values {
+  grid-template-columns: minmax(96px, 30%) minmax(0, 1fr);
+}
+
+.fields-values dt,
+.fields-text {
+  overflow-wrap: anywhere;
+}
+
+/* A value that is only read starts where the text of an input would. */
+.fields-text {
+  padding: 3px 7px;
+}
+
+.fields-values .fields-line {
+  flex: 1;
+}
+
+/* The button of the calendar stays beside the day. */
+.fields-values .fields-date {
+  max-width: 180px;
+}
+
+/* The columns and gaps of the form around it: a new issue's, and the bulk edit's, where it takes the whole width. */
+.fields-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.bulk-form > .fields-form {
+  grid-column: 1 / -1;
+  gap: 12px 18px;
+}
+
+.fields-form .inline-form {
+  margin-top: 0;
+}
+
+/* What is wrong goes under the input and its button, not between them. */
+.fields-form .inline-form > .field-hint {
+  order: 1;
+  flex-basis: 100%;
+}
+
+.fields-form .field-label {
+  overflow-wrap: anywhere;
+}
+
+.fields-new {
+  margin-top: 20px;
+}
+
+@media (max-width: 760px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  .fields.fields-values {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+
+  .fields-form {
+    grid-template-columns: 1fr;
+  }
+}

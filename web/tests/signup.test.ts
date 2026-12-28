@@ -1,6 +1,8 @@
-// Signing up (TEAM-64): what the sign-up page, the page of a link to join, the lobby of an account
-// in no organization and the form that adds people show and send in each state (`src/signup.ts`,
-// `src/views/auth.tsx`, `src/views/lobby.tsx`).
+// The first setup of an instance: what it is called and whom it is for (TEAM-187). Signing up
+// (TEAM-64): what the sign-up page, the page of a link to join, the lobby of an account in no
+// organization and the form that adds people show and send in each state (`src/signup.ts`,
+// `src/views/auth.tsx`, `src/views/lobby.tsx`); and the way to a new password from the pages that
+// sign somebody in.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -16,9 +18,9 @@ Object.assign((globalThis as unknown as { window: object }).window, {
   location: { hash: '#a1b2c3', pathname: '/join', search: '' },
 });
 
-const { addPersonMode, joinCode, lobbyScreen, registration, signedOutJoin, signUpStep } = await import('../src/signup.ts');
-const { JoinView, RegisterView } = await import('../src/views/auth.tsx');
-const { ConfirmedNote, LobbyView } = await import('../src/views/lobby.tsx');
+const { addPersonMode, invitationStep, joinCode, lobbyScreen, registration, signedOutJoin, signUpStep } = await import('../src/signup.ts');
+const { Audience, ForgotView, JoinView, LoginView, RegisterView, SetupView } = await import('../src/views/auth.tsx');
+const { ConfirmedNote, ConfirmView, LobbyView } = await import('../src/views/lobby.tsx');
 const { pl } = await import('../src/i18n/pl.ts');
 
 type Lobby = Parameters<typeof lobbyScreen>[0];
@@ -42,6 +44,12 @@ test('registering carries the code to join only for somebody who joins', () => {
   assert.deepEqual(registration(form, 'join', '  ', 'en'), { ...form, language: 'en' }, 'an empty code is no code');
 });
 
+test('registering says the terms are accepted only once they are', () => {
+  assert.deepEqual(registration(form, 'found', '', 'en', true), { ...form, language: 'en', acceptTerms: true });
+  assert.deepEqual(registration(form, 'join', 'abc123', 'en', true), { ...form, language: 'en', joinCode: 'abc123', acceptTerms: true });
+  assert.deepEqual(registration(form, 'found', '', 'en', false), { ...form, language: 'en' }, 'an instance without terms hears nothing of them');
+});
+
 test('the sign-up page says the instance takes no accounts, then asks how to start, then shows the form', () => {
   assert.equal(signUpStep(false, null), 'closed');
   assert.equal(signUpStep(false, 'join'), 'closed', 'a link to join opens no registration that is closed');
@@ -59,11 +67,53 @@ test('the lobby shows waiting requests, a request waiting on the address, or the
   assert.equal(lobbyScreen(base), 'choose');
 });
 
-test('the form that adds people invites everybody where its owners type no password', () => {
-  assert.deepEqual(addPersonMode(true, true, 'typed anyway'), { invites: true, passwordField: 'hidden' });
-  assert.deepEqual(addPersonMode(true, false, ''), { invites: true, passwordField: 'optional' });
-  assert.deepEqual(addPersonMode(true, false, 'long enough'), { invites: false, passwordField: 'optional' });
-  assert.deepEqual(addPersonMode(false, false, ''), { invites: false, passwordField: 'required' });
+test('the form that adds people invites everybody where its owners type no password, and whoever none is typed for', () => {
+  assert.deepEqual(addPersonMode(true, 'typed anyway'), { invites: true, passwordField: 'hidden' });
+  assert.deepEqual(addPersonMode(false, ''), { invites: true, passwordField: 'optional' });
+  assert.deepEqual(addPersonMode(false, 'long enough'), { invites: false, passwordField: 'optional' });
+});
+
+test('a link an owner handed over asks whether the person has an account, and any other link knows', () => {
+  const handed = { needsPassword: true, handedOver: true };
+  assert.equal(invitationStep(handed, false, null), 'choose');
+  assert.equal(invitationStep(handed, false, 'account'), 'sign-in');
+  assert.equal(invitationStep(handed, false, 'none'), 'password');
+  assert.equal(invitationStep(handed, true, null), 'password', 'signed in to another account: the note says what to do');
+
+  assert.equal(invitationStep({ needsPassword: true, handedOver: false }, false, null), 'password');
+  assert.equal(invitationStep({ needsPassword: false, handedOver: false }, false, null), 'sign-in');
+  assert.equal(invitationStep({ needsPassword: false, handedOver: false }, true, null), 'sign-in', 'the account it is for joins');
+});
+
+test('the setup page needs a name for the organization and an answer to whom the instance is for, and chooses none', () => {
+  const html = render(h(SetupView, { onDone: nothing, tokenRequired: false }));
+
+  assert.match(html, /<input[^>]*required=""[^>]*autoComplete="organization"/);
+  assert.equal((html.match(/type="radio"[^>]*required=""/g) ?? []).length, 2);
+  assert.doesNotMatch(html, /type="radio"[^>]*checked/);
+  assert.doesNotMatch(html, /Setup token/);
+  assert.match(html, /Settings → Organization/);
+  assert.match(html, /Settings → Limits/);
+  assert.match(render(h(SetupView, { onDone: nothing, tokenRequired: true })), /Setup token/);
+});
+
+test('each answer says what a visitor sees, also where the server has decided that whatever the answer', () => {
+  const company = /For my company.*A visitor sees (the [^.]+)\..*Open to others.*A visitor sees (the [^.]+)\./;
+  const seen = (landingShown?: boolean) => company.exec(render(h(Audience, { open: null, landingShown, onChange: () => undefined })))?.slice(1);
+
+  assert.deepEqual(seen(), ['the sign-in page', 'the page about TeamHub'], 'the page follows registration');
+  assert.deepEqual(seen(true), ['the page about TeamHub', 'the page about TeamHub'], 'TEAM_HUB_LANDING=on');
+  assert.deepEqual(seen(false), ['the sign-in page', 'the sign-in page'], 'TEAM_HUB_LANDING=off, or no page there');
+});
+
+test('only opening the instance to others tells what it needs first', () => {
+  const chosen = (open: boolean | null) => render(h(Audience, { open, onChange: () => undefined }));
+
+  assert.match(chosen(true), /Registration opens as soon as you finish here/);
+  assert.match(chosen(true), /href="https:\/\/github\.com\/jash90\/team-hub\/blob\/main\/docs\/self-hosting\.md#/);
+  for (const open of [null, false]) {
+    assert.doesNotMatch(chosen(open), /Registration opens|self-hosting/);
+  }
 });
 
 test('the sign-up page offers founding an organization or joining one', () => {
@@ -142,6 +192,16 @@ test('a lobby that may not found an organization offers joining alone', () => {
   assert.match(render(h(LobbyView, { lobby: base, onChange: nothing })), /Organization name/);
 });
 
+test('founding an organization says how much room for files it gets, as the server says', () => {
+  const room = /You become its owner\. It starts empty\. It has 1\.25\u00a0GB of room for files\./;
+  const lobby = { ...base, orgQuotaBytes: 1.25 * 1024 ** 3 };
+
+  assert.match(render(h(LobbyView, { lobby, onChange: nothing })), room);
+  assert.doesNotMatch(render(h(LobbyView, { lobby: base, onChange: nothing })), /room for files/, 'a server that does not say');
+  assert.doesNotMatch(render(h(LobbyView, { lobby: { ...lobby, canFound: false }, onChange: nothing })), /room for files/, 'nothing to found');
+  assert.ok('It has {size} of room for files.' in pl);
+});
+
 test('a confirmed address tells whether the request to join it registered with went out with it', () => {
   const asked = render(h(ConfirmedNote, { asked: true }));
   assert.match(asked, /now have your request to join/);
@@ -150,8 +210,33 @@ test('a confirmed address tells whether the request to join it registered with w
   assert.match(render(h(ConfirmedNote, { asked: false })), /found an organization or ask to join one now/);
 });
 
+test('every page that signs somebody in leads to a new password', () => {
+  const pages = [
+    h(LoginView, { onDone: nothing }),
+    h(LoginView, { onDone: nothing, registrationOpen: true }),
+    h(JoinView, { signedIn: null, registrationOpen: false, onSignedIn: nothing }),
+    h(ConfirmView, { signedIn: null, onSignedIn: nothing }),
+  ];
+
+  for (const page of pages) {
+    assert.match(render(page), /Forgot your password\?/);
+  }
+});
+
+test('the page of a forgotten password asks for the address, or names the command where no mail goes', () => {
+  const asks = render(h(ForgotView, { mailReady: true }));
+  assert.match(asks, /type="email"/);
+  assert.match(asks, /Mail me the link/);
+  assert.doesNotMatch(asks, /reset-password/);
+
+  const without = render(h(ForgotView, { mailReady: false }));
+  assert.match(without, /sends no e-mail/);
+  assert.match(without, /team-hub reset-password &lt;e-mail&gt;/);
+  assert.doesNotMatch(without, /<form/, 'nothing to send');
+});
+
 test('every phrase of the sign-up screens has its Polish', () => {
-  const files = ['../src/views/auth.tsx', '../src/views/lobby.tsx', '../src/views/settings-people.tsx'];
+  const files = ['../src/views/auth.tsx', '../src/components/legal.tsx', '../src/views/lobby.tsx', '../src/views/settings-people.tsx'];
   const phrases = files.flatMap((file) => [...readFileSync(new URL(file, import.meta.url), 'utf8').matchAll(/\bt\(\s*'((?:[^'\\]|\\.)*)'/g)].map((found) => found[1].replace(/\\'/g, "'")));
 
   assert.ok(phrases.length > 50, `${phrases.length} phrases read`);

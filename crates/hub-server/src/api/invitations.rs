@@ -2,6 +2,8 @@
 //! the invited accept, links to set a new password, and the settings of e-mail, which are the
 //! instance's and its administrator's.
 
+use std::time::Duration;
+
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -20,6 +22,10 @@ use serde_json::{json, Value};
 
 use super::session::signed_in;
 use super::shared::{Reply, OK};
+
+/// The least time inviting an address takes. Making an account for a new address takes a little longer
+/// than finding the one an address has, and an owner could time it.
+pub(super) const INVITING_TAKES: Duration = Duration::from_millis(50);
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -46,7 +52,7 @@ async fn mail_settings(State(app): State<App>, user: AuthUser) -> Reply<MailSett
 
 async fn save_mail_settings(State(app): State<App>, user: AuthUser, Json(patch): Json<MailPatch>) -> Reply<MailSettings> {
     user.require_operator()?;
-    app.run(move |app| app.db.write(|tx| mail::save_settings(app, tx, &patch))).await.map(Json)
+    app.run(move |app| mail::save_settings(app, &patch)).await.map(Json)
 }
 
 async fn lift_suppression(State(app): State<App>, user: AuthUser, Path(email): Path<String>) -> Reply<MailSettings> {
@@ -79,7 +85,7 @@ async fn test_mail(State(app): State<App>, user: AuthUser, Json(request): Json<T
 async fn invitations_ready(State(app): State<App>, user: AuthUser) -> Reply<Value> {
     user.require_owner()?;
     let (ready, invites_only) = app
-        .run(move |app| app.read(|connection| Ok((mail::settings(app, connection)?.ready, signup::invites_only(connection, &user)?))))
+        .run(move |app| app.read(|connection| Ok((mail::ready(connection)?, signup::invites_only(connection, &user)?))))
         .await?;
 
     Ok(Json(json!({ "ready": ready, "invitesOnly": invites_only })))
@@ -130,10 +136,26 @@ async fn list_pending(State(app): State<App>, user: AuthUser) -> Reply<Vec<Pendi
 
 /// An owner invites an address into their organization; the answer is the same whoever the
 /// address belongs to (`invitations::invite_address`). Sent again, the link sent before stops working.
-async fn invite_address(State(app): State<App>, user: AuthUser, client: ClientIp, Json(input): Json<AddressInput>) -> Reply<PendingInvitation> {
+/// While the instance sends no mail, the answer carries the link for the owner to hand over. It comes
+/// after the same time for every address too (`INVITING_TAKES`).
+async fn invite_address(State(app): State<App>, user: AuthUser, client: ClientIp, Json(input): Json<AddressInput>) -> Reply<Value> {
     user.require_owner()?;
-    // A letter goes out, so there is no link to hand over.
-    app.run(move |app| invitations::invite_address(app, &user, &input, Delivery::Mail, &client)).await.map(|(pending, _)| Json(pending))
+    let earliest = tokio::time::Instant::now() + INVITING_TAKES;
+    let answer = app.run(move |app| invited(invitations::invite_address(app, &user, &input, None, Delivery::Mail, &client)?)).await;
+    tokio::time::sleep_until(earliest).await;
+
+    answer.map(Json)
+}
+
+/// The invitation an owner made, with its `link` when no letter carried it (`invitations::invite_address`).
+pub(super) fn invited((pending, link): (PendingInvitation, Option<String>)) -> ApiResult<Value> {
+    let mut answer = serde_json::to_value(pending)?;
+
+    if let (Some(link), Some(fields)) = (link, answer.as_object_mut()) {
+        fields.insert("link".to_string(), Value::String(link));
+    }
+
+    Ok(answer)
 }
 
 async fn withdraw_pending(State(app): State<App>, user: AuthUser, Path(email): Path<String>) -> Reply<Value> {
@@ -143,8 +165,13 @@ async fn withdraw_pending(State(app): State<App>, user: AuthUser, Path(email): P
     Ok(OK)
 }
 
-/// The caller's own invitations into other organizations.
+/// The caller's own invitations into other organizations. A confined caller, who answers none of
+/// them, is told of none.
 async fn received(State(app): State<App>, user: AuthUser) -> Reply<Vec<ReceivedInvitation>> {
+    if user.confined {
+        return Ok(Json(Vec::new()));
+    }
+
     app.run(move |app| app.read(|connection| invitations::received(connection, user.id))).await.map(Json)
 }
 
@@ -193,6 +220,10 @@ struct AcceptRequest {
     /// with its session instead.
     #[serde(default)]
     password: String,
+    /// The person accepts the terms of whoever runs the instance; needed while it has any and the
+    /// invitation sets the account's password.
+    #[serde(default, rename = "acceptTerms")]
+    accept_terms: bool,
 }
 
 async fn accept(State(app): State<App>, caller: MaybeUser, headers: HeaderMap, Json(request): Json<AcceptRequest>) -> ApiResult<Response> {
@@ -201,9 +232,10 @@ async fn accept(State(app): State<App>, caller: MaybeUser, headers: HeaderMap, J
     let caller = caller.user.map(Account::Member).or(caller.newcomer.map(Account::Newcomer));
     // Whoever answers without a session is nobody yet: the link speaks for them.
     let actor = caller.as_ref().map_or_else(|| Actor::system("Invitation"), Account::actor);
+    let AcceptRequest { token, password, accept_terms } = request;
     let accepted = app
         .run(move |app| {
-            app.write(actor, |tx| match invitations::accept(tx, &request.token, &request.password, caller.as_ref(), session.as_deref())? {
+            app.write(actor, |tx| match invitations::accept(tx, &token, &password, accept_terms, caller.as_ref(), session.as_deref())? {
                 Accepted::SignedIn(id, session) => Ok((users::get_user(tx, id)?, Some(session), None)),
                 Accepted::Joined { user_id, csrf } => Ok((users::get_user(tx, user_id)?, None, csrf)),
             })

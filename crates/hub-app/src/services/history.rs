@@ -67,8 +67,23 @@ pub fn load_changes(connection: &Connection, issue_id: Id) -> ApiResult<Vec<Chan
 /// A `YYYY-MM-DD` date, or none for blank input.
 pub fn clean_date(text: Option<&str>) -> ApiResult<Option<String>> {
     let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) else { return Ok(None) };
-    let date = NaiveDate::parse_from_str(&text[..text.len().min(10)], "%Y-%m-%d")
+    let date = NaiveDate::parse_from_str(text.get(..10).unwrap_or(text), "%Y-%m-%d")
         .map_err(|_| ApiError::bad_request(format!("\"{text}\" is not a date (expected YYYY-MM-DD)")))?;
 
     Ok(Some(date.format("%Y-%m-%d").to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_date_is_cleaned_and_anything_else_is_refused_also_with_a_letter_across_the_tenth_byte() {
+        assert_eq!(clean_date(Some(" 2026-12-31T10:00:00Z ")).unwrap().as_deref(), Some("2026-12-31"));
+        assert_eq!(clean_date(Some("  ")).unwrap(), None);
+
+        for wrong in ["2026-12-3ż", "2026-12", "jutro wieczorem"] {
+            assert!(clean_date(Some(wrong)).unwrap_err().message.contains("is not a date"), "{wrong}");
+        }
+    }
 }

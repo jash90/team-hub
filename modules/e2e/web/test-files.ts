@@ -16,18 +16,34 @@ export function testFileEvent(projectId: number): (event: { projectId: number | 
 
 /** How a file is used, in words with `{count}`: by scenario steps, or by none. */
 export function usage(file: Pick<E2eTestFile, 'usedBy'>): [string, Record<string, number>] {
+  if (file.usedBy === 1) {
+    return ['used in 1 step', {}];
+  }
+
   return file.usedBy > 0 ? ['used in {count} steps', { count: file.usedBy }] : ['not used by any step', {}];
 }
 
 /** The scenarios that expect a file as their result (TEAM-89), in words with `{count}`; null for none. */
 export function expectation(file: Partial<Pick<E2eTestFile, 'expectedBy'>>): [string, Record<string, number>] | null {
+  if (file.expectedBy === 1) {
+    return ['expected result of 1 scenario', {}];
+  }
+
   return (file.expectedBy ?? 0) > 0 ? ['expected result of {count} scenarios', { count: file.expectedBy ?? 0 }] : null;
 }
 
 /** Why a file cannot be deleted now, in words with `{count}`, or null when it can: a step uploads it, or a scenario expects it. */
 export function deleteBlocked(file: Pick<E2eTestFile, 'usedBy'> & Partial<Pick<E2eTestFile, 'expectedBy'>>): [string, Record<string, number>] | null {
+  if (file.usedBy === 1) {
+    return ['Used by 1 scenario step: take it out of that step before deleting it', {}];
+  }
+
   if (file.usedBy > 0) {
     return ['Used by {count} scenario steps: take it out of them before deleting it', { count: file.usedBy }];
+  }
+
+  if (file.expectedBy === 1) {
+    return ['The expected result of 1 scenario: take it out of that scenario before deleting it', {}];
   }
 
   return (file.expectedBy ?? 0) > 0 ? ['The expected result of {count} scenarios: take it out of them before deleting it', { count: file.expectedBy ?? 0 }] : null;

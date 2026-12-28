@@ -13,7 +13,7 @@ use crate::config::{self, Paths};
 use crate::jobs::JobUser;
 use crate::model::Settings;
 use crate::repos;
-use crate::runs::{RunKind, RUNNER_KINDS};
+use crate::runs::{CommitAuthor, RunKind, RUNNER_KINDS};
 use crate::secrets::{MemoryKeychain, Secret, TOKEN_VARIABLE};
 
 pub const URL_VARIABLE: &str = "TEAM_HUB_URL";
@@ -97,11 +97,16 @@ pub struct Headless {
     /// The team's runner: it holds no model key of its own and is given each person's with
     /// their work (docs/runners.md § Shared runners).
     pub shared: bool,
+    /// It signs in with a credential of its own, not with a person's API token: the server says
+    /// which id it goes by and what it may do.
+    pub credential: bool,
     /// Where `owner/name` is cloned from.
     pub git_base: String,
     pub folders: Folders,
     /// The engines `RUNNER_ENGINES` names; none: every engine it can run (`announcement`).
     pub engines: Option<Vec<String>>,
+    /// Who git on the runner says makes commits, when its keeper set that up (`git::own_author`).
+    pub own_author: Option<CommitAuthor>,
 }
 
 impl Headless {
@@ -141,6 +146,8 @@ pub struct RunnerEnv {
     pub engines: Option<Vec<String>>,
     /// Values that could not be used as written, each with what is used instead.
     pub remarks: Vec<String>,
+    /// Settings that cannot both hold, and what to change: the runner does not start with them.
+    pub contradiction: Option<String>,
 }
 
 fn list(text: &str) -> Vec<String> {
@@ -219,13 +226,24 @@ impl RunnerEnv {
 
             CLOUD_ENGINES.iter().filter(|engine| named.iter().any(|name| name == *engine)).map(|engine| engine.to_string()).collect::<Vec<_>>()
         });
+        let token = secret(TOKEN_VARIABLE);
         let model_key = secret(MODEL_KEY_VARIABLE);
-        // Shared unless it was given a model key of its own, or told otherwise.
-        let shared = text("RUNNER_SHARED").map_or(model_key.is_none(), |value| switched_on(&value));
+        let credential = token.as_ref().is_some_and(Secret::is_runner_credential);
+        // Shared unless it was given a model key of its own, or told otherwise. A credential is
+        // a shared runner's, so it says so by itself.
+        let shared = text("RUNNER_SHARED").map_or(credential || model_key.is_none(), |value| switched_on(&value));
 
         if shared && model_key.is_some() {
-            remarks.push(format!("RUNNER_SHARED=1: {MODEL_KEY_VARIABLE} is not used; a shared runner works with each person's own key"));
+            let why = if credential { format!("{TOKEN_VARIABLE} is a shared runner's credential") } else { "RUNNER_SHARED=1".to_string() };
+
+            remarks.push(format!("{why}: {MODEL_KEY_VARIABLE} is not used; a shared runner works with each person's own key"));
         }
+
+        let contradiction = (credential && !shared).then(|| {
+            format!(
+                "{TOKEN_VARIABLE} is the credential of a shared runner, and RUNNER_SHARED=0 asks for a runner of somebody's own. Remove RUNNER_SHARED, or set {TOKEN_VARIABLE} to the API token of the person whose runner this is (th_…)"
+            )
+        });
 
         if secret(GITHUB_TOKEN_VARIABLE).is_some() {
             remarks.push(format!(
@@ -235,7 +253,7 @@ impl RunnerEnv {
 
         Self {
             url,
-            token: secret(TOKEN_VARIABLE),
+            token,
             model_key: model_key.filter(|_| !shared),
             shared,
             name: text("RUNNER_NAME").unwrap_or_else(|| DEFAULT_NAME.to_string()),
@@ -249,6 +267,7 @@ impl RunnerEnv {
             job_user: text("RUNNER_JOB_USER").unwrap_or_else(|| DEFAULT_JOB_USER.to_string()),
             engines,
             remarks,
+            contradiction,
         }
     }
 
@@ -265,9 +284,13 @@ impl RunnerEnv {
     pub fn limits(&self) -> Vec<String> {
         let mut limits = Vec::new();
 
-        if self.shared {
+        if self.signs_in_as_itself() {
+            limits.push(
+                "A shared runner with a credential of its own: it takes test jobs, and agent runs when the instance's administrator lets the credential take them (Runners page), each with the model key its person stores in TeamHub (Settings → My keys)".to_string(),
+            );
+        } else if self.shared {
             limits.push(format!(
-                "A shared runner: it works with the model key each person stores in TeamHub (Settings → My keys), and {TOKEN_VARIABLE} has to be an administrator's"
+                "A shared runner: it takes agent runs, each with the model key its person stores in TeamHub (Settings → My keys), only when {TOKEN_VARIABLE} is of the instance's administrator; with an organization owner's it takes test jobs alone. A runner of your own takes agent runs with RUNNER_SHARED=0 and a model key of its own ({MODEL_KEY_VARIABLE})"
             ));
         } else if self.model_key.is_none() {
             limits.push(format!("{MODEL_KEY_VARIABLE} is not set: this runner takes test jobs only, no agent runs"));
@@ -280,6 +303,11 @@ impl RunnerEnv {
         limits
     }
 
+    /// Whether the token is a shared runner's own credential (`thr_…`), not a person's API token.
+    pub fn signs_in_as_itself(&self) -> bool {
+        self.token.as_ref().is_some_and(Secret::is_runner_credential)
+    }
+
     pub fn paths(&self) -> Paths {
         Paths::under(&self.data_dir)
     }
@@ -288,8 +316,12 @@ impl RunnerEnv {
         Folders::under(&self.data_dir)
     }
 
-    /// How to open the core, once the address and the token are there.
+    /// How to open the core, once the address and the token are there and nothing contradicts them.
     pub fn open_options(&self) -> Option<OpenOptions> {
+        if self.contradiction.is_some() {
+            return None;
+        }
+
         let (url, token) = (self.url.clone()?, self.token.clone()?);
         let mut options = OpenOptions::new(self.paths(), Arc::new(MemoryKeychain::with_token(token.expose())));
 
@@ -305,9 +337,11 @@ impl RunnerEnv {
             allow_shell: self.allow_shell,
             model_key: self.model_key.clone(),
             shared: self.shared,
+            credential: self.signs_in_as_itself(),
             git_base: self.git_base.clone(),
             folders: self.folders(),
             engines: self.engines.clone(),
+            own_author: crate::git::own_author(),
         });
 
         Some(options)
@@ -328,15 +362,23 @@ pub struct Announcement {
     pub remarks: Vec<String>,
 }
 
+/// Why an engine a runner is meant to have has no helper here; none for one that has.
+#[derive(Debug, Clone, Default)]
+pub struct Notes {
+    /// `helpers::bundled_codex`.
+    pub codex: Option<String>,
+    /// `claude_code`: the image does not carry it and it is not fetched (yet).
+    pub claude_code: Option<String>,
+}
+
 /// The engines a headless runner announces: of those it has a helper for (`present`), the ones
 /// whose key it can give the helper, narrowed to what `RUNNER_ENGINES` names (`wanted`).
 ///
 /// A shared runner is handed each requester's key for the run's provider, so it announces
 /// Claude Code and Codex; one of somebody's own has only its own Anthropic key, which only
 /// Claude Code takes. `wanted` only ever narrows that: it never adds an engine the runner has
-/// no helper for, nor one it could not key. `codex_note` says why Codex has no helper here,
-/// when it has none (`helpers::bundled_codex`).
-pub fn announcement(present: &[String], shared: bool, wanted: Option<&[String]>, codex_note: Option<&str>) -> Announcement {
+/// no helper for, nor one it could not key.
+pub fn announcement(present: &[String], shared: bool, wanted: Option<&[String]>, notes: &Notes) -> Announcement {
     use crate::policy::CODEX_ENGINE;
     use crate::protocol::DEFAULT_ENGINE;
 
@@ -345,14 +387,20 @@ pub fn announcement(present: &[String], shared: bool, wanted: Option<&[String]>,
     let engines: Vec<String> = present.iter().filter(|engine| keyable(engine) && is_wanted(engine)).cloned().collect();
     let mut remarks = Vec::new();
     let codex_missing = || {
-        let why = codex_note.unwrap_or("no helper for it was found");
+        let why = notes.codex.as_deref().unwrap_or("no helper for it was found");
 
         format!("Codex is not announced: {why}")
     };
 
+    if let Some(why) = notes.claude_code.as_ref().filter(|_| is_wanted(DEFAULT_ENGINE)) {
+        remarks.push(format!("Claude Code is not announced: {why}"));
+    }
+
     match wanted {
         Some(wanted) => {
-            for engine in wanted.iter().filter(|engine| !engines.contains(engine)) {
+            let explained = |engine: &str| engine == DEFAULT_ENGINE && notes.claude_code.is_some();
+
+            for engine in wanted.iter().filter(|engine| !engines.contains(engine) && !explained(engine)) {
                 remarks.push(match engine.as_str() {
                     _ if present.contains(engine) => format!(
                         "{ENGINES_VARIABLE} names {engine}, but this runner is not shared: it works with its own Anthropic key, which only {DEFAULT_ENGINE} takes, so {engine} is not announced"
@@ -411,6 +459,29 @@ pub fn forget_secrets_in_environment() {
     }
 }
 
+/// The certificate settings a runner is given, and the names git reads them under: its libcurl does not
+/// read OpenSSL's own (TEAM-233).
+const GIT_CERTIFICATES: [(&str, &str); 2] = [("SSL_CERT_FILE", "GIT_SSL_CAINFO"), ("SSL_CERT_DIR", "GIT_SSL_CAPATH")];
+
+/// What git has to be told, so that a company's own certificate authority named for the runner counts for
+/// its clones and pushes too: git's variable takes the value of the one the runner has. One that is set for
+/// git by hand stays as it is.
+fn certificates_for_git(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    let set = |name: &str| get(name).filter(|value| !value.trim().is_empty());
+
+    GIT_CERTIFICATES.iter().filter(|(_, for_git)| set(for_git).is_none()).filter_map(|(given, for_git)| Some((*for_git, set(given)?))).collect()
+}
+
+/// Gives this process's git, and what else reads git's variables, the runner's certificate settings
+/// (`certificates_for_git`). Call it at the very start, before any other thread runs, as
+/// `forget_secrets_in_environment`.
+pub fn give_git_the_certificates() {
+    for (name, value) in certificates_for_git(|name| std::env::var(name).ok()) {
+        // SAFETY: no other thread exists yet.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -421,6 +492,24 @@ mod tests {
         let map: HashMap<String, String> = pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
 
         RunnerEnv::read(|name| map.get(name).cloned())
+    }
+
+    #[test]
+    fn git_is_told_of_the_companys_certificates_unless_it_was_told_by_hand() {
+        let told = |pairs: &[(&str, &str)]| {
+            let map: HashMap<String, String> = pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+
+            certificates_for_git(|name| map.get(name).cloned())
+        };
+
+        assert_eq!(told(&[]), vec![]);
+        assert_eq!(told(&[("SSL_CERT_FILE", " ")]), vec![]);
+        assert_eq!(told(&[("SSL_CERT_FILE", "/company.pem")]), vec![("GIT_SSL_CAINFO", "/company.pem".to_string())]);
+        assert_eq!(
+            told(&[("SSL_CERT_FILE", "/company.pem"), ("SSL_CERT_DIR", "/certs")]),
+            vec![("GIT_SSL_CAINFO", "/company.pem".to_string()), ("GIT_SSL_CAPATH", "/certs".to_string())]
+        );
+        assert_eq!(told(&[("SSL_CERT_FILE", "/company.pem"), ("GIT_SSL_CAINFO", "/git.pem")]), vec![]);
     }
 
     #[test]
@@ -495,6 +584,8 @@ mod tests {
         assert!(shared.shared && headless.shared && headless.model_key.is_none());
         assert_eq!(headless.kinds, RUNNER_KINDS.to_vec());
         assert!(headless.settings(config::default_settings()).runner_enabled);
+        // Its log says whose token that takes, and what to set with anybody else's.
+        assert!(shared.limits()[0].contains("the instance's administrator") && shared.limits()[0].contains("RUNNER_SHARED=0"), "{:?}", shared.limits());
 
         // A model key makes it its owner's; RUNNER_SHARED says it outright, both ways.
         assert!(!with(&[("ANTHROPIC_API_KEY", "sk-ant-x")]).shared);
@@ -512,6 +603,42 @@ mod tests {
         assert!(old.shared);
         assert!(old.remarks.len() == 1 && old.remarks[0].contains("GITHUB_TOKEN is not used"), "{:?}", old.remarks);
         assert!(!format!("{old:?}").contains("ghp_x"));
+    }
+
+    #[test]
+    fn a_credential_of_its_own_makes_the_runner_shared_and_nothing_else() {
+        let base = [("TEAM_HUB_URL", "https://hub.example.com"), ("TEAM_HUB_TOKEN", "thr_abc")];
+        let with = |more: &[(&'static str, &'static str)]| env(&[&base[..], more].concat());
+        let plain = with(&[]);
+        let headless = plain.open_options().unwrap().headless.unwrap();
+
+        assert!(plain.signs_in_as_itself() && headless.credential && headless.shared);
+        assert!(plain.contradiction.is_none() && plain.remarks.is_empty());
+        // What it may do is said where that is decided, not by whose API token it is.
+        assert!(plain.limits()[0].contains("Runners page") && !plain.limits()[0].contains("RUNNER_SHARED"), "{:?}", plain.limits());
+        assert!(!format!("{plain:?} {headless:?}").contains("thr_abc"));
+
+        // A model key left in the environment does not make it somebody's, and is said to be useless.
+        let key = with(&[("ANTHROPIC_API_KEY", "sk-ant-x")]);
+
+        assert!(key.shared && key.model_key.is_none() && key.contradiction.is_none());
+        assert!(key.remarks.len() == 1 && key.remarks[0].contains("ANTHROPIC_API_KEY is not used"), "{:?}", key.remarks);
+        assert!(with(&[("RUNNER_SHARED", "1")]).open_options().is_some());
+
+        // Told to be somebody's own, it is told what to change instead of starting.
+        for more in [&[("RUNNER_SHARED", "0")][..], &[("RUNNER_SHARED", "0"), ("ANTHROPIC_API_KEY", "sk-ant-x")]] {
+            let contradicted = with(more);
+            let why = contradicted.contradiction.clone().unwrap();
+
+            assert!(contradicted.open_options().is_none() && contradicted.missing().is_empty());
+            assert!(why.contains("Remove RUNNER_SHARED") && why.contains("API token of the person") && !why.contains("thr_abc"), "{why}");
+        }
+
+        // A person's token is what it was.
+        let person = env(&[("TEAM_HUB_URL", "https://hub.example.com"), ("TEAM_HUB_TOKEN", "th_abc"), ("RUNNER_SHARED", "0")]);
+
+        assert!(!person.signs_in_as_itself() && person.contradiction.is_none());
+        assert!(!person.open_options().unwrap().headless.unwrap().credential);
     }
 
     #[test]
@@ -564,7 +691,9 @@ mod tests {
     fn the_announcement_narrows_what_the_runner_can_run_and_never_widens_it() {
         let present = names(&["claude-code", "codex", "gemini"]);
         let wanted = |engines: &[&str]| Some(names(engines));
-        let announced = |present: &[String], shared: bool, wanted: Option<Vec<String>>, note: Option<&str>| announcement(present, shared, wanted.as_deref(), note);
+        let announced = |present: &[String], shared: bool, wanted: Option<Vec<String>>, note: Option<&str>| {
+            announcement(present, shared, wanted.as_deref(), &Notes { codex: note.map(String::from), claude_code: None })
+        };
 
         // Without RUNNER_ENGINES: a shared runner announces Claude Code and Codex (the engines it
         // can key), one of somebody's own Claude Code alone; the third engine is never announced.
@@ -609,5 +738,21 @@ mod tests {
 
         assert!(none.engines.is_empty());
         assert_eq!(none.remarks, ["This runner announces no engine, so it is offered no agent runs"]);
+    }
+
+    #[test]
+    fn claude_code_that_is_not_here_is_left_out_with_the_reason_and_only_where_it_was_wanted() {
+        let notes = Notes { codex: None, claude_code: Some("it is being fetched from the npm registry".into()) };
+        let codex = names(&["codex"]);
+        let why = "Claude Code is not announced: it is being fetched from the npm registry";
+        let nothing = "This runner announces no engine, so it is offered no agent runs";
+
+        // A shared runner goes on with Codex; one of somebody's own has nothing to announce yet.
+        assert_eq!(announcement(&codex, true, None, &notes), Announcement { engines: codex.clone(), remarks: vec![why.into()] });
+        assert_eq!(announcement(&codex, false, None, &notes), Announcement { engines: vec![], remarks: vec![why.into(), nothing.into()] });
+
+        // Named in RUNNER_ENGINES it is said once; not named, nobody is told.
+        assert_eq!(announcement(&codex, true, Some(&names(&["claude-code", "codex"])), &notes), Announcement { engines: codex.clone(), remarks: vec![why.into()] });
+        assert_eq!(announcement(&codex, true, Some(&codex), &notes), Announcement { engines: codex.clone(), remarks: vec![] });
     }
 }

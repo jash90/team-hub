@@ -131,11 +131,13 @@ file announces `e2e.artifact` `{ runId, artifactId, path }`, saved settings `e2e
 
 ## Jobs, for runners
 
-A runner is whoever's API token it sends; it must be able to edit the project.
+A runner is whoever's API token it sends; it must be able to edit the project. A shared runner with a
+credential of its own is nobody, and takes the jobs of every project of its organization
+(`docs/runners.md` → "A shared runner's own credential").
 
 | Request | Answer |
 |---|---|
-| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds?, codexLimitedUntil? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[], brief?: string, artifactLimits: { maxFileBytes, maxRunBytes } }` (`model` only for an `explore` job, and `null` for one on its requester's own Codex sign-in or Claude subscription: "Exploring the app"; `brief` only for an `explore` job, to a runner that names `"explore-brief"`: "What the next exploration starts with"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; `artifactLimits`, what one file of the run and its files together may take in the job's project: "Artifacts" below; no `credentials` for a job without a `repo`); `null` when there is none |
+| `POST /jobs/claim` `{ runnerId, runnerName, projects?, interactive?, version?, pinnedOnly?, shared?, kinds?, codexLimitedUntil? }` | The job the caller takes next, now `claimed`, as `{ job: E2eJob, settings: E2eSettings & { secrets: Record<string, string> }, credentials?: { githubToken?: string, githubTokenExpiresAt?: string, gitBase?: string }, model?: … \| null, scaffold?: { folder, files }, testFiles?: { id, name, size, sha256 }[], brief?: string, artifactLimits: { maxFileBytes, maxRunBytes } }` (`model` only for an `explore` job, and `null` for one on its requester's own Codex sign-in or Claude subscription: "Exploring the app"; `brief` only for an `explore` job, to a runner that names `"explore-brief"`: "What the next exploration starts with"; `scaffold` for an `explore` or `scenarios` job: "Without a suite in the repository", and for a `scenario-run` job with the scenario's test among its files: "Running a scenario"; `testFiles` only for a `scenario-run` job whose upload steps use test files: "Test files"; `artifactLimits`, what one file of the run and its files together may take in the job's project: "Artifacts" below; no `credentials` for a job without a `repo`); `null` when there is none. A job whose requester left the organization, is switched off there, or is suspended by the instance's administrator is handed to nobody meanwhile |
 | `PATCH /jobs/{id}` `{ state?: 'running' \| 'failed', step?, commit?, error?, suiteModel?, repoSuite?, briefDropped? }` | `E2eJob`; read `cancelRequested` from it. `suiteModel: true`: an exploration was handed the organization's model, or was to run on its requester's Codex sign-in or Claude subscription, but the suite's own runs (see "Exploring the app"). `repoSuite: true`: an `explore` or `scenarios` job was handed team-hub's suite, but runs in the repository's (see "Who gets the job"). `briefDropped: true`: an exploration's suite explored without the brief it was handed, and the job keeps none (see "What the next exploration starts with") |
 | `POST /jobs/{id}/log` `{ lines: string[] }` | `{ seq }`; lines are cut at 2000 characters |
 | `POST /projects/{key}/runs?job={id}` (the report, as today) | `E2eIngestResult`; the run is tied to the job |
@@ -226,9 +228,9 @@ so it does not get them. `GET /api/runners` then lists `"scenarios-claude-login"
 too, which is what "Create scenarios" goes by.
 
 `shared: true` (default false) announces the team's runner (`docs/runners.md` → "Shared
-runners, people's own keys and git access"). It is accepted only from an instance
-administrator's token and with `interactive: false`: 403 "Only an administrator's runner can
-be shared" otherwise. The answer to the claim of any runner that is not `interactive`
+runners, people's own keys and git access"). It is accepted only with `interactive: false` and from a
+runner's own credential or the token of an owner or of the instance's administrator: 403
+otherwise. The answer to the claim of any runner that is not `interactive`
 carries `credentials: { githubToken, githubTokenExpiresAt?, gitBase? }` for that job's clone
 and fetch only (`docs/runners.md` → "Git access per runner kind"): on a shared runner, and
 for anybody else's job on a runner of somebody's own, a token of the GitHub App for the
@@ -537,9 +539,11 @@ about jobs (claiming, the log, cancelling, the report and its files, a runner go
 for a run. Any project with a repository and an app to explore has it; nothing names a site.
 
 - **The app to explore** is `appUrl` in the project's settings, which project administrators set
-  (`PUT /projects/{key}/settings` `{ appUrl }`; `null` or blank takes it away). An `http://` or
-  `https://` address, one line, at most 2000 characters, never with a user name or password in it
-  (400): it is shown with the settings, kept with each job and written to the audit log, where a
+  (`PUT /projects/{key}/settings` `{ appUrl }`; `null` or blank takes it away). An `https://` address,
+  or an `http://` one of the runner's own computer (`localhost`, `127.0.0.1`, `[::1]`), the only plain
+  http `e2e` opens; without `?` or `#`, one line, at most 2000 characters, never with a user name or
+  password in it (400). One stored before that rule is refused when the work is started (409, TEAM-232).
+  It is shown with the settings, kept with each job and written to the audit log, where a
   change is `settings.changed` on `e2e` like every other test setting. Sign-in data belongs in the
   project's secrets, which the suite reads as for a run. The agent clicks freely and can change data,
   and the video is not masked: point it at a test or staging copy, not production.
@@ -1324,7 +1328,9 @@ pull request in the requester's name.
   GitHub then refuses the pull request), and
   the pull request into the base, titled "e2e scenarios from exploration run <run> (<goal, 60
   characters>)": no `#<run>`, which GitHub would link to an issue or pull request of the repository. It is opened in the requester's name when their GitHub account is linked, else by the
-  App; GitHub refusing the requester is the answer, not tried again as the App. The description names
+  App; GitHub refusing the requester is the answer, not tried again as the App. For a confined job, or
+  opened again in a confined session (`AuthUser::confined`), it is in the requester's name only where an
+  installation of the organization reaches the repository. The description names
   the exploration and the job, lists the regression tests (with their steps) and the repro tests
   (with their findings and the issues filed from them), what was left out and why, and how to run them
   (`npx e2e run <files>`, `npx e2e run --exclude-tag bugbash`); an `@` from the record starts no

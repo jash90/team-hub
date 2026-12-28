@@ -11,4 +11,9 @@ orgRole?: OrgRole,
  * No longer one of the organization's people: somebody who left it or was removed from it,
  * shown as a former member wherever its work names them; absent for everybody else.
  */
-former?: boolean, };
+former?: boolean, 
+/**
+ * The account was deleted (TEAM-184): the organization's work goes on naming it, under
+ * "Deleted account"; absent for everybody else.
+ */
+deleted?: boolean, };

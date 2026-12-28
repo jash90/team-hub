@@ -1,0 +1,12 @@
+# What answers at the address of TeamHub, with a certificate Caddy gets and renews by itself.
+{$TEAM_HUB_HOST} {
+	# Without the # Caddy signs the certificate itself, for a name that is only known in your network.
+	#tls internal
+
+	reverse_proxy team-hub:8080
+}
+
+# The runner's way in, from inside Docker alone: compose.yml publishes no such port.
+http://caddy:8080 {
+	reverse_proxy team-hub:8080
+}

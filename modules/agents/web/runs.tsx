@@ -18,23 +18,25 @@ import type { AgentRunner } from '@/bindings/AgentRunner.ts';
 import type { PersonalKeyState } from '@/bindings/PersonalKeyState.ts';
 import type { AgentSettings } from '@/bindings/AgentSettings.ts';
 import type { Project } from '@/bindings/Project.ts';
+import type { ProjectRepository } from '@/bindings/ProjectRepository.ts';
 import type { JsonValue } from '@/bindings/serde_json/JsonValue.ts';
 import { hereRunner } from '@/desktop.ts';
 import { Icon } from '@/components/icon.tsx';
 import { IssueKey, PRIORITIES } from '@/components/issue-bits.tsx';
 import { Markdown } from '@/components/markdown.tsx';
 import { ProjectRepositoryPicker } from '@/components/project-repository-picker.tsx';
-import { Avatar, Button, Dialog, ErrorNote, Field, Picker, SkeletonRows, SkeletonText, Tag, Working, useBusy } from '@/components/ui.tsx';
-import { currentLanguage, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
+import { Avatar, Button, Dialog, ErrorNote, Field, Picker, SkeletonRows, SkeletonText, Tag, Working, nameShown, useBusy } from '@/components/ui.tsx';
+import { countOf, currentLanguage, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
 
 import { activityOfKind, activityProvider } from './activities.ts';
 import { EngineFields, PairReasonNote } from './engine-fields.tsx';
-import { asksEngine, choiceBody, choiceLine, engineLabel, engineLine, engineProvider, enginesText, pairDefaultModel, pairOptions, pickablePairs, retryBody, samePair, seedChoice, showsEngine, skippedPhrase, worksOn } from './engines.ts';
+import { asksEngine, choiceBody, choiceLine, engineLabel, engineLine, engineProvider, enginesText, needsRepository, pairDefaultModel, pairOptions, pickablePairs, retryBody, samePair, seedChoice, showsEngine, skippedPhrase, worksOn } from './engines.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { catalogError, catalogSource, providerLabel, readCatalog, refreshPhrase } from './models.ts';
+import { SettingsMessage } from './settings-link.tsx';
 
 export const BASE = '/api/m/agents';
 const SERVER_KINDS: AgentRunKind[] = ['refine', 'breakdown', 'summarize', 'triage', 'custom'];
@@ -121,6 +123,15 @@ function fieldLabel(field: string): string {
   return labels[field] ?? field;
 }
 
+/** What a field had or gets: for the assignee a person's name, which may be a deleted account's. */
+function changeShown(field: string, value: string | null): string {
+  if (value === null) {
+    return t('none');
+  }
+
+  return field === 'assignee' ? nameShown(value) : value;
+}
+
 const PROPOSAL_WORDS: Record<string, AgentProposalKind> = {
   'a comment': 'comment',
   'a change of status': 'transition',
@@ -164,6 +175,8 @@ function statusText(text: string): string {
     [/^Sent to (.+)$/, (found) => t('Sent to {name}', { name: found[1] })],
     [/^The runner stopped answering; the run is queued again$/, () => t('The runner stopped answering; the run is queued again')],
     [/^The server restarted; the run is queued again$/, () => t('The server restarted; the run is queued again')],
+    [/^The organization can only be read now; the run is queued again$/, () => t('The organization can only be read now; the run is queued again')],
+    [/^The account of whoever asked for this run is suspended; the run is queued again$/, () => t('The account of whoever asked for this run is suspended; the run is queued again')],
   ];
 
   for (const [pattern, put] of patterns) {
@@ -340,6 +353,7 @@ function QueueNote({ run, settings }: { run: AgentRun; settings: AgentSettings |
     return (
       <p className="muted">
         {run.shared ? t('Waiting for a runner: any connected desktop app or coding agent that works on this project can take it.') : t('Waiting for one of your runners: the desktop app, or a coding agent connected with your token.')}
+        {!run.repo && ` ${t('It names no repository, so a cloud runner takes it only when the project has exactly one connected.')}`}
       </p>
     );
   }
@@ -351,7 +365,7 @@ function QueueNote({ run, settings }: { run: AgentRun; settings: AgentSettings |
     return (
       <p className="agents-hold">
         <Icon name="alert" size={14} />
-        {t('It stays queued because the server has no model key yet. An administrator sets one in Settings → AI agents.')}
+        <SettingsMessage text={t('It stays queued because the server has no model key yet. An administrator sets one in Settings → AI agents.')} />
       </p>
     );
   }
@@ -360,7 +374,7 @@ function QueueNote({ run, settings }: { run: AgentRun; settings: AgentSettings |
     return (
       <p className="agents-hold">
         <Icon name="alert" size={14} />
-        {t('It stays queued because this month’s spending cap for the server’s agent is used up. It goes on next month, or once an administrator raises the cap in Settings → AI agents.')}
+        <SettingsMessage text={t('It stays queued because this month’s spending cap for the server’s agent is used up. It goes on next month, or once an administrator raises the cap in Settings → AI agents.')} />
       </p>
     );
   }
@@ -651,11 +665,11 @@ function ProposalPreview({ proposal, drafts, onDrafts }: { proposal: AgentPropos
               <tr key={change.field}>
                 <th scope="row">{fieldLabel(change.field)}</th>
                 <td>
-                  <span className="agents-before">{change.before ?? t('none')}</span>
+                  <span className="agents-before">{changeShown(change.field, change.before)}</span>
                   <span className="agents-arrow" aria-label={t('becomes')}>
                     →
                   </span>
-                  <strong>{change.after ?? t('none')}</strong>
+                  <strong>{changeShown(change.field, change.after)}</strong>
                 </td>
               </tr>
             ))}
@@ -841,7 +855,7 @@ function RunChanges({ runId }: { runId: number }) {
         <strong>{t('Changes')}</strong>
         <span className="muted">
           {' · '}
-          {t('{commits} commits, {files} files', { commits: data.commits.length, files: data.files.length })}
+          {countOf(data.commits.length, 'commit', 'commits')}, {countOf(data.files.length, 'file', 'files')}
           {' · '}
           <span className="agents-added">+{added}</span> <span className="agents-removed">−{removed}</span>
           {' · '}
@@ -994,19 +1008,30 @@ type RunCardProps = {
   run: AgentRun;
   canDecide: boolean;
   settings: AgentSettings | undefined;
-  /** Whether the card starts open; a run that needs someone always does. */
+  /** Whether the card starts open; a run that needs someone or is not finished does anyway. */
   open?: boolean;
+  /** Starts closed for all that, unless the person has opened it (`startsFolded`). */
+  folded?: boolean;
   /** Shown before the kind, where runs of several issues are listed together. */
   showIssue?: boolean;
-  onChange?: () => void;
+  /** Something was done to the run; `decided` when that was a decision on what it proposes. */
+  onChange?: (decided?: boolean) => void;
   /** Where an intake run that made nothing is done again: its text, changed first, goes back to a form. */
   onRedo?: (start: { instructions: string; parentKey: string | null }) => void;
 };
 
+/** On a phone only the first run that waits for someone starts open: several open cards are screens of text to scroll by. */
+export function startsFolded(run: AgentRun, runs: AgentRun[], phone: boolean): boolean {
+  return phone && run.id !== runs.find(needsPerson)?.id;
+}
+
+/** Runs whose card the person opened or did something in: a run that moves to another group gets a new card, open as well. */
+const opened = new Set<number>();
+
 /** One run: who works on it, what was said, what it asks and proposes, and how it ended. */
-export function RunCard({ run: listed, canDecide, settings, open = false, showIssue = false, onChange, onRedo }: RunCardProps) {
+export function RunCard({ run: listed, canDecide, settings, open = false, folded = false, showIssue = false, onChange, onRedo }: RunCardProps) {
   const { userById } = useSession();
-  const [expanded, setExpanded] = useState(open || needsPerson(listed) || !isFinished(listed.state));
+  const [expanded, setExpanded] = useState(open || (folded ? opened.has(listed.id) : needsPerson(listed) || !isFinished(listed.state)));
   const detail = useRemote(
     () => (expanded ? api.get<AgentRunDetail>(`${BASE}/runs/${listed.id}`) : Promise.resolve(undefined)),
     [listed.id, expanded],
@@ -1020,12 +1045,24 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
   const madeNothing = run.kind === 'intake' && isFinished(run.state) && detail.data !== undefined && detail.data.proposals.length === 0;
   const named = madeNothing ? (detail.data?.events.map(duplicatesOf).find((found) => found !== null) ?? null) : null;
 
+  function toggle(): void {
+    if (expanded) {
+      opened.delete(listed.id);
+    } else {
+      opened.add(listed.id);
+    }
+
+    setExpanded(!expanded);
+  }
+
   function changed(next: AgentRunDetail): void {
+    opened.add(listed.id);
     detail.set(next);
-    onChange?.();
+    onChange?.(true);
   }
 
   async function act(path: string, body: unknown): Promise<void> {
+    opened.add(listed.id);
     await api.post(`${BASE}${path}`, body);
     await detail.reload();
     onChange?.();
@@ -1033,18 +1070,20 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
 
   // Whole subtask lists go through as proposed here; edit one by approving it on its own.
   async function approveAll(): Promise<void> {
+    opened.add(listed.id);
+
     for (const proposal of pending) {
       await api.post(`${BASE}/proposals/${proposal.id}/decide`, { approve: true });
     }
 
     await detail.reload();
-    onChange?.();
+    onChange?.(true);
   }
 
   return (
     <section className={needsPerson(run) ? 'agents-run agents-run-waiting' : 'agents-run'}>
       <header className="agents-run-head">
-        <button type="button" className="agents-run-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        <button type="button" className="agents-run-toggle" aria-expanded={expanded} onClick={toggle}>
           <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={14} />
           <StateTag run={run} />
           {showIssue && <span className="agents-run-issue">{run.issueKey ?? run.projectKey}</span>}
@@ -1052,7 +1091,11 @@ export function RunCard({ run: listed, canDecide, settings, open = false, showIs
           {showIssue && <span className="agents-run-summary">{run.issueSummary}</span>}
         </button>
         <span className="agents-run-meta muted">
-          {run.runnerName && <span title={run.model ?? undefined}>{run.runnerId === 'server' ? t('Server') : run.runnerName}</span>}
+          {run.runnerName && (
+            <span className="agents-run-runner" title={run.model ?? undefined}>
+              {run.runnerId === 'server' ? t('Server') : run.runnerName}
+            </span>
+          )}
           <span title={formatDateTime(run.createdAt)}>{timeAgo(run.createdAt)}</span>
           <Avatar user={userById(run.requestedBy)} size={18} label={t('Asked by {name}', { name: userById(run.requestedBy)?.name ?? '?' })} />
         </span>
@@ -1236,7 +1279,15 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
   const activity = activityOfKind(preset.kind);
   const asks = settings.data && activity ? activityProvider(settings.data, activity) : undefined;
   const offered = useProviderModels(inCode ? undefined : asks?.provider.id, asks?.provider.apiUrl, asks?.provider.models ?? []);
-  const [repository, setRepository] = useState(repo);
+  // The server's own agent takes a custom run that names no repository; when it cannot now, a runner
+  // may, and a cloud runner needs to know where to work (TEAM-227).
+  const byServer = !inCode && !(preset.kind === 'custom' && settings.data && !(settings.data.serverKinds.includes('custom') && asks?.ready));
+  const connected = useRemote(
+    () => (byServer ? Promise.resolve([] as ProjectRepository[]) : api.get<ProjectRepository[]>(`/api/projects/${encodeURIComponent(projectKey)}/repositories`)),
+    [byServer, projectKey],
+    (event) => event.kind === 'project.repositories',
+  );
+  const [repository, setRepository] = useState(inCode ? repo : '');
   const [shared, setShared] = useState(false);
   // A runner's id when the run is sent to that one; null leaves it to the queue. Inside the
   // desktop app the computer it runs on comes first, when it takes this work.
@@ -1262,6 +1313,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
   const [picked, setPicked] = useState<AgentRunChoice | null>(null);
   const choice = picked ?? seeded.choice;
   const pickedOption = options.find((option) => samePair(option, choice));
+  const homeless = inCode && needsRepository(repository, connected.data?.length, chosen ? [chosen] : usable);
   const blocked = inCode && pickedOption !== undefined && !pickedOption.available;
   const choiceProvider = settings.data?.providers.find((provider) => provider.id === choice.provider);
   const choiceModels = useProviderModels(inCode ? choice.provider : undefined, choiceProvider?.apiUrl, choiceProvider?.models ?? []);
@@ -1273,7 +1325,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
         kind: preset.kind,
         instructions,
         model: inCode ? null : model,
-        repo: inCode ? repository : null,
+        repo: byServer ? null : repository,
         shared: inCode && shared && !chosen,
         onRunner: inCode ? (chosen?.id ?? null) : null,
         ...(inCode ? choiceBody(choice) : {}),
@@ -1290,7 +1342,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
       footer={
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button variant="primary" icon="play" disabled={busy || needsInstructions || blocked} onClick={start}>
+          <Button variant="primary" icon="play" disabled={busy || needsInstructions || blocked || (homeless && !!chosen)} onClick={start}>
             {t('Start')}
           </Button>
         </>
@@ -1306,6 +1358,14 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
             <Field label={t('Repository')} hint={t('The repository to work in. Empty: the runner chooses.')}>
               <ProjectRepositoryPicker projectKey={projectKey} value={repository} onChange={setRepository} emptyLabel={t('The runner chooses')} />
             </Field>
+            {homeless && (
+              <p className="agents-hold">
+                <Icon name="alert" size={14} />
+                {chosen
+                  ? t('Choose the repository: {name} works only in the one a run names.', { name: chosen.name })
+                  : t('Choose the repository, or the run waits for a computer: the runners online now work only in the one a run names.')}
+              </p>
+            )}
             <div className="agents-runner-pick">
               <strong>{t('Where it is carried out')}</strong>
               {!runners.data && !runners.error && <SkeletonRows rows={2} />}
@@ -1334,7 +1394,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
                   <p className="agents-hold">
                     <Icon name="alert" size={14} />
                     {able.some((runner) => !runner.pinnedOnly) ? t('Only other people’s runners are online. Tick the box above to let one of them take it.') : t('None right now. The run waits in the queue until one connects.')}{' '}
-                    <Link href="/settings/agents">{t('How to connect a runner')}</Link>
+                    <Link href="/runners">{t('How to connect a runner')}</Link>
                   </p>
                 )}
               </>
@@ -1382,6 +1442,11 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
           </>
         ) : (
           <>
+            {!byServer && (
+              <Field label={t('Repository')} hint={t('The server cannot take this run now. A runner can, in the repository chosen here.')}>
+                <ProjectRepositoryPicker projectKey={projectKey} value={repository} onChange={setRepository} emptyLabel={t('None')} />
+              </Field>
+            )}
             {asks && (
               <Field label={t('Model')} hint={asks.provider.id === settings.data?.provider ? undefined : t('{provider}, as set for this activity in Settings → AI agents.', { provider: asks.provider.name })}>
                 <ModelPicker
@@ -1402,9 +1467,14 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
             {settings.data && asks && !asks.ready && (
               <p className="agents-hold">
                 <Icon name="alert" size={14} />
-                {!asks.provider.keyConfigured
-                  ? t('The server has no model key yet, so the run will wait in the queue. An administrator sets one in Settings → AI agents.')
-                  : t('This month’s spending cap is used up, so the run will wait in the queue until next month, or until an administrator raises the cap in Settings → AI agents.')}
+                <SettingsMessage
+                  beside
+                  text={
+                    !asks.provider.keyConfigured
+                      ? t('The server has no model key yet, so the run will wait in the queue. An administrator sets one in Settings → AI agents.')
+                      : t('This month’s spending cap is used up, so the run will wait in the queue until next month, or until an administrator raises the cap in Settings → AI agents.')
+                  }
+                />
               </p>
             )}
           </>
@@ -1421,7 +1491,8 @@ export function RunnerLine({ runner, owner }: { runner: AgentRunner; owner: stri
       <strong>{runner.name}</strong>
       <span className="agents-runner-kind">{runner.shared ? t('shared service') : runner.id === hereRunner() ? t('this computer') : runner.interactive ? t('computer') : t('service')}</span>
       <span className="muted">
-        {owner} · {runner.kinds.map((kind) => t(kind)).join(', ')} · {runner.projects === null ? t('any project') : runner.projects.join(', ')}
+        {owner && `${owner} · `}
+        {runner.kinds.map((kind) => t(kind)).join(', ')} · {runner.projects === null ? t('any project') : runner.projects.join(', ')}
         {runner.engines.length > 0 && ` · ${enginesText(runner.engines)}`}
         {runner.pinnedOnly && ` · ${t('only what is sent to it')}`}
         {!runner.online && ` · ${t('last seen {when}', { when: timeAgo(runner.lastSeenAt) })}`}

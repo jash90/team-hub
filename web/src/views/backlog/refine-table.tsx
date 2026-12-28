@@ -227,6 +227,9 @@ export function RefineTable({ project, issues, epics, hasEpics, narrow, editable
     return [{ value: null, label: t('None') }, ...values.map((value) => ({ value: value as number | null, label: String(value) }))];
   };
 
+  // The column fits a key like WEB-1234; a longer one would run into the title.
+  const longest = Math.max(...issues.map((issue) => issue.key.length));
+
   return (
     <div className="refine-scroll">
       <table className={narrow ? 'refine-table refine-narrow' : 'refine-table'} aria-label={t('Issues in {name}', { name })}>
@@ -234,7 +237,9 @@ export function RefineTable({ project, issues, epics, hasEpics, narrow, editable
           <tr>
             {editable && <th className="refine-check" aria-label={t('Select')} />}
             <th className="refine-type" aria-label={t('Type')} />
-            <th className="refine-key">{t('Key')}</th>
+            <th className="refine-key" style={longest > 8 ? { width: `calc(${longest}ch + 16px)` } : undefined}>
+              {t('Key')}
+            </th>
             <th>{t('Summary')}</th>
             {hasEpics && <th className="refine-epic">{t('Epic')}</th>}
             <th className="refine-priority" title={t('Priority')}>
@@ -270,7 +275,9 @@ export function RefineTable({ project, issues, epics, hasEpics, narrow, editable
               >
                 {editable && (
                   <td className="refine-check">
-                    <input type="checkbox" className="backlog-check" checked={selected.includes(issue.key)} aria-label={t('Select {key}', { key: issue.key })} onChange={() => onToggle(issue.key)} />
+                    <label className="check-target">
+                      <input type="checkbox" className="backlog-check" checked={selected.includes(issue.key)} aria-label={t('Select {key}', { key: issue.key })} onChange={() => onToggle(issue.key)} />
+                    </label>
                   </td>
                 )}
                 <td className="refine-type">
@@ -281,7 +288,7 @@ export function RefineTable({ project, issues, epics, hasEpics, narrow, editable
                 </td>
                 <td className="refine-summary">
                   <button type="button" className="refine-summary-button" title={issue.summary} onClick={() => openIssue(issue.key)}>
-                    {issue.summary}
+                    <span>{issue.summary}</span>
                   </button>
                 </td>
                 {hasEpics && (

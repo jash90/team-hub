@@ -745,24 +745,27 @@ async fn a_reconnect_to_another_site_while_the_token_is_renewed_sends_nothing_th
 }
 
 #[tokio::test]
-async fn an_organization_waiting_to_be_deleted_is_left_alone_until_the_deletion_is_taken_back() {
-    let setup = registered().await;
-    let id = webhooks(&setup)[0].id;
+async fn an_organization_waiting_to_be_deleted_or_suspended_is_left_alone_until_that_is_over() {
+    for column in ["delete_after", "suspended_at"] {
+        let setup = registered().await;
+        let id = webhooks(&setup)[0].id;
 
-    // Its projects changed and its webhooks about to run out, while it waits to be deleted.
-    tie(&setup.app, &setup.admin, "OPS", "OPS", SITE);
-    execute(&setup.app, &format!("UPDATE jira_webhook SET expires_at = '{}'", (Utc::now() + Duration::days(2)).to_rfc3339()));
-    execute(&setup.app, "UPDATE organization SET delete_after = '2099-01-01T00:00:00.000Z' WHERE id = 1");
+        // Its projects changed and its webhooks about to run out, while it waits to be deleted, or is
+        // suspended.
+        tie(&setup.app, &setup.admin, "OPS", "OPS", SITE);
+        execute(&setup.app, &format!("UPDATE jira_webhook SET expires_at = '{}'", (Utc::now() + Duration::days(2)).to_rfc3339()));
+        execute(&setup.app, &format!("UPDATE organization SET {column} = '2099-01-01T00:00:00.000Z' WHERE id = 1"));
 
-    let app = setup.app.clone();
-    tokio::task::spawn_blocking(move || registration::reconcile_all(&app, Utc::now())).await.unwrap();
+        let app = setup.app.clone();
+        tokio::task::spawn_blocking(move || registration::reconcile_all(&app, Utc::now())).await.unwrap();
 
-    assert_eq!(webhook_calls(&setup), Vec::<String>::new());
-    assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![id], WEB_ONLY.to_string(), None)));
-    assert_eq!(logged(&setup.app, FIRST_ORG).len(), 1);
+        assert_eq!(webhook_calls(&setup), Vec::<String>::new(), "{column}");
+        assert_eq!(stored(&setup.app, FIRST_ORG), Some((vec![id], WEB_ONLY.to_string(), None)), "{column}");
+        assert_eq!(logged(&setup.app, FIRST_ORG).len(), 1);
 
-    // Taken back: looked after again.
-    execute(&setup.app, "UPDATE organization SET delete_after = NULL WHERE id = 1");
-    reconcile(&setup.app, FIRST_ORG).await;
-    assert_eq!(stored(&setup.app, FIRST_ORG).unwrap().1, OPS_AND_WEB);
+        // Taken back, or restored: looked after again.
+        execute(&setup.app, &format!("UPDATE organization SET {column} = NULL WHERE id = 1"));
+        reconcile(&setup.app, FIRST_ORG).await;
+        assert_eq!(stored(&setup.app, FIRST_ORG).unwrap().1, OPS_AND_WEB, "{column}");
+    }
 }

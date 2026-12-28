@@ -584,6 +584,7 @@ test('a report cut to 2 MB says what it did not keep', () => {
   const said = (trimmed: { steps: number; findings: number }) =>
     render(h(ExplorationReportView, { report: { ...cut, trimmed }, run: { id: 9, explored: true, durationMs: 1000, costUsd: null } as Props['run'], results: [], project: project('viewer'), data: undefined, act: () => undefined }));
   assert.match(said({ steps: 3, findings: 0 }), /The report was over 2 MB, so the run did not keep 3 steps\./);
+  assert.match(said({ steps: 1, findings: 0 }), /the run did not keep 1 step\./);
   assert.match(said({ steps: 0, findings: 2 }), /The report was over 2 MB, so the run did not keep 2 of the least severe findings\./);
   assert.doesNotMatch(said({ steps: 3, findings: 0 }), /0 of the least severe/);
   assert.doesNotMatch(said({ steps: 0, findings: 2 }), /0 steps/);
@@ -682,10 +683,11 @@ test('every phrase of explorations has its Polish', () => {
       'Created {key}',
       'The finding shows the new issue from now on. An exploration is no test: the issue is linked to none.',
       'Created {count} issues: {keys}',
-      '{count} findings already had an issue',
-      '{count} findings could not be filed: {reason}',
+      '{findings} already had an issue',
+      '{findings} could not be filed: {reason}',
+      'Create an issue for 1 finding',
       'Create issues for {count} findings',
-      'Create {count} issues',
+      'Create {issues}',
       'Issue type',
       'Issues',
       'Each issue says what was expected and what happened, how to get there, the page, the run and the screenshot, as “Create issue” on one finding does.',
@@ -792,6 +794,9 @@ test('a finding filed as an issue shows the issue and its status in place of the
   assert.match(editor, /Created <a[^>]*href="\/issue\/WEB-41"[^>]*>WEB-41<\/a>/);
   assert.match(editor, /href="\/issue\/WEB-42" class="issue-key issue-key-done"/);
   assert.match(editor, />To Do</);
+  // The label's class is not that of a kind of finding (`e2e-finding-issue`), whose card it would restyle (TEAM-193).
+  assert.match(editor, /<li class="e2e-finding e2e-finding-issue">/);
+  assert.doesNotMatch(editor, /<span class="e2e-finding-(?:issue|warning)"/);
   assert.match(editor, />Done</);
   // Only findings without an issue can be chosen, and "Create issues" files those.
   assert.equal(editor.match(/type="checkbox"/g)?.length, 4);
@@ -873,11 +878,11 @@ test('a finding filed at once says what the single dialog says, and the toast te
 
   assert.deepEqual(filedText({ created: [filed('finding-3', 'WEB-7')], skipped: [], failed: [] }), { text: 'Created WEB-7', tone: undefined });
   assert.deepEqual(filedText({ created: [filed('a', 'WEB-7'), filed('b', 'WEB-8')], skipped: ['c'], failed: [] }), {
-    text: 'Created 2 issues: WEB-7, WEB-8. 1 findings already had an issue',
+    text: 'Created 2 issues: WEB-7, WEB-8. 1 finding already had an issue',
     tone: undefined,
   });
   assert.deepEqual(filedText({ created: [], skipped: [], failed: [{ finding: 'a', error: 'Every finding needs a summary' }] }), {
-    text: '1 findings could not be filed: Every finding needs a summary',
+    text: '1 finding could not be filed: Every finding needs a summary',
     tone: 'error',
   });
   // A dialog closes once anything came of it; with nothing but a failure it stays, with what was typed.

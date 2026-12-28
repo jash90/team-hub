@@ -92,7 +92,8 @@ pub fn release(tx: &Tx, project_id: Id) -> ApiResult<()> {
 /// then read once more, as when sending is switched on by hand: that read says what both sides
 /// agree on. A copy that left an issue behind is refused, and so is a requester who no longer
 /// owns the organization. An error leaves the job to be ended as failed, with the tie as the import left it.
-/// A cancel asked for while the import ended the job as cancelled, with neither.
+/// A cancel asked for while the import ended the job as cancelled, with neither; and so is it refused
+/// in an organization whose data can only be read by now.
 pub fn finish(app: &App, job_id: Id, requester: &AuthUser, mode: JiraImportMode) -> ApiResult<()> {
     // Sending is not switched on halfway through what the worker is sending.
     let exclusive = (mode == JiraImportMode::Sync).then(write_back::exclusive);
@@ -101,7 +102,7 @@ pub fn finish(app: &App, job_id: Id, requester: &AuthUser, mode: JiraImportMode)
         app.read(|connection| query_one(connection, "SELECT project_id FROM jira_job WHERE id = ?1", [job_id], |row| row.get::<_, Option<Id>>(0)))?.flatten();
     let letting_go = written.filter(|_| mode == JiraImportMode::Copy).map(write_back::letting_go);
     let next = app.write(requester.actor(), |tx| {
-        if jobs::cancel_requested(tx, job_id)? {
+        if jobs::cancel_requested(tx, requester.org, job_id)? {
             jobs::finish_in(tx, job_id, JiraJobState::Cancelled, None)?;
 
             return Ok(None);

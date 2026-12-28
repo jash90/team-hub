@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState, type DragEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 
 import { api } from '@/api.ts';
 import type { WikiSpace } from '@/bindings/WikiSpace.ts';
 import type { WikiTreeNode } from '@/bindings/WikiTreeNode.ts';
+import { afterDragStart } from '@/components/dnd.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Button, Empty, ErrorNote, Menu, Tag, attempt } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
@@ -13,7 +14,7 @@ import { useShellProject } from '@/shell.ts';
 import { NewPageDialog, SpaceSettingsDialog } from './dialogs.tsx';
 import { BASE, isPageEvent, pagePath, titleIndex, useSpaces } from './lib.ts';
 import { PageArea, type PageMode } from './page.tsx';
-import { LockIcon } from './parts.tsx';
+import { LockIcon, useTreeHidden } from './parts.tsx';
 import { SpaceSkeleton } from './placeholders.tsx';
 
 type TreeProps = {
@@ -26,6 +27,9 @@ type TreeProps = {
 
 /** Where a dragged page would land relative to the page under the pointer. */
 type Drop = { targetId: number; place: 'before' | 'inside' | 'after' };
+
+/** The open page's row, when the tree is longer than its box. */
+const showCurrent = (row: HTMLElement | null) => row?.scrollIntoView({ block: 'nearest' });
 
 /** The dragged page and everything under it, which it cannot be dropped into. */
 function branch(nodes: WikiTreeNode[], rootId: number): Set<number> {
@@ -50,6 +54,7 @@ function Tree({ space, nodes, currentId, onAdd, onMoved }: TreeProps) {
   const [open, setOpen] = useStored<Record<string, boolean>>(`wiki-open:${space.key}`, {});
   const [dragged, setDragged] = useState<number | null>(null);
   const [drop, setDrop] = useState<Drop | null>(null);
+  const underway = useRef<number | null>(null);
   const carried = useMemo(() => (dragged === null ? new Set<number>() : branch(nodes, dragged)), [nodes, dragged]);
 
   function dropAt(event: DragEvent<HTMLElement>, node: WikiTreeNode): Drop | null {
@@ -132,6 +137,7 @@ function Tree({ space, nodes, currentId, onAdd, onMoved }: TreeProps) {
         return (
           <div
             key={node.id}
+            ref={node.id === currentId ? showCurrent : undefined}
             className={[
               'wiki-node',
               node.id === currentId ? 'wiki-node-current' : '',
@@ -143,11 +149,17 @@ function Tree({ space, nodes, currentId, onAdd, onMoved }: TreeProps) {
             style={{ paddingLeft: 6 + level * 16 }}
             draggable={space.canEdit && !node.locked && !node.mirrored}
             onDragStart={(event) => {
-              setDragged(node.id);
+              underway.current = node.id;
               event.dataTransfer.effectAllowed = 'move';
               event.dataTransfer.setData('text/plain', node.title);
+              afterDragStart(() => {
+                if (underway.current === node.id) {
+                  setDragged(node.id);
+                }
+              });
             }}
             onDragEnd={() => {
+              underway.current = null;
               setDragged(null);
               setDrop(null);
             }}
@@ -227,12 +239,20 @@ export function SpaceView({ spaceKey, pageId, mode }: { spaceKey: string; pageId
   const space = useRemote(() => api.get<WikiSpace>(`${BASE}/spaces/${encodeURIComponent(key)}`), [key], (event) => isPageEvent(event, key) || event.kind === 'confluence.imported' || event.kind === 'confluence.released');
   const tree = useRemote(() => api.get<WikiTreeNode[]>(`${BASE}/spaces/${encodeURIComponent(key)}/tree`), [key], (event) => isPageEvent(event, key) || event.kind === 'confluence.imported' || event.kind === 'confluence.released');
   const spaces = useSpaces();
-  const [treeHidden, setTreeHidden] = useStored('wiki-tree-hidden', false);
+  const [treeHidden, setTreeHidden] = useTreeHidden(pageId);
   const [adding, setAdding] = useState<{ parent: WikiTreeNode | null } | null>(null);
   const [settings, setSettings] = useState(false);
   const nodes = tree.data ?? [];
   const titles = useMemo(() => titleIndex(tree.data ?? []), [tree.data]);
   const spaceKeys = useMemo(() => new Set((spaces.data ?? []).map((candidate) => candidate.key)), [spaces.data]);
+
+  // An address without a page shows the first one of the tree. It goes on showing it while the page is
+  // there, though another may come first meanwhile: somebody reads it (TEAM-195).
+  const first = useRef<{ key: string; id: number } | null>(null);
+
+  if (first.current?.key !== key || !nodes.some((node) => node.id === first.current?.id)) {
+    first.current = nodes[0] ? { key, id: nodes[0].id } : null;
+  }
 
   // A space bound to a project is part of it: the shell shows that project's navigation.
   useShellProject(space.data?.projectKey);
@@ -252,7 +272,7 @@ export function SpaceView({ spaceKey, pageId, mode }: { spaceKey: string; pageId
     return <SpaceSkeleton treeHidden={treeHidden} />;
   }
 
-  const current = pageId ?? nodes[0]?.id ?? null;
+  const current = pageId ?? first.current?.id ?? null;
   const data = space.data;
 
   return (

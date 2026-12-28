@@ -25,6 +25,16 @@ function spotAt(container: HTMLElement, zone: string, y: number): DropSpot {
 }
 
 /**
+ * Runs `render` once the browser has taken over a drag. It starts one only after `dragstart` returns,
+ * so drawing a long list there delays it; when the button is up by then, Chromium 153 never ends
+ * the drag and the page takes no more clicks (https://issues.chromium.org/issues/522564418).
+ * `render` must check that the drag still goes on.
+ */
+export function afterDragStart(render: () => void): void {
+  setTimeout(render, 0);
+}
+
+/**
  * Drag and drop of issues between and within zones. `onDrop` gets the dragged key and the
  * spot; the hook only tracks where the pointer is, for the insertion line.
  */
@@ -41,9 +51,13 @@ export function useIssueDrag(onDrop: (key: string, spot: DropSpot) => void) {
       draggable: enabled,
       onDragStart: (event: DragEvent<HTMLElement>) => {
         draggedKey = key;
-        setDragging(key);
         event.dataTransfer.effectAllowed = 'move';
         event.dataTransfer.setData('text/plain', key);
+        afterDragStart(() => {
+          if (draggedKey === key) {
+            setDragging(key);
+          }
+        });
       },
       onDragEnd: () => {
         draggedKey = null;

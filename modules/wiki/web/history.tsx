@@ -106,7 +106,7 @@ function RevisionList({ page, revisions, history, onRestore }: ListProps) {
         </div>
       )}
       <div className="table-wrap">
-        <table className="table wiki-revisions">
+        <table className="table table-stack wiki-revisions">
           <thead>
             <tr>
               <th>{t('Version')}</th>

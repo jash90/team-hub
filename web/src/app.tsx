@@ -1,24 +1,27 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
-import { api, errorMessage, onOrgChanged } from './api.ts';
+import { api, errorMessage, onOrgChanged, onSessionEnded } from './api.ts';
 import type { Bootstrap } from './bindings/Bootstrap.ts';
 import type { Notification } from './bindings/Notification.ts';
 import type { ProjectSummary } from './bindings/ProjectSummary.ts';
 import type { QuickHit } from './bindings/QuickHit.ts';
 import { Icon, type IconName } from './components/icon.tsx';
 import { NoSuchProject, useCurrentProjects } from './components/no-projects.tsx';
-import { OrgDeletionNotice } from './components/org-deletion.tsx';
+import { OrgFrozenNotice } from './components/org-deletion.tsx';
 import { ProjectExamples } from './components/project-examples.tsx';
+import { ReloadNotice, StaleNotice, type Stale } from './components/reload-notices.tsx';
 import { Avatar, Button, Drawer, Empty, ErrorNote, Menu, Popover, SkeletonPage, SkeletonRows, Toaster, attempt, toast } from './components/ui.tsx';
 import { useEscape } from './components/ui/use-escape.ts';
+import { changeSession } from './drafts.ts';
 import { currentLanguage, setLanguage, t, timeAgo } from './i18n/index.ts';
 import { translateServer } from './i18n/server.ts';
 import { whenIdle } from './lazy.tsx';
 import { loadModules, useModules, type NavEntry, type WebModule } from './modules.ts';
+import { usePhone } from './phone.ts';
 import { Link, matchRoute, navigate, setParam, usePath, useSearchParams, type Params } from './router.tsx';
-import { ProjectProvider, SessionProvider, loadBootstrap, startLive, stopLive, switchOrg, useLive, useProjectData, useRemote, useSession, useStored } from './session.tsx';
+import { ISSUES_PACE, ProjectProvider, SessionProvider, failsQuietly, loadBootstrap, startLive, stopLive, switchOrg, useLive, useLivePace, useProjectData, useRemote, useSession, useStored } from './session.tsx';
 import { useClaimedProject } from './shell.ts';
-import { InviteView, JoinView, LoginView, RegisterView, SetupView } from './views/auth.tsx';
+import { ForgotView, InviteView, JoinView, LoginView, RegisterView, SetupView } from './views/auth.tsx';
 import { ConfirmView, LobbyView } from './views/lobby.tsx';
 import { AppFrameSkeleton } from './views/placeholders.tsx';
 import {
@@ -44,12 +47,20 @@ export function App() {
   const path = usePath();
   const [boot, setBoot] = useState<Bootstrap | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const latest = useRef(0);
-  const refresh = useCallback(async () => {
-    const mine = ++latest.current;
+  const [stale, setStale] = useState<Stale | null>(null);
+  // Which of the bootstraps asked for, numbered in turn, is on screen.
+  const asked = useRef(0);
+  const shown = useRef(0);
+  const load = useCallback(async (stay: boolean) => {
+    const mine = ++asked.current;
     // The code of the page in the address is fetched next to the bootstrap, not after it.
     const view = preloadCurrentView();
-    const next = await loadBootstrap();
+    const next = await loadBootstrap(stay);
+
+    // The session is over or somebody else's: the page stays as it is, under a notice.
+    if (!next) {
+      return;
+    }
 
     if (next.user) {
       // The shell is shown once what it paints first is here: the screens of the modules
@@ -63,26 +74,44 @@ export function App() {
     }
 
     // An older answer that arrives late does not replace a newer one.
-    if (mine === latest.current) {
+    if (mine > shown.current) {
+      shown.current = mine;
       setBoot(next);
+      setStale(null);
     }
   }, []);
+  // For the pages somebody signs in on, which another person's session may follow.
+  const enter = useCallback(() => load(false), [load]);
+  // For everything behind the sign-in: nothing takes away the page somebody works in.
+  const refresh = useCallback(() => load(true), [load]);
 
   useEffect(() => {
-    refresh().catch((caught) => setError(errorMessage(caught)));
-  }, [refresh]);
+    enter().catch((caught) => setError(errorMessage(caught)));
+  }, [enter]);
+
+  useEffect(() => {
+    onOrgChanged(() => setStale('org'));
+    onSessionEnded(() => setStale('session'));
+
+    return () => {
+      onOrgChanged(null);
+      onSessionEnded(null);
+    };
+  }, []);
 
   // The bootstrap lists the projects and what is switched off in each, and names the
   // organization. When somebody else changes a project, renames the organization or asks to delete
-  // it (or takes that back), this browser asks again instead of waiting for its next reload.
+  // it (or takes that back), or the administrator suspends or restores it or one of its people, this
+  // browser asks again instead of waiting for its next reload.
   const again = useRef<number | undefined>(undefined);
+  const refreshByItself = () => void refresh().catch(failsQuietly);
 
   useLive((event) => {
-    if (event.kind.startsWith('project.') || event.kind === 'instance.modules' || event.kind === 'org.renamed' || event.kind === 'org.deletion') {
+    if (event.kind.startsWith('project.') || event.kind === 'instance.modules' || event.kind === 'org.renamed' || event.kind === 'org.deletion' || event.kind === 'org.suspension' || event.kind === 'member.suspension') {
       window.clearTimeout(again.current);
-      again.current = window.setTimeout(() => void refresh().catch(() => undefined), 300);
+      again.current = window.setTimeout(refreshByItself, 300);
     }
-  });
+  }, refreshByItself);
 
   useEffect(() => () => window.clearTimeout(again.current), []);
 
@@ -108,7 +137,12 @@ export function App() {
   if (error) {
     return (
       <div className="center-screen">
-        <ErrorNote message={error} />
+        <div className="form">
+          <ErrorNote message={error} />
+          <Button variant="primary" onClick={() => window.location.reload()}>
+            {t('Reload')}
+          </Button>
+        </div>
       </div>
     );
   }
@@ -120,7 +154,7 @@ export function App() {
   if (boot.setupRequired) {
     return (
       <>
-        <SetupView onDone={refresh} tokenRequired={boot.setupTokenRequired} />
+        <SetupView onDone={enter} tokenRequired={boot.setupTokenRequired} landingShown={boot.landingShown} />
         <Toaster />
       </>
     );
@@ -129,7 +163,8 @@ export function App() {
   if (path === '/invite') {
     return (
       <>
-        <InviteView signedIn={boot.user ?? boot.lobby?.user ?? null} onSignedIn={refresh} />
+        <StaleNotice why={stale} />
+        <InviteView signedIn={boot.user ?? boot.lobby?.user ?? null} onSignedIn={enter} />
         <Toaster />
       </>
     );
@@ -140,7 +175,19 @@ export function App() {
   if (path === '/join') {
     return (
       <>
-        <JoinView signedIn={boot.user ?? boot.lobby?.user ?? null} registrationOpen={boot.registrationOpen} onSignedIn={refresh} />
+        <StaleNotice why={stale} />
+        <JoinView signedIn={boot.user ?? boot.lobby?.user ?? null} registrationOpen={boot.registrationOpen} onSignedIn={enter} />
+        <Toaster />
+      </>
+    );
+  }
+
+  // Asking for a new password: linked from the sign-in page and from mail, whoever is signed in.
+  if (path === '/forgot') {
+    return (
+      <>
+        <StaleNotice why={stale} />
+        <ForgotView mailReady={boot.mailReady} />
         <Toaster />
       </>
     );
@@ -150,7 +197,8 @@ export function App() {
   if (path === '/confirm') {
     return (
       <>
-        <ConfirmView signedIn={boot.user ?? boot.lobby?.user ?? null} onSignedIn={refresh} />
+        <StaleNotice why={stale} />
+        <ConfirmView signedIn={boot.user ?? boot.lobby?.user ?? null} onSignedIn={enter} />
         <Toaster />
       </>
     );
@@ -160,7 +208,7 @@ export function App() {
   if (boot.lobby) {
     return (
       <>
-        <LobbyView lobby={boot.lobby} onChange={refresh} />
+        <LobbyView lobby={boot.lobby} onChange={enter} />
         <Toaster />
       </>
     );
@@ -170,7 +218,7 @@ export function App() {
     return (
       <>
         {/* The sign-up page says so itself when the instance takes no new accounts. */}
-        {path === '/register' ? <RegisterView open={boot.registrationOpen} onDone={refresh} /> : <LoginView onDone={refresh} registrationOpen={boot.registrationOpen} />}
+        {path === '/register' ? <RegisterView open={boot.registrationOpen} onDone={enter} /> : <LoginView onDone={enter} registrationOpen={boot.registrationOpen} />}
         <Toaster />
       </>
     );
@@ -178,38 +226,12 @@ export function App() {
 
   return (
     <SessionProvider boot={boot} refresh={refresh}>
-      <OrgChangedNotice />
-      <OrgDeletionNotice />
+      <StaleNotice why={stale} />
+      <OrgFrozenNotice />
+      <ReloadNotice />
       <Shell />
       <Toaster />
     </SessionProvider>
-  );
-}
-
-/**
- * Shown once a request of this tab was refused because its session acts in another organization
- * now. Nothing reloads by itself, so a draft can still be copied; the person reloads when ready.
- */
-function OrgChangedNotice() {
-  const [stale, setStale] = useState(false);
-
-  useEffect(() => {
-    onOrgChanged(() => setStale(true));
-
-    return () => onOrgChanged(null);
-  }, []);
-
-  if (!stale) {
-    return null;
-  }
-
-  return (
-    <div className="org-changed" role="alert">
-      <span>{t('This tab shows another organization than the one you work in now. Copy anything you have not saved, then reload.')}</span>
-      <Button variant="primary" onClick={() => window.location.reload()}>
-        {t('Reload')}
-      </Button>
-    </div>
   );
 }
 
@@ -343,6 +365,8 @@ function ArchivedBar({ project, pages }: { project: ProjectSummary; pages: NavEn
 
 function Shell() {
   const { boot, user } = useSession();
+  const phone = usePhone();
+  const [theme, switchTheme] = useTheme();
   const modules = useModules();
   const path = usePath();
   const params = useSearchParams();
@@ -413,17 +437,10 @@ function Shell() {
   // A window widened past a phone's width shows the navigation beside the page again; one left
   // open would keep the page inert under a backdrop that is no longer drawn.
   useEffect(() => {
-    const phone = window.matchMedia('(max-width: 760px)');
-    const close = () => {
-      if (!phone.matches) {
-        setNavOpen(false);
-      }
-    };
-
-    phone.addEventListener('change', close);
-
-    return () => phone.removeEventListener('change', close);
-  }, []);
+    if (!phone) {
+      setNavOpen(false);
+    }
+  }, [phone]);
 
   // After the render: the page under the open navigation is inert, and an inert button takes no focus.
   useEffect(() => {
@@ -552,13 +569,14 @@ function Shell() {
             {t('Create')}
           </Button>
           <Notifications />
-          <ThemeToggle />
+          <Button variant="ghost" icon={theme === 'dark' ? 'sun' : 'moon'} className="topbar-theme" onClick={switchTheme} aria-label={t('Switch theme')} title={t('Switch theme')} />
           <Menu
             label={user.name}
             items={[
               { label: t('Profile and tokens'), icon: 'user', onSelect: () => navigate('/settings/profile') },
+              ...(phone ? [{ label: t('Switch theme'), icon: 'moon' as const, onSelect: switchTheme }] : []),
               { label: currentLanguage() === 'pl' ? 'English' : 'Polski', icon: 'globe', onSelect: () => setLanguage(currentLanguage() === 'pl' ? 'en' : 'pl') },
-              { label: t('Sign out'), icon: 'logout', onSelect: () => void api.post('/api/logout').then(() => window.location.assign('/')) },
+              { label: t('Sign out'), icon: 'logout', onSelect: () => void changeSession(() => api.post('/api/logout')).then((gone) => gone && window.location.assign('/')) },
             ]}
           >
             <Avatar user={boot.users.find((candidate) => candidate.id === user.id)} size={28} />
@@ -594,6 +612,10 @@ function useLinkedOrg(param: string | null): 'here' | 'switching' | 'elsewhere' 
 
   useEffect(() => {
     if (wanted === null) {
+      // The same link may be followed again, once the text that kept the person here is sent.
+      started.current = false;
+      setFailed(false);
+
       return;
     }
 
@@ -605,7 +627,7 @@ function useLinkedOrg(param: string | null): 'here' | 'switching' | 'elsewhere' 
       search.delete('org');
       const rest = search.toString();
 
-      switchOrg(wanted, window.location.pathname + (rest ? `?${rest}` : '')).catch(() => setFailed(true));
+      switchOrg(wanted, window.location.pathname + (rest ? `?${rest}` : '')).then((gone) => gone || setFailed(true), () => setFailed(true));
     }
   }, [wanted, current, known]);
 
@@ -640,7 +662,7 @@ function OrgSwitcher() {
       >
         {boot.orgs.map((org) => (
           <option key={org.id} value={org.id}>
-            {org.deleteAfter ? t('{name} (to be deleted)', { name: org.name }) : org.name}
+            {org.deleteAfter ? t('{name} (to be deleted)', { name: org.name }) : org.suspended ? t('{name} (suspended)', { name: org.name }) : org.name}
           </option>
         ))}
       </select>
@@ -648,10 +670,10 @@ function OrgSwitcher() {
   );
 }
 
-function ThemeToggle() {
+function useTheme(): [string, () => void] {
   const [theme, setTheme] = useState(() => document.documentElement.dataset.theme ?? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
 
-  function toggle(): void {
+  function switchTheme(): void {
     const next = theme === 'dark' ? 'light' : 'dark';
     document.documentElement.dataset.theme = next;
     setTheme(next);
@@ -663,7 +685,7 @@ function ThemeToggle() {
     }
   }
 
-  return <Button variant="ghost" icon={theme === 'dark' ? 'sun' : 'moon'} onClick={toggle} aria-label={t('Switch theme')} title={t('Switch theme')} />;
+  return [theme, switchTheme];
 }
 
 const HIT_ICONS: Record<string, IconName> = { issue: 'check', page: 'page', pr: 'pullRequest' };
@@ -707,6 +729,8 @@ function QuickSearch() {
 
     setText('');
     setAnchor(null);
+    // The page is what they want to see now: the keyboard goes, and on a phone the bar comes back.
+    document.getElementById('quick-search')?.blur();
   }
 
   return (
@@ -764,15 +788,16 @@ function Notifications() {
   const [unread, setUnread] = useState(boot.unreadNotifications);
   const list = useRemote(() => (anchor ? api.get<Notification[]>('/api/notifications') : Promise.resolve([])), [anchor !== null]);
 
-  useEffect(() => setUnread(boot.unreadNotifications), [boot.unreadNotifications]);
+  // Each bootstrap counts them anew, also when it comes to what an earlier one did.
+  useEffect(() => setUnread(boot.unreadNotifications), [boot]);
 
   // Anything somebody else did to an issue may have produced a notification for me, and so may a
   // request to join the organization, for its owners.
-  useLive((event) => {
-    if ((event.issueId !== null || event.kind === 'org.join_requests') && event.actorId !== user.id) {
-      void api.get<Bootstrap>('/api/bootstrap').then((fresh) => setUnread(fresh.unreadNotifications));
-    }
-  });
+  useLivePace(
+    (event) => (event.issueId !== null || event.kind === 'org.join_requests') && event.actorId !== user.id,
+    () => void api.get<number>('/api/notifications/unread').then(setUnread),
+    ISSUES_PACE,
+  );
 
   async function markAll(): Promise<void> {
     await attempt(() => api.post('/api/notifications/read', {}));
@@ -808,7 +833,10 @@ function Notifications() {
                   setAnchor(null);
                   void api.post('/api/notifications/read', { id: item.id }).then(() => setUnread((count) => Math.max(0, count - (item.readAt ? 0 : 1))));
 
-                  if (item.issueKey) {
+                  if (item.kind === 'automation' && item.issueKey) {
+                    // A rule that switched itself off is put right among its project's rules, not in the issue it stopped at.
+                    navigate(`/p/${item.issueKey.split('-')[0]}/settings/automation`);
+                  } else if (item.issueKey) {
                     setParam('issue', item.issueKey);
                   } else if (item.kind === 'join_request') {
                     // Somebody asks to join: the requests are answered on the organization's page.

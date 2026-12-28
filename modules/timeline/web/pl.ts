@@ -2,7 +2,7 @@
 export const polish: Record<string, string> = {
   Timeline: 'Oś czasu',
   'Open the timeline': 'Otwórz oś czasu',
-  'Epics from their start date to their due date. Drag a bar to move it, drag an end to change one date.': 'Epiki od daty rozpoczęcia do terminu. Przeciągnij pasek, żeby go przesunąć, albo jego koniec, żeby zmienić jedną datę.',
+  'Epics from their start date to their due date. Drag a bar with the mouse to move it, drag an end to change one date, or set the dates in the menu of a row.': 'Epiki od daty rozpoczęcia do terminu. Przeciągnij pasek myszą, żeby go przesunąć, albo jego koniec, żeby zmienić jedną datę. Daty ustawisz też w menu wiersza.',
   'Epics from their start date to their due date.': 'Epiki od daty rozpoczęcia do terminu.',
 
   // the axis
@@ -27,13 +27,14 @@ export const polish: Record<string, string> = {
   Epic: 'Epik',
   'Show the issues of {key}': 'Pokaż zadania epika {key}',
   'Hide the issues of {key}': 'Ukryj zadania epika {key}',
-  '{done} of {total} issues done': 'Zrobione zadania: {done} z {total}',
+  '{done} of 1 story point done': 'Zrobione punkty: {done} z 1',
   '{done} of {total} story points done': 'Zrobione punkty: {done} z {total}',
   'no issues': 'brak zadań',
   'Actions for {key}': 'Akcje dla {key}',
   'Set dates…': 'Ustaw daty…',
   'Set dates': 'Ustaw daty',
   'Clear dates': 'Wyczyść daty',
+  'The dates of {key} are cleared': 'Daty {key} wyczyszczone',
   'No dates': 'Brak dat',
   estimated: 'szacowane',
   'start estimated': 'początek szacowany',

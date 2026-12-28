@@ -249,6 +249,33 @@ pub struct ModelKey {
     pub base_url: Option<String>,
 }
 
+/// Whose name the commits made for a run carry (`commitAuthor`, docs/runners.md).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CommitAuthor {
+    pub name: String,
+    pub email: String,
+}
+
+impl CommitAuthor {
+    /// For a run whose server says nobody (one from before TEAM-225): git refuses a commit of nobody's.
+    pub fn team_hub() -> Self {
+        Self { name: "TeamHub".to_string(), email: "team-hub@localhost".to_string() }
+    }
+
+    /// Whether git takes it: a name of nothing but what git leaves out of one is no name to it.
+    pub fn is_usable(&self) -> bool {
+        let something = |text: &str| text.chars().any(|character| !character.is_control() && !" .,:;<>\"\\'".contains(character));
+
+        something(&self.name) && something(&self.email) && !format!("{}{}", self.name, self.email).contains('\0')
+    }
+
+    /// The variables git reads it from. They count more than any configuration, `git -c` included, so an
+    /// agent that commits in its shell signs with it too, and not with a name of its own making.
+    pub fn variables(&self) -> [(&'static str, &str); 4] {
+        [("GIT_AUTHOR_NAME", &self.name), ("GIT_AUTHOR_EMAIL", &self.email), ("GIT_COMMITTER_NAME", &self.name), ("GIT_COMMITTER_EMAIL", &self.email)]
+    }
+}
+
 /// What a headless runner is given with the work it claims (docs/runners.md): the
 /// requester's model key for the run's provider on a shared runner, and on any headless
 /// runner a GitHub token for the work (its owner's own on a runner of their own working for
@@ -271,6 +298,9 @@ pub struct WorkKeys {
     /// runner was set up to clone from (`RUNNER_GIT_BASE`).
     #[serde(default)]
     pub git_base: Option<String>,
+    /// Who asked for the run, as its commits name them; none from a server that does not say.
+    #[serde(default)]
+    pub commit_author: Option<CommitAuthor>,
 }
 
 impl WorkKeys {

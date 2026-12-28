@@ -96,17 +96,18 @@ pub struct Repository {
 
 impl Default for Repository {
     /// An open pull request of WEB-1 with a conversation and an approval and a check still
-    /// running, a merged one of "Old work", two branches and a commit.
+    /// running, one of "Old work" merged too long ago for the project's page to list it, two
+    /// branches and a commit.
     fn default() -> Self {
         Self {
             info: json!({ "default_branch": "trunk" }),
             pulls: vec![
                 json!({ "number": 5, "title": "WEB-1 Sync me", "state": "open", "draft": false, "user": { "login": "octocat" },
                         "head": { "ref": "feature/sync", "sha": "s5" }, "base": { "ref": "trunk" }, "html_url": "https://github.com/acme/web/pull/5",
-                        "updated_at": "2026-11-12T08:00:00Z", "created_at": "2026-11-11T08:00:00Z" }),
-                json!({ "number": 4, "title": "Old work", "state": "closed", "merged_at": "2026-11-01T08:00:00Z", "user": { "login": "octocat" },
+                        "updated_at": days_ago(1), "created_at": days_ago(2) }),
+                json!({ "number": 4, "title": "Old work", "state": "closed", "merged_at": days_ago(60), "user": { "login": "octocat" },
                         "head": { "ref": "web-2-old", "sha": "s4" }, "base": { "ref": "trunk" }, "html_url": "https://github.com/acme/web/pull/4",
-                        "updated_at": "2026-11-01T08:00:00Z" }),
+                        "updated_at": days_ago(60) }),
             ],
             branches: vec![branch("trunk", "t"), branch("feature/WEB-1-sync", "s5")],
             protected: Vec::new(),
@@ -140,6 +141,13 @@ impl Default for Repository {
             made_commits: Vec::new(),
         }
     }
+}
+
+/// A moment by today's clock. A pull request is stale a week after its last change, and one no
+/// longer open leaves the project's page after 30 days, so one with a date written down does
+/// both some day.
+pub fn days_ago(days: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// A branch as GitHub lists it.
@@ -200,6 +208,8 @@ pub struct GithubState {
     pub renewals_down: bool,
     /// The user tokens whose grant the app took back, in order.
     pub revoked_grants: Vec<String>,
+    /// Ending a grant fails, as while GitHub is down.
+    pub revoking_down: bool,
 }
 
 /// GitHub's API and its web pages under one address.
@@ -235,6 +245,7 @@ impl FakeGithub {
             renew_without_refresh: false,
             renewals_down: false,
             revoked_grants: Vec::new(),
+            revoking_down: false,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let github = Self { url: format!("http://{}", listener.local_addr().unwrap()), state: Arc::new(Mutex::new(state)) };
@@ -532,7 +543,12 @@ async fn revoke_grant(State(github): State<FakeGithub>, Path(client_id): Path<St
     let Some(token) = body["access_token"].as_str() else {
         return answer(StatusCode::UNPROCESSABLE_ENTITY, json!({ "message": "Validation Failed" }));
     };
-    github.state().revoked_grants.push(token.to_string());
+    let mut state = github.state();
+    state.revoked_grants.push(token.to_string());
+
+    if state.revoking_down {
+        return answer(StatusCode::INTERNAL_SERVER_ERROR, json!({ "message": "Server Error" }));
+    }
 
     StatusCode::NO_CONTENT.into_response()
 }
@@ -855,11 +871,12 @@ pub fn parameter(location: &str, name: &str) -> Option<String> {
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
-/// An instance at a public address GitHub can reach, with every module.
+/// An instance at a public address GitHub can reach, with every module, and with single sign-on for the
+/// sessions `common::identity::let_in` makes.
 pub fn public_app() -> App {
     let directory = std::env::temp_dir().join(format!("team-hub-github-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
-    let config = Config { base_url: "https://hub.example/".to_string(), ..Config::for_tests(directory) };
+    let config = Config { base_url: "https://hub.example/".to_string(), sso: true, ..Config::for_tests(directory) };
 
     App::new(config, modules()).unwrap()
 }

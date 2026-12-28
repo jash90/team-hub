@@ -11,7 +11,7 @@ use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{self, change, Target};
 use crate::services::invitations;
-use crate::services::{joining, membership, orgs, signup};
+use crate::services::{account_deletion, accounts, joining, membership, orgs, signup};
 
 const COLUMNS: &str = "id, name, email, role, active, color, github_login";
 /// The same, of a member of an organization, with their role in it; active means active in it too.
@@ -31,6 +31,7 @@ fn map_user(row: &rusqlite::Row) -> rusqlite::Result<User> {
         github_login: row.get(6)?,
         org_role: None,
         former: None,
+        deleted: None,
     })
 }
 
@@ -51,11 +52,11 @@ pub fn list_users(connection: &Connection, org_id: Id) -> ApiResult<Vec<User>> {
 /// Everybody who has left `org_id` or was removed from it, whether its work still names them or
 /// not: what the pages show of them wherever it does, their name and colour, and nothing the
 /// organization no longer has a reason to know (their address). Somebody who has come back is a
-/// member again, not a former one.
+/// member again, not a former one. One whose account was deleted (`account_deletion`) says so.
 pub fn former_members(connection: &Connection, org_id: Id) -> ApiResult<Vec<User>> {
     query_all(
         connection,
-        "SELECT u.id, u.name, u.color FROM org_former_member f JOIN user u ON u.id = f.user_id
+        "SELECT u.id, u.name, u.color, u.deleted_at IS NOT NULL FROM org_former_member f JOIN user u ON u.id = f.user_id
          WHERE f.org_id = ?1 AND u.id NOT IN (SELECT user_id FROM org_member WHERE org_id = ?1)
          ORDER BY u.name COLLATE NOCASE",
         [org_id],
@@ -70,6 +71,7 @@ pub fn former_members(connection: &Connection, org_id: Id) -> ApiResult<Vec<User
                 github_login: None,
                 org_role: None,
                 former: Some(true),
+                deleted: row.get::<_, bool>(3)?.then_some(true),
             })
         },
     )
@@ -99,10 +101,13 @@ pub fn setup_required(connection: &Connection) -> ApiResult<bool> {
     Ok(count == 0)
 }
 
-pub(crate) fn clean_email(email: &str) -> ApiResult<String> {
+/// An address as accounts keep it, in lower case; an error for text that is no address, and for one
+/// that only a deleted account has (`account_deletion::DELETED_DOMAIN`).
+pub fn clean_email(email: &str) -> ApiResult<String> {
     let email = email.trim().to_lowercase();
-    let valid =
-        email.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.') && !email.contains(char::is_whitespace));
+    let valid = email.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty() && domain.contains('.') && domain != account_deletion::DELETED_DOMAIN && !email.contains(char::is_whitespace)
+    });
 
     if valid {
         Ok(email)
@@ -142,6 +147,18 @@ pub fn create_user(connection: &Connection, org_id: Id, org_role: OrgRole, new: 
     get_member(connection, org_id, id)
 }
 
+/// The account an import makes for somebody known only where it reads from: no password, and switched
+/// off in `org_id` from the start, so it takes no place there (`limits::people_full`).
+pub fn create_switched_off(connection: &Connection, org_id: Id, name: &str, email: &str) -> ApiResult<User> {
+    let id = insert_account(connection, &clean_name(name)?, &clean_email(email)?, None, Role::Member)?;
+    connection.execute(
+        "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, ?3, 0, ?4)",
+        (org_id, id, OrgRole::Member.as_str(), now_iso()),
+    )?;
+
+    get_member(connection, org_id, id)
+}
+
 /// An account somebody registers for themselves (TEAM-64): a member of the instance, in no
 /// organization until it founds one or an owner lets it in (`membership::NEWCOMER`).
 pub(crate) fn create_newcomer(connection: &Connection, name: &str, email: &str, password: &str) -> ApiResult<User> {
@@ -162,25 +179,48 @@ pub(crate) fn address_taken(connection: &Connection, email: &str) -> ApiResult<b
     Ok(found.is_some())
 }
 
+pub(crate) fn address_in_use() -> ApiError {
+    ApiError::conflict("Somebody already uses that e-mail address")
+}
+
+/// Refuses `email` as the address of `user_id` when another account has it, or when it is kept from
+/// new accounts (`accounts::is_barred`), which is answered the same.
+pub(crate) fn refuse_taken(tx: &Tx, email: &str, user_id: Id) -> ApiResult<()> {
+    let other: Option<Id> = query_one(tx, "SELECT id FROM user WHERE email = ?1 AND id != ?2", (email, user_id), |row| row.get(0))?;
+
+    if other.is_some() || accounts::is_barred(tx.app(), tx, email)? {
+        return Err(address_in_use());
+    }
+
+    Ok(())
+}
+
 /// An account for an address an organization invites (`invitations::invite_address`): the name
 /// the owner typed, no password and no organization, so nobody signs in with it until the
-/// invitation is accepted.
-pub(crate) fn create_account(connection: &Connection, name: &str, email: &str) -> ApiResult<Id> {
-    insert_account(connection, name, email, None, Role::Member)
+/// invitation is accepted. An address kept from new accounts gets one that is suspended from the
+/// start and a mail about it in `language` (`accounts::pass_bar_on`): the owner reads what they would
+/// for any address.
+pub(crate) fn create_account(tx: &Tx, name: &str, email: &str, language: &str) -> ApiResult<Id> {
+    let user_id = insert_account(tx, name, email, None, Role::Member)?;
+    accounts::pass_bar_on(tx, email, user_id, language)?;
+
+    Ok(user_id)
 }
 
 /// An account nobody has claimed: one an invitation made for an address (`create_account`) that
-/// never got a password, is in no organization and never was, has no work and no link, and that
-/// no invitation still waiting is for (`?2`, now). The invitation that made it is the only reason
+/// never got a password nor an identity (`membership::CLAIMED`), is in no organization and never was, has
+/// no work and no link still working, and that no invitation still waiting is for (`?2`, now). The invitation that made it is the only reason
 /// it exists; once that is withdrawn or has expired, the account would only keep the address from
-/// registering or being added afresh.
-pub(crate) const UNCLAIMED: &str = "u.password_hash IS NULL AND u.role = 'member'
+/// registering or being added afresh. A suspended one (`accounts`) keeps it: the suspension would go
+/// with the account, and the address come back without it. The row of a deleted one
+/// (`account_deletion`) is never deleted.
+pub(crate) const UNCLAIMED: &str = concat!("NOT ", membership::claimed!(), " AND u.role = 'member' AND u.active = 1 AND u.deleted_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.user_id = u.id)
     AND NOT EXISTS (SELECT 1 FROM org_former_member f WHERE f.user_id = u.id)
-    AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM password_link p WHERE p.user_id = u.id AND p.expires_at > ?2)
     AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.user_id = u.id AND i.expires_at > ?2)
     AND NOT EXISTS (SELECT 1 FROM issue w WHERE w.assignee_id = u.id OR w.reporter_id = u.id)
-    AND NOT EXISTS (SELECT 1 FROM comment c WHERE c.author_id = u.id)";
+    AND NOT EXISTS (SELECT 1 FROM comment c WHERE c.author_id = u.id)");
 
 /// Deletes `user_id` when nobody has claimed it (`UNCLAIMED`), after its last invitation went.
 pub(crate) fn drop_unclaimed(connection: &Connection, user_id: Id) -> ApiResult<()> {
@@ -189,13 +229,26 @@ pub(crate) fn drop_unclaimed(connection: &Connection, user_id: Id) -> ApiResult<
     Ok(())
 }
 
+/// Deletes up to `limit` accounts nobody has claimed (`UNCLAIMED`), whoever they were for, and says
+/// how many went: a deleted organization leaves the people who were only its own (TEAM-201). An
+/// invitation keeps its account even once expired: its owner may still send it again, and it would
+/// go with the account.
+pub(crate) fn drop_all_unclaimed(connection: &Connection, limit: usize) -> ApiResult<usize> {
+    let sql = format!(
+        "DELETE FROM user WHERE id IN (
+             SELECT u.id FROM user u WHERE {UNCLAIMED} AND NOT EXISTS (SELECT 1 FROM invitation i WHERE i.user_id = u.id) LIMIT ?1)"
+    );
+
+    Ok(connection.execute(&sql, (limit as i64, now_iso()))?)
+}
+
 fn insert_account(connection: &Connection, name: &str, email: &str, hash: Option<String>, role: Role) -> ApiResult<Id> {
     // An account an invitation made, whose invitations have all expired, gives the address up.
     connection.execute(&format!("DELETE FROM user WHERE id IN (SELECT u.id FROM user u WHERE u.email = ?1 AND {UNCLAIMED})"), (email, now_iso()))?;
     let taken: Option<Id> = query_one(connection, "SELECT id FROM user WHERE email = ?1", [email], |row| row.get(0))?;
 
     if taken.is_some() {
-        return Err(ApiError::conflict("Somebody already uses that e-mail address"));
+        return Err(address_in_use());
     }
 
     let count: i64 = connection.query_row("SELECT count(*) FROM user", [], |row| row.get(0))?;
@@ -225,6 +278,11 @@ pub struct UserPatch {
     pub current_password: Option<String>,
 }
 
+/// Whether `typed` is `name` as `clean_name` keeps it: the form sends what it shows.
+fn same_name(typed: &str, name: &str) -> bool {
+    typed.split_whitespace().collect::<Vec<_>>().join(" ") == name
+}
+
 /// Changes a user. People change their own name, e-mail and password: these are the account's,
 /// the same in every organization the person is in, so nobody else changes them. An owner sends
 /// a link to set a password instead. The role in the organization, and whether the person is
@@ -232,6 +290,8 @@ pub struct UserPatch {
 /// keeps an active owner who can sign in. The role on the instance is its administrator's, who
 /// cannot leave it without one who can sign in; they give and take it in an organization they do
 /// not own as well, since an owner may make them a member of it.
+/// A confined caller (`AuthUser::confined`) changes neither their address nor their password, nor
+/// their name while they are in another organization too.
 /// The GitHub login is not changed here: it is the account a person linked through the GitHub
 /// App, and only linking sets it.
 pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> ApiResult<User> {
@@ -255,7 +315,7 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
 
     // The form sends what it shows; only a different value is a change.
     let new_email = patch.email.as_deref().map(clean_email).transpose()?.filter(|email| !email.eq_ignore_ascii_case(&current.email));
-    let renames = !own && patch.name.as_deref().is_some_and(|name| name.split_whitespace().collect::<Vec<_>>().join(" ") != current.name);
+    let renames = !own && patch.name.as_deref().is_some_and(|name| !same_name(name, &current.name));
 
     if renames {
         return Err(ApiError::forbidden("Only the person changes their own name"));
@@ -279,6 +339,12 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
         return Err(ApiError::forbidden("Only the administrator of this instance can do that"));
     }
 
+    // Only the instance's administrator lifts a suspension, and a suspended account is not made an
+    // administrator of the instance either: none of those is suspended.
+    if patch.active == Some(true) || (changes_role && patch.role == Some(Role::Admin)) {
+        accounts::refuse_if_suspended(tx, id)?;
+    }
+
     let demoted = patch.org_role.is_some_and(|role| role != OrgRole::Owner);
 
     if demoted && current.org_role == Some(OrgRole::Owner) && current.active && orgs::other_owners(tx, caller.org, id)? == 0 {
@@ -290,6 +356,14 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
     }
 
     if own {
+        if new_email.is_some() || patch.password.is_some() {
+            caller.refuse_confined()?;
+        }
+
+        if patch.name.as_deref().is_some_and(|name| !same_name(name, &current.name)) {
+            orgs::refuse_shared(tx, caller)?;
+        }
+
         change_own(tx, id, &current.email, patch)?;
     }
 
@@ -307,6 +381,10 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
 
     if let Some(role) = patch.org_role {
         tx.execute("UPDATE org_member SET role = ?1 WHERE org_id = ?2 AND user_id = ?3", (role.as_str(), caller.org, id))?;
+
+        if demoted {
+            invitations::forget_handed_over(tx, caller.org, id)?;
+        }
     }
 
     // In this organization alone: the person stays active in their others, and so do their
@@ -331,9 +409,10 @@ fn change_own(tx: &Tx, id: Id, current_email: &str, patch: &UserPatch) -> ApiRes
 
     if new_email.is_some() || patch.password.is_some() {
         let stored: Option<String> = tx.query_row("SELECT password_hash FROM user WHERE id = ?1", [id], |row| row.get(0))?;
+        // An account without a password gets one through a link to its address alone: a session does
+        // not show that whoever holds it owns the account.
         let confirmed = match (&stored, &patch.current_password) {
             (Some(hash), Some(current)) => auth::verify_password(current, hash),
-            (None, _) => true,
             _ => false,
         };
 
@@ -343,12 +422,7 @@ fn change_own(tx: &Tx, id: Id, current_email: &str, patch: &UserPatch) -> ApiRes
     }
 
     if let Some(email) = new_email {
-        let taken: Option<Id> = query_one(tx, "SELECT id FROM user WHERE email = ?1 AND id != ?2", (&email, id), |row| row.get(0))?;
-
-        if taken.is_some() {
-            return Err(ApiError::conflict("Somebody already uses that e-mail address"));
-        }
-
+        refuse_taken(tx, &email, id)?;
         // A typed address proves nothing until a link sent there is used (`invitations::ANSWERABLE`).
         tx.execute("UPDATE user SET email = ?1, email_proven = 0 WHERE id = ?2", (email, id))?;
         // What was sent to the old address goes, from every organization: changed back, the
@@ -380,6 +454,8 @@ pub fn change_newcomer(tx: &Tx, id: Id, patch: &UserPatch) -> ApiResult<User> {
         return Err(auth::no_organization());
     }
 
+    // Deleted since the request came in, the account is not given a name again.
+    accounts::refuse_work(tx, id)?;
     let current = get_user(tx, id)?;
     change_own(tx, id, &current.email, patch)?;
 
@@ -389,8 +465,8 @@ pub fn change_newcomer(tx: &Tx, id: Id, patch: &UserPatch) -> ApiResult<User> {
 /// The audit log's entries for what an owner, or the instance's administrator, changed of a
 /// person in the caller's organization, `before` and `after` being the person as `get_member`
 /// reads them: their role in it, whether they are active in it, their role on the instance. Only
-/// what differs: the form sends what it shows. The route writes them, not `update_user`, which a
-/// Jira import also uses on the accounts it makes.
+/// what differs: the form sends what it shows. Written by the two routes that call `update_user`, with
+/// what they read before it.
 pub fn audit_changes(tx: &Tx, caller: &AuthUser, before: &User, after: &User) -> ApiResult<()> {
     let target = || Target::new("user", Some(after.id), after.name.clone());
 
@@ -466,15 +542,24 @@ pub fn resolve_user(connection: &Connection, org_id: Id, text: &str) -> ApiResul
         .map(|(id, _, _)| id))
 }
 
-pub fn list_tokens(connection: &Connection, user_id: Id) -> ApiResult<Vec<ApiToken>> {
-    query_all(connection, "SELECT id, name, hint, created_at, last_used_at FROM api_token WHERE user_id = ?1 ORDER BY id DESC", [user_id], |row| {
-        Ok(ApiToken { id: row.get(0)?, name: row.get(1)?, hint: row.get(2)?, created_at: row.get(3)?, last_used_at: row.get(4)? })
-    })
+/// The caller's API tokens, of every organization they act in; of the one a confined caller is in alone.
+pub fn list_tokens(connection: &Connection, caller: &AuthUser) -> ApiResult<Vec<ApiToken>> {
+    query_all(
+        connection,
+        "SELECT id, name, hint, created_at, last_used_at FROM api_token WHERE user_id = ?1 AND (?2 IS NULL OR org_id = ?2) ORDER BY id DESC",
+        (caller.id, caller.only_org()),
+        |row| Ok(ApiToken { id: row.get(0)?, name: row.get(1)?, hint: row.get(2)?, created_at: row.get(3)?, last_used_at: row.get(4)? }),
+    )
 }
 
 /// Creates an API token for `user_id` in `org_id` and returns it in the clear, once; only its
 /// hash is stored.
 pub fn create_token(connection: &Connection, user_id: Id, org_id: Id, name: &str) -> ApiResult<String> {
+    create_token_let_in(connection, user_id, org_id, name, false)
+}
+
+/// [`create_token`], confined to what whoever makes it reaches (`AuthUser::confined`).
+pub fn create_token_let_in(connection: &Connection, user_id: Id, org_id: Id, name: &str, confined: bool) -> ApiResult<String> {
     let name = name.trim();
 
     if name.is_empty() {
@@ -485,8 +570,8 @@ pub fn create_token(connection: &Connection, user_id: Id, org_id: Id, name: &str
     let hint = format!("…{}", &token[token.len() - 4..]);
 
     connection.execute(
-        "INSERT INTO api_token (user_id, name, token_hash, hint, created_at, org_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        (user_id, name, auth::digest(&token), hint, now_iso(), org_id),
+        "INSERT INTO api_token (user_id, name, token_hash, hint, created_at, org_id, confined) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        (user_id, name, auth::digest(&token), hint, now_iso(), org_id, confined),
     )?;
     let token_id = connection.last_insert_rowid();
     // The organization's owners see who can act in it with a token: its name, never the token.
@@ -495,14 +580,19 @@ pub fn create_token(connection: &Connection, user_id: Id, org_id: Id, name: &str
     Ok(token)
 }
 
-pub fn delete_token(connection: &Connection, user_id: Id, token_id: Id) -> ApiResult<()> {
-    let found: Option<(Id, String)> =
-        query_one(connection, "SELECT org_id, name FROM api_token WHERE id = ?1 AND user_id = ?2", (token_id, user_id), |row| Ok((row.get(0)?, row.get(1)?)))?;
+/// Revokes one of the caller's tokens (`list_tokens`).
+pub fn delete_token(connection: &Connection, caller: &AuthUser, token_id: Id) -> ApiResult<()> {
+    let found: Option<(Id, String)> = query_one(
+        connection,
+        "SELECT org_id, name FROM api_token WHERE id = ?1 AND user_id = ?2 AND (?3 IS NULL OR org_id = ?3)",
+        (token_id, caller.id, caller.only_org()),
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
     let Some((org_id, name)) = found else { return Err(ApiError::not_found("Token")) };
 
     connection.execute("DELETE FROM api_token WHERE id = ?1", [token_id])?;
     // In the organization the token acted in, which need not be the one the request acts in.
-    audit::record(connection, &Actor::user(user_id), org_id, AuditKind::ApiTokenRevoked, Target::new("token", Some(token_id), name), json!({}))?;
+    audit::record(connection, &caller.actor(), org_id, AuditKind::ApiTokenRevoked, Target::new("token", Some(token_id), name), json!({}))?;
 
     Ok(())
 }

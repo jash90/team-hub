@@ -9,7 +9,7 @@
 //! - The site is the organizations connected to Atlassian with that cloud id; the project is one of
 //!   theirs that is tied to Jira (whether its changes go there or it only reads Jira), has the
 //!   module on, and came from that site. Others, projects let go of, those of an organization that
-//!   is to be deleted, and projects no organization has, are left alone. A project that only reads
+//!   is to be deleted or suspended, and projects no organization has, are left alone. A project that only reads
 //!   Jira is only read: nothing of it is sent.
 //! - Sprint and version events are not filtered by Jira (no JQL): they are matched here, by the
 //!   sprint or version the project has from Jira, and a sprint also by the board it was made on.

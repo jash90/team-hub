@@ -23,7 +23,7 @@ describe('Sign-in', () => {
     await screen.getByLabel('Password').fill('not the password');
     await screen.getByRole('button', 'Sign in').tap();
 
-    await expect(screen.getByRole('status')).toContainText('Wrong e-mail or password');
+    await expect(screen.getByRole('alert')).toContainText('Wrong e-mail or password');
     await expect(screen.getByRole('heading', 'Sign in')).toBeVisible();
   });
 });

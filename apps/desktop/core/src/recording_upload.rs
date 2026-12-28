@@ -426,14 +426,11 @@ mod tests {
     /// harder one (told apart by its `scale` filter).
     #[cfg(unix)]
     fn fake_ffmpeg(root: &Path, light: usize, hard: usize) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-
         let script = root.join("ffmpeg");
         let body = format!(
             "#!/bin/sh\nbytes={light}\ncase \"$*\" in *scale=*) bytes={hard};; esac\nfor last in \"$@\"; do :; done\nhead -c $bytes /dev/zero > \"$last\"\n"
         );
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_program(&script, &body);
 
         script
     }

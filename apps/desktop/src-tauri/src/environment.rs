@@ -179,9 +179,9 @@ fn runs_the_helper((major, minor): (u32, u32)) -> bool {
     }
 }
 
-/// What is wrong with the Node the settings name, in words for a person; `None` when it can
-/// run the helper, and also when that could not be found out.
-pub fn node_problem(node: &str) -> Option<String> {
+/// What is wrong with the Node the settings name, in words for a person, in English and in
+/// Polish; `None` when it can run the helper, and also when that could not be found out.
+pub fn node_problem(node: &str) -> Option<[String; 2]> {
     let mut command = Command::new(node);
 
     command.arg("--version");
@@ -194,20 +194,34 @@ pub fn node_problem(node: &str) -> Option<String> {
         command.creation_flags(0x0800_0000);
     }
 
+    let (major, minor) = NODE_22;
     let advice = format!(
-        "Agent threads need Node.js {}.{} or newer. Install it from https://nodejs.org, or put the full path of the node program \
+        "Agent threads need Node.js {major}.{minor} or newer. Install it from https://nodejs.org, or put the full path of the node program \
          in Settings → Node command (in a terminal: `which node`, on Windows `where node`), then start TeamHub again. \
-         The rest of the app works without it.",
-        NODE_22.0, NODE_22.1
+         The rest of the app works without it."
+    );
+    let advice_pl = format!(
+        "Wątki agenta potrzebują Node.js {major}.{minor} lub nowszego. Zainstaluj go z https://nodejs.org albo wpisz pełną ścieżkę programu node \
+         w Ustawienia → Polecenie Node (w terminalu: `which node`, w Windows `where node`), a potem uruchom TeamHub ponownie. \
+         Reszta aplikacji działa bez niego."
     );
 
     match printed_by(command, Duration::from_secs(10), |_| false) {
-        Err(error) => Some(format!("Node.js was not found: \"{node}\" could not be started ({error}).\n\n{advice}")),
+        Err(error) => Some([
+            format!("Node.js was not found: \"{node}\" could not be started ({error}).\n\n{advice}"),
+            format!("Nie znaleziono Node.js: nie udało się uruchomić „{node}” ({error}).\n\n{advice_pl}"),
+        ]),
         Ok(printed) => {
             let printed = printed?;
             let version = node_version(&printed)?;
+            let found = printed.trim();
 
-            (!runs_the_helper(version)).then(|| format!("The Node.js found is too old: \"{node}\" is {}.\n\n{advice}", printed.trim()))
+            (!runs_the_helper(version)).then(|| {
+                [
+                    format!("The Node.js found is too old: \"{node}\" is {found}.\n\n{advice}"),
+                    format!("Znaleziony Node.js jest za stary: „{node}” to {found}.\n\n{advice_pl}"),
+                ]
+            })
         }
     }
 }
@@ -233,11 +247,12 @@ mod tests {
 
     #[test]
     fn a_missing_node_is_named_and_a_present_one_is_measured() {
-        let missing = node_problem("team-hub-no-such-node").expect("a program that does not exist is a problem");
+        let [missing, missing_pl] = node_problem("team-hub-no-such-node").expect("a program that does not exist is a problem");
 
         assert!(missing.contains("was not found"), "{missing}");
         assert!(missing.contains("team-hub-no-such-node"), "{missing}");
         assert!(missing.contains("Settings → Node command"), "{missing}");
+        assert!(missing_pl.contains("Nie znaleziono") && missing_pl.contains("team-hub-no-such-node"), "{missing_pl}");
 
         // Whatever Node this machine has, the answer follows its version; no Node, no test.
         let Ok(Some(printed)) = printed_by(
@@ -273,7 +288,7 @@ mod tests {
         std::fs::write(&script, "#!/bin/sh\necho v20.11.1\n").unwrap();
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
-        let problem = node_problem(script.to_str().unwrap()).expect("Node 20 cannot run the helper");
+        let [problem, _] = node_problem(script.to_str().unwrap()).expect("Node 20 cannot run the helper");
 
         assert!(problem.contains("too old"), "{problem}");
         assert!(problem.contains("v20.11.1"), "{problem}");

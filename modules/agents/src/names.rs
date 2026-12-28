@@ -95,6 +95,14 @@ fn unknown(what: &str, given: &str, valid: &[String]) -> ApiError {
     ApiError::bad_request(format!("Unknown {what} \"{given}\" ({valid})"))
 }
 
+/// `text` with `renamed` where `unknown` wrote `name` into it: as what was asked for, or among the valid
+/// ones.
+pub fn rename(text: &str, name: &str, renamed: &str) -> String {
+    [("\"", "\""), ("(valid: ", ","), ("(valid: ", ")"), (", ", ","), (", ", ")")]
+        .iter()
+        .fold(text.to_string(), |text, (before, after)| text.replace(&format!("{before}{name}{after}"), &format!("{before}{renamed}{after}")))
+}
+
 fn names_where(connection: &Connection, sql: &str, project_id: Id) -> ApiResult<Vec<String>> {
     query_all(connection, sql, [project_id], |row| row.get(0))
 }
@@ -212,5 +220,23 @@ mod tests {
             Err("Unknown priority \"urgent\" (valid: Highest, High, Medium, Low, Lowest)".to_string())
         );
         assert!(priority(&json!(9)).is_err());
+    }
+
+    #[test]
+    fn a_person_is_renamed_where_an_answer_names_them_and_nobody_whose_name_only_holds_theirs() {
+        let of = |valid: &[&str]| unknown("person", "Jan Kowal", &valid.iter().map(|name| name.to_string()).collect::<Vec<_>>()).message;
+        let renamed = |valid: &[&str]| rename(&of(valid), "Jan Kowal", "Nobody");
+
+        for (valid, now) in [
+            (&["Jan Kowal"][..], "alone"),
+            (&["Jan Kowal", "Zofia Maj"], "first"),
+            (&["Adam", "Jan Kowal", "Zofia Maj"], "between"),
+            (&["Adam", "Jan Kowal"], "last"),
+        ] {
+            let without: Vec<&str> = valid.iter().map(|name| if *name == "Jan Kowal" { "Nobody" } else { name }).collect();
+            assert_eq!(renamed(valid), of(&without).replace("\"Jan Kowal\"", "\"Nobody\""), "{now}");
+        }
+
+        assert_eq!(renamed(&["Adam Jan Kowal", "Jan Kowalski"]), "Unknown person \"Nobody\" (valid: Adam Jan Kowal, Jan Kowalski)");
     }
 }

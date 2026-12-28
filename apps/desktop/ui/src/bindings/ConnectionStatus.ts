@@ -4,4 +4,13 @@ import type { CacheMode } from "./CacheMode";
 import type { RunnerStatus } from "./RunnerStatus";
 import type { SandboxState } from "./SandboxState";
 
-export type ConnectionStatus = { serverUrl: string | null, hasToken: boolean, online: boolean, user: User | null, serverVersion: string | null, error: string | null, cache: CacheMode, sandbox: SandboxState, runner: RunnerStatus, appVersion: string, };
+export type ConnectionStatus = { serverUrl: string | null, hasToken: boolean, online: boolean, user: User | null, serverVersion: string | null, error: string | null, cache: CacheMode, 
+/**
+ * Whether this system can confine a shell (`policy::sandbox_state`).
+ */
+sandbox: SandboxState, 
+/**
+ * Whether Claude Code's own sandbox starts here, which takes more (TEAM-228): what its
+ * threads get a shell by.
+ */
+claudeCodeSandbox: SandboxState, runner: RunnerStatus, appVersion: string, };

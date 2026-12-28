@@ -10,14 +10,14 @@ import type { TimelineProject } from '@/bindings/TimelineProject.ts';
 import type { TimelineStatus } from '@/bindings/TimelineStatus.ts';
 import { Icon } from '@/components/icon.tsx';
 import { IssueKey, openIssue } from '@/components/issue-bits.tsx';
-import { Button, Empty, ErrorNote, Menu, ProgressBar, Skeleton, SkeletonGroup, toast } from '@/components/ui.tsx';
-import { t } from '@/i18n/index.ts';
+import { Button, Empty, ErrorNote, Menu, ProgressBar, Skeleton, SkeletonGroup, attempt, toast } from '@/components/ui.tsx';
+import { countOf, t } from '@/i18n/index.ts';
 import { useProject, useRemote, useStored, type LiveEvent } from '@/session.tsx';
 import { CreateIssueDialog } from '@/views/lazy.ts';
 
 import { Axis, Backdrop, Bar } from './chart.tsx';
 import { daysOf, geometryFor, header, today, ZOOMS, type Geometry, type Zoom } from './dates.ts';
-import { DatesDialog, type DatesTarget } from './dialog.tsx';
+import { DatesDialog, ownDates, type DatesTarget } from './dialog.tsx';
 
 const NO_ESTIMATE = { start: false, due: false };
 
@@ -52,11 +52,14 @@ function Title({ issue }: { issue: { key: string; summary: string; status: Timel
     <span className="timeline-title">
       <IssueKey issue={issue} done={issue.status.category === 'done'} />
       <button type="button" className="timeline-summary" title={issue.summary} onClick={() => openIssue(issue.key)}>
-        {issue.summary}
+        <span>{issue.summary}</span>
       </button>
     </span>
   );
 }
+
+/** A finger scrolls the chart and cannot drag a bar. */
+const noMouse = (): boolean => window.matchMedia('(hover: none)').matches;
 
 type RowProps = {
   geometry: Geometry;
@@ -68,7 +71,7 @@ type RowProps = {
 };
 
 function RowMenu({ target, editable, onEdit, onDates }: { target: DatesTarget } & Pick<RowProps, 'editable' | 'onEdit' | 'onDates'>) {
-  const own = (target.start !== null && !target.derived?.start) || (target.due !== null && !target.derived?.due);
+  const own = ownDates(target);
 
   if (!editable) {
     return null;
@@ -79,7 +82,7 @@ function RowMenu({ target, editable, onEdit, onDates }: { target: DatesTarget } 
       label={t('Actions for {key}', { key: target.key })}
       items={[
         { label: t('Set dates…'), icon: 'calendar', onSelect: () => onEdit(target) },
-        { label: t('Clear dates'), icon: 'x', disabled: !own, onSelect: () => onDates(target.key, null, null) },
+        { label: t('Clear dates'), icon: 'x', disabled: own.start === null && own.due === null, onSelect: () => onDates(target.key, null, null) },
       ]}
     />
   );
@@ -103,7 +106,12 @@ function ChildRow({ child, geometry, editable, onDates, onEdit }: RowProps & { c
 function EpicRow({ epic, open, onToggle, geometry, editable, onDates, onEdit }: RowProps & { epic: TimelineEpic; open: boolean; onToggle: () => void }) {
   const { counts } = epic;
   const dated = epic.start !== null || epic.due !== null;
-  const points = epic.pointsTotal > 0 ? t('{done} of {total} story points done', { done: epic.pointsDone, total: epic.pointsTotal }) : undefined;
+  const points =
+    epic.pointsTotal === 1
+      ? t('{done} of 1 story point done', { done: epic.pointsDone })
+      : epic.pointsTotal > 0
+        ? t('{done} of {total} story points done', { done: epic.pointsDone, total: epic.pointsTotal })
+        : undefined;
 
   return (
     <>
@@ -128,7 +136,7 @@ function EpicRow({ epic, open, onToggle, geometry, editable, onDates, onEdit }: 
               {counts.total > 0 ? (
                 <span className="timeline-progress" title={points}>
                   <ProgressBar done={counts.done} inProgress={counts.inProgress} total={counts.total} />
-                  <span aria-label={t('{done} of {total} issues done', { done: counts.done, total: counts.total })}>
+                  <span aria-label={t('{done} of {issues} done', { done: counts.done, issues: countOf(counts.total, 'issue', 'issues') })}>
                     {counts.done} / {counts.total}
                   </span>
                 </span>
@@ -146,6 +154,7 @@ function EpicRow({ epic, open, onToggle, geometry, editable, onDates, onEdit }: 
             geometry={geometry}
             progress={counts.total > 0 ? counts.done / counts.total : 0}
             onChange={editable ? (start, due) => onDates(epic.key, start, due) : undefined}
+            onTap={editable && noMouse() ? () => onEdit(epic) : undefined}
           />
           {!dated &&
             (editable ? (
@@ -303,6 +312,7 @@ export function TimelineView() {
       return;
     }
 
+    const before = data.epics.flatMap((epic): DatesTarget[] => [epic, ...epic.children]).find((row) => row.key === key);
     remote.set(withDates(data, key, start, due));
 
     try {
@@ -313,6 +323,13 @@ export function TimelineView() {
       } else {
         // A child's dates can move what is estimated for its epic.
         void remote.reload();
+      }
+
+      if (before && start === null && due === null) {
+        toast(t('The dates of {key} are cleared', { key }), 'info', {
+          label: t('Undo'),
+          run: () => void attempt(() => api.put(`${base}/issues/${key}/span`, ownDates(before))).then(() => remote.reload()),
+        });
       }
     } catch (error) {
       remote.set(data);
@@ -326,7 +343,7 @@ export function TimelineView() {
         <div>
           <h1>{t('Timeline')}</h1>
           <p className="muted">
-            {data?.canEdit ? t('Epics from their start date to their due date. Drag a bar to move it, drag an end to change one date.') : t('Epics from their start date to their due date.')}
+            {data?.canEdit && !noMouse() ? t('Epics from their start date to their due date. Drag a bar with the mouse to move it, drag an end to change one date, or set the dates in the menu of a row.') : t('Epics from their start date to their due date.')}
           </p>
         </div>
       </header>

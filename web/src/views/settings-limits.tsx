@@ -7,15 +7,34 @@ import type { InstanceStorage } from '../bindings/InstanceStorage.ts';
 import type { OrgAiLimits } from '../bindings/OrgAiLimits.ts';
 import type { OrgAiView } from '../bindings/OrgAiView.ts';
 import type { OrgLimits } from '../bindings/OrgLimits.ts';
+import { gbToBytes } from '../bytes.ts';
 import { Button, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, Tag, useBusy } from '../components/ui.tsx';
-import { formatSize, t } from '../i18n/index.ts';
+import { formatGb, formatSize, t } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
 import { useRemote } from '../session.tsx';
 
-type Knob = 'serverAgentRuns' | 'comparisonsAtOnce' | 'maxRunTokens' | 'maxOutputTokens' | 'maxSteps' | 'mailPerSecond' | 'invitationsPerDay';
+type Knob = 'serverAgentRuns' | 'comparisonsAtOnce' | 'maxRunTokens' | 'maxOutputTokens' | 'maxSteps' | 'mailPerSecond' | 'invitationsPerDay' | 'orgPeople' | 'orgProjects' | 'orgQuotaBytes';
+
+/** How a limit is written into its field, read back from it (`null` when it says none), and shown beside it. */
+interface Unit {
+  inputMode: 'numeric' | 'decimal';
+  write: (value: number) => string;
+  read: (text: string) => number | null;
+  show: (value: number) => string;
+}
+
+const COUNT: Unit = {
+  inputMode: 'numeric',
+  write: String,
+  read: (text) => (text.trim() !== '' && Number.isInteger(Number(text)) ? Number(text) : null),
+  show: String,
+};
+
+/** A size: the server counts bytes, the field gigabytes. */
+export const GIGABYTES: Unit = { inputMode: 'decimal', write: formatGb, read: gbToBytes, show: (bytes) => formatSize(bytes, 2) };
 
 /** The numbers of the whole instance, each with what it is called and what it does. */
-const KNOBS: { key: Knob; label: () => string; hint: () => string }[] = [
+const KNOBS: { key: Knob; label: () => string; hint: () => string; unit?: Unit }[] = [
   { key: 'serverAgentRuns', label: () => t('Agent runs at once'), hint: () => t('How many runs the server’s own agent carries out at the same time, for every organization together.') },
   { key: 'comparisonsAtOnce', label: () => t('Comparisons at once'), hint: () => t('Comparisons of a downloaded file with its expected file; each may take 2 GB of memory.') },
   { key: 'maxRunTokens', label: () => t('Most tokens of a run'), hint: () => t('A run of the server’s agent that uses more is stopped.') },
@@ -23,21 +42,45 @@ const KNOBS: { key: Knob; label: () => string; hint: () => string }[] = [
   { key: 'maxSteps', label: () => t('Most steps of a run'), hint: () => t('How many times a run asks the model; a run that turns a description into issues keeps its own 8.') },
   { key: 'mailPerSecond', label: () => t('Mails a second'), hint: () => t('How fast the queue of mail about issues is sent.') },
   { key: 'invitationsPerDay', label: () => t('Invitations a day for each organization'), hint: () => t('Invitations and links to set a new password the owners of one organization send.') },
+  {
+    key: 'orgPeople',
+    label: () => t('Default limit of people in an organization'),
+    hint: () => t('0 means no limit. Holds for every organization without a limit of its own. One that already has more keeps everybody: only adding is refused.'),
+  },
+  {
+    key: 'orgProjects',
+    label: () => t('Default limit of projects in an organization'),
+    hint: () => t('0 means no limit. Archived projects count too. Holds for every organization without a limit of its own. One that already has more keeps them all: only adding is refused.'),
+  },
+  {
+    key: 'orgQuotaBytes',
+    label: () => t('Default storage quota of an organization (GB)'),
+    hint: () => t('Holds for every organization without a quota of its own. One that already uses more loses nothing: only its new files are refused.'),
+    unit: GIGABYTES,
+  },
 ];
 
-/** The operator's limits on what costs: the instance's, and each organization's. */
+/** The operator's limits: the instance's, and each organization's. */
 export function LimitsSettings() {
+  // An organization without a limit of its own shows the instance's, so a save above loads it again.
+  const [saves, setSaves] = useState(0);
+
   return (
     <>
-      <InstanceLimitsCard />
-      <OrgLimitsCard />
+      <InstanceLimitsCard onSaved={() => setSaves((count) => count + 1)} />
+      <OrgLimitsCard instanceSaves={saves} />
     </>
   );
 }
 
-function InstanceLimitsCard() {
+function InstanceLimitsCard({ onSaved }: { onSaved: () => void }) {
   const limits = useRemote(() => api.get<InstanceLimits>('/api/admin/limits'), []);
   const data = limits.data;
+
+  function saved(next: InstanceLimits): void {
+    limits.set(next);
+    onSaved();
+  }
 
   return (
     <SettingsCard
@@ -49,9 +92,9 @@ function InstanceLimitsCard() {
       {data && (
         <div className="form">
           {KNOBS.map((knob) => (
-            <KnobRow key={knob.key} name={knob.key} label={knob.label()} hint={knob.hint()} limit={data[knob.key]} onSaved={limits.set} />
+            <KnobRow key={knob.key} name={knob.key} label={knob.label()} hint={knob.hint()} unit={knob.unit} limit={data[knob.key]} onSaved={saved} />
           ))}
-          <RegistrationRow limits={data} onSaved={limits.set} />
+          <RegistrationRow limits={data} onSaved={saved} />
           <p className="muted">{t('Kept free on the disk for the database: {size}. Only the server’s environment sets it (TEAM_HUB_DISK_RESERVE).', { size: formatSize(data.diskReserveBytes) })}</p>
         </div>
       )}
@@ -59,16 +102,33 @@ function InstanceLimitsCard() {
   );
 }
 
-function KnobRow({ name, label, hint, limit, onSaved }: { name: Knob; label: string; hint: string; limit: InstanceLimit; onSaved: (limits: InstanceLimits) => void }) {
-  const [text, setText] = useState(String(limit.value));
-  const [busy, run] = useBusy();
-  const value = Number(text.trim());
-  const valid = text.trim() !== '' && Number.isInteger(value) && value >= limit.min && value <= limit.max;
+interface KnobRowProps<T> {
+  name: string;
+  label: string;
+  hint: string;
+  unit?: Unit;
+  limit: InstanceLimit;
+  /** The organization whose own limit this is; none: the instance's. */
+  orgId?: number;
+  onSaved: (limits: T) => void;
+}
 
-  useEffect(() => setText(String(limit.value)), [limit.value]);
+export function KnobRow<T = InstanceLimits>({ name, label, hint, unit = COUNT, limit, orgId, onSaved }: KnobRowProps<T>) {
+  const [text, setText] = useState(unit.write(limit.value));
+  const [busy, run] = useBusy();
+  const value = unit.read(text);
+  const valid = value !== null && value >= limit.min && value <= limit.max;
+  // The field rounds a size to two decimals, so it may read back as slightly more or less than the
+  // limit: left as it came, it changes nothing. The default saved as an organization's own stays
+  // when the default changes.
+  const changed = value !== unit.read(unit.write(limit.value)) || (orgId !== undefined && !limit.custom);
+
+  useEffect(() => setText(unit.write(limit.value)), [unit, limit.value]);
 
   function save(change: number | null): void {
-    void run(async () => onSaved(await api.put<InstanceLimits>('/api/admin/limits', { [name]: change })), t('Saved'));
+    const path = orgId === undefined ? '/api/admin/limits' : `/api/admin/orgs/${orgId}/limits`;
+
+    void run(async () => onSaved(await api.put<T>(path, { [name]: change })), t('Saved'));
   }
 
   function submit(event: FormEvent): void {
@@ -81,10 +141,10 @@ function KnobRow({ name, label, hint, limit, onSaved }: { name: Knob; label: str
 
   return (
     <form className="inline-form" onSubmit={submit}>
-      <Field label={label} hint={`${hint} ${t('Default {value}; from {min} to {max}.', { value: limit.default, min: limit.min, max: limit.max })}`}>
-        <input className="input input-number" inputMode="numeric" value={text} onChange={(event) => setText(event.target.value)} />
+      <Field label={label} hint={`${hint} ${t('Default {value}; from {min} to {max}.', { value: unit.show(limit.default), min: unit.show(limit.min), max: unit.show(limit.max) })}`}>
+        <input className="input input-number" inputMode={unit.inputMode} value={text} onChange={(event) => setText(event.target.value)} />
       </Field>
-      <Button type="submit" disabled={busy || !valid || value === limit.value}>
+      <Button type="submit" disabled={busy || !valid || !changed}>
         {t('Save')}
       </Button>
       {limit.custom && (
@@ -116,7 +176,7 @@ function RegistrationRow({ limits, onSaved }: { limits: InstanceLimits; onSaved:
 }
 
 /** One organization's limits, picked from all of them; its AI is shown without any key. */
-function OrgLimitsCard() {
+function OrgLimitsCard({ instanceSaves }: { instanceSaves: number }) {
   const orgs = useRemote(() => api.get<InstanceStorage>('/api/admin/orgs'), []);
   const [picked, setPicked] = useState<number | null>(null);
   const orgId = picked ?? orgs.data?.organizations[0]?.orgId ?? null;
@@ -124,7 +184,7 @@ function OrgLimitsCard() {
   return (
     <SettingsCard
       title={t('Limits of an organization')}
-      lead={t('What an organization’s AI may do and which modules it has. You see its AI settings without any key, and nothing of its projects, issues or pages. Every change is written to its audit log.')}
+      lead={t('How many people and projects an organization may have, what its AI may do and which modules it has. You see its AI settings without any key, and nothing of its projects, issues or pages. Every change is written to its audit log.')}
     >
       {orgs.error && !orgs.data && <ErrorNote message={orgs.error} />}
       {!orgs.data && !orgs.error && <SkeletonForm fields={2} />}
@@ -133,18 +193,25 @@ function OrgLimitsCard() {
           <Field label={t('Organization')}>
             <Picker<number> value={orgId} options={orgs.data.organizations.map((org) => ({ value: org.orgId, label: org.name }))} onChange={setPicked} />
           </Field>
-          <OrgLimitsForm key={orgId} orgId={orgId} />
+          <OrgLimitsForm key={orgId} orgId={orgId} instanceSaves={instanceSaves} />
         </>
       )}
     </SettingsCard>
   );
 }
 
-function OrgLimitsForm({ orgId }: { orgId: number }) {
+function OrgLimitsForm({ orgId, instanceSaves }: { orgId: number; instanceSaves: number }) {
   const limits = useRemote(() => api.get<OrgLimits>(`/api/admin/orgs/${orgId}/limits`), [orgId]);
+  const { reload } = limits;
   const [busy, run] = useBusy();
   const [ceiling, setCeiling] = useState<string | null>(null);
   const data = limits.data;
+
+  useEffect(() => {
+    if (instanceSaves > 0) {
+      void reload();
+    }
+  }, [instanceSaves, reload]);
 
   if (!data) {
     return limits.error ? <ErrorNote message={limits.error} /> : <SkeletonForm fields={3} />;
@@ -176,6 +243,22 @@ function OrgLimitsForm({ orgId }: { orgId: number }) {
 
   return (
     <div className="form">
+      <KnobRow
+        name="people"
+        label={t('Limit of people')}
+        hint={t('0 means no limit. Deactivated people do not count. Nobody is taken away when there are more: only adding is refused.')}
+        limit={data.people}
+        orgId={orgId}
+        onSaved={limits.set}
+      />
+      <KnobRow
+        name="projects"
+        label={t('Limit of projects')}
+        hint={t('0 means no limit. Archived projects count too. Nothing is deleted when there are more: only adding is refused.')}
+        limit={data.projects}
+        orgId={orgId}
+        onSaved={limits.set}
+      />
       <label className="check">
         <input type="checkbox" checked={ai.aiOff} disabled={busy} onChange={(event) => save({ aiOff: event.target.checked })} />
         <span>{t('Turn AI off for this organization: no runs, no explorations, no key to any runner')}</span>

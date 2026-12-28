@@ -19,6 +19,13 @@ export type StorageColumn = { label: () => string; Cell: (props: { orgId: number
 export type TaskFieldInput = (props: { projectKey: string; value: string; onChange: (value: string) => void }) => ReactNode;
 
 /**
+ * What a module's inputs in a form for issues are given. `value` is what the form sends under the
+ * module's id in `ext`, undefined when that is nothing, and `onChange` replaces it. In the bulk edit
+ * (`bulk`) the inputs say which values change: leaving one as it is differs from taking it off.
+ */
+export type IssueInputsProps = { projectKey: string; value: unknown; onChange: (value: unknown) => void; bulk: boolean };
+
+/**
  * The web half of a module. Everything is optional: a module shows up only in the places
  * it has something for.
  */
@@ -33,8 +40,17 @@ export type WebModule = {
   routes?: { pattern: string; render: (params: Params) => ReactNode }[];
   /** Small marks on an issue's card or row (it is given the module's `ext` entry). */
   badges?: (props: { issue: IssueRow }) => ReactNode;
-  /** A panel on the issue page, given `issue.panels[id]`. */
-  issuePanel?: (props: { issue: Issue; reload: () => void }) => ReactNode;
+  /**
+   * A panel on the issue page, given `issue.panels[id]`. `reload` loads the issue again. `reloadText`
+   * does so after the person had its description changed here, and shows the new one: a description
+   * changed elsewhere is only announced to whoever reads the old one.
+   */
+  issuePanel?: (props: { issue: Issue; reload: () => void; reloadText: () => void }) => ReactNode;
+  /**
+   * Inputs for the module's own values of an issue, which its `write_issue` reads: in the form for a
+   * new issue, and in the bulk edit when all the chosen issues are of one project.
+   */
+  issueInputs?: (props: IssueInputsProps) => ReactNode;
   /** Other ways to create issues, offered as tabs beside the form in the "Create issue" dialog. */
   createModes?: { id: string; label: () => string; render: (props: { projectKey: string | null; onClose: () => void }) => ReactNode }[];
   /** A section of "My work", given `dashboard.ext[id]`. */
@@ -88,7 +104,9 @@ type Screens = () => Promise<{ default: WebModule }>;
  * and it is switched on. The order here is the order of navigation entries, panels and tabs.
  */
 const SCREENS: Record<string, Screens> = {
+  fields: () => import('../../modules/fields/web/index.tsx'),
   github: () => import('../../modules/github/web/index.tsx'),
+  gitlab: () => import('../../modules/gitlab/web/index.tsx'),
   wiki: () => import('../../modules/wiki/web/index.tsx'),
   confluence: () => import('../../modules/confluence/web/index.tsx'),
   jira: () => import('../../modules/jira/web/index.tsx'),
@@ -96,6 +114,7 @@ const SCREENS: Record<string, Screens> = {
   reports: () => import('../../modules/reports/web/index.tsx'),
   e2e: () => import('../../modules/e2e/web/index.tsx'),
   agents: () => import('../../modules/agents/web/index.tsx'),
+  automation: () => import('../../modules/automation/web/index.tsx'),
 };
 
 const loaded = new Map<string, WebModule>();

@@ -1,15 +1,20 @@
 //! A project's configuration: statuses, issue types, components, members, transitions, and
-//! which modules are on in it. Every route answers with the project as it is afterwards.
+//! which modules are on in it. Every route answers with the project as it is afterwards, but the
+//! one that adds a person by their address.
 
 use axum::extract::{Path, Query, State};
 use axum::routing::{patch, post, put};
 use axum::{Json, Router};
+use hub_app::client::ClientIp;
+use hub_app::services::invitations::{self, ProjectInvitationInput};
 use hub_app::services::project_modules;
 use hub_app::services::projects::{self, ComponentInput, Part, StatusInput, TransitionInput, TypeInput};
 use hub_app::{ApiError, App, AuthUser};
 use hub_core::{Id, Project, ProjectRole};
 use serde::Deserialize;
+use serde_json::Value;
 
+use super::invitations::{invited, INVITING_TAKES};
 use super::shared::{configure, MoveTo, Reply};
 
 pub fn routes() -> Router<App> {
@@ -20,6 +25,7 @@ pub fn routes() -> Router<App> {
         .route("/projects/{key}/types/{id}", patch(update_type).delete(delete_type))
         .route("/projects/{key}/components", post(add_component))
         .route("/projects/{key}/components/{id}", patch(update_component).delete(delete_component))
+        .route("/projects/{key}/members", post(add_member))
         .route("/projects/{key}/members/{user_id}", put(set_member))
         .route("/projects/{key}/transitions", put(replace_transitions))
         .route("/projects/{key}/modules/{id}", put(set_module))
@@ -83,6 +89,23 @@ async fn set_member(
     Json(request): Json<MemberRequest>,
 ) -> Reply<Project> {
     configure(app, user, key, move |tx, access| projects::set_member(tx, access, user_id, request.role)).await
+}
+
+/// A project administrator adds whoever has an address. The answer is null when they are one of the
+/// organization's people and in the project now; anybody else is invited, by an owner alone, and the
+/// answer is that of `POST /api/invitations`, after the same time for every address too.
+async fn add_member(
+    State(app): State<App>,
+    user: AuthUser,
+    client: ClientIp,
+    Path(key): Path<String>,
+    Json(input): Json<ProjectInvitationInput>,
+) -> Reply<Option<Value>> {
+    let earliest = tokio::time::Instant::now() + INVITING_TAKES;
+    let answer = app.run(move |app| invitations::invite_to_project(app, &user, &key, &input, &client)?.map(invited).transpose()).await;
+    tokio::time::sleep_until(earliest).await;
+
+    answer.map(Json)
 }
 
 async fn replace_transitions(

@@ -4,12 +4,13 @@ use axum::{Json, Router};
 use hmac::{Hmac, Mac};
 use hub_app::access::{project_access, project_access_by_id, ProjectAccess};
 use hub_app::app::set_setting;
+use hub_app::auth::RunnerOrMember;
 use hub_app::db::{now_iso, query_all, query_one};
 use hub_app::services::audit::{self, Target};
 use hub_app::services::issues::{issue_access, rows_by_ids};
 use hub_app::services::projects::branch_pattern;
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
-use hub_core::dev::PrState;
+use hub_core::dev::{CodeHost, PrState};
 use hub_core::keys::branch_name;
 use hub_core::templates::REVIEW_STATUS;
 use hub_core::{AuditKind, Id, IssueRow};
@@ -20,7 +21,7 @@ use sha2::Sha256;
 
 use crate::actions::run_actions;
 use crate::app_routes;
-use crate::client::{api_url, can_call, clean_api_url, sync_and_record, GithubClient, NewPullRequest, API_URL_SETTING};
+use crate::client::{api_url, as_person_fits, can_call, clean_api_url, sync_and_record, GithubClient, NewPullRequest, API_URL_SETTING};
 use crate::conversation;
 use crate::drift::{recompute_drift, recompute_project};
 use crate::ingest::{ingest, project_keys, upsert_branch, Action};
@@ -189,7 +190,8 @@ fn load_project_code(app: &App, connection: &Connection, user: &AuthUser, key: &
     })
 }
 
-async fn project_code(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<GithubProjectCode> {
+async fn project_code(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(key): Path<String>) -> Reply<GithubProjectCode> {
+    user.require_agent_runs()?;
     app.run(move |app| app.read(|connection| load_project_code(app, connection, &user, &key))).await.map(Json)
 }
 
@@ -329,7 +331,7 @@ pub(crate) fn record_pull(app: &App, user: &AuthUser, repo: &GithubRepo, action:
     let delivery = json!({ "action": action, "repository": { "full_name": repo.full_name }, "pull_request": pull });
     let ingested = app.write(user.actor(), |tx| ingest(tx, user.org, "pull_request", &delivery))?;
 
-    run_actions(app, ingested.actions);
+    run_actions(app, CodeHost::Github, ingested.actions);
 
     Ok(())
 }
@@ -417,7 +419,8 @@ async fn repo_suggestions(State(app): State<App>, user: AuthUser, Path(key): Pat
             let access = project_access(connection, &user, &key)?;
             let mut names: Vec<String> = query_all(
                 connection,
-                "SELECT owner || '/' || name FROM gh_repo WHERE project_id = ?1 ORDER BY owner COLLATE NOCASE, name COLLATE NOCASE",
+                "SELECT owner || '/' || name FROM gh_repo WHERE project_id = ?1 AND host = 'github'
+                 ORDER BY owner COLLATE NOCASE, name COLLATE NOCASE",
                 [access.id],
                 |row| row.get(0),
             )?;
@@ -472,7 +475,7 @@ pub fn default_rules(connection: &Connection, project_id: Id) -> ApiResult<()> {
     Ok(())
 }
 
-/// Connects `owner/name` to a project. A repository belongs to one project; when it is taken,
+/// Connects `owner/name` on GitHub to a project. A repository belongs to one project; when it is taken,
 /// the other project is named only to someone who may open it.
 pub fn connect_repo(connection: &Connection, user: Option<&AuthUser>, project_id: Id, full_name: &str) -> ApiResult<Id> {
     let valid_part = |part: &str| !part.is_empty() && part.chars().all(|character| character.is_ascii_alphanumeric() || "-_.".contains(character));
@@ -483,7 +486,7 @@ pub fn connect_repo(connection: &Connection, user: Option<&AuthUser>, project_id
         .ok_or_else(|| ApiError::bad_request("A repository is written owner/name, for example acme/web-shop"))?;
     let taken: Option<(Id, String)> = query_one(
         connection,
-        "SELECT p.id, p.key FROM gh_repo r JOIN project p ON p.id = r.project_id WHERE r.owner = ?1 AND r.name = ?2",
+        "SELECT p.id, p.key FROM gh_repo r JOIN project p ON p.id = r.project_id WHERE r.host = 'github' AND r.owner = ?1 AND r.name = ?2",
         (owner, name),
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
@@ -546,6 +549,29 @@ async fn add_repo(State(app): State<App>, user: AuthUser, Path(key): Path<String
     app.run(move |app| app.read(|connection| load_project_code(app, connection, &user, &key))).await.map(Json)
 }
 
+/// Takes a repository of either host out, with everything read from it: its pull requests, branches and
+/// commits, their links to issues, and what those said about the issues' statuses. The caller has
+/// checked who asks and announces it.
+pub fn forget_repo(tx: &Tx, id: Id) -> ApiResult<()> {
+    let issues: Vec<Id> = query_all(
+        tx,
+        "SELECT DISTINCT issue_id FROM gh_ref WHERE (kind = 'pr' AND ref_id IN (SELECT id FROM gh_pr WHERE repo_id = ?1))
+            OR (kind = 'branch' AND ref_id IN (SELECT id FROM gh_branch WHERE repo_id = ?1))
+            OR (kind = 'commit' AND ref_id IN (SELECT id FROM gh_commit WHERE repo_id = ?1))",
+        [id],
+        |row| row.get(0),
+    )?;
+
+    for (kind, table) in [("pr", "gh_pr"), ("branch", "gh_branch"), ("commit", "gh_commit")] {
+        tx.execute(&format!("DELETE FROM gh_ref WHERE kind = ?1 AND ref_id IN (SELECT id FROM {table} WHERE repo_id = ?2)"), (kind, id))?;
+    }
+
+    tx.execute("DELETE FROM gh_repo WHERE id = ?1", [id])?;
+    tx.execute(&format!("DELETE FROM gh_drift WHERE issue_id IN ({})", id_list(&issues)), [])?;
+
+    recompute_drift(tx, &issues)
+}
+
 async fn remove_repo(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> Reply<Value> {
     app.run(move |app| {
         app.write(user.actor(), |tx| {
@@ -554,22 +580,7 @@ async fn remove_repo(State(app): State<App>, user: AuthUser, Path(id): Path<Id>)
             access.require_admin()?;
             let rules = rules_by_name(tx, access.id)?;
 
-            let issues: Vec<Id> = query_all(
-                tx,
-                "SELECT DISTINCT issue_id FROM gh_ref WHERE (kind = 'pr' AND ref_id IN (SELECT id FROM gh_pr WHERE repo_id = ?1))
-                    OR (kind = 'branch' AND ref_id IN (SELECT id FROM gh_branch WHERE repo_id = ?1))
-                    OR (kind = 'commit' AND ref_id IN (SELECT id FROM gh_commit WHERE repo_id = ?1))",
-                [id],
-                |row| row.get(0),
-            )?;
-
-            for (kind, table) in [("pr", "gh_pr"), ("branch", "gh_branch"), ("commit", "gh_commit")] {
-                tx.execute(&format!("DELETE FROM gh_ref WHERE kind = ?1 AND ref_id IN (SELECT id FROM {table} WHERE repo_id = ?2)"), (kind, id))?;
-            }
-
-            tx.execute("DELETE FROM gh_repo WHERE id = ?1", [id])?;
-            tx.execute(&format!("DELETE FROM gh_drift WHERE issue_id IN ({})", id_list(&issues)), [])?;
-            recompute_drift(tx, &issues)?;
+            forget_repo(tx, id)?;
             audit_code(tx, &access, Some(("removed", &repo.full_name)), &rules)?;
             tx.emit("github.synced", Some(repo.project_id), None, json!({ "repo": repo.full_name }))?;
             tx.emit("project.repositories", Some(repo.project_id), None, json!({}))
@@ -614,7 +625,7 @@ async fn set_rules(State(app): State<App>, user: AuthUser, Path(key): Path<Strin
 }
 
 /// A project's rules as its audit log names them: each trigger with the name of its status.
-fn rules_by_name(connection: &Connection, project_id: Id) -> ApiResult<Value> {
+pub fn rules_by_name(connection: &Connection, project_id: Id) -> ApiResult<Value> {
     audit::row(
         connection,
         "SELECT json_group_object('rule:' || r.trigger, s.name) FROM gh_rule r JOIN status s ON s.id = r.status_id WHERE r.project_id = ?1",
@@ -625,7 +636,7 @@ fn rules_by_name(connection: &Connection, project_id: Id) -> ApiResult<Value> {
 /// Writes what a project administrator changed of the project's GitHub settings to the audit log
 /// of its organization (TEAM-63): the repository connected or removed, and each rule whose status
 /// is not what it was in `rules`. Nothing when nothing changed.
-fn audit_code(tx: &Tx, access: &ProjectAccess, repository: Option<(&str, &str)>, rules: &Value) -> ApiResult<()> {
+pub fn audit_code(tx: &Tx, access: &ProjectAccess, repository: Option<(&str, &str)>, rules: &Value) -> ApiResult<()> {
     let mut changes: Map<String, Value> = audit::differences(rules, &rules_by_name(tx, access.id)?);
 
     if let Some((what, name)) = repository {
@@ -666,6 +677,11 @@ pub fn issue_panel(app: &App, connection: &Connection, issue: &IssueRow) -> ApiR
     }
 
     let type_name: String = connection.query_row("SELECT name FROM issue_type WHERE id = ?1", [issue.type_id], |row| row.get(0))?;
+    // `project_repos` puts those on GitHub first.
+    let mut hosts: Vec<_> = repos.iter().map(|repo| repo.host).collect();
+    hosts.dedup();
+    // What the panel offers to do goes through GitHub.
+    let repos: Vec<_> = repos.into_iter().filter(|repo| repo.host == CodeHost::Github).collect();
     let can_create_branch = repos.iter().map(|repo| can_call(connection, repo)).collect::<ApiResult<Vec<_>>>()?.contains(&true);
     let _ = app;
 
@@ -675,6 +691,7 @@ pub fn issue_panel(app: &App, connection: &Connection, issue: &IssueRow) -> ApiR
         fix: status_fixes(connection, &[issue.id])?.remove(&issue.id),
         suggested_branch: branch_name(&branch_pattern(connection, issue.project_id)?, &issue.key, &issue.summary, &type_name),
         can_create_branch,
+        hosts,
         repos: repos.into_iter().map(|repo| GithubRepoRef { id: repo.id, full_name: repo.full_name }).collect(),
         branches,
         commits,
@@ -756,7 +773,7 @@ async fn create_branch(
         })?;
 
         if created {
-            run_actions(app, vec![Action::Rule { issue_id: issue.id, trigger: GithubTrigger::BranchCreated, closes: false }]);
+            run_actions(app, CodeHost::Github, vec![Action::Rule { issue_id: issue.id, trigger: GithubTrigger::BranchCreated, closes: false }]);
         }
 
         app.read(|connection| issue_panel(app, connection, &issue))
@@ -785,12 +802,30 @@ struct PullRequestInput {
 
 /// Who opens a pull request: the requester of agent run `run_id`, when the caller is that
 /// requester, owns the runner holding it for this issue, and linked their GitHub account; the
-/// GitHub App otherwise, also for a run of somebody else's that the caller's runner holds. GitHub refusing the requester is an answer: it is not retried as the App.
+/// GitHub App otherwise, also for a run of somebody else's that the caller's runner holds, and for a
+/// confined run or caller where no installation reaches (`as_person_fits`). GitHub refusing the requester
+/// is an answer: it is not retried as the App. A runner with a credential of its own opens one only for a
+/// run it holds (`App::holds_run`), and always as the App.
 fn pull_request_client(app: &App, caller: &AuthUser, run_id: Option<Id>, issue_id: Id, repo: &crate::model::GithubRepo) -> ApiResult<GithubClient> {
+    if caller.runner.is_some() {
+        let held = match run_id {
+            Some(run_id) => app.holds_run(caller, run_id, issue_id, &repo.full_name)?,
+            None => false,
+        };
+
+        if !held {
+            return Err(ApiError::forbidden("A runner opens a pull request only for a run it holds, in the run's repository: name the run with \"runId\""));
+        }
+
+        return GithubClient::for_repo(app, repo);
+    }
+
     if let Some(run_id) = run_id {
         if let Some(requester) = app.run_requester(caller, run_id, issue_id)? {
-            if let Some(token) = app.user_token(requester)? {
-                return GithubClient::for_user(app, requester, token.token);
+            if as_person_fits(app, requester.confined, repo)? {
+                if let Some(token) = app.user_token(requester.user_id)? {
+                    return GithubClient::for_user(app, requester.user_id, token.token);
+                }
             }
         }
     }
@@ -815,7 +850,7 @@ struct OpenedPullRequest {
 /// rules have run, before the webhook says the same.
 async fn create_pull_request(
     State(app): State<App>,
-    user: AuthUser,
+    RunnerOrMember(user): RunnerOrMember,
     Path(key): Path<String>,
     Json(input): Json<PullRequestInput>,
 ) -> Reply<OpenedPullRequest> {
@@ -874,7 +909,7 @@ async fn create_pull_request(
         let delivery = json!({ "action": "opened", "repository": { "full_name": repo.full_name }, "pull_request": opened });
         let ingested = app.write(user.actor(), |tx| ingest(tx, user.org, "pull_request", &delivery))?;
 
-        run_actions(app, ingested.actions);
+        run_actions(app, CodeHost::Github, ingested.actions);
 
         let panel = app.read(|connection| issue_panel(app, connection, &issue))?;
 

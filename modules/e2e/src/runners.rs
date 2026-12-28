@@ -5,6 +5,7 @@
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use hub_app::access::{visible_projects, ProjectAccess};
 use hub_app::db::{query_all, query_one};
+use hub_app::services::runner_credentials::{self, GONE};
 use hub_app::{ApiError, ApiResult, AuthUser, Tx};
 use hub_core::runners::{Runner, RunnerActive, RunnerWork};
 use hub_core::Id;
@@ -79,7 +80,8 @@ pub fn kinds_or_run(kinds: Option<Vec<String>>) -> Vec<String> {
 
 struct Known {
     id: String,
-    user_id: Id,
+    /// None for a runner that signs in with a credential of its own, which is nobody's.
+    user_id: Option<Id>,
     name: String,
     projects: Option<Vec<String>>,
     interactive: bool,
@@ -139,13 +141,20 @@ fn works_for(projects: Option<&[String]>, key: &str) -> bool {
 /// service an owner of that organization runs, or the instance's administrator, can be its
 /// shared runner: what a test job hands it (the project's secrets, a token of the GitHub App for
 /// the job's repository) is the organization's, which its owners hold anyway, and no person's own
-/// key. Checked on every claim, so a runner stops being shared once its person stops owning.
+/// key. Checked on every claim, so a runner stops being shared once its person stops owning. A runner
+/// with a credential of its own, which an owner made, is always such a shared one.
 pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
     if presence.shared && (presence.interactive || !(user.is_owner() || user.is_operator())) {
         return Err(ApiError::forbidden("Only a runner of an owner of the organization, with nobody at it, can be shared"));
     }
 
-    if in_org(tx, user.org, &presence.id)?.is_some_and(|known| known.user_id != user.id) {
+    if user.runner.is_some() && !presence.shared {
+        return Err(ApiError::forbidden("A runner that signs in with a credential of its own is a shared one"));
+    }
+
+    runner_credentials::check_runner_id(tx, user, &presence.id)?;
+
+    if in_org(tx, user.org, &presence.id)?.is_some_and(|known| known.user_id != user.person()) {
         return Err(ApiError::conflict("That runner id belongs to somebody else's runner"));
     }
 
@@ -156,7 +165,7 @@ pub fn seen(tx: &Tx, user: &AuthUser, presence: &Presence) -> ApiResult<()> {
          codex_limited_until = ?12",
         rusqlite::params![
             presence.id,
-            user.id,
+            user.person(),
             presence.name,
             presence.projects.as_ref().map(serde_json::to_string).transpose()?,
             presence.interactive,
@@ -240,7 +249,7 @@ pub fn codex_login_runner(connection: &Connection, user: &AuthUser, runner_id: &
     let Some(runner) = in_org(connection, user.org, runner_id)? else { return Ok(Some(NOT_YOUR_DESKTOP)) };
     let signed_in = explores_on_codex_login(&runner.kinds) || (explores(&runner.kinds) && codex_limited(&runner, Utc::now()).is_some());
 
-    Ok(match (runner.user_id == user.id && runner.interactive && !runner.shared, signed_in) {
+    Ok(match (runner.user_id == Some(user.id) && runner.interactive && !runner.shared, signed_in) {
         (false, _) => Some(NOT_YOUR_DESKTOP),
         (true, false) => Some(NOT_SIGNED_IN_TO_CODEX),
         (true, true) => None,
@@ -260,7 +269,7 @@ pub fn explores_on_claude_login(kinds: &[String]) -> bool {
 pub fn claude_login_runner(connection: &Connection, user: &AuthUser, runner_id: &str) -> ApiResult<Option<&'static str>> {
     let Some(runner) = in_org(connection, user.org, runner_id)? else { return Ok(Some(NOT_YOUR_DESKTOP_FOR_CLAUDE)) };
 
-    Ok(match (runner.user_id == user.id && runner.interactive && !runner.shared, explores_on_claude_login(&runner.kinds)) {
+    Ok(match (runner.user_id == Some(user.id) && runner.interactive && !runner.shared, explores_on_claude_login(&runner.kinds)) {
         (false, _) => Some(NOT_YOUR_DESKTOP_FOR_CLAUDE),
         (true, false) => Some(NOT_SIGNED_IN_TO_CLAUDE),
         (true, true) => None,
@@ -281,7 +290,7 @@ pub fn verifies_on_claude_login(kinds: &[String]) -> bool {
 pub fn claude_login_verifier(connection: &Connection, user: &AuthUser, runner_id: &str) -> ApiResult<Option<&'static str>> {
     let Some(runner) = in_org(connection, user.org, runner_id)? else { return Ok(Some(NOT_YOUR_DESKTOP_TO_VERIFY)) };
 
-    Ok(match (runner.user_id == user.id && runner.interactive && !runner.shared, verifies_on_claude_login(&runner.kinds)) {
+    Ok(match (runner.user_id == Some(user.id) && runner.interactive && !runner.shared, verifies_on_claude_login(&runner.kinds)) {
         (false, _) => Some(NOT_YOUR_DESKTOP_TO_VERIFY),
         (true, false) => Some(NOT_SIGNED_IN_TO_CLAUDE_TO_VERIFY),
         (true, true) => None,
@@ -372,8 +381,12 @@ pub fn runner_finds_suites(connection: &Connection, org_id: Id, runner_id: &str)
 pub fn pinnable(connection: &Connection, user: &AuthUser, project: &ProjectAccess, runner_id: &str) -> ApiResult<String> {
     let runner = in_org(connection, user.org, runner_id)?.ok_or_else(|| ApiError::bad_request("That runner has not connected to this server"))?;
 
-    if runner.interactive && runner.user_id != user.id {
+    if runner.interactive && runner.user_id != Some(user.id) {
         return Err(ApiError::forbidden("That runner is somebody's computer; only its owner sends work to it by name"));
+    }
+
+    if query_one(connection, &format!("SELECT 1 FROM e2e_runner n WHERE n.id = ?1 AND n.org_id = ?2 AND {GONE}"), (runner_id, user.org), |_| Ok(()))?.is_some() {
+        return Err(ApiError::bad_request("The credential of that runner was revoked, so it takes no more work: choose another runner"));
     }
 
     if !works_for(runner.projects.as_deref(), &project.key) {
@@ -390,7 +403,7 @@ pub fn can_list(connection: &Connection, project: &ProjectAccess, on_runner: Opt
     let online_since = iso(now - Duration::minutes(ONLINE_MINUTES));
     let runners = query_all(
         connection,
-        &format!("SELECT {COLUMNS} FROM e2e_runner WHERE last_seen_at >= ?1 AND org_id = (SELECT org_id FROM project WHERE id = ?2)"),
+        &format!("SELECT {COLUMNS} FROM e2e_runner n WHERE last_seen_at >= ?1 AND org_id = (SELECT org_id FROM project WHERE id = ?2) AND NOT {GONE}"),
         (&online_since, project.id),
         map_known,
     )?;
@@ -431,7 +444,7 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
     )?;
     let runners = query_all(
         connection,
-        &format!("SELECT {COLUMNS} FROM e2e_runner WHERE org_id = ?3 AND (user_id = ?1 OR last_seen_at >= ?2) ORDER BY name, id"),
+        &format!("SELECT {COLUMNS} FROM e2e_runner n WHERE org_id = ?3 AND (user_id = ?1 OR last_seen_at >= ?2) AND NOT {GONE} ORDER BY name, id"),
         (viewer.id, &online_since, viewer.org),
         map_known,
     )?;
@@ -441,7 +454,7 @@ pub fn known(connection: &Connection, viewer: &AuthUser, now: DateTime<Utc>) -> 
         .map(|runner| {
             let online = runner.last_seen_at >= online_since;
             // Only to those who may send it work on that sign-in: the runner's own person.
-            let codex_limited_until = codex_limited(&runner, now).filter(|_| runner.user_id == viewer.id);
+            let codex_limited_until = codex_limited(&runner, now).filter(|_| runner.user_id == Some(viewer.id));
 
             Runner {
                 work: vec![RunnerWork {

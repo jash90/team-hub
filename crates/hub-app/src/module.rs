@@ -9,7 +9,7 @@ use hub_core::query::{Clause, QueryFieldInfo};
 use hub_core::runners::{PersonalKey, Runner};
 use hub_core::schedule::{ScheduledTask, TaskKind, TaskOption, TaskStarted};
 use hub_core::templates::ProjectTemplate;
-use hub_core::{DemoLanguage, Id, IssueRow, QuickHit};
+use hub_core::{DemoLanguage, Id, IssueRow, QuickHit, User};
 use rusqlite::types::Value;
 use rusqlite::Connection;
 
@@ -51,6 +51,16 @@ pub struct ToolSpec {
 pub struct QueryScope<'a> {
     pub user: &'a AuthUser,
     pub now: DateTime<Utc>,
+}
+
+/// A value of its own a module changed on an issue (`Module::write_issue`), as a person reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModuleChange {
+    /// What the value is called. The issue's history has it as `ext:<name>`, so that a name people
+    /// chose never reads as a field of the core's, such as `status`.
+    pub name: String,
+    pub old: Option<String>,
+    pub new: Option<String>,
 }
 
 /// An issue about to be created in a project whose keys another system gives out: what that
@@ -152,6 +162,16 @@ pub struct RepositoryBranches {
     pub truncated: bool,
 }
 
+/// Who asked for a run and holds it on a runner of their own (`Module::run_requester`): what is done
+/// for the run is done as them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunRequester {
+    pub user_id: Id,
+    /// The run or the caller is confined to the project's organization (`AuthUser::confined`): on a code
+    /// host they act as themselves only in a repository the organization reaches there.
+    pub confined: bool,
+}
+
 /// Files to commit on top of a commit of a repository connected to a project, on a branch of their
 /// own, and to open as a pull request (`Module::open_files_pull_request`): how team-hub delivers
 /// what it wrote itself, such as the e2e tests made from an exploration (TEAM-30). The branch is
@@ -176,6 +196,10 @@ pub struct FilesPullRequest {
     /// access (the GitHub App) when they have linked none. The code host refusing the person is
     /// the answer: it is not tried again as the module.
     pub as_user: Option<Id>,
+    /// A session or a job confined to the project's organization asked for it (`AuthUser::confined`):
+    /// the person's account counts only for a repository the organization reaches through the module's
+    /// own access, which is used for any other.
+    pub confined: bool,
 }
 
 /// The pull request `Module::open_files_pull_request` opened.
@@ -309,6 +333,10 @@ pub struct ModelPrices {
     pub output: f64,
 }
 
+/// What a module still does about a deleted account once the deletion has committed
+/// (`Module::account_deleting`): it logs what fails, since the account is gone by then.
+pub type AfterDeletion = Box<dyn FnOnce(&App)>;
+
 pub trait Module: Send + Sync + 'static {
     fn meta(&self) -> ModuleMeta;
 
@@ -359,6 +387,18 @@ pub trait Module: Send + Sync + 'static {
     /// touched. An error refuses the removal.
     fn member_removed(&self, _tx: &Tx, _org_id: Id, _user_id: Id) -> ApiResult<()> {
         Ok(())
+    }
+
+    /// Called in the transaction that deletes the account of `person` (TEAM-184,
+    /// `services::account_deletion`), given as they were until now, for switched-off modules too, and
+    /// before the person is taken out of each of their organizations (`member_removed`). What the module
+    /// keeps that is the person's own goes, whatever organization it was for, what they asked for and is
+    /// not done yet is called off, and `account_deletion::DELETED_NAME` takes the place of their name
+    /// where the module copied it into a text. What names them by their id stays: it shows a deleted
+    /// account from now on. An error refuses the deletion. What another system is to be told is answered,
+    /// and done once the transaction has committed, so that nothing waits for the network inside it.
+    fn account_deleting(&self, _tx: &Tx, _person: &User) -> ApiResult<Option<AfterDeletion>> {
+        Ok(None)
     }
 
     /// Refuses, with the reason, to delete organization `org_id` now (TEAM-63): while it imports
@@ -488,13 +528,28 @@ pub trait Module: Send + Sync + 'static {
         None
     }
 
+    /// The address commits made for person `user_id` carry, of the code host account they linked
+    /// through this module: one the code host counts as theirs, and no mailbox of theirs. `None` when
+    /// they linked none. Other modules ask through `App::commit_email`.
+    fn commit_email(&self, _connection: &Connection, _user_id: Id) -> ApiResult<Option<String>> {
+        Ok(None)
+    }
+
     /// The person who requested run `run_id` of this module, when that is `caller`, `caller` is
     /// also the owner of the runner holding it, and the run is for issue `issue_id` and not over
     /// yet; `Some(Ok(None))` for one of the module's runs that does not qualify. Whoever holds
     /// somebody else's run never acts as its requester. Work done for the run in the
     /// requester's name (a pull request) goes through here. Other modules ask through
     /// `App::run_requester`.
-    fn run_requester(&self, _app: &App, _caller: &AuthUser, _run_id: Id, _issue_id: Id) -> Option<ApiResult<Option<Id>>> {
+    fn run_requester(&self, _app: &App, _caller: &AuthUser, _run_id: Id, _issue_id: Id) -> Option<ApiResult<Option<RunRequester>>> {
+        None
+    }
+
+    /// Whether `caller`, a runner with a credential of its own (`AuthUser::runner`), carries out run
+    /// `run_id` of this module, which is for issue `issue_id`, works on `repo` (`owner/name`) and is not
+    /// over yet. Work done for such a run is nobody's own, whoever asked for it. Other modules ask through
+    /// `App::holds_run`.
+    fn holds_run(&self, _app: &App, _caller: &AuthUser, _run_id: Id, _issue_id: Id, _repo: &str) -> Option<ApiResult<bool>> {
         None
     }
 
@@ -563,6 +618,13 @@ pub trait Module: Send + Sync + 'static {
         Vec::new()
     }
 
+    /// The same as `viewer` is offered them, for a module whose fields depend on the projects a
+    /// person sees. `viewer` acts through this module, so the usual access checks leave out a project
+    /// that has switched it off.
+    fn query_fields_for(&self, _connection: &Connection, _viewer: &AuthUser) -> ApiResult<Vec<QueryFieldInfo>> {
+        Ok(self.query_fields())
+    }
+
     /// SQL for a clause on one of this module's fields; none when the field is not the module's.
     fn compile_field(&self, _connection: &Connection, _clause: &Clause, _scope: &QueryScope) -> Option<ApiResult<FieldSql>> {
         None
@@ -572,6 +634,18 @@ pub trait Module: Send + Sync + 'static {
     /// drops the entry again for rows of a project where the module is switched off.
     fn decorate_issues(&self, _connection: &Connection, _rows: &mut [IssueRow]) -> ApiResult<()> {
         Ok(())
+    }
+
+    /// Writes what a request sent for this module with an issue (`IssuePatch::ext`, under the module's
+    /// id), in the transaction that creates or changes the issue, after the core's own fields. Asked
+    /// only where the module is on in the project, for somebody who may edit the issue. What `value`
+    /// means, null included, is the module's. Answers what changed, and nothing for a value that stays
+    /// as it was: when an issue is changed the core writes it into the history and announces it with the
+    /// rest, so the module emits no event. An error refuses the whole change. Nothing is done outside
+    /// the transaction: a new issue may be written twice, first as a rehearsal that is taken back
+    /// (`App::write_creating`).
+    fn write_issue(&self, _tx: &Tx, _project_id: Id, _issue_id: Id, _value: &serde_json::Value) -> ApiResult<Vec<ModuleChange>> {
+        Err(ApiError::bad_request(format!("The \"{}\" module has nothing to set on an issue", self.meta().id)))
     }
 
     /// Data for the module's panel on an issue's page. Not asked for issues of a project
@@ -650,7 +724,8 @@ pub trait Module: Send + Sync + 'static {
         None
     }
 
-    /// Background work; called once the application is up.
+    /// Background work; called once: when the application is up, or when the module is switched on
+    /// after that. It asks itself whether the module is still on.
     fn start(&self, _app: &App) {}
 
     /// The process is asked to stop: the background work `start` began takes nothing new and

@@ -1,5 +1,5 @@
-//! Signing in and out, the first-run setup, registration and confirming an address, and the
-//! caller's API tokens.
+//! Signing in and out, the first-run setup, registration and confirming an address, asking for a
+//! new password, and the caller's API tokens.
 
 use axum::extract::{Path, State};
 use axum::http::header::SET_COOKIE;
@@ -12,13 +12,14 @@ use hub_app::client::ClientIp;
 use hub_app::services::orgs::{self, OrgRole, FIRST_ORG};
 use hub_app::services::signup::{self, Registered, Registration};
 use hub_app::services::users::NewUser;
-use hub_app::services::{joining, limits, notifications, projects, users};
+use hub_app::services::{invitations, joining, limits, mail, notifications, projects, storage, users};
 use hub_app::{seed, ApiError, ApiResult, App, AuthUser};
-use hub_core::{ApiToken, Bootstrap, DemoLanguage, Id, Lobby, Role, User};
+use hub_core::{ApiToken, Bootstrap, DemoLanguage, Id, Legal, Lobby, Role, User};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::shared::{Reply, OK};
+use crate::{landing, web_build};
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -27,6 +28,7 @@ pub fn routes() -> Router<App> {
         .route("/register", post(register))
         .route("/confirm-address", post(confirm_address))
         .route("/me/confirm-address", post(request_confirmation))
+        .route("/password-reset", post(request_password_reset))
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/me/tokens", get(list_tokens).post(create_token))
@@ -47,31 +49,44 @@ async fn bootstrap(State(app): State<App>, caller: MaybeUser) -> Reply<Bootstrap
                 .newcomer
                 .as_ref()
                 .map(|newcomer| -> ApiResult<Lobby> {
+                    let can_found = signup::can_found(app, connection, newcomer.id, false)?;
+
                     Ok(Lobby {
                         user: users::get_user(connection, newcomer.id)?,
                         needs_confirmation: signup::needs_confirmation(connection, newcomer.id)?,
                         pending_join: signup::has_pending_join(connection, newcomer.id)?,
-                        can_found: signup::can_found(app, connection, newcomer.id)?,
+                        can_found,
+                        org_quota_bytes: can_found.then(|| storage::default_quota(connection, &app.config)).transpose()?,
                         join_requests: joining::own(connection, newcomer.id)?,
                         declined_requests: joining::declined(connection, newcomer.id)?,
                     })
                 })
                 .transpose()?;
+            let member_founds = signed_in.filter(|user| !user.confined).map(|user| signup::can_found(app, connection, user.id, user.is_operator())).transpose()?.unwrap_or(false);
 
             Ok(Bootstrap {
                 setup_required,
                 setup_token_required: setup_required && app.config.setup_token.is_some(),
+                landing_shown: if setup_required { landing::whatever_registration(&app.config) } else { None },
                 registration_open: limits::registration(connection, &app.config)? && !setup_required,
+                mail_ready: mail::ready(connection)?,
+                legal: Legal {
+                    terms: app.config.legal.terms.is_some(),
+                    privacy: app.config.legal.privacy.is_some(),
+                    contact: app.config.contact.clone(),
+                },
                 csrf: caller.csrf.clone(),
                 users: signed_in.map(|user| users::list_users(connection, user.org)).transpose()?.unwrap_or_default(),
                 former_users: signed_in.map(|user| users::former_members(connection, user.org)).transpose()?.unwrap_or_default(),
                 projects: signed_in.map(|user| projects::list_projects(connection, user)).transpose()?.unwrap_or_default(),
                 modules: signed_in.map(|user| app.module_infos_in(connection, user.org)).transpose()?.unwrap_or_default(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
+                web_build: web_build::served(&app.config.web_dir),
                 unread_notifications: signed_in.map(|user| notifications::unread_count(connection, user)).transpose()?.unwrap_or(0),
                 org: signed_in.map(|user| orgs::organization(connection, user.org)).transpose()?,
-                orgs: signed_in.map(|user| orgs::memberships(connection, user.id)).transpose()?.unwrap_or_default(),
+                orgs: signed_in.map(|user| orgs::memberships(connection, user)).transpose()?.unwrap_or_default(),
                 lobby,
+                new_org_quota_bytes: member_founds.then(|| storage::default_quota(connection, &app.config)).transpose()?,
                 user,
             })
         })
@@ -98,6 +113,13 @@ struct SetupRequest {
     demo_language: Option<String>,
     #[serde(default, rename = "setupToken")]
     setup_token: String,
+    /// The name of the first organization; without it, the one every instance starts with stays.
+    #[serde(default)]
+    organization: Option<String>,
+    /// Whom the instance is for: others too, who may register, or only the people somebody lets in.
+    /// Without it, registration is what the environment says.
+    #[serde(default, rename = "openToOthers")]
+    open_to_others: Option<bool>,
 }
 
 /// The language the example data is written in. A request that does not say gets Polish,
@@ -110,7 +132,9 @@ fn demo_language(code: Option<&str>) -> ApiResult<DemoLanguage> {
 }
 
 /// Creates the first account: the administrator of the instance, and the owner of its first
-/// organization. Works exactly once.
+/// organization, which it may name. It may also say whether the instance is open to others, which
+/// is kept as the registration of Settings → Limits (`limits::answer_registration`). Works exactly
+/// once, and a refusal keeps nothing of the request.
 async fn setup(State(app): State<App>, Json(request): Json<SetupRequest>) -> ApiResult<Response> {
     let language = demo_language(request.demo_language.as_deref())?;
     let (user, session) = app
@@ -123,6 +147,14 @@ async fn setup(State(app): State<App>, Json(request): Json<SetupRequest>) -> Api
                 // Compared by digest, so that the time it takes says nothing about the token.
                 if app.config.setup_token.as_deref().is_some_and(|wanted| auth::digest(wanted) != auth::digest(request.setup_token.trim())) {
                     return Err(ApiError::forbidden("The setup token is not right"));
+                }
+
+                if let Some(name) = &request.organization {
+                    orgs::name_first(tx, name)?;
+                }
+
+                if let Some(open) = request.open_to_others {
+                    limits::answer_registration(tx, &app.config, open)?;
                 }
 
                 let new = NewUser {
@@ -159,6 +191,9 @@ struct RegisterRequest {
     /// The code, or the link, of an organization to ask to join once the account is ready.
     #[serde(default, rename = "joinCode")]
     join_code: String,
+    /// The person accepts the terms of whoever runs the instance; needed while it has any.
+    #[serde(default, rename = "acceptTerms")]
+    accept_terms: bool,
 }
 
 /// Anybody creates an account of their own, in no organization until they found one or are let
@@ -171,6 +206,8 @@ struct RegisterRequest {
 /// With `joinCode`, the request to join that organization goes out by itself once the new account
 /// may ask (`signup::ask_pending`): at once without mail, otherwise when its address is confirmed.
 /// The answer is the same with a code or without, and whatever the code is.
+///
+/// While the instance has terms, nobody registers without `acceptTerms` (`signup::check_terms`).
 async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<RegisterRequest>) -> ApiResult<Response> {
     if !app.read(|connection| limits::registration(connection, &app.config))? {
         return Err(ApiError::new(
@@ -180,6 +217,9 @@ async fn register(State(app): State<App>, client: ClientIp, Json(request): Json<
         ));
     }
 
+    // Before the attempt is counted and before the address is looked at: the refusal takes nothing
+    // from what the caller may still try, and says nothing about who has an account.
+    signup::check_terms(&app, request.accept_terms)?;
     app.signup_limits.count_registration(&client)?;
 
     // An account somebody added or imported without a password keeps its address: it is claimed
@@ -236,6 +276,42 @@ async fn request_confirmation(State(app): State<App>, caller: Account, client: C
 }
 
 #[derive(Deserialize)]
+struct PasswordResetRequest {
+    email: String,
+    /// The language of the mail: "pl", or English.
+    #[serde(default)]
+    language: String,
+}
+
+/// Somebody who forgot their password asks for a way back in, with the address of their account
+/// (`invitations::forgotten_password`). The answer is the same whoever the address belongs to, or
+/// nobody, and it does not wait for the lookup or the mail, so its time tells nothing either. A
+/// session is not asked for, nor in the way when the browser still holds one that has ended.
+///
+/// Without mail nothing could reach the person: refused, and whoever runs the server prints them a
+/// link (`team-hub reset-password`).
+async fn request_password_reset(State(app): State<App>, client: ClientIp, Json(request): Json<PasswordResetRequest>) -> Reply<Value> {
+    if !app.read(mail::ready)? {
+        return Err(ApiError::new(
+            axum::http::StatusCode::CONFLICT,
+            "no_mail",
+            "This instance sends no e-mail; ask whoever runs the server for a link to set a new password",
+        ));
+    }
+
+    let email = users::clean_email(&request.email)?;
+    app.signup_limits.count_password_reset(&client)?;
+
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = invitations::forgotten_password(&app, &email, &request.language) {
+            tracing::warn!("a mail about a new password did not go out: {}", error.for_log());
+        }
+    });
+
+    Ok(OK)
+}
+
+#[derive(Deserialize)]
 struct LoginRequest {
     email: String,
     password: String,
@@ -256,7 +332,7 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> ApiResult<Respons
 }
 
 async fn list_tokens(State(app): State<App>, user: AuthUser) -> Reply<Vec<ApiToken>> {
-    app.run(move |app| app.read(|connection| users::list_tokens(connection, user.id))).await.map(Json)
+    app.run(move |app| app.read(|connection| users::list_tokens(connection, &user))).await.map(Json)
 }
 
 #[derive(Deserialize)]
@@ -265,14 +341,14 @@ struct NameRequest {
 }
 
 async fn create_token(State(app): State<App>, user: AuthUser, Json(request): Json<NameRequest>) -> Reply<Value> {
-    let token = app.run(move |app| app.db.write(|tx| users::create_token(tx, user.id, user.org, &request.name))).await?;
+    let token = app.run(move |app| app.db.write(|tx| users::create_token_let_in(tx, user.id, user.org, &request.name, user.confined))).await?;
 
     Ok(Json(json!({ "token": token })))
 }
 
 /// Revoking a token takes access away, which an organization that is to be deleted allows too (TEAM-63).
 async fn delete_token(State(app): State<App>, EvenFrozen(user): EvenFrozen, Path(id): Path<Id>) -> Reply<Value> {
-    app.run(move |app| app.db.write(|tx| users::delete_token(tx, user.id, id))).await?;
+    app.run(move |app| app.db.write(|tx| users::delete_token(tx, &user, id))).await?;
 
     Ok(OK)
 }

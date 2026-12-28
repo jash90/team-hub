@@ -5,11 +5,14 @@ import type { Invitation } from '../bindings/Invitation.ts';
 import type { PendingInvitation } from '../bindings/PendingInvitation.ts';
 import type { PersonAccess } from '../bindings/PersonAccess.ts';
 import type { User } from '../bindings/User.ts';
-import { Avatar, Button, Dialog, Field, Menu, Picker, SettingsCard, Tag, attempt, toast, useBusy, type MenuItem } from '../components/ui.tsx';
+import { Avatar, Button, ConfirmDialog, Dialog, Field, Menu, Picker, SettingsCard, Tag, attempt, toast, useBusy, type MenuItem } from '../components/ui.tsx';
 import { currentLanguage, formatDate, t, timeAgo } from '../i18n/index.ts';
 import { Link } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
 import { addPersonMode } from '../signup.ts';
+
+/** An invitation with its link, when no letter carried it: the owner gives it to the person themselves. */
+export type Invited = PendingInvitation & { link?: string };
 
 /** What an import puts where Jira does not tell the address. */
 const isPlaceholder = (email: string) => email.endsWith('.invalid');
@@ -19,7 +22,10 @@ export function People() {
   const [adding, setAdding] = useState(false);
   const [inviting, setInviting] = useState<User | null>(null);
   const [resetting, setResetting] = useState<User | null>(null);
-  const access = useRemote(() => api.get<PersonAccess[]>('/api/admin/access'), []);
+  const [handover, setHandover] = useState<Invited | null>(null);
+  const [asking, setAsking] = useState<{ user: User; about: 'deactivate' | 'administrator' } | null>(null);
+  // Again when the instance's administrator suspends or restores somebody here (TEAM-181).
+  const access = useRemote(() => api.get<PersonAccess[]>('/api/admin/access'), [], (event) => event.kind === 'member.suspension');
   // Invitations sent to addresses: what was typed, until the person accepts and joins.
   const pending = useRemote(() => api.get<PendingInvitation[]>('/api/invitations'), []);
   // Whether invitations can go out; the mail settings themselves are the instance's administrator's.
@@ -28,6 +34,15 @@ export function People() {
   // Owners of an organization founded through registration invite everybody, typing no password.
   const invitesOnly = mail.data?.invitesOnly ?? false;
   const operator = me.role === 'admin';
+
+  /** Tells where the invitation went, or shows its link to hand over. Which address has an account is not told. */
+  function invited(invitation: Invited): void {
+    if (invitation.link) {
+      setHandover(invitation);
+    } else {
+      toast(t('Invitation sent to {email}', { email: invitation.email }));
+    }
+  }
 
   async function change(user: User, patch: Record<string, unknown>): Promise<void> {
     await attempt(() => api.patch(`/api/users/${user.id}`, patch));
@@ -63,7 +78,7 @@ export function People() {
     >
       {mail.data && !ready && (
         <div className="note people-note" role="status">
-          <span>{operator ? t('To invite people, first set up sending e-mail.') : t('To invite people, the administrator of this instance first sets up sending e-mail.')}</span>
+          <span>{t('This instance sends no e-mail. When you invite somebody new, you get a link and hand it over yourself. People on this list are invited, and get links to set a password, once e-mail is set up.')}</span>
           {operator && <Link href="/settings/mail">{t('Set up e-mail')}</Link>}
         </div>
       )}
@@ -75,13 +90,15 @@ export function People() {
             // An account that administers the instance is invited by its administrator alone.
             // Switching somebody off or removing them is this organization's, whoever they are.
             const instances = user.role === 'admin' && !operator;
-            const invitable = own !== undefined && user.id !== me.id && !instances && !(user.active && own.hasPassword);
+            // Nobody here lets a suspended person back in: the instance's administrator restores them.
+            const suspended = own?.suspended ?? false;
+            const invitable = own !== undefined && user.id !== me.id && !instances && !suspended && !(user.active && own.hasPassword);
             // Somebody who signs in now gets a link to set a new password, in their own mailbox.
-            const resettable = own !== undefined && user.id !== me.id && user.active && own.hasPassword;
+            const resettable = own !== undefined && user.id !== me.id && !suspended && user.active && own.hasPassword;
             const pending = invitation?.kind === 'password' ? null : invitation;
 
             return (
-              <tr key={user.id} className={user.active || invitation ? undefined : 'row-muted'}>
+              <tr key={user.id} className={user.active || invitation || suspended ? undefined : 'row-muted'}>
                 <td>
                   <span className="with-avatar">
                     <Avatar user={user} size={26} />
@@ -110,7 +127,7 @@ export function People() {
                   )}
                 </td>
                 <td>
-                  {user.active ? <Tag tone="green">{t('active')}</Tag> : !invitation && <Tag>{t('deactivated')}</Tag>}
+                  {suspended ? <SuspendedTag /> : user.active ? <Tag tone="green">{t('active')}</Tag> : !invitation && <Tag>{t('deactivated')}</Tag>}
                   {invitation && <InvitationTag invitation={invitation} />}
                 </td>
                 <td className="cell-actions">
@@ -127,12 +144,12 @@ export function People() {
                         ? [{ label: invitation ? t('Send password link again') : t('Send password link'), disabled: !ready, onSelect: () => setResetting(user) }]
                         : []),
                       ...(invitation ? [{ label: t('Withdraw'), onSelect: () => void withdraw(user) }] : []),
-                      ...(user.id !== me.id && !pending ? [{ label: user.active ? t('Deactivate') : t('Reactivate'), onSelect: () => void change(user, { active: !user.active }) }] : []),
-                      ...(operator && user.id !== me.id
+                      ...(user.id !== me.id && !pending && !suspended ? [{ label: user.active ? t('Deactivate') : t('Reactivate'), onSelect: () => (user.active ? setAsking({ user, about: 'deactivate' }) : void change(user, { active: true })) }] : []),
+                      ...(operator && user.id !== me.id && !suspended
                         ? [
                             {
                               label: user.role === 'admin' ? t('Remove instance administrator') : t('Make instance administrator'),
-                              onSelect: () => void change(user, { role: user.role === 'admin' ? 'member' : 'admin' }),
+                              onSelect: () => (user.role === 'admin' ? void change(user, { role: 'member' }) : setAsking({ user, about: 'administrator' })),
                             },
                           ]
                         : []),
@@ -146,12 +163,41 @@ export function People() {
           })}
         </tbody>
       </table>
-      {pending.data && pending.data.length > 0 && <PendingInvitations invitations={pending.data} mailReady={ready} onChanged={pending.reload} />}
+      {pending.data && pending.data.length > 0 && (
+        <PendingInvitations
+          invitations={pending.data}
+          lead={t('They join once they accept. Until then you see what you typed.')}
+          role={(invitation) => (invitation.orgRole === 'owner' ? t('Owner') : t('Member'))}
+          again={async ({ name, email, orgRole }) => invited(await api.post<Invited>('/api/invitations', { name, email, orgRole, language: currentLanguage() }))}
+          onChanged={pending.reload}
+        />
+      )}
+      {asking?.about === 'deactivate' && (
+        <ConfirmDialog
+          title={t('Deactivate {name}?', { name: asking.user.name })}
+          body={t('They can no longer open this organization, until you reactivate them. Their issues and comments stay.')}
+          confirm={t('Deactivate')}
+          danger
+          onConfirm={() => change(asking.user, { active: false })}
+          onClose={() => setAsking(null)}
+        />
+      )}
+      {asking?.about === 'administrator' && (
+        <ConfirmDialog
+          title={t('Make {name} an instance administrator?', { name: asking.user.name })}
+          body={t('They will run the whole instance: every organization, its limits and its e-mail.')}
+          confirm={t('Make instance administrator')}
+          danger
+          onConfirm={() => change(asking.user, { role: 'admin' })}
+          onClose={() => setAsking(null)}
+        />
+      )}
       {adding && (
         <AddPersonDialog
           mailReady={ready}
           invitesOnly={invitesOnly}
           onClose={() => setAdding(false)}
+          onInvited={invited}
           onAdded={() => {
             access.reload();
             pending.reload();
@@ -167,7 +213,30 @@ export function People() {
         />
       )}
       {resetting && <PasswordLinkDialog user={resetting} onClose={() => setResetting(null)} onSent={access.reload} />}
+      {handover && <HandoverDialog invitation={handover} onClose={() => setHandover(null)} />}
     </SettingsCard>
+  );
+}
+
+/** The link of an invitation no letter carried, for the owner to give the person themselves. */
+export function HandoverDialog({ invitation, onClose }: { invitation: Invited; onClose: () => void }) {
+  return (
+    <Dialog title={t('Invitation link')} onClose={onClose} footer={<Button onClick={onClose}>{t('Close')}</Button>}>
+      <div className="form">
+        <p>{t('No e-mail goes out, so give {email} this link yourself. Through it they join with the account they have, or set a password for a new one; it works once, for 7 days, and only while you own this organization.', { email: invitation.email })}</p>
+        <input className="input" readOnly aria-label={t('Invitation link')} value={invitation.link} onFocus={(event) => event.target.select()} />
+      </div>
+    </Dialog>
+  );
+}
+
+/** Somebody whose account the instance's administrator suspended (TEAM-181); why is not told here. */
+export function SuspendedTag() {
+  return (
+    <span className="people-invitation">
+      <Tag tone="red">{t('account suspended')}</Tag>
+      <span className="muted">{t('by the administrator of this instance')}</span>
+    </span>
   );
 }
 
@@ -280,24 +349,29 @@ function PasswordLinkDialog({ user, onClose, onSent }: { user: User; onClose: ()
  * Invitations to addresses that have not been accepted. They show what the owner typed: whether
  * the address already has an account, here or in another organization, is not this page's to know.
  */
-function PendingInvitations({ invitations, mailReady, onChanged }: { invitations: PendingInvitation[]; mailReady: boolean; onChanged: () => void }) {
-  async function again(invitation: PendingInvitation): Promise<void> {
-    await attempt(
-      () => api.post('/api/invitations', { name: invitation.name, email: invitation.email, orgRole: invitation.orgRole, language: currentLanguage() }),
-      t('Invitation sent to {email}', { email: invitation.email }),
-    );
-    onChanged();
-  }
-
-  async function withdraw(invitation: PendingInvitation): Promise<void> {
-    await attempt(() => api.del(`/api/invitations/pending/${encodeURIComponent(invitation.email)}`));
+export function PendingInvitations({
+  invitations,
+  lead,
+  role,
+  again,
+  onChanged,
+}: {
+  invitations: PendingInvitation[];
+  lead: string;
+  role: (invitation: PendingInvitation) => string;
+  /** Sends the invitation again. */
+  again: (invitation: PendingInvitation) => Promise<void>;
+  onChanged: () => void;
+}) {
+  async function change(work: () => Promise<unknown>): Promise<void> {
+    await attempt(work);
     onChanged();
   }
 
   return (
     <>
       <h3 className="people-subtitle">{t('Invited')}</h3>
-      <p className="muted">{t('They join once they accept. Until then you see what you typed.')}</p>
+      <p className="muted">{lead}</p>
       <table className="table table-plain people-table">
         <tbody>
           {invitations.map((invitation) => {
@@ -310,7 +384,7 @@ function PendingInvitations({ invitations, mailReady, onChanged }: { invitations
                   <br />
                   <span className="muted">{invitation.email}</span>
                 </td>
-                <td>{invitation.orgRole === 'owner' ? t('Owner') : t('Member')}</td>
+                <td>{role(invitation)}</td>
                 <td>
                   <span className="people-invitation">
                     <Tag tone={over ? 'amber' : 'blue'}>{over ? t('invitation expired') : t('invited')}</Tag>
@@ -321,10 +395,10 @@ function PendingInvitations({ invitations, mailReady, onChanged }: { invitations
                   </span>
                 </td>
                 <td className="cell-actions">
-                  <Button size="sm" disabled={!mailReady} onClick={() => void again(invitation)}>
+                  <Button size="sm" onClick={() => void change(() => again(invitation))}>
                     {t('Invite again')}
                   </Button>
-                  <Button size="sm" onClick={() => void withdraw(invitation)}>
+                  <Button size="sm" onClick={() => void change(() => api.del(`/api/invitations/pending/${encodeURIComponent(invitation.email)}`))}>
                     {t('Withdraw')}
                   </Button>
                 </td>
@@ -337,55 +411,53 @@ function PendingInvitations({ invitations, mailReady, onChanged }: { invitations
   );
 }
 
-function AddPersonDialog({ mailReady, invitesOnly, onClose, onAdded }: { mailReady: boolean; invitesOnly: boolean; onClose: () => void; onAdded: () => void }) {
+function AddPersonDialog({
+  mailReady,
+  invitesOnly,
+  onClose,
+  onInvited,
+  onAdded,
+}: {
+  mailReady: boolean;
+  invitesOnly: boolean;
+  onClose: () => void;
+  onInvited: (invitation: Invited) => void;
+  onAdded: () => void;
+}) {
   const { refresh } = useSession();
   const [form, setForm] = useState({ name: '', email: '', password: '', orgRole: 'member' });
-  // The link of an invitation no letter carried, for the owner to give the person themselves.
-  const [handover, setHandover] = useState<string | null>(null);
   const [busy, run] = useBusy();
-  const { invites, passwordField } = addPersonMode(mailReady, invitesOnly, form.password);
+  const { invites, passwordField } = addPersonMode(invitesOnly, form.password);
 
   function submit(event: FormEvent): void {
     event.preventDefault();
     void run(async () => {
-      let link: string | undefined;
+      let invitation: Invited | undefined;
       try {
         if (invites) {
           // Whether the address has an account already, here or elsewhere, the answer is the
           // same: the person joins once they accept.
-          await api.post<PendingInvitation>('/api/invitations', { name: form.name, email: form.email, orgRole: form.orgRole, language: currentLanguage() });
-          toast(t('Invitation sent to {email}', { email: form.email }));
+          invitation = await api.post<Invited>('/api/invitations', { name: form.name, email: form.email, orgRole: form.orgRole, language: currentLanguage() });
         } else {
           // An address that has an account already becomes an invitation, and the password typed
           // here is not used: the account keeps its own.
-          // Without e-mail, an account that is still blank comes with the link of its invitation.
-          const added = await api.post<User | (PendingInvitation & { link?: string })>('/api/users', {
-            ...form,
-            password: form.password || null,
-            language: currentLanguage(),
-          });
-          toast('id' in added ? t('Account created') : t('{email} is invited and joins once they accept', { email: form.email }));
-          link = 'link' in added ? added.link : undefined;
+          const added = await api.post<User | Invited>('/api/users', { ...form, language: currentLanguage() });
+
+          if ('link' in added) {
+            invitation = added;
+          } else {
+            toast('id' in added ? t('Account created') : t('{email} is invited and joins once they accept', { email: form.email }));
+          }
         }
       } finally {
         await refresh();
         onAdded();
       }
-      if (link) {
-        setHandover(link);
-      } else {
-        onClose();
+      onClose();
+      if (invitation) {
+        onInvited(invitation);
       }
     });
-  }
-
-  if (handover) {
-    return (
-      <Dialog title={t('Add person')} onClose={onClose} footer={<Button onClick={onClose}>{t('Close')}</Button>}>
-        <p>{t('No e-mail goes out, so give {email} this link yourself. Through it they set a password and join; it works once, for 7 days.', { email: form.email })}</p>
-        <input className="input" readOnly aria-label={t('Invitation link')} value={handover} onFocus={(event) => event.target.select()} />
-      </Dialog>
-    );
   }
 
   return (
@@ -396,7 +468,7 @@ function AddPersonDialog({ mailReady, invitesOnly, onClose, onAdded }: { mailRea
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
           <Button variant="primary" type="submit" form="add-person" disabled={busy}>
-            {invites ? t('Send invitation') : t('Create account')}
+            {!invites ? t('Create account') : mailReady ? t('Send invitation') : t('Get an invitation link')}
           </Button>
         </>
       }
@@ -413,9 +485,13 @@ function AddPersonDialog({ mailReady, invitesOnly, onClose, onAdded }: { mailRea
         ) : (
           <Field
             label={t('Initial password')}
-            hint={passwordField === 'optional' ? t('Leave blank to send an invitation instead; they join once they accept it.') : t('Give it to them directly; they can change it in their profile.')}
+            hint={
+              mailReady
+                ? t('Leave blank to send an invitation instead; they join once they accept it.')
+                : t('Leave blank to get an invitation link, which you hand over yourself. Or type a password and give it to them directly; they can change it in their profile.')
+            }
           >
-            <input className="input" required={passwordField === 'required'} minLength={8} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} />
+            <input className="input" minLength={8} value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} />
           </Field>
         )}
         <Field label={t('Role')}>

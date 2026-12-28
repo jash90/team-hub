@@ -84,11 +84,11 @@ function Tool({ tool }: { tool: AgentToolInfo }) {
   const fields = argumentsOf(tool.inputSchema);
 
   return (
-    <article className="agents-tool">
-      <header>
-        <code className="agents-tool-name">{tool.name}</code>
+    <details className="agents-tool">
+      <summary>
+        <code className="agents-tool-name">{tool.name}</code>{' '}
         {tool.readOnly ? <Tag title={t('Calling it changes nothing')}>{t('read-only')}</Tag> : <Tag tone="amber" title={t('Calling it changes data, as the person whose token the agent uses')}>{t('writes')}</Tag>}
-      </header>
+      </summary>
       <p>{tool.description}</p>
       {fields.length === 0 ? (
         <p className="muted">{t('Takes no arguments.')}</p>
@@ -115,7 +115,7 @@ function Tool({ tool }: { tool: AgentToolInfo }) {
           </tbody>
         </table>
       )}
-    </article>
+    </details>
   );
 }
 
@@ -314,7 +314,7 @@ function ServerSettings() {
               provider={active.id}
               models={onlyAllowed(offered.models, allowedModels(data, active.id))}
               value={active.defaultModel}
-              onChange={(defaultModel) => defaultModel !== null && void saveProvider({ defaultModel })}
+              onChange={(defaultModel) => defaultModel !== null && void saveProvider({ defaultModel }, t('Saved'))}
               onRefresh={offered.refresh}
               refreshing={offered.refreshing}
               refreshNote={offered.note}
@@ -334,7 +334,7 @@ function ServerSettings() {
                   type="checkbox"
                   checked={data.serverKinds.includes(kind)}
                   disabled={busy}
-                  onChange={(event) => void save({ serverKinds: SERVER_KINDS.filter((other) => (other === kind ? event.target.checked : data.serverKinds.includes(other))) })}
+                  onChange={(event) => void save({ serverKinds: SERVER_KINDS.filter((other) => (other === kind ? event.target.checked : data.serverKinds.includes(other))) }, t('Saved'))}
                 />
                 <span>{kindLabel(kind)}</span>
               </label>
@@ -500,7 +500,8 @@ function RunnersCard() {
   return (
     <SettingsCard
       title={t('Runners')}
-      lead={t('Work in a repository (implementing an issue, reviewing a pull request) is carried out by a runner on someone’s machine: the TeamHub desktop app, or a coding agent connected as above, which finds its work with the list_my_runs tool. A runner signs in with your API token and takes the runs you delegate, or anyone’s that are marked as shared.')}
+      lead={t('Work in a repository (implementing an issue, reviewing a pull request) is carried out by a runner: the TeamHub desktop app, a container, or a coding agent connected as above, which finds its work with the list_my_runs tool.')}
+      action={<Link href="/runners">{t('How to connect a runner')}</Link>}
     >
       {runners.error && <ErrorNote message={runners.error} />}
       {runners.data?.length === 0 && <p className="muted">{t('No runner has connected yet.')}</p>}
@@ -635,9 +636,10 @@ export function ProjectTrust({ project }: { project: Project }) {
                 type="checkbox"
                 checked={kinds.includes(kind)}
                 onChange={(event) =>
-                  void attempt(() => api.put<AgentTrust>(`${BASE}/projects/${project.key}/trust`, { kinds: TRUSTABLE.filter((other) => (other === kind ? event.target.checked : kinds.includes(other))) })).then(
-                    (saved) => saved && trust.set(saved),
-                  )
+                  void attempt(
+                    () => api.put<AgentTrust>(`${BASE}/projects/${project.key}/trust`, { kinds: TRUSTABLE.filter((other) => (other === kind ? event.target.checked : kinds.includes(other))) }),
+                    t('Saved'),
+                  ).then((saved) => saved && trust.set(saved))
                 }
               />
               <span>{proposalLabel(kind)}</span>

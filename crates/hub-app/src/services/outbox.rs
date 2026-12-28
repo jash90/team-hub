@@ -1,7 +1,8 @@
 //! Mail about issues (TEAM-69): what each person wants mailed, the queue, and the sender that
-//! works through it at the pace Resend allows. A queued mail keeps the news, not words: it is
+//! works through it at the pace the operator set. A queued mail keeps the news, not words: it is
 //! written when it goes out, in the language the person has then, and only if they still want
-//! it and may still read the issue.
+//! it and may still read the issue. Mail about who is let into an organization and about a suspension
+//! goes through the same queue, and only while what it tells still holds.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -18,7 +19,7 @@ use crate::app::{App, Tx};
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::mail::{self, escape, Message, Refusal};
-use crate::services::orgs;
+use crate::services::{accounts, invitations, messages, orgs};
 
 /// The kinds of news that are mailed. `watching` (comments and status changes of issues one
 /// watches, and the status of issues one reported) waits a few minutes, so that the changes
@@ -35,6 +36,11 @@ pub const JOIN_ANSWER: &str = "join_answer";
 /// organization, so nobody chooses it off or into the daily summary, and it carries no unsubscribe
 /// link.
 pub const MEMBER_JOINED: &str = "member_joined";
+/// Mail with the reason of a suspension (TEAM-199): to the person of a suspended account, who cannot
+/// sign in to read it, and to each active owner of a suspended organization. It tells of a decision
+/// about them, so nobody chooses it off, and it carries no unsubscribe link.
+pub const ACCOUNT_SUSPENDED: &str = "account_suspended";
+pub const ORG_SUSPENDED: &str = "org_suspended";
 const GROUPED: &str = "watching";
 const GROUP_MINUTES: i64 = 5;
 /// The first organization of the person `p.user_id`, as `orgs::home_org` picks it.
@@ -48,7 +54,8 @@ const DIGEST: &str = "digest";
 /// After this many failed tries a mail is given up. Each try uses the row's own idempotency
 /// key, which Resend honours for a day: a try whose answer was lost is not sent again by the
 /// next one. Only a mail held back more than a day after such a try (a long pause of the whole
-/// queue, or a server down that long) could go twice.
+/// queue, or a server down that long) could go twice. An SMTP server keeps no such key: there each
+/// try whose answer was lost may bring the mail once more, under the same Message-ID.
 const MAX_ATTEMPTS: i64 = 8;
 const BACKOFF_MINUTES: [i64; 7] = [1, 5, 15, 60, 180, 360, 720];
 /// How long the sender rests with nothing to send, and after sending is found not set up or
@@ -118,7 +125,7 @@ fn receives(connection: &Connection, user_id: Id) -> ApiResult<bool> {
 }
 
 /// Queues a mail about `issue_id` for `user_id`, in the transaction that made the news: a
-/// Resend that is down cannot hold up the change. Nothing is queued while sending is not set
+/// mail server that is down cannot hold up the change. Nothing is queued while sending is not set
 /// up, for news the person made themselves (the agent's excepted: a runner carries the
 /// requester's own token), or for news they do not want mailed at once.
 pub fn queue(tx: &Tx, user_id: Id, kind: &str, issue_id: Id, news: News) -> ApiResult<()> {
@@ -174,6 +181,23 @@ pub fn queue_about_arrival(tx: &Tx, owner: Id, org_id: Id, member_id: Id, role: 
     tx.execute(
         "INSERT INTO mail_outbox (user_id, org_id, kind, topic, actor_id, created_at, next_attempt_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
         (owner, org_id, MEMBER_JOINED, role, member_id, &tx.now),
+    )?;
+
+    Ok(())
+}
+
+/// Queues a mail for `user_id` about the suspension made in this transaction: of their account
+/// (`ACCOUNT_SUSPENDED`), or of `org_id`, which they own (`ORG_SUSPENDED`). Nothing is queued while
+/// sending is not set up. The reason is not kept here: `about_suspension` reads it when the mail goes
+/// out, and knows the suspension by its time, which is the time of the row.
+pub fn queue_about_suspension(tx: &Tx, user_id: Id, org_id: Id, kind: &str) -> ApiResult<()> {
+    if !mail::ready(tx)? {
+        return Ok(());
+    }
+
+    tx.execute(
+        "INSERT INTO mail_outbox (user_id, org_id, kind, created_at, next_attempt_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+        (user_id, org_id, kind, &tx.now),
     )?;
 
     Ok(())
@@ -297,8 +321,8 @@ pub fn language_of(app: &App, user_id: Id) -> ApiResult<String> {
 struct Queued {
     id: Id,
     user_id: Id,
-    /// None for news about a request to join, which `request_id` names instead, and for news of
-    /// somebody who joined, which `org_id` names.
+    /// None for news about a request to join, which `request_id` names instead, for news of somebody
+    /// who joined or of a suspension, which `org_id` names, and for an administrator's message, `message_id`.
     issue_id: Option<Id>,
     kind: String,
     topic: String,
@@ -308,6 +332,12 @@ struct Queued {
     attempts: i64,
     request_id: Option<Id>,
     org_id: Option<Id>,
+    message_id: Option<Id>,
+}
+
+/// The idempotency key of the queue's row `id`, made at `created_at`.
+pub(crate) fn key(id: Id, created_at: &str) -> String {
+    format!("team-hub-mail-{id}-{created_at}")
 }
 
 fn queued_row(row: &rusqlite::Row) -> rusqlite::Result<Queued> {
@@ -323,6 +353,7 @@ fn queued_row(row: &rusqlite::Row) -> rusqlite::Result<Queued> {
         attempts: row.get(8)?,
         request_id: row.get(9)?,
         org_id: row.get(10)?,
+        message_id: row.get(11)?,
     })
 }
 
@@ -344,7 +375,8 @@ impl Postman {
         Self { app: app.clone(), clock: Box::new(clock), pruned: std::cell::Cell::new(None) }
     }
 
-    /// Forgets mail sent or given up a month ago, at most once an hour.
+    /// Forgets mail sent or given up a month ago, at most once an hour, and an administrator's message with
+    /// the last of its mail.
     fn prune(&self, now: DateTime<Utc>) -> ApiResult<()> {
         if self.pruned.get().is_some_and(|last| now - last < chrono::Duration::hours(1)) {
             return Ok(());
@@ -352,16 +384,21 @@ impl Postman {
 
         self.pruned.set(Some(now));
         self.app.db.write(|connection| {
-            connection
-                .execute("DELETE FROM mail_outbox WHERE coalesce(sent_at, given_up_at) < ?1", [iso(now - chrono::Duration::days(KEPT_DAYS))])?;
+            let before = iso(now - chrono::Duration::days(KEPT_DAYS));
+            connection.execute("DELETE FROM mail_outbox WHERE coalesce(sent_at, given_up_at) < ?1", [&before])?;
+            connection.execute(
+                "DELETE FROM instance_message WHERE created_at < ?1 AND NOT EXISTS (SELECT 1 FROM mail_outbox r WHERE r.message_id = instance_message.id)",
+                [&before],
+            )?;
 
             Ok(())
         })
     }
 
     /// Sends what is due, at most one second's worth, and says how long to wait before the
-    /// next round. Resend asking to slow down, or sending not being set up, pauses the whole
-    /// queue without counting a try against any mail.
+    /// next round. Resend asking to slow down, an SMTP server that takes no mail at all, or sending
+    /// not being set up pauses the whole queue without counting a try against any mail. The mail of an
+    /// administrator's message goes after all other: there may be thousands of them.
     pub fn round(&self) -> ApiResult<Duration> {
         if let Some(pause) = self.digests((self.clock)())? {
             return Ok(pause);
@@ -371,9 +408,9 @@ impl Postman {
         let due = self.app.read(|connection| {
             query_all(
                 connection,
-                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id, org_id FROM mail_outbox
+                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id, org_id, message_id FROM mail_outbox
                  WHERE sent_at IS NULL AND given_up_at IS NULL AND next_attempt_at <= ?1 AND (batch_id IS NULL OR batch_id = id)
-                 ORDER BY id LIMIT ?2",
+                 ORDER BY message_id IS NOT NULL, id LIMIT ?2",
                 (&now, crate::services::limits::value(connection, &self.app.config, crate::services::limits::Knob::MailPerSecond)?.max(1)),
                 queued_row,
             )
@@ -394,7 +431,10 @@ impl Postman {
 
             let batch = self.batch(&queued, &now)?;
             handled.extend(batch.iter().map(|member| member.id));
-            let letter = self.app.read(|connection| letter(&self.app, connection, &batch))?;
+            let letter = match queued.message_id {
+                Some(_) => messages::letter(&self.app, queued.id)?,
+                None => self.app.read(|connection| letter(&self.app, connection, &batch))?,
+            };
             let message = match letter {
                 Ok(message) => message,
                 Err(reason) => {
@@ -403,12 +443,18 @@ impl Postman {
                 }
             };
 
-            match mail::deliver(&self.app, &message, &format!("team-hub-mail-{}-{}", queued.id, queued.created_at)) {
+            match mail::deliver(&self.app, &message, &key(queued.id, &queued.created_at)) {
                 Ok(()) => self.finish(queued.id, "sent_at", None, &now)?,
                 // Nothing can go until somebody fixes the settings or the Resend account.
                 Err(Refusal::NotSetUp | Refusal::Account { .. } | Refusal::Broken { .. }) => return Ok(NOT_SET_UP),
-                Err(Refusal::Slow { wait, .. }) => return Ok(wait),
-                Err(Refusal::Failed { said, again }) => self.failed(&queued, &said, again)?,
+                Err(Refusal::Slow { wait, .. } | Refusal::Server { wait, .. }) => return Ok(wait),
+                // Such as a daily limit, which says nothing about the address: a message to everybody may
+                // need days under one, so its mail is tried on, twice a day at the last.
+                Err(Refusal::NotTaken { said, lost: false, .. }) if queued.message_id.is_some() => {
+                    self.failed(&Queued { attempts: queued.attempts.min(MAX_ATTEMPTS - 2), ..queued }, &said, true)?
+                }
+                Err(Refusal::NotTaken { said, .. }) => self.failed(&queued, &said, true)?,
+                Err(Refusal::Failed { said, again, .. }) => self.failed(&queued, &said, again)?,
             }
         }
 
@@ -432,7 +478,7 @@ impl Postman {
 
             query_all(
                 connection,
-                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id, org_id FROM mail_outbox
+                "SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, request_id, org_id, message_id FROM mail_outbox
                  WHERE batch_id = ?1 OR id = ?1 ORDER BY id",
                 [head.id],
                 queued_row,
@@ -478,7 +524,7 @@ impl Postman {
 
     /// Sends the daily summaries that are due: once the day's summary time has passed, to each
     /// person who chose one for some kind of news and has not had today's yet. A summary with
-    /// nothing in it is not sent. Resend asking to slow down pauses the queue, as for any mail.
+    /// nothing in it is not sent. What pauses the queue for any mail pauses it here too.
     fn digests(&self, now: DateTime<Utc>) -> ApiResult<Option<Duration>> {
         let at = chrono::NaiveTime::from_hms_opt(DIGEST_TIME.0, DIGEST_TIME.1, 0).expect("a time of day");
         // The time of day is that of the person's first organization, in its time zone (TEAM-55).
@@ -551,10 +597,11 @@ impl Postman {
             match mail::deliver(&self.app, &message, &format!("team-hub-digest-{user_id}-{}", iso(mark))) {
                 Ok(()) => record("sent_at", None)?,
                 Err(Refusal::NotSetUp | Refusal::Account { .. } | Refusal::Broken { .. }) => return Ok(Some(NOT_SET_UP)),
-                Err(Refusal::Slow { wait, .. }) => return Ok(Some(wait)),
-                // Refused for good: today's is given up; tomorrow's is another mail.
-                Err(Refusal::Failed { said, again: false }) => record("sent_at", Some(&said))?,
-                Err(Refusal::Failed { said, again: true }) => record("tried_at", Some(&said))?,
+                Err(Refusal::Slow { wait, .. } | Refusal::Server { wait, .. }) => return Ok(Some(wait)),
+                // Refused for good: today's is given up; tomorrow's is another mail. So is one that may
+                // have arrived: nothing counts the tries of a summary, and each could bring it again.
+                Err(Refusal::Failed { said, again: false, .. } | Refusal::NotTaken { said, lost: true, .. }) => record("sent_at", Some(&said))?,
+                Err(Refusal::Failed { said, again: true, .. } | Refusal::NotTaken { said, lost: false, .. }) => record("tried_at", Some(&said))?,
             }
         }
 
@@ -581,7 +628,9 @@ impl Postman {
 /// The mail for a queued row and those grouped with it, or why it is no longer to be sent.
 fn letter(app: &App, connection: &Connection, batch: &[Queued]) -> ApiResult<Result<Message, &'static str>> {
     let queued = &batch[0];
-    if !receives(connection, queued.user_id)? {
+    let suspension = matches!(queued.kind.as_str(), ACCOUNT_SUSPENDED | ORG_SUSPENDED);
+
+    if !suspension && !receives(connection, queued.user_id)? {
         return Ok(Err("The person no longer has an account that signs in"));
     }
 
@@ -589,6 +638,10 @@ fn letter(app: &App, connection: &Connection, batch: &[Queued]) -> ApiResult<Res
 
     if mail::suppressed(connection, &email)? {
         return Ok(Err("Mail to this address bounced or was reported as spam"));
+    }
+
+    if suspension {
+        return about_suspension(app, connection, queued, email);
     }
 
     if let Some(request_id) = queued.request_id {
@@ -787,6 +840,47 @@ fn about_arrival(app: &App, connection: &Connection, queued: &Queued, org_id: Id
         ),
         headers: Vec::new(),
     }))
+}
+
+/// The mail about a suspension, or why it is no longer to be sent: it goes only while the suspension
+/// it was queued for lasts, and an organization's only to somebody who still owns it.
+fn about_suspension(app: &App, connection: &Connection, queued: &Queued, email: String) -> ApiResult<Result<Message, &'static str>> {
+    if invitations::unreachable(&email) {
+        return Ok(Err("No message can reach that address"));
+    }
+
+    let row = |row: &rusqlite::Row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?.unwrap_or_default(), row.get::<_, String>(2)?));
+    let owned = queued.org_id.filter(|_| queued.kind == ORG_SUSPENDED);
+    let found = match owned {
+        Some(org_id) => query_one(
+            connection,
+            "SELECT o.name, o.suspension_reason, u.language FROM org_member m
+             JOIN organization o ON o.id = m.org_id JOIN user u ON u.id = m.user_id
+             WHERE m.user_id = ?1 AND m.org_id = ?2 AND m.role = 'owner' AND m.active = 1 AND o.suspended_at = ?3",
+            (queued.user_id, org_id, &queued.created_at),
+            row,
+        )?,
+        None => query_one(
+            connection,
+            "SELECT email, suspension_reason, language FROM user WHERE id = ?1 AND suspended_at = ?2",
+            (queued.user_id, &queued.created_at),
+            row,
+        )?,
+    };
+    let Some((name, reason, language)) = found else {
+        return Ok(Err("The suspension is over, or no longer this person's to hear of"));
+    };
+    let words = Words::of(&language);
+    let since = queued.created_at.get(..16).unwrap_or(&queued.created_at).replace('T', " ");
+    let base = app.config.base_url.trim_end_matches('/');
+    let ((subject, mut lines, button, ending), link) = match owned {
+        Some(org_id) => (words.organization_suspended(&name, &since, &reason), format!("{base}/settings/organization?org={org_id}")),
+        None => (words.account_suspended(&name, &since, &reason), format!("{base}/login")),
+    };
+    let contact = app.config.contact.as_deref();
+    lines.push(words.ask_for_a_review(contact));
+
+    Ok(Ok(invitations::compose(&email, subject, words.hello().to_string(), lines, button, ending.to_string(), &link).answered_by(contact)))
 }
 
 /// What a person heard of since `since`, in the kinds they want in the daily summary, by issue:
@@ -1099,6 +1193,99 @@ impl Words {
                 ],
                 "See the people".to_string(),
             )
+        }
+    }
+
+    fn hello(&self) -> &'static str {
+        if self.polish {
+            "Cześć!"
+        } else {
+            "Hello,"
+        }
+    }
+
+    /// An account was suspended: the subject, the lines, the button and the ending of the mail to its
+    /// address. One the program itself suspended (`accounts::pass_bar_on`) is told so.
+    fn account_suspended(&self, email: &str, since: &str, reason: &str) -> (String, Vec<String>, &'static str, &'static str) {
+        let barred = reason == accounts::BARRED;
+
+        if self.polish {
+            let what = if barred {
+                format!("Program sam, bez udziału człowieka, zawiesił nowe konto z adresem {email}, gdy ktoś zaprosił ten adres do organizacji w TeamHub.")
+            } else {
+                format!("Administrator tego TeamHub zawiesił konto z adresem {email}.")
+            };
+            let reason = if barred { "Konto z tym adresem zostało usunięte, gdy było zawieszone." } else { reason };
+            let means = if barred {
+                "Na to konto nikt się teraz nie zaloguje, a zaproszenia do organizacji nie da się nim przyjąć."
+            } else {
+                "Na to konto nikt się teraz nie zaloguje, a jego tokeny API, połączone aplikacje i runnery nie działają. To, co konto zrobiło w organizacjach, zostaje na miejscu."
+            };
+
+            (
+                "Twoje konto w TeamHub zostało zawieszone".to_string(),
+                vec![format!("{what} Zawieszenie trwa od {since} (UTC), dopóki administrator go nie cofnie."), format!("Powód: {reason}"), means.to_string()],
+                "Przejdź do TeamHub",
+                "Powód wysyłamy tylko na ten adres. Organizacje go nie widzą.",
+            )
+        } else {
+            let what = if barred {
+                format!("The program itself, with no person involved, suspended the new account with the address {email} when somebody invited that address to an organization on TeamHub.")
+            } else {
+                format!("The administrator of this TeamHub suspended the account with the address {email}.")
+            };
+            let reason = if barred { format!("{reason}.") } else { reason.to_string() };
+            let means = if barred {
+                "Nobody can sign in to this account now, and it cannot accept the invitation to the organization."
+            } else {
+                "Nobody can sign in to this account now, and its API tokens, connected apps and runners do not work. What the account did in its organizations stays there."
+            };
+
+            (
+                "Your TeamHub account is suspended".to_string(),
+                vec![format!("{what} The suspension has lasted since {since} (UTC) and lasts until the administrator lifts it."), format!("Reason: {reason}"), means.to_string()],
+                "Go to TeamHub",
+                "The reason is sent to this address alone. Organizations do not see it.",
+            )
+        }
+    }
+
+    /// An organization was suspended: the subject, the lines, the button and the ending of the mail to
+    /// an owner.
+    fn organization_suspended(&self, organization: &str, since: &str, reason: &str) -> (String, Vec<String>, &'static str, &'static str) {
+        if self.polish {
+            (
+                format!("Organizacja „{organization}” w TeamHub została zawieszona"),
+                vec![
+                    format!("Administrator tego TeamHub zawiesił organizację „{organization}”. Zawieszenie trwa od {since} (UTC), dopóki administrator go nie cofnie."),
+                    format!("Powód: {reason}"),
+                    "Jej dane można tylko czytać. Nikt do niej nie dołączy, a agenci, testy, zadania z harmonogramu, importy, synchronizacje i runnery stoją. Właściciele nadal mogą pobrać archiwum jej danych i usunąć organizację.".to_string(),
+                ],
+                "Zobacz organizację",
+                "Tę wiadomość dostają właściciele organizacji. Powód widzi w TeamHub każda osoba z tej organizacji.",
+            )
+        } else {
+            (
+                format!("The organization \u{201c}{organization}\u{201d} on TeamHub is suspended"),
+                vec![
+                    format!("The administrator of this TeamHub suspended the organization \u{201c}{organization}\u{201d}. The suspension has lasted since {since} (UTC) and lasts until the administrator lifts it."),
+                    format!("Reason: {reason}"),
+                    "Its data can only be read. Nobody can join it, and its agents, tests, scheduled tasks, imports, syncs and runners stand still. Its owners can still download an archive of its data and delete the organization.".to_string(),
+                ],
+                "See the organization",
+                "This message goes to the owners of the organization. Everybody in it sees the reason in TeamHub.",
+            )
+        }
+    }
+
+    /// How to have a suspension looked at again. It never says to reply: a reply reaches somebody only
+    /// where the contact is a mailbox (`about_suspension`).
+    fn ask_for_a_review(&self, contact: Option<&str>) -> String {
+        match (self.polish, contact) {
+            (true, Some(contact)) => format!("Żeby zapytać o tę decyzję albo poprosić o jej ponowne sprawdzenie, napisz do administratora: {contact}"),
+            (true, None) => "Żeby zapytać o tę decyzję albo poprosić o jej ponowne sprawdzenie, napisz do administratora tego TeamHub.".to_string(),
+            (false, Some(contact)) => format!("To ask about this decision or to have it looked at again, write to the administrator: {contact}"),
+            (false, None) => "To ask about this decision or to have it looked at again, write to the administrator of this TeamHub.".to_string(),
         }
     }
 

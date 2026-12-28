@@ -36,10 +36,10 @@ use hub_app::db::{placeholders, query_all};
 use hub_app::services::org_deletion;
 use hub_app::services::retention::{self, Removed};
 use hub_app::auth::OAuthOrMember;
-use hub_app::{ApiResult, App, AuthUser, Module, ModuleMeta, Tx};
+use hub_app::{AfterDeletion, ApiResult, App, AuthUser, Module, ModuleMeta, RunRequester, Tx};
 use hub_app::services::exports::{OrgTable, ORG_PROJECTS};
 use hub_core::schedule::{ScheduledTask, TaskKind, TaskStarted};
-use hub_core::{DemoLanguage, Id, IssueRow};
+use hub_core::{DemoLanguage, Id, IssueRow, User};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde::Serialize;
@@ -148,6 +148,18 @@ impl Module for AgentsModule {
         tx.execute("DELETE FROM agent_runner WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;
 
         run_defaults::forget_person(tx, org_id, user_id)
+    }
+
+    /// The runs they asked for that are not over yet: no runner would take one, and nobody is left to
+    /// answer it. A run they took through an MCP client does not name them any more, nor does a proposal
+    /// to change who an issue is assigned to; the name of a runner they had stays on what it did, as
+    /// after they leave.
+    fn account_deleting(&self, tx: &Tx, person: &User) -> ApiResult<Option<AfterDeletion>> {
+        runs::call_off(tx, person.id)?;
+        runs::forget_mcp_name(tx, person)?;
+        proposals::forget_name(tx, person)?;
+
+        Ok(None)
     }
 
     /// The project's default for runs in code goes with it too (TEAM-39).
@@ -261,8 +273,12 @@ impl Module for AgentsModule {
         ]
     }
 
-    fn run_requester(&self, app: &App, caller: &AuthUser, run_id: Id, issue_id: Id) -> Option<ApiResult<Option<Id>>> {
+    fn run_requester(&self, app: &App, caller: &AuthUser, run_id: Id, issue_id: Id) -> Option<ApiResult<Option<RunRequester>>> {
         Some(app.read(|connection| runs::requester(connection, caller, run_id, issue_id)))
+    }
+
+    fn holds_run(&self, app: &App, caller: &AuthUser, run_id: Id, issue_id: Id, repo: &str) -> Option<ApiResult<bool>> {
+        Some(app.read(|connection| runs::holds_for_issue(connection, caller, run_id, issue_id, repo)))
     }
 
     fn runners(&self, connection: &Connection, viewer: &AuthUser, now: chrono::DateTime<chrono::Utc>) -> ApiResult<Vec<hub_core::runners::Runner>> {
@@ -365,7 +381,7 @@ async fn answer(app: &App, user: AuthUser, method: &str, params: &Value) -> Resu
     match method {
         "initialize" => Ok(initialize(params)),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": catalog::listing(app) })),
+        "tools/list" => Ok(json!({ "tools": catalog::listing(app, &user) })),
         "tools/call" => call_tool(app, user, params).await,
         other => Err(RpcError::new(rpc::METHOD_NOT_FOUND, format!("Method not found: {other}"))),
     }
@@ -375,8 +391,8 @@ fn rejected(id: Value, error: &RpcError) -> Response {
     (StatusCode::BAD_REQUEST, Json(rpc::failure(id, error))).into_response()
 }
 
-/// While the organization is to be deleted (TEAM-63) its tools that only read still answer; the
-/// others are refused (`catalog::call`).
+/// While the organization is to be deleted (TEAM-63) or suspended (TEAM-178) its tools that only read
+/// still answer; the others are refused (`catalog::call`).
 async fn mcp(State(app): State<App>, OAuthOrMember(user): OAuthOrMember, headers: HeaderMap, body: Bytes) -> Response {
     let Ok(message) = serde_json::from_slice::<Value>(&body) else {
         return rejected(Value::Null, &RpcError::new(rpc::PARSE_ERROR, "Parse error: the request body is not JSON"));

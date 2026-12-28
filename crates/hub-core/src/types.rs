@@ -91,6 +91,11 @@ pub struct User {
     #[ts(optional)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub former: Option<bool>,
+    /// The account was deleted (TEAM-184): the organization's work goes on naming it, under
+    /// "Deleted account"; absent for everybody else.
+    #[ts(optional)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -404,6 +409,8 @@ pub struct IssuePatch {
     pub estimate_minutes: Option<Option<i64>>,
     pub labels: Option<Vec<String>>,
     pub component_ids: Option<Vec<Id>>,
+    /// What modules keep on the issue, keyed by module id. What a value means is the module's.
+    pub ext: Option<BTreeMap<String, serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
@@ -534,6 +541,25 @@ pub struct ApiToken {
     pub last_used_at: Option<String>,
 }
 
+/// A credential a shared runner of the organization signs in with (TEAM-221, `docs/runners.md`), as
+/// its owners and the instance's administrator see it: never the secret.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct RunnerCredential {
+    pub id: Id,
+    pub name: String,
+    pub hint: String,
+    /// Takes agent runs as well as test jobs, with the model keys of whoever asks for them.
+    pub agent_runs: bool,
+    /// The owner who made it. It works while they own the organization.
+    pub user_id: Id,
+    /// False once whoever made it no longer owns the organization: nothing signs in with it.
+    pub works: bool,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+}
+
 /// How this instance sends e-mail, without the key itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -553,6 +579,82 @@ pub struct MailSettings {
     /// Addresses that get no notification mail, newest first.
     #[serde(default)]
     pub suppressed: Vec<MailSuppression>,
+    /// Why mail stands still, while it does: none once a message got through.
+    #[serde(default)]
+    pub trouble: Option<MailTrouble>,
+    /// What carries the messages; the settings of the other one stay stored.
+    #[serde(default)]
+    pub transport: MailTransport,
+    /// None until a server was entered.
+    #[serde(default)]
+    pub smtp: Option<SmtpSettings>,
+}
+
+/// What carries the messages of this instance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum MailTransport {
+    #[default]
+    Resend,
+    Smtp,
+}
+
+/// The SMTP server messages go through, without its password.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SmtpSettings {
+    pub host: String,
+    pub port: u16,
+    pub security: SmtpSecurity,
+    /// Empty when the server asks for no sign-in.
+    pub username: String,
+    pub password_stored: bool,
+}
+
+/// How the connection to an SMTP server is encrypted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum SmtpSecurity {
+    /// It starts without encryption and must switch it on before anything is sent (port 587).
+    Starttls,
+    /// It is encrypted from the start (port 465).
+    Tls,
+    /// Not at all: only for a server that asks for no sign-in.
+    None,
+}
+
+/// Why the messages of this instance do not go out, whoever they are to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MailTrouble {
+    pub cause: MailTroubleCause,
+    /// What Resend or the SMTP server answered to the last message, or why it could not be asked.
+    /// It names no recipient and quotes no message.
+    pub said: String,
+    /// When the first message since the last one that got through was refused.
+    pub since: String,
+}
+
+/// What stands in the way of every message, as far as it tells what to do about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum MailTroubleCause {
+    /// Resend refuses the key, or the SMTP server the user name and the password; or the stored key
+    /// or password cannot be read here.
+    Key,
+    /// Resend or the SMTP server does not take the sender: its domain is not verified there, the
+    /// user may not send as it, or it is not written as an address.
+    Sender,
+    /// Resend or the SMTP server could not be reached.
+    Connection,
+    /// The SMTP server offers no encryption, or has a certificate that nobody known vouches for.
+    Encryption,
+    Other,
 }
 
 /// An address that gets no notification mail: a mail to it bounced for good, or was reported
@@ -588,6 +690,10 @@ pub struct PersonAccess {
     pub user_id: Id,
     pub has_password: bool,
     pub invitation: Option<Invitation>,
+    /// The instance's administrator suspended the account (TEAM-181): nobody signs in to it, and only
+    /// the administrator lifts it. Never why. Absent from the answer of an older server.
+    #[serde(default)]
+    pub suspended: bool,
 }
 
 /// What somebody who opened an invitation sees before answering it.
@@ -609,6 +715,17 @@ pub struct InvitationOffer {
     /// Whoever opened the link is signed in to the invited account, and accepts with that session.
     #[serde(default)]
     pub yours: bool,
+    /// No letter carried the link: the owner handed it over, and may be the one reading it. So
+    /// `needs_password` says nothing of whether the address has an account, and `name` is what the
+    /// owner typed: the person signs in to the account they have, or sets the password of a new one.
+    /// Never when `yours`. Absent from the answer of an older server.
+    #[serde(default)]
+    pub handed_over: bool,
+    /// Answering takes accepting the terms, on an instance that has any: it gives somebody an
+    /// account, or the password of one on which somebody else may have accepted them. Absent from the
+    /// answer of an older server.
+    #[serde(default)]
+    pub asks_terms: bool,
 }
 
 fn yes() -> bool {
@@ -626,8 +743,20 @@ pub struct PendingInvitation {
     /// The name the owner typed.
     pub name: String,
     pub org_role: OrgRole,
+    /// The projects of the organization they get a role in as well (TEAM-131).
+    pub projects: Vec<InvitedProject>,
     pub sent_at: String,
     pub expires_at: String,
+}
+
+/// A project an invitation gives a role in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InvitedProject {
+    pub id: Id,
+    pub key: String,
+    pub role: ProjectRole,
 }
 
 /// An invitation into an organization that a signed-in person has and has not answered yet.
@@ -679,6 +808,23 @@ pub struct Organization {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub deletion: Option<OrgDeletion>,
+    /// Set while the instance's administrator has the organization suspended (TEAM-178): its data
+    /// can then only be read, as while it is to be deleted, and only the administrator lifts it.
+    /// Both may hold at once. Absent otherwise, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub suspension: Option<OrgSuspension>,
+}
+
+/// The suspension of an organization by the instance's administrator (TEAM-178). It names no
+/// account: the organization's people read it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OrgSuspension {
+    pub suspended_at: String,
+    /// Why, in the administrator's words, which the organization's people see.
+    pub reason: String,
 }
 
 /// An owner's request to delete an organization with everything in it (TEAM-63). Until
@@ -709,6 +855,10 @@ pub struct MyOrganization {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub delete_after: Option<String>,
+    /// Whether the instance's administrator has the organization suspended (TEAM-178). False from an
+    /// older server.
+    #[serde(default)]
+    pub suspended: bool,
 }
 
 /// What an organization's files take on the server (attachments, test run files) against what
@@ -731,9 +881,31 @@ pub struct OrgStorage {
     pub delete_after: Option<String>,
 }
 
+/// A copy of the database the server has in its data directory: when it was made, and its size.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DatabaseCopy {
+    pub made_at: String,
+    pub bytes: i64,
+}
+
+/// The copies of the database in the server's data directory, whatever they were made for (every
+/// day, before an update changed the database, by hand), and how many daily ones stay there: 0 when
+/// the server makes none (`TEAM_HUB_BACKUPS`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct DatabaseCopies {
+    pub daily: i64,
+    pub count: i64,
+    pub newest: Option<DatabaseCopy>,
+}
+
 /// The storage of every organization, for the instance's operator, with what the instance itself
-/// keeps: the default quota, the free disk kept for the database, and how much is free now
-/// (`None` when the server cannot tell).
+/// keeps: the default quota, the free disk kept for the database, how much is free now (`None` when
+/// the server cannot tell), whether that is enough for the server to take files, and the copies of the
+/// database.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -741,7 +913,212 @@ pub struct InstanceStorage {
     pub default_quota_bytes: i64,
     pub disk_reserve_bytes: i64,
     pub free_bytes: Option<i64>,
+    pub takes_files: bool,
+    pub copies: DatabaseCopies,
     pub organizations: Vec<OrgStorage>,
+}
+
+/// An organization as the instance's administrator sees it on the Organizations tab (TEAM-178): how
+/// many people it has, but who only of its owners, so that there is somebody to write to; and
+/// nothing of its projects, issues or pages. Never what its own people are answered, which is
+/// `Organization` and `OrgStorage`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InstanceOrganization {
+    pub id: Id,
+    pub name: String,
+    pub created_at: String,
+    /// Its active members, the owners among them.
+    pub people: i64,
+    pub owners: Vec<InstanceOrgOwner>,
+    /// What its files take on the server; its quota is on the Storage tab.
+    pub used_bytes: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delete_after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub suspension: Option<OrgSuspension>,
+}
+
+/// An active owner of an organization, for the instance's administrator to write to (TEAM-178).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InstanceOrgOwner {
+    pub id: Id,
+    pub name: String,
+    pub email: String,
+    /// No mail goes to the address (`MailSuppression`), so none tells them of a suspension.
+    #[serde(default)]
+    pub mail_stopped: bool,
+}
+
+/// An account as the instance's administrator sees it on the Organizations tab (TEAM-181): one found by
+/// its exact address, or one that is suspended. Of somebody who owns an organization it has what the
+/// list of organizations shows already, their name and which they own; of anybody else only that the
+/// account exists, since when, how many organizations it is in, never which nor whose it is, and which
+/// terms it accepted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InstanceAccount {
+    pub id: Id,
+    pub email: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+    pub created_at: String,
+    pub organizations: i64,
+    pub owned: Vec<OwnedOrganization>,
+    /// The versions of the instance's terms it accepted, the last one first (TEAM-198); none when nobody
+    /// asked it, and for an account made before the server recorded it.
+    pub terms: Vec<AcceptedTerms>,
+    /// It administers the instance, and is not suspended while it does.
+    pub operator: bool,
+    /// No mail goes to the address (`MailSuppression`), so none tells them of a suspension.
+    #[serde(default)]
+    pub mail_stopped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub suspension: Option<AccountSuspension>,
+    /// What deleting the account would do to the organizations it owns, while the administrator may
+    /// delete it (TEAM-184): nobody signs in to it, so its person cannot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deletion: Option<AccountDeletion>,
+}
+
+/// A version of the instance's terms that an account accepted, and when (TEAM-198). The version is the
+/// digest its text is kept under (`GET /api/admin/terms/{version}/{en|pl}`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AcceptedTerms {
+    pub version: String,
+    pub accepted_at: String,
+}
+
+string_enum!(
+    /// Whom a message of the instance's administrator is for (TEAM-200).
+    MessageAudience {
+        Accounts => "accounts",
+        /// The owners of every organization.
+        Owners => "owners",
+        /// The owners of one.
+        Organization => "organization",
+    }
+);
+
+/// A message of the instance's administrator as it is listed (TEAM-200): how many accounts it went to,
+/// never which. The numbers fall as its mail is forgotten (`outbox`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct InstanceMessage {
+    pub id: Id,
+    pub audience: MessageAudience,
+    /// The name of the organization whose owners it is for; none once that is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub organization: Option<String>,
+    pub subject_pl: String,
+    pub subject_en: String,
+    pub created_at: String,
+    pub sent: i64,
+    pub waiting: i64,
+    pub undelivered: i64,
+}
+
+/// What sending a message would do (TEAM-200).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MessagePreview {
+    /// How many accounts get it.
+    pub recipients: i64,
+    /// The mail in Polish and in English, as it goes out.
+    pub letters: Vec<MessageLetter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct MessageLetter {
+    pub language: String,
+    pub subject: String,
+    pub html: String,
+}
+
+/// An organization an account owns, for the instance's administrator (TEAM-181).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct OwnedOrganization {
+    pub id: Id,
+    pub name: String,
+    /// No other owner of it can sign in: with the account suspended, nobody runs it.
+    pub sole_owner: bool,
+}
+
+/// The suspension of an account by the instance's administrator (TEAM-181).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AccountSuspension {
+    pub suspended_at: String,
+    /// Why, for the administrators of the instance and, by mail, the person: their organizations are
+    /// not told.
+    pub reason: String,
+}
+
+string_enum!(
+    /// What becomes of an organization when the account of one of its people is deleted (TEAM-184).
+    AccountDeletionOutcome {
+        /// The person is no longer in it, and it goes on without them.
+        Leaves => "leaves",
+        /// Nobody else can sign in to it, so it goes with the account, and nobody can take that back.
+        Deleted => "deleted",
+        /// The account cannot be deleted until this is settled (`reason`).
+        Refused => "refused",
+    }
+);
+
+/// An organization of somebody whose account is to be deleted (TEAM-184).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AccountDeletionOrganization {
+    pub id: Id,
+    pub name: String,
+    pub outcome: AccountDeletionOutcome,
+    /// Why the account cannot be deleted yet, and what to do about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+    /// When it is deleted, for one somebody asked to delete before (TEAM-63): without the person, only
+    /// another of its owners can take that back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delete_after: Option<String>,
+    /// Its Jira and Confluence are reached with the person's own access to Atlassian, which goes with
+    /// the account.
+    pub ends_atlassian: bool,
+}
+
+/// What deleting an account does (TEAM-184), shown before it is asked for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AccountDeletion {
+    pub organizations: Vec<AccountDeletionOrganization>,
+    /// The person is the last administrator of the instance who can sign in: another has to be one
+    /// first.
+    pub last_operator: bool,
+    /// An organization that is not listed, one the person has left say, reaches Jira or Confluence with
+    /// the person's own access to Atlassian, which goes with the account (`ends_atlassian`).
+    pub ends_atlassian_elsewhere: bool,
 }
 
 string_enum!(
@@ -826,9 +1203,23 @@ pub struct Bootstrap {
     /// of a server from before there was such a token.
     #[serde(default)]
     pub setup_token_required: bool,
+    /// Whether a visitor sees the page about team-hub at `/` once the instance is set up, for the
+    /// setup form to say. Absent where that follows registration, on an instance that is set up,
+    /// and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub landing_shown: Option<bool>,
     /// Anybody may create an account (`/register`). Absent from the answer of an older server.
     #[serde(default)]
     pub registration_open: bool,
+    /// The instance sends mail: whoever forgot their password is mailed a link (`/forgot`), and is
+    /// told to ask whoever runs the server otherwise. Absent from the answer of an older server.
+    #[serde(default)]
+    pub mail_ready: bool,
+    /// The texts and the contact of whoever runs the instance (TEAM-169). Nothing of them from an
+    /// older server.
+    #[serde(default)]
+    pub legal: Legal,
     pub user: Option<User>,
     pub csrf: Option<String>,
     pub users: Vec<User>,
@@ -840,6 +1231,12 @@ pub struct Bootstrap {
     pub projects: Vec<ProjectSummary>,
     pub modules: Vec<ModuleInfo>,
     pub version: String,
+    /// The build of the web interface the server serves, as its page names itself (TEAM-195): a tab
+    /// loaded from another one offers to load again. Absent where the page names none, and from an
+    /// older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub web_build: Option<String>,
     pub unread_notifications: i64,
     /// The organization the session acts in. Absent when signed out, and from an older server.
     #[serde(default)]
@@ -853,6 +1250,26 @@ pub struct Bootstrap {
     /// signed out or in an organization, and from an older server.
     #[serde(default)]
     pub lobby: Option<Lobby>,
+    /// What the files of an organization the signed-in member founds now may take together, in
+    /// bytes: the instance's default quota. Absent when they may found none, and from an older
+    /// server; a newcomer's is in `lobby`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub new_org_quota_bytes: Option<i64>,
+}
+
+/// What whoever runs the instance has set for the people who use it (TEAM-169): which of its texts
+/// there are, each at its own address (`/terms`, `/privacy`, in Polish under `/pl/`), and where to
+/// write to it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Legal {
+    /// There are terms, which whoever makes an account of their own accepts.
+    pub terms: bool,
+    pub privacy: bool,
+    /// An e-mail address, or the address of a page that starts with `https://`.
+    pub contact: Option<String>,
 }
 
 /// A signed-in account that belongs to no organization yet (TEAM-64): it founds one or asks to
@@ -871,6 +1288,11 @@ pub struct Lobby {
     /// The account may found an organization: the instance takes new ones, and it has founded
     /// none yet.
     pub can_found: bool,
+    /// What the files of the organization it founds may take together, in bytes: the instance's
+    /// default quota. Absent when it may found none, and from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub org_quota_bytes: Option<i64>,
     /// Its requests to join that still wait for an owner's answer.
     pub join_requests: Vec<OwnJoinRequest>,
     /// Its requests an owner declined lately: it has no notifications to hear of them in.
@@ -969,6 +1391,37 @@ pub struct AtlassianConnection {
     pub problem_at: Option<String>,
 }
 
+/// A domain an organization says is its own (TEAM-220).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SsoDomain {
+    pub domain: String,
+    /// What a TXT record of the domain has to say to prove it.
+    pub record: String,
+    /// When it was proven; none before.
+    pub verified_at: Option<String>,
+}
+
+/// An organization's single sign-on, without the client secret, for its owners (TEAM-220).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SsoSettings {
+    /// What has to be entered at the provider as the address to send people back to.
+    pub callback_url: String,
+    /// The identity provider; none before one is entered.
+    pub issuer: Option<String>,
+    pub client_id: Option<String>,
+    pub client_secret_hint: Option<String>,
+    /// When an owner last signed in at the provider to test it and everything was as it should be. Changing the
+    /// provider clears it.
+    pub tested_at: Option<String>,
+    /// What went wrong with the last test, if it failed.
+    pub problem: Option<String>,
+    pub domains: Vec<SsoDomain>,
+}
+
 string_enum!(
     /// What an entry of an organization's audit log records (TEAM-63). The web gives each one its
     /// words; a module adds none of its own: an organization's settings it keeps are
@@ -985,8 +1438,19 @@ string_enum!(
         /// switched for the instance is.
         StorageDefaultsChanged => "storage.defaults_changed",
         OrgExported => "org.exported",
+        /// An owner entered or changed the organization's identity provider, removed it, or signed in there to
+        /// test it (TEAM-220). Its client secret is a key like any other: `SecretSet` and the rest.
+        OrgSsoChanged => "org.sso_changed",
+        OrgSsoRemoved => "org.sso_removed",
+        OrgSsoTested => "org.sso_tested",
+        /// The organization proved that a domain is its own, or gave a proven one up.
+        OrgDomainProven => "org.domain_proven",
+        OrgDomainRemoved => "org.domain_removed",
         OrgDeletionRequested => "org.deletion_requested",
         OrgDeletionCancelled => "org.deletion_cancelled",
+        /// The instance's administrator suspended the organization, or lifted it (TEAM-178).
+        OrgSuspended => "org.suspended",
+        OrgRestored => "org.restored",
         MemberAdded => "member.added",
         MemberRoleChanged => "member.role_changed",
         MemberInstanceRoleChanged => "member.instance_role_changed",
@@ -994,6 +1458,10 @@ string_enum!(
         MemberActivated => "member.activated",
         MemberRemoved => "member.removed",
         MemberLeft => "member.left",
+        /// The instance's administrator suspended the person's account, or lifted it (TEAM-181): in the
+        /// log of every organization they are one of the people of, without the reason.
+        MemberSuspended => "member.suspended",
+        MemberRestored => "member.restored",
         MemberPasswordLinkSent => "member.password_link_sent",
         MemberPasswordLinkWithdrawn => "member.password_link_withdrawn",
         InvitationSent => "invitation.sent",
@@ -1012,6 +1480,11 @@ string_enum!(
         SecretHanded => "secret.handed",
         ApiTokenCreated => "api_token.created",
         ApiTokenRevoked => "api_token.revoked",
+        /// A credential a shared runner signs in with (TEAM-221). `RunnerCredentialChanged`: the
+        /// instance's administrator let it take agent runs, or took that back.
+        RunnerCredentialCreated => "runner_credential.created",
+        RunnerCredentialChanged => "runner_credential.changed",
+        RunnerCredentialRevoked => "runner_credential.revoked",
         AtlassianConnected => "atlassian.connected",
         AtlassianSiteChosen => "atlassian.site_chosen",
         AtlassianDisconnected => "atlassian.disconnected",
@@ -1064,8 +1537,8 @@ pub struct AuditEntry {
     pub actor_label: Option<String>,
     pub kind: AuditKind,
     /// What the target is: `user`, `invitation`, `settings`, `secret`, `token`, `project`,
-    /// `status`, `type`, `component`, `module`, `installation`, `site`, `organization`; empty for
-    /// none.
+    /// `status`, `type`, `component`, `module`, `installation`, `site`, `organization`,
+    /// `runner_credential`, `provider`, `domain`; empty for none.
     pub target_type: String,
     pub target_id: Option<Id>,
     /// Its name as it was: a person's name, an address, a setting area, a key's name.

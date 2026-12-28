@@ -12,7 +12,7 @@ import type { Project } from '@/bindings/Project.ts';
 import { Icon, type IconName } from '@/components/icon.tsx';
 import { IssueKey } from '@/components/issue-bits.tsx';
 import { Tag } from '@/components/ui.tsx';
-import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
+import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, type LiveEvent } from '@/session.tsx';
 
@@ -277,7 +277,7 @@ export function GroupHead({ level, label, mono, path, total, counts, open, onTog
       <Icon name={open ? 'chevronDown' : 'chevronRight'} size={13} />
       <span className={mono ? 'mono' : undefined}>{label}</span>
       {path && <span className="mono muted e2e-group-path">{path}</span>}
-      <span className="tab-count" title={t('{count} tests', { count: total })}>
+      <span className="tab-count" title={countOf(total, 'test', 'tests')}>
         {total}
       </span>
       <GroupCounts counts={counts} />

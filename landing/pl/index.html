@@ -3,21 +3,22 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>TeamHub — tracker zadań na własnym serwerze, spięty z kodem</title>
+    <title>TeamHub — tracker zadań spięty z kodem, na teamhub.pl albo na własnym serwerze</title>
     <meta
       name="description"
-      content="TeamHub to tracker zadań dla zespołów programistycznych uruchamiany na własnym serwerze: rdzeń Jiry spięty z kodem i z bazą wiedzy. Pokazuje, gdzie status zadania nie zgadza się z kodem."
+      content="TeamHub to tracker zadań dla zespołów programistycznych, spięty z kodem i bazą wiedzy: na teamhub.pl albo na własnym serwerze. Pokazuje, gdzie status zadania nie zgadza się z kodem."
     />
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#fbfaf7" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0e1014" media="(prefers-color-scheme: dark)" />
 
-    <!-- Adresy względne celowo, żeby strona działała na dowolnej domenie.
-         README.md, „The site's address”: cztery wiersze, które chcą adresu bezwzględnego. -->
-    <link rel="canonical" href="./" />
-    <link rel="alternate" hreflang="en" href="../" />
-    <link rel="alternate" hreflang="pl" href="./" />
-    <link rel="alternate" hreflang="x-default" href="../" />
+    <!-- Whole addresses, and those of teamhub.pl on whichever instance shows the page: search
+         engines and link previews want them so, and every copy names the original.
+         See README.md, "The site's address". -->
+    <link rel="canonical" href="https://www.teamhub.pl/pl/" />
+    <link rel="alternate" hreflang="en" href="https://www.teamhub.pl/" />
+    <link rel="alternate" hreflang="pl" href="https://www.teamhub.pl/pl/" />
+    <link rel="alternate" hreflang="x-default" href="https://www.teamhub.pl/" />
 
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="TeamHub" />
@@ -26,10 +27,10 @@
     <meta property="og:title" content="Zadanie ma status Done. Pull request wciąż jest otwarty." />
     <meta
       property="og:description"
-      content="TeamHub to tracker zadań dla zespołów programistycznych uruchamiany na własnym serwerze: rdzeń Jiry spięty z kodem i z bazą wiedzy."
+      content="TeamHub to tracker zadań dla zespołów programistycznych, spięty z kodem i bazą wiedzy: na teamhub.pl albo na własnym serwerze."
     />
-    <meta property="og:url" content="./" />
-    <meta property="og:image" content="../landing-assets/og-pl.png" />
+    <meta property="og:url" content="https://www.teamhub.pl/pl/" />
+    <meta property="og:image" content="https://www.teamhub.pl/landing-assets/og-pl-2.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta
@@ -40,9 +41,9 @@
     <meta name="twitter:title" content="Zadanie ma status Done. Pull request wciąż jest otwarty." />
     <meta
       name="twitter:description"
-      content="TeamHub to tracker zadań dla zespołów programistycznych uruchamiany na własnym serwerze: rdzeń Jiry spięty z kodem i z bazą wiedzy."
+      content="TeamHub to tracker zadań dla zespołów programistycznych, spięty z kodem i bazą wiedzy: na teamhub.pl albo na własnym serwerze."
     />
-    <meta name="twitter:image" content="../landing-assets/og-pl.png" />
+    <meta name="twitter:image" content="https://www.teamhub.pl/landing-assets/og-pl-2.png" />
 
     <link rel="icon" href="../landing-assets/favicon.svg" type="image/svg+xml" />
     <link rel="icon" href="../landing-assets/favicon-32.png" sizes="32x32" type="image/png" />
@@ -55,8 +56,8 @@
       type="font/woff2"
       crossorigin
     />
-    <link rel="stylesheet" href="../landing-assets/site.css?v=3" />
-    <script src="../landing-assets/site.js?v=2" defer></script>
+    <link rel="stylesheet" href="../landing-assets/site.css?v=5" />
+    <script src="../landing-assets/site.js?v=4" defer></script>
   </head>
   <body>
     <a class="skip" href="#main">Przejdź do treści</a>
@@ -68,11 +69,11 @@
           TeamHub
         </a>
         <nav class="site-nav" aria-label="Sekcje">
+          <a href="#two-ways">Dwa sposoby</a>
           <a href="#code">Kod</a>
           <a href="#agents">Agenci</a>
-          <a href="#runners">Runnery</a>
           <a href="#desktop">Aplikacja desktopowa</a>
-          <a href="#run">Uruchomienie</a>
+          <a href="#run">Uruchom u&nbsp;siebie</a>
           <a href="#not-yet">Czego nie ma</a>
         </nav>
         <div class="site-tools">
@@ -82,6 +83,9 @@
             ><span aria-hidden="true">/</span><span aria-current="true">PL</span>
           </p>
           <a class="ext" href="https://github.com/jash90/team-hub">GitHub</a>
+          <!-- if registration -->
+          <a class="signup" href="/register">Załóż konto</a>
+          <!-- end registration -->
           <a class="signin" href="/login">Zaloguj się</a>
         </div>
       </div>
@@ -90,7 +94,7 @@
     <main id="main">
       <section class="hero">
         <div class="wrap">
-          <p class="kicker">Tracker zadań na własnym serwerze</p>
+          <p class="kicker">Tracker zadań: na teamhub.pl albo na własnym serwerze</p>
           <h1>
             <span class="claim">Zadanie ma status Done.</span>
             <span>Pull request wciąż jest otwarty.</span>
@@ -99,32 +103,39 @@
           <div class="pair hero-top">
             <div>
               <p class="lede">
-                TeamHub to tracker zadań dla zespołów programistycznych, który uruchamiasz na
-                własnym serwerze: rdzeń Jiry spięty z&nbsp;kodem i&nbsp;z&nbsp;bazą wiedzy, a&nbsp;nie do nich
-                doklejony. Gdy status zadania i&nbsp;jego kod mówią co innego, TeamHub to pokazuje.
+                TeamHub to tracker zadań dla zespołów programistycznych: rdzeń Jiry spięty z&nbsp;kodem
+                i&nbsp;z&nbsp;bazą wiedzy, a&nbsp;nie do nich doklejony. Gdy status zadania i&nbsp;jego kod mówią co
+                innego, TeamHub to pokazuje.
               </p>
               <p class="lede">
-                Dla programistów i&nbsp;liderów zespołów, którzy wolą mieć tracker u&nbsp;siebie, niż go
-                wynajmować.
+                Korzystaj z&nbsp;niego na teamhub.pl, gdzie Twój zespół ma własną organizację, albo
+                uruchom ten sam program na własnym serwerze. Kod źródłowy jest otwarty, na licencji
+                MIT.
               </p>
               <div class="actions">
-                <a class="button primary" href="/login"
-                  >Zaloguj się <span class="arrow" aria-hidden="true">→</span></a
+                <!-- if registration -->
+                <a class="button primary" href="/register"
+                  >Załóż konto <span class="arrow" aria-hidden="true">→</span></a
                 >
-                <a class="button" href="#desktop">Pobierz aplikację desktopową</a>
-                <a class="button" href="#run"
+                <!-- end registration -->
+                <a class="button primary" href="#run"
                   >Uruchom u&nbsp;siebie <span class="arrow" aria-hidden="true">↓</span></a
                 >
               </div>
+              <p class="already">
+                Masz już konto? <a href="/login">Zaloguj się</a>
+                <span aria-hidden="true">·</span>
+                <a href="#desktop">Pobierz aplikację desktopową</a>
+              </p>
             </div>
             <dl class="facts">
               <div>
-                <dt>Działa jako</dt>
-                <dd>jeden plik binarny serwera; SQLite w&nbsp;jednym pliku</dd>
+                <dt>Gdzie działa</dt>
+                <dd>na teamhub.pl albo w&nbsp;kontenerze na Twoim serwerze</dd>
               </div>
               <div>
                 <dt>Praca w&nbsp;kodzie</dt>
-                <dd>na runnerach: w&nbsp;aplikacji desktopowej albo na wspólnym runnerze w&nbsp;chmurze</dd>
+                <dd>na runnerach: w&nbsp;aplikacji desktopowej albo w&nbsp;kontenerze</dd>
               </div>
               <div>
                 <dt>Interfejs</dt>
@@ -140,34 +151,34 @@
           </div>
 
           <figure class="shot hero-shot">
-            <a class="frame" href="../landing-assets/img/pl-board-1600.webp" data-dark="../landing-assets/img/pl-board-dark-1600.webp">
+            <a class="frame" href="../landing-assets/img/pl-board-2-1600.webp" data-dark="../landing-assets/img/pl-board-2-dark-1600.webp">
               <picture>
                 <!-- On a phone the whole board is too small to read: show one column. -->
                 <source
                   media="(max-width: 40em) and (prefers-color-scheme: dark)"
-                  srcset="../landing-assets/img/pl-board-phone-dark.webp"
-                  width="596"
-                  height="670"
+                  srcset="../landing-assets/img/pl-board-2-phone-dark.webp"
+                  width="598"
+                  height="686"
                 />
                 <source
                   media="(max-width: 40em)"
-                  srcset="../landing-assets/img/pl-board-phone.webp"
-                  width="596"
-                  height="670"
+                  srcset="../landing-assets/img/pl-board-2-phone.webp"
+                  width="598"
+                  height="686"
                 />
                 <source
                   media="(prefers-color-scheme: dark)"
-                  srcset="../landing-assets/img/pl-board-dark-800.webp 800w, ../landing-assets/img/pl-board-dark-1600.webp 1600w"
+                  srcset="../landing-assets/img/pl-board-2-dark-800.webp 800w, ../landing-assets/img/pl-board-2-dark-1600.webp 1600w"
                   sizes="(min-width: 87em) 1280px, 92vw"
                   width="1600"
-                  height="931"
+                  height="974"
                 />
                 <img
-                  src="../landing-assets/img/pl-board-1600.webp"
-                  srcset="../landing-assets/img/pl-board-800.webp 800w, ../landing-assets/img/pl-board-1600.webp 1600w"
+                  src="../landing-assets/img/pl-board-2-1600.webp"
+                  srcset="../landing-assets/img/pl-board-2-800.webp 800w, ../landing-assets/img/pl-board-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 1280px, 92vw"
                   width="1600"
-                  height="931"
+                  height="974"
                   alt="Tablica sprintu w&nbsp;przykładowym projekcie sklepu internetowego: cztery kolumny, To Do, In Progress, In Review i&nbsp;Done, a&nbsp;w&nbsp;nich dwanaście kart zadań. Na części kart obok klucza zadania widać numer pull requesta z&nbsp;ptaszkiem albo krzyżykiem, liczbę zaliczonych testów i&nbsp;pomarańczowy trójkąt ostrzegawczy. Na wąskim ekranie widać tylko kolumnę In Review."
                   fetchpriority="high"
                   decoding="async"
@@ -187,10 +198,255 @@
             <p class="lede">
               Projekty, typy zadań, epiki i&nbsp;podzadania, konfigurowalne workflow, tablice scrum
               i&nbsp;kanban z&nbsp;przeciąganiem kart, backlog z&nbsp;planowaniem sprintów, wydania z&nbsp;notatkami,
-              komentarze ze wzmiankami, załączniki, powiązania, czas pracy, obserwujący
-              i&nbsp;powiadomienia, język zapytań, zapisane filtry, zmiany zbiorcze, strumień aktywności
-              oraz aktualizacje na żywo w&nbsp;każdej otwartej przeglądarce.
+              komentarze ze wzmiankami, załączniki, powiązania, czas pracy, obserwujący,
+              powiadomienia w&nbsp;aplikacji i&nbsp;e-mailem, język zapytań, zapisane filtry, zmiany zbiorcze,
+              strumień aktywności oraz aktualizacje na żywo w&nbsp;każdej otwartej przeglądarce.
             </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="chapter" id="two-ways" aria-labelledby="two-ways-title">
+        <div class="wrap">
+          <div class="chapter-head">
+            <p class="kicker"><span class="num">01</span>Dwa sposoby korzystania</p>
+            <h2 id="two-ways-title">Na teamhub.pl albo na własnym serwerze.</h2>
+            <p class="intro">
+              W&nbsp;obu przypadkach to ten sam program, zbudowany z&nbsp;tego samego kodu. Różni się to, kto
+              prowadzi serwer, gdzie są dane i&nbsp;co zapewniasz samodzielnie.
+            </p>
+          </div>
+
+          <!-- The same rows in the same order in both columns: nine, which site.css counts. -->
+          <div class="ways">
+            <div class="way">
+              <h3>Na teamhub.pl</h3>
+              <dl class="spec">
+                <div>
+                  <dt>Co dostajesz</dt>
+                  <dd>
+                    Własną organizację, oddzieloną od wszystkich innych: tracker, kod, bazę wiedzy,
+                    testy i&nbsp;agentów, w&nbsp;przeglądarce i&nbsp;w&nbsp;aplikacji desktopowej.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Kto to prowadzi</dt>
+                  <dd>
+                    My, twórcy TeamHuba: serwer, aktualizacje, kopie zapasowe i&nbsp;wysyłkę poczty.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Gdzie są dane</dt>
+                  <dd>
+                    Na serwerze w&nbsp;Holandii (Railway, europe-west4), w&nbsp;jednej bazie z&nbsp;innymi
+                    organizacjami; każda widzi tylko swoje dane. Zapisy wejść na stronę, z&nbsp;adresem IP,
+                    i&nbsp;wysłane e-maile trafiają do USA. Baza i&nbsp;pliki są kopiowane
+                    codziennie, a&nbsp;każdą dzienną kopię trzymamy przez 6&nbsp;dni. Nasze ekrany
+                    administracyjne pokazują nazwę organizacji, imiona, nazwiska i&nbsp;adresy e-mail jej
+                    właścicieli, liczbę należących do niej osób, nazwy jej projektów, zajęte miejsce, limity
+                    i&nbsp;użycie AI oraz adresy, na które nie dochodzą nasze maile, ale nie zadania ani
+                    strony. Kto prowadzi serwer, ma jednak dostęp do jego dysku: jeśli Twoje dane to
+                    wykluczają, uruchom TeamHub u&nbsp;siebie.
+                    <a href="https://www.teamhub.pl/pl/privacy">Polityka prywatności</a>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Limity</dt>
+                  <dd>
+                    Obowiązują limity na pliki, zaproszenia i&nbsp;AI; ustalamy je my. Właściciel organizacji
+                    widzi miejsce na pliki w&nbsp;Ustawienia → Organizacja, a&nbsp;limit na AI, jeśli jest ustawiony,
+                    w&nbsp;Ustawienia → Agenci AI.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Co zapewniasz</dt>
+                  <dd>
+                    Tylko to, co chcesz podłączyć: klucz do dostawcy modelu dla AI, repozytoria na
+                    GitHubie, na których właściciel organizacji instaluje naszą aplikację GitHub, a&nbsp;do
+                    Jiry albo Confluence adres i&nbsp;token API.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Runnery</dt>
+                  <dd>
+                    Nie prowadzimy ich za Ciebie. Praca w&nbsp;kodzie i&nbsp;testy trafiają na komputery Twoich
+                    ludzi, do aplikacji desktopowej, albo do Twojego własnego kontenera. Przyjmuje on
+                    testy organizacji i&nbsp;wysłane do niego zlecenia dla agentów, a&nbsp;korzysta
+                    z&nbsp;klucza Anthropic, który mu dasz.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Aktualizacje</dt>
+                  <dd>
+                    Instalujemy je my. TeamHub uruchamia się wtedy ponownie i&nbsp;przez krótki czas może być
+                    niedostępny.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Koszt</dt>
+                  <dd>
+                    Na razie za darmo; dostawcy modelu płacisz bezpośrednio. Zmianę regulaminu albo
+                    limitów zapowiadamy co najmniej 14 dni wcześniej, na stronie regulaminu.
+                    <a href="https://www.teamhub.pl/pl/terms">Regulamin</a>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Pierwszy krok</dt>
+                  <dd>Załóż konto, potwierdź adres e-mail i&nbsp;nazwij swoją organizację.</dd>
+                </div>
+              </dl>
+              <p>
+                <a class="button primary" href="https://www.teamhub.pl/register"
+                  >Załóż konto na teamhub.pl <span class="arrow" aria-hidden="true">→</span></a
+                >
+              </p>
+            </div>
+            <div class="way">
+              <h3>Na własnym serwerze</h3>
+              <dl class="spec">
+                <div>
+                  <dt>Co dostajesz</dt>
+                  <dd>
+                    To samo, dla jednej organizacji albo dla kilku. Kolejną, dla działu albo innej
+                    firmy, zakłada administrator, bez otwierania rejestracji.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Kto to prowadzi</dt>
+                  <dd>Ty: serwer, aktualizacje, kopie zapasowe i&nbsp;wysyłkę poczty.</dd>
+                </div>
+                <div>
+                  <dt>Gdzie są dane</dt>
+                  <dd>
+                    W&nbsp;jednym katalogu na Twoim serwerze: baza, pliki i&nbsp;klucz, którym
+                    szyfrowane są sekrety. Serwer sam robi tam kopię bazy, codziennie i&nbsp;zanim
+                    zmieni ją nowa wersja. O&nbsp;pliki, klucz i&nbsp;kopię na innym komputerze
+                    dbasz Ty; od Ciebie zależy też, kto ma dostęp do tego dysku. Serwer łączy się
+                    z&nbsp;usługami, które podłączysz: GitHubem, GitLabem, Atlassianem, dostawcą modelu
+                    oraz Twoim serwerem SMTP albo Resend.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Limity</dt>
+                  <dd>
+                    Ustalasz je Ty, w&nbsp;Ustawieniach: miejsce na pliki, dostawców AI, modele
+                    i&nbsp;miesięczne wydatki, liczbę zaproszeń dziennie oraz to, czy każdy może
+                    założyć konto, o&nbsp;co serwer pyta już przy pierwszej wizycie.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Co zapewniasz</dt>
+                  <dd>
+                    Komputer z&nbsp;Dockerem, a&nbsp;do dostępu z&nbsp;zewnątrz nazwę w&nbsp;DNS;
+                    o&nbsp;HTTPS dba plik compose. Poza tym to, co chcesz podłączyć: do poczty
+                    serwer SMTP albo konto w&nbsp;Resend, własną aplikację GitHub, którą
+                    rejestrujesz z&nbsp;Ustawień, albo token dostępu do GitLaba (jego moduł
+                    włączasz w&nbsp;Ustawieniach), do Jiry albo Confluence adres i&nbsp;token API lub
+                    własną aplikację w&nbsp;Atlassianie, a&nbsp;do AI klucz do dostawcy modelu.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Runnery</dt>
+                  <dd>
+                    Te same dwa rodzaje i&nbsp;jeszcze jeden: wspólny runner dla całej organizacji, który
+                    przyjmuje zlecenia dla agentów od wszystkich, a&nbsp;każde wykonuje z&nbsp;kluczem do modelu
+                    osoby, która je zleciła.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Aktualizacje</dt>
+                  <dd>
+                    Pobierasz obraz nowej wersji i&nbsp;uruchamiasz go na tych samych danych; co
+                    trzeba wiedzieć wcześniej, mówi
+                    <a href="https://github.com/jash90/team-hub/blob/main/CHANGELOG.md">lista
+                    zmian</a>. W&nbsp;razie potrzeby wracasz do kopii bazy sprzed aktualizacji, bez
+                    tego, co zapisano później.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Koszt</dt>
+                  <dd>
+                    Bez opłaty licencyjnej: kod źródłowy jest otwarty, na licencji
+                    <a href="https://github.com/jash90/team-hub/blob/main/LICENSE">MIT</a>. Płacisz za
+                    swój serwer, a&nbsp;dostawcy modelu osobno.
+                  </dd>
+                </div>
+                <div>
+                  <dt>Pierwszy krok</dt>
+                  <dd>
+                    Uruchom obraz, otwórz adres serwera, załóż konto administratora i&nbsp;powiedz,
+                    dla kogo jest serwer.
+                  </dd>
+                </div>
+              </dl>
+              <p>
+                <a class="button primary" href="#run"
+                  >Zobacz polecenia <span class="arrow" aria-hidden="true">↓</span></a
+                >
+              </p>
+            </div>
+          </div>
+
+          <div class="pair entry" id="organizations">
+            <div class="text">
+              <h3>Tak samo w&nbsp;obu przypadkach</h3>
+              <p>
+                Organizacja ma własne projekty, ludzi, klucze, repozytoria i&nbsp;bazę wiedzy
+                i&nbsp;nie widzi niczego z&nbsp;innych organizacji. Jedna osoba może należeć do
+                kilku i&nbsp;przełączać się między nimi.
+              </p>
+              <p>
+                Właściciele zapraszają ludzi na ich adres e-mail, a&nbsp;gdy serwer nie wysyła
+                poczty, sami przekazują link. Mogą też udostępnić kod dołączenia. Kod pozwala tylko
+                poprosić: to właściciel wpuszcza osobę i&nbsp;wybiera jej rolę. Zmiany dotyczące
+                ludzi, ustawień i&nbsp;kluczy trafiają do dziennika zmian.
+              </p>
+              <p>
+                Nowy projekt jest na początku pusty albo powstaje z&nbsp;szablonu (aplikacja webowa,
+                aplikacja mobilna, wsparcie, marketing) lub z&nbsp;Jiry.
+              </p>
+              <p>
+                Swoje konto każdy usuwa sam, w&nbsp;Ustawieniach; ostatni właściciel organizacji,
+                w&nbsp;której są inni ludzie, najpierw ją komuś przekazuje. Zapomniane hasło zmienia
+                się przez link wysłany mailem, a&nbsp;tam, gdzie serwer nie wysyła poczty,
+                poleceniem.
+              </p>
+              <p>
+                Właściciel może pobrać archiwum danych i&nbsp;załączników organizacji, bez plików
+                z&nbsp;przebiegów testów, a&nbsp;także usunąć organizację. Przez siedem dni można ją
+                wtedy tylko czytać i&nbsp;właściciel może się jeszcze rozmyślić; potem organizacja
+                znika. Pierwszej organizacji na serwerze nie da się usunąć.
+              </p>
+              <p>
+                To, co usunięto, może zostać w&nbsp;kopiach zapasowych: na teamhub.pl do 60&nbsp;dni,
+                w&nbsp;tych, które Twój serwer robi sam, do 30, a&nbsp;w&nbsp;Twoich tak długo, jak je
+                trzymasz.
+              </p>
+              <p>
+                Kto prowadzi serwer, może zawiesić organizację, której dane można wtedy tylko czytać
+                i&nbsp;pobrać, albo konto: ta osoba zostaje od razu wylogowana i&nbsp;nie może się
+                zalogować. Na dole Ustawień widać, która wersja działa i&nbsp;co w&nbsp;niej nowego.
+              </p>
+            </div>
+            <figure class="shot">
+              <a class="frame" href="../landing-assets/img/pl-organization-1600.webp">
+                <img
+                  class="light-only"
+                  src="../landing-assets/img/pl-organization-1600.webp"
+                  srcset="../landing-assets/img/pl-organization-800.webp 800w, ../landing-assets/img/pl-organization-1600.webp 1600w"
+                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
+                  width="1600"
+                  height="1772"
+                  alt="Strona organizacji w&nbsp;Ustawieniach. Osoby: właściciel, który jest też administratorem instancji, i&nbsp;czterech członków, każdy z&nbsp;rolą do wyboru. W&nbsp;części Zaproszeni jeden adres z&nbsp;przyciskami „Zaproś ponownie” i&nbsp;Wycofaj. W&nbsp;części „Prośby o&nbsp;dołączenie” jedna osoba z&nbsp;rolą do wyboru i&nbsp;przyciskami Przyjmij i&nbsp;Odrzuć. W&nbsp;części „Kod dołączenia” link do skopiowania, kod i&nbsp;przycisk, który tworzy nowy."
+                  loading="lazy"
+                  decoding="async"
+                />
+              </a>
+              <figcaption>
+                Ustawienia → Organizacja: ludzie i&nbsp;ich role, zaproszenie, które czeka na
+                odpowiedź, osoba, która prosi o&nbsp;dołączenie, i&nbsp;kod, którego użyła.
+              </figcaption>
+            </figure>
           </div>
         </div>
       </section>
@@ -198,7 +454,7 @@
       <section class="chapter" id="code" aria-labelledby="code-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">01</span>Kod</p>
+            <p class="kicker"><span class="num">02</span>Kod</p>
             <h2 id="code-title">Status i&nbsp;kod nie rozjadą się po cichu.</h2>
             <p class="intro">
               Podłącz repozytorium z&nbsp;GitHuba, a&nbsp;tracker będzie czytał, co się w&nbsp;nim dzieje.
@@ -208,14 +464,14 @@
           </div>
 
           <figure class="shot plate">
-            <a class="frame" href="../landing-assets/img/pl-drift-1600.webp">
+            <a class="frame" href="../landing-assets/img/pl-drift-2-1600.webp">
               <img
                 class="light-only"
-                src="../landing-assets/img/pl-drift-1600.webp"
-                srcset="../landing-assets/img/pl-drift-800.webp 800w, ../landing-assets/img/pl-drift-1600.webp 1600w"
+                src="../landing-assets/img/pl-drift-2-1600.webp"
+                srcset="../landing-assets/img/pl-drift-2-800.webp 800w, ../landing-assets/img/pl-drift-2-1600.webp 1600w"
                 sizes="(min-width: 87em) 1280px, 92vw"
                 width="1600"
-                height="442"
+                height="453"
                 alt="Panel „Status nie zgadza się z&nbsp;kodem” z&nbsp;czterema zadaniami. Pod każdym pomarańczowy wiersz z&nbsp;powodem: w&nbsp;review poproszono o&nbsp;poprawki; kod już jest, a&nbsp;zadanie nie zostało rozpoczęte; testy nie przechodzą; od kilku dni w&nbsp;toku, bez gałęzi i&nbsp;commitów."
                 loading="lazy"
                 decoding="async"
@@ -231,9 +487,10 @@
             <div class="text">
               <h3>Rozjazd</h3>
               <p>
-                Rozjazd to miejsce, w&nbsp;którym status zadania mówi co innego niż jego kod. Zadanie
-                jest w&nbsp;review, ale poproszono w&nbsp;nim o&nbsp;poprawki. Wciąż czeka w&nbsp;„To Do”, choć kod już
-                jest. Testy nie przechodzą. Od kilku dni w&nbsp;toku, bez gałęzi i&nbsp;commitów.
+                Rozjazd to miejsce, w&nbsp;którym status zadania mówi co innego niż jego kod. Na
+                przykład: zadanie jest w&nbsp;review, ale poproszono w&nbsp;nim o&nbsp;poprawki;
+                wciąż czeka w&nbsp;„To Do”, choć kod już jest; testy nie przechodzą; od kilku dni
+                jest w&nbsp;toku, bez gałęzi i&nbsp;commitów.
               </p>
               <p>
                 Ten sam trójkąt widać na tablicy, w&nbsp;backlogu i&nbsp;w&nbsp;wyszukiwaniu,
@@ -242,30 +499,56 @@
               <h3>Kod widać w&nbsp;zadaniu</h3>
               <p>
                 Gałęzie, commity i&nbsp;pull requesty pojawiają się w&nbsp;zadaniu, o&nbsp;którym wspominają,
-                razem ze stanem review i&nbsp;testów. Polecenie, które tworzy gałąź zadania, kopiujesz
-                jednym kliknięciem.
+                razem ze stanem review i&nbsp;testów. Gałąź zadania też utworzysz stamtąd albo
+                poleceniem do skopiowania.
+              </p>
+              <p>
+                Pull request też otworzysz w&nbsp;TeamHubie: z&nbsp;opisem, plikami, wynikami testów i&nbsp;rozmową.
+                Możesz go tam skomentować, zrobić review ze swojego konta na GitHubie i&nbsp;zmergować.
               </p>
             </div>
-            <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-issue-1600.webp">
-                <img
-                  class="light-only"
-                  src="../landing-assets/img/pl-issue-1600.webp"
-                  srcset="../landing-assets/img/pl-issue-800.webp 800w, ../landing-assets/img/pl-issue-1600.webp 1600w"
-                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                  width="1600"
-                  height="1411"
-                  alt="Zadanie „Płatność kartą przez bramkę” w&nbsp;statusie In Review: opis z&nbsp;kryteriami akceptacji, trzy podzadania, dwa powiązane zadania, sekcja Kod z&nbsp;ostrzeżeniem „W&nbsp;review poproszono o&nbsp;poprawki”, otwartym pull requestem z&nbsp;oznaczeniami „do poprawy” i&nbsp;„testy przechodzą”, jego gałęzią i&nbsp;trzema commitami oraz sekcja Baza wiedzy z&nbsp;czterema stronami, które wspominają o&nbsp;zadaniu."
-                  loading="lazy"
-                  decoding="async"
-                />
-              </a>
-              <figcaption>
-                Strona zadania: podzadania, powiązane zadania, w&nbsp;sekcji Kod pull request, gałąź
-                i&nbsp;trzy commity, nad nimi ostrzeżenie o&nbsp;rozjeździe, a&nbsp;niżej strony
-                bazy wiedzy, które o&nbsp;zadaniu wspominają.
-              </figcaption>
-            </figure>
+            <div class="stack">
+              <figure class="shot">
+                <a class="frame" href="../landing-assets/img/pl-issue-2-1600.webp">
+                  <img
+                    class="light-only"
+                    src="../landing-assets/img/pl-issue-2-1600.webp"
+                    srcset="../landing-assets/img/pl-issue-2-800.webp 800w, ../landing-assets/img/pl-issue-2-1600.webp 1600w"
+                    sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
+                    width="1600"
+                    height="1434"
+                    alt="Zadanie „Płatność kartą przez bramkę” w&nbsp;statusie In Review: opis z&nbsp;kryteriami akceptacji, trzy podzadania, dwa powiązane zadania, sekcja Kod z&nbsp;ostrzeżeniem „W&nbsp;review poproszono o&nbsp;poprawki”, otwartym pull requestem z&nbsp;oznaczeniami „do poprawy” i&nbsp;„testy przechodzą”, jego gałęzią i&nbsp;trzema commitami oraz sekcja Baza wiedzy z&nbsp;czterema stronami, które wspominają o&nbsp;zadaniu."
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </a>
+                <figcaption>
+                  Strona zadania: podzadania, powiązane zadania, w&nbsp;sekcji Kod pull request, gałąź
+                  i&nbsp;trzy commity, nad nimi ostrzeżenie o&nbsp;rozjeździe, a&nbsp;niżej strony
+                  bazy wiedzy, które o&nbsp;zadaniu wspominają.
+                </figcaption>
+              </figure>
+              <figure class="shot">
+                <a class="frame" href="../landing-assets/img/pl-pull-1600.webp">
+                  <img
+                    class="light-only"
+                    src="../landing-assets/img/pl-pull-1600.webp"
+                    srcset="../landing-assets/img/pl-pull-800.webp 800w, ../landing-assets/img/pl-pull-1600.webp 1600w"
+                    sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
+                    width="1600"
+                    height="953"
+                    alt="Pull request na własnej stronie w&nbsp;TeamHubie, „WEB-9 Płatność kartą przez bramkę”: otwarty, do poprawy, testy przechodzą, z&nbsp;przyciskami Scal, Zamknij i&nbsp;„Otwórz na GitHubie”. Niżej jego opis i&nbsp;dyskusja: recenzent prosi o&nbsp;poprawkę, autor odpowiada, że już jest, a&nbsp;pod nimi czeka puste pole komentarza i&nbsp;przyciski Skomentuj, „Poproś o&nbsp;zmiany” i&nbsp;Zatwierdź."
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </a>
+                <figcaption>
+                  Pull request tego zadania otwarty w&nbsp;TeamHubie: review z&nbsp;prośbą
+                  o&nbsp;poprawkę, odpowiedź autora i&nbsp;miejsce na Twoją. Na tym zrzucie GitHuba
+                  zastępuje program z&nbsp;przykładowymi danymi.
+                </figcaption>
+              </figure>
+            </div>
           </div>
 
           <div class="pair entry">
@@ -301,7 +584,7 @@
                 />
               </a>
               <figcaption>
-                Ustawienia projektu → GitHub: co dzieje się z&nbsp;zadaniem, gdy coś dzieje się
+                Ustawienia projektu → Kod: co dzieje się z&nbsp;zadaniem, gdy coś dzieje się
                 z&nbsp;jego kodem.
               </figcaption>
             </figure>
@@ -312,7 +595,7 @@
       <section class="chapter" id="knowledge" aria-labelledby="knowledge-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">02</span>Wiedza i&nbsp;testy</p>
+            <p class="kicker"><span class="num">03</span>Wiedza i&nbsp;testy</p>
             <h2 id="knowledge-title">
               To, co zespół zapisał, i&nbsp;to, co mówią testy, przy tym samym zadaniu.
             </h2>
@@ -327,19 +610,19 @@
                 pojawi się w&nbsp;tym zadaniu, a&nbsp;zadanie pokazuje swoje strony.
               </p>
               <p>
-                Z&nbsp;listy zadań na stronie można utworzyć zadania w&nbsp;trackerze. Przestrzenie
-                z&nbsp;Confluence można zaimportować jako kopię, która nadąża za oryginałem.
+                Z&nbsp;listy zadań na stronie można utworzyć zadania w&nbsp;trackerze. Przestrzeń
+                z&nbsp;Confluence można skopiować raz albo synchronizować w&nbsp;obie strony.
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-wiki-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-wiki-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-wiki-1600.webp"
-                  srcset="../landing-assets/img/pl-wiki-800.webp 800w, ../landing-assets/img/pl-wiki-1600.webp 1600w"
+                  src="../landing-assets/img/pl-wiki-2-1600.webp"
+                  srcset="../landing-assets/img/pl-wiki-2-800.webp 800w, ../landing-assets/img/pl-wiki-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="1438"
+                  height="1396"
                   alt="Strona bazy wiedzy „BLIK — kanał powiadomień”. Po lewej drzewo stron przestrzeni: architektura, płatności, decyzje, spotkania. W&nbsp;tekście linki do zadania WEB-10 i&nbsp;do zapisu decyzji architektonicznej, po prawej spis treści. Pod tekstem zadanie, o&nbsp;którym strona wspomina, i&nbsp;dwie strony, które do niej linkują."
                   loading="lazy"
                   decoding="async"
@@ -365,23 +648,23 @@
               <p>Niezaliczony test przy zadaniu oznaczonym jako Done też widać.</p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-tests-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-tests-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-tests-1600.webp"
-                  srcset="../landing-assets/img/pl-tests-800.webp 800w, ../landing-assets/img/pl-tests-1600.webp 1600w"
+                  src="../landing-assets/img/pl-tests-2-1600.webp"
+                  srcset="../landing-assets/img/pl-tests-2-800.webp 800w, ../landing-assets/img/pl-tests-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="946"
-                  alt="Strona Testy w&nbsp;projekcie. Ostatni przebieg jest niezaliczony: trzy testy zaliczone, jeden niezaliczony. Niżej tabela osiemnastu testów, każdy z&nbsp;zadaniem, które sprawdza, i&nbsp;paskami ostatnich przebiegów; pierwszy niezaliczony test sprawdza zadanie WEB-14 oznaczone jako Done."
+                  height="1076"
+                  alt="Strona Testy w&nbsp;projekcie. Ostatni przebieg jest niezaliczony: trzy testy zaliczone, jeden niezaliczony. Karty prowadzą do przebiegów, eksploracji, biblioteki kroków i&nbsp;scenariuszy. Niżej testy ułożone według plików, każdy z&nbsp;zadaniem, które sprawdza, i&nbsp;paskami ostatnich przebiegów; pierwszy niezaliczony test sprawdza zadanie WEB-14 oznaczone jako Done."
                   loading="lazy"
                   decoding="async"
                 />
               </a>
               <figcaption>
-                Projekt → Testy: ostatni przebieg, a&nbsp;pod nim każdy test z&nbsp;zadaniem, które
-                sprawdza, i&nbsp;z&nbsp;wynikami ostatnich przebiegów. Tutaj niezaliczony test
-                wskazuje na zadanie oznaczone jako Done.
+                Projekt → Testy: ostatni przebieg, a&nbsp;pod nim testy ułożone według plików, każdy
+                z&nbsp;zadaniem, które sprawdza, i&nbsp;z&nbsp;wynikami ostatnich przebiegów. Tutaj
+                niezaliczony test wskazuje na zadanie oznaczone jako Done.
               </figcaption>
             </figure>
           </div>
@@ -396,28 +679,24 @@
                 do swojej chwili, obrazy z&nbsp;nagrania krok po kroku, zrzuty ekranu, błąd i&nbsp;strona
                 śladu.
               </p>
-              <p class="honest">
-                Nagrania sprawdzono dotąd na filmach przygotowanych ręcznie w&nbsp;formacie frameworka,
-                jeszcze nie na prawdziwym nagranym przebiegu.
-              </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-session-1600.webp" data-dark="../landing-assets/img/pl-session-dark-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-session-2-1600.webp" data-dark="../landing-assets/img/pl-session-2-dark-1600.webp">
                 <picture>
                   <source
                     media="(prefers-color-scheme: dark)"
-                    srcset="../landing-assets/img/pl-session-dark-800.webp 800w, ../landing-assets/img/pl-session-dark-1600.webp 1600w"
+                    srcset="../landing-assets/img/pl-session-2-dark-800.webp 800w, ../landing-assets/img/pl-session-2-dark-1600.webp 1600w"
                     sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                     width="1600"
-                    height="1338"
+                    height="1384"
                   />
                   <img
-                    src="../landing-assets/img/pl-session-1600.webp"
-                    srcset="../landing-assets/img/pl-session-800.webp 800w, ../landing-assets/img/pl-session-1600.webp 1600w"
+                    src="../landing-assets/img/pl-session-2-1600.webp"
+                    srcset="../landing-assets/img/pl-session-2-800.webp 800w, ../landing-assets/img/pl-session-2-1600.webp 1600w"
                     sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                     width="1600"
-                    height="1338"
-                    alt="Sesja niezaliczonego testu „tablica pozwala zakończyć trwający sprint”. U&nbsp;góry błąd asercji: oczekiwano tekstu „Zakończ sprint teraz”, otrzymano „Zakończ sprint”. Niżej odtwarzacz z&nbsp;nagraniem zatrzymanym na tablicy sprintu, oś czasu ze znacznikiem każdego kroku, lista sześciu kroków z&nbsp;czasami, z&nbsp;których ostatni jest niezaliczony, oraz pasek obrazów z&nbsp;nagrania."
+                    height="1384"
+                    alt="Sesja niezaliczonego testu „tablica pozwala zakończyć trwający sprint”. U&nbsp;góry błąd asercji: oczekiwano tekstu „Zakończ sprint teraz”, otrzymano „Zakończ sprint”. Niżej, krok po kroku: odtwarzacz z&nbsp;nagraniem zatrzymanym na tablicy sprintu, oś czasu ze znacznikiem każdego kroku, lista sześciu kroków z&nbsp;czasami, z&nbsp;których ostatni jest niezaliczony, oraz pasek obrazów z&nbsp;nagrania."
                     loading="lazy"
                     decoding="async"
                   />
@@ -425,9 +704,47 @@
               </a>
               <figcaption>
                 Niezaliczony test jako sesja: błąd, nagranie zatrzymane na jednym z&nbsp;kroków,
-                kroki z&nbsp;czasami i&nbsp;obrazy z&nbsp;nagrania krok po kroku. Przebieg wysłał
-                skrypt, który gra rolę runnera, a&nbsp;nagranie zostało złożone ze zrzutów ekranu
-                trackera.
+                kroki z&nbsp;czasami i&nbsp;obrazy z&nbsp;nagrania, na którym widać sam tracker.
+                Przebieg wysłał skrypt, który gra rolę runnera.
+              </figcaption>
+            </figure>
+          </div>
+
+          <div class="pair entry" id="explorations">
+            <div class="text">
+              <h3>Agent eksploruje aplikację</h3>
+              <p>
+                Podajesz cel, a&nbsp;agent przechodzi przez Twoją aplikację w&nbsp;przeglądarce na runnerze.
+                Zgłasza, co znalazł, z&nbsp;krokami do odtworzenia każdego znaleziska i&nbsp;z&nbsp;nagraniem. Ze
+                znalezisk można prosto z&nbsp;raportu utworzyć zadania.
+              </p>
+              <p>
+                Z&nbsp;udanych kroków i&nbsp;ze znalezisk mogą powstać testy e2e. Runner sprawdza każdy z&nbsp;nich jeden
+                raz, a&nbsp;do repozytorium, jako pull request, trafiają tylko te, które się potwierdziły.
+              </p>
+              <p>
+                Kroki można też zapisywać w&nbsp;bibliotece projektu i&nbsp;składać z&nbsp;nich scenariusze, które
+                uruchamia się z&nbsp;TeamHuba, a&nbsp;repozytorium zostaje bez zmian.
+              </p>
+            </div>
+            <figure class="shot">
+              <a class="frame" href="../landing-assets/img/pl-exploration-1600.webp">
+                <img
+                  class="light-only"
+                  src="../landing-assets/img/pl-exploration-1600.webp"
+                  srcset="../landing-assets/img/pl-exploration-800.webp 800w, ../landing-assets/img/pl-exploration-1600.webp 1600w"
+                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
+                  width="1600"
+                  height="1795"
+                  alt="Raport z&nbsp;eksploracji, której celem było „Kup parę butów jako nowy klient i&nbsp;zatrzymaj się przed płatnością”: dwa błędy i&nbsp;jedna uwaga, podsumowanie w&nbsp;dwóch zdaniach, cztery z&nbsp;ośmiu kroków. Niżej nagranie zatrzymane na koszyku sklepu, w&nbsp;którym wpisano kod rabatowy WITAJ10, i&nbsp;trzy pierwsze kroki z&nbsp;tym, co agent zrobił i&nbsp;zobaczył; trzeci, kod rabatowy, jest niezaliczony."
+                  loading="lazy"
+                  decoding="async"
+                />
+              </a>
+              <figcaption>
+                Co zostaje po eksploracji: cel, wynik i&nbsp;kolejne kroki, każdy przypięty do
+                swojej chwili w&nbsp;nagraniu. Raport wysłał skrypt, który gra rolę runnera
+                i&nbsp;jego agenta, a&nbsp;sklep jest przykładowy.
               </figcaption>
             </figure>
           </div>
@@ -437,7 +754,7 @@
       <section class="chapter" id="agents" aria-labelledby="agents-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">03</span>Agenci AI</p>
+            <p class="kicker"><span class="num">04</span>Agenci AI</p>
             <h2 id="agents-title">Agent proponuje, człowiek decyduje.</h2>
           </div>
 
@@ -456,15 +773,15 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-proposals-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-proposals-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-proposals-1600.webp"
-                  srcset="../landing-assets/img/pl-proposals-800.webp 800w, ../landing-assets/img/pl-proposals-1600.webp 1600w"
+                  src="../landing-assets/img/pl-proposals-2-1600.webp"
+                  srcset="../landing-assets/img/pl-proposals-2-800.webp 800w, ../landing-assets/img/pl-proposals-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="1641"
-                  alt="Sekcja „Agent AI” w&nbsp;zadaniu. Przyciski: dopracuj opis, kryteria akceptacji, rozbij na podzadania, podsumuj, wstępna ocena, zleć implementację, własne polecenie. Niżej zlecenie „Implementacja w&nbsp;kodzie” z&nbsp;oznaczeniem „czeka na Ciebie”, podjęte przez komputer „MacBook Bartka”: wypowiedź agenta i&nbsp;dwie propozycje do decyzji, komentarz opisujący zmianę oraz zmiana statusu z&nbsp;In Progress na In Review, każda z&nbsp;polem na uwagę i&nbsp;przyciskami Zatwierdź oraz Odrzuć. Ostatni wiersz podaje gałąź, model, liczbę tokenów i&nbsp;koszt."
+                  height="1700"
+                  alt="Sekcja „Agent AI” w&nbsp;zadaniu. Przyciski: dopracuj opis, kryteria akceptacji, rozbij na podzadania, podsumuj, wstępna ocena, zleć implementację, własne polecenie. Niżej zlecenie „Implementacja w&nbsp;kodzie” z&nbsp;oznaczeniem „czeka na Ciebie”, wykonane przez Claude Code na komputerze „MacBook Bartka”: wypowiedź agenta i&nbsp;dwie propozycje do decyzji, komentarz opisujący zmianę oraz zmiana statusu z&nbsp;In Progress na In Review, każda z&nbsp;polem na uwagę i&nbsp;przyciskami Zatwierdź oraz Odrzuć. Ostatni wiersz podaje gałąź, model, liczbę tokenów i&nbsp;koszt."
                   loading="lazy"
                   decoding="async"
                 />
@@ -481,8 +798,8 @@
             <div class="text">
               <h3>Kto wykonuje zlecenie</h3>
               <p>
-                Zlecenia, które nie wymagają kodu, wykonuje sam serwer, z&nbsp;Twoim kluczem do dostawcy
-                modelu. Te, które wymagają repozytorium, trafiają do
+                Zlecenia, które nie wymagają kodu, wykonuje sam serwer, z&nbsp;kluczem organizacji do
+                dostawcy modelu. Te, które wymagają repozytorium, trafiają do
                 <a href="#runners">runnera</a>: aplikacji desktopowej, runnera w&nbsp;chmurze,
                 polecenia <code>hub</code> albo dowolnego programu, który zna
                 <a href="https://github.com/jash90/team-hub/blob/main/docs/agent-runs.md"
@@ -494,8 +811,9 @@
               <h3>Moduł jest też serwerem MCP</h3>
               <p>
                 Agent programistyczny pracujący w&nbsp;repozytorium może przeczytać swoje zadanie,
-                skomentować je, zmienić mu status i&nbsp;zajrzeć do bazy wiedzy, z&nbsp;uprawnieniami osoby,
-                której tokenu używa.
+                skomentować je, zmienić mu status i&nbsp;zajrzeć do bazy wiedzy, z&nbsp;uprawnieniami
+                osoby, w&nbsp;której imieniu działa. Łączy się tokenem API tej osoby, a&nbsp;ChatGPT
+                i&nbsp;Claude.ai, które tokenu nie przyjmują, przez OAuth.
               </p>
             </div>
           </div>
@@ -505,13 +823,14 @@
       <section class="chapter" id="runners" aria-labelledby="runners-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">04</span>Runnery i&nbsp;harmonogram</p>
+            <p class="kicker"><span class="num">05</span>Runnery i&nbsp;harmonogram</p>
             <h2 id="runners-title">Gdzie praca się wykonuje i&nbsp;kiedy.</h2>
             <p class="intro">
               Zlecenia dla agentów w&nbsp;kodzie i&nbsp;uruchomienia testów potrzebują repozytorium na dysku.
               Serwer nie wykonuje ani jednych, ani drugich. Robi to runner: aplikacja desktopowa na
               czyimś komputerze, korzystająca z&nbsp;tego komputera, albo runner w&nbsp;chmurze, czyli
-              kontener obok serwera, wspólny dla całego zespołu.
+              kontener. Na własnym serwerze jeden kontener może pracować dla całej organizacji;
+              organizacja na teamhub.pl uruchamia <a href="#two-ways">własny kontener</a>.
             </p>
           </div>
 
@@ -524,15 +843,15 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-runners-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-runners-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-runners-1600.webp"
-                  srcset="../landing-assets/img/pl-runners-800.webp 800w, ../landing-assets/img/pl-runners-1600.webp 1600w"
+                  src="../landing-assets/img/pl-runners-2-1600.webp"
+                  srcset="../landing-assets/img/pl-runners-2-800.webp 800w, ../landing-assets/img/pl-runners-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="1186"
-                  alt="Strona Runnery w&nbsp;dwóch grupach. Zespołu: dwa runnery w&nbsp;chmurze, każdy z&nbsp;oznaczeniami „usługa” i&nbsp;„wspólny”, połączone, przyjmują testy i&nbsp;zlecenia dla agentów w&nbsp;dowolnym projekcie; jeden z&nbsp;nich właśnie wykonuje uruchomienie testów. Twoje: jeden komputer, połączony, który zlecenia dla agentów przyjmuje w&nbsp;dowolnym projekcie, a&nbsp;testy tylko wtedy, gdy wysłano je do niego imiennie."
+                  height="1265"
+                  alt="Strona Runnery w&nbsp;dwóch grupach. Zespołu: dwa runnery w&nbsp;chmurze, każdy z&nbsp;oznaczeniami „usługa” i&nbsp;„wspólny”, połączone, przyjmują testy i&nbsp;zlecenia dla agentów w&nbsp;dowolnym projekcie; przy każdym widać silniki i&nbsp;dostawców modeli, które ma, a&nbsp;jeden z&nbsp;nich właśnie wykonuje uruchomienie testów. Twoje: jeden komputer, połączony, który zlecenia dla agentów przyjmuje w&nbsp;dowolnym projekcie, a&nbsp;testy tylko wtedy, gdy wysłano je do niego imiennie."
                   loading="lazy"
                   decoding="async"
                 />
@@ -555,20 +874,21 @@
               </p>
             </div>
             <figure class="shot small">
-              <a class="frame" href="../landing-assets/img/pl-where-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-where-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-where-1600.webp"
+                  src="../landing-assets/img/pl-where-2-1600.webp"
                   width="960"
-                  height="1642"
-                  alt="Okno zlecania implementacji zadania: dodatkowe wskazówki, repozytorium i&nbsp;część „Gdzie ma być wykonane” z&nbsp;czterema możliwościami: dowolny pasujący runner, komputer z&nbsp;oznaczeniem „komputer”, który jest wybrany, oraz dwa runnery w&nbsp;chmurze z&nbsp;oznaczeniem „wspólna usługa”. Pod nimi przyciski Anuluj i&nbsp;Rozpocznij."
+                  height="1774"
+                  alt="Część okna zlecania implementacji zadania. „Gdzie ma być wykonane” ma cztery możliwości: dowolny pasujący runner, komputer z&nbsp;oznaczeniem „komputer”, który jest wybrany, oraz dwa runnery w&nbsp;chmurze z&nbsp;oznaczeniem „wspólna usługa”. Niżej „Silnik i&nbsp;model”: wybrany jest Claude Code, a&nbsp;nie Codex, z&nbsp;dostawcą modelu Anthropic; dwaj dostawcy, których ten komputer nie oferuje, są wyszarzeni."
                   loading="lazy"
                   decoding="async"
                 />
               </a>
               <figcaption>
                 Zlecanie implementacji w&nbsp;przeglądarce: dowolny pasujący runner, własny komputer
-                albo jeden z&nbsp;runnerów w&nbsp;chmurze.
+                albo jeden z&nbsp;runnerów w&nbsp;chmurze, a&nbsp;do tego silnik i&nbsp;dostawca
+                modelu.
               </figcaption>
             </figure>
           </div>
@@ -576,37 +896,25 @@
           <div class="pair entry" id="keys">
             <div class="text">
               <h3>Wspólny runner nie ma własnych kluczy</h3>
+            </div>
+            <div class="text">
               <p>
-                Każda osoba zapisuje w&nbsp;TeamHubie własny klucz do modelu i&nbsp;własny token GitHuba
-                (Ustawienia → Moje klucze), a&nbsp;jej praca na wspólnym runnerze korzysta właśnie z&nbsp;nich.
-                Klucz jest przechowywany zaszyfrowany, żadna trasa go nie zwraca, a&nbsp;serwer opuszcza
-                w&nbsp;jednym tylko miejscu: w&nbsp;odpowiedzi dla wspólnego runnera, który podjął pracę tej
-                osoby.
+                Każda osoba zapisuje w&nbsp;TeamHubie własne klucze do modeli (Ustawienia → Moje
+                klucze): Anthropic, OpenAI, OpenRouter albo Z.AI. Korzystają z&nbsp;nich jej zlecenia
+                dla agentów na wspólnym runnerze. Klucz jest przechowywany zaszyfrowany,
+                a&nbsp;w&nbsp;Ustawieniach widać tylko jego cztery ostatnie znaki. Poza serwer klucz
+                trafia tylko w&nbsp;jednym przypadku: w&nbsp;odpowiedzi dla wspólnego runnera, który
+                podjął pracę tej osoby. Dostęp do repozytorium runner dostaje z&nbsp;każdą pracą
+                osobno, przez aplikację GitHub. Kontener, który organizacja na teamhub.pl uruchamia
+                dla siebie, nie jest wspólnym runnerem: korzysta z&nbsp;klucza Anthropic,
+                z&nbsp;którym go uruchomiono.
               </p>
-              <p class="honest">
-                Wspólny runner loguje się tokenem API administratora; nie ma własnej tożsamości
-                z&nbsp;węższymi uprawnieniami. Runner w&nbsp;chmurze nie działał dotąd na prawdziwym hoście.
+              <p>
+                Wspólny runner loguje się własnym tokenem, który tworzy właściciel organizacji. Działa
+                tylko w&nbsp;tej organizacji i&nbsp;nie występuje w&nbsp;niczyim imieniu. O&nbsp;tym, czy
+                oprócz testów przyjmuje też zlecenia dla agentów, decyduje administrator instancji.
               </p>
             </div>
-            <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-keys-1600.webp">
-                <img
-                  class="light-only"
-                  src="../landing-assets/img/pl-keys-1600.webp"
-                  srcset="../landing-assets/img/pl-keys-800.webp 800w, ../landing-assets/img/pl-keys-1600.webp 1600w"
-                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                  width="1600"
-                  height="846"
-                  alt="Ustawienia, panel „Moje klucze”. Akapit wyjaśnia, że wspólny runner należy do zespołu i nie ma własnych kluczy. Niżej dwa klucze: token GitHuba, nieustawiony, z polem do wklejenia, oraz klucz API Anthropic, ustawiony, pokazany czterema ostatnimi znakami, z przyciskami Zastąp i Usuń."
-                  loading="lazy"
-                  decoding="async"
-                />
-              </a>
-              <figcaption>
-                Ustawienia → Moje klucze: token GitHuba jeszcze nieustawiony, klucz API Anthropic
-                ustawiony i&nbsp;pokazany tylko czterema ostatnimi znakami.
-              </figcaption>
-            </figure>
           </div>
 
           <div class="pair entry" id="schedule">
@@ -618,36 +926,37 @@
                 a&nbsp;nieudana próba zostawia na widoku ostatni dobry wynik.
               </p>
               <p>
-                To, co można zaplanować, pochodzi z&nbsp;modułów. Dziś są to dwie czynności:
-                uruchomienie agenta na zadaniach, które znajdzie zapytanie, i&nbsp;uruchomienie testów
-                projektu.
+                To, co można zaplanować, pochodzi z&nbsp;modułów. Dziś są to cztery czynności:
+                uruchomienie agenta na zadaniach, które znajdzie zapytanie, uruchomienie testów
+                projektu, eksploracja aplikacji przez agenta i&nbsp;uruchomienie scenariusza
+                testowego.
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-schedule-1600.webp" data-dark="../landing-assets/img/pl-schedule-dark-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-schedule-2-1600.webp" data-dark="../landing-assets/img/pl-schedule-2-dark-1600.webp">
                 <picture>
                   <source
                     media="(prefers-color-scheme: dark)"
-                    srcset="../landing-assets/img/pl-schedule-dark-800.webp 800w, ../landing-assets/img/pl-schedule-dark-1600.webp 1600w"
+                    srcset="../landing-assets/img/pl-schedule-2-dark-800.webp 800w, ../landing-assets/img/pl-schedule-2-dark-1600.webp 1600w"
                     sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                     width="1600"
-                    height="1186"
+                    height="1339"
                   />
                   <img
-                    src="../landing-assets/img/pl-schedule-1600.webp"
-                    srcset="../landing-assets/img/pl-schedule-800.webp 800w, ../landing-assets/img/pl-schedule-1600.webp 1600w"
+                    src="../landing-assets/img/pl-schedule-2-1600.webp"
+                    srcset="../landing-assets/img/pl-schedule-2-800.webp 800w, ../landing-assets/img/pl-schedule-2-1600.webp 1600w"
                     sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                     width="1600"
-                    height="1186"
-                    alt="Strona Harmonogram w&nbsp;projekcie, w&nbsp;trzech grupach: Rano z&nbsp;jedną czynnością, Po pracy z&nbsp;dwiema, Na żądanie z&nbsp;jedną; każda grupa ma przycisk „Uruchom tę grupę teraz”. Czynność to karta z&nbsp;przełącznikiem, opisem tego, co uruchamia, ostatnim wynikiem i&nbsp;przyciskiem „Uruchom teraz”. Trzy czynności uruchamiają agenta na zadaniach, które znajdzie zapytanie. Jedna uruchamia testy i&nbsp;ma pomarańczową notatkę: widać wynik z&nbsp;13:41, bo próba o&nbsp;13:51 nie powiodła się, gdy runner przestał odpowiadać."
+                    height="1339"
+                    alt="Strona Harmonogram w&nbsp;projekcie, w&nbsp;trzech grupach: Rano z&nbsp;jedną czynnością, Po pracy z&nbsp;dwiema, Na żądanie z&nbsp;jedną; każda grupa ma przycisk „Uruchom tę grupę teraz”. Czynność to karta z&nbsp;przełącznikiem, opisem tego, co uruchamia, ostatnim wynikiem i&nbsp;przyciskiem „Uruchom teraz”. Trzy czynności uruchamiają agenta na zadaniach, które znajdzie zapytanie. Jedna uruchamia testy i&nbsp;ma pomarańczową notatkę: widać wynik z&nbsp;00:47, bo próba o&nbsp;00:58 nie powiodła się, gdy runner przestał odpowiadać."
                     loading="lazy"
                     decoding="async"
                   />
                 </picture>
               </a>
               <figcaption>
-                Harmonogram projektu: jedna czynność rano, dwie po pracy, jedna na żądanie, obu
-                rodzajów. Ostatnia próba uruchomienia testów nie powiodła się, bo runner przestał
+                Harmonogram projektu: jedna czynność rano, dwie po pracy, jedna na żądanie; są
+                dwóch rodzajów. Ostatnia próba uruchomienia testów nie powiodła się, bo runner przestał
                 odpowiadać, więc karta wciąż pokazuje wynik sprzed niej.
               </figcaption>
             </figure>
@@ -658,16 +967,16 @@
       <section class="band" id="desktop" aria-labelledby="desktop-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">05</span>Aplikacja desktopowa</p>
-            <h2 id="desktop-title">Nic nie opuszcza Twojego komputera bez kliknięcia.</h2>
+            <p class="kicker"><span class="num">06</span>Aplikacja desktopowa</p>
+            <h2 id="desktop-title">Żadnego wypchnięcia ani pull requesta bez Twojego kliknięcia.</h2>
             <p class="intro">
               Kokpit programisty na macOS, Windows i&nbsp;Linuksa. Zadania przypisane do Ciebie stają
-              się wątkami agentów: agent pracuje nad zadaniem w&nbsp;Twoim lokalnym klonie, we własnym
-              drzewie roboczym gita i&nbsp;na własnej gałęzi, a&nbsp;wszystko, co miałoby opuścić komputer
-              (komentarz, zmiana statusu, wypchnięcie gałęzi, pull request), czeka na Twoje
-              kliknięcie. Ta sama aplikacja jest jednym z&nbsp;runnerów zespołu: wykonuje zlecenia dla
-              agentów zlecone w&nbsp;przeglądarce oraz testy, na procesorze, pamięci i&nbsp;dysku tego
-              komputera.
+              się wątkami agentów: agent pracuje nad zadaniem w&nbsp;Twoim lokalnym klonie, we
+              własnym drzewie roboczym gita i&nbsp;na własnej gałęzi. Wypchnięcie gałęzi i&nbsp;pull
+              request zawsze czekają na Twoje kliknięcie. Komentarz i&nbsp;zmiana statusu też, chyba
+              że administrator projektu uznał je za zaufane. Ta sama aplikacja jest jednym
+              z&nbsp;runnerów zespołu: wykonuje zlecenia dla agentów zlecone w&nbsp;przeglądarce oraz
+              testy, na procesorze, pamięci i&nbsp;dysku tego komputera.
             </p>
           </div>
 
@@ -693,6 +1002,12 @@
                   z&nbsp;poświadczeniami (<code>~/.ssh</code>, <code>~/.aws</code>,
                   <code>~/.config/gh</code>…) ani stanu samej aplikacji agent nie przeczyta.
                 </li>
+                <li>
+                  Bez kliknięcia trafiają na Twój serwer TeamHub: rozmowa i&nbsp;postęp wątku,
+                  a&nbsp;z&nbsp;uruchomienia testów log, raport, strony śladu, zrzuty ekranu i&nbsp;inne
+                  pliki zapisane przez testy oraz lżejsza kopia każdego nagrania. Wysyłanie nagrań
+                  wyłączysz w&nbsp;Ustawieniach.
+                </li>
               </ul>
               <p>
                 <a
@@ -703,15 +1018,15 @@
               </p>
             </div>
             <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-desk-thread-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-desk-thread-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-desk-thread-1600.webp"
-                  srcset="../landing-assets/img/pl-desk-thread-800.webp 800w, ../landing-assets/img/pl-desk-thread-1600.webp 1600w"
+                  src="../landing-assets/img/pl-desk-thread-2-1600.webp"
+                  srcset="../landing-assets/img/pl-desk-thread-2-800.webp 800w, ../landing-assets/img/pl-desk-thread-2-1600.webp 1600w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
                   width="1600"
-                  height="1840"
-                  alt="Aplikacja desktopowa. Po lewej trzy rzeczy do decyzji i&nbsp;jeden wątek agenta. Pośrodku wątek zadania „Dokumentacja OpenAPI dla zamówień”: gałąź, model i&nbsp;koszt, potem trzy propozycje do decyzji, komentarz z&nbsp;przyciskami Zatwierdź i&nbsp;Odrzuć, wypchnięcie gałęzi z&nbsp;przyciskiem „Przejrzyj i&nbsp;wypchnij” oraz pull request z&nbsp;przyciskiem „Przejrzyj i&nbsp;otwórz”, a&nbsp;pod nimi rozmowa, w&nbsp;której agent pyta, czy opisać obie wersje API, a&nbsp;człowiek odpowiada „Tylko v2.”"
+                  height="1665"
+                  alt="Aplikacja desktopowa na karcie Wątki, między kartami Tracker i&nbsp;Repozytoria. Wątek zadania „Dokumentacja OpenAPI dla zamówień”: gałąź, silnik, model i&nbsp;koszt, potem trzy propozycje do decyzji, komentarz z&nbsp;przyciskami Zatwierdź i&nbsp;Odrzuć, wypchnięcie gałęzi z&nbsp;przyciskiem „Przejrzyj i&nbsp;wypchnij” oraz pull request z&nbsp;przyciskiem „Przejrzyj i&nbsp;otwórz”, a&nbsp;pod nimi rozmowa, w&nbsp;której agent pyta, czy opisać obie wersje API, a&nbsp;człowiek odpowiada „Tylko v2.” Kolumna po prawej pokazuje te same trzy decyzje, żeby były pod ręką na każdej karcie."
                   loading="lazy"
                   decoding="async"
                 />
@@ -741,14 +1056,14 @@
               </p>
             </div>
             <figure class="shot narrow">
-              <a class="frame" href="../landing-assets/img/pl-desk-push-1600.webp">
+              <a class="frame" href="../landing-assets/img/pl-desk-push-2-1600.webp">
                 <img
                   class="light-only"
-                  src="../landing-assets/img/pl-desk-push-1600.webp"
-                  srcset="../landing-assets/img/pl-desk-push-800.webp 800w, ../landing-assets/img/pl-desk-push-1600.webp 1456w"
+                  src="../landing-assets/img/pl-desk-push-2-1600.webp"
+                  srcset="../landing-assets/img/pl-desk-push-2-800.webp 800w, ../landing-assets/img/pl-desk-push-2-1600.webp 1440w"
                   sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                  width="1456"
-                  height="1466"
+                  width="1440"
+                  height="1450"
                   alt="Okno „Wypchnij gałąź”: gałąź i&nbsp;adres repozytorium, do którego trafi, zdanie „Wypchnięty zostanie dokładnie ten commit. To, co wątek zacommituje po Twoim obejrzeniu, zostaje tutaj”, jeden commit, diff jednego dodanego pliku z&nbsp;siedemnastoma wierszami oraz przyciski Anuluj i&nbsp;„Wypchnij 1 commit”."
                   loading="lazy"
                   decoding="async"
@@ -764,62 +1079,25 @@
           <div class="pair entry">
             <div class="text">
               <h3>Także runner, na tym komputerze</h3>
+            </div>
+            <div class="text">
               <p>
-                Strona <strong>Runnery</strong> trackera pokazuje w&nbsp;oknie aplikacji listę runnerów, z&nbsp;zaznaczonym tym komputerem. Nowy wątek mówi, gdzie ma pracować: na tym komputerze
-                (domyślnie), na innym runnerze albo na dowolnym pasującym.
+                Strona <strong>Runnery</strong> trackera pokazuje w&nbsp;oknie aplikacji listę
+                runnerów, z&nbsp;zaznaczonym tym komputerem. Nowy wątek mówi, gdzie ma pracować: na
+                tym komputerze (domyślnie), na innym runnerze albo na dowolnym pasującym.
               </p>
               <p>
-                Strona <strong>Testy</strong> pokazuje w&nbsp;tym samym oknie testy projektu: uruchamia
-                je i&nbsp;śledzi uruchomienie na żywo. Domyślnie aplikacja przyjmuje tylko te testy, które wysłano do tego komputera
-                imiennie: uruchomienie testów to uruchomienie kodu z&nbsp;repozytorium na Twoim
-                komputerze, więc dzieje się wtedy, gdy o&nbsp;to prosisz.
+                Strona <strong>Testy</strong> projektu, w&nbsp;tym samym oknie, uruchamia testy
+                i&nbsp;pokazuje ich przebieg na żywo. Domyślnie aplikacja przyjmuje tylko te testy,
+                które wysłano do tego komputera imiennie: uruchomienie testów to uruchomienie kodu
+                z&nbsp;repozytorium na Twoim komputerze, więc dzieje się wtedy, gdy o&nbsp;to
+                prosisz.
               </p>
               <p class="honest">
-                Na Linuksie z&nbsp;bubblewrap testy działają w&nbsp;piaskownicy. Na macOS i&nbsp;Windows takiej
-                osłony jeszcze nie ma: testy działają jako Ty, z&nbsp;czystym środowiskiem.
+                Na Linuksie z&nbsp;bubblewrap testy działają w&nbsp;piaskownicy. Na macOS
+                i&nbsp;Windows takiej osłony jeszcze nie ma: testy działają jako Ty, z&nbsp;czystym
+                środowiskiem.
               </p>
-            </div>
-            <div class="stack">
-              <figure class="shot">
-                <a class="frame" href="../landing-assets/img/pl-desk-runners-1600.webp">
-                  <img
-                    class="light-only"
-                    src="../landing-assets/img/pl-desk-runners-1600.webp"
-                    srcset="../landing-assets/img/pl-desk-runners-800.webp 800w, ../landing-assets/img/pl-desk-runners-1600.webp 1600w"
-                    sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                    width="1600"
-                    height="1383"
-                    alt="Widok Runnery w&nbsp;aplikacji desktopowej, z&nbsp;czterema runnerami. Pierwszy, z&nbsp;oznaczeniami „Ten komputer”, „komputer” i&nbsp;„połączono”, przyjmuje testy tylko po nazwie oraz zlecenia dla agentów w&nbsp;projekcie API i&nbsp;właśnie wykonuje wątek zadania API-5. Dalej drugi komputer tej samej osoby i&nbsp;dwa runnery w&nbsp;chmurze z&nbsp;oznaczeniem „usługa wspólna”, które przyjmują testy i&nbsp;zlecenia dla agentów w&nbsp;każdym projekcie."
-                    loading="lazy"
-                    decoding="async"
-                  />
-                </a>
-                <figcaption>
-                  Runnery w&nbsp;aplikacji desktopowej: ten komputer, który przyjmuje testy tylko
-                  imiennie, drugi komputer i&nbsp;dwa wspólne runnery w&nbsp;chmurze.
-                </figcaption>
-              </figure>
-              <figure class="shot">
-                <a class="frame" href="../landing-assets/img/pl-desk-tests-1600.webp">
-                  <img
-                    class="light-only"
-                    src="../landing-assets/img/pl-desk-tests-1600.webp"
-                    srcset="../landing-assets/img/pl-desk-tests-800.webp 800w, ../landing-assets/img/pl-desk-tests-1600.webp 1600w"
-                    sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                    width="1600"
-                    height="1861"
-                    alt="Widok Testy w&nbsp;aplikacji desktopowej. Formularz „Uruchom zestaw” z&nbsp;gałęzią, opcjonalnym filtrem i&nbsp;polem „Gdzie” ustawionym na „Ten komputer” oraz notatka, że zestaw działa na procesorze i&nbsp;pamięci tego komputera, a&nbsp;serwer tylko przechowuje to, co wróci. Niżej zadanie nr 1, ukończone na runnerze w&nbsp;chmurze, z&nbsp;końcem logu: trzy testy zaliczone, jeden niezaliczony, raport wysłany. Przycisk otwiera sesję w&nbsp;przeglądarce. Na dole lista: nr 2 nieudane, nr 1 ukończono."
-                    loading="lazy"
-                    decoding="async"
-                  />
-                </a>
-                <figcaption>
-                  Testy w&nbsp;aplikacji: formularz, który uruchamia zestaw, tu ustawiony na ten
-                  komputer, oraz uruchomienia testów projektu niezależnie od tego, gdzie się
-                  wykonały. Otwarte uruchomienie wykonał runner w&nbsp;chmurze (grał go skrypt);
-                  jego sesja otwiera się w&nbsp;przeglądarce, bo tam jest nagranie.
-                </figcaption>
-              </figure>
             </div>
           </div>
 
@@ -828,7 +1106,7 @@
               <h3>Pobieranie</h3>
               <p>
                 Instalatory dla macOS, Windows i&nbsp;Linuksa oraz samo polecenie <code>hub</code> są
-                publikowane na stronie wydań w&nbsp;repozytorium; aktualne wydanie to 0.7.9. Aplikację
+                publikowane na stronie wydań w&nbsp;repozytorium; aktualne wydanie to 0.8.0. Aplikację
                 można też zbudować ze źródeł w <code>apps/desktop</code>.
               </p>
               <p>
@@ -853,18 +1131,20 @@
                 >
               </div>
               <p class="honest">
-                Traktuj 0.7.9 jako wersję poglądową. Aplikacja powstała i&nbsp;była uruchamiana na
-                Linuksie; podpisaną wersję dla Maców z&nbsp;Apple silicon zainstalowano na Macu i&nbsp;użyto jako
-                runnera. Zrzuty ekranu powyżej powstały, zanim wersja 0.2.0 umieściła tracker w&nbsp;oknie
-                aplikacji. Pozostałych instalatorów nikt nie wypróbował przed wydaniem, a&nbsp;wersja dla
-                Windows nie została dotąd uruchomiona ani razu. Od 0.7.1 aplikacja sama aktualizuje się
-                do najnowszego opublikowanego wydania.
+                Traktuj 0.8.0 jako wersję poglądową. Aplikacja powstała i&nbsp;była uruchamiana na
+                Linuksie; podpisaną wersję dla Maców z&nbsp;Apple silicon zainstalowano na Macu
+                i&nbsp;użyto jako runnera. Pozostałych instalatorów nikt nie
+                wypróbował przed wydaniem. Na Windows automatyczny test wydania instaluje aplikację
+                i&nbsp;uruchamia jej program pomocniczy, ale nie otwiera okna; nikt jej tam jeszcze
+                nie używał. Od 0.7.1 aplikacja po Twoim kliknięciu sama aktualizuje się do
+                najnowszego opublikowanego wydania; zainstalowana z&nbsp;pakietu <code>.deb</code>
+                albo <code>.rpm</code> tylko informuje, że jest nowa wersja.
               </p>
             </div>
             <div>
               <table class="files">
                 <caption>
-                  Wydanie 0.7.9
+                  Wydanie 0.8.0
                 </caption>
                 <thead>
                   <tr>
@@ -876,46 +1156,46 @@
                   <tr>
                     <th scope="row">macOS 13 lub nowszy, Apple silicon</th>
                     <td>
-                      <code>team-hub-desktop-0.7.9-macos-arm64.dmg</code>
+                      <code>team-hub-desktop-0.8.0-macos-arm64.dmg</code>
                     </td>
                   </tr>
                   <tr>
                     <th scope="row">macOS 13 lub nowszy, Intel</th>
                     <td>
-                      <code>team-hub-desktop-0.7.9-macos-x64.dmg</code>
+                      <code>team-hub-desktop-0.8.0-macos-x64.dmg</code>
                     </td>
                   </tr>
                   <tr>
                     <th scope="row">Windows 10 i&nbsp;11, 64-bitowy Intel/AMD</th>
                     <td>
-                      <code>team-hub-desktop-0.7.9-windows-x64-setup.exe</code>
+                      <code>team-hub-desktop-0.8.0-windows-x64-setup.exe</code>
                     </td>
                   </tr>
                   <tr>
                     <th scope="row">Debian 12 lub nowszy, Ubuntu 22.04 lub nowszy</th>
                     <td>
-                      <code>team-hub-desktop-0.7.9-linux-x64.deb</code>
+                      <code>team-hub-desktop-0.8.0-linux-x64.deb</code>
                     </td>
                   </tr>
                   <tr>
                     <th scope="row">Fedora</th>
                     <td>
-                      <code>team-hub-desktop-0.7.9-linux-x64.rpm</code>
+                      <code>team-hub-desktop-0.8.0-linux-x64.rpm</code>
                     </td>
                   </tr>
                   <tr>
                     <th scope="row">Inny Linux (glibc 2.35 lub nowsza)</th>
                     <td>
-                      <code>team-hub-desktop-0.7.9-linux-x64.AppImage</code>
+                      <code>team-hub-desktop-0.8.0-linux-x64.AppImage</code>
                     </td>
                   </tr>
                   <tr>
                     <th scope="row">Samo polecenie <code>hub</code></th>
                     <td>
-                      <code>hub-0.7.9-macos-arm64.tar.gz</code><br />
-                      <code>hub-0.7.9-macos-x64.tar.gz</code><br />
-                      <code>hub-0.7.9-linux-x64.tar.gz</code><br />
-                      <code>hub-0.7.9-windows-x64.zip</code>
+                      <code>hub-0.8.0-macos-arm64.tar.gz</code><br />
+                      <code>hub-0.8.0-macos-x64.tar.gz</code><br />
+                      <code>hub-0.8.0-linux-x64.tar.gz</code><br />
+                      <code>hub-0.8.0-windows-x64.zip</code>
                     </td>
                   </tr>
                   <tr>
@@ -930,7 +1210,10 @@
               <dl class="facts">
                 <div>
                   <dt>Serwer</dt>
-                  <dd>adres serwera TeamHub i&nbsp;token API</dd>
+                  <dd>
+                    adres serwera TeamHub i&nbsp;Twoje konto na nim: e-mail i&nbsp;hasło albo kod,
+                    który potwierdzasz na stronie serwera; zadziała też token API
+                  </dd>
                 </div>
                 <div>
                   <dt>Node.js</dt>
@@ -942,11 +1225,18 @@
                 </div>
                 <div>
                   <dt>git</dt>
-                  <dd>i&nbsp;lokalny klon każdego repozytorium, w&nbsp;którym mają pracować agenci</dd>
+                  <dd>
+                    zalogowany do GitHuba; aplikacja sama sklonuje repozytorium projektu albo użyje
+                    klonu, który już masz
+                  </dd>
                 </div>
                 <div>
                   <dt>Model</dt>
-                  <dd>zalogowany Claude Code albo klucz API Anthropic</dd>
+                  <dd>
+                    zalogowany Claude Code albo klucz API Anthropic; do pracy z&nbsp;Codex: Codex CLI
+                    w&nbsp;wersji podanej w&nbsp;informacjach o&nbsp;wydaniu i&nbsp;logowanie do
+                    ChatGPT
+                  </dd>
                 </div>
               </dl>
             </div>
@@ -957,7 +1247,7 @@
       <section class="chapter" id="everyday" aria-labelledby="everyday-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">06</span>Szukanie, raporty, plany</p>
+            <p class="kicker"><span class="num">07</span>Szukanie, raporty, plany</p>
             <h2 id="everyday-title">Język zapytań, raporty i&nbsp;oś czasu na tych samych danych.</h2>
           </div>
 
@@ -966,8 +1256,9 @@
               <h3>Język zapytań</h3>
               <p>
                 Zwykłe słowa przeszukują tekst, sam klucz otwiera zadanie. Moduły dodają własne
-                pola: <code>pr</code> i <code>drift</code> pochodzą z&nbsp;modułu kodu. Zapytanie można
-                zapisać jako filtr, a&nbsp;wynik wyeksportować do CSV.
+                pola: <code>pr</code> i <code>drift</code> pochodzą z&nbsp;modułu kodu,
+                a&nbsp;<code>cf.severity</code> to pole własne, które projekt dodał sobie sam. Zapytanie
+                można zapisać jako filtr, a&nbsp;wynik wyeksportować do CSV.
               </p>
               <p>
                 Wyszukiwanie nie przejmuje się ogonkami: <code>zolta</code> znajdzie
@@ -980,20 +1271,21 @@
 type = Bug AND priority >= High AND created >= -7d ORDER BY priority DESC
 text ~ "kod pocztowy" AND category != done
 category = done AND pr = open            <span class="c">-- z modułem github</span>
-drift is not empty                        <span class="c">-- status nie zgadza się z kodem</span></code></pre>
+drift is not empty                        <span class="c">-- status nie zgadza się z kodem</span>
+cf.severity = High AND cf.cost > 1000     <span class="c">-- własne pola projektu</span></code></pre>
               </div>
             </div>
           </div>
 
           <figure class="shot plate">
-            <a class="frame" href="../landing-assets/img/pl-query-1600.webp">
+            <a class="frame" href="../landing-assets/img/pl-query-2-1600.webp">
               <img
                 class="light-only"
-                src="../landing-assets/img/pl-query-1600.webp"
-                srcset="../landing-assets/img/pl-query-800.webp 800w, ../landing-assets/img/pl-query-1600.webp 1600w"
+                src="../landing-assets/img/pl-query-2-1600.webp"
+                srcset="../landing-assets/img/pl-query-2-800.webp 800w, ../landing-assets/img/pl-query-2-1600.webp 1600w"
                 sizes="(min-width: 87em) 1280px, 92vw"
                 width="1600"
-                height="532"
+                height="523"
                 alt="Strona Szukaj z&nbsp;zapytaniem „project = WEB AND drift is not empty ORDER BY priority DESC” i&nbsp;czterema wynikami w&nbsp;tabeli: klucz, tytuł, status, wykonawca, priorytet, punkty i&nbsp;czas ostatniej zmiany. Nad tabelą przyciski „Zapisz filtr” i&nbsp;„CSV”."
                 loading="lazy"
                 decoding="async"
@@ -1077,7 +1369,7 @@ drift is not empty                        <span class="c">-- status nie zgadza s
       <section class="chapter" id="modules" aria-labelledby="modules-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">07</span>Moduły i&nbsp;import</p>
+            <p class="kicker"><span class="num">08</span>Moduły i&nbsp;import</p>
             <h2 id="modules-title">Weź to, czego potrzebujesz. Przenieś to, co już masz.</h2>
           </div>
 
@@ -1086,9 +1378,9 @@ drift is not empty                        <span class="c">-- status nie zgadza s
               <h3>Moduły, które można wyłączyć</h3>
               <p>
                 Wszystko poza samym trackerem to moduły: kod, baza wiedzy, oś czasu, raporty,
-                testy, agenci, importy. Moduł można wyłączyć dla całej instancji albo dla jednego
-                projektu. Dane zostają, ale moduł niczego nie pokazuje i&nbsp;niczego nie odbiera,
-                dopóki nie włączysz go ponownie.
+                pola własne, automatyzacja, testy, agenci, importy. Moduł można wyłączyć dla całej
+                instancji albo dla jednego projektu. Dane zostają, ale moduł niczego nie pokazuje
+                i&nbsp;niczego nie odbiera, dopóki nie włączysz go ponownie.
               </p>
               <p>Można też w&nbsp;ogóle go nie budować i&nbsp;wymienić tylko te, które mają zostać:</p>
               <div class="code">
@@ -1130,37 +1422,31 @@ drift is not empty                        <span class="c">-- status nie zgadza s
           <div class="pair entry">
             <div class="text">
               <h3>Import z&nbsp;Jiry i&nbsp;Confluence</h3>
+            </div>
+            <div class="text">
               <p>
-                Jira Cloud oraz Server i&nbsp;Data Center przez API albo z&nbsp;eksportu CSV: z&nbsp;zachowaniem
-                kluczy zadań, z&nbsp;historią, komentarzami, czasem pracy, sprintami, wersjami
-                i&nbsp;powiązaniami. Statusy, typy i&nbsp;osoby mapujesz na podglądzie, zanim cokolwiek
-                zostanie zapisane, a&nbsp;zaimportowany projekt można później zaktualizować ponownie.
+                Jira Cloud oraz Server i&nbsp;Data Center przez API albo z&nbsp;eksportu CSV:
+                z&nbsp;zachowaniem kluczy zadań, z&nbsp;historią, komentarzami, czasem pracy,
+                sprintami, wersjami i&nbsp;powiązaniami. Statusy, typy i&nbsp;osoby mapujesz na
+                podglądzie, zanim cokolwiek zostanie zapisane.
               </p>
-              <p>Przestrzenie Confluence trafiają do bazy wiedzy jako kopia oryginału.</p>
+              <p>
+                Projekt pobrany przez API można skopiować raz albo zostawić powiązany z&nbsp;Jirą;
+                wtedy TeamHub odczytuje go ponownie co kilka minut. Z&nbsp;Jira Cloud może się też
+                synchronizować w&nbsp;obie strony: to, co zmienisz tutaj, trafia również do Jiry.
+              </p>
+              <p>
+                Przestrzeń Confluence można skopiować do bazy wiedzy raz albo synchronizować
+                w&nbsp;obie strony, za każdym razem na polecenie właściciela organizacji. Strona,
+                która w&nbsp;drodze powrotnej do Confluence coś by straciła, zostaje tutaj tylko do
+                odczytu.
+              </p>
               <p class="honest">
-                Oba importy były dotąd testowane tylko na lokalnych atrapach, jeszcze nie na
-                prawdziwej Jirze ani prawdziwym Confluence.
+                Na prawdziwym systemie sprawdzono tylko Jira Cloud z&nbsp;projektami zarządzanymi
+                przez zespół. Projekty zarządzane przez firmę, Jira Server i&nbsp;Data Center oraz
+                Confluence były testowane wyłącznie na lokalnych atrapach.
               </p>
             </div>
-            <figure class="shot">
-              <a class="frame" href="../landing-assets/img/pl-jira-1600.webp">
-                <img
-                  class="light-only"
-                  src="../landing-assets/img/pl-jira-1600.webp"
-                  srcset="../landing-assets/img/pl-jira-800.webp 800w, ../landing-assets/img/pl-jira-1600.webp 1600w"
-                  sizes="(min-width: 87em) 842px, (min-width: 56.26em) 62vw, 92vw"
-                  width="1600"
-                  height="939"
-                  alt="Ustawienia, karta „Import z&nbsp;Jiry”: formularz połączenia z&nbsp;adresem Jiry, e-mailem i&nbsp;tokenem, informacja, że token jest przechowywany zaszyfrowany, a&nbsp;import tylko czyta z&nbsp;Jiry, oraz drugi panel do importu pliku CSV."
-                  loading="lazy"
-                  decoding="async"
-                />
-              </a>
-              <figcaption>
-                Ustawienia → Import z&nbsp;Jiry: połączenie przez API albo plik CSV. Import tylko
-                czyta z&nbsp;Jiry.
-              </figcaption>
-            </figure>
           </div>
         </div>
       </section>
@@ -1168,7 +1454,7 @@ drift is not empty                        <span class="c">-- status nie zgadza s
       <section class="chapter" id="built" aria-labelledby="built-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">08</span>Jak to jest zbudowane</p>
+            <p class="kicker"><span class="num">09</span>Jak to jest zbudowane</p>
             <h2 id="built-title">Jeden plik binarny, jeden katalog danych.</h2>
           </div>
 
@@ -1183,9 +1469,12 @@ drift is not empty                        <span class="c">-- status nie zgadza s
             <div>
               <dt>Dane</dt>
               <dd>
-                <strong>SQLite w&nbsp;jednym pliku</strong> w&nbsp;katalogu danych, z&nbsp;wyszukiwaniem
-                pełnotekstowym FTS5. Obok leżą załączniki i&nbsp;klucz instancji; kopię zapasową robi
-                się z&nbsp;tego katalogu.
+                <strong>SQLite w&nbsp;jednym pliku</strong> w&nbsp;katalogu danych,
+                z&nbsp;wyszukiwaniem pełnotekstowym FTS5. Obok leżą załączniki i&nbsp;klucz
+                instancji; <code>team-hub backup</code> kopiuje bazę, gdy serwer działa,
+                i&nbsp;wymienia, co jeszcze składa się na pełną kopię zapasową. Nagrania testów
+                można przenieść na węzeł przechowywania, czyli inny serwer, który wymaga wtedy
+                własnej kopii zapasowej.
               </dd>
             </div>
             <div>
@@ -1194,7 +1483,9 @@ drift is not empty                        <span class="c">-- status nie zgadza s
                 Pracy, która wymaga repozytorium na dysku, serwer nie wykonuje. Robią to runnery:
                 aplikacja desktopowa albo runner w&nbsp;chmurze, czyli rdzeń aplikacji desktopowej
                 uruchomiony bez okna w&nbsp;kontenerze. Runner w&nbsp;chmurze łączy się tylko na zewnątrz:
-                z&nbsp;serwerem TeamHub, z&nbsp;GitHubem i&nbsp;z&nbsp;dostawcą modelu.
+                z&nbsp;serwerem TeamHub, z&nbsp;GitHubem, z&nbsp;dostawcą modelu, z&nbsp;rejestrem npm,
+                z&nbsp;serwerem, z&nbsp;którego pobiera przeglądarkę do testów, i&nbsp;z&nbsp;tym, co
+                otwierają testy.
               </dd>
             </div>
             <div>
@@ -1216,15 +1507,17 @@ drift is not empty                        <span class="c">-- status nie zgadza s
               <dd>
                 Sesja przeglądarki to ciasteczko HttpOnly i&nbsp;token CSRF wymagany przy każdym
                 zapisie. Hasła są haszowane algorytmem Argon2, a&nbsp;liczba prób logowania jest
-                ograniczana. Tokeny API są przechowywane jako skróty i&nbsp;pokazywane raz. Tokeny
-                innych systemów są szyfrowane kluczem instancji i&nbsp;żadna trasa ich nie zwraca.
+                ograniczana. Tokeny API są przechowywane jako skróty i&nbsp;pokazywane raz. Klucze
+                i&nbsp;tokeny innych systemów są szyfrowane kluczem instancji, a&nbsp;Ustawienia pokazują
+                najwyżej ich ostatnie znaki. Runner, który podejmuje pracę, dostaje te, których ona
+                wymaga.
               </dd>
             </div>
             <div>
               <dt>Aplikacja desktopowa</dt>
               <dd>
                 Okno Tauri nad rdzeniem w&nbsp;Ruście, który jest też poleceniem <code>hub</code>. Turę
-                agenta wykonuje Claude Agent SDK.
+                agenta wykonuje Claude Agent SDK albo Codex CLI.
               </dd>
             </div>
             <div>
@@ -1250,47 +1543,98 @@ drift is not empty                        <span class="c">-- status nie zgadza s
       <section class="chapter" id="run" aria-labelledby="run-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">09</span>Uruchomienie</p>
-            <h2 id="run-title">Trzy polecenia albo jeden kontener.</h2>
+            <p class="kicker"><span class="num">10</span>Uruchom u&nbsp;siebie</p>
+            <h2 id="run-title">Gotowy obraz albo trzy polecenia.</h2>
           </div>
 
           <div class="pair entry">
             <div class="text">
               <p>
-                Budowanie ze źródeł wymaga Rusta (stable) i&nbsp;Node 22; kontener wymaga tylko Dockera.
+                Gotowy obraz, <code>ghcr.io/jash90/team-hub</code>, jest dla amd64 i&nbsp;arm64
+                i&nbsp;wymaga tylko Dockera. Jedno polecenie wystarczy, żeby rozejrzeć się na
+                własnym komputerze; na serwerze, na który wchodzą inni, o&nbsp;HTTPS dba plik
+                compose. Budowanie ze źródeł wymaga Rusta (stable) i&nbsp;Node 22.
               </p>
               <p>
-                Otwórz <code>http://localhost:8080</code>. Pierwsza wizyta tworzy konto
-                administratora, a&nbsp;jeśli chcesz, także przykładowe projekty, zespół i&nbsp;kilka tygodni
-                historii, żeby było po czym się rozejrzeć.
+                Przy pierwszej wizycie zakładasz konto administratora, nazywasz swoją organizację
+                i&nbsp;odpowiadasz, dla kogo jest serwer: dla Twojej firmy, do której ludzie
+                dołączają na zaproszenie, czy także dla innych, a&nbsp;wtedy konto może założyć
+                każdy. Możesz też dodać przykładowe projekty, zespół i&nbsp;kilka tygodni historii,
+                żeby było po czym się rozejrzeć.
               </p>
               <p>
-                Serwer domyślnie nasłuchuje na <code>127.0.0.1</code>; zanim wystawisz go na
-                świat, postaw przed nim proxy z&nbsp;TLS. Jeśli adres jest dostępny dla innych, zanim
-                skonfigurujesz instancję, ustaw <code>TEAM_HUB_SETUP_TOKEN</code>: założenie
-                pierwszego konta będzie wtedy wymagało jego podania.
+                Dopóki nikt z&nbsp;zewnątrz nie może założyć konta, odwiedzający zamiast tej strony
+                widzi logowanie. Zaproszenia wychodzą mailem, gdy w&nbsp;Ustawienia → E-mail podasz
+                swój serwer SMTP albo konto w&nbsp;Resend; wcześniej link do zaproszenia
+                przekazujesz osobiście.
+              </p>
+              <p>
+                Pełna kopia zapasowa to baza, pliki i&nbsp;klucz instancji, na innym komputerze;
+                polecenia do jej zrobienia i&nbsp;odtworzenia są w&nbsp;przewodniku.
+              </p>
+              <p>
+                Pod logowaniem mogą być linki do Twojego regulaminu, polityki prywatności
+                i&nbsp;kontaktu. Kto zakłada konto, akceptuje wtedy regulamin.
               </p>
               <p>
                 Zlecenia dla agentów w&nbsp;kodzie i&nbsp;uruchomienia testów potrzebują jeszcze
                 <a href="#runners">runnera</a>: aplikacji desktopowej na czyimś komputerze albo
-                runnera w&nbsp;chmurze jako drugiego kontenera
-                (<a class="ext" href="https://github.com/jash90/team-hub/blob/main/docs/cloud-runner.md">docs/cloud-runner.md</a
-                >).
+                runnera w&nbsp;chmurze jako kolejnego kontenera, też z&nbsp;gotowego obrazu
+                (<a class="ext" href="https://github.com/jash90/team-hub/blob/main/docs/cloud-runner.md">docs/cloud-runner.md</a>).
               </p>
               <p>
                 Na Railway repozytorium wdraża się tak, jak jest: wolumen pod <code>/data</code>,
-                domena publiczna i&nbsp;dwie zmienne.
+                domena publiczna i&nbsp;trzy zmienne: <code>TEAM_HUB_BASE_URL</code>,
+                <code>TEAM_HUB_SETUP_TOKEN</code> i&nbsp;<code>TEAM_HUB_CLIENT_IP_HEADER</code>.
               </p>
               <p class="links">
+                <a class="ext" href="https://github.com/jash90/team-hub/blob/main/docs/self-hosting.md"
+                  >Przewodnik po angielsku: instalacja, aktualizacja, kopie, odtwarzanie</a
+                >
                 <a class="ext" href="https://github.com/jash90/team-hub#running-it"
                   >README: Running it</a
-                >
-                <a class="ext" href="https://github.com/jash90/team-hub#in-a-container"
-                  >README: In a&nbsp;container</a
                 >
               </p>
             </div>
             <div>
+              <div class="code">
+                <h3 class="code-title">Na własnym komputerze, żeby się rozejrzeć</h3>
+                <pre
+                  tabindex="0"
+                  aria-label="Polecenie uruchamiające gotowy obraz"
+                ><code><span class="p">$ </span>docker run --name team-hub -p 8080:8080 -v team-hub-data:/data \
+    -e TEAM_HUB_SETUP_TOKEN=choose-one ghcr.io/jash90/team-hub</code></pre>
+              </div>
+              <p>
+                Otwórz <code>http://localhost:8080</code>; pierwsza wizyta pyta o&nbsp;token. Dane
+                są w&nbsp;<code>/data</code>, tutaj w&nbsp;wolumenie <code>team-hub-data</code>.
+              </p>
+              <div class="code">
+                <h3 class="code-title">Na serwerze, na który wchodzą inni, z&nbsp;HTTPS</h3>
+                <pre
+                  tabindex="0"
+                  aria-label="Polecenia pobierające plik compose"
+                ><code><span class="p">$ </span>mkdir team-hub &amp;&amp; cd team-hub
+<span class="p">$ </span>version=1.0.0
+<span class="p">$ </span>files=https://raw.githubusercontent.com/jash90/team-hub/server-v$version/deploy
+<span class="p">$ </span>curl -fsSL $files/compose.yml -o compose.yml
+<span class="p">$ </span>curl -fsSL $files/Caddyfile -o Caddyfile
+<span class="p">$ </span>curl -fsSL $files/.env.example -o .env &amp;&amp; chmod 600 .env</code></pre>
+              </div>
+              <p>
+                Wpisz do <code>.env</code> nazwę serwera i&nbsp;wymyślony przez siebie token
+                instalacyjny, a&nbsp;potem:
+              </p>
+              <div class="code">
+                <pre
+                  tabindex="0"
+                  aria-label="Polecenie uruchamiające serwer z HTTPS"
+                ><code><span class="p">$ </span>docker compose up -d</code></pre>
+              </div>
+              <p>
+                Teraz otwórz adres serwera. Certyfikat pojawia się sam, gdy rekord DNS tej nazwy
+                prowadzi do komputera, a&nbsp;porty 80 i&nbsp;443 są otwarte.
+              </p>
               <div class="code">
                 <h3 class="code-title">Ze źródeł, w&nbsp;klonie repozytorium</h3>
                 <pre
@@ -1300,18 +1644,11 @@ drift is not empty                        <span class="c">-- status nie zgadza s
 <span class="p">$ </span>(cd web &amp;&amp; npm install &amp;&amp; npm run build)
 <span class="p">$ </span>./target/release/team-hub</code></pre>
               </div>
-              <div class="code">
-                <h3 class="code-title">W&nbsp;kontenerze</h3>
-                <pre
-                  tabindex="0"
-                  aria-label="Polecenia budujące i uruchamiające kontener"
-                ><code><span class="p">$ </span>docker build -t team-hub .
-<span class="p">$ </span>docker run -p 8080:8080 -v team-hub-data:/data \
-    -e TEAM_HUB_SETUP_TOKEN=choose-one team-hub</code></pre>
-              </div>
               <p>
-                Obraz zawiera serwer i&nbsp;zbudowany interfejs, nasłuchuje na wszystkich interfejsach
-                i&nbsp;wszystko trzyma w <code>/data</code>. Rób kopie zapasowe tego katalogu.
+                Tak zbudowany serwer nasłuchuje tylko na <code>127.0.0.1</code>. Zanim wejdą na
+                niego inni, postaw przed nim proxy z&nbsp;TLS i&nbsp;ustaw
+                <code>TEAM_HUB_BASE_URL</code> na adres <code>https://</code> oraz
+                <code>TEAM_HUB_SETUP_TOKEN</code>.
               </p>
             </div>
           </div>
@@ -1321,48 +1658,49 @@ drift is not empty                        <span class="c">-- status nie zgadza s
       <section class="chapter" id="not-yet" aria-labelledby="not-yet-title">
         <div class="wrap">
           <div class="chapter-head">
-            <p class="kicker"><span class="num">10</span>Czego jeszcze nie ma</p>
+            <p class="kicker"><span class="num">11</span>Czego jeszcze nie ma</p>
             <h2 id="not-yet-title">Czego TeamHub jeszcze nie robi.</h2>
           </div>
 
           <div class="pair entry">
             <div class="text">
               <p>
-                To lista z&nbsp;README, a&nbsp;nie plan z&nbsp;datami. Jest tutaj po to, żeby było to wiadomo od
-                razu, a&nbsp;nie dopiero po instalacji.
+                To lista z&nbsp;README, a&nbsp;nie plan z&nbsp;datami, ta sama dla teamhub.pl i&nbsp;dla własnego
+                serwera. Jest tutaj po to, żeby było to wiadomo od razu, a&nbsp;nie dopiero w&nbsp;trakcie pracy.
               </p>
             </div>
             <div class="notyet">
-              <h3>Brakuje; każda z&nbsp;tych rzeczy ma przyjść jako moduł</h3>
+              <h3>Brakuje; ma przyjść jako moduł</h3>
               <ul>
-                <li>Powiadomienia e-mail</li>
-                <li>Pola niestandardowe</li>
-                <li>Reguły automatyzacji inne niż te sterowane kodem</li>
-                <li>
-                  GitLab jako drugi hosting kodu
-                  <span>(reguły rozjazdu i&nbsp;oznaczenia już nie zależą od hostingu)</span>
-                </li>
                 <li>Logowanie jednokrotne (SSO)</li>
               </ul>
               <h3>Znane braki w&nbsp;tym, co już jest</h3>
               <ul>
                 <li>
-                  Testowane tylko na lokalnych atrapach, nigdy na prawdziwych systemach: importy
-                  z&nbsp;Jiry i&nbsp;Confluence, wywołania API GitHuba oraz zlecenia wykonywane przez serwer
-                  <span>(na udawanym modelu)</span>.
+                  Testowane tylko na lokalnych atrapach, nigdy na prawdziwych systemach: projekty
+                  Jiry zarządzane przez firmę, Jira Server i&nbsp;Data Center, Confluence oraz GitLab
+                  <span>(na prawdziwym systemie sprawdzono Jira Cloud z&nbsp;projektami zarządzanymi
+                  przez zespół)</span>.
                 </li>
                 <li>
-                  Aplikacja desktopowa działała dotąd tylko na Linuksie. Piaskownice na macOS
-                  i&nbsp;Windows, zasobnik, powiadomienia i&nbsp;instalatory nie są sprawdzone.
+                  GitLab działa tylko na własnym serwerze, gdy włączy go administrator, a&nbsp;na
+                  teamhub.pl go nie ma. Nie działają z&nbsp;nim praca agentów w&nbsp;kodzie, zlecenia
+                  testów, dostarczanie sprawdzonych testów, strona merge requesta ani łączenie kont
+                  osób.
                 </li>
                 <li>
-                  Wspólny runner loguje się tokenem API administratora: nie ma własnej tożsamości
-                  z&nbsp;węższymi uprawnieniami.
+                  Na Windows nikt jeszcze nie używał aplikacji desktopowej, a&nbsp;instalatorów dla
+                  Maców z&nbsp;procesorem Intel i&nbsp;dla Linuksa nikt nie wypróbował. Na macOS nie
+                  sprawdzono piaskownicy dla powłoki agenta, zasobnika ani powiadomień systemowych.
                 </li>
                 <li>
-                  Nagrania sprawdzono na filmach przygotowanych ręcznie w&nbsp;formacie frameworka,
-                  a&nbsp;nie na prawdziwym nagranym przebiegu. Runner w&nbsp;chmurze nie działał
-                  dotąd na prawdziwym hoście.
+                  Gotowy obraz runnera w&nbsp;chmurze nie zawiera Claude Code: runner pobiera go
+                  z&nbsp;rejestru npm przy pierwszym uruchomieniu. Obraz zbudowany z&nbsp;repozytorium
+                  już go ma.
+                </li>
+                <li>
+                  Przez proxy wychodzi z&nbsp;serwera tylko ruch HTTP: z&nbsp;serwerem SMTP
+                  i&nbsp;z&nbsp;węzłami przechowywania (przez SSH) łączy się bezpośrednio.
                 </li>
                 <li>
                   Serwer pisze po angielsku. Interfejs na bieżąco tłumaczy na polski jego błędy,

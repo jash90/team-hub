@@ -74,10 +74,13 @@ pub fn secret_looking(column: &str) -> bool {
 /// (`Module::org_link_ends`).
 pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
     vec![
-        // With its deletion, should one be asked for (TEAM-63): when, by whom and until when.
+        // With its deletion, should one be asked for (TEAM-63): when, by whom and until when. And with
+        // its suspension (TEAM-178): since when, and the reason its people are shown.
         OrgTable::rows(
             "organization",
-            "SELECT id, name, created_at, founded_by, deletion_requested_at, deletion_requested_by, delete_after, deleting_since FROM organization WHERE id = ?1",
+            "SELECT id, name, created_at, founded_by, deletion_requested_at, deletion_requested_by, delete_after, deleting_since,
+                    suspended_at, suspension_reason
+             FROM organization WHERE id = ?1",
         ),
         // Its members and former members, whom its issues, comments and changes name; never a
         // password hash, nor what belongs to the account alone. Of a former member only what the
@@ -91,6 +94,11 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         ),
         OrgTable::of_org("org_member"),
         OrgTable::of_org("org_former_member"),
+        // Who its people are at its identity provider, that provider, and its domains without the value that
+        // proves them (TEAM-220).
+        OrgTable::of_org("user_identity"),
+        OrgTable::of_org("org_sso"),
+        OrgTable::rows("org_domain", "SELECT org_id, domain, verified_at FROM org_domain WHERE org_id = ?1"),
         OrgTable::of_org("org_join_request"),
         OrgTable::of_org("org_setting"),
         OrgTable::of_org("org_storage"),
@@ -99,6 +107,7 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
             "invitation",
             "SELECT org_id, user_id, email, name, role, invited_by, sent_at, expires_at, mailed FROM invitation WHERE org_id = ?1",
         ),
+        OrgTable::of_org("invitation_project"),
         OrgTable::of_org("atlassian_connection"),
         OrgTable::of_org("project"),
         OrgTable::of_projects("project_member"),
@@ -133,20 +142,25 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         OrgTable::of_org("event"),
         link_table(link_ends),
         OrgTable::left("mail_outbox", "mail waiting to be sent, or sent: the news itself is in the issues and notifications"),
+        OrgTable::left("instance_message", "what the administrator of the instance wrote to its accounts"),
         OrgTable::left("mail_preference", "how each person wants their mail: their account's, not the organization's"),
         OrgTable::left("mail_suppression", "addresses mail does not go to, for the whole instance"),
         OrgTable::left("mail_digest", "when each person last got their daily summary"),
         OrgTable::left("notification", "each person's own inbox, which only they read: the news itself is in the issues and their history"),
         OrgTable::left("session", "sign-in sessions are credentials"),
         OrgTable::left("api_token", "API tokens are credentials"),
+        OrgTable::left("runner_credential", "what shared runners sign in with: credentials"),
         OrgTable::left("desktop_pairing", "desktop apps asking to sign in: credentials, and gone within minutes"),
         OrgTable::left(
             "signup_join_code",
             "the code of the organization a newcomer asked to join while registering: their account's until their address is confirmed, and the organization's credential",
         ),
+        OrgTable::left("terms_acceptance", "which terms of the instance each person accepted, and when: their account's, not the organization's"),
+        OrgTable::left("terms_text", "the texts of the instance's terms that people accepted"),
         OrgTable::left("password_link", "links that set a new password: credentials of an account"),
         OrgTable::left("address_link", "links that confirm an address: credentials of an account"),
         OrgTable::left("atlassian_oauth_state", "trips to Atlassian under way: credentials"),
+        OrgTable::left("sso_state", "trips to an identity provider under way: credentials"),
         OrgTable::left("oauth_client", "apps that registered to sign in with OAuth, for the whole instance"),
         OrgTable::left("oauth_request", "apps asking a person to say yes: credentials, and gone within minutes"),
         OrgTable::left("oauth_grant", "the tokens of apps a person connected with OAuth: credentials"),

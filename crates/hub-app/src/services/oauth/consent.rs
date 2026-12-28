@@ -183,15 +183,16 @@ pub fn show(connection: &Connection, user: &AuthUser, id: &str) -> ApiResult<OAu
 }
 
 /// The person says yes: the app gets a code to exchange, once, for tokens acting as them in the
-/// organization their session acts in. The answer is where to send the browser.
+/// organization their session acts in, confined to it when the session is (`AuthUser::confined`). The
+/// answer is where to send the browser.
 pub fn approve(connection: &Connection, user: &AuthUser, id: &str, issuer: &str) -> ApiResult<String> {
     in_person(user)?;
 
     let request = waiting(connection, id)?;
     let code = auth::random_token()?;
     let answered = connection.execute(
-        "UPDATE oauth_request SET user_id = ?1, org_id = ?2, code_hash = ?3, expires_at = ?4 WHERE id = ?5 AND user_id IS NULL",
-        (user.id, user.org, auth::digest(&code), from_now(Duration::seconds(CODE_SECONDS)), id),
+        "UPDATE oauth_request SET user_id = ?1, org_id = ?2, code_hash = ?3, expires_at = ?4, confined = ?6 WHERE id = ?5 AND user_id IS NULL",
+        (user.id, user.org, auth::digest(&code), from_now(Duration::seconds(CODE_SECONDS)), id, user.confined),
     )?;
 
     if answered == 0 {

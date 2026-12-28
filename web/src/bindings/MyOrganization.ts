@@ -10,4 +10,9 @@ export type MyOrganization = { id: number, name: string, role: OrgRole,
  * When the organization is to be deleted, while an owner's request to delete it waits
  * (TEAM-63). Absent otherwise, and from an older server.
  */
-deleteAfter?: string, };
+deleteAfter?: string, 
+/**
+ * Whether the instance's administrator has the organization suspended (TEAM-178). False from an
+ * older server.
+ */
+suspended: boolean, };

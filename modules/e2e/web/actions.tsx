@@ -15,7 +15,7 @@ import type { Project } from '@/bindings/Project.ts';
 import type { IconName } from '@/components/icon.tsx';
 import { openIssue } from '@/components/issue-bits.tsx';
 import { Button, ConfirmDialog, Dialog, Field, type MenuItem, attempt, toast, useBusy } from '@/components/ui.tsx';
-import { t } from '@/i18n/index.ts';
+import { countOf, t } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { withOrg } from '@/links.ts';
 
@@ -236,11 +236,11 @@ export function filedText(filed: E2eFindingIssues): { text: string; tone: 'error
   }
 
   if (filed.skipped.length > 0) {
-    parts.push(t('{count} findings already had an issue', { count: filed.skipped.length }));
+    parts.push(t('{findings} already had an issue', { findings: countOf(filed.skipped.length, 'finding', 'findings') }));
   }
 
   if (filed.failed.length > 0) {
-    parts.push(t('{count} findings could not be filed: {reason}', { count: filed.failed.length, reason: translateServer(filed.failed[0].error) }));
+    parts.push(t('{findings} could not be filed: {reason}', { findings: countOf(filed.failed.length, 'finding', 'findings'), reason: translateServer(filed.failed[0].error) }));
   }
 
   return { text: parts.join('. '), tone: filed.failed.length > 0 ? 'error' : undefined };
@@ -336,14 +336,14 @@ export function FindingsBugDialog({ project, bugs, bugTypeId, onClose, onDone }:
 
   return (
     <Dialog
-      title={t('Create issues for {count} findings', { count: bugs.length })}
+      title={bugs.length === 1 ? t('Create an issue for 1 finding') : t('Create issues for {count} findings', { count: bugs.length })}
       wide
       onClose={onClose}
       footer={
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
           <Button variant="primary" type="submit" form="e2e-findings-form" disabled={busy || bugs.length === 0}>
-            {t('Create {count} issues', { count: bugs.length })}
+            {t('Create {issues}', { issues: countOf(bugs.length, 'issue', 'issues') })}
           </Button>
         </>
       }

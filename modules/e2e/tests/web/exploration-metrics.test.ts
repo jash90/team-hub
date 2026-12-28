@@ -1,7 +1,7 @@
 // How explorations change from run to run, and known paths that may no longer work (TEAM-29): the
 // trend on the Tests page (`modules/e2e/web/exploration.ts` `trendOf`, `exploration-report.tsx`
 // `ExplorationTrendTable`) and the mark of a stale step in the library (`library.ts` `staleNote`,
-// `library.tsx` `StaleMark`), and the Polish of both.
+// `library.tsx` `StaleMark`), the Polish of both, and the counters of a past exploration in the list.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -12,7 +12,7 @@ Object.assign((globalThis as unknown as { window: object }).window, { addEventLi
 
 const { createElement: h } = await import('react');
 const { foundText, shareOf, trendOf } = await import('../../web/exploration.ts');
-const { ExplorationTrend, ExplorationTrendTable } = await import('../../web/exploration-report.tsx');
+const { ExplorationRow, ExplorationTrend, ExplorationTrendTable } = await import('../../web/exploration-report.tsx');
 const { staleNote } = await import('../../web/library.ts');
 const { StaleMark } = await import('../../web/library.tsx');
 const { polish } = await import('../../web/pl.ts');
@@ -133,6 +133,30 @@ test('the trend holds its place while it loads, and says when it could not be lo
 test('an exploration says how many of its findings are new and how many repeated, when it has any', () => {
   assert.deepEqual(foundText({ newFindings: 2, repeatedFindings: 1 }), ['{new} new, {repeated} repeated', { new: 2, repeated: 1 }]);
   assert.equal(foundText({ newFindings: 0, repeatedFindings: 0 }), null);
+});
+
+test('the counters of an exploration agree with their number, in English and in Polish (TEAM-193)', () => {
+  const says = (count: number, issues: string, warnings: string, steps: string) => {
+    const html = render(h(ExplorationRow, { projectKey: 'WEB', item: exploration(1, { issues: count, warnings: count, steps: count }) }));
+
+    for (const text of [`>${issues}<`, `>${warnings}<`, ` · ${steps} · `]) {
+      assert.ok(html.includes(text), `${text} in ${html}`);
+    }
+  };
+
+  says(1, '1 issue', '1 warning', '1 step');
+  says(2, '2 issues', '2 warnings', '2 steps');
+
+  addTranslations(polish);
+  setLanguage('pl');
+  try {
+    // A defect the exploration found (`błąd`), not an issue of the project (`zadanie`).
+    says(1, '1 błąd', '1 uwaga', '1 krok');
+    says(2, '2 błędy', '2 uwagi', '2 kroki');
+    says(5, '5 błędów', '5 uwag', '5 kroków');
+  } finally {
+    setLanguage('en');
+  }
 });
 
 test('a step whose last use failed is marked stale with when, and links the run of that use while it is kept', () => {

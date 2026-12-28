@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
 use common::{connect_repo, member, person, person_in, project, test_app_with, with_suite, Client, CodeHost};
+use hub_app::services::users::create_token_let_in;
 use hub_app::{App, Module};
 use hub_core::{ProjectRole, Role};
 use hub_mod_e2e::file_chooser::FILE_CHOOSER_HINT;
@@ -475,6 +476,68 @@ async fn a_requester_without_a_linked_account_gets_the_pull_request_from_the_git
     assert_eq!(requests[0].files.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), [format!("tests/exploration-{run}.e2e.ts")]);
 }
 
+/// The tests a confined session (TEAM-220) has made from an exploration are verified in a checkout cloned
+/// with a token for the repository, on the person's own runner too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_sessions_tests_are_verified_without_the_persons_own_github_token() {
+    let Hub { app, dev, runner, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    let token = app.db.write(|tx| create_token_let_in(tx, dev.user.id, dev.user.org, "let in", true)).expect("a confined token");
+    let inside = Client { bearer: Some(token), ..dev.clone() };
+    let mut box_of_hers = claim("darias-box");
+    box_of_hers["interactive"] = json!(false);
+
+    for (requester, expected) in [(&inside, "ghs_acme/shop".to_string()), (&dev, format!("ghu_{}", dev.user.id))] {
+        let id = requester.post(&format!("/runs/{run}/scenarios"), json!({ "steps": [1] })).await["job"]["id"].clone();
+        let claimed = dev.post("/jobs/claim", box_of_hers.clone()).await;
+        assert_eq!((&claimed["job"]["id"], &claimed["credentials"]["githubToken"]), (&id, &json!(expected)));
+    }
+}
+
+/// The pull request of those tests says that it is confined, so that the code host opens it as the person
+/// only where the organization's installation reaches: when a confined session asked for the tests, and
+/// when one opens the pull request again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pull_request_of_the_tests_is_confined_when_a_confined_session_asked_for_them_or_opens_it_again() {
+    let Hub { app, host, dev, runner, viewer, .. } = hub().await;
+    let run = explored(&dev, &runner).await;
+    let confined = |person: &Client| {
+        let token = app.db.write(|tx| create_token_let_in(tx, person.user.id, person.user.org, "let in", true)).expect("a confined token");
+
+        Client { bearer: Some(token), ..person.clone() }
+    };
+    let (inside, colleague) = (confined(&dev), confined(&runner));
+
+    for (nth, (requester, again, expected, case)) in [
+        (&dev, None, false, "asked for with the password"),
+        (&inside, None, true, "asked for in a confined session"),
+        (&dev, Some(&dev), false, "opened again with the password"),
+        (&dev, Some(&inside), true, "opened again by the requester's confined session"),
+        (&dev, Some(&colleague), true, "opened again by a colleague's confined session"),
+        (&inside, Some(&dev), true, "asked for in a confined session, opened again with the password"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // Each job of an exploration writes a file of its own.
+        let file = if nth == 0 { format!("tests/exploration-{run}.e2e.ts") } else { format!("tests/exploration-{run}-{}.e2e.ts", nth + 1) };
+        *host.refusal.lock().unwrap() = again.map(|_| "GitHub answered 403 to POST /repos/acme/shop/git/trees: no".to_string());
+        let id = verified(requester, &runner, run, &file).await;
+        runner.post(&format!("/jobs/{id}/finish"), json!({})).await;
+        let ended = delivered(&viewer, id).await;
+
+        if let Some(editor) = again {
+            assert_eq!(ended["pullRequestState"], "failed", "{case}: {ended}");
+            *host.refusal.lock().unwrap() = None;
+            editor.post(&format!("/jobs/{id}/scenarios/pull-request"), json!({})).await;
+            assert_eq!(delivered(&viewer, id).await["pullRequestState"], "opened", "{case}");
+        }
+
+        let last = opened(&host).pop().expect("a pull request");
+        assert_eq!((last.as_user, last.confined), (Some(dev.user.id), expected), "{case}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn only_a_commits_full_id_from_the_runner_goes_to_github_as_the_parent() {
     let Hub { host, dev, runner, viewer, .. } = hub().await;
@@ -551,6 +614,12 @@ async fn a_pull_request_the_server_did_not_get_to_is_opened_later_and_one_it_was
             Ok(tx.execute("UPDATE e2e_job SET pull_request_state = 'opening' WHERE id = ?1", [ids[1]])?)
         })
         .unwrap();
+    // While the organization is suspended (TEAM-178) none is opened for it; restored, it is.
+    let suspended_at = |value: &str| app.db.write(|tx| Ok(tx.execute(&format!("UPDATE organization SET suspended_at = {value} WHERE id = 1"), [])?)).unwrap();
+    suspended_at("'2026-01-01T00:00:00.000Z'");
+    hub_mod_e2e::scenarios::recover_deliveries(&app).unwrap();
+    assert!(opened(&host).is_empty());
+    suspended_at("NULL");
     hub_mod_e2e::scenarios::recover_deliveries(&app).unwrap();
 
     let first = viewer.get(&format!("/jobs/{}/scenarios", ids[0])).await;

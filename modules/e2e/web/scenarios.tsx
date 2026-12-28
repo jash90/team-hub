@@ -14,7 +14,7 @@ import type { Project } from '@/bindings/Project.ts';
 import type { Runner } from '@/bindings/Runner.ts';
 import { Button, Dialog, ErrorNote, Field, Tag, toast, useBusy } from '@/components/ui.tsx';
 import { hereRunner } from '@/desktop.ts';
-import { t } from '@/i18n/index.ts';
+import { countOf, t } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
@@ -183,7 +183,11 @@ export function ScenariosDialog({
         ...scenarioRequest(choice, folder),
         ...claudeVerifyPayload(onClaude ? verifier.id : null, claudeModel, CLAUDE_MODELS[0]),
       });
-      toast(t('A runner verifies the {count} tests; the pull request opens with those that verify.', { count }));
+      toast(
+        count === 1
+          ? t('A runner verifies the test; the pull request opens if it verifies.')
+          : t('A runner verifies the {count} tests; the pull request opens with those that verify.', { count }),
+      );
       onClose();
     });
   }
@@ -197,7 +201,7 @@ export function ScenariosDialog({
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
           <Button variant="primary" icon="play" type="submit" form="e2e-scenarios-form" disabled={busy || count === 0 || previewError !== null || modelIssue !== null}>
-            {t('Verify {count} tests', { count })}
+            {t('Verify {tests}', { tests: countOf(count, 'test', 'tests') })}
           </Button>
         </>
       }

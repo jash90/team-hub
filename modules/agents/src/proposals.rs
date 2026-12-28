@@ -12,6 +12,7 @@ use hub_app::access::{project_access, project_access_by_id};
 use hub_app::auth::acting_in;
 use hub_app::app::{get_setting, set_setting};
 use hub_app::db::{query_all, query_one};
+use hub_app::services::account_deletion::{DELETED_NAME, THEIR_ORGS};
 use hub_app::services::history::clean_date;
 use hub_app::services::{org_deletion, orgs};
 use hub_app::services::issues;
@@ -21,7 +22,7 @@ use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::diff::diff_lines;
 use hub_core::text::{format_duration, parse_duration};
 use hub_core::workflow::can_transition;
-use hub_core::{double_option, priority_name, Id, IssuePatch, LinkType, NewIssue, TypeLevel};
+use hub_core::{double_option, priority_name, Id, IssuePatch, LinkType, NewIssue, TypeLevel, User};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -774,6 +775,48 @@ pub fn list(connection: &Connection, row: &RunRow) -> ApiResult<Vec<AgentProposa
     Ok(stored(connection, "run_id = ?1", row.run.id)?.into_iter().map(|stored| with_preview(connection, row, stored)).collect())
 }
 
+/// Puts `DELETED_NAME` where a proposal to change who an issue is assigned to names `person`, whose
+/// account is being deleted: as the one proposed, as the one the issue had, and among the people there
+/// were when it could not be applied. Only the name tells whose it is (`THEIR_ORGS`).
+pub fn forget_name(tx: &Tx, person: &User) -> ApiResult<()> {
+    let found: Vec<(Id, String, Option<String>, Option<String>)> = query_all(
+        tx,
+        &format!(
+            "SELECT a.id, a.payload, a.preview, a.note FROM agent_proposal a JOIN agent_run r ON r.id = a.run_id JOIN project p ON p.id = r.project_id
+             WHERE a.kind = 'update_fields' AND p.org_id IN ({THEIR_ORGS}) AND (instr(a.payload, ?2) > 0 OR instr(a.preview, ?2) > 0 OR instr(a.note, ?3) > 0)"
+        ),
+        (person.id, json!(person.name).to_string(), &person.name),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    let rename = |value: Option<&mut Value>| {
+        if let Some(value) = value.filter(|value| **value == json!(person.name)) {
+            *value = json!(DELETED_NAME);
+        }
+    };
+
+    for (id, payload, preview, note) in found {
+        let mut payload: Value = serde_json::from_str(&payload)?;
+        rename(payload.get_mut("assignee"));
+        let mut preview: Option<Value> = preview.map(|preview| serde_json::from_str(&preview)).transpose()?;
+        let changes = preview.as_mut().and_then(|preview| preview.get_mut("changes")).and_then(Value::as_array_mut);
+
+        for change in changes.into_iter().flatten().filter(|change| change["field"] == "assignee") {
+            rename(change.get_mut("before"));
+            rename(change.get_mut("after"));
+        }
+
+        // What a person wrote about their decision is theirs.
+        let note = note.map(|note| if note.starts_with("Unknown person ") { names::rename(&note, &person.name, DELETED_NAME) } else { note });
+
+        tx.execute(
+            "UPDATE agent_proposal SET payload = ?2, preview = ?3, note = ?4 WHERE id = ?1",
+            (id, payload.to_string(), preview.map(|preview| preview.to_string()), note),
+        )?;
+    }
+
+    Ok(())
+}
+
 pub fn reject_pending(tx: &Tx, run_id: Id, note: &str) -> ApiResult<()> {
     tx.execute(
         "UPDATE agent_proposal SET state = 'rejected', note = ?1, decided_at = ?2 WHERE run_id = ?3 AND state = 'pending'",
@@ -825,7 +868,7 @@ fn kind_words(kind: AgentProposalKind) -> &'static str {
 /// Records a proposal for the run in `tx`. It is refused, with the reason, when it could not
 /// be applied as it stands.
 pub fn add(tx: &Tx, row: &RunRow, kind: AgentProposalKind, payload: &Value) -> ApiResult<Id> {
-    if kind.decided_by_runner() && (row.on_server() || row.runner_user_id.is_none()) {
+    if kind.decided_by_runner() && (row.on_server() || row.run.runner_id.is_none()) {
         return Err(ApiError::bad_request("Only a runner that has the code can propose a push or a pull request"));
     }
 
@@ -859,9 +902,9 @@ pub fn add(tx: &Tx, row: &RunRow, kind: AgentProposalKind, payload: &Value) -> A
 }
 
 /// Records a proposal and, when the project trusts its kind, applies it at once on behalf
-/// of the person who asked for the run. In an organization that is to be deleted (TEAM-63)
-/// nothing is applied: the proposal waits for a person, who can decide it only if the deletion
-/// is taken back.
+/// of the person who asked for the run. In an organization that is to be deleted (TEAM-63) or is
+/// suspended (TEAM-178) nothing is applied: the proposal waits for a person, who can decide it only
+/// once the deletion is taken back or the organization restored.
 pub fn submit(app: &App, actor: Actor, run_id: Id, kind: AgentProposalKind, payload: &Value) -> ApiResult<AgentProposal> {
     let (id, row, trusted) = app.write(actor, |tx| {
         let row = runs::load(tx, run_id)?;

@@ -1,5 +1,6 @@
 import type { AuditEntry } from '../bindings/AuditEntry.ts';
 import type { AuditKind } from '../bindings/AuditKind.ts';
+import { nameShown } from '../components/ui/avatar.tsx';
 import { formatDateTime, formatSize, t } from '../i18n/index.ts';
 
 /**
@@ -15,6 +16,8 @@ export const AUDIT_KINDS: Record<AuditKind, string> = {
   'org.exported': 'Asked for an archive of the organization’s data',
   'org.deletion_requested': 'Asked to delete the organization: {target}',
   'org.deletion_cancelled': 'Kept the organization instead of deleting it: {target}',
+  'org.suspended': 'Suspended the organization: {target}',
+  'org.restored': 'Restored the organization: {target}',
   'member.added': 'Added a person: {target}',
   'member.role_changed': 'Changed the role in the organization: {target}',
   'member.instance_role_changed': 'Changed the role on the instance: {target}',
@@ -22,6 +25,8 @@ export const AUDIT_KINDS: Record<AuditKind, string> = {
   'member.activated': 'Switched a person on: {target}',
   'member.removed': 'Removed from the organization: {target}',
   'member.left': 'Left the organization',
+  'member.suspended': 'Suspended the account: {target}',
+  'member.restored': 'Restored the account: {target}',
   'member.password_link_sent': 'Sent a link to set a new password: {target}',
   'member.password_link_withdrawn': 'Withdrew a link to set a new password: {target}',
   'invitation.sent': 'Sent an invitation: {target}',
@@ -38,6 +43,9 @@ export const AUDIT_KINDS: Record<AuditKind, string> = {
   'secret.handed': 'Handed a key to a runner: {target}',
   'api_token.created': 'Created an API token: {target}',
   'api_token.revoked': 'Revoked an API token: {target}',
+  'runner_credential.created': 'Created a runner’s credential: {target}',
+  'runner_credential.changed': 'Changed whether a runner’s credential takes agent runs: {target}',
+  'runner_credential.revoked': 'Revoked a runner’s credential: {target}',
   'atlassian.connected': 'Connected the organization to Atlassian: {target}',
   'atlassian.site_chosen': 'Chose the Atlassian site: {target}',
   'atlassian.disconnected': 'Disconnected the organization from Atlassian: {target}',
@@ -47,7 +55,12 @@ export const AUDIT_KINDS: Record<AuditKind, string> = {
   'github.uninstalled': 'A GitHub installation was removed on GitHub: {target}',
   'module.switched': 'Switched a module for the whole instance: {target}',
   'org.module_switched': 'Switched a module for this organization: {target}',
-  'org.limits_changed': 'Changed what the organization’s AI may do: {target}',
+  'org.limits_changed': 'Changed the limits of the organization: {target}',
+  'org.sso_changed': 'Changed the identity provider of the organization: {target}',
+  'org.sso_removed': 'Removed the identity provider of the organization: {target}',
+  'org.sso_tested': 'Tested the identity provider of the organization: {target}',
+  'org.domain_proven': 'Proved a domain of the organization: {target}',
+  'org.domain_removed': 'Gave up a domain of the organization: {target}',
   'project.created': 'Created a project: {target}',
   'project.updated': 'Changed the settings of a project: {target}',
   'project.deleted': 'Deleted a project: {target}',
@@ -77,6 +90,7 @@ export const AUDIT_GROUPS: { value: string; label: string }[] = [
   { value: 'settings', label: 'Settings' },
   { value: 'secret', label: 'Keys' },
   { value: 'api_token', label: 'API tokens' },
+  { value: 'runner_credential', label: 'Runner credentials' },
   { value: 'atlassian', label: 'Atlassian' },
   { value: 'github', label: 'GitHub' },
   { value: 'module', label: 'Modules' },
@@ -86,13 +100,13 @@ export const AUDIT_GROUPS: { value: string; label: string }[] = [
 
 /** What an entry says happened, in the reader's language. */
 export function auditSummary(entry: AuditEntry): string {
-  return t(AUDIT_KINDS[entry.kind] ?? entry.kind, { target: entry.targetLabel || '—' });
+  return t(AUDIT_KINDS[entry.kind] ?? entry.kind, { target: nameShown(entry.targetLabel) || '—' });
 }
 
 /** Who did it: a person, or a system, or the administrator of the instance. */
 export function auditActor(entry: AuditEntry): string {
   if (entry.actorName) {
-    return entry.actorName;
+    return nameShown(entry.actorName);
   }
 
   switch (entry.actorLabel) {
@@ -166,6 +180,8 @@ export function auditDetails(entry: AuditEntry): string[] {
       lines.push(`${key === 'maxFile' ? t('Limit per file') : t('Limit per run')}: ${quota(value.from)} → ${quota(value.to)}`);
     } else if (key === 'deleteAfter' && typeof value === 'string') {
       lines.push(`${t('To be deleted after')}: ${formatDateTime(value)}`);
+    } else if (key === 'reason' && entry.kind === 'org.suspended' && typeof value === 'string') {
+      lines.push(t('Reason: {reason}', { reason: value }));
     } else if (key === 'enabled' && typeof value === 'boolean') {
       lines.push(value ? t('switched on') : t('switched off'));
     } else if (isChange(value)) {

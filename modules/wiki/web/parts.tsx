@@ -5,7 +5,7 @@ import type { WikiRevisionInfo } from '@/bindings/WikiRevisionInfo.ts';
 import { Icon } from '@/components/icon.tsx';
 import { Markdown } from '@/components/markdown.tsx';
 import { t } from '@/i18n/index.ts';
-import { useSession } from '@/session.tsx';
+import { useSession, useStored } from '@/session.tsx';
 
 import { linkWikiLinks, splitMarks } from './lib.ts';
 
@@ -40,6 +40,18 @@ function segments(lines: DiffLine[]): Segment[] {
 
   // A gap of a line or two is shorter shown than folded.
   return found.map((segment) => (segment.kind === 'gap' && segment.lines.length <= 2 ? { kind: 'lines', lines: segment.lines } : segment));
+}
+
+/**
+ * Whether a space's page tree is hidden, and how to change that. Beside the page the choice is kept.
+ * Above it (up to 1100px, styles.css) the tree is closed until asked for, and again on the next page:
+ * the page comes first.
+ */
+export function useTreeHidden(page: number | null): readonly [boolean, (hidden: boolean) => void] {
+  const [stored, store] = useStored('wiki-tree-hidden', false);
+  const [openOn, setOpenOn] = useState<number | null>();
+
+  return window.matchMedia('(max-width: 1100px)').matches ? [openOn !== page, (hidden) => setOpenOn(hidden ? undefined : page)] : [stored, store];
 }
 
 const MARKS = { same: ' ', added: '+', removed: '−' } as const;

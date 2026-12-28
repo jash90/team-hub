@@ -23,7 +23,7 @@ import type { StatusCategory } from '@/bindings/StatusCategory.ts';
 import type { TypeLevel } from '@/bindings/TypeLevel.ts';
 import { Icon } from '@/components/icon.tsx';
 import { PRIORITIES } from '@/components/issue-bits.tsx';
-import { Button, ConfirmDialog, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, SkeletonGroup, SkeletonTable, SkeletonText, Tag, toast, useBusy } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, ErrorNote, Field, Picker, SettingsCard, SkeletonForm, SkeletonGroup, SkeletonTable, SkeletonText, Tag, nameShown, toast, useBusy } from '@/components/ui.tsx';
 import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 import type { WebModule } from '@/modules.ts';
@@ -87,13 +87,16 @@ const CATEGORIES: { value: StatusCategory; label: string }[] = [
 
 const JIRA_CATEGORY: Record<string, string> = { new: 'To do', indeterminate: 'In progress', done: 'Done' };
 
+/** What a choice opened further down comes into view. Outside the components: a new function would scroll on every render. */
+const intoView = (element: HTMLElement | null) => element?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+
 function MapTable({ title, lead, head, children, scroll }: { title: string; lead?: string; head: string[]; children: ReactNode; scroll?: boolean }) {
   return (
     <div className="jira-map">
       <h3>{title}</h3>
       {lead && <p className="muted">{lead}</p>}
       <div className={scroll ? 'jira-map-wrap jira-map-scroll' : 'jira-map-wrap'}>
-        <table className="table table-plain">
+        <table className="table table-plain table-stack">
           <thead>
             <tr>
               {head.map((label) => (
@@ -148,10 +151,10 @@ function MappingEditor({ mapping, onChange }: { mapping: JiraMapping; onChange: 
                 {entry.jiraName}
                 {entry.jiraCategory && <span className="muted jira-hint">{t(JIRA_CATEGORY[entry.jiraCategory] ?? entry.jiraCategory)}</span>}
               </td>
-              <td>
+              <td data-label={t('Name here')}>
                 <input className="input" aria-label={t('Name here')} value={entry.name} maxLength={60} onChange={(event) => replace('statuses', index, { name: event.target.value })} />
               </td>
-              <td>
+              <td data-label={t('Counts as')}>
                 <Picker value={entry.category} options={CATEGORIES.map((option) => ({ value: option.value, label: t(option.label) }))} onChange={(category) => replace('statuses', index, { category })} />
               </td>
             </tr>
@@ -164,10 +167,10 @@ function MappingEditor({ mapping, onChange }: { mapping: JiraMapping; onChange: 
           {mapping.types.map((entry, index) => (
             <tr key={entry.jiraName}>
               <td>{entry.jiraName}</td>
-              <td>
+              <td data-label={t('Name here')}>
                 <input className="input" aria-label={t('Name here')} value={entry.name} maxLength={60} onChange={(event) => replace('types', index, { name: event.target.value })} />
               </td>
-              <td>
+              <td data-label={t('Level')}>
                 <Picker value={entry.level} options={LEVELS.map((option) => ({ value: option.value, label: t(option.label) }))} onChange={(level) => replace('types', index, { level })} />
               </td>
             </tr>
@@ -180,7 +183,7 @@ function MappingEditor({ mapping, onChange }: { mapping: JiraMapping; onChange: 
           {mapping.priorities.map((entry, index) => (
             <tr key={entry.jiraName}>
               <td>{entry.jiraName}</td>
-              <td>
+              <td data-label={t('Priority here')}>
                 <Picker value={entry.priority} options={PRIORITIES.map((priority) => ({ value: priority.value, label: t(priority.name) }))} onChange={(priority) => replace('priorities', index, { priority })} />
               </td>
             </tr>
@@ -200,7 +203,7 @@ function MappingEditor({ mapping, onChange }: { mapping: JiraMapping; onChange: 
               {entry.name || entry.account}
               {entry.email && <span className="muted jira-hint">{entry.email}</span>}
             </td>
-            <td>
+            <td data-label={t('Account here')}>
               <Picker value={entry.userId} options={people} onChange={(userId) => replace('users', index, { userId })} />
             </td>
           </tr>
@@ -494,7 +497,7 @@ function RemoteProjects({ projects, selected, choosing, onChoose }: { projects: 
 
   return (
     <div className="jira-map-wrap jira-map-scroll">
-      <table className="table table-plain">
+      <table className="table table-plain table-stack">
         <thead>
           <tr>
             <th>{t('Key')}</th>
@@ -509,7 +512,7 @@ function RemoteProjects({ projects, selected, choosing, onChoose }: { projects: 
             <tr key={project.key} className={selected === project.key ? 'row-selected' : undefined}>
               <td className="mono">{project.key}</td>
               <td>{project.name}</td>
-              <td>{project.issueCount ?? '–'}</td>
+              <td data-label={t('Issues')}>{project.issueCount ?? '–'}</td>
               <td>
                 {project.importedAt ? (
                   <Tag tone="green" title={formatDateTime(project.importedAt)}>
@@ -613,7 +616,7 @@ function FromJira({ blocked, onStarted }: { blocked: boolean; onStarted: (job: J
       {projects && <RemoteProjects projects={projects} selected={preview?.projectKey ?? null} choosing={choosing} onChoose={(key) => void run(() => choose(key))} />}
 
       {preview && mapping && (
-        <div className="jira-preview">
+        <div className="jira-preview" key={preview.projectKey} ref={intoView}>
           <PreviewBody preview={preview} mapping={mapping} onMapping={setMapping} options={options} onOptions={setOptions} />
           <div className="inline-form">
             <Button
@@ -694,7 +697,7 @@ function NewFromJiraProject({ onClose }: { onClose: () => void }) {
       )}
 
       {preview && mapping && (
-        <div className="jira-preview">
+        <div className="jira-preview" key={preview.projectKey} ref={intoView}>
           <PreviewBody preview={preview} mapping={mapping} onMapping={setMapping} options={options} onOptions={setOptions} />
           <div className="template-choices" role="radiogroup" aria-label={t('Afterwards')}>
             <strong>{t('Afterwards')}</strong>
@@ -778,7 +781,7 @@ function NewFromJiraJob({ started, onBack, onClose }: { started: JiraJob; onBack
       <p className="jira-step">
         <Tag tone={STATE_TONE[job.state]}>{t(STATE_TEXT[job.state])}</Tag>
         {isRunning(job) && <span>{t(STEP_TEXT[job.step])}</span>}
-        {job.total !== null && <span className="muted">{t('{done} of {total} issues', { done: job.processed, total: Math.max(job.total, job.processed) })}</span>}
+        {job.total !== null && <span className="muted">{t('{done} of {issues}', { done: job.processed, issues: countOf(Math.max(job.total, job.processed), 'issue', 'issues') })}</span>}
       </p>
       {isRunning(job) && <p className="muted">{t('The import goes on if you close this window; its report is in the Jira settings.')}</p>}
       {job.error && <ErrorNote message={translateServer(job.error)} />}
@@ -913,13 +916,13 @@ function FromCsv({ blocked, onStarted }: { blocked: boolean; onStarted: (job: Ji
         </Button>
         {preview && (
           <span className="muted">
-            {preview.filename} · {t('{count} rows', { count: preview.rows })}
+            {preview.filename} · {countOf(preview.rows, 'row', 'rows')}
           </span>
         )}
       </div>
 
       {preview && mapping && (
-        <div className="jira-preview">
+        <div className="jira-preview" key={preview.uploadId} ref={intoView}>
           <div className="form-row">
             <Field label={t('Project in the file')}>
               <Picker
@@ -956,7 +959,7 @@ function FromCsv({ blocked, onStarted }: { blocked: boolean; onStarted: (job: Ji
               <tr key={column.index}>
                 <td>{column.name || t('(no name)')}</td>
                 <td className="muted jira-sample">{column.sample}</td>
-                <td>
+                <td data-label={t('Read as')}>
                   <Picker
                     value={column.target}
                     options={preview.targets.map((target) => ({ value: target, label: t(TARGET_TEXT[target] ?? target) }))}
@@ -968,7 +971,11 @@ function FromCsv({ blocked, onStarted }: { blocked: boolean; onStarted: (job: Ji
           </MapTable>
           {ignored > 0 && (
             <Button size="sm" variant="ghost" onClick={() => setAllColumns(!allColumns)}>
-              {allColumns ? t('Hide the columns that are not imported') : t('Show the {count} columns that are not imported', { count: ignored })}
+              {allColumns
+                ? t('Hide the columns that are not imported')
+                : ignored === 1
+                  ? t('Show the 1 column that is not imported')
+                  : t('Show the {count} columns that are not imported', { count: ignored })}
             </Button>
           )}
 
@@ -1033,7 +1040,7 @@ function Notes({ title, notes }: { title: string; notes: JiraNote[] }) {
         {title} <span className="tab-count">{notes.length}</span>
       </strong>
       <div className="jira-map-wrap jira-map-scroll">
-        <table className="table table-plain">
+        <table className="table table-plain table-stack">
           <tbody>
             {notes.map((note) => (
               <tr key={`${note.key}:${note.reason}`}>
@@ -1079,7 +1086,7 @@ function JobCard({ job, onClose }: { job: JiraJob; onClose: () => void }) {
           <Tag tone={STATE_TONE[job.state]}>{t(STATE_TEXT[job.state])}</Tag>
           <span>{running ? t(STEP_TEXT[job.step]) : t('{when}, from {source}', { when: formatDateTime(job.finishedAt ?? job.createdAt), source: job.kind === 'csv' ? t('a CSV file') : 'Jira' })}</span>
           {(running || job.processed > 0) && (
-            <span className="muted">{job.total !== null ? t('{done} of {total} issues', { done: job.processed, total: Math.max(job.total, job.processed) }) : countOf(job.processed, 'issue', 'issues')}</span>
+            <span className="muted">{job.total !== null ? t('{done} of {issues}', { done: job.processed, issues: countOf(Math.max(job.total, job.processed), 'issue', 'issues') }) : countOf(job.processed, 'issue', 'issues')}</span>
           )}
         </p>
       </div>
@@ -1113,7 +1120,7 @@ function JobCard({ job, onClose }: { job: JiraJob; onClose: () => void }) {
           />
           {report.usersCreated.length > 0 && (
             <p className="muted">
-              {t('Accounts created, switched off:')} {report.usersCreated.join(', ')}. <Link href="/settings/organization">{t('Invite them')}</Link>
+              {t('Accounts created, switched off:')} {report.usersCreated.map(nameShown).join(', ')}. <Link href="/settings/organization">{t('Invite them')}</Link>
             </p>
           )}
           <Notes title={t('Skipped')} notes={report.skipped} />
@@ -1152,7 +1159,7 @@ function PastJobs({ jobs, shown, onShow }: { jobs: JiraJob[]; shown: number | nu
   return (
     <SettingsCard title={t('Past imports')}>
       <div className="jira-map-wrap">
-        <table className="table table-plain">
+        <table className="table table-plain table-stack">
           <thead>
             <tr>
               <th>{t('When')}</th>
@@ -1177,10 +1184,10 @@ function PastJobs({ jobs, shown, onShow }: { jobs: JiraJob[]; shown: number | nu
                 <td>
                   <Tag tone={STATE_TONE[job.state]}>{t(STATE_TEXT[job.state])}</Tag>
                 </td>
-                <td>{job.report.created}</td>
-                <td>{job.report.updated}</td>
-                <td>{job.report.skipped.length}</td>
-                <td>{job.report.failed.length}</td>
+                <td data-label={t('Created')}>{job.report.created}</td>
+                <td data-label={t('Updated')}>{job.report.updated}</td>
+                <td data-label={t('Skipped')}>{job.report.skipped.length}</td>
+                <td data-label={t('Failed')}>{job.report.failed.length}</td>
                 <td className="cell-actions">
                   <Button size="sm" variant="ghost" onClick={() => onShow(job.id)}>
                     {t('Report')}
@@ -1335,8 +1342,8 @@ function ConflictRow({ conflict, busy, onDecide }: { conflict: JiraConflict; bus
         </Link>
       </td>
       <td>{subjectText(conflict.field)}</td>
-      <td className="jira-side">{conflict.here || nothing}</td>
-      <td className="jira-side">{conflict.inJira || nothing}</td>
+      <td data-label={t('Here')} className="jira-side">{conflict.here || nothing}</td>
+      <td data-label={t('In Jira')} className="jira-side">{conflict.inJira || nothing}</td>
       <td className="cell-actions">
         <Button size="sm" disabled={busy} onClick={() => onDecide(true)}>
           {t('Send this one to Jira')}
@@ -1379,7 +1386,7 @@ function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy
       {project.on && (
         <Facts
           items={[
-            [t('Switched on by'), project.by ?? '–'],
+            [t('Switched on by'), project.by ? nameShown(project.by) : '–'],
             [t('Last read from Jira'), project.lastImportAt ? timeAgo(project.lastImportAt) : '–'],
             [t('Waiting to be sent'), project.waiting],
             [t('To decide'), project.conflicts.length],
@@ -1401,7 +1408,7 @@ function WriteBackProject({ project, busy, act }: { project: JiraWriteBack; busy
                 </Link>{' '}
                 {taken.summary}
               </td>
-              <td title={timeAgo(taken.since)}>{formatDateTime(taken.since)}</td>
+              <td data-label={t('Waiting since')} title={timeAgo(taken.since)}>{formatDateTime(taken.since)}</td>
             </tr>
           ))}
         </MapTable>

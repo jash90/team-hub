@@ -156,8 +156,8 @@ them on. An installed app fetches them on the person's computer, once:
   tree with `sidecar/node_modules` uses that. The `hub` command line does not fetch anything;
   it can use what the app fetched: `TEAM_HUB_SIDECAR="node <the app's resources>/sidecar/launch.mjs"`.
 
-The code is `src-tauri/src/runtime.rs` (no Tauri in it; `rustc --edition 2021 --test
-src-tauri/src/runtime.rs` runs its tests), the dialogs are in `src-tauri/src/main.rs`, and
+The code is the core's `core/src/agent_runtime.rs` (the published image of the cloud runner
+fetches the same runtime with it), the dialogs are in `src-tauri/src/main.rs`, and
 `sidecar/launch.mjs` is what the core is given as the helper: it runs the helper from the
 runtime, or answers the thread with the reason why it cannot.
 
@@ -224,7 +224,8 @@ What joins the two:
   this computer's runner; the thread's own header leads back to the issue.
 - Back, forward and reload for the tracker are beside the tabs at the top; the button next
   to them hides the column of threads when the tracker should have the whole window.
-- The language and the theme are chosen in the app's Settings, and the tracker follows.
+- The language and the theme are chosen in the app's Settings, and the tracker follows. The tray
+  menu, the native dialogs and the notifications follow the language too.
 
 The tracker **cannot call the app**. Tauri refuses a command that comes from a page which is
 not the app's own unless a capability names that page's address, and none does
@@ -236,7 +237,8 @@ follow and answers by switching the view. It starts nothing and changes nothing.
 reaches what the server could already reach (it can queue work for this computer's runner,
 inside the sandbox below) and no further: pushes, pull requests, repository folders and the
 settings of the sandbox are decided in the files that came with the app. A link that leads
-away from the server opens in your browser.
+away from the server opens in your browser, and so do the server's own terms and privacy policy;
+an e-mail address opens in your mail program.
 
 On Linux Tauri stacks a window's webviews one under another and ignores positions, so
 `stage.rs` lays the two out itself with a GTK overlay; on macOS and Windows it uses Tauri's
@@ -663,9 +665,10 @@ arriving on that server.
 What the first release added to the window's start was not run in a window either: taking
 the `PATH` of the person's shell, the dialog about a missing or old Node, and fetching the
 agent runtime with its dialogs, the progress in the title and the tray's menu item
-(`src-tauri/src/environment.rs`, `runtime.rs`, `main.rs`). It compiles with the app, and the
-parts without Tauri are tested alone (`rustc --edition 2021 --test` on the first two files,
-then run the program it makes). Beyond those tests, the fetching code of `runtime.rs` was run
+(`src-tauri/src/environment.rs`, the core's `agent_runtime.rs`, `main.rs`). It compiles with
+the app, and the parts without Tauri have tests of their own (`rustc --edition 2021 --test` on
+the first file, `cargo test -p hub-desktop-core agent_runtime` for the second). Beyond those
+tests, the fetching code of `agent_runtime.rs` was run
 here as it is, with the real npm and registry, from a copy laid out like an installed app:
 it left one whole runtime, the launcher started the helper from it (`ready`), the agent's
 program answered, a second run needed neither npm nor the network, and nothing was written

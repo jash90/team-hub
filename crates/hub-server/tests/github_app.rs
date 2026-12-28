@@ -6,6 +6,7 @@ mod common;
 use axum::http::{Method, StatusCode};
 use common::github::{branch, parameter, public_app, Hub, Throttle, APP_EVENTS, WEBHOOK_SECRET};
 use common::{test_app, Client};
+use hub_app::services::retention;
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
 
@@ -326,6 +327,32 @@ async fn synchronisation_uses_the_installation_token_for_its_repositories_and_re
     assert_eq!(hub.unreached("acme/web").await, StatusCode::CONFLICT, "an uninstalled app no longer calls GitHub for the repository");
 }
 
+/// The poll reads its list of repositories once, and works through it for a while (TEAM-178).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_synchronisation_under_way_as_its_organization_is_suspended_stores_nothing_and_is_no_fault_of_the_repository() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.github.state().user_installations = vec![5];
+    hub.install(5).await;
+    hub.event("installation", installation(5, "created")).await;
+    hub.sync("acme/web").await;
+    let before = hub.repo("acme/web").await;
+    let app = hub.app.clone();
+    let suspended_at = |value: &str| app.db.write(|tx| Ok(tx.execute(&format!("UPDATE organization SET suspended_at = {value} WHERE id = 1"), [])?)).unwrap();
+    let repo = app.read(hub_mod_github::model::repos_to_poll).unwrap().into_iter().find(|repo| repo.full_name == "acme/web").unwrap();
+
+    suspended_at("'2026-12-22T10:00:00.000Z'");
+    let worker = app.clone();
+    let outcome = tokio::task::spawn_blocking(move || hub_mod_github::client::sync_and_record(&worker, &repo)).await.unwrap();
+    assert_eq!(outcome.unwrap_err().code, hub_app::services::org_deletion::FROZEN);
+    let after = hub.repo("acme/web").await;
+    assert_eq!((after["lastSyncedAt"].clone(), after["syncError"].clone()), (before["lastSyncedAt"].clone(), Value::Null));
+
+    suspended_at("NULL");
+    hub.sync("acme/web").await;
+    assert_ne!(hub.repo("acme/web").await["lastSyncedAt"], before["lastSyncedAt"]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn without_an_installation_nothing_calls_github_and_no_manual_webhook_is_taken() {
     let mut hub = web().await;
@@ -554,6 +581,8 @@ async fn a_shared_runner_gets_a_token_for_the_repository_of_its_work_alone() {
     // It is told where the repository is cloned from: the GitHub the app was made on.
     let git_base = json!(hub.github.url.trim_end_matches('/'));
     assert_eq!(credentials["gitBase"], git_base);
+    // And whose the commits are: nobody's mailbox, as the requester linked no account here.
+    assert_eq!(credentials["commitAuthor"], json!({ "name": "Bartek Admin", "email": "1@users.noreply.hub.example" }));
     // So is the desktop app's Clone…, through the project's repositories.
     let repositories = hub.admin.get("/api/projects/WEB/repositories").await;
     assert_eq!(repositories[0]["fullName"], "acme/web", "{repositories}");
@@ -644,8 +673,11 @@ async fn on_a_runner_of_ones_own_the_work_and_its_pull_request_are_the_requester
     // Linked: the owner's own token, from their link; renewed from it too.
     assert_eq!(hub.link(&mut hub.admin.clone()).await, "/settings/profile?github=linked");
     let (run, credentials) = claimed_run(&mut hub.admin, &mut own, "box", "WEB-1", "acme/web").await;
-    assert_eq!(credentials, json!({ "githubToken": "ghu_user", "gitBase": git_base }));
+    // Their commits are shown as theirs on GitHub, by the noreply address it gives their account.
+    let author = json!({ "name": "Bartek Admin", "email": "583231+octocat@users.noreply.127.0.0.1" });
+    assert_eq!(credentials, json!({ "githubToken": "ghu_user", "gitBase": git_base, "commitAuthor": author }));
     assert_eq!(own.post(&format!("/api/m/agents/runs/{run}/git-token"), json!({})).await["githubToken"], "ghu_user");
+    assert_eq!(own.post(&format!("/api/m/agents/runs/{run}/git-token"), json!({})).await["commitAuthor"], author);
 
     // The pull request the runner opens for that run is the owner's: GitHub is called with their
     // token. Without the run, or from somebody who does not hold it, the app opens it.
@@ -657,6 +689,8 @@ async fn on_a_runner_of_ones_own_the_work_and_its_pull_request_are_the_requester
     // repository does; her pull request is the app's, for she linked no account.
     let (theirs, credentials) = claimed_run(&mut anna, &mut own, "box", "WEB-1", "acme/web").await;
     assert!(credentials["githubToken"].as_str().unwrap().starts_with("ghs_"), "{credentials}");
+    assert_eq!(credentials["commitAuthor"]["name"], "Anna Nowak");
+    assert!(!credentials.to_string().contains("anna@example.com"), "{credentials}");
     assert!(pull_request_by(&mut hub, &mut own, "agent/web-1-d", Some(theirs)).await.starts_with("Bearer ghs_"));
 
     // In a repository the app does not reach, Anna's run gets nothing there: it ends.
@@ -820,6 +854,35 @@ async fn connecting_disconnecting_and_uninstalling_an_installation_are_in_the_au
         github_audit(&hub),
         [entry("github.connected", "Bartek Admin"), entry("github.disconnected", "Bartek Admin"), entry("github.connected", "Bartek Admin"), entry("github.uninstalled", "GitHub")]
     );
+}
+
+/// The record of an installation nobody has connected goes after a time (TEAM-201), while the
+/// installation stays on GitHub.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_installation_whose_record_went_is_connected_again_and_comes_back_when_github_reports_it() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.github.state().user_installations = vec![5];
+    hub.claim(5).await;
+    hub.admin.delete("/api/m/github/app/installations/5").await;
+    let much_later = chrono::Utc::now() + chrono::Duration::days(retention::GITHUB_INSTALLATION_DAYS + 1);
+
+    retention::clean(&hub.app, much_later).unwrap();
+    assert!(hub.installations().await.is_empty());
+
+    // The organization connects it once more, with the repositories GitHub lists now.
+    assert_eq!(hub.install(5).await, "/settings/github?installed=acme");
+    let connected = hub.installations().await[0].clone();
+    assert_eq!((connected["state"].as_str(), connected["repos"].as_i64()), (Some("connected"), Some(1)));
+
+    // One gone and reported by GitHub again counts its days anew.
+    hub.admin.delete("/api/m/github/app/installations/5").await;
+    retention::clean(&hub.app, much_later).unwrap();
+    assert_eq!(count(&hub, "SELECT count(*) FROM gh_installation"), 0);
+    assert_eq!(hub.event("installation", installation(5, "created")).await, "installation created");
+    retention::clean(&hub.app, chrono::Utc::now()).unwrap();
+    assert_eq!(count(&hub, "SELECT count(*) FROM gh_installation WHERE claimed_by IS NULL AND org_id IS NULL"), 1);
+    assert_eq!(hub.install(5).await, "/settings/github?installed=acme");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1072,6 +1135,7 @@ fn files_request(branch: &str, as_user: Option<i64>, repo: &str) -> hub_app::Fil
         body: "Verified on a runner.".to_string(),
         files: vec![("e2e/tests/exploration-15.e2e.ts".to_string(), "test('a', async () => {});\n".to_string())],
         as_user,
+        confined: false,
     }
 }
 
@@ -1130,6 +1194,31 @@ async fn files_team_hub_wrote_are_committed_on_a_new_branch_and_opened_as_a_pull
 
     // A repository the project does not connect is not this module's to write to.
     assert_eq!(open_files(&hub, files_request("team-hub/x", Some(admin_id), "acme/elsewhere")).await.unwrap(), None);
+}
+
+/// For a confined session (TEAM-220) the person's own account counts where an installation reaches the
+/// repository, and nowhere else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confined_pull_request_of_files_is_the_persons_only_where_an_installation_reaches() {
+    let mut hub = web().await;
+    hub.register().await;
+    hub.claim(5).await;
+    assert_eq!(hub.link(&mut hub.admin.clone()).await, "/settings/profile?github=linked");
+    let confined = |branch: &str, repo: &str| hub_app::FilesPullRequest { confined: true, ..files_request(branch, Some(1), repo) };
+
+    hub.github.forget_calls();
+    assert!(open_files(&hub, confined("team-hub/reached", "acme/web")).await.unwrap().unwrap().as_user);
+    let calls = hub.github.calls();
+    assert!(!calls.is_empty() && calls.iter().all(|call| call.authorization == "Bearer ghu_user"), "{calls:#?}");
+
+    // acme/api is connected by its name alone.
+    hub.github.forget_calls();
+    let refused = open_files(&hub, confined("team-hub/by-name", "acme/api")).await;
+    assert_eq!(refused, Err("No GitHub App installation of this organization reaches acme/api".to_string()));
+    assert!(hub.github.calls().is_empty(), "{:?}", hub.github.calls());
+
+    // With the password it is hers there too, as before.
+    assert!(open_files(&hub, files_request("team-hub/by-name", Some(1), "acme/api")).await.unwrap().unwrap().as_user);
 }
 
 #[tokio::test(flavor = "multi_thread")]

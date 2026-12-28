@@ -1,25 +1,29 @@
 import { Fragment, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 
 import { api } from '../api.ts';
+import type { DatabaseCopies } from '../bindings/DatabaseCopies.ts';
 import type { E2eProjectStorage } from '../bindings/E2eProjectStorage.ts';
 import type { E2eProjectsStorage } from '../bindings/E2eProjectsStorage.ts';
 import type { E2eStorageDefaults } from '../bindings/E2eStorageDefaults.ts';
 import type { InstanceStorage } from '../bindings/InstanceStorage.ts';
 import type { OrgStorage } from '../bindings/OrgStorage.ts';
-import { bytesToGb, bytesToMb, changesQuota, gbToBytes, mbToBytes, optionalBytes, share } from '../bytes.ts';
+import { bytesToMb, changesQuota, gbToBytes, mbToBytes, optionalBytes, share } from '../bytes.ts';
+import { ContactLink } from '../components/legal.tsx';
 import { Button, ErrorNote, ProgressBar, SettingsCard, SkeletonRows, TableScroll, Tag, useBusy } from '../components/ui.tsx';
-import { formatDateTime, formatSize, t } from '../i18n/index.ts';
+import { formatDateTime, formatGb, formatSize, t, timeAgo } from '../i18n/index.ts';
+import { legal } from '../legal.ts';
 import { useInstanceModules, type StorageColumn } from '../modules.ts';
+import { Link } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
 
-/** "1.2 GB of 5 GB", with the bar that shows it. */
-function Usage({ storage }: { storage: { usedBytes: number; quotaBytes: number } }) {
+/** "1.2 GB of 5 GB", with the bar that shows it; the quota with the decimals it was set with. */
+export function Usage({ storage }: { storage: { usedBytes: number; quotaBytes: number } }) {
   const full = storage.usedBytes >= storage.quotaBytes;
 
   return (
     <span className="storage-usage">
       <ProgressBar done={Math.round(share(storage.usedBytes, storage.quotaBytes) * 1000)} total={1000} />
-      <span className={full ? 'storage-full' : undefined}>{t('{used} of {quota}', { used: formatSize(storage.usedBytes), quota: formatSize(storage.quotaBytes) })}</span>
+      <span className={full ? 'storage-full' : undefined}>{t('{used} of {quota}', { used: formatSize(storage.usedBytes), quota: formatSize(storage.quotaBytes, 2) })}</span>
     </span>
   );
 }
@@ -32,6 +36,7 @@ export function OrgStorageCard() {
   const storage = useRemote(() => api.get<OrgStorage>('/api/org/storage'), []);
   const data = storage.data;
   const projects = useSession().moduleEnabled('e2e');
+  const { contact } = legal();
 
   return (
     <SettingsCard
@@ -44,6 +49,11 @@ export function OrgStorageCard() {
         <div className="form">
           <Usage storage={data} />
           {data.usedBytes >= data.quotaBytes && <p className="storage-full">{t('The quota is used up: new files are refused until some are deleted or the quota is raised.')}</p>}
+          {contact && (
+            <p className="storage-contact muted">
+              {t('Need more room? Write to')} <ContactLink contact={contact}>{contact}</ContactLink>
+            </p>
+          )}
         </div>
       )}
       {projects && <OwnProjectsStorage />}
@@ -72,7 +82,7 @@ function OwnProjectsStorage() {
       {!data && !storage.error && <SkeletonRows rows={2} />}
       {data && (
         <TableScroll label={t('Projects')}>
-          <table className="table table-plain storage-table">
+          <table className="table table-plain storage-table settings-rows">
             <thead>
               <tr>
                 <th>{t('Project')}</th>
@@ -88,12 +98,12 @@ function OwnProjectsStorage() {
                   <td>
                     {project.key} <span className="muted">{project.name}</span>
                   </td>
-                  <td>
+                  <td data-label={project.quotaBytes === null ? t('Used') : undefined}>
                     <ProjectUsage project={project} />
                   </td>
-                  <td>{project.quotaBytes === null ? t('The organization’s') : formatSize(project.quotaBytes)}</td>
-                  <td>{formatSize(project.maxFileBytes ?? data.defaults.maxFileBytes)}</td>
-                  <td>{formatSize(project.maxRunBytes ?? data.defaults.maxRunBytes)}</td>
+                  <td data-label={t('Quota')}>{project.quotaBytes === null ? t('The organization’s') : formatSize(project.quotaBytes, 2)}</td>
+                  <td data-label={t('Limit per file')}>{formatSize(project.maxFileBytes ?? data.defaults.maxFileBytes)}</td>
+                  <td data-label={t('Limit per run')}>{formatSize(project.maxRunBytes ?? data.defaults.maxRunBytes)}</td>
                 </tr>
               ))}
             </tbody>
@@ -124,6 +134,41 @@ export function InstanceStorageTab() {
   return parts.reduceRight<ReactNode>((children, part) => <part.Provider>{children}</part.Provider>, content);
 }
 
+/** A daily copy of the database should never be older than this. */
+const LATE_MS = 48 * 3600 * 1000;
+
+/**
+ * The copies of the database the server has beside it (TEAM-180), for the instance's operator: the
+ * newest and how many there are, and whether the daily ones are switched off, missing or late.
+ */
+export function DatabaseCopiesNote({ copies }: { copies: DatabaseCopies }) {
+  const { newest } = copies;
+  const on = copies.daily > 0;
+
+  return (
+    <div className="storage-copies">
+      {newest && (
+        <p className="muted">
+          {t('Newest copy of the database: {date} ({ago}), {size}. Copies kept: {count}.', {
+            date: formatDateTime(newest.madeAt),
+            ago: timeAgo(newest.madeAt),
+            size: formatSize(newest.bytes),
+            count: copies.count,
+          })}{' '}
+          {t('The copies are on the server’s own disk, so they do not replace one kept elsewhere.')}
+        </p>
+      )}
+      {!on && <p className="muted">{t('Daily copies of the database are off (TEAM_HUB_BACKUPS=0): make sure something else makes them, such as your hosting.')}</p>}
+      {on && !newest && (
+        <p className="storage-full">{t('There is no copy of the database yet. The server makes the first a minute or so after it starts; if there is none by then, its log says why.')}</p>
+      )}
+      {on && newest && Date.now() - Date.parse(newest.madeAt) > LATE_MS && (
+        <p className="storage-full">{t('No copy of the database for more than 48 hours, though the server should make one every day. Most often the disk has too little room; the server’s log says why.')}</p>
+      )}
+    </div>
+  );
+}
+
 /** Every organization's storage and quota, and the instance's disk, for the instance's operator. */
 export function InstanceStorageCard({ columns = [] }: { columns?: StorageColumn[] }) {
   const storage = useRemote(() => api.get<InstanceStorage>('/api/admin/orgs'), []);
@@ -141,16 +186,18 @@ export function InstanceStorageCard({ columns = [] }: { columns?: StorageColumn[
         <>
           <p className="muted">
             {data.freeBytes === null
-              ? t('Free on disk: unknown. Kept for the database: {reserve}. Default quota: {quota}.', { reserve: formatSize(data.diskReserveBytes), quota: formatSize(data.defaultQuotaBytes) })
+              ? t('Free on disk: unknown. Kept for the database: {reserve}. Default quota: {quota}.', { reserve: formatSize(data.diskReserveBytes), quota: formatSize(data.defaultQuotaBytes, 2) })
               : t('Free on disk: {free}. Kept for the database: {reserve}. Default quota: {quota}.', {
                   free: formatSize(data.freeBytes),
                   reserve: formatSize(data.diskReserveBytes),
-                  quota: formatSize(data.defaultQuotaBytes),
-                })}
+                  quota: formatSize(data.defaultQuotaBytes, 2),
+                })}{' '}
+            <Link href="/settings/limits">{t('Change the default quota in Settings → Limits')}</Link>
           </p>
-          {data.freeBytes !== null && data.freeBytes < data.diskReserveBytes && <p className="storage-full">{t('The disk has less free than the room kept for the database: no uploads are taken.')}</p>}
+          {!data.takesFiles && <p className="storage-full">{t('The disk has less free than the room kept for the database: no uploads are taken.')}</p>}
+          <DatabaseCopiesNote copies={data.copies} />
           {projects && <StorageDefaultsForm />}
-          <table className="table table-plain storage-table">
+          <table className="table table-plain storage-table settings-rows">
             <thead>
               <tr>
                 <th>{t('Organization')}</th>
@@ -174,12 +221,12 @@ export function InstanceStorageCard({ columns = [] }: { columns?: StorageColumn[
 }
 
 function QuotaRow({ storage, projects, columns, onSaved }: { storage: OrgStorage; projects: boolean; columns: StorageColumn[]; onSaved: () => void }) {
-  const [text, setText] = useState(bytesToGb(storage.quotaBytes));
+  const [text, setText] = useState(formatGb(storage.quotaBytes));
   const [open, setOpen] = useState(false);
   const [busy, run] = useBusy();
   const bytes = gbToBytes(text);
 
-  useEffect(() => setText(bytesToGb(storage.quotaBytes)), [storage.quotaBytes]);
+  useEffect(() => setText(formatGb(storage.quotaBytes)), [storage.quotaBytes]);
 
   function save(quotaBytes: number | null): void {
     void run(async () => {
@@ -200,18 +247,20 @@ function QuotaRow({ storage, projects, columns, onSaved }: { storage: OrgStorage
     <>
       <tr>
         <td>
-          {projects && (
+          {projects ? (
             <button type="button" className="link-button" aria-expanded={open} onClick={() => setOpen(!open)}>
-              {open ? '▾' : '▸'} <span className="visually-hidden">{t('Projects')}</span>
+              {open ? '▾' : '▸'} <span className="visually-hidden">{t('Projects')}</span> <span className="storage-name">{storage.name}</span>
             </button>
+          ) : (
+            storage.name
           )}{' '}
-          {storage.name} {storage.customQuota ? <Tag tone="blue">{t('Own quota')}</Tag> : null}{' '}
+          {storage.customQuota ? <Tag tone="blue">{t('Own quota')}</Tag> : null}{' '}
           {storage.deleteAfter ? <Tag tone="red">{t('Deleted after {date}', { date: formatDateTime(storage.deleteAfter) })}</Tag> : null}
         </td>
         <td>
           <Usage storage={storage} />
         </td>
-        <td>
+        <td data-label={t('Quota (GB)')}>
           <form className="inline-form" onSubmit={submit}>
             <input className="input" inputMode="decimal" aria-label={t('Quota (GB)')} value={text} onChange={(event) => setText(event.target.value)} />
             <Button type="submit" disabled={busy || !changesQuota(storage, bytes)}>
@@ -225,7 +274,7 @@ function QuotaRow({ storage, projects, columns, onSaved }: { storage: OrgStorage
           </form>
         </td>
         {columns.map((column, index) => (
-          <td key={index}>
+          <td key={index} data-label={column.label()}>
             <column.Cell orgId={storage.orgId} />
           </td>
         ))}
@@ -322,7 +371,7 @@ function OrgProjectsStorage({ orgId }: { orgId: number }) {
   }
 
   return (
-    <table className="table table-plain storage-table">
+    <table className="table table-plain storage-table settings-rows">
       <thead>
         <tr>
           <th>{t('Project')}</th>
@@ -341,7 +390,7 @@ function OrgProjectsStorage({ orgId }: { orgId: number }) {
 
 function ProjectLimitsRow({ orgId, project, defaults, onSaved }: { orgId: number; project: E2eProjectStorage; defaults: E2eStorageDefaults; onSaved: () => void }) {
   const shown = (bytes: number | null, toText: (bytes: number) => string) => (bytes === null ? '' : toText(bytes));
-  const [quota, setQuota] = useState(shown(project.quotaBytes, bytesToGb));
+  const [quota, setQuota] = useState(shown(project.quotaBytes, formatGb));
   const [file, setFile] = useState(shown(project.maxFileBytes, bytesToMb));
   const [perRun, setPerRun] = useState(shown(project.maxRunBytes, bytesToMb));
   const [busy, run] = useBusy();
@@ -350,7 +399,7 @@ function ProjectLimitsRow({ orgId, project, defaults, onSaved }: { orgId: number
   const changed = wanted.quotaBytes !== project.quotaBytes || wanted.maxFileBytes !== project.maxFileBytes || wanted.maxRunBytes !== project.maxRunBytes;
 
   useEffect(() => {
-    setQuota(shown(project.quotaBytes, bytesToGb));
+    setQuota(shown(project.quotaBytes, formatGb));
     setFile(shown(project.maxFileBytes, bytesToMb));
     setPerRun(shown(project.maxRunBytes, bytesToMb));
   }, [project.quotaBytes, project.maxFileBytes, project.maxRunBytes]);
@@ -371,30 +420,39 @@ function ProjectLimitsRow({ orgId, project, defaults, onSaved }: { orgId: number
       <td>
         {project.key} <span className="muted">{project.name}</span>
       </td>
-      <td>
+      <td data-label={project.quotaBytes === null ? t('Used') : undefined}>
         <ProjectUsage project={project} />
       </td>
       <td>
         <form className="inline-form" onSubmit={submit}>
-          <input className="input" inputMode="decimal" aria-label={t('Quota (GB)')} title={t('Quota (GB)')} placeholder={t('The organization’s')} value={quota} onChange={(event) => setQuota(event.target.value)} />
-          <input
-            className="input"
-            inputMode="decimal"
-            aria-label={t('Limit per file (MB)')}
-            title={t('Limit per file (MB)')}
-            placeholder={bytesToMb(defaults.maxFileBytes)}
-            value={file}
-            onChange={(event) => setFile(event.target.value)}
-          />
-          <input
-            className="input"
-            inputMode="decimal"
-            aria-label={t('Limit per run (MB)')}
-            title={t('Limit per run (MB)')}
-            placeholder={bytesToMb(defaults.maxRunBytes)}
-            value={perRun}
-            onChange={(event) => setPerRun(event.target.value)}
-          />
+          <label className="inline-field">
+            <span className="field-name">{t('Quota (GB)')}</span>
+            <input className="input" inputMode="decimal" aria-label={t('Quota (GB)')} title={t('Quota (GB)')} placeholder={t('The organization’s')} value={quota} onChange={(event) => setQuota(event.target.value)} />
+          </label>
+          <label className="inline-field">
+            <span className="field-name">{t('Limit per file (MB)')}</span>
+            <input
+              className="input"
+              inputMode="decimal"
+              aria-label={t('Limit per file (MB)')}
+              title={t('Limit per file (MB)')}
+              placeholder={bytesToMb(defaults.maxFileBytes)}
+              value={file}
+              onChange={(event) => setFile(event.target.value)}
+            />
+          </label>
+          <label className="inline-field">
+            <span className="field-name">{t('Limit per run (MB)')}</span>
+            <input
+              className="input"
+              inputMode="decimal"
+              aria-label={t('Limit per run (MB)')}
+              title={t('Limit per run (MB)')}
+              placeholder={bytesToMb(defaults.maxRunBytes)}
+              value={perRun}
+              onChange={(event) => setPerRun(event.target.value)}
+            />
+          </label>
           <Button type="submit" disabled={busy || !valid || !changed}>
             {t('Save')}
           </Button>

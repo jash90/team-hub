@@ -2,7 +2,8 @@
 //! week, its data readable and changed by nobody, while any owner can take it back; then the cleanup
 //! deletes every row and file of it, in batches, carrying on after a stop. Organization 1 is never
 //! deleted, other organizations lose nothing, and people who belonged to it alone keep their
-//! accounts, in no organization.
+//! accounts, in no organization. An account without a password that only it had goes with it
+//! (TEAM-201).
 //!
 //! Its archives (`services::exports`) go with it, rows and files; none is made while it waits,
 //! and its deletion is not asked for while one is being made.
@@ -25,6 +26,7 @@ use chrono::{DateTime, Duration, Utc};
 use common::{act_in, join_org, other_org, test_app, Client};
 use http_body_util::BodyExt;
 use hub_app::db::{query_all, query_one};
+use hub_app::services::invitations::password_link_for_operator;
 use hub_app::services::{exports, org_deletion};
 use hub_app::services::retention::Removed;
 use hub_app::services::schedule::Ticker;
@@ -499,7 +501,7 @@ async fn after_the_week_everything_of_the_organization_goes_and_nothing_of_anoth
     let (web_path, oth_path) = (attachment(&web_file), attachment(&oth_file));
     assert!(web_path.exists() && oth_path.exists());
 
-    // Its connections: a claimed GitHub installation, and Atlassian with its sealed tokens.
+    // Its connections: a claimed GitHub installation, Atlassian with its sealed tokens, and its identity provider.
     exec(
         &s.app,
         "INSERT INTO gh_installation (id, account_login, account_type, org_id, claimed_by, claimed_at, created_at, updated_at)
@@ -508,7 +510,9 @@ async fn after_the_week_everything_of_the_organization_goes_and_nothing_of_anoth
     );
     exec(&s.app, "INSERT INTO atlassian_connection (org_id, state, connected_at) VALUES (2, 'connected', '2027-01-01')", []);
     exec(&s.app, "INSERT INTO org_secret (org_id, name, nonce, sealed, hint, updated_at) VALUES (2, 'atlassian.access_token', x'00', x'00', 'abcd', '2027-01-01')", []);
-    for table in ["gh_installation", "atlassian_connection", "org_secret"] {
+    exec(&s.app, "INSERT INTO org_sso (org_id, issuer, client_id, updated_at) VALUES (2, 'https://login.example', 'c', '2027-01-01')", []);
+    exec(&s.app, "INSERT INTO org_domain (org_id, domain, proof_token, verified_at) VALUES (2, 'other.example', 'p', '2027-01-01')", []);
+    for table in ["gh_installation", "atlassian_connection", "org_secret", "org_sso", "org_domain"] {
         assert_eq!(count(&s.app, &format!("SELECT count(*) FROM {table} WHERE org_id = 2"), []), 1, "{table}");
     }
 
@@ -685,6 +689,11 @@ fn first_org_module_rows(app: &App) -> Vec<(&'static str, i64)> {
         ("gh_pr", format!("repo_id IN {repos}")),
         ("gh_commit", format!("repo_id IN {repos}")),
         ("gh_branch", format!("repo_id IN {repos}")),
+        ("gl_connection", "org_id = 1".to_string()),
+        ("gl_project", format!("repo_id IN {repos}")),
+        ("gl_left", format!("repo_id IN {repos}")),
+        ("gl_delivery", format!("repo_id IN {repos}")),
+        ("org_secret", "org_id = 1 AND name = 'gitlab.token'".to_string()),
         ("wiki_page", format!("id IN {pages}")),
         ("wiki_fts", format!("rowid IN {pages}")),
     ]
@@ -721,6 +730,15 @@ async fn what_the_modules_keep_of_another_organization_stays() {
         exec(&app, "INSERT INTO agent_proposal (run_id, kind, payload, created_at) VALUES (?1, 'comment', '{}', '2027-01-01')", [run]);
     }
     exec(&app, "INSERT INTO gh_repo (project_id, owner, name, created_at) SELECT id, 'other-co', 'things', '2027-01-01' FROM project WHERE key = 'OTH'", []);
+    // The same project of the same GitLab, connected in both organizations.
+    for (org, key) in [(1, "WEB"), (2, "OTH")] {
+        exec(&app, "INSERT INTO gl_connection (org_id, base_url, connected_at) VALUES (?1, 'https://gitlab.example', '2027-01-01')", [org]);
+        exec(&app, "INSERT INTO gh_repo (project_id, owner, name, created_at, host) SELECT id, 'group/sub', 'shop', '2027-01-01', 'gitlab' FROM project WHERE key = ?1", [key]);
+        exec(&app, "INSERT INTO gl_project (repo_id, org_id, remote_id) SELECT max(id), ?1, 7 FROM gh_repo", [org]);
+        exec(&app, "INSERT INTO gl_left (repo_id, kind, name) SELECT max(id), 'branch', 'feature/x' FROM gh_repo", []);
+        exec(&app, "INSERT INTO gl_delivery (repo_id, id, at) SELECT max(id), 'a-delivery', '2027-01-01' FROM gh_repo", []);
+        app.db.write(|tx| hub_app::secrets::set_org_secret(tx, &app.config.secret_key, org, "gitlab.token", "a-token")).unwrap();
+    }
     let first_run = count(&app, "SELECT max(id) FROM e2e_run WHERE project_id IN (SELECT id FROM project WHERE org_id = 1)", []);
     exec(&app, "INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) VALUES (?1, 'video.webm', 'video', 9, 'a1.webm', '2027-01-01')", [first_run]);
     let first_dir = app.config.data_dir.join("e2e-artifacts").join(first_run.to_string());
@@ -779,6 +797,7 @@ async fn a_deletion_that_stopped_half_way_carries_on_in_the_next_round() {
     let oth_path = s.app.config.attachments_dir().join(count_path(&s.app, oth_file["id"].as_i64().unwrap()));
     let projects = ids(&s.app, "SELECT id FROM project WHERE org_id = 2", []);
     let issues = ids(&s.app, "SELECT i.id FROM issue i JOIN project p ON p.id = i.project_id WHERE p.org_id = 2", []);
+    brought(&s.app, 2, "zofia");
     s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
 
     assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), Vec::<Id>::new(), "it stopped");
@@ -797,6 +816,102 @@ async fn a_deletion_that_stopped_half_way_carries_on_in_the_next_round() {
     assert_eq!(org_deletion::run_due(&s.app, Utc::now()).unwrap(), vec![2]);
     assert_eq!(leftovers(&s.app, 2, &projects, &issues), Vec::<String>::new());
     assert!(!oth_path.exists() && !stray.exists());
+    assert_eq!(without_password(&s.app), Vec::<String>::new(), "nothing said any more whose the account was");
+}
+
+/// Somebody an import from Jira brought to `org`: a switched off member without a password.
+fn brought(app: &App, org: Id, name: &str) -> Id {
+    exec(app, "INSERT INTO user (email, name, role, color, created_at) VALUES (?1, ?1, 'member', '#888888', '2026-01-01')", [format!("{name}@jira.dev")]);
+    let id = count(app, "SELECT max(id) FROM user", []);
+    exec(app, "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (?1, ?2, 'member', 0, '2026-01-01')", (org, id));
+
+    id
+}
+
+/// The addresses of the accounts nobody ever signed in to.
+fn without_password(app: &App) -> Vec<String> {
+    app.read(|connection| query_all(connection, "SELECT email FROM user WHERE password_hash IS NULL ORDER BY email", [], |row| row.get(0))).unwrap()
+}
+
+#[tokio::test]
+async fn accounts_without_a_password_go_with_the_only_organization_that_had_them() {
+    let mut s = scene().await;
+    let with_password = "SELECT count(*) FROM user WHERE password_hash IS NOT NULL";
+    let people = count(&s.app, with_password, []);
+    let expire = |table: &str, org: Id, email: &str| {
+        exec(
+            &s.app,
+            &format!("UPDATE {table} SET expires_at = '2000-01-01T00:00:00.000Z' WHERE coalesce(org_id, 0) = ?1 AND user_id = (SELECT id FROM user WHERE email = ?2)"),
+            (org, email),
+        )
+    };
+
+    // Theirs alone: people brought from Jira, one with work there, one who left, one whose link from
+    // the operator nobody used, more than go at a time; and people invited who never came in.
+    let ada = brought(&s.app, 2, "ada");
+    exec(&s.app, "UPDATE issue SET assignee_id = ?1, reporter_id = ?1 WHERE key = 'OTH-1'", [ada]);
+    exec(&s.app, "INSERT INTO comment (issue_id, author_id, body, created_at, updated_at) SELECT id, ?1, 'From Jira', '2026-01-01', '2026-01-01' FROM issue WHERE key = 'OTH-1'", [ada]);
+    let left = brought(&s.app, 2, "left");
+    exec(&s.app, "DELETE FROM org_member WHERE user_id = ?1", [left]);
+    exec(&s.app, "INSERT INTO org_former_member (org_id, user_id, left_at) VALUES (2, ?1, '2026-02-01')", [left]);
+    brought(&s.app, 2, "linked");
+    password_link_for_operator(&s.app, "linked@jira.dev").unwrap();
+    expire("password_link", 0, "linked@jira.dev");
+
+    for number in 0..org_deletion::SMALL_BATCH {
+        brought(&s.app, 2, &format!("more{number}"));
+    }
+
+    for name in ["waiting", "late"] {
+        s.olga.post("/api/invitations", json!({ "name": name, "email": format!("{name}@invited.dev") })).await;
+    }
+
+    expire("invitation", 2, "late@invited.dev");
+
+    // Somebody else's too: brought to organization 1 as well, or gone from it, or invited there,
+    // where its owner can still send the invitation again; or let in by the operator meanwhile.
+    let both = brought(&s.app, 2, "keep.both");
+    exec(&s.app, "INSERT INTO org_member (org_id, user_id, role, active, created_at) VALUES (1, ?1, 'member', 0, '2026-01-01')", [both]);
+    let former = brought(&s.app, 2, "keep.former");
+    exec(&s.app, "INSERT INTO org_former_member (org_id, user_id, left_at) VALUES (1, ?1, '2026-02-01')", [former]);
+
+    for name in ["keep.invited", "keep.late"] {
+        let invite = json!({ "name": name, "email": format!("{name}@invited.dev") });
+        s.olga.post("/api/invitations", invite.clone()).await;
+        s.admin.post("/api/invitations", invite).await;
+    }
+
+    expire("invitation", 1, "keep.late@invited.dev");
+    brought(&s.app, 2, "keep.linked");
+    password_link_for_operator(&s.app, "keep.linked@jira.dev").unwrap();
+    // Suspended: the suspension would go with the account.
+    s.olga.post("/api/invitations", json!({ "name": "Gus", "email": "keep.suspended@invited.dev" })).await;
+    s.admin.post("/api/admin/accounts/suspend", json!({ "email": "keep.suspended@invited.dev", "reason": "Spam" })).await;
+
+    s.olga.post("/api/org/deletion", json!({ "confirm": OTHER })).await;
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), vec![2]);
+
+    assert_eq!(
+        without_password(&s.app),
+        [
+            "keep.both@jira.dev",
+            "keep.former@jira.dev",
+            "keep.invited@invited.dev",
+            "keep.late@invited.dev",
+            "keep.linked@jira.dev",
+            "keep.suspended@invited.dev"
+        ]
+    );
+    assert_eq!(count(&s.app, with_password, []), people, "whoever has a password keeps the account, in no organization too");
+    assert_eq!(count(&s.app, "SELECT count(*) FROM invitation WHERE org_id = 1", []), 2, "an expired invitation of another organization stays on its list");
+
+    // What kept the last two is over: they go in the next round.
+    expire("password_link", 0, "keep.linked@jira.dev");
+    let suspended = count(&s.app, "SELECT id FROM user WHERE email = 'keep.suspended@invited.dev'", []);
+    s.admin.post(&format!("/api/admin/accounts/{suspended}/restore"), json!({})).await;
+    assert_eq!(org_deletion::run_due(&s.app, week_later()).unwrap(), Vec::<Id>::new());
+    assert_eq!(without_password(&s.app), ["keep.both@jira.dev", "keep.former@jira.dev", "keep.invited@invited.dev", "keep.late@invited.dev"]);
+    assert_eq!(count(&s.app, "SELECT count(*) FROM pragma_foreign_key_check", []), 0);
 }
 
 #[tokio::test]

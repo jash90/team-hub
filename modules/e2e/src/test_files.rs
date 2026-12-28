@@ -23,9 +23,10 @@ use axum::routing::get;
 use axum::{Json, Router};
 use http_body_util::BodyExt;
 use hub_app::access::{project_access, project_access_by_id, ProjectAccess};
-use hub_app::auth::random_token;
+use hub_app::auth::{random_token, RunnerOrMember};
 use hub_app::db::{query_all, query_one};
 use hub_app::services::audit::Target;
+use hub_app::services::backups;
 use hub_app::services::org_deletion;
 use hub_app::services::retention::Removed;
 use hub_app::services::storage;
@@ -70,13 +71,16 @@ pub fn routes() -> Router<App> {
         .route("/jobs/{id}/test-files/{file_id}", get(for_runner))
 }
 
+/// The folder of every project's test files, in the data directory.
+pub const FOLDER: &str = "e2e-test-files";
+
 /// The folder of project `project_id`'s test files, relative to the data directory.
 pub fn project_folder(project_id: Id) -> PathBuf {
-    FilePath::new("e2e-test-files").join(project_id.to_string())
+    FilePath::new(FOLDER).join(project_id.to_string())
 }
 
 fn files_dir(app: &App) -> PathBuf {
-    app.config.data_dir.join("e2e-test-files")
+    app.config.data_dir.join(FOLDER)
 }
 
 /// Where the bytes of project `project_id`'s test files are; one is the name in `stored` inside it.
@@ -256,6 +260,7 @@ fn record(app: &App, user: &AuthUser, key: &str, name: &str, mime: &str, receive
         let limits = limits::for_project(tx, access.id)?;
         let org_id = limits.org_id;
         limits::check(&limits::quota_caps(tx, app, &limits, 0)?, received.size)?;
+        backups::give_way(&app.config, 0);
 
         tx.execute(
             "INSERT INTO e2e_test_file (project_id, org_id, name, mime, size, sha256, stored, uploaded_by, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -335,6 +340,7 @@ async fn upload(State(app): State<App>, user: AuthUser, Path(key): Path<String>,
                     storage::check_disk(&app.config, declared.unwrap_or(0))?;
                     let caps = limits::quota_caps(connection, app, &limits::for_project(connection, access.id)?, 0)?;
                     limits::check(&caps, declared.unwrap_or(0))?;
+                    backups::give_way(&app.config, declared.unwrap_or(0));
 
                     Ok((access.id, caps))
                 })
@@ -491,7 +497,7 @@ async fn remove(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) -> R
 /// A test file of a scenario's run, for the runner that holds it while it has not ended, and only
 /// a file the job hands over (`e2e_job_test_file`): the bytes as they are on disk, which the runner
 /// checks against the size and SHA-256 the claim gave.
-async fn for_runner(State(app): State<App>, user: AuthUser, Path((job_id, file_id)): Path<(Id, Id)>, request: Request) -> ApiResult<Response> {
+async fn for_runner(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path((job_id, file_id)): Path<(Id, Id)>, request: Request) -> ApiResult<Response> {
     let (file, name) = app
         .run(move |app| {
             app.write(user.actor(), |tx| {

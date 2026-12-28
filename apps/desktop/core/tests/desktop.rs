@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use hub_desktop_core::commands;
+use hub_desktop_core::config::{self, Paths};
 use hub_desktop_core::model::{AppEvent, EventKind, NewThread, ProposalKind, ProposalState, ThreadKind, ThreadOrigin, ThreadState};
 use hub_desktop_core::{CoreError, Desktop};
 use serde_json::{json, Value};
@@ -24,8 +25,13 @@ async fn start(bench: &Bench, key: &str, kind: ThreadKind, instructions: &str) -
 }
 
 async fn ready(label: &str) -> (Bench, FakeHub, support::Repo) {
+    ready_with(label, |_| {}).await
+}
+
+/// `ready`, with something of the options changed first.
+async fn ready_with(label: &str, change: impl FnOnce(&mut hub_desktop_core::OpenOptions)) -> (Bench, FakeHub, support::Repo) {
     let hub = FakeHub::start().await;
-    let bench = open(label);
+    let bench = support::open_with(support::TempDir::new(label), change);
     let repo = repo(label);
 
     bench.connect(&hub).await;
@@ -50,6 +56,30 @@ fn files_under(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
     }
 
     found
+}
+
+// ---------- settings ----------
+
+/// TEAM-123: at the next start the tray menu and the first dialogs come before the interface.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_language_the_interface_said_is_there_at_the_next_start() {
+    let bench = open("language");
+    let paths = Paths::under(bench.data.path());
+    let shown = bench.desktop.core().settings();
+
+    assert_eq!(shown.language, None, "nothing was said yet");
+
+    bench.desktop.core().set_language("pl").unwrap();
+    // The settings page saves whole what it read before.
+    commands::invoke(&bench.desktop, "save_settings", serde_json::to_value(&shown).unwrap()).await.unwrap();
+
+    assert_eq!(bench.desktop.core().settings().language.as_deref(), Some("pl"));
+    assert_eq!(config::load_settings(&paths).unwrap().language.as_deref(), Some("pl"));
+
+    // A word this version does not know costs none of the other settings.
+    bench.desktop.core().set_language("tlh").unwrap();
+
+    assert_eq!(config::load_settings(&paths).unwrap().runner_id, shown.runner_id);
 }
 
 // ---------- connection ----------
@@ -863,6 +893,164 @@ async fn a_question_waits_for_a_person_and_the_answer_from_the_web_resumes_the_s
     assert_eq!(texts(hub.run(run_id)["events"].as_array().unwrap(), "answer"), vec!["Twenty."]);
 }
 
+/// How long a helper that lingers is given in the two tests below: long enough that a busy machine sees
+/// it still there after its question.
+const LINGERS: Duration = Duration::from_secs(3);
+
+/// TEAM-226: the agent asked and its turn is over, but its process is still ending when the answer comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_given_while_the_last_turn_still_ends_starts_the_next_turn_after_it() {
+    let (bench, hub, _repo) = ready_with("answer-early", |options| options.stop_grace = LINGERS).await;
+    let id = start(&bench, "WEB-1", ThreadKind::Implement, "[fake:ends-late]").await;
+    let run_id = bench.until_state(id, ThreadState::Waiting).await.run_id.unwrap();
+    let first = bench.desktop.helper_pid(id).expect("the process of the turn that asked is still there");
+
+    bench.desktop.run(move |core| core.say_to_thread(id, Some("Twenty."))).await.unwrap();
+    bench.until(id, "the answer to be heard", |thread| thread.last_text.as_deref() == Some("Continuing. You said: Twenty.")).await;
+
+    let second = bench.desktop.helper_pid(id).expect("the turn with the answer can be reached");
+
+    assert_ne!(first, second);
+
+    #[cfg(unix)]
+    assert!(!support::group_alive(first), "one turn at a time works in the thread's tree");
+
+    // The end of the first process is not taken for the end of this turn, neither now nor in a while.
+    tokio::time::sleep(Duration::from_millis(900)).await;
+
+    let detail = bench.desktop.run(move |core| core.thread(id)).await.unwrap();
+
+    assert_eq!(detail.thread.state, ThreadState::Running, "{:?}", detail.thread);
+    assert!(!detail.events.iter().any(|event| event.kind == EventKind::Error), "{:?}", detail.events);
+    assert_eq!(bench.desktop.helper_pid(id), Some(second));
+
+    // And a stop still reaches the turn that works.
+    assert_eq!(bench.desktop.stop_thread(id).await.unwrap().state, ThreadState::Stopped);
+
+    #[cfg(unix)]
+    assert!(!support::group_alive(second));
+
+    bench.desktop.tick(true).await.unwrap();
+
+    assert_eq!(hub.run(run_id)["run"]["state"], "cancelled");
+}
+
+/// TEAM-226: the same moment, and the person stops the thread instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_that_waits_for_an_answer_is_stopped_also_while_its_last_turn_still_ends() {
+    let (bench, _hub, _repo) = ready_with("stop-early", |options| options.stop_grace = LINGERS).await;
+    let id = start(&bench, "WEB-1", ThreadKind::Implement, "[fake:ends-late]").await;
+
+    bench.until_state(id, ThreadState::Waiting).await;
+
+    assert!(bench.desktop.helper_pid(id).is_some(), "the process of the turn that asked is still there");
+    assert_eq!(bench.desktop.stop_thread(id).await.unwrap().state, ThreadState::Stopped);
+    assert_eq!(bench.desktop.helper_pid(id), None);
+}
+
+/// TEAM-197: the language may change while the app runs, so every notification looks it up.
+#[tokio::test(flavor = "multi_thread")]
+async fn notifications_about_threads_are_in_the_language_of_the_interface() {
+    let (mut bench, hub, _repo) = ready("notification-language").await;
+    let english = [
+        "WEB-1 was delegated to this computer",
+        "WEB-1 is done",
+        "WEB-1 has proposals to decide",
+        "WEB-1 is waiting for your answer",
+        "WEB-1 failed",
+        "The agent process ended without a result (exit code 3).\nfake agent: simulated crash",
+    ];
+    let polish = [
+        "WEB-2 zlecono temu komputerowi",
+        "WEB-2: wątek gotowy",
+        "WEB-2 ma propozycje do decyzji",
+        "WEB-2 czeka na Twoją odpowiedź",
+        "WEB-2: wątek nieudany",
+        "Proces agenta zakończył się bez wyniku (kod wyjścia 3).\nfake agent: simulated crash",
+    ];
+
+    for (language, key, expected) in [("en", "WEB-1", english), ("pl", "WEB-2", polish)] {
+        bench.desktop.core().set_language(language).unwrap();
+        hub.delegate(key, "custom", "[fake:write-tool]");
+        bench.desktop.tick(true).await.unwrap();
+
+        let delegated = bench.desktop.run(|core| core.threads()).await.unwrap().iter().map(|thread| thread.id).max().unwrap();
+
+        bench.until_state(delegated, ThreadState::Done).await;
+
+        for (marker, state) in
+            [("[fake:analyse]", ThreadState::Done), ("[fake:question]", ThreadState::Waiting), ("[fake:crash]", ThreadState::Failed)]
+        {
+            let id = start(&bench, key, ThreadKind::Custom, marker).await;
+
+            bench.until_state(id, state).await;
+        }
+
+        let mut said = Vec::new();
+        let mut last_body = String::new();
+
+        while let Ok(event) = bench.events.try_recv() {
+            if let AppEvent::Notify { title, body, .. } = event {
+                said.push(title);
+                last_body = body;
+            }
+        }
+
+        said.push(last_body);
+
+        assert_eq!(said, expected);
+    }
+}
+
+/// TEAM-202: the server writes these texts in English, and the app says them in the interface's language.
+#[tokio::test(flavor = "multi_thread")]
+async fn notifications_about_mentions_and_assignments_are_in_the_language_of_the_interface() {
+    let (mut bench, hub, _repo) = ready("news-language").await;
+    // The words of `issues/create.rs`, `issues/update.rs` and `issues/comments.rs`, and one unknown text.
+    let news = [
+        ("assigned", "WEB-1 was assigned to you: You were mentioned in WEB-1: a summary"),
+        ("mention", "You were mentioned in WEB-1: Bob mentioned you in WEB-1: a summary"),
+        ("mention", "Anna Nowak mentioned you in WEB-1: WEB-1 was assigned to you: a comment"),
+        ("mention", "Something new about WEB-1: a summary"),
+    ];
+    let polish = [
+        "Przypisano Ci WEB-1: You were mentioned in WEB-1: a summary",
+        "Wspomniano o Tobie w WEB-1: Bob mentioned you in WEB-1: a summary",
+        "Anna Nowak wspomina o Tobie w WEB-1: WEB-1 was assigned to you: a comment",
+        "Something new about WEB-1: a summary",
+    ];
+
+    // The first look only sets the mark.
+    bench.desktop.tick(true).await.unwrap();
+
+    for (round, (language, expected)) in [("en", news.map(|(_, text)| text)), ("pl", polish)].into_iter().enumerate() {
+        bench.desktop.core().set_language(language).unwrap();
+        hub.state().notifications = news
+            .iter()
+            .enumerate()
+            .map(|(index, (kind, text))| {
+                serde_json::from_value(json!({
+                    "id": round * news.len() + index + 1, "kind": kind, "issueKey": "WEB-1", "text": text,
+                    "createdAt": "2026-12-24T12:00:00.000Z", "readAt": null,
+                }))
+                .unwrap()
+            })
+            .collect();
+        bench.desktop.tick(true).await.unwrap();
+
+        let mut said = Vec::new();
+
+        while let Ok(event) = bench.events.try_recv() {
+            if let AppEvent::Notify { title, body, .. } = event {
+                assert_eq!(title, "WEB-1");
+                said.push(body);
+            }
+        }
+
+        assert_eq!(said, expected);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answer_given_in_the_app_goes_to_the_run_first() {
     let (bench, hub, _repo) = ready("question-app").await;
@@ -874,6 +1062,22 @@ async fn an_answer_given_in_the_app_goes_to_the_run_first() {
 
     assert_eq!(texts(hub.run(run_id)["events"].as_array().unwrap(), "answer"), vec!["Ten is enough."]);
     assert_eq!(hub.run(run_id)["run"]["state"], "succeeded");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_provider_that_refuses_is_named_on_the_run_while_the_turn_goes_on() {
+    let (bench, hub, _repo) = ready("refused").await;
+    let id = start(&bench, "WEB-1", ThreadKind::Custom, "[fake:refused]").await;
+    let failed = bench.until_state(id, ThreadState::Failed).await;
+
+    bench.desktop.tick(true).await.unwrap();
+
+    let run = hub.run(failed.run_id.unwrap());
+    let said: Vec<(&str, &str)> = run["events"].as_array().unwrap().iter().map(|event| (event["kind"].as_str().unwrap(), event["text"].as_str().unwrap())).collect();
+    let refused = said.iter().position(|event| *event == ("status", "The model provider did not accept the key (401). Asking again."));
+    let ended = said.iter().position(|event| *event == ("error", "Invalid API key"));
+
+    assert!(refused.is_some() && refused < ended, "{said:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1369,13 +1573,10 @@ async fn a_thread_resumed_in_its_tree_whose_branch_has_diverged_from_origin_goes
 /// which each fetch leaves a line when it begins.
 #[cfg(unix)]
 fn slow_fetches(repo: &support::Repo, seconds: u32) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-
     let begun = repo.root.path().join("fetches-begun");
     let script = repo.root.path().join("slow-upload-pack");
 
-    std::fs::write(&script, format!("#!/bin/sh\necho fetch >> '{}'\nsleep {seconds}\nexec git-upload-pack \"$@\"\n", begun.display())).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    support::write_program(&script, &format!("#!/bin/sh\necho fetch >> '{}'\nsleep {seconds}\nexec git-upload-pack \"$@\"\n", begun.display()));
     git(&repo.clone, &["config", "remote.origin.uploadpack", script.to_str().unwrap()]);
 
     begun
@@ -1846,6 +2047,26 @@ async fn without_gh_the_pull_request_is_opened_by_the_server_or_finished_in_the_
 
     bench.desktop.tick(true).await.unwrap();
     assert_eq!(hub.run(thread.run_id.unwrap())["run"]["pullRequestUrl"], "https://github.com/acme/web/pull/12");
+}
+
+/// The app opens pull requests on GitHub, so a merge request on another host is not the thread's
+/// own, even from a branch of the same name (TEAM-219).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_request_on_gitlab_is_not_taken_for_the_threads_pull_request() {
+    let (bench, hub, _repo) = ready("other-host-pr").await;
+    let id = start(&bench, "WEB-1", ThreadKind::Implement, "").await;
+    let branch = bench.until_state(id, ThreadState::Done).await.branch.unwrap();
+    let on_gitlab = json!({ "host": "gitlab", "headRef": branch, "state": "open", "url": "https://gitlab.example/acme/web/-/merge_requests/5" });
+    let known = |prs: Value| hub.state().issues.get_mut("WEB-1").unwrap().panels.insert("github".into(), json!({ "prs": prs, "repos": [] }));
+
+    known(json!([on_gitlab]));
+    let preview = bench.desktop.run(move |core| core.pull_request_preview(id)).await.unwrap();
+    assert_eq!((preview.existing_url, bench.thread(id).await.pull_request_url), (None, None));
+
+    // A server of before there were two hosts gives none: its pull requests are on GitHub.
+    known(json!([on_gitlab, { "headRef": branch, "state": "open", "url": "https://github.com/acme/web/pull/7" }]));
+    let preview = bench.desktop.run(move |core| core.pull_request_preview(id)).await.unwrap();
+    assert_eq!(preview.existing_url.as_deref(), Some("https://github.com/acme/web/pull/7"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

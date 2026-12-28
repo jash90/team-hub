@@ -11,7 +11,7 @@ import { IssueLine, canEdit } from '../components/issue-bits.tsx';
 import { Button, ConfirmDialog, Empty, ErrorNote, Menu, Skeleton, SkeletonGroup, SkeletonRows, Tag, attempt, toast, useBusy } from '../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../epics.ts';
 import { countOf, formatDate, t } from '../i18n/index.ts';
-import { changesIssues, useProject, useRemote, useStored } from '../session.tsx';
+import { ISSUES_PACE, changesIssues, useProject, useRemote, useStored } from '../session.tsx';
 import { EPIC_ZONE, EpicsPanel, NO_EPIC } from './backlog/epics-panel.tsx';
 import { ReadinessBar, RefineKeys, RefineTable, gapsOf, type Gap } from './backlog/refine-table.tsx';
 import { SprintDialog } from './backlog/sprint-dialog.tsx';
@@ -22,6 +22,9 @@ import { BulkDialog } from './search/dialogs.tsx';
 function points(issues: IssueRow[]): number {
   return issues.reduce((sum, issue) => sum + (issue.points ?? 0), 0);
 }
+
+/** Up to this width the Epics panel lies over the list, not beside it (`.backlog-layout`). */
+const OVER_LIST = '(max-width: 960px)';
 
 /** Selects or clears every issue of a section at once; half-ticked when only some are selected. */
 function SectionCheck({ keys, selected, label, onChange }: { keys: string[]; selected: string[]; label: string; onChange: (keys: string[]) => void }) {
@@ -36,15 +39,17 @@ function SectionCheck({ keys, selected, label, onChange }: { keys: string[]; sel
   }, [picked, all]);
 
   return (
-    <input
-      ref={box}
-      type="checkbox"
-      className="backlog-check"
-      checked={all}
-      disabled={keys.length === 0}
-      aria-label={label}
-      onChange={() => onChange(all ? selected.filter((key) => !keys.includes(key)) : [...selected, ...keys.filter((key) => !selected.includes(key))])}
-    />
+    <label className="check-target">
+      <input
+        ref={box}
+        type="checkbox"
+        className="backlog-check"
+        checked={all}
+        disabled={keys.length === 0}
+        aria-label={label}
+        onChange={() => onChange(all ? selected.filter((key) => !keys.includes(key)) : [...selected, ...keys.filter((key) => !selected.includes(key))])}
+      />
+    </label>
   );
 }
 
@@ -87,6 +92,7 @@ export function BacklogView() {
     () => api.get<Backlog>(`/api/projects/${project.key}/backlog`),
     [project.key],
     (event) => event.projectId === project.id && changesIssues(event),
+    ISSUES_PACE,
   );
   const [filter, setFilter] = useState<IssueFilter>({ text: '', assignees: [], unassigned: false });
   const [folded, setFolded] = useStored<number[]>(`backlog-folded:${project.key}`, []);
@@ -98,7 +104,8 @@ export function BacklogView() {
   const [bulk, setBulk] = useState(false);
   // The Epics panel, and the epic it narrows the backlog to: a key, NO_EPIC, or null for all.
   const hasEpics = project.types.some((type) => type.level === 'epic');
-  const [showEpics, setShowEpics] = useStored(`backlog-epics:${project.key}`, true);
+  // Over the list it would push every issue below the first screen, so there it opens when asked for.
+  const [showEpics, setShowEpics] = useStored(`backlog-epics:${project.key}`, !window.matchMedia(OVER_LIST).matches);
   const [epicChoice, setEpicChoice] = useState<string | null>(null);
   const [epicName, setEpicName] = useState<string | null>(null);
   const chooseEpic = useCallback((choice: string | null, summary?: string) => {
@@ -120,6 +127,15 @@ export function BacklogView() {
     chooseEpic(null);
     setGap(null);
   }, [project.key, chooseEpic]);
+
+  // Over the list the panel hides what choosing an epic did: the page goes to the note that says it.
+  const epicNote = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (epicChoice !== null && window.matchMedia(OVER_LIST).matches) {
+      epicNote.current?.scrollIntoView({ block: 'start' });
+    }
+  }, [epicChoice]);
 
   /** Puts an issue in an epic (or in none), with a way back. */
   async function setEpic(key: string, epic: string | null): Promise<void> {
@@ -260,7 +276,11 @@ export function BacklogView() {
           <Fragment key={issue.key}>
             {drag.lineBefore(zone, issue.key) && <div className="drop-line" />}
             <div className={['backlog-row', drag.dragging === issue.key ? 'card-dragging' : '', chosen.includes(issue.key) ? 'backlog-row-selected' : ''].join(' ')} {...drag.item(issue.key, movable(issue))}>
-              {editable && <input type="checkbox" className="backlog-check" checked={chosen.includes(issue.key)} aria-label={t('Select {key}', { key: issue.key })} onChange={() => toggle(issue.key)} />}
+              {editable && (
+                <label className="check-target">
+                  <input type="checkbox" className="backlog-check" checked={chosen.includes(issue.key)} aria-label={t('Select {key}', { key: issue.key })} onChange={() => toggle(issue.key)} />
+                </label>
+              )}
               <IssueLine issue={issue} project={project} hideEpic={panelOn && Boolean(epicChoice)} />
               {data.board && movable(issue) && (
                 <Button size="sm" onClick={() => void attempt(() => api.post(`/api/issues/${issue.key}/move`, { onBoard: zone !== 'board' })).then(() => backlog.reload())}>
@@ -329,7 +349,7 @@ export function BacklogView() {
         {panelOn && <EpicsPanel project={project} editable={editable} choice={epicChoice} onChoose={chooseEpic} drag={drag} onHide={() => setShowEpics(false)} />}
         <div className="backlog-main">
           {panelOn && epicChoice !== null && (
-            <div className="epic-filter-note" role="status">
+            <div ref={epicNote} className="epic-filter-note" role="status">
               <Icon name="flag" />
               <span>{epicChoice === NO_EPIC ? t('Showing issues without epic') : t('Showing issues in {epic}', { epic: epicName ?? epicChoice })}</span>
               <span className="muted">{countOf(all.filter(shows).length, 'issue', 'issues')}</span>
@@ -357,7 +377,7 @@ export function BacklogView() {
                     </span>
                   )}
                   <span className="muted">
-                    {countOf(issues.length, 'issue', 'issues')} · {points(issues)} {t('pts')}
+                    {countOf(issues.length, 'issue', 'issues')} · {countOf(points(issues), 'pt', 'pts')}
                   </span>
                   <span className="filter-spacer" />
                   {editable && sprint.state === 'future' && (
@@ -393,7 +413,7 @@ export function BacklogView() {
                 {sectionCheck(data.board, t('Board'))}
                 <strong>{t('Board')}</strong>
                 <span className="muted">
-                  {countOf(data.board.length, 'issue', 'issues')} · {points(data.board)} {t('pts')}
+                  {countOf(data.board.length, 'issue', 'issues')} · {countOf(points(data.board), 'pt', 'pts')}
                 </span>
               </header>
               {rows('board', data.board, t('Board'))}
@@ -406,7 +426,7 @@ export function BacklogView() {
               {sectionCheck(data.backlog, t('Backlog'))}
               <strong>{t('Backlog')}</strong>
               <span className="muted">
-                {countOf(data.backlog.length, 'issue', 'issues')} · {points(data.backlog)} {t('pts')}
+                {countOf(data.backlog.length, 'issue', 'issues')} · {countOf(points(data.backlog), 'pt', 'pts')}
               </span>
             </header>
             {data.backlog.length === 0 && data.sprints.length === 0 && !data.board ? <Empty icon="list" title={t('The backlog is empty')} /> : rows('backlog', data.backlog, t('Backlog'))}

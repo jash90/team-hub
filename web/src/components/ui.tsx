@@ -1,7 +1,8 @@
 // The interface's building blocks, one file each under `ui/`. Everything, modules included,
 // imports them from here.
 
-export { Avatar, personName } from './ui/avatar.tsx';
+export { AskButton } from './ui/ask-button.tsx';
+export { Avatar, nameShown, personName } from './ui/avatar.tsx';
 export { Button } from './ui/button.tsx';
 export { copyText } from './ui/clipboard.ts';
 export { ConfirmDialog } from './ui/confirm.tsx';
@@ -18,4 +19,4 @@ export { SettingsCard, TableScroll } from './ui/settings-card.tsx';
 export { Skeleton, SkeletonBoard, SkeletonCard, SkeletonCards, SkeletonDetail, SkeletonForm, SkeletonGroup, SkeletonPage, SkeletonRows, SkeletonTable, SkeletonText } from './ui/skeleton.tsx';
 export { Tabs, type TabItem } from './ui/tabs.tsx';
 export { Tag } from './ui/tag.tsx';
-export { Toaster, attempt, toast, useBusy } from './ui/toast.tsx';
+export { StandingToast, Toaster, attempt, toast, useBusy } from './ui/toast.tsx';

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 
 import { Icon } from '@web/components/icon.tsx';
 import { Button, Empty, ErrorNote, Skeleton, SkeletonGroup, SkeletonRows, Tag, toast, useBusy } from '@web/components/ui.tsx';
-import { t } from '@web/i18n/index.ts';
+import { countOf, t } from '@web/i18n/index.ts';
 import { core } from '../api.ts';
 import type { RepoCandidates } from '../bindings/RepoCandidates.ts';
 import type { RepoCheck } from '../bindings/RepoCheck.ts';
@@ -39,7 +39,7 @@ function Clone({ repo, onChanged }: { repo: RepoStatus; onChanged: () => void })
             {t('checked out')} <code>{repo.currentBranch}</code>
           </span>
         )}
-        <span>{t('{count} working trees', { count: repo.worktrees.length })}</span>
+        <span>{countOf(repo.worktrees.length, 'working tree', 'working trees')}</span>
       </div>
       {repo.worktrees.map((tree) => (
         <div key={tree.path} className="pr-row">
@@ -117,7 +117,8 @@ function ProjectRepos({
   // long and says what to do, so it stays on the page instead of in a toast.
   const [cloning, setCloning] = useState<string | null>(null);
   const [cloneError, setCloneError] = useState<string | null>(null);
-  const connected = code.data?.repos ?? [];
+  // Clones are made from GitHub. A server of before GitLab gives no host.
+  const connected = (code.data?.repos ?? []).filter((repo) => repo.host !== 'gitlab');
   const mapped = new Set(clones.map((clone) => clone.mapping.githubRepo?.toLowerCase()));
   // Repositories whose folder in the repositories folder is taken: Clone… asks where instead.
   const takenInFolder = new Set(taken.map((repo) => repo.toLowerCase()));

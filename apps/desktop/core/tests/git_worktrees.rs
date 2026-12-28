@@ -303,21 +303,21 @@ fn the_app_commits_for_a_thread_without_a_shell_and_runs_no_hook_doing_it() {
     write(&tree, "src/login.ts", "export const limit = 10;\n");
     write(&tree, "notes.md", "left out of the first commit\n");
 
-    let first = git::commit(&repo.clone, &tree, "WEB-1: raise the limit", &["src/login.ts".to_string()]).unwrap();
+    let first = git::commit(&repo.clone, &tree, "WEB-1: raise the limit", &["src/login.ts".to_string()], None).unwrap();
 
     assert!(first.ends_with("WEB-1: raise the limit"), "{first}");
     assert_eq!(run(&tree, &["status", "--porcelain"]), "?? notes.md");
     assert!(!tree.join("hook-ran").exists());
 
-    git::commit(&repo.clone, &tree, "WEB-1: notes", &[]).unwrap();
+    git::commit(&repo.clone, &tree, "WEB-1: notes", &[], None).unwrap();
 
     let (_, commits, uncommitted) = git::thread_changes(&repo.clone, &tree, &made.base_commit).unwrap();
 
     assert_eq!((commits.len(), uncommitted), (2, 0));
-    assert!(git::commit(&repo.clone, &tree, "WEB-1: nothing", &[]).is_err());
-    assert!(git::commit(&repo.clone, &tree, "x", &["../web/README.md".to_string()]).is_err());
-    assert!(git::commit(&repo.clone, &tree, "x", &["--amend".to_string()]).is_err());
-    assert!(git::commit(&repo.clone, &tree, "  ", &[]).is_err());
+    assert!(git::commit(&repo.clone, &tree, "WEB-1: nothing", &[], None).is_err());
+    assert!(git::commit(&repo.clone, &tree, "x", &["../web/README.md".to_string()], None).is_err());
+    assert!(git::commit(&repo.clone, &tree, "x", &["--amend".to_string()], None).is_err());
+    assert!(git::commit(&repo.clone, &tree, "  ", &[], None).is_err());
     assert_eq!(run(&repo.clone, &["rev-parse", "--abbrev-ref", "HEAD"]), "main");
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { ApiError, api } from '@/api.ts';
 import type { E2eAccount } from '@/bindings/E2eAccount.ts';
@@ -6,7 +6,7 @@ import type { E2eAccountInput } from '@/bindings/E2eAccountInput.ts';
 import type { E2eSettings } from '@/bindings/E2eSettings.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { RepositoryInput } from '@/components/repository-input.tsx';
-import { Button, ErrorNote, Field, SettingsCard, SkeletonForm, Tag, toast, useBusy } from '@/components/ui.tsx';
+import { Button, ErrorNote, Field, SettingsCard, SkeletonForm, StandingToast, Tag, toast, useBusy } from '@/components/ui.tsx';
 import { t } from '@/i18n/index.ts';
 
 import { BranchInput } from './branch-input.tsx';
@@ -294,6 +294,11 @@ export function Secrets({
   );
 }
 
+/** The form as `settings` fill it. */
+function formOf(settings: E2eSettings) {
+  return { plain: plainOf(settings), env: Object.entries(settings.env).map(([name, value]) => ({ name, value })), secrets: {}, accounts: accountRows(settings.accounts) };
+}
+
 /** How a runner runs the project's suite: for project administrators; others read it. */
 export function TestSettings({ project }: { project: Project }) {
   const settings = useTestSettings(project);
@@ -306,15 +311,35 @@ export function TestSettings({ project }: { project: Project }) {
   const [refused, setRefused] = useState<string | null>(null);
   const [busy, run] = useBusy();
   const loaded = settings.data;
+  // The form as the server last filled it: one that still says this has nothing typed in it.
+  const filled = useRef<string | null>(null);
+  // Saved elsewhere while somebody fills it in here: saving this form would undo that (TEAM-195).
+  const [newer, setNewer] = useState(false);
 
-  // What the server holds fills the form: at first, and again after each save.
+  function fill(from: E2eSettings): void {
+    const form = formOf(from);
+
+    filled.current = JSON.stringify(form);
+    setPlain(form.plain);
+    setEnv(form.env);
+    setSecrets(form.secrets);
+    setAccounts(form.accounts);
+    setNewer(false);
+  }
+
+  // What the server holds fills the form: at first, again after each save, and whenever it is loaded
+  // again while nobody has typed anything (TEAM-195).
   useEffect(() => {
-    if (loaded) {
-      setPlain(plainOf(loaded));
-      setEnv(Object.entries(loaded.env).map(([name, value]) => ({ name, value })));
-      setSecrets({});
-      setAccounts(accountRows(loaded.accounts));
+    if (!loaded) {
+      return;
     }
+
+    if (filled.current === null || filled.current === JSON.stringify({ plain, env, secrets, accounts })) {
+      fill(loaded);
+    } else if (!busy && filled.current !== JSON.stringify(formOf(loaded))) {
+      setNewer(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded]);
 
   if (!loaded || !plain) {
@@ -322,6 +347,8 @@ export function TestSettings({ project }: { project: Project }) {
   }
 
   const unreachable = unreachableRepo(loaded);
+  // What the server answers fills the form, so nothing is typed into it meanwhile.
+  const locked = !admin || busy;
 
   const set = (change: Partial<Plain>) => {
     setPlain({ ...plain, ...change });
@@ -356,6 +383,7 @@ export function TestSettings({ project }: { project: Project }) {
       }
 
       setRefused(null);
+      fill(saved);
       settings.set(saved);
       toast(t('Test settings saved'));
     });
@@ -371,6 +399,13 @@ export function TestSettings({ project }: { project: Project }) {
       title={t('Running the tests')}
       lead={t('A runner checks the repository out, installs the suite and runs it with recording on. Set the repository to let members start test jobs from the Tests page. An app to explore needs no repository and no suite: team-hub’s own suite explores it.')}
     >
+      {newer && (
+        <StandingToast
+          text={t('The test settings were saved elsewhere while you are editing them. Saving yours replaces those.')}
+          action={{ label: t('Discard mine, show it'), run: () => fill(loaded) }}
+          onClose={() => setNewer(false)}
+        />
+      )}
       <form className="form e2e-settings" onSubmit={submit}>
         <div className="form-row e2e-settings-row">
           <Field
@@ -381,10 +416,10 @@ export function TestSettings({ project }: { project: Project }) {
                 : t('owner/name on GitHub. Empty: the repository connected in the project’s GitHub settings; with none, no test jobs.')
             }
           >
-            <RepositoryInput projectKey={project.key} value={plain.repo} placeholder={loaded.projectRepo ?? 'acme/shop'} disabled={!admin} onChange={(repo) => set({ repo })} />
+            <RepositoryInput projectKey={project.key} value={plain.repo} placeholder={loaded.projectRepo ?? 'acme/shop'} disabled={locked} onChange={(repo) => set({ repo })} />
           </Field>
           <Field label={t('Branch, tag or commit')} hint={t('What a job runs unless it names another. Empty: the repository’s default branch.')}>
-            <BranchInput projectKey={project.key} savedRepo={loaded.repo ?? loaded.projectRepo} value={plain.ref} disabled={!admin} onChange={(ref) => set({ ref })} />
+            <BranchInput projectKey={project.key} savedRepo={loaded.repo ?? loaded.projectRepo} value={plain.ref} disabled={locked} onChange={(ref) => set({ ref })} />
           </Field>
         </div>
         {refused !== null ? (
@@ -397,32 +432,32 @@ export function TestSettings({ project }: { project: Project }) {
             label={t('Directory of the suite')}
             hint={t('Optional. Runners find the suites on each branch themselves (a folder whose e2e.config.ts imports e2e); a folder here narrows the search to it where a branch has it. Pick one of the folders they found, or type another. Empty: the whole repository.')}
           >
-            <FolderInput projectKey={project.key} value={plain.directory} disabled={!admin} onChange={(directory) => set({ directory })} />
+            <FolderInput projectKey={project.key} value={plain.directory} disabled={locked} onChange={(directory) => set({ directory })} />
           </Field>
           <Field
             label={t('Install command')}
             hint={t('Empty: picked from the lockfile where the dependencies go: npm ci, pnpm install --frozen-lockfile, yarn install, bun install --frozen-lockfile; npm install without one.')}
           >
-            <input className="input input-mono" value={plain.installCommand} placeholder={t('from the lockfile')} disabled={!admin} onChange={(event) => set({ installCommand: event.target.value })} />
+            <input className="input input-mono" value={plain.installCommand} placeholder={t('from the lockfile')} disabled={locked} onChange={(event) => set({ installCommand: event.target.value })} />
           </Field>
         </div>
         <div className="form-row e2e-settings-row">
           <Field label={t('Extra arguments for e2e run')}>
-            <input className="input input-mono" value={plain.runArgs} placeholder="--workers 2" disabled={!admin} onChange={(event) => set({ runArgs: event.target.value })} />
+            <input className="input input-mono" value={plain.runArgs} placeholder="--workers 2" disabled={locked} onChange={(event) => set({ runArgs: event.target.value })} />
           </Field>
           <Field label={t('Stop a job after (minutes)')} hint={t('At most 240. An exploration whose own time limit and 15 minutes are longer gets those.')}>
-            <input className="input input-number" type="number" min={1} max={240} value={plain.timeoutMinutes} disabled={!admin} onChange={(event) => set({ timeoutMinutes: event.target.value })} />
+            <input className="input input-number" type="number" min={1} max={240} value={plain.timeoutMinutes} disabled={locked} onChange={(event) => set({ timeoutMinutes: event.target.value })} />
           </Field>
           <Field
             label={t('Tests per verification run')}
             hint={t('Tests made from an exploration are verified in runs of this many, each signed in anew, so that a short-lived sign-in does not expire midway. 1 to 100; 10 by default.')}
           >
-            <input className="input input-number" type="number" min={1} max={100} value={plain.scenarioBatchSize} disabled={!admin} onChange={(event) => set({ scenarioBatchSize: event.target.value })} />
+            <input className="input input-number" type="number" min={1} max={100} value={plain.scenarioBatchSize} disabled={locked} onChange={(event) => set({ scenarioBatchSize: event.target.value })} />
           </Field>
         </div>
         <div className="form-row e2e-settings-row">
           <Field label={t('Video')} hint={t('A recording lets people watch the test afterwards, step by step.')}>
-            <select className="input" value={plain.video} disabled={!admin} onChange={(event) => set({ video: event.target.value })}>
+            <select className="input" value={plain.video} disabled={locked} onChange={(event) => set({ video: event.target.value })}>
               {VIDEO_MODES.map(([mode, label]) => (
                 <option key={mode} value={mode}>
                   {t(label)}
@@ -431,7 +466,7 @@ export function TestSettings({ project }: { project: Project }) {
             </select>
           </Field>
           <Field label={t('Trace pages')}>
-            <select className="input" value={plain.trace} disabled={!admin} onChange={(event) => set({ trace: event.target.value })}>
+            <select className="input" value={plain.trace} disabled={locked} onChange={(event) => set({ trace: event.target.value })}>
               {TRACE_MODES.map(([mode, label]) => (
                 <option key={mode} value={mode}>
                   {t(label)}
@@ -445,25 +480,25 @@ export function TestSettings({ project }: { project: Project }) {
             label={t('App to explore')}
             hint={t('The address an exploration opens (Tests → Explore the app): the suite’s config is pointed at it, or team-hub’s own suite when the repository has none or there is no repository. The agent clicks freely and can change data, so give a test or staging copy, not production. Empty: no explorations.')}
           >
-            <input className="input input-mono" type="url" value={plain.appUrl} placeholder="https://staging.example.com" disabled={!admin} onChange={(event) => set({ appUrl: event.target.value })} />
+            <input className="input input-mono" type="url" value={plain.appUrl} placeholder="https://staging.example.com" disabled={locked} onChange={(event) => set({ appUrl: event.target.value })} />
           </Field>
         </div>
         <div className="e2e-settings-group">
           <span className="field-label">{t('Variables')}</span>
           <span className="field-hint">{t('Plain values the suite reads from its environment, such as the address of the app under test.')}</span>
-          <Variables rows={env} disabled={!admin} onChange={setEnv} />
+          <Variables rows={env} disabled={locked} onChange={setEnv} />
         </div>
         <div className="e2e-settings-group">
           <span className="field-label">{t('Secrets')}</span>
           <span className="field-hint">{t('Stored encrypted and never shown again. A runner receives them only when it takes a job of this project.')}</span>
-          <Secrets stored={loaded.secretNames} former={loaded.formerAccountSecrets} changes={secrets} disabled={!admin} onChange={setSecrets} />
+          <Secrets stored={loaded.secretNames} former={loaded.formerAccountSecrets} changes={secrets} disabled={locked} onChange={setSecrets} />
         </div>
         <div className="e2e-settings-group">
           <span className="field-label">{t('Test accounts')}</span>
           <span className="field-hint">
             {t('What team-hub’s own suite signs in with where the repository has no e2e suite, or there is none. An exploration can start signed in as one; a setup test signs in first. The login is plain text: people, the model, the reports and traces see it. The password is stored encrypted for the account alone and never shown again; it is none of the secrets above.')}
           </span>
-          <Accounts rows={accounts} disabled={!admin} onChange={setAccounts} />
+          <Accounts rows={accounts} disabled={locked} onChange={setAccounts} />
         </div>
         {admin ? (
           <div>

@@ -4,6 +4,7 @@ use axum::extract::{Path, Query, State};
 use axum::routing::{delete, get};
 use axum::{Json, Router};
 use hub_app::access::project_access;
+use hub_app::auth::RunnerOrMember;
 use hub_app::services::projects::{self, NewProject, ProjectPatch};
 use hub_app::services::templates;
 use hub_app::{App, AuthUser, ProjectRepository};
@@ -76,7 +77,9 @@ async fn remove_examples(State(app): State<App>, user: AuthUser, Path(key): Path
     .map(Json)
 }
 
-async fn get_project(State(app): State<App>, user: AuthUser, Path(key): Path<String>) -> Reply<Project> {
+/// Also for a runner with a credential of its own that takes agent runs.
+async fn get_project(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(key): Path<String>) -> Reply<Project> {
+    user.require_agent_runs()?;
     app.run(move |app| app.read(|connection| projects::get_project(connection, &user, &key))).await.map(Json)
 }
 

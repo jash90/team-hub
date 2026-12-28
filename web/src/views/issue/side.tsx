@@ -10,7 +10,7 @@ import { useRemote, useSession } from '../../session.tsx';
 import type { Patch } from './patch.ts';
 
 /** The column of fields beside an issue: status, people, planning, dates. */
-export function IssueSide({ issue, project, editable, update, onLogWork }: { issue: Issue; project: Project; editable: boolean; update: (patch: Patch) => Promise<void>; onLogWork: () => void }) {
+export function IssueSide({ issue, project, editable, update, onLogWork }: { issue: Issue; project: Project; editable: boolean; update: (patch: Patch) => Promise<unknown>; onLogWork: () => void }) {
   const { user } = useSession();
   const type = project.types.find((candidate) => candidate.id === issue.typeId);
   const status = project.statuses.find((candidate) => candidate.id === issue.statusId);

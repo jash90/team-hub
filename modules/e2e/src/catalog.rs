@@ -10,6 +10,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use hub_app::access::project_access;
+use hub_app::auth::RunnerOrMember;
 use hub_app::db::{query_all, query_one};
 use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::Id;
@@ -396,7 +397,7 @@ pub fn store(tx: &Tx, user: &AuthUser, job_id: Id, listing: Listing) -> ApiResul
     Ok(count)
 }
 
-async fn take_list(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(listing): Json<Listing>) -> Reply<serde_json::Value> {
+async fn take_list(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, Json(listing): Json<Listing>) -> Reply<serde_json::Value> {
     app.run(move |app| app.write(user.actor(), |tx| store(tx, &user, id, listing))).await.map(|tests| Json(json!({ "tests": tests })))
 }
 

@@ -11,14 +11,28 @@ use hub_app::access::project_access_by_id;
 use hub_app::{auth, App, AuthUser};
 use tokio_stream::wrappers::BroadcastStream;
 
+/// The event with which the instance's administrator asks everybody to load the page again (TEAM-195):
+/// the only one every organization hears, whichever it was written in.
+pub const RELOAD: &str = "instance.reload";
+
 pub fn routes() -> Router<App> {
     Router::new().route("/stream", get(stream))
+}
+
+/// Something said to the page itself, which is no change of anybody's data. Its data is no JSON, so
+/// that desktop apps and runners, which take every message that says a `kind` for news of work, skip it.
+fn signal(name: &str) -> SseEvent {
+    SseEvent::default().event(name).data("-")
 }
 
 /// Server-sent events: every change the caller may see, as it commits. Who the caller is gets
 /// read again for each event of their organization: an owner who is made a member stops getting
 /// what only owners see, and the stream ends once they are switched off in the organization or
-/// taken out of it (the browser then connects again, to wherever its session acts now).
+/// taken out of it (the page then asks how its session stands before it connects again).
+///
+/// Beside the changes (`change`) the stream says `gap` when it could not keep up and has lost some,
+/// so that the page loads again what it shows; `alive` at first and while there is nothing to tell, by which a page
+/// knows a quiet stream from a dead one (a comment would not reach it); and `reload` for [`RELOAD`].
 async fn stream(State(app): State<App>, user: AuthUser) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
     let events = BroadcastStream::new(app.subscribe())
         .filter_map(move |event| {
@@ -26,9 +40,9 @@ async fn stream(State(app): State<App>, user: AuthUser) -> Sse<impl Stream<Item 
             let user = user.clone();
 
             async move {
-                let event = event.ok()?;
+                let Ok(event) = event else { return Some(Some(signal("gap"))) };
 
-                if event.org_id != user.org {
+                if event.org_id != user.org && event.kind != RELOAD {
                     return None;
                 }
 
@@ -36,6 +50,10 @@ async fn stream(State(app): State<App>, user: AuthUser) -> Sse<impl Stream<Item 
 
                 if event.owners_only && !now.is_owner() {
                     return None;
+                }
+
+                if event.kind == RELOAD {
+                    return Some(Some(signal("reload")));
                 }
 
                 if let Some(project_id) = event.project_id {
@@ -48,5 +66,7 @@ async fn stream(State(app): State<App>, user: AuthUser) -> Sse<impl Stream<Item 
         .take_while(|event| std::future::ready(event.is_some()))
         .filter_map(|event| std::future::ready(event.map(Ok)));
 
-    Sse::new(events).keep_alive(KeepAlive::default())
+    let hello = futures_util::stream::once(std::future::ready(Ok(signal("alive"))));
+
+    Sse::new(hello.chain(events)).keep_alive(KeepAlive::new().event(signal("alive")))
 }

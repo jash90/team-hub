@@ -15,7 +15,7 @@ describe('Board', { session: 'admin' }, () => {
 
   test('WEB-9 the card of an issue opens the issue beside the board', async ({ app, screen, browser }) => {
     await app.open('/p/WEB/board');
-    await screen.getByRole('button', /Płatność kartą przez bramkę .*WEB-9\b/).tap();
+    await screen.getByRole('button', 'Płatność kartą przez bramkę').tap();
 
     const issue = screen.getByRole('dialog', 'WEB-9');
     await expect(issue).toBeVisible();

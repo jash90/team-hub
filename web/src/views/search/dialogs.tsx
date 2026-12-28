@@ -1,13 +1,14 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { api } from '../../api.ts';
 import type { Project } from '../../bindings/Project.ts';
 import type { SavedFilter } from '../../bindings/SavedFilter.ts';
 import type { TypeLevel } from '../../bindings/TypeLevel.ts';
+import { IssueInputs, type Ext } from '../../components/issue-inputs.tsx';
 import { PRIORITIES, UserPicker } from '../../components/issue-bits.tsx';
-import { Button, Dialog, Field, Picker, attempt, toast, useBusy } from '../../components/ui.tsx';
+import { AskButton, Button, Dialog, Field, Picker, toast, useBusy } from '../../components/ui.tsx';
 import { epicTypesKey, loadEpics } from '../../epics.ts';
-import { t } from '../../i18n/index.ts';
+import { countOf, t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
 import { useRemote } from '../../session.tsx';
 
@@ -56,7 +57,17 @@ export function SaveFilterDialog({ query, existing, onClose, onDone }: { query: 
             {existing.map((filter) => (
               <div key={filter.id} className="list-row">
                 <span>{filter.name}</span>
-                <Button size="sm" variant="ghost" icon="trash" aria-label={t('Delete')} onClick={() => void attempt(() => api.del(`/api/filters/${filter.id}`)).then(onDone)} />
+                <AskButton
+                  size="sm"
+                  variant="ghost"
+                  icon="trash"
+                  aria-label={t('Delete')}
+                  question={{ title: t('Delete “{name}”?', { name: filter.name }), body: t('The filter is removed for good, also for those it is shared with. The issues it finds stay.'), confirm: t('Delete') }}
+                  onConfirm={async () => {
+                    await api.del(`/api/filters/${filter.id}`);
+                    onDone();
+                  }}
+                />
               </div>
             ))}
           </div>
@@ -101,9 +112,11 @@ export function BulkDialog({
   const [removeLabels, setRemoveLabels] = useState('');
   const [addComponent, setAddComponent] = useState<number | null>(null);
   const [removeComponent, setRemoveComponent] = useState<number | null>(null);
+  const [ext, setExt] = useState<Ext | undefined>(undefined);
   const [deleting, setDeleting] = useState(false);
   const [failed, setFailed] = useState<Outcome[]>([]);
   const [busy, run] = useBusy();
+  const form = useRef<HTMLDivElement>(null);
   const epicApplies = levels.every((level) => level === 'standard');
   const patch = {
     ...(assignee !== undefined ? { assigneeId: assignee } : {}),
@@ -113,6 +126,7 @@ export function BulkDialog({
     ...(parentKey !== undefined ? { parentKey } : {}),
     ...(versionId !== undefined ? { versionId } : {}),
     ...(dueDate !== undefined ? { dueDate: dueDate || null } : {}),
+    ...(ext ? { ext } : {}),
   };
   const sets = {
     ...(labelList(addLabels).length > 0 ? { addLabels: labelList(addLabels) } : {}),
@@ -122,6 +136,23 @@ export function BulkDialog({
   };
   const changes = Object.keys(patch).length + Object.keys(sets).length;
 
+  function apply(): void {
+    // A date with a part missing reads as none, which would take it off every issue.
+    const unfinished = form.current?.querySelector<HTMLInputElement>('input:invalid');
+
+    if (unfinished) {
+      unfinished.reportValidity();
+      return;
+    }
+
+    void run(async () => {
+      await api.post('/api/issues/bulk', { keys, patch, ...sets });
+      toast(t('{issues} changed', { issues: countOf(keys.length, 'issue', 'issues') }));
+      onDone();
+      onClose();
+    });
+  }
+
   /** Deletes or moves each issue on its own; the ones that could not are listed with why. */
   function each(action: 'delete' | 'board' | 'backlog'): void {
     void run(async () => {
@@ -130,7 +161,8 @@ export function BulkDialog({
       const done = results.length - refused.length;
 
       if (done > 0) {
-        toast(action === 'delete' ? t('{count} issues deleted', { count: done }) : t('{count} issues moved', { count: done }));
+        const issues = countOf(done, 'issue', 'issues');
+        toast(action === 'delete' ? t('{issues} deleted', { issues }) : t('{issues} moved', { issues }));
         onDone(refused.map((result) => result.key));
       }
 
@@ -146,7 +178,7 @@ export function BulkDialog({
   if (deleting) {
     return (
       <Dialog
-        title={t('Delete {count} issues?', { count: keys.length })}
+        title={t('Delete {issues}?', { issues: countOf(keys.length, 'issue', 'issues') })}
         onClose={() => setDeleting(false)}
         footer={
           <>
@@ -165,7 +197,7 @@ export function BulkDialog({
 
   return (
     <Dialog
-      title={t('Change {count} issues', { count: keys.length })}
+      title={t('Change {issues}', { issues: countOf(keys.length, 'issue', 'issues') })}
       onClose={onClose}
       wide
       footer={
@@ -174,24 +206,13 @@ export function BulkDialog({
             {t('Delete…')}
           </Button>
           <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button
-            variant="primary"
-            disabled={busy || changes === 0}
-            onClick={() =>
-              void run(async () => {
-                await api.post('/api/issues/bulk', { keys, patch, ...sets });
-                toast(t('{count} issues changed', { count: keys.length }));
-                onDone();
-                onClose();
-              })
-            }
-          >
+          <Button variant="primary" disabled={busy || changes === 0} onClick={apply}>
             {t('Apply')}
           </Button>
         </>
       }
     >
-      <div className="form bulk-form">
+      <div className="form bulk-form" ref={form}>
         {failed.length > 0 && (
           <div className="bulk-failed">
             <strong>{t('Left as they were:')}</strong>
@@ -282,6 +303,7 @@ export function BulkDialog({
                 />
               </Field>
             )}
+            <IssueInputs projectKey={project.key} ext={ext} onChange={setExt} bulk />
           </>
         ) : (
           <p className="muted">{t('Status, sprint, epic and version can be changed when all selected issues are in one project.')}</p>

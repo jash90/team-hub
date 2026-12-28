@@ -47,7 +47,8 @@ struct FoundRequest {
 
 /// The caller founds an organization and becomes its owner; the browser session that asks acts
 /// in it from now on, under the CSRF token the answer carries (`signup::found`). A newcomer in no
-/// organization does this to get into one; so may a member, once.
+/// organization does this to get into one; so may a member, once; and the instance's administrator,
+/// for somebody else to run it, as often as they need to, also while nobody may register.
 async fn found(State(app): State<App>, caller: Account, client: ClientIp, headers: HeaderMap, Json(request): Json<FoundRequest>) -> Reply<Value> {
     let session = auth::cookie_value(&headers, auth::SESSION_COOKIE);
     let founded = app.run(move |app| signup::found(app, &caller, &request.name, &client, session.as_deref(), request.withdraw_requests)).await?;
@@ -55,9 +56,9 @@ async fn found(State(app): State<App>, caller: Account, client: ClientIp, header
     Ok(Json(json!({ "organization": founded.organization, "csrf": founded.csrf })))
 }
 
-/// The organizations the caller is an active member of, with their role in each.
+/// The organizations the caller is an active member of, with their role in each (`orgs::memberships`).
 async fn mine(State(app): State<App>, user: AuthUser) -> Reply<Vec<MyOrganization>> {
-    app.run(move |app| app.read(|connection| orgs::memberships(connection, user.id))).await.map(Json)
+    app.run(move |app| app.read(|connection| orgs::memberships(connection, &user))).await.map(Json)
 }
 
 /// The organization the request acts in.
@@ -94,8 +95,9 @@ async fn audit_log(State(app): State<App>, user: AuthUser, Query(query): Query<A
 }
 
 /// Its owners ask for an archive of the organization's data and files (TEAM-63). It is made in the
-/// background; the answer is the archive as it starts. Refused (409) while one is being made.
-async fn start_export(State(app): State<App>, user: AuthUser) -> Reply<OrgExport> {
+/// background; the answer is the archive as it starts. Refused (409) while one is being made, and
+/// (423) while the organization is to be deleted, but not while it is suspended (TEAM-178).
+async fn start_export(State(app): State<App>, EvenFrozen(user): EvenFrozen) -> Reply<OrgExport> {
     app.run(move |app| {
         let export = exports::request(app, &user)?;
         exports::spawn(app, export.id);
@@ -141,8 +143,9 @@ struct DeletionRequest {
 }
 
 /// An owner asks to delete the organization with everything in it (`org_deletion::request`): it is
-/// frozen for a week, during which any owner can take the request back, and then deleted.
-async fn request_deletion(State(app): State<App>, user: AuthUser, Json(request): Json<DeletionRequest>) -> Reply<OrgDeletion> {
+/// frozen for a week, during which any owner can take the request back, and then deleted. The owners
+/// of a suspended organization may ask too (TEAM-178).
+async fn request_deletion(State(app): State<App>, EvenFrozen(user): EvenFrozen, Json(request): Json<DeletionRequest>) -> Reply<OrgDeletion> {
     user.require_owner()?;
     app.run(move |app| app.write(user.actor(), |tx| org_deletion::request(tx, &user, &request.confirm, chrono::Utc::now()))).await.map(Json)
 }

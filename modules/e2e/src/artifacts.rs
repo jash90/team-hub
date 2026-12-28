@@ -25,9 +25,9 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use hub_app::access::project_access_by_id;
-use hub_app::auth::random_token;
+use hub_app::auth::{random_token, RunnerOrMember};
 use hub_app::db::{query_all, query_one};
-use hub_app::services::{retention, storage};
+use hub_app::services::{backups, retention, storage};
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -37,7 +37,7 @@ use tokio::io::AsyncWriteExt;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-use crate::jobs::{ended_job_taking, heard_for_run, note_late_recording};
+use crate::jobs::{ended_job_taking, heard_for_run, note_late_recording, refuse_run_of_another};
 use crate::limits;
 use crate::model::IS_EXPLORATION;
 
@@ -92,8 +92,11 @@ impl Kind {
     }
 }
 
+/// The folder of the files of test runs, in the data directory.
+pub const FOLDER: &str = "e2e-artifacts";
+
 fn artifacts_dir(app: &App) -> PathBuf {
-    app.config.data_dir.join("e2e-artifacts")
+    app.config.data_dir.join(FOLDER)
 }
 
 /// Where the bytes of run `run_id`'s artifacts are; one is the name in `stored` inside it.
@@ -103,7 +106,7 @@ pub(crate) fn run_dir(app: &App, run_id: Id) -> PathBuf {
 
 /// The folder of the files of run `run_id`, relative to the data directory.
 pub fn run_folder(run_id: Id) -> PathBuf {
-    FilePath::new("e2e-artifacts").join(run_id.to_string())
+    FilePath::new(FOLDER).join(run_id.to_string())
 }
 
 /// The path as the report names it: relative, with `/` between its parts. It is a name to
@@ -129,6 +132,7 @@ fn writable_run(connection: &Connection, user: &AuthUser, run_id: Id) -> ApiResu
     let project_id: Id = query_one(connection, "SELECT project_id FROM e2e_run WHERE id = ?1", [run_id], |row| row.get(0))?
         .ok_or_else(|| ApiError::not_found("Run"))?;
     project_access_by_id(connection, user, project_id).map_err(|_| ApiError::not_found("Run"))?.require_edit()?;
+    refuse_run_of_another(connection, user, run_id)?;
 
     Ok(project_id)
 }
@@ -190,6 +194,7 @@ fn record(app: &App, user: &AuthUser, run_id: Id, path: &str, stored: &str, size
         let ended_job = ended_job_taking(tx, user, run_id, kind == Kind::Video)?;
         let limits = limits::for_project(tx, project_id)?;
         limits::check(&limits::artifact_caps(tx, app, &limits, run_id, 0)?, size)?;
+        backups::give_way(&app.config, 0);
 
         tx.execute(
             "INSERT INTO e2e_artifact (run_id, path, kind, size, stored, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -212,7 +217,7 @@ fn record(app: &App, user: &AuthUser, run_id: Id, path: &str, stored: &str, size
 /// The body is written to disk as it arrives, so a recording never sits in memory.
 async fn upload(
     State(app): State<App>,
-    user: AuthUser,
+    RunnerOrMember(user): RunnerOrMember,
     Path(run_id): Path<Id>,
     Query(named): Query<Named>,
     headers: HeaderMap,
@@ -244,6 +249,7 @@ async fn upload(
                     storage::check_disk(&app.config, declared.unwrap_or(0))?;
                     let caps = limits::artifact_caps(tx, app, &limits::for_project(tx, project_id)?, run_id, replaced)?;
                     limits::check(&caps, declared.unwrap_or(0))?;
+                    backups::give_way(&app.config, declared.unwrap_or(0));
 
                     Ok(caps)
                 })

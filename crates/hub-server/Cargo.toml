@@ -1,6 +1,9 @@
 [package]
 name = "hub-server"
-version.workspace = true
+# The server's own version, not the workspace's, which the desktop app's locked builds record:
+# Settings, `team-hub --version`, the log and the published image say it. scripts/check-server-version.mjs
+# keeps CHANGELOG.md and the root Cargo.lock at the same one; docs/server-releases.md says how it changes.
+version = "1.0.0"
 edition.workspace = true
 publish.workspace = true
 
@@ -12,7 +15,7 @@ path = "src/main.rs"
 # and the features of the modules it depends on. `cargo build --no-default-features` builds
 # the tracker alone; `--no-default-features --features github,wiki` picks modules.
 [features]
-default = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents"]
+default = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents", "automation", "fields", "gitlab"]
 github = ["dep:hub-mod-github"]
 wiki = ["dep:hub-mod-wiki"]
 confluence = ["dep:hub-mod-confluence", "wiki"]
@@ -21,6 +24,9 @@ timeline = ["dep:hub-mod-timeline"]
 reports = ["dep:hub-mod-reports"]
 e2e = ["dep:hub-mod-e2e"]
 agents = ["dep:hub-mod-agents"]
+automation = ["dep:hub-mod-automation"]
+fields = ["dep:hub-mod-fields"]
+gitlab = ["dep:hub-mod-gitlab", "github"]
 
 [dependencies]
 hub-core.workspace = true
@@ -33,6 +39,9 @@ hub-mod-timeline = { path = "../../modules/timeline", optional = true }
 hub-mod-reports = { path = "../../modules/reports", optional = true }
 hub-mod-e2e = { path = "../../modules/e2e", optional = true }
 hub-mod-agents = { path = "../../modules/agents", optional = true }
+hub-mod-automation = { path = "../../modules/automation", optional = true }
+hub-mod-fields = { path = "../../modules/fields", optional = true }
+hub-mod-gitlab = { path = "../../modules/gitlab", optional = true }
 axum.workspace = true
 chrono.workspace = true
 rayon.workspace = true
@@ -68,12 +77,28 @@ name = "all_modules"
 required-features = ["github", "wiki", "confluence", "timeline", "reports", "agents"]
 
 [[test]]
+name = "fields"
+required-features = ["jira", "agents", "fields"]
+
+[[test]]
+name = "gitlab"
+required-features = ["gitlab"]
+
+[[test]]
+name = "gitlab_webhooks"
+required-features = ["gitlab"]
+
+[[test]]
+name = "gitlab_rules"
+required-features = ["github", "gitlab", "jira", "automation"]
+
+[[test]]
 name = "schedule_agents"
 required-features = ["agents"]
 
 [[test]]
 name = "keys_migration"
-required-features = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents"]
+required-features = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents", "automation", "fields"]
 
 [[test]]
 name = "keys_per_org"
@@ -84,12 +109,28 @@ name = "oauth"
 required-features = ["agents"]
 
 [[test]]
+name = "backup"
+required-features = ["e2e"]
+
+[[test]]
 name = "retention"
+required-features = ["github", "e2e", "agents", "automation"]
+
+[[test]]
+name = "automation"
+required-features = ["jira", "automation"]
+
+[[test]]
+name = "runner_credentials"
 required-features = ["github", "e2e", "agents"]
 
 [[test]]
+name = "runner_routes"
+required-features = ["github", "gitlab", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents", "automation", "fields"]
+
+[[test]]
 name = "org_export"
-required-features = ["github", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents"]
+required-features = ["github", "gitlab", "wiki", "confluence", "jira", "timeline", "reports", "e2e", "agents", "automation", "fields"]
 
 [dev-dependencies]
 rusqlite.workspace = true
@@ -100,10 +141,20 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 http-body-util = { version = "0.1", features = ["channel"] }
 base64 = "0.23"
 ring = "0.17"
+# The stand-in SMTP server speaks TLS (tests/common/smtp.rs).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [[test]]
 name = "private_addresses"
-required-features = ["github", "jira", "confluence", "agents"]
+required-features = ["github", "gitlab", "jira", "confluence", "agents"]
+
+[[test]]
+name = "company_ca"
+required-features = ["gitlab"]
+
+[[test]]
+name = "proxy"
+required-features = ["gitlab"]
 
 [[test]]
 name = "operator_limits"

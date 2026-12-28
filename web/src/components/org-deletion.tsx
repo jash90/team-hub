@@ -3,12 +3,13 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api, onOrgFrozen } from '../api.ts';
 import type { OrgDeletion } from '../bindings/OrgDeletion.ts';
 import type { Organization } from '../bindings/Organization.ts';
-import { formatDateTime, t } from '../i18n/index.ts';
+import { formatDate, formatDateTime, t } from '../i18n/index.ts';
+import { Link } from '../router.tsx';
 import { useSession } from '../session.tsx';
-import { Button, Dialog, Field, SettingsCard, useBusy } from './ui.tsx';
+import { Button, Dialog, Field, SettingsCard, nameShown, useBusy } from './ui.tsx';
 
-/** The first organization of the instance, which is never deleted. */
-const FIRST_ORG = 1;
+/** The first organization of the instance, which is never deleted nor suspended. */
+export const FIRST_ORG = 1;
 
 /** Takes the request to delete the organization back, and loads the organization again. */
 function useKeep(): [boolean, () => void] {
@@ -28,13 +29,17 @@ function useKeep(): [boolean, () => void] {
 /**
  * Shown to everybody in an organization an owner asked to delete (TEAM-63): until the date its data
  * can only be read, while each person can still change their own account and leave it, and an
- * owner can keep it. A write refused because of it loads the organization again, so a tab opened
- * before the request learns of it too.
+ * owner can keep it. And in one the instance's administrator suspended (TEAM-178), with the reason
+ * and, for its owners, what they can still do, unless its deletion has been asked for. Both show when
+ * both hold. A write refused because of either loads the organization again, so a tab opened before
+ * it learns of it too.
  */
-export function OrgDeletionNotice() {
+export function OrgFrozenNotice() {
   const { boot, user, refresh } = useSession();
   const [busy, keep] = useKeep();
   const deletion = boot.org?.deletion;
+  const suspension = boot.org?.suspension;
+  const owner = user.orgRole === 'owner';
 
   useEffect(() => {
     onOrgFrozen(() => void refresh().catch(() => undefined));
@@ -42,19 +47,34 @@ export function OrgDeletionNotice() {
     return () => onOrgFrozen(null);
   }, [refresh]);
 
-  if (!deletion) {
-    return null;
-  }
-
   return (
-    <div className="org-changed org-deletion" role="status">
-      <span>{t('This organization will be deleted with everything in it after {date}. Until then its data can only be read; each person can still change their own account and leave the organization.', { date: formatDateTime(deletion.deleteAfter) })}</span>
-      {user.orgRole === 'owner' && (
-        <Button variant="primary" disabled={busy} onClick={keep}>
-          {t('Keep the organization')}
-        </Button>
+    <>
+      {suspension && (
+        <div className="org-changed org-suspension" role="status">
+          <span>
+            {t('The administrator of this instance suspended this organization on {date}. Its data can only be read; each person can still change their own account and leave the organization.', { date: formatDate(suspension.suspendedAt) })}
+            <br />
+            {t('Reason: {reason}', { reason: suspension.reason })}
+            {owner && !deletion && (
+              <>
+                <br />
+                <Link href="/settings/organization">{t('Download its data or delete it')}</Link>
+              </>
+            )}
+          </span>
+        </div>
       )}
-    </div>
+      {deletion && (
+        <div className="org-changed org-deletion" role="status">
+          <span>{t('This organization will be deleted with everything in it after {date}. Until then its data can only be read; each person can still change their own account and leave the organization.', { date: formatDateTime(deletion.deleteAfter) })}</span>
+          {owner && (
+            <Button variant="primary" disabled={busy} onClick={keep}>
+              {t('Keep the organization')}
+            </Button>
+          )}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -79,7 +99,7 @@ export function DeleteOrganizationCard() {
   return (
     <SettingsCard
       title={t('Delete the organization')}
-      lead={t('Deletes the organization with all its projects, issues, pages, files and settings. For a week its data can only be read and any owner can keep it; then it goes for good. Accounts stay: whoever belongs to no other organization can found or join one.')}
+      lead={t('Deletes the organization with all its projects, issues, pages, files and settings. For a week its data can only be read and any owner can keep it; then it goes for good, and within 30 more days from the copies of the database the server makes by itself. Backup copies kept by the instance’s operator may last longer. Accounts stay, except those without a password that no other organization has: whoever belongs to no other organization can found or join one.')}
     >
       <Button variant="danger" onClick={() => setAsking(true)}>
         {t('Delete organization')}
@@ -95,8 +115,8 @@ function PendingDeletion({ deletion }: { deletion: OrgDeletion }) {
   return (
     <SettingsCard title={t('Delete the organization')}>
       <p>
-        {t('{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good.', {
-          name: deletion.requestedBy ?? '—',
+        {t('{name} asked to delete the organization. Its data can only be read until {date}; then it is deleted for good, and within 30 more days from the copies of the database the server makes by itself. Backup copies kept by the instance’s operator may last longer.', {
+          name: deletion.requestedBy ? nameShown(deletion.requestedBy) : '—',
           date: formatDateTime(deletion.deleteAfter),
         })}
       </p>
@@ -109,7 +129,7 @@ function PendingDeletion({ deletion }: { deletion: OrgDeletion }) {
 
 // The name has to be typed: a week later this cannot be taken back.
 function DeleteOrganizationDialog({ name, onClose }: { name: string; onClose: () => void }) {
-  const { refresh } = useSession();
+  const { refresh, moduleOnInstance } = useSession();
   const [typed, setTyped] = useState('');
   const [busy, run] = useBusy();
 
@@ -140,6 +160,11 @@ function DeleteOrganizationDialog({ name, onClose }: { name: string; onClose: ()
         <p>
           {t('Every project, issue, page, test and agent run, file, setting and key of the organization goes, and its connections to GitHub and Atlassian are forgotten here. Nothing is deleted in GitHub, Jira or Confluence. For a week everybody can still read it, and any owner can keep it.')}
         </p>
+        {moduleOnInstance('gitlab') && (
+          <p>
+            {t('The webhooks team-hub added to projects on GitLab are removed there. GitLab may refuse that; to learn which ones stay, remove the token in Settings → GitLab first.')}
+          </p>
+        )}
         <Field label={t('Type {key} to confirm', { key: name })}>
           <input className="input" autoFocus value={typed} onChange={(event) => setTyped(event.target.value)} />
         </Field>

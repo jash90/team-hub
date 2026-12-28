@@ -110,6 +110,46 @@ async fn nobody_registers_before_the_instance_is_set_up() {
     assert_eq!(admin.get("/api/bootstrap").await["user"]["role"], "admin");
 }
 
+/// Whom the instance is for, answered at the setup (TEAM-187): the registration the administrator sees in
+/// Settings → Limits, kept as their own only where the environment says otherwise.
+#[tokio::test]
+async fn the_setup_says_whether_anybody_may_register() {
+    for environment in [false, true] {
+        for answer in [None, Some(false), Some(true)] {
+            let mut config = test_app(Vec::new()).config.clone();
+            config.registration = environment;
+            config.setup_token = Some("only-the-owner-knows".to_string());
+            let mut owner = Client::new(build_router(App::new(config, Vec::new()).expect("the application starts")));
+            let request = |token: &str, organization: &str, open: Option<bool>| {
+                let mut request = json!({ "name": "Ada", "email": "ada@example.com", "password": "long enough", "setupToken": token });
+                request["organization"] = json!(organization);
+
+                if let Some(open) = open {
+                    request["openToOthers"] = json!(open);
+                }
+
+                Some(request)
+            };
+
+            // Whoever does not know the token changes nothing, and neither does anybody once it is set up.
+            let opposite = Some(!answer.unwrap_or(environment));
+            assert_eq!(owner.refused(Method::POST, "/api/setup", request("a guess", "Taken", opposite)).await, StatusCode::FORBIDDEN);
+            assert_eq!(owner.refused(Method::POST, "/api/setup", request("only-the-owner-knows", "Acme", answer)).await, StatusCode::OK);
+            assert_eq!(owner.refused(Method::POST, "/api/setup", request("only-the-owner-knows", "Taken", opposite)).await, StatusCode::CONFLICT);
+
+            let bootstrap = owner.get("/api/bootstrap").await;
+            let limits = owner.get("/api/admin/limits").await;
+            let open = answer.unwrap_or(environment);
+            assert_eq!((&bootstrap["registrationOpen"], &bootstrap["org"]["name"]), (&json!(open), &json!("Acme")), "{environment} {answer:?}");
+            assert_eq!(
+                (&limits["registration"], &limits["registrationDefault"], &limits["registrationCustom"]),
+                (&json!(open), &json!(environment), &json!(open != environment)),
+                "{environment} {answer:?}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_address_in_use_is_not_taken_over() {
     let router = build_router(open());

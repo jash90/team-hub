@@ -17,12 +17,32 @@ use crate::app::Tx;
 use crate::db::query_one;
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
-use crate::services::{invitations, oauth, orgs};
+use crate::services::{invitations, limits, oauth, orgs};
 
-/// Whether the person `u` can sign in: an active account with a password, and an active
-/// membership in some organization for a session to act in.
+/// The text of [`CLAIMED`], for the constants built on it.
+macro_rules! claimed {
+    () => {
+        "(u.password_hash IS NOT NULL OR EXISTS (SELECT 1 FROM user_identity c WHERE c.user_id = u.id))"
+    };
+}
+pub(crate) use claimed;
+
+/// Whether somebody has claimed the account `u` (TEAM-220): it has a password, or an identity its
+/// owner signs in with at an organization's identity provider (`user_identity`), whether or not
+/// anybody can sign in that way now. A link handed over never gives such an account away, no
+/// invitation moves its address, and it is never dropped as an account nobody came for. What only a
+/// password gives (signing in with it, running the instance, being a newcomer) asks for the password.
+pub const CLAIMED: &str = claimed!();
+
+/// Whether the person `u` can sign in: an active account somebody has claimed (`CLAIMED`), and an
+/// active membership in some organization for a session to act in.
 pub const CAN_SIGN_IN: &str =
-    "u.active = 1 AND u.password_hash IS NOT NULL AND EXISTS (SELECT 1 FROM org_member a WHERE a.user_id = u.id AND a.active = 1)";
+    concat!("u.active = 1 AND ", claimed!(), " AND EXISTS (SELECT 1 FROM org_member a WHERE a.user_id = u.id AND a.active = 1)");
+
+/// Whether the person `u` administers the instance and can sign in to do it: with a password, since
+/// a session from an organization's identity provider never acts for an administrator (`auth`).
+pub const OPERATES: &str = "u.role = 'admin' AND u.active = 1 AND u.password_hash IS NOT NULL
+    AND EXISTS (SELECT 1 FROM org_member a WHERE a.user_id = u.id AND a.active = 1)";
 
 /// Whether the person `u` is a newcomer (TEAM-64): an active account with a password that has
 /// never been one of any organization's people. Its session acts in no organization (`auth`)
@@ -39,9 +59,9 @@ pub fn is_newcomer(connection: &Connection, user_id: Id) -> ApiResult<bool> {
     Ok(found.unwrap_or(false))
 }
 
-/// How many administrators of the instance there are besides `user_id` who can sign in.
+/// How many administrators of the instance there are besides `user_id` who can sign in (`OPERATES`).
 pub fn other_operators(connection: &Connection, user_id: Id) -> ApiResult<i64> {
-    let sql = format!("SELECT count(*) FROM user u WHERE u.id != ?1 AND u.role = 'admin' AND {CAN_SIGN_IN}");
+    let sql = format!("SELECT count(*) FROM user u WHERE u.id != ?1 AND {OPERATES}");
 
     Ok(connection.query_row(&sql, [user_id], |row| row.get(0))?)
 }
@@ -106,13 +126,15 @@ pub fn may_depart(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult
 
 /// The sessions of `user_id` acting in `org_id`, which they are no longer active in: each moves
 /// to another organization they are active in, or ends when there is none. Their sessions in
-/// other organizations stay as they are.
+/// other organizations stay as they are. One confined to `org_id` (`auth::AuthUser::confined`) ends.
 ///
 /// A moved session gets a new CSRF token: a page still open on the organization it left would
 /// otherwise send its writes, by keys such as `WEB-5`, to the same keys of the other one. Its
 /// writes are refused until it loads again (`auth`: "reload the page"), and the web reloads the
 /// whole page once its bootstrap brings another token.
 pub fn move_sessions(connection: &Connection, org_id: Id, user_id: Id) -> ApiResult<()> {
+    connection.execute("DELETE FROM session WHERE user_id = ?1 AND sso_org_id = ?2", (user_id, org_id))?;
+
     match active_elsewhere(connection, org_id, user_id)? {
         Some(other) => connection.execute(
             "UPDATE session SET org_id = ?1, csrf = lower(hex(randomblob(32))) WHERE user_id = ?2 AND org_id = ?3",
@@ -125,17 +147,20 @@ pub fn move_sessions(connection: &Connection, org_id: Id, user_id: Id) -> ApiRes
 }
 
 /// Switches `user_id` off or on in `org_id`. Off, they stay one of its people, to be found and
-/// switched on again, but sign in to it no longer; what they hold elsewhere stays.
-pub fn set_active(connection: &Connection, org_id: Id, user_id: Id, active: bool) -> ApiResult<()> {
-    if !active {
-        may_depart(connection, org_id, user_id)?;
+/// switched on again, but sign in to it no longer; what they hold elsewhere stays. Nobody is switched
+/// on in an organization that has as many people as it may.
+pub fn set_active(tx: &Tx, org_id: Id, user_id: Id, active: bool) -> ApiResult<()> {
+    if active {
+        limits::refuse_if_people_full(tx, org_id, Some(user_id))?;
+    } else {
+        may_depart(tx, org_id, user_id)?;
     }
 
-    connection.execute("UPDATE org_member SET active = ?1 WHERE org_id = ?2 AND user_id = ?3", (active, org_id, user_id))?;
+    tx.execute("UPDATE org_member SET active = ?1 WHERE org_id = ?2 AND user_id = ?3", (active, org_id, user_id))?;
 
     if !active {
-        move_sessions(connection, org_id, user_id)?;
-        invitations::forget_on_departure(connection, org_id, user_id)?;
+        move_sessions(tx, org_id, user_id)?;
+        invitations::forget_on_departure(tx, org_id, user_id)?;
     }
 
     Ok(())
@@ -144,10 +169,12 @@ pub fn set_active(connection: &Connection, org_id: Id, user_id: Id, active: bool
 /// Takes `user_id` out of `org_id`: they leave, or an owner removes them. The account stays,
 /// and so does what they did: issues still name them as assignee or reporter, as a former
 /// member. What let them act in the organization goes with the membership, in it alone: their
-/// places in its projects, its API tokens, their sessions there (moved to another organization
+/// places in its projects, its API tokens, the credentials they made there for shared runners, their
+/// sessions there (moved to another organization
 /// they are active in, as `move_sessions` does), desktop apps they paired in it, the issues of
-/// it they watched and their notifications from it, its pending invitation, and what the modules
-/// keep of theirs there (`Module::member_removed`: their runners).
+/// it they watched and their notifications from it, its pending invitation, the invitations whose
+/// link they were handed there, and what the modules keep of theirs there (`Module::member_removed`:
+/// their runners).
 pub fn remove(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
     may_depart(tx, org_id, user_id)?;
 
@@ -162,6 +189,7 @@ pub fn remove(tx: &Tx, org_id: Id, user_id: Id) -> ApiResult<()> {
     )?;
     tx.execute("DELETE FROM notification WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
     tx.execute("DELETE FROM api_token WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
+    tx.execute("DELETE FROM runner_credential WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
     tx.execute("DELETE FROM desktop_pairing WHERE user_id = ?1 AND org_id = ?2", (user_id, org_id))?;
     oauth::forget(tx, user_id, Some(org_id))?;
     tx.execute("DELETE FROM org_member WHERE org_id = ?1 AND user_id = ?2", (org_id, user_id))?;

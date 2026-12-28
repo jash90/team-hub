@@ -158,6 +158,7 @@ const ORG_SCOPED: &[(&str, &str)] = &[
     ("GET", "/api/activity"),
     ("GET", "/api/filters"),
     ("GET", "/api/notifications"),
+    ("GET", "/api/notifications/unread"),
     ("GET", "/api/org"),
     ("GET", "/api/me/orgs"),
     ("GET", "/api/me/tokens"),
@@ -181,17 +182,21 @@ const ORG_SCOPED: &[(&str, &str)] = &[
     ("GET", "/api/m/wiki/spaces"),
     ("GET", "/api/m/agents/runs"),
     ("GET", "/api/m/github/settings"),
+    ("GET", "/api/m/gitlab/connection"),
     ("GET", "/api/m/jira/settings"),
     ("GET", "/api/m/confluence/settings"),
     ("GET", "/api/m/timeline/projects/WEB"),
     ("GET", "/api/m/reports/projects/WEB/burndown"),
     ("GET", "/api/m/e2e/projects/WEB"),
+    ("GET", "/api/m/fields/projects/WEB/fields"),
+    ("GET", "/api/m/automation/projects/WEB/rules"),
     ("POST", "/api/issues"),
     ("POST", "/api/me/tokens"),
     ("POST", "/api/session/org"),
     ("POST", "/api/org/leave"),
     ("POST", "/api/notifications/read"),
     ("POST", "/api/users"),
+    ("POST", "/api/projects/WEB/members"),
     ("PATCH", "/api/org"),
     ("POST", "/api/org/export"),
     ("POST", "/api/issues/WEB-1/attachments"),
@@ -246,6 +251,11 @@ async fn a_session_in_no_organization_reaches_nothing_of_any() {
     let mut nina = newcomer(&scene.router, "203.0.113.2", "nina@newco.dev").await;
     let projects = scene.admin.get("/api/projects").await;
     assert!(!projects.as_array().unwrap().is_empty(), "organization 1 has the example projects");
+    // `fields` is off until its screens are there (TEAM-217), `gitlab` until an administrator wants it, and
+    // a module that is off has no routes for anybody.
+    for module in ["fields", "gitlab"] {
+        scene.admin.put(&format!("/api/admin/modules/{module}"), json!({ "enabled": true })).await;
+    }
 
     for (method, path) in ORG_SCOPED {
         let method = Method::from_bytes(method.as_bytes()).unwrap();
@@ -411,12 +421,14 @@ async fn an_account_founds_one_organization_at_most() {
 }
 
 #[tokio::test]
-async fn nobody_founds_an_organization_while_the_instance_takes_no_new_accounts() {
+async fn a_member_founds_nothing_while_the_instance_takes_no_new_accounts() {
     let mut scene = scene(false, false, false).await;
+    let (mut anna, _) = scene.admin.member("Anna", "anna@example.com").await;
 
-    let (status, answer) = found(&mut scene.admin, "Shadow company").await;
+    let (status, answer) = found(&mut anna, "Shadow company").await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
     assert_eq!(answer["error"]["code"], "founding_closed");
+    assert!(anna.get("/api/bootstrap").await.get("newOrgQuotaBytes").is_none(), "her profile offers none");
     assert_eq!(count(&scene.app, "SELECT count(*) FROM organization", []), 1);
 }
 
@@ -638,8 +650,8 @@ async fn with_mail_registering_answers_an_address_in_use_as_a_new_one_and_its_ow
     let mail = scene.resend.last();
     assert_eq!(mail["to"], json!(["marta@newco.dev"]));
     assert!(!mail["text"].as_str().unwrap().contains("/confirm#"), "no link that confirms anything: {mail}");
-    assert!(!mail["text"].as_str().unwrap().contains("/invite#"), "nor one that sets a password: her owners send that: {mail}");
-    assert!(mail["text"].as_str().unwrap().contains("https://hub.example/login"), "{mail}");
+    assert!(!mail["text"].as_str().unwrap().contains("/invite#"), "nor one that sets a password: she asks for that herself: {mail}");
+    assert!(mail["text"].as_str().unwrap().contains("https://hub.example/forgot\n"), "{mail}");
     assert_eq!(scene.resend.count(), 2, "one mail to each address");
 
     // Nothing of the account changed, and no second one was made.

@@ -37,6 +37,8 @@ export const polish: Record<string, string> = {
   'Space actions': 'Działania na przestrzeni',
   'Delete space': 'Usuń przestrzeń',
   'Delete the space {name}?': 'Usunąć przestrzeń {name}?',
+  'The only page of the space, its history and its links to issues are deleted. This cannot be undone.':
+    'Jedyna strona tej przestrzeni, jej historia i powiązania z zadaniami zostaną usunięte. Tego nie da się cofnąć.',
   'All {count} pages of the space, their history and their links to issues are deleted. This cannot be undone.':
     'Wszystkie strony tej przestrzeni (jest ich {count}), ich historia i powiązania z zadaniami zostaną usunięte. Tego nie da się cofnąć.',
   Space: 'Przestrzeń',
@@ -164,11 +166,12 @@ export const polish: Record<string, string> = {
   'The text of the page mentions this issue': 'Treść strony wspomina to zadanie',
 
   // tasks to issues
+  '1 open task on this page is not an issue yet.': '1 otwarty punkt na tej stronie nie jest jeszcze zadaniem.',
   '{count} open tasks on this page are not issues yet.': 'Otwarte punkty na tej stronie, które nie są jeszcze zadaniami: {count}.',
   'Create issues': 'Utwórz zadania',
   'Create issues from tasks': 'Utwórz zadania z punktów do zrobienia',
   'Creating…': 'Tworzę…',
-  'Create {count} issues': 'Utwórz zadania: {count}',
+  'Create {issues}': 'Utwórz {issues}',
   'Task (the default)': 'Task (domyślnie)',
   'Tasks on this page': 'Punkty do zrobienia na tej stronie',
   'There are no open tasks without an issue on this page.': 'Na tej stronie nie ma otwartych punktów bez zadania.',
@@ -183,9 +186,7 @@ export const polish: Record<string, string> = {
   'What changed (optional)': 'Co się zmieniło (opcjonalnie)',
   'Shown in the page history': 'Widoczne w historii strony',
   'Saving…': 'Zapisuję…',
-  'Discard your changes?': 'Porzucić zmiany?',
   'What you changed on this page since you opened the editor is lost.': 'To, co zmieniono na tej stronie od otwarcia edytora, przepadnie.',
-  Discard: 'Porzuć',
   '{name} saved version {version} {when}, while you were editing.': '{name} zapisał(a) wersję {version} {when}, kiedy trwała Twoja edycja.',
   'Your text is still here and nothing was overwritten. Compare the two, then keep yours or take theirs.':
     'Twój tekst nadal tu jest i nic nie zostało nadpisane. Porównaj obie wersje, a potem zachowaj swoją albo weź tamtą.',
@@ -194,6 +195,7 @@ export const polish: Record<string, string> = {
   'Save mine as version {version}': 'Zapisz moją jako wersję {version}',
   'Discard mine, take version {version}': 'Porzuć moją, weź wersję {version}',
   '− lines only in version {version} (theirs) · + lines only in your text': '− wiersze tylko w wersji {version} (tamtej) · + wiersze tylko w Twoim tekście',
+  '“{title}” has a newer version.': '„{title}” ma nowszą wersję.',
   'Decide above what to do with the newer version first': 'Najpierw zdecyduj powyżej, co zrobić z nowszą wersją',
 
   // history
@@ -246,6 +248,8 @@ export const polish: Record<string, string> = {
   'Create a page': 'Utwórz stronę',
   'No page talks about this issue yet. A page that mentions {key} shows up here by itself.': 'Żadna strona nie mówi jeszcze o tym zadaniu. Strona, która wspomni {key}, pojawi się tu sama.',
   'Remove the link to “{title}”': 'Usuń powiązanie z „{title}”',
+  'Remove the link to “{title}”?': 'Usunąć powiązanie z „{title}”?',
+  'The page and the issue stay, only the link between them goes.': 'Strona i zadanie zostaną, zniknie tylko powiązanie między nimi.',
   'Page linked': 'Strona powiązana',
   'Link a page to {key}': 'Powiąż stronę z {key}',
   Page: 'Strona',

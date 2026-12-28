@@ -1,9 +1,9 @@
 //! Each organization's files count against its storage quota, and the disk keeps room for the
 //! database (TEAM-63). An upload past the quota is refused with 413 and leaves nothing behind;
-//! nothing is deleted to make room. The operator raises or lowers a quota. With less free disk
-//! than the reserve, every upload is refused with 507 while other writes go on. Deletions,
-//! including those that go with an issue, a project, a run or the cleanup of old data, give the
-//! bytes back.
+//! nothing is deleted to make room. The operator raises or lowers a quota, and the default one of
+//! every organization without its own, without a restart. With less free disk than the reserve,
+//! every upload is refused with 507 while other writes go on. Deletions, including those that go
+//! with an issue, a project, a run or the cleanup of old data, give the bytes back.
 
 mod common;
 
@@ -341,6 +341,43 @@ async fn the_operator_raises_a_quota_and_the_upload_then_goes_through() {
     assert_eq!(attach(&admin, "WEB-2", 1).await.0, StatusCode::PAYLOAD_TOO_LARGE);
     let reset = admin.put("/api/admin/orgs/1/quota", json!({ "quotaBytes": null })).await;
     assert_eq!((reset["quotaBytes"].as_i64(), reset["customQuota"].as_bool()), (Some(100), Some(false)));
+}
+
+#[tokio::test]
+async fn a_new_default_quota_holds_from_the_next_upload_and_leaves_an_organizations_own_alone() {
+    const MB: i64 = 1 << 20;
+    let hub = hub(100).await;
+    let Hub { app, admin, olga, web_run, .. } = &hub;
+    let mut operator = admin.clone();
+    operator.put("/api/admin/orgs/2/quota", json!({ "quotaBytes": 50 })).await;
+
+    // Full under the environment's 100 bytes; raised, the same uploads go through.
+    assert_eq!(attach(admin, "WEB-1", 101).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    operator.put("/api/admin/limits", json!({ "orgQuotaBytes": 200 * MB })).await;
+    assert_eq!(attach(admin, "WEB-1", 101).await.0, StatusCode::OK);
+    assert_eq!(artifact(admin, *web_run, "a/shot.png", 101, false).await.0, StatusCode::OK);
+    assert_eq!(operator.get("/api/org/storage").await["quotaBytes"], 200 * MB);
+
+    // The organization with a quota of its own keeps that one.
+    assert_eq!(attach(olga, "OTH-1", 51).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+    let instance = operator.get("/api/admin/orgs").await;
+    assert_eq!(instance["defaultQuotaBytes"], 200 * MB);
+    let quotas: Vec<_> = instance["organizations"].as_array().unwrap().iter().map(|org| (org["orgId"].clone(), org["quotaBytes"].clone(), org["customQuota"].clone())).collect();
+    assert!(quotas.contains(&(json!(1), json!(200 * MB), json!(false))) && quotas.contains(&(json!(2), json!(50), json!(true))), "{instance}");
+
+    // Lowered below what the organization uses, it deletes nothing: only new files are refused.
+    exec(app, &format!("UPDATE org_storage SET attachment_bytes = {} WHERE org_id = 1", 150 * MB));
+    assert_eq!(attach(admin, "WEB-1", 1).await.0, StatusCode::OK, "still within the default");
+    operator.put("/api/admin/limits", json!({ "orgQuotaBytes": 100 * MB })).await;
+    let (status, answer) = attach(admin, "WEB-1", 1).await;
+    assert_eq!((status, code(&answer)), (StatusCode::PAYLOAD_TOO_LARGE, "storage_quota"), "{answer}");
+    let (status, answer) = artifact(admin, *web_run, "a/more.png", 1, true).await;
+    assert_eq!((status, code(&answer)), (StatusCode::PAYLOAD_TOO_LARGE, "storage_quota"), "{answer}");
+    assert_eq!((count(app, "SELECT count(*) FROM attachment"), attachment_files(app), run_files(app, *web_run)), (2, 2, 1));
+
+    // Given back, the default is the environment's again.
+    operator.put("/api/admin/limits", json!({ "orgQuotaBytes": null })).await;
+    assert_eq!(operator.get("/api/org/storage").await["quotaBytes"], 100);
 }
 
 #[tokio::test]

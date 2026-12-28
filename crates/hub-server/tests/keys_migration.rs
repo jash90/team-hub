@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use hub_app::db::{Db, FOREIGN_KEYS_OFF};
 use hub_app::schema::MIGRATIONS;
+use hub_app::services::backups;
 use hub_app::services::issues::ISSUE_ID_BY_KEY;
 use hub_app::{App, Config, Module, ModuleMeta};
 use hub_server::modules;
@@ -68,7 +69,20 @@ fn agents_rebuild() -> usize {
     agents.migrations().iter().position(|sql| rebuilds(sql)).expect("the migration that rebuilds agent_run") + 1
 }
 
-/// A module as it was before its migrations that rebuild a table, or count its files.
+/// The github module's migrations, and the first of them that rebuilds a table (`gh_repo`, TEAM-219).
+fn github_migrations() -> usize {
+    modules().into_iter().find(|module| module.meta().id == "github").expect("the github module").migrations().len()
+}
+
+fn github_rebuild() -> usize {
+    let github = modules().into_iter().find(|module| module.meta().id == "github").expect("the github module");
+
+    github.migrations().iter().position(|sql| rebuilds(sql)).expect("the migration that rebuilds gh_repo") + 1
+}
+
+/// A module as it was before its migrations that rebuild a table, or count its files. The automation
+/// rules (TEAM-218) came long after the rebuild: nothing of them is in the old database, and their
+/// triggers name columns of `organization` that only later core migrations add.
 struct Before(Arc<dyn Module>);
 
 impl Module for Before {
@@ -77,6 +91,10 @@ impl Module for Before {
     }
 
     fn migrations(&self) -> &'static [&'static str] {
+        if self.0.meta().id == "automation" {
+            return &[];
+        }
+
         let migrations = self.0.migrations();
         let rebuild = migrations.iter().position(|sql| rebuilds(sql) || counts_files(sql)).unwrap_or(migrations.len());
 
@@ -90,14 +108,38 @@ const RESHAPED_LATER: [&str; 2] = ["invitation", "password_link"];
 
 /// Takes off the columns core migrations after the rebuild add (TEAM-62, TEAM-63): `user.email_proven`,
 /// which is 0 for every account, as no address was proven before it; `mail_outbox.request_id`
-/// (and `mail_outbox.org_id` after it) and `org_join_request.asked_from`, empty for every row made before there were requests to join;
+/// (and `mail_outbox.org_id` and the three columns of TEAM-200 after it) and `org_join_request.asked_from`, empty for every row made before there were requests to join;
 /// and `organization.founded_by` (TEAM-64), empty for every organization nobody founded through the
 /// application. And those the wiki's migration after its rebuild adds (TEAM-58): `wiki_page.synced_version`,
 /// the page's version for a mirrored page (every page the filler writes has a source id), and
 /// `wiki_page.locked_reason`, empty.
 fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeMap<String, Vec<Vec<String>>> {
     for row in dump.get_mut("user").into_iter().flatten() {
+        // Suspending an account (TEAM-181), since when and why, and deleting one (TEAM-184), since when and
+        // which address stays closed: for nobody.
+        for _ in 0..4 {
+            assert_eq!(row.pop().as_deref(), Some("NULL"), "user: nobody is suspended or deleted: {row:?}");
+        }
+
         assert_eq!(row.pop().as_deref(), Some("0"), "no address counts as proven: {row:?}");
+    }
+
+    // Single sign-on (TEAM-220): no session was let in by an identity provider, and nothing is confined.
+    for row in dump.get_mut("session").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("NULL"), "session: sso_org_id is empty: {row:?}");
+    }
+
+    for table in ["api_token", "desktop_pairing", "scheduled_task", "agent_run", "e2e_job"] {
+        for row in dump.get_mut(table).into_iter().flatten() {
+            assert_eq!(row.pop().as_deref(), Some("0"), "{table}: confined is 0: {row:?}");
+        }
+    }
+
+    // Which session and organization a trip to GitHub belongs to (TEAM-220): unknown for one under way.
+    for row in dump.get_mut("gh_oauth_state").into_iter().flatten() {
+        for _ in 0..2 {
+            assert_eq!(row.pop().as_deref(), Some("NULL"), "gh_oauth_state: session_hash and org_id are empty: {row:?}");
+        }
     }
 
     // `version` is the seventh column of `wiki_page`.
@@ -108,9 +150,12 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
     }
 
     // `mail_outbox.org_id`, after `request_id`: empty for every row made before somebody who
-    // accepted an invitation was mailed about.
+    // accepted an invitation was mailed about. The last three are an administrator's message (TEAM-200),
+    // where it went, and when it came back: none of these rows is one.
     for row in dump.get_mut("mail_outbox").into_iter().flatten() {
-        assert_eq!(row.pop().as_deref(), Some("NULL"), "mail_outbox: org_id is empty: {row:?}");
+        for _ in 0..4 {
+            assert_eq!(row.pop().as_deref(), Some("NULL"), "mail_outbox: what was added after request_id is empty: {row:?}");
+        }
     }
 
     for table in ["mail_outbox", "org_join_request", "organization"] {
@@ -188,10 +233,17 @@ fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeM
         assert_eq!(row.pop().as_deref(), Some("0"), "e2e_result: no result of the filler is a setup: {row:?}");
     }
 
-    // Deleting an organization (TEAM-63): none is to be deleted.
+    // Where a repository is (TEAM-219), the last two columns: every one there was is on GitHub, whose
+    // addresses are made from the name.
+    for row in dump.get_mut("gh_repo").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("NULL"), "gh_repo: web_url is empty: {row:?}");
+        assert_eq!(row.pop().as_deref(), Some("'github'"), "gh_repo: every repository is on GitHub: {row:?}");
+    }
+
+    // Deleting an organization (TEAM-63), four columns, and suspending one (TEAM-178), two: none is.
     for row in dump.get_mut("organization").into_iter().flatten() {
-        for _ in 0..4 {
-            assert_eq!(row.pop().as_deref(), Some("NULL"), "organization: nothing is to be deleted: {row:?}");
+        for _ in 0..6 {
+            assert_eq!(row.pop().as_deref(), Some("NULL"), "organization: nothing is to be deleted or suspended: {row:?}");
         }
     }
 
@@ -424,7 +476,7 @@ fn unique(connection: &Connection, table: &str) -> BTreeSet<String> {
 /// What the rebuilt tables are: each column with its type, NOT NULL, default and place in the
 /// primary key, and each foreign key with what it does on update and delete.
 fn definitions(connection: &Connection) -> BTreeMap<&'static str, (Vec<String>, BTreeSet<String>)> {
-    ["project", "issue", "wiki_space"]
+    ["project", "issue", "wiki_space", "gh_repo"]
         .into_iter()
         .map(|table| {
             let columns = strings(
@@ -483,6 +535,13 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
 
     App::new(config.clone(), modules()).expect("the new version starts on the old database");
 
+    // The copy from before the first of them (TEAM-175) is the old database, of every module.
+    let copies: Vec<PathBuf> = std::fs::read_dir(backups::folder(&config)).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    let copy = Connection::open(&copies[0]).unwrap();
+    assert!(dump(&copy) == before, "every row of every table is in the copy as it was");
+    assert_eq!((attached(&copy), migrations(&copy), definitions(&copy)), (attached_before.clone(), migrations_before.clone(), definitions_before.clone()));
+
     let connection = Connection::open(config.database_path()).unwrap();
     let run: Vec<String> = migrations(&connection).into_iter().filter(|migration| !migrations_before.contains(migration)).collect();
     // The core migrations after the rebuild run too; none of them changes a value the filler wrote
@@ -492,11 +551,15 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // added columns `without_added_columns` takes off too, and whose table of pages deleted here
     // comes empty.
     // The agents module's rebuild of `agent_run` that never gives a run's id again (TEAM-125), and
-    // what comes after it, runs too: it copies every run as it was.
+    // what comes after it, runs too: it copies every run as it was. And the github module's of
+    // `gh_repo`, which makes room for the repositories of a second host (TEAM-219).
+    // The automation module's first migration (TEAM-218) runs whole.
     let expected: Vec<String> = (agents_rebuild()..=agents_migrations())
         .map(|version| format!("agents {version}"))
+        .chain(["automation 1".to_string()])
         .chain((core_rebuild() + 1..=MIGRATIONS.len()).map(|version| format!("core {version}")))
         .chain((e2e_counting()..=e2e_migrations()).map(|version| format!("e2e {version}")))
+        .chain((github_rebuild()..=github_migrations()).map(|version| format!("github {version}")))
         .chain(["wiki 4".to_string(), "wiki 5".to_string(), "wiki 6".to_string(), "wiki 7".to_string()])
         .collect();
     assert_eq!(run, expected, "the rebuilds, the core migrations after them, the counting of test run files and the e2e migrations after it, and nothing else, ran");
@@ -585,6 +648,11 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")), "{sql}");
         expected.insert(name.to_string(), sql);
     }
+    // An administrator's message goes to an account once (TEAM-200).
+    expected.insert(
+        "mail_outbox_message".to_string(),
+        "CREATE UNIQUE INDEX mail_outbox_message ON mail_outbox (message_id, user_id) WHERE message_id IS NOT NULL".to_string(),
+    );
     // The audit log of each organization (TEAM-63): read by organization and newest first, cleaned
     // by age, and only ever added to.
     expected.insert("org_audit_by_org".to_string(), "CREATE INDEX org_audit_by_org ON org_audit (org_id, id)".to_string());
@@ -604,6 +672,12 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // The grants of apps connected through OAuth (TEAM-83): found by person and by app.
     expected.insert("oauth_grant_by_user".to_string(), "CREATE INDEX oauth_grant_by_user ON oauth_grant (user_id, org_id)".to_string());
     expected.insert("oauth_grant_by_client".to_string(), "CREATE INDEX oauth_grant_by_client ON oauth_grant (client_id)".to_string());
+    // The identities of an account at identity providers (TEAM-220): found by the account.
+    expected.insert("user_identity_by_user".to_string(), "CREATE INDEX user_identity_by_user ON user_identity (user_id)".to_string());
+    // The credentials of shared runners (TEAM-221): found by who made them.
+    expected.insert("runner_credential_by_user".to_string(), "CREATE INDEX runner_credential_by_user ON runner_credential (user_id)".to_string());
+    // Of single sign-on (TEAM-220): one organization at a time has proven a domain.
+    expected.insert("org_domain_proven".to_string(), "CREATE UNIQUE INDEX org_domain_proven ON org_domain (domain) WHERE verified_at IS NOT NULL".to_string());
     // An exploration's job found by its run, and the issues findings were filed as (TEAM-28 follow-up).
     expected.insert("e2e_job_by_run".to_string(), "CREATE INDEX e2e_job_by_run ON e2e_job (run_id) WHERE run_id IS NOT NULL".to_string());
     expected.insert("e2e_finding_issue_by_issue".to_string(), "CREATE INDEX e2e_finding_issue_by_issue ON e2e_finding_issue (issue_id)".to_string());
@@ -688,6 +762,30 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")) && sql.contains("e2e_project_storage"), "{sql}");
         expected.insert(name.to_string(), sql);
     }
+    // Only GitHub's repositories are unique by name, in place of the table's own UNIQUE (TEAM-219).
+    expected.insert("gh_repo_github".to_string(), "CREATE UNIQUE INDEX gh_repo_github ON gh_repo (owner, name) WHERE host = 'github'".to_string());
+    // The automation rules (TEAM-218): found by project, their log by rule, age and issue, and the
+    // triggers that keep a rule from catching up on what happened while it did not act.
+    for (name, sql) in [
+        ("automation_rule_by_project", "CREATE INDEX automation_rule_by_project ON automation_rule (project_id, id)"),
+        ("automation_run_by_rule", "CREATE INDEX automation_run_by_rule ON automation_run (rule_id, at)"),
+        ("automation_run_by_issue", "CREATE INDEX automation_run_by_issue ON automation_run (issue_id)"),
+    ] {
+        expected.insert(name.to_string(), sql.to_string());
+    }
+    for name in [
+        "automation_on_in_project",
+        "automation_on_in_org",
+        "automation_all_on_in_org",
+        "automation_on_in_instance",
+        "automation_project_unarchived",
+        "automation_org_unfrozen",
+        "automation_newest_event_gone",
+    ] {
+        let sql = attached(&connection).remove(name).unwrap_or_else(|| panic!("the trigger {name}"));
+        assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")) && sql.contains("UPDATE automation_rule SET seen_event"), "{sql}");
+        expected.insert(name.to_string(), sql);
+    }
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 
     assert_eq!(unique(&connection, "project"), BTreeSet::from(["org_id,key".to_string()]));
@@ -702,6 +800,9 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         assert!(org.contains(" notnull=0 "), "{org}");
         *org = org.replace(" notnull=0 ", " notnull=1 ");
     }
+    // And `gh_repo` says where a repository is (TEAM-219).
+    let added = ["host TEXT notnull=1 default='github' pk=0", "web_url TEXT notnull=0 default=- pk=0"];
+    expected.get_mut("gh_repo").unwrap().0.extend(added.map(String::from));
     assert_eq!(definitions(&connection), expected);
 
     let fresh = Config::for_tests(directory());

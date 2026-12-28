@@ -1,12 +1,13 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import { ApiError, api, errorMessage } from '../api.ts';
 import type { InvitationOffer } from '../bindings/InvitationOffer.ts';
 import type { User } from '../bindings/User.ts';
-import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, SkeletonText, toast, useBusy } from '../components/ui.tsx';
+import { AcceptTerms, LegalLinks } from '../components/legal.tsx';
+import { Button, ErrorNote, Field, Skeleton, SkeletonForm, SkeletonGroup, SkeletonText, toast, useBusy, type attempt } from '../components/ui.tsx';
 import { currentLanguage, setLanguage, t } from '../i18n/index.ts';
 import { navigate } from '../router.tsx';
-import { registration, signedOutJoin, signUpStep, type Intent } from '../signup.ts';
+import { invitationStep, registration, signedOutJoin, signUpStep, type Intent } from '../signup.ts';
 
 export function AuthFrame({ title, lead, children }: { title: string; lead: string; children?: ReactNode }) {
   return (
@@ -25,27 +26,110 @@ export function AuthFrame({ title, lead, children }: { title: string; lead: stri
         <button type="button" className="link-button auth-language" onClick={() => setLanguage(currentLanguage() === 'pl' ? 'en' : 'pl')}>
           {currentLanguage() === 'pl' ? 'English' : 'Polski'}
         </button>
+        <LegalLinks />
       </div>
     </div>
   );
 }
 
-export function SetupView({ onDone, tokenRequired }: { onDone: () => Promise<void>; tokenRequired: boolean }) {
-  const [form, setForm] = useState({ name: '', email: '', password: '', demo: true, setupToken: '' });
-  const [busy, run] = useBusy();
+/** A form of the pages outside the application. What went wrong stays above its button until the next try, where a toast is gone in seconds. */
+export function AuthForm({
+  run,
+  onSubmit,
+  done,
+  button,
+  children,
+}: {
+  /** The page's own `run` of `useBusy`. */
+  run: typeof attempt;
+  onSubmit: () => Promise<void>;
+  done?: string;
+  button: ReactNode;
+  children: ReactNode;
+}) {
+  const form = useRef<HTMLFormElement>(null);
+  const [failure, setFailure] = useState<string | null>(null);
 
   function submit(event: FormEvent): void {
     event.preventDefault();
-    void run(async () => {
-      // The example data is written in the language the form is read in.
-      await api.post('/api/setup', form.demo ? { ...form, demoLanguage: currentLanguage() } : form);
-      await onDone();
-    });
+    setFailure(null);
+    // A form that closed halfway through has no place for it any more.
+    void run(onSubmit, done, (message) => (form.current ? setFailure(message) : toast(message, 'error')));
+  }
+
+  return (
+    <form className="form" onSubmit={submit} ref={form}>
+      {children}
+      {failure && <ErrorNote message={failure} />}
+      {button}
+    </form>
+  );
+}
+
+/** What whoever runs the server sees to before strangers come in. */
+const OPEN_INSTANCE_GUIDE = 'https://github.com/jash90/team-hub/blob/main/docs/self-hosting.md#an-instance-open-to-strangers';
+
+/**
+ * Whom the instance is for, asked once with nothing chosen beforehand (TEAM-187). The server keeps the
+ * answer as the registration of Settings → Limits, and as nothing else. What a visitor sees follows
+ * registration too, unless `landingShown` says that the server's environment has decided it.
+ */
+export function Audience({ open, landingShown, onChange }: { open: boolean | null; landingShown?: boolean; onChange: (open: boolean) => void }) {
+  const answers = [
+    { value: false, name: t('For my company'), people: t('People come in by invitation.') },
+    { value: true, name: t('Open to others'), people: t('Anybody may register and found an organization of their own.') },
+  ];
+
+  return (
+    <div className="template-choices" role="radiogroup" aria-labelledby="audience">
+      <span id="audience" className="field-label">
+        {t('Who is this instance for?')}
+      </span>
+      {answers.map(({ value, name, people }) => (
+        <label key={name} className="template-choice">
+          <input type="radio" name="audience" required checked={open === value} onChange={() => onChange(value)} />
+          <span>
+            <strong>{name}</strong>
+            <span className="muted">
+              {people} {(landingShown ?? value) ? t('A visitor sees the page about TeamHub.') : t('A visitor sees the sign-in page.')}
+            </span>
+          </span>
+        </label>
+      ))}
+      <span className="field-hint">{t('You can change this later in Settings → Limits.')}</span>
+      {open && (
+        <p>
+          {t('Registration opens as soon as you finish here. Before you share this address, set up mail in Settings → E-mail, so that people confirm their e-mail addresses, and have your terms, privacy policy and contact in place.')}{' '}
+          <a href={OPEN_INSTANCE_GUIDE} target="_blank" rel="noreferrer">
+            {t('What an open instance needs')}
+          </a>
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function SetupView({ onDone, tokenRequired, landingShown }: { onDone: () => Promise<void>; tokenRequired: boolean; landingShown?: boolean }) {
+  const [form, setForm] = useState({ name: '', email: '', password: '', organization: '', openToOthers: null as boolean | null, demo: true, setupToken: '' });
+  const [busy, run] = useBusy();
+
+  async function submit(): Promise<void> {
+    // The example data is written in the language the form is read in.
+    await api.post('/api/setup', form.demo ? { ...form, demoLanguage: currentLanguage() } : form);
+    await onDone();
   }
 
   return (
     <AuthFrame title={t('Set up TeamHub')} lead={t('Create the first account. It becomes the administrator of this instance.')}>
-      <form className="form" onSubmit={submit}>
+      <AuthForm
+        run={run}
+        onSubmit={submit}
+        button={
+          <Button variant="primary" type="submit" disabled={busy}>
+            {busy ? t('Setting up…') : t('Create account')}
+          </Button>
+        }
+      >
         <Field label={t('Your name')}>
           <input className="input" required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} autoComplete="name" />
         </Field>
@@ -60,14 +144,98 @@ export function SetupView({ onDone, tokenRequired }: { onDone: () => Promise<voi
             <input className="input" type="password" required value={form.setupToken} onChange={(event) => setForm({ ...form, setupToken: event.target.value })} autoComplete="off" />
           </Field>
         )}
+        <Field label={t('Organization name')} hint={t('Your company or team. You can change it later in Settings → Organization.')}>
+          <input className="input" required maxLength={80} value={form.organization} onChange={(event) => setForm({ ...form, organization: event.target.value })} autoComplete="organization" />
+        </Field>
+        <Audience open={form.openToOthers} landingShown={landingShown} onChange={(openToOthers) => setForm({ ...form, openToOthers })} />
         <label className="check">
           <input type="checkbox" checked={form.demo} onChange={(event) => setForm({ ...form, demo: event.target.checked })} />
           <span>{t('Start with example projects, a team and a few weeks of history')}</span>
         </label>
-        <Button variant="primary" type="submit" disabled={busy}>
-          {busy ? t('Setting up…') : t('Create account')}
-        </Button>
-      </form>
+      </AuthForm>
+    </AuthFrame>
+  );
+}
+
+/** Under each form that signs somebody in: the way to a new password. */
+export function ForgotLink() {
+  return (
+    <p className="auth-switch muted">
+      <button type="button" className="link-button" onClick={() => navigate('/forgot')}>
+        {t('Forgot your password?')}
+      </button>
+    </p>
+  );
+}
+
+/**
+ * Whoever cannot sign in asks for a new password with the address of their account (TEAM-171). The
+ * page says the same whether the address has an account or not; what holds for it is in the mail.
+ * Where the instance sends no mail, the page names the command that prints a link for whoever runs
+ * the server. It opens for anybody: somebody signed in may not remember their password either.
+ */
+export function ForgotView({ mailReady }: { mailReady: boolean }) {
+  const [email, setEmail] = useState('');
+  const [mailedTo, setMailedTo] = useState<string | null>(null);
+  const [busy, run] = useBusy();
+
+  async function submit(): Promise<void> {
+    await api.post('/api/password-reset', { email, language: currentLanguage() });
+    setMailedTo(email.trim());
+  }
+
+  // Loads the page anew: whoever is signed in goes on to the start page from there.
+  const signIn = (
+    <p className="auth-switch">
+      <a className="link-button" href="/login">
+        {t('Sign in')}
+      </a>
+    </p>
+  );
+
+  if (!mailReady) {
+    return (
+      <AuthFrame title={t('Set a new password')} lead={t('This TeamHub sends no e-mail, so it cannot mail you a link.')}>
+        <p>{t('Ask whoever runs the server to run this command with the address of your account. It prints a link that sets a new password, works for 7 days and once:')}</p>
+        <code className="code-block">team-hub reset-password &lt;e-mail&gt;</code>
+        {signIn}
+      </AuthFrame>
+    );
+  }
+
+  if (mailedTo) {
+    return (
+      <AuthFrame
+        title={t('Check your mail')}
+        lead={t('If there is an account with the address {email}, a message is on its way to it. The link that sets a new password works for 24 hours and once.', { email: mailedTo })}
+      >
+        <p className="note">
+          {t('Nothing came? Look in the spam folder and check the address. One address gets only a few of these messages an hour; the link in the last one keeps working.')}
+        </p>
+        <button type="button" className="link-button" onClick={() => setMailedTo(null)}>
+          {t('Ask again')}
+        </button>
+        {signIn}
+      </AuthFrame>
+    );
+  }
+
+  return (
+    <AuthFrame title={t('Set a new password')} lead={t('Type the e-mail address of your account. We mail you a link that sets a new password.')}>
+      <AuthForm
+        run={run}
+        onSubmit={submit}
+        button={
+          <Button variant="primary" type="submit" disabled={busy}>
+            {t('Mail me the link')}
+          </Button>
+        }
+      >
+        <Field label={t('E-mail')}>
+          <input className="input" type="email" autoFocus required value={email} onChange={(event) => setEmail(event.target.value)} autoComplete="username" />
+        </Field>
+      </AuthForm>
+      {signIn}
     </AuthFrame>
   );
 }
@@ -76,27 +244,30 @@ export function LoginView({ onDone, registrationOpen = false }: { onDone: () => 
   const [form, setForm] = useState({ email: '', password: '' });
   const [busy, run] = useBusy();
 
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      await api.post('/api/login', form);
-      await onDone();
-    });
+  async function submit(): Promise<void> {
+    await api.post('/api/login', form);
+    await onDone();
   }
 
   return (
     <AuthFrame title={t('Sign in')} lead={t('Use the e-mail address and password of your account.')}>
-      <form className="form" onSubmit={submit}>
+      <AuthForm
+        run={run}
+        onSubmit={submit}
+        button={
+          <Button variant="primary" type="submit" disabled={busy}>
+            {t('Sign in')}
+          </Button>
+        }
+      >
         <Field label={t('E-mail')}>
           <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="username" />
         </Field>
         <Field label={t('Password')}>
           <input className="input" type="password" required value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="current-password" />
         </Field>
-        <Button variant="primary" type="submit" disabled={busy}>
-          {t('Sign in')}
-        </Button>
-      </form>
+      </AuthForm>
+      <ForgotLink />
       {registrationOpen && (
         <p className="auth-switch muted">
           {t('No account yet?')}{' '}
@@ -135,30 +306,28 @@ export function RegisterView({
   const [intent, setIntent] = useState<Intent | null>(code ? 'join' : null);
   const [form, setForm] = useState({ name: '', email: '', password: '' });
   const [typedCode, setTypedCode] = useState('');
+  const [accepted, setAccepted] = useState(false);
   const [mailedTo, setMailedTo] = useState<string | null>(null);
   const [busy, run] = useBusy();
   const step = signUpStep(open, intent);
 
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      const sent = registration(form, intent ?? 'found', code || typedCode, currentLanguage());
-      const answer = await api.post<{ confirmationSent?: boolean }>('/api/register', sent);
+  async function submit(): Promise<void> {
+    const sent = registration(form, intent ?? 'found', code || typedCode, currentLanguage(), accepted);
+    const answer = await api.post<{ confirmationSent?: boolean }>('/api/register', sent);
 
-      if (answer.confirmationSent) {
-        setMailedTo(form.email.trim());
-        setForm({ ...form, password: '' });
+    if (answer.confirmationSent) {
+      setMailedTo(form.email.trim());
+      setForm({ ...form, password: '' });
 
-        return;
-      }
+      return;
+    }
 
-      // The request went out with the account; nothing tells whether the code is anybody's.
-      if (sent.joinCode && !code) {
-        toast(t('If the code is right, the owners of its organization get your request. You hear from them when one of them answers; until then the request gives you no access.'));
-      }
+    // The request went out with the account; nothing tells whether the code is anybody's.
+    if (sent.joinCode && !code) {
+      toast(t('If the code is right, the owners of its organization get your request. You hear from them when one of them answers; until then the request gives you no access.'));
+    }
 
-      await onDone();
-    });
+    await onDone();
   }
 
   if (step === 'closed') {
@@ -220,7 +389,15 @@ export function RegisterView({
 
   return (
     <AuthFrame title={intent === 'found' ? t('Found an organization') : t('Join an organization')} lead={lead}>
-      <form className="form" onSubmit={submit}>
+      <AuthForm
+        run={run}
+        onSubmit={submit}
+        button={
+          <Button variant="primary" type="submit" disabled={busy}>
+            {busy ? t('Creating the account…') : t('Create account')}
+          </Button>
+        }
+      >
         <Field label={t('Your name')}>
           <input className="input" autoFocus required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} autoComplete="name" />
         </Field>
@@ -235,10 +412,8 @@ export function RegisterView({
             <input className="input" required value={typedCode} onChange={(event) => setTypedCode(event.target.value)} autoComplete="off" />
           </Field>
         )}
-        <Button variant="primary" type="submit" disabled={busy}>
-          {busy ? t('Creating the account…') : t('Create account')}
-        </Button>
-      </form>
+        <AcceptTerms accepted={accepted} onChange={setAccepted} />
+      </AuthForm>
       {!code && (
         <button type="button" className="link-button" onClick={() => setIntent(null)}>
           {t('Choose another way')}
@@ -266,6 +441,8 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
   const [offer, setOffer] = useState<InvitationOffer | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [password, setPassword] = useState('');
+  const [accepted, setAccepted] = useState(false);
+  const [has, setHas] = useState<'account' | 'none' | null>(null);
   const [busy, run] = useBusy();
 
   // Asked again once somebody signs in on this page: the invitation is then theirs to accept.
@@ -278,29 +455,30 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
       .catch((caught) => setFailure(errorMessage(caught)));
   }, [token, signedIn?.id]);
 
-  function signIn(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      await api.post('/api/login', { email: offer?.email ?? '', password });
-      setPassword('');
-      // The page stays here, with the session's token, and the offer is asked for again.
-      await onSignedIn();
-    });
+  async function signIn(): Promise<void> {
+    await api.post('/api/login', { email: offer?.email ?? '', password });
+    setPassword('');
+    // The page stays here, with the session's token, and the offer is asked for again.
+    await onSignedIn();
   }
 
-  function submit(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      await api.post('/api/invitations/accept', { token, password });
-      // Everything on the page belonged to whoever was signed in before.
-      window.location.replace('/');
-    });
+  async function submit(): Promise<void> {
+    await api.post('/api/invitations/accept', { token, password, ...(accepted && { acceptTerms: true }) });
+    // Everything on the page belonged to whoever was signed in before.
+    window.location.replace('/');
   }
 
   if (failure) {
     return (
       <AuthFrame title={t('Invitation')} lead={t('It cannot be used.')}>
         <ErrorNote message={failure} />
+        {/* Nothing tells what a link was once it is gone: used, expired, or replaced by a later one. */}
+        <p>
+          {t('Was it a link to set a new password?')}{' '}
+          <button type="button" className="link-button" onClick={() => navigate('/forgot')}>
+            {t('Ask for a new one')}
+          </button>
+        </p>
         <a href="/">{t('Go to TeamHub')}</a>
       </AuthFrame>
     );
@@ -322,10 +500,40 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
 
   const reset = offer.kind === 'password';
   const organization = offer.organization ?? '';
+  const step = invitationStep(offer, signedIn !== null, has);
+  const another = offer.handedOver && !signedIn && (
+    <button
+      type="button"
+      className="link-button"
+      onClick={() => {
+        setHas(null);
+        setPassword('');
+      }}
+    >
+      {t('Choose another way')}
+    </button>
+  );
+
+  if (step === 'choose') {
+    return (
+      <AuthFrame title={t('Hello, {name}', { name: offer.name })} lead={t('{organization} invites you to join it on TeamHub.', { organization })}>
+        <div className="signup-choices">
+          <button type="button" className="signup-choice" onClick={() => setHas('account')}>
+            <strong>{t('I have an account')}</strong>
+            <span className="muted">{t('Sign in with {email}, then join.', { email: offer.email })}</span>
+          </button>
+          <button type="button" className="signup-choice" onClick={() => setHas('none')}>
+            <strong>{t('I have no account yet')}</strong>
+            <span className="muted">{t('Set a password for {email} and join.', { email: offer.email })}</span>
+          </button>
+        </div>
+      </AuthFrame>
+    );
+  }
 
   // An account that can sign in already accepts with its own session: the password stays as it
   // is, and nothing else about the account changes.
-  if (!reset && !offer.needsPassword) {
+  if (step === 'sign-in') {
     return (
       <AuthFrame title={t('Hello, {name}', { name: offer.name })} lead={t('{organization} invites you to join it on TeamHub.', { organization })}>
         {offer.yours ? (
@@ -350,18 +558,25 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
                 : t('Sign in with {email} to accept. Your password stays as it is.', { email: offer.email })}
             </p>
             {!signedIn && (
-              <form className="form" onSubmit={signIn}>
+              <AuthForm
+                run={run}
+                onSubmit={signIn}
+                button={
+                  <Button variant="primary" type="submit" disabled={busy}>
+                    {t('Sign in')}
+                  </Button>
+                }
+              >
                 <Field label={t('E-mail')}>
                   <input className="input" type="email" readOnly value={offer.email} autoComplete="username" />
                 </Field>
                 <Field label={t('Password')}>
                   <input className="input" type="password" autoFocus required value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" />
                 </Field>
-                <Button variant="primary" type="submit" disabled={busy}>
-                  {t('Sign in')}
-                </Button>
-              </form>
+              </AuthForm>
             )}
+            {!signedIn && <ForgotLink />}
+            {another}
           </>
         )}
       </AuthFrame>
@@ -379,32 +594,46 @@ export function InviteView({ signedIn, onSignedIn }: { signedIn: User | null; on
             : t('Set a password for your account; from then on you sign in with it and this address.')
       }
     >
-      {signedIn && <p className="note">{t('You are signed in as {name}. Setting the password signs you in to the invited account instead.', { name: signedIn.name })}</p>}
-      <form className="form" onSubmit={submit}>
+      {signedIn && (
+        <p className="note">
+          {offer.handedOver
+            ? t('You are signed in as {name}. This invitation is for {email}. If that address has an account, sign out and open the link again; setting a password here makes a new one and signs you in to it.', { name: signedIn.name, email: offer.email })
+            : t('You are signed in as {name}. Setting the password signs you in to the invited account instead.', { name: signedIn.name })}
+        </p>
+      )}
+      <AuthForm
+        run={run}
+        onSubmit={submit}
+        button={
+          <Button variant="primary" type="submit" disabled={busy}>
+            {reset ? t('Set a new password') : t('Set a password and come in')}
+          </Button>
+        }
+      >
         <Field label={t('E-mail')}>
           <input className="input" type="email" readOnly value={offer.email} autoComplete="username" />
         </Field>
         <Field label={t('Password')} hint={t('At least 8 characters')}>
           <input className="input" type="password" autoFocus required minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="new-password" />
         </Field>
-        <Button variant="primary" type="submit" disabled={busy}>
-          {reset ? t('Set a new password') : t('Set a password and come in')}
-        </Button>
-      </form>
+        {offer.asksTerms && <AcceptTerms accepted={accepted} onChange={setAccepted} />}
+      </AuthForm>
+      {another}
     </AuthFrame>
   );
 }
 
-/** Whether asking to join was refused until the caller's address is confirmed (TEAM-64). */
+/** Whether asking to join, or founding, was refused until the caller's address is confirmed (TEAM-64). */
 export function addressUnconfirmed(caught: unknown): boolean {
   return caught instanceof ApiError && caught.code === 'address_unconfirmed';
 }
 
 /**
- * Shown where asking to join was refused because the address is not confirmed yet, while the
- * instance sends mail: the link that confirms it, mailed when the person asks for it.
+ * Shown where asking to join, or founding an organization (`founding`), was refused because the
+ * address is not confirmed yet, while the instance sends mail: the link that confirms it, mailed
+ * when the person asks for it.
  */
-export function ConfirmAddressNote({ email }: { email: string }) {
+export function ConfirmAddressNote({ email, founding = false }: { email: string; founding?: boolean }) {
   const [busy, run] = useBusy();
 
   function send(): void {
@@ -415,7 +644,11 @@ export function ConfirmAddressNote({ email }: { email: string }) {
 
   return (
     <div className="note" role="status">
-      <p>{t('Confirm your e-mail address before you ask to join: open the link we mail to {email}, then ask again.', { email })}</p>
+      <p>
+        {founding
+          ? t('Confirm your e-mail address before you found an organization: open the link we mail to {email}, then try again.', { email })
+          : t('Confirm your e-mail address before you ask to join: open the link we mail to {email}, then ask again.', { email })}
+      </p>
       <button type="button" className="link-button" disabled={busy} onClick={send}>
         {t('Mail me the link')}
       </button>
@@ -446,14 +679,11 @@ export function JoinView({
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [busy, run] = useBusy();
 
-  function signIn(event: FormEvent): void {
-    event.preventDefault();
-    void run(async () => {
-      await api.post('/api/login', form);
-      setForm({ ...form, password: '' });
-      // The page stays here, now with a session to ask with.
-      await onSignedIn();
-    });
+  async function signIn(): Promise<void> {
+    await api.post('/api/login', form);
+    setForm({ ...form, password: '' });
+    // The page stays here, now with a session to ask with.
+    await onSignedIn();
   }
 
   if (!code) {
@@ -511,17 +741,23 @@ export function JoinView({
     return (
       <AuthFrame title={t('Join an organization')} lead={t('Sign in to ask to join. An owner of the organization then accepts or declines your request.')}>
         {!registrationOpen && <p className="note">{t('This instance does not take new accounts. Without one, ask an owner of the organization for an invitation.')}</p>}
-        <form className="form" onSubmit={signIn}>
+        <AuthForm
+          run={run}
+          onSubmit={signIn}
+          button={
+            <Button variant="primary" type="submit" disabled={busy}>
+              {t('Sign in')}
+            </Button>
+          }
+        >
           <Field label={t('E-mail')}>
             <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="username" />
           </Field>
           <Field label={t('Password')}>
             <input className="input" type="password" required value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="current-password" />
           </Field>
-          <Button variant="primary" type="submit" disabled={busy}>
-            {t('Sign in')}
-          </Button>
-        </form>
+        </AuthForm>
+        <ForgotLink />
         {registrationOpen && (
           <p className="auth-switch muted">
             {t('No account yet?')}{' '}

@@ -5,8 +5,8 @@ import type { E2eStorageNode } from '@/bindings/E2eStorageNode.ts';
 import type { E2eStorageNodeCheck } from '@/bindings/E2eStorageNodeCheck.ts';
 import type { E2eStorageNodeProbe } from '@/bindings/E2eStorageNodeProbe.ts';
 import type { E2eStorageNodes } from '@/bindings/E2eStorageNodes.ts';
-import { Button, ErrorNote, Field, SettingsCard, SkeletonRows, Tag, copyText, toast, useBusy } from '@/components/ui.tsx';
-import { formatDateTime, formatSize, t } from '@/i18n/index.ts';
+import { AskButton, Button, ErrorNote, Field, SettingsCard, SkeletonRows, Tag, copyText, toast, useBusy } from '@/components/ui.tsx';
+import { countOf, formatDateTime, formatSize, t } from '@/i18n/index.ts';
 import type { Remote } from '@/session.tsx';
 import { useRemote } from '@/session.tsx';
 
@@ -141,8 +141,8 @@ function NodeRow({ node, reload }: { node: E2eStorageNode; reload: () => void })
         {node.username}@{node.host}:{node.port} {node.rootPath}
       </div>
       <div className="muted">
-        {t('Holds {files} recordings ({size}); {moves} wait to move here, {removals} to be removed.', {
-          files: node.files,
+        {t('Holds {recordings} ({size}); waiting to move here: {moves}, to be removed: {removals}.', {
+          recordings: countOf(node.files, 'recording', 'recordings'),
           size: formatSize(node.bytes),
           moves: node.pendingMoves,
           removals: node.pendingRemovals,
@@ -174,15 +174,20 @@ function NodeRow({ node, reload }: { node: E2eStorageNode; reload: () => void })
         <Button size="sm" disabled={busy} onClick={() => act(() => api.put(`${NODES}/${node.id}`, { enabled: !node.enabled }), t('Saved'))}>
           {node.enabled ? t('Switch off') : t('Switch on')}
         </Button>
-        <Button
+        <AskButton
           size="sm"
           variant="danger"
           disabled={busy || node.files > 0 || node.pendingRemovals > 0}
           title={node.files > 0 || node.pendingRemovals > 0 ? t('A node that holds recordings cannot be deleted; switch it off instead.') : undefined}
-          onClick={() => act(() => api.del(`${NODES}/${node.id}`), t('Deleted'))}
+          question={{ title: t('Delete “{name}”?', { name: node.name }), body: t('Its key is deleted with it: to use this node again you add it anew, with a new key or the old one pasted again.'), confirm: t('Delete') }}
+          onConfirm={async () => {
+            await api.del(`${NODES}/${node.id}`);
+            reload();
+            toast(t('Deleted'));
+          }}
         >
           {t('Delete')}
-        </Button>
+        </AskButton>
       </div>
     </div>
   );

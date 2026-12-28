@@ -754,7 +754,7 @@ CREATE INDEX invitation_by_user ON invitation (user_id);
 -- otherwise whoever made an account for somebody else's address would answer what is sent there.
 ALTER TABLE user ADD COLUMN email_proven INTEGER NOT NULL DEFAULT 0;
 -- Whether the link of an invitation went out by mail. Without e-mail an owner hands one over
--- themselves, to somebody whose account is blank (`invitations::handed_over`): answering it sets
+-- themselves, to somebody whose account is blank (`invitations::is_blank`): answering it sets
 -- a password but proves no address. Every invitation before this one was mailed.
 ALTER TABLE invitation ADD COLUMN mailed INTEGER NOT NULL DEFAULT 1;
 "#,
@@ -1091,5 +1091,232 @@ FROM mail_outbox;
 DROP TABLE mail_outbox;
 ALTER TABLE mail_outbox_next RENAME TO mail_outbox;
 CREATE INDEX mail_outbox_due ON mail_outbox (next_attempt_at) WHERE sent_at IS NULL AND given_up_at IS NULL;
+"#,
+    r#"
+-- The administrator of the instance suspends an organization (TEAM-178): since `suspended_at` its data
+-- can only be read, for the reason its people are shown, until the administrator restores it. Both are
+-- set together and emptied together (`services::suspension`).
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and knows
+-- neither column, so a suspended organization works there as any other: its people write, its schedule
+-- and its syncs run, and nobody is told. The columns stay as they are, so once this version is back
+-- the same organizations are suspended again. Nothing needs undoing; lifting a suspension before a
+-- rollback keeps the two versions in agreement.
+ALTER TABLE organization ADD COLUMN suspended_at TEXT;
+ALTER TABLE organization ADD COLUMN suspension_reason TEXT;
+"#,
+    r#"
+-- The administrator of the instance suspends an account (TEAM-181): `active`, which every way in asks
+-- for, is 0 while it lasts, and `suspended_at` and `suspension_reason` say since when and why, the
+-- reason for the administrators alone. The three are set together and undone together
+-- (`services::accounts`).
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and asks
+-- for `active` too, so a suspended person stays out there with their tokens and apps. It does not know
+-- why, though: an invitation, or the link `team-hub reset-password` prints, sets a password and
+-- `active` with it, which lets them back in, and their queued agent runs and test jobs go to runners.
+-- Whoever was let back in so is not suspended once this version is back either, whatever the two
+-- columns still say, and the administrator suspends them again. Nothing needs undoing.
+ALTER TABLE user ADD COLUMN suspended_at TEXT;
+ALTER TABLE user ADD COLUMN suspension_reason TEXT;
+"#,
+    r#"
+-- An account is deleted (TEAM-184): since `deleted_at` its row names nobody and lets nobody in, and is
+-- there only for what still points at it: issues, comments and files in the organizations that stay
+-- (`services::account_deletion`). The row itself is never deleted: tasks and test jobs hold on to it,
+-- agent runs would go with it, and SQLite could give its number to the next account.
+-- `barred_address` is the keyed digest of the address of an account that was suspended when it was
+-- deleted, so that deleting it does not open the address to a new account (`services::accounts`).
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and knows
+-- neither column. A deleted account has no password and is not active, so nobody signs in to it there
+-- either. It is listed there among the suspended ones as "Deleted account" and could be restored, which
+-- still lets nobody in, but leaves it switched on once this version is back, still deleted. The address
+-- it has there can be registered in that version, which removes a row nothing points at; and an address
+-- kept from new accounts is free there. Nothing needs undoing, as long as nobody is restored.
+ALTER TABLE user ADD COLUMN deleted_at TEXT;
+ALTER TABLE user ADD COLUMN barred_address TEXT;
+"#,
+    r#"
+-- The projects an invitation gives a role in besides the organization (TEAM-131), given in the
+-- transaction that makes the person one of its people (`services::invitations`). A row goes with its
+-- invitation, however that ends, and with its project.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and does not
+-- know the table. Whoever accepts there joins the organization without the project, and somebody adds
+-- them to it by hand. The rows still go with the invitation and the project, so none is left to act
+-- once this version is back. Nothing needs undoing.
+CREATE TABLE invitation_project (
+    org_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    project_id INTEGER NOT NULL REFERENCES project (id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    PRIMARY KEY (org_id, user_id, project_id),
+    FOREIGN KEY (org_id, user_id) REFERENCES invitation (org_id, user_id) ON DELETE CASCADE
+);
+"#,
+    r#"
+-- Which terms of whoever runs the instance an account accepted, and when (TEAM-198): one row for each
+-- version, so that new terms leave the record of the old ones. A version is a digest of the texts in both
+-- languages (`services::signup::record_terms`), kept here from the first time somebody accepts it, since
+-- the files on the disk are replaced. An account from before this has no row: nobody knows what it accepted.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and knows
+-- neither table. Whoever registers or accepts an invitation there accepts the terms and leaves no record,
+-- which nothing makes up for later. An account deleted there keeps its rows, so once this version is back:
+-- DELETE FROM terms_acceptance WHERE user_id IN (SELECT id FROM user WHERE deleted_at IS NOT NULL).
+CREATE TABLE terms_text (
+    version TEXT PRIMARY KEY,
+    english BLOB NOT NULL,
+    polish BLOB NOT NULL
+);
+CREATE TABLE terms_acceptance (
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    version TEXT NOT NULL REFERENCES terms_text (version),
+    accepted_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, version)
+);
+"#,
+    r#"
+-- A message of the instance's administrator to every account or to owners of organizations (TEAM-200),
+-- in both languages. `key` is made by the page, so that a request sent twice makes one message. Each mail
+-- of it is a row of `mail_outbox`, one for an account, which is also the record of whom it went to and
+-- when (`services::messages`): `address` is where it went, and `bounced_at` says that
+-- Resend told later that it did not arrive. SQLite cannot change a CHECK, so the table is made again.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and goes on
+-- with the queue. It does not know these rows for what they are: it gives up the ones that still wait, so
+-- those people do not get the message. Do not roll back while a message is on its way. Nothing needs undoing.
+CREATE TABLE instance_message (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,
+    audience TEXT NOT NULL,
+    org_id INTEGER REFERENCES organization (id) ON DELETE SET NULL,
+    subject_pl TEXT NOT NULL,
+    body_pl TEXT NOT NULL,
+    subject_en TEXT NOT NULL,
+    body_en TEXT NOT NULL,
+    author_id INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE mail_outbox_next (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    issue_id INTEGER REFERENCES issue (id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    excerpt TEXT NOT NULL DEFAULT '',
+    actor_id INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT NOT NULL,
+    sent_at TEXT,
+    given_up_at TEXT,
+    error TEXT,
+    batch_id INTEGER,
+    request_id INTEGER REFERENCES org_join_request (id) ON DELETE CASCADE,
+    org_id INTEGER REFERENCES organization (id) ON DELETE CASCADE,
+    message_id INTEGER REFERENCES instance_message (id) ON DELETE CASCADE,
+    address TEXT,
+    bounced_at TEXT,
+    CHECK (issue_id IS NOT NULL OR request_id IS NOT NULL OR org_id IS NOT NULL OR message_id IS NOT NULL)
+);
+INSERT INTO mail_outbox_next
+    (id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, next_attempt_at, sent_at, given_up_at, error, batch_id, request_id, org_id)
+SELECT id, user_id, issue_id, kind, topic, excerpt, actor_id, created_at, attempts, next_attempt_at, sent_at, given_up_at, error, batch_id, request_id, org_id
+FROM mail_outbox;
+DROP TABLE mail_outbox;
+ALTER TABLE mail_outbox_next RENAME TO mail_outbox;
+CREATE INDEX mail_outbox_due ON mail_outbox (next_attempt_at) WHERE sent_at IS NULL AND given_up_at IS NULL;
+CREATE UNIQUE INDEX mail_outbox_message ON mail_outbox (message_id, user_id) WHERE message_id IS NOT NULL;
+"#,
+    r#"
+-- Who a person is at the identity provider of an organization (TEAM-220): `issuer` and `subject` name them
+-- there, and the account is found by them, never by its address. An account with an identity is claimed, as
+-- one with a password is (`services::membership::CLAIMED`). The row outlives the membership, so that nobody
+-- else is handed the account of somebody who left; it goes with the organization and with the account.
+-- `session.sso_org_id` is the organization whose identity provider let the session in: it acts in no other,
+-- and for no administrator of the instance (`auth`). `confined` marks the API tokens, connected apps and
+-- desktop apps such a session made, which reach no further than it does, and the scheduled tasks it saved.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and takes such a
+-- session, token or app for any other, and an account with an identity alone for one nobody claimed, which an
+-- invitation link gives away. Nothing makes these rows before single sign-on is switched on. After it was, run
+-- this before the previous version starts; '!' fits no password, and may stay once this version is back:
+-- DELETE FROM session WHERE sso_org_id IS NOT NULL;
+-- DELETE FROM api_token WHERE confined = 1;
+-- DELETE FROM oauth_grant WHERE confined = 1;
+-- DELETE FROM oauth_request WHERE confined = 1;
+-- DELETE FROM desktop_pairing WHERE confined = 1;
+-- UPDATE scheduled_task SET enabled = 0 WHERE confined = 1;
+-- UPDATE user SET password_hash = '!' WHERE password_hash IS NULL AND id IN (SELECT user_id FROM user_identity);
+CREATE TABLE user_identity (
+    id INTEGER PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    issuer TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (org_id, issuer, subject),
+    UNIQUE (org_id, issuer, user_id)
+);
+CREATE INDEX user_identity_by_user ON user_identity (user_id);
+ALTER TABLE session ADD COLUMN sso_org_id INTEGER REFERENCES organization (id) ON DELETE CASCADE;
+ALTER TABLE api_token ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE desktop_pairing ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE scheduled_task ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE oauth_request ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE oauth_grant ADD COLUMN confined INTEGER NOT NULL DEFAULT 0;
+"#,
+    r#"
+-- What a shared runner signs in with (TEAM-221): a credential for one organization, which acts as the runner
+-- `runner_id` and as no person. `user_id` is the owner who made it: it works while they own the organization
+-- (`services::runner_credentials`). `agent_runs_by` is the instance's administrator who let it take agent
+-- runs, with the model keys of whoever asks for one; NULL: test jobs alone. `confined` as in `api_token`.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and refuses these
+-- credentials as unknown tokens, so their runners stop until this version is back or they are given an API token.
+CREATE TABLE runner_credential (
+    id INTEGER PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    runner_id TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    hint TEXT NOT NULL,
+    agent_runs_by INTEGER REFERENCES user (id) ON DELETE SET NULL,
+    confined INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    UNIQUE (org_id, runner_id)
+);
+CREATE INDEX runner_credential_by_user ON runner_credential (user_id);
+"#,
+    r#"
+-- An organization's identity provider, while the instance offers single sign-on (TEAM-220, `services::sso`): the
+-- issuer and the client id its owner entered; the secret is in `org_secret`, as `sso.client_secret`. `tested_at` is
+-- when a sign-in there last came back as it should, `problem` why the last one did not, `updated_at` when the
+-- provider was last changed. `org_domain` holds the domains an organization says are its own, each with what it
+-- publishes in DNS to prove it: a domain is proven (`verified_at`) for one organization at a time. `sso_state` is a
+-- trip to the provider under way, bound to the browser session that started it and to the organization it acts in.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and reads none of
+-- this. A deleted organization or account takes its rows along there too.
+CREATE TABLE org_sso (
+    org_id INTEGER PRIMARY KEY REFERENCES organization (id) ON DELETE CASCADE,
+    issuer TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    tested_at TEXT,
+    problem TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE org_domain (
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    domain TEXT NOT NULL,
+    proof_token TEXT NOT NULL,
+    verified_at TEXT,
+    PRIMARY KEY (org_id, domain)
+);
+CREATE UNIQUE INDEX org_domain_proven ON org_domain (domain) WHERE verified_at IS NOT NULL;
+CREATE TABLE sso_state (
+    state_hash TEXT PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    session_hash TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    verifier TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 "#,
 ];

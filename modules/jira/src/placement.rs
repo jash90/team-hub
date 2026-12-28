@@ -99,6 +99,9 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
         .collect();
 
     app.write(Actor::system(LABEL), |tx| {
+        // The organization was suspended, or asked to be deleted, while Jira was asked.
+        write_back::refuse_if_frozen(tx, project_id)?;
+
         // Switched off while Jira was asked.
         if !write_back::is_on(tx, project_id)? {
             return Ok(());
@@ -164,6 +167,9 @@ pub fn pull(app: &App, client: &Client, project_id: Id, remote_key: &str) -> Api
 
 /// Jira's board is not split: neither is the one here, where moves would go nowhere.
 fn join(tx: &Tx, project_id: Id) -> ApiResult<()> {
+    // As when it is split: Jira was asked first.
+    write_back::refuse_if_frozen(tx, project_id)?;
+
     if !write_back::is_on(tx, project_id)? {
         return Ok(());
     }

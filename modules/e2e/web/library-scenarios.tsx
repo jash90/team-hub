@@ -5,7 +5,7 @@
 // shown as team-hub writes it, a run goes to a runner in team-hub's own suite, and each run keeps
 // the result of each step, linked to the run's report and player. A scenario may expect a result
 // (TEAM-89): a test file the file the app offers for download is compared with, which each run shows.
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 
 import { api } from '@/api.ts';
 import type { E2eLibrary } from '@/bindings/E2eLibrary.ts';
@@ -20,10 +20,12 @@ import type { E2eLibraryStep } from '@/bindings/E2eLibraryStep.ts';
 import type { E2eTestFileChoice } from '@/bindings/E2eTestFileChoice.ts';
 import type { Project } from '@/bindings/Project.ts';
 import { Icon } from '@/components/icon.tsx';
-import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, SkeletonRows, Tag, toast, useBusy } from '@/components/ui.tsx';
+import { Button, ConfirmDialog, Dialog, Empty, ErrorNote, Field, SkeletonRows, StandingToast, Tag, nameShown, toast, useBusy } from '@/components/ui.tsx';
 import { hereRunner } from '@/desktop.ts';
-import { formatDateTime, t, timeAgo } from '@/i18n/index.ts';
+import { keepDraft, keptDraft } from '@/drafts.ts';
+import { countOf, formatDateTime, t, timeAgo } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
+import { isPhone } from '@/phone.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession } from '@/session.tsx';
 
@@ -270,7 +272,7 @@ export function RunRow({ project, run }: { project: Project; run: E2eLibraryScen
         <Tag tone={RUN_STATE_TONE[run.state]}>{t(RUN_STATE_TEXT[run.state])}</Tag>
         {verdict !== null && <Tag tone={VERDICT_TONE[verdict]}>{t(VERDICT_TEXT[verdict])}</Tag>}
         <span className="muted" title={formatDateTime(run.createdAt)}>
-          {[run.requestedBy, run.onRunnerName ? t('on {name}', { name: run.onRunnerName }) : '', timeAgo(run.createdAt), t('{passed} of {total} steps passed', { passed, total })]
+          {[run.requestedBy && nameShown(run.requestedBy), run.onRunnerName ? t('on {name}', { name: run.onRunnerName }) : '', timeAgo(run.createdAt), t('{passed} of {steps} passed', { passed, steps: countOf(total, 'step', 'steps') })]
             .filter(Boolean)
             .join(' · ')}
         </span>
@@ -341,7 +343,9 @@ function StepPicker({ library, accounts, testFiles, onAdd }: { library: E2eLibra
 /** One scenario: its name, description and steps for those who edit it, its test, its runs. */
 export function ScenarioEditor({ project, scenario, data, library, onDeleted }: { project: Project; scenario: E2eLibraryScenario; data: E2eLibraryScenarios; library: E2eLibraryStep[]; onDeleted: () => void }) {
   const saved = draftOf(scenario);
-  const [draft, setDraft] = useState<Draft>(saved);
+  const draftKey = `scenario:${scenario.id}`;
+  const [kept] = useState(() => keptDraft<{ draft: Draft; began: Draft }>(draftKey));
+  const [draft, setDraft] = useState<Draft>(kept?.draft ?? saved);
   const [running, setRunning] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [busy, run] = useBusy();
@@ -354,13 +358,33 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
   const missing = missingSecrets(draft, library, secretNames);
   const written = secretsInScenarioText(draft);
 
-  // This scenario saved, here or elsewhere: the draft starts again from it. A run or another
-  // scenario's change reads the list again, and leaves the draft as it is.
+  // What the draft began from: what the server held, or what was last sent to it from here.
+  const began = useRef(kept?.began ?? saved);
+  // Saved elsewhere while somebody edits it here: their draft stays, and they are told (TEAM-195).
+  const [newer, setNewer] = useState(false);
+
+  function startAgain(): void {
+    began.current = saved;
+    setDraft(saved);
+    setDownloadLost(false);
+    setNewer(false);
+  }
+
+  // This scenario saved, here or elsewhere: the draft starts again from it, unless there is something
+  // of somebody's in it. A run or another scenario's change reads the list again, and leaves the draft as it is.
   const savedAt = `${scenario.id}:${scenario.updatedAt}`;
   useEffect(() => {
-    setDraft(draftOf(scenario));
-    setDownloadLost(false);
+    if (!isChanged(draft, began.current)) {
+      startAgain();
+    } else if (isChanged(saved, began.current)) {
+      setNewer(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedAt]);
+
+  useEffect(() => {
+    keepDraft(draftKey, isChanged(draft, began.current) ? { draft, began: began.current } : null);
+  }, [draftKey, draft]);
 
   const setSteps = (steps: Draft['steps']) => setDraft({ ...draft, steps });
   const moveStep = (index: number, by: -1 | 1) => setDraft({ ...draft, steps: moved(draft.steps, index, by), downloadPosition: downloadAfterMove(draft.downloadPosition, index, by, draft.steps.length) });
@@ -376,12 +400,32 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
     event.preventDefault();
 
     void run(async () => {
-      await api.put<E2eLibraryScenario>(`${BASE}/library/scenarios/${scenario.id}`, inputOf(draft));
+      const before = began.current;
+      began.current = draft;
+
+      try {
+        await api.put<E2eLibraryScenario>(`${BASE}/library/scenarios/${scenario.id}`, inputOf(draft));
+      } catch (error) {
+        began.current = before;
+        throw error;
+      }
+
+      // Left for another page meanwhile, or changed again: only what was saved here is let go.
+      if (keptDraft<{ draft: Draft }>(draftKey)?.draft === draft) {
+        keepDraft(draftKey, null);
+      }
     }, t('Scenario saved'));
   }
 
   return (
     <section className="panel e2e-composer" aria-label={scenario.name}>
+      {newer && (
+        <StandingToast
+          text={t('“{name}” was saved elsewhere while you are editing it.', { name: scenario.name })}
+          action={{ label: t('Discard mine, show it'), run: startAgain }}
+          onClose={() => setNewer(false)}
+        />
+      )}
       <form className="form" onSubmit={save}>
         <Field label={t('Name')}>
           <input className="input" value={draft.name} maxLength={200} disabled={!canEdit} aria-label={t('Name')} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
@@ -542,6 +586,7 @@ export function ScenarioEditor({ project, scenario, data, library, onDeleted }: 
           danger
           onConfirm={async () => {
             await api.del(`${BASE}/library/scenarios/${scenario.id}`);
+            keepDraft(draftKey, null);
             setDeleting(false);
             onDeleted();
           }}
@@ -589,6 +634,13 @@ function NewScenarioDialog({ project, onCreated, onClose }: { project: Project; 
   );
 }
 
+/** On a phone the scenario stands under the whole list, past the end of the screen. */
+function showScenario(): void {
+  if (isPhone()) {
+    requestAnimationFrame(() => document.querySelector('.e2e-composer')?.scrollIntoView({ behavior: 'smooth' }));
+  }
+}
+
 /** The project's scenarios composed of the steps of its library, and the one picked. */
 export function LibraryScenariosView({ project }: { project: Project }) {
   const live = libraryEvent(project.id);
@@ -596,6 +648,23 @@ export function LibraryScenariosView({ project }: { project: Project }) {
   const library = useRemote(() => api.get<E2eLibrary>(stepsPath(project.key)), [project.key], live);
   const [picked, setPicked] = useState<number | null>(null);
   const [creating, setCreating] = useState(false);
+  // Created here, and not yet in the list: it is shown once it has come.
+  const made = useRef<number | null>(null);
+  // The first of the list is open until another is picked, and stays so when a newer one comes before it.
+  const first = scenarios.data?.scenarios[0]?.id;
+
+  useEffect(() => {
+    if (picked === null && first !== undefined) {
+      setPicked(first);
+    }
+  }, [picked, first]);
+
+  useEffect(() => {
+    if (scenarios.data?.scenarios.some((scenario) => scenario.id === made.current)) {
+      made.current = null;
+      showScenario();
+    }
+  }, [scenarios.data, picked]);
 
   if (!scenarios.data || !library.data) {
     const error = scenarios.error ?? library.error;
@@ -625,10 +694,17 @@ export function LibraryScenariosView({ project }: { project: Project }) {
           <ul className="e2e-scenarios-lib-list">
             {data.scenarios.map((scenario) => (
               <li key={scenario.id}>
-                <button type="button" className={scenario.id === current?.id ? 'e2e-scenarios-lib-item e2e-scenarios-lib-item-on' : 'e2e-scenarios-lib-item'} onClick={() => setPicked(scenario.id)}>
+                <button
+                  type="button"
+                  className={scenario.id === current?.id ? 'e2e-scenarios-lib-item e2e-scenarios-lib-item-on' : 'e2e-scenarios-lib-item'}
+                  onClick={() => {
+                    setPicked(scenario.id);
+                    showScenario();
+                  }}
+                >
                   <strong>{scenario.name}</strong>
                   <span className="muted">
-                    {[t('{count} steps', { count: scenario.steps.length }), scenario.lastRun ? t(RUN_STATE_TEXT[scenario.lastRun.state]) : t('not run yet')].join(' · ')}
+                    {[countOf(scenario.steps.length, 'step', 'steps'), scenario.lastRun ? t(RUN_STATE_TEXT[scenario.lastRun.state]) : t('not run yet')].join(' · ')}
                   </span>
                 </button>
               </li>
@@ -636,11 +712,12 @@ export function LibraryScenariosView({ project }: { project: Project }) {
           </ul>
         )}
       </section>
-      {current && <ScenarioEditor key={current.id} project={project} scenario={current} data={data} library={library.data.steps} onDeleted={() => setPicked(null)} />}
+      {current && <ScenarioEditor key={current.id} project={project} scenario={current} data={data} library={library.data.steps} onDeleted={() => setPicked(data.scenarios.find((other) => other.id !== current.id)?.id ?? null)} />}
       {creating && (
         <NewScenarioDialog
           project={project}
           onCreated={(id) => {
+            made.current = id;
             setPicked(id);
             toast(t('Scenario created'));
           }}

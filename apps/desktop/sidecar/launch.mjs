@@ -8,7 +8,7 @@
 //                                                                    for the `hub` command line:
 //                                                                    TEAM_HUB_SIDECAR="node …/sidecar/launch.mjs"
 //
-// The helper's source sits beside the fetched `node_modules` (see src-tauri/src/runtime.rs),
+// The helper's source sits beside the fetched `node_modules` (see core/src/agent_runtime.rs),
 // because that is where Node looks for what the source imports. Whatever goes wrong before
 // the helper runs is said as an `error` event of the helper's protocol, so the thread fails
 // with that sentence and not with a stack trace.

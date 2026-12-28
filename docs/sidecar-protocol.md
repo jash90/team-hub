@@ -132,6 +132,7 @@ core   → helper   start
 helper → core     ready                     first line the helper writes
 helper → core     event session             once, as soon as the engine has a session id
 helper → core     event assistant | tool    any number, in the order they happen
+                        | notice
 helper → core     request ─┐                any number, at any time during the turn
 core   → helper   reply   ─┘                one per request, possibly out of order
 helper → core     event result | error      exactly one, last (none after stop)
@@ -170,7 +171,7 @@ Sent once, first. The fields sit beside `type` (`{"type":"start","thread":7,…}
 | `sandbox` | object or null | The operating system's sandbox for the thread's shell commands, see [The sandbox](#the-sandbox). Null: this system has no sandbox, and `allowed_tools` then holds no shell unless the person chose otherwise in the settings. |
 | `hub_tools` | array of `HubTool` | The team-hub server's read-only tools this thread may call: `{ "name", "description", "input_schema" }`, the arguments described in JSON Schema. Empty when the runner has no connection to a server. |
 | `commit_tool` | boolean | Offer the `commit_changes` tool: the thread writes files but has no shell to run git in, so the core commits for it. False: do not offer it (the core itself refuses it only for a thread that writes no files). |
-| `env` | object, string → string | Added to the environment of the agent's commands (its shell and the programs it runs): today git settings that keep the sandbox's placeholder files out of commits. |
+| `env` | object, string → string | Added to the environment of the agent's commands (its shell and the programs it runs): today git settings that keep the sandbox's placeholder files out of commits, and on a headless runner whose the commits are (`GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`; docs/runners.md). A helper hands them on as they are. |
 
 ### `stop`
 
@@ -208,6 +209,7 @@ helper sends it anyway, because a later core may check the version.
 | `session` | `session_id` (string) | Stores it; the next turn of the thread gets it as `resume`. Send it once, as soon as the engine has one. An engine with no sessions sends an id of its own that lets it rebuild the conversation. |
 | `assistant` | `text` (string) | Shows it as something the agent said. Send only non-blank text. |
 | `tool` | `name` (string), `detail` (string) | Shows it as a tool the agent called. `detail` is the input, cut to a readable length (the `claude-code` helper: the JSON of the input, 400 characters). Tools of the tracker are named as the agent sees them (`mcp__team-hub__propose_push`). |
+| `notice` | `text` (string) | Shows it as a status line of the run: something about the turn that a person should know while it goes on, and that the agent did not say. The `claude-code` helper sends one when the model provider refuses a request and Claude Code asks again by itself, which can take it minutes: once for each reason in a row (TEAM-231). A core from before it skips the line. |
 | `result` | `ok` (bool), `summary` (string), `cost_usd` (any number or null), `turns` (a non-negative whole number or null), `input_tokens`, `output_tokens` (whole numbers or null) | The turn is over. The core records the summary and the usage and moves the thread on: waiting (it asked a question), done, failed (`ok` false: the summary is shown as the error), or queued again (the person said something meanwhile). `cost_usd`, `input_tokens` and `output_tokens` are the running totals of the **session**: the core keeps the larger of the stored and the reported value, and adds the reported one only when it is smaller (a session that started counting again). `input_tokens` counts cached input read and written too. `turns` is the number of model turns taken in **this** turn only: the core adds it up. Null when the engine does not know. |
 | `error` | `message` (string) | The turn failed. The thread fails with this message, written for a person. Use it for anything that keeps the turn from running or finishing: a refused start, a model that cannot be reached, a missing key, a wrong engine. |
 
@@ -355,6 +357,10 @@ A helper for any engine must:
 12. **End when told**: on `stop` and when standard input closes, end the engine and every process
     it started, promptly, and send no `result` or `error`.
 13. **Report usage** in `result` when the engine knows it, null when it does not.
+14. **Sign nothing in the engine's name.** Commits and pull requests are the requester's: switch off
+    the lines an engine tells its agent to add to them (`attribution` in Claude Code's settings).
+    Codex adds none with an API key; on somebody's ChatGPT sign-in (`codex-login`) it follows the
+    attribution setting of their ChatGPT account.
 
 ## Tools and rules
 
@@ -382,7 +388,9 @@ the agent's shell commands: they run with no network at all, may write only insi
 never into `protected` paths (the repository's hooks, config, other branches' refs and other
 worktrees' git folders), and may not read `unreadable` folders. The
 `claude-code` helper hands it to the SDK's sandbox (`failIfUnavailable`, no unsandboxed commands,
-an empty network allow list).
+an empty network allow list). `failIfUnavailable` looks for bubblewrap and socat and does not try them, so
+the core tries the namespaces Claude Code makes before it sets `sandbox` for one of its threads
+(`policy::claude_code_sandbox_probe`, TEAM-228); for another engine it tries bubblewrap alone.
 
 ## Versioning
 

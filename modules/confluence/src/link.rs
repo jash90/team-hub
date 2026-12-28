@@ -16,11 +16,11 @@
 //! An import without a mode leaves the space a mirror, as it always did, and nothing lets go of the
 //! spaces imported before this by itself.
 //!
-//! An organization that is to be deleted (TEAM-63) can only be read: its owners' requests to import,
-//! sync or let go are refused with 423 `org_frozen`, and an import or sync that was under way when
-//! it became frozen stores nothing (`import::store_pages`) and sends nothing more to Confluence
-//! (`push`). The spaces being imported or synced (`running`) are noted in this process only, so they
-//! never hold up the deletion.
+//! An organization that is to be deleted (TEAM-63) or suspended (TEAM-178) can only be read: its
+//! owners' requests to import, sync or let go are refused with 423 `org_frozen`, and an import or
+//! sync that was under way when it became frozen stores nothing (`import::store_pages`) and sends
+//! nothing more to Confluence (`push`). The spaces being imported or synced (`running`) are noted in
+//! this process only, so they never hold up the deletion.
 
 use hub_app::db::{query_all, query_one};
 use hub_app::services::audit::{self, Target};

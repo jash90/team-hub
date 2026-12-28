@@ -82,9 +82,22 @@ fn thread_link(url: &Url, server: &Url) -> Option<i64> {
     run.parse().ok()
 }
 
-/// A link that leads away from the server opens in the person's browser.
+/// Whether this is one of the texts of whoever runs the server (`crates/hub-server/src/legal.rs`):
+/// its terms and its privacy policy, in both languages. They are pages of their own and not the
+/// interface, so in this window they would take its place, and whatever was typed in it.
+fn legal_text(url: &Url, server: &Url) -> bool {
+    same_origin(url, server) && matches!(url.path(), "/terms" | "/privacy" | "/pl/terms" | "/pl/privacy")
+}
+
+/// Whether a link may be handed to the system: a page for the person's browser, or an address
+/// for their mail program. Nothing else a page names is started.
+fn opens_outside(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https" | "mailto")
+}
+
+/// A link that leads away from the server opens in the person's browser or mail program.
 fn open_outside(app: &AppHandle, url: &Url) {
-    if matches!(url.scheme(), "http" | "https") {
+    if opens_outside(url) {
         let _ = app.opener().open_url(url.as_str(), None::<&str>);
     }
 }
@@ -144,9 +157,10 @@ async fn web(app: &AppHandle, shell: &Shell, stage: &Stage) -> Result<(Webview, 
             false
         })
         // There is one window. A link that asks for a new one opens here when it is the
-        // server's (an attachment), and in the browser when it is not.
+        // server's (an attachment), and in the browser when it is not, or is a text to read
+        // beside the page.
         .on_new_window(move |url, _| {
-            if same_origin(&url, &opened) {
+            if same_origin(&url, &opened) && !legal_text(&url, &opened) {
                 if let Some(view) = opener.get_webview(WEB) {
                     let _ = view.navigate(url);
                 }
@@ -266,7 +280,7 @@ pub async fn web_go(app: AppHandle, webview: Webview, step: String) -> Result<()
 
 /// The language and the theme are chosen once, in the app's own bar, and the web interface
 /// follows: it keeps both under these names in its page storage, and reads them when a page
-/// loads.
+/// loads. The tray menu and the native dialogs follow the language too (TEAM-123).
 #[tauri::command]
 pub async fn web_set(app: AppHandle, webview: Webview, stage: State<'_, Stage>, what: String, value: String) -> Result<(), String> {
     local_only(&webview)?;
@@ -279,7 +293,7 @@ pub async fn web_set(app: AppHandle, webview: Webview, stage: State<'_, Stage>, 
     let server = stage.server.lock().await.clone();
     let view = app.get_webview(WEB);
 
-    match (server, view) {
+    let followed = match (server, view) {
         // Only on a page of the server: the storage is that of the page it runs in.
         (Some(server), Some(view)) if view.url().is_ok_and(|now| same_origin(&now, &server)) => view
             .eval(format!(
@@ -287,7 +301,13 @@ pub async fn web_set(app: AppHandle, webview: Webview, stage: State<'_, Stage>, 
             ))
             .map_err(|error| error.to_string()),
         _ => Ok(()),
+    };
+
+    if what == "language" {
+        crate::speak(&app, value).await?;
     }
+
+    followed
 }
 
 /// How long the server keeps a session, which is how long the tracker stays signed in.
@@ -538,6 +558,32 @@ mod tests {
         assert!(!same_origin(&url("https://hub.example.com.evil.test/"), &server));
         assert!(!same_origin(&url("https://hub.example.com:8443/"), &server));
         assert!(!same_origin(&url("https://evil.test/https://hub.example.com/"), &server));
+    }
+
+    #[test]
+    fn only_the_terms_and_the_privacy_policy_of_the_server_are_its_texts() {
+        let server = url("https://hub.example.com");
+
+        for path in ["/terms", "/privacy", "/pl/terms", "/pl/privacy", "/terms#data"] {
+            assert!(legal_text(&url(&format!("https://hub.example.com{path}")), &server), "{path}");
+        }
+
+        for path in ["/", "/issue/WEB-1", "/pl", "/x/terms", "/terms/x"] {
+            assert!(!legal_text(&url(&format!("https://hub.example.com{path}")), &server), "{path}");
+        }
+
+        assert!(!legal_text(&url("https://evil.test/terms"), &server));
+    }
+
+    #[test]
+    fn the_system_is_handed_pages_and_mail_addresses_and_nothing_else() {
+        for address in ["https://example.com/", "http://example.com/", "mailto:kontakt@hub.example"] {
+            assert!(opens_outside(&url(address)), "{address}");
+        }
+
+        for address in ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "tel:+48123456789", "ssh://example.com"] {
+            assert!(!opens_outside(&url(address)), "{address}");
+        }
     }
 
     #[test]

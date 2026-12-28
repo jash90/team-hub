@@ -9,8 +9,11 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, Utc};
 use hub_app::access::{project_access, project_access_by_id};
+use hub_app::auth::RunnerOrMember;
 use hub_app::db::{query_all, query_one};
+use hub_app::services::account_deletion::DELETED_NAME;
 use hub_app::services::audit::Target;
+use hub_app::services::runner_credentials::GONE;
 use hub_app::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
 use hub_core::{AuditKind, Id};
 use rusqlite::{Connection, Row};
@@ -30,6 +33,8 @@ const LOG_ANNOUNCE_EVERY: Duration = Duration::from_secs(1);
 /// A claimed or running job whose runner has been quiet this long has lost its runner.
 const RUNNER_QUIET_MINUTES: i64 = 10;
 const RUNNER_GONE: &str = "the runner stopped answering";
+/// A job of a runner that is gone for good (`runner_credentials::GONE`, TEAM-230).
+const RUNNER_REVOKED: &str = "the credential of its runner was revoked: start it again on another runner";
 const NO_REPORT: &str = "the runner finished without sending a report";
 const NO_LIST: &str = "the runner finished without sending the tests it found";
 const NO_EXPLORATION: &str = "the runner finished without sending the report of the exploration";
@@ -204,19 +209,21 @@ fn map_job(row: &Row) -> rusqlite::Result<E2eJob> {
     })
 }
 
-/// A job with what the routes need to decide about it: its project, and whose token claimed it.
+/// A job with what the routes need to decide about it: its project, which runner claimed it, and whose token
+/// it did so with (none for a runner's own credential).
 pub(crate) struct Held {
     pub(crate) job: E2eJob,
     pub(crate) project_id: Id,
+    runner_id: Option<String>,
     runner_user_id: Option<Id>,
 }
 
 pub(crate) fn held(connection: &Connection, id: Id) -> ApiResult<Held> {
     query_one(
         connection,
-        &format!("SELECT {JOB_COLUMNS}, j.project_id, j.runner_user_id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE j.id = ?1"),
+        &format!("SELECT {JOB_COLUMNS}, j.project_id, j.runner_id, j.runner_user_id FROM e2e_job j JOIN project p ON p.id = j.project_id WHERE j.id = ?1"),
         [id],
-        |row| Ok(Held { job: map_job(row)?, project_id: row.get(36)?, runner_user_id: row.get(37)? }),
+        |row| Ok(Held { job: map_job(row)?, project_id: row.get(36)?, runner_id: row.get(37)?, runner_user_id: row.get(38)? }),
     )?
     .ok_or_else(|| ApiError::not_found("Job"))
 }
@@ -261,7 +268,7 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     // the repository"). Everything else checks a repository out.
     if repo.is_none() && new.kind != E2eJobKind::Explore {
         return Err(ApiError::conflict(
-            "This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub",
+            "This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → Code",
         ));
     }
 
@@ -291,7 +298,7 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     };
     let (goal, app_url, model, session, max_steps, timeout_ms) = match new.kind {
         E2eJobKind::Explore => {
-            let app_url = settings.app_url.clone().ok_or_else(|| ApiError::conflict(NO_APP_URL))?;
+            let app_url = crate::settings::app_to_open(&settings, NO_APP_URL)?;
             let goal = checked_goal(new.goal.as_deref().unwrap_or(""))?;
             let session = tidy(new.session.as_deref(), 200).map(|session| checked_session(&session)).transpose()?;
             let max_steps = new.max_steps.map(checked_max_steps).transpose()?;
@@ -396,8 +403,8 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
 
     tx.execute(
         "INSERT INTO e2e_job (project_id, state, repo, git_ref, filter, video, trace, requested_by, task_id, on_runner, on_runner_name, created_at, kind, branch, suite,
-                             goal, app_url, model, session, own_suite, without_brief, max_steps, timeout_ms, model_source)
-         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                             goal, app_url, model, session, own_suite, without_brief, max_steps, timeout_ms, model_source, confined)
+         VALUES (?1, 'queued', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
         rusqlite::params![
             access.id,
             repo.unwrap_or_default(),
@@ -421,7 +428,8 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
             new.kind == E2eJobKind::Explore && new.without_brief,
             max_steps,
             timeout_ms,
-            source.stored()
+            source.stored(),
+            user.confined
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -672,17 +680,21 @@ pub(crate) fn minutes_ago(minutes: i64) -> String {
     (Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-/// Fails the claimed and running jobs whose runner has gone quiet. Cheap when there are none,
-/// so reads call it before they answer, and the module's background thread calls it for the
-/// jobs nobody is looking at.
+/// Fails the claimed and running jobs whose runner has gone quiet, and at once those that a runner
+/// gone for good took or was sent by name. Cheap when there are none, so reads call it before they
+/// answer, and the module's background thread calls it for the jobs nobody is looking at.
 pub fn fail_stale(app: &App) -> ApiResult<()> {
     let quiet_since = minutes_ago(RUNNER_QUIET_MINUTES);
     let stale = |connection: &Connection| {
         query_all(
             connection,
-            "SELECT id FROM e2e_job WHERE state IN ('claimed', 'running') AND coalesce(heard_at, started_at, created_at) < ?1",
+            &format!(
+                "SELECT id, 0 FROM e2e_job WHERE state IN ('claimed', 'running') AND coalesce(heard_at, started_at, created_at) < ?1
+                 UNION ALL SELECT j.id, 1 FROM e2e_job j JOIN project p ON p.id = j.project_id JOIN e2e_runner n ON n.org_id = p.org_id AND n.id = coalesce(j.runner_id, j.on_runner)
+                 WHERE j.state IN ('queued', 'claimed', 'running') AND {GONE} ORDER BY 1, 2 DESC"
+            ),
             [&quiet_since],
-            |row| row.get::<_, Id>(0),
+            |row| Ok((row.get::<_, Id>(0)?, row.get::<_, bool>(1)?)),
         )
     };
 
@@ -691,8 +703,13 @@ pub fn fail_stale(app: &App) -> ApiResult<()> {
     }
 
     app.write(Actor::system("Tests"), |tx| {
-        for id in stale(tx)? {
-            end(tx, &held(tx, id)?, E2eJobState::Failed, Some(RUNNER_GONE))?;
+        for (id, gone) in stale(tx)? {
+            let held = held(tx, id)?;
+
+            // One both quiet and gone is there twice, with the runner that is gone first.
+            if !held.job.state.ended() {
+                end(tx, &held, E2eJobState::Failed, Some(if gone { RUNNER_REVOKED } else { RUNNER_GONE }))?;
+            }
         }
 
         Ok(())
@@ -712,7 +729,7 @@ pub(crate) fn for_its_runner(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<Held
     let (held, access) = visible(tx, user, id)?;
     access.require_edit()?;
 
-    if held.runner_user_id != Some(user.id) {
+    if !user.holds(held.runner_id.as_deref(), held.runner_user_id) {
         return Err(ApiError::forbidden("Only the runner that claimed this job can write to it"));
     }
 
@@ -797,21 +814,32 @@ async fn cancel_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) 
         app.write(user.actor(), |tx| {
             let (held, access) = visible(tx, &user, id)?;
             access.require_edit()?;
-
-            match held.job.state {
-                E2eJobState::Queued => end(tx, &held, E2eJobState::Cancelled, None)?,
-                E2eJobState::Claimed | E2eJobState::Running if !held.job.cancel_requested => {
-                    tx.execute("UPDATE e2e_job SET cancel_requested = 1 WHERE id = ?1", [id])?;
-                    announce(tx, held.project_id, id, held.job.state)?;
-                }
-                _ => {}
-            }
+            call_off(tx, &held)?;
 
             job_by_id(tx, id)
         })
     })
     .await
     .map(Json)
+}
+
+fn call_off(tx: &Tx, held: &Held) -> ApiResult<()> {
+    match held.job.state {
+        E2eJobState::Queued => end(tx, held, E2eJobState::Cancelled, None),
+        E2eJobState::Claimed | E2eJobState::Running if !held.job.cancel_requested => {
+            tx.execute("UPDATE e2e_job SET cancel_requested = 1 WHERE id = ?1", [held.job.id])?;
+            announce(tx, held.project_id, held.job.id, held.job.state)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Cancels every job `user_id` asked for that is not over: their account is being deleted.
+pub fn call_off_all(tx: &Tx, user_id: Id) -> ApiResult<()> {
+    let open: Vec<Id> =
+        query_all(tx, "SELECT id FROM e2e_job WHERE requested_by = ?1 AND state IN ('queued', 'claimed', 'running') ORDER BY id", [user_id], |row| row.get(0))?;
+
+    open.into_iter().try_for_each(|id| call_off(tx, &held(tx, id)?))
 }
 
 /// A runner asking for a job. Each time it asks it also says it is there, and what it is.
@@ -860,8 +888,9 @@ struct RunnerSettings {
 }
 
 /// What the runner that claimed a job clones with, for that job only (`docs/runners.md`): the
-/// requester's own GitHub token on their own runner that is not shared, otherwise a token for
-/// the job's repository alone. Either may expire (`githubTokenExpiresAt`). Made when the
+/// requester's own GitHub token on their own runner that is not shared, otherwise, and whenever a
+/// confined session (`AuthUser::confined`) asked for the job or claimed it, a token for the job's
+/// repository alone. Either may expire (`githubTokenExpiresAt`). Made when the
 /// claim is answered and kept nowhere else.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -878,10 +907,12 @@ struct Credentials {
 const NOT_LINKED: &str = "This test job is on your own runner, which works on GitHub as you, but your GitHub account is not linked; link it in Settings → Profile, then run the tests again";
 
 /// It may ask GitHub, so it is never called inside a write. The requester's token goes only to
-/// a runner of theirs that is not shared: never to somebody else's machine. An error means the
+/// a runner of theirs that is not shared: never to somebody else's machine, nor to whoever signs
+/// people in to one organization, which their GitHub account is not limited to. An error means the
 /// runner can get nothing to clone with: the caller ends the job.
-fn credentials(app: &App, project_id: Id, job: &E2eJob, runner: &Presence, owner: Id) -> ApiResult<Credentials> {
-    let (token, token_expires_at) = if !runner.shared && owner == job.requested_by {
+fn credentials(app: &App, project_id: Id, job: &E2eJob, runner: &Presence, user: &AuthUser) -> ApiResult<Credentials> {
+    let asked_by_confined = || app.read(|connection| Ok(connection.query_row("SELECT confined FROM e2e_job WHERE id = ?1", [job.id], |row| row.get::<_, bool>(0))?));
+    let (token, token_expires_at) = if !runner.shared && user.id == job.requested_by && !user.confined && !asked_by_confined()? {
         let token = app.user_token(job.requested_by)?.ok_or_else(|| ApiError::conflict(NOT_LINKED))?;
 
         (token.token, token.expires_at)
@@ -1032,7 +1063,9 @@ struct Queued {
 
 /// The job this runner takes next, in a project its person may edit (and that it names,
 /// when it names any): one sent to it by name before an older one anybody may take, and
-/// never one sent to another runner.
+/// never one sent to another runner. A job of somebody who has left the organization, is switched
+/// off there, or whom the instance's administrator suspended waits: no runner is given the project's
+/// secrets and the organization's model key for work in their name.
 fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id, Id)>> {
     let queued: Vec<Queued> = query_all(
         tx,
@@ -1042,6 +1075,7 @@ fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id
                 j.model_source, j.on_runner IS ?1, j.requested_by
          FROM e2e_job j JOIN project p ON p.id = j.project_id
          WHERE j.state = 'queued' AND (j.on_runner = ?1 OR (j.on_runner IS NULL AND NOT ?2))
+           AND j.requested_by IN (SELECT m.user_id FROM org_member m JOIN user u ON u.id = m.user_id WHERE m.org_id = p.org_id AND m.active = 1 AND u.active = 1)
          ORDER BY j.on_runner IS NULL, j.id",
         (&runner.id, runner.pinned_only),
         |row| {
@@ -1106,7 +1140,7 @@ fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id
         .map(|job| (job.id, job.project_id)))
 }
 
-async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Claim>) -> Reply<Option<Claimed>> {
+async fn claim_job(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Json(claim): Json<Claim>) -> Reply<Option<Claimed>> {
     app.run_blocking(move |app| {
         let id = tidy(Some(&claim.runner_id), 200).ok_or_else(|| ApiError::bad_request("\"runnerId\" is required: a name that stays the same for this runner"))?;
         let runner = Presence {
@@ -1129,7 +1163,7 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
             tx.execute(
                 "UPDATE e2e_job SET state = 'claimed', runner_id = ?1, runner_name = ?2, runner_user_id = ?3, started_at = ?4, heard_at = ?4,
                  waiting_reason = NULL, waiting_until = NULL WHERE id = ?5",
-                (&runner.id, &runner.name, user.id, &tx.now, id),
+                (&runner.id, &runner.name, user.person(), &tx.now, id),
             )?;
             announce(tx, project_id, id, E2eJobState::Claimed)?;
 
@@ -1243,7 +1277,7 @@ async fn claim_job(State(app): State<App>, user: AuthUser, Json(claim): Json<Cla
 
         // An exploration of a project without a repository clones nothing.
         if !runner.interactive && !claimed.job.repo.is_empty() {
-            match credentials(app, project_id, &claimed.job, &runner, user.id) {
+            match credentials(app, project_id, &claimed.job, &runner, &user) {
                 Ok(credentials) => claimed.credentials = Some(credentials),
                 // Left claimed it would come back to this runner on every claim.
                 Err(error) => {
@@ -1312,7 +1346,7 @@ struct Patch {
 
 /// The runner says what it is doing; the answer tells it whether to stop (`cancelRequested`).
 /// A job somebody asked to cancel ends here, the moment its runner learns of it.
-async fn patch_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(patch): Json<Patch>) -> Reply<E2eJob> {
+async fn patch_job(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, Json(patch): Json<Patch>) -> Reply<E2eJob> {
     app.run(move |app| {
         app.write(user.actor(), |tx| {
             let held = for_its_runner(tx, &user, id)?;
@@ -1453,7 +1487,7 @@ pub(crate) fn add_lines(tx: &Tx, job_id: Id, lines: &[String]) -> ApiResult<i64>
     Ok(seq)
 }
 
-async fn append_log(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, Json(lines): Json<Lines>) -> Reply<Logged> {
+async fn append_log(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, Json(lines): Json<Lines>) -> Reply<Logged> {
     let (seq, told) = app
         .run({
             let user = user.clone();
@@ -1492,7 +1526,7 @@ struct Finish {
 /// The runner is done: succeeded when the report arrived and it names no error, failed
 /// otherwise. A job that has already ended is answered as it ended, so a runner may always
 /// finish what it claimed.
-async fn finish_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>, body: Option<Json<Finish>>) -> Reply<E2eJob> {
+async fn finish_job(State(app): State<App>, RunnerOrMember(user): RunnerOrMember, Path(id): Path<Id>, body: Option<Json<Finish>>) -> Reply<E2eJob> {
     let job = app
         .run(move |app| {
             let (job, delivery) = app.write(user.actor(), |tx| {
@@ -1859,17 +1893,17 @@ pub fn heard_for_run(tx: &Tx, run_id: Id) -> ApiResult<()> {
 /// such as one the desktop app kept on its computer and sends afterwards. None while the job is at
 /// work, or for a run no job produced: then the file goes as any other.
 pub fn ended_job_taking(connection: &Connection, user: &AuthUser, run_id: Id, video: bool) -> ApiResult<Option<Id>> {
-    let found: Option<(Id, String, Option<Id>)> =
-        query_one(connection, "SELECT id, state, runner_user_id FROM e2e_job WHERE run_id = ?1 ORDER BY id DESC LIMIT 1", [run_id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    let found: Option<(Id, String, Option<String>, Option<Id>)> =
+        query_one(connection, "SELECT id, state, runner_id, runner_user_id FROM e2e_job WHERE run_id = ?1 ORDER BY id DESC LIMIT 1", [run_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         })?;
-    let Some((job_id, state, runner)) = found else { return Ok(None) };
+    let Some((job_id, state, runner_id, runner_user_id)) = found else { return Ok(None) };
 
     if !E2eJobState::parse(&state).is_some_and(E2eJobState::ended) {
         return Ok(None);
     }
 
-    if runner != Some(user.id) {
+    if !user.holds(runner_id.as_deref(), runner_user_id) {
         return Err(ApiError::forbidden("The job has ended: only the runner that carried it out may still send files to its run"));
     }
 
@@ -1880,12 +1914,41 @@ pub fn ended_job_taking(connection: &Connection, user: &AuthUser, run_id: Id, vi
     Ok(Some(job_id))
 }
 
+/// Refuses a runner with a credential of its own the run `run_id` unless a job it took produced the run:
+/// it reaches no other run of the project. A person's right to the project was checked by then.
+pub fn refuse_run_of_another(connection: &Connection, user: &AuthUser, run_id: Id) -> ApiResult<()> {
+    if user.runner.is_none() {
+        return Ok(());
+    }
+
+    let taken: Option<bool> = query_one(connection, "SELECT runner_id, runner_user_id FROM e2e_job WHERE run_id = ?1 ORDER BY id DESC LIMIT 1", [run_id], |row| {
+        Ok(user.holds(row.get::<_, Option<String>>(0)?.as_deref(), row.get(1)?))
+    })?;
+
+    if taken != Some(true) {
+        return Err(ApiError::forbidden("This run is not one this runner carried out"));
+    }
+
+    Ok(())
+}
+
 /// Notes in the log of job `job_id`, which has ended, who sent the recording `path` to its run, and
 /// when.
 pub fn note_late_recording(tx: &Tx, job_id: Id, user: &AuthUser, path: &str, size: u64) -> ApiResult<()> {
     let megabytes = format!("{:.1}", size as f64 / (1024.0 * 1024.0));
     add_lines(tx, job_id, &[format!("[server] {} sent the recording {path} ({megabytes} MB) after the job ended, at {}", user.name, tx.now)])?;
     announce_log(tx, job_id)?;
+
+    Ok(())
+}
+
+/// Those notes without the name of `user_id`, whose account is being deleted.
+pub fn forget_sender(tx: &Tx, user_id: Id) -> ApiResult<()> {
+    tx.execute(
+        "UPDATE e2e_job_log SET text = '[server] ' || ?2 || substr(text, instr(text, ' sent the recording '))
+         WHERE text LIKE '[server] % sent the recording %' AND job_id IN (SELECT id FROM e2e_job WHERE runner_user_id = ?1)",
+        (user_id, DELETED_NAME),
+    )?;
 
     Ok(())
 }

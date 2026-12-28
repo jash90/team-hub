@@ -6,6 +6,7 @@ use hub_core::{Id, IssuePatch, StatusCategory, TypeLevel};
 use serde_json::json;
 
 use super::current::{load_current, name_in, status_category, type_level};
+use super::ext::write_ext;
 use super::fields::{
     clean_labels, clean_points, clean_priority, clean_summary, component_names, label_names, require_sprint, require_user, require_version,
     resolve_parent, set_components, set_labels,
@@ -125,6 +126,7 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
             "to": new.as_ref().map(|(_, name)| name),
             "fromCategory": old_category.as_str(),
             "toCategory": category.as_str(),
+            "toId": status_id,
         }));
         let moved = format!("{} moved to {}: {}", current.key, new.as_ref().map(|(_, name)| name.as_str()).unwrap_or("?"), current.summary);
         let news = News { topic: "status", excerpt: new.as_ref().map(|(_, name)| name.as_str()).unwrap_or("?") };
@@ -269,6 +271,15 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
         if old != new {
             record_change(tx, id, &FieldChange::text("components", old, new))?;
             changed.push("components");
+        }
+    }
+
+    if let Some(ext) = &patch.ext {
+        for (module_id, changes) in write_ext(tx, project_id, id, ext)? {
+            for change in changes {
+                record_change(tx, id, &FieldChange::text(&format!("ext:{}", change.name), change.old, change.new))?;
+            }
+            changed.push(module_id);
         }
     }
 

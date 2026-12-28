@@ -6,11 +6,14 @@ use hub_app::access::{project_access, project_access_by_id, visible_projects, Pr
 use hub_app::db::{placeholders, query_all, query_one};
 use hub_app::services::issues::issue_access;
 use hub_app::services::notifications::notify_and_mail;
+use hub_app::services::oauth::host_of;
+use hub_app::services::account_deletion::THEIR_ORGS;
 use hub_app::services::outbox::News;
-use hub_app::services::{orgs, personal_keys};
-use hub_app::{ApiError, ApiResult, App, AuthUser, Tx};
+use hub_app::services::runner_credentials::GONE;
+use hub_app::services::{orgs, personal_keys, runner_credentials};
+use hub_app::{ApiError, ApiResult, App, AuthUser, RunRequester, Tx};
 use hub_core::text::truncate;
-use hub_core::Id;
+use hub_core::{Id, User};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -53,7 +56,7 @@ const SELECT: &str =
               AND (n.id = r.on_runner OR (r.on_runner IS NULL AND NOT n.pinned_only AND (n.shared OR n.user_id = r.requested_by OR r.shared)
                 AND EXISTS (SELECT 1 FROM json_each(n.kinds) k WHERE k.value = r.kind)
                 AND (coalesce(json_array_length(n.projects), 0) = 0 OR EXISTS (SELECT 1 FROM json_each(n.projects) j WHERE trim(j.value) = p.key COLLATE NOCASE))))
-        ) ELSE 0 END
+        ) ELSE 0 END, r.confined
     FROM agent_run r LEFT JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = r.project_id";
 // `SELECT` counts a runner as connected for `ONLINE_FOR_SECONDS`, written out there, and as
 // serving a run only when `claim` would hand it the run: sent to it by name, or offered to it
@@ -80,6 +83,9 @@ pub struct RunRow {
     /// The provider the run asked its engine to use; none: the engine's default. Not the
     /// server's choice, which `run.provider` shows for a run the server carried out.
     pub engine_provider: Option<AgentProvider>,
+    /// The requester asked for the run, or answered for the runner holding it, in a confined session
+    /// (`AuthUser::confined`).
+    pub confined: bool,
 }
 
 impl RunRow {
@@ -211,6 +217,7 @@ fn map_row(row: &rusqlite::Row) -> rusqlite::Result<RunRow> {
         project_id: row.get(26)?,
         runner_user_id: row.get(27)?,
         engine_provider,
+        confined: row.get(37)?,
     })
 }
 
@@ -223,12 +230,23 @@ pub fn load(connection: &Connection, id: Id) -> ApiResult<RunRow> {
     rows(connection, "WHERE r.id = ?", vec![SqlValue::Integer(id)])?.pop().ok_or_else(|| ApiError::not_found("Run"))
 }
 
-/// The run and the caller's access to its project. A run the caller may not see is missing.
+/// The run and the caller's access to its project. A run the caller may not see is missing. A runner
+/// with a credential of its own reaches only the runs it carries out, or carried out to their end.
 pub fn run_access(connection: &Connection, user: &AuthUser, id: Id) -> ApiResult<(RunRow, ProjectAccess)> {
+    user.require_agent_runs()?;
     let row = load(connection, id)?;
     let access = project_access_by_id(connection, user, row.project_id).map_err(|_| ApiError::not_found("Run"))?;
 
+    if user.runner.is_some() && !held_by(&row, user) {
+        return Err(ApiError::forbidden("This run is not one this runner carries out"));
+    }
+
     Ok((row, access))
+}
+
+/// Whether the caller is the runner that took the run, whether or not the run has ended.
+fn held_by(row: &RunRow, user: &AuthUser) -> bool {
+    !row.on_server() && user.holds(row.run.runner_id.as_deref(), row.runner_user_id)
 }
 
 fn events(connection: &Connection, run_id: Id) -> ApiResult<Vec<AgentRunEvent>> {
@@ -406,7 +424,7 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
     let wanted = (engine, engine_provider.unwrap_or_else(|| engine.default_provider()));
 
     tx.execute(
-        "INSERT INTO agent_run (issue_id, project_id, kind, instructions, requested_by, shared, model, repo, created_at, engine, engine_provider) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO agent_run (issue_id, project_id, kind, instructions, requested_by, shared, model, repo, created_at, engine, engine_provider, confined) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         (
             issue_id,
             access.id,
@@ -419,6 +437,7 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
             &tx.now,
             engine.as_str(),
             engine_provider.map(AgentProvider::as_str),
+            user.confined,
         ),
     )?;
     let id = tx.last_insert_rowid();
@@ -445,15 +464,23 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
             require_sign_in_runner(wanted, interactive, shared)?;
 
             if shared {
-                require_model_key(tx, user.id, wanted.1)?;
+                require_model_key(tx, user, wanted.1)?;
             }
-            hold(tx, id, runner, &name, Some(user.id))?;
+            if !interactive {
+                name_a_repository(tx, id)?;
+            }
+            hold(tx, id, runner, &name, Some(user))?;
         }
         (None, Some(runner)) => {
-            let name = pinnable(tx, user, runner_id(runner)?, new.kind, &access.key, wanted)?;
+            let (name, interactive) = pinnable(tx, user, runner_id(runner)?, new.kind, &access.key, wanted)?;
 
             tx.execute("UPDATE agent_run SET on_runner = ?1, on_runner_name = ?2 WHERE id = ?3", (runner.trim(), &name, id))?;
             add_event(tx, id, AgentEventKind::Status, &format!("Sent to {name}"), None, None)?;
+
+            if !interactive {
+                name_a_repository(tx, id)?;
+            }
+
             announce(tx, id)?;
         }
         (None, None) => announce(tx, id)?,
@@ -506,8 +533,8 @@ pub fn create_for_project(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> 
         new.parent_key.as_deref().map(str::trim).filter(|key| !key.is_empty()).map(|key| proposals::epic_key(tx, access.id, key)).transpose()?;
 
     tx.execute(
-        "INSERT INTO agent_run (issue_id, project_id, kind, instructions, requested_by, model, parent_key, created_at) VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        (access.id, new.kind.as_str(), instructions, user.id, optional(new.model.as_deref(), "model", 80)?, parent_key, &tx.now),
+        "INSERT INTO agent_run (issue_id, project_id, kind, instructions, requested_by, model, parent_key, created_at, confined) VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        (access.id, new.kind.as_str(), instructions, user.id, optional(new.model.as_deref(), "model", 80)?, parent_key, &tx.now, user.confined),
     )?;
     let id = tx.last_insert_rowid();
     announce(tx, id)?;
@@ -537,10 +564,17 @@ pub struct RunFilter {
     pub limit: Option<i64>,
 }
 
-/// Runs in the projects the caller may see, newest first.
+/// Runs in the projects the caller may see, newest first; for a runner with a credential of its own,
+/// those it holds or held (`run_access`).
 pub fn list(connection: &Connection, user: &AuthUser, filter: &RunFilter) -> ApiResult<Vec<AgentRun>> {
+    user.require_agent_runs()?;
     let (visible, mut params) = visible_projects(user, "r.project_id");
     let mut conditions = vec![visible, format!("r.issue_id IS {}NULL", if filter.without_issue { "" } else { "NOT " })];
+
+    if let Some(runner) = &user.runner {
+        conditions.push("r.runner_id = ? AND r.runner_user_id IS NULL".to_string());
+        params.push(SqlValue::Text(runner.id.clone()));
+    }
 
     if let Some(states) = filter.state.as_deref().map(str::trim).filter(|states| !states.is_empty()) {
         let states: Vec<&str> = states.split(',').map(str::trim).collect();
@@ -578,17 +612,68 @@ pub fn cancel(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<AgentRun> {
         return Ok(row.run);
     }
 
+    stop(tx, &row, Some(user.id))?;
+
+    Ok(load(tx, id)?.run)
+}
+
+/// Stops a run that is not over, at the word of `by`.
+fn stop(tx: &Tx, row: &RunRow, by: Option<Id>) -> ApiResult<()> {
+    let id = row.run.id;
+
     if row.run.state == AgentRunState::Queued || (row.run.state == AgentRunState::Waiting && row.on_server()) {
-        add_event(tx, id, AgentEventKind::Status, "Cancelled", None, Some(user.id))?;
+        add_event(tx, id, AgentEventKind::Status, "Cancelled", None, by)?;
         finish(tx, id, AgentRunState::Cancelled)?;
     } else {
         tx.execute("UPDATE agent_run SET cancel_requested = 1 WHERE id = ?1", [id])?;
-        add_event(tx, id, AgentEventKind::Status, "Asked to stop", None, Some(user.id))?;
+        add_event(tx, id, AgentEventKind::Status, "Asked to stop", None, by)?;
     }
 
-    announce(tx, id)?;
+    announce(tx, id)
+}
 
-    Ok(load(tx, id)?.run)
+/// Stops every run `user_id` asked for that is not over: their account is being deleted.
+pub fn call_off(tx: &Tx, user_id: Id) -> ApiResult<()> {
+    let open: Vec<Id> = query_all(
+        tx,
+        "SELECT id FROM agent_run WHERE requested_by = ?1 AND state NOT IN ('succeeded', 'failed', 'cancelled') ORDER BY id",
+        [user_id],
+        |row| row.get(0),
+    )?;
+
+    for id in open {
+        stop(tx, &load(tx, id)?, tx.actor.user_id)?;
+    }
+
+    Ok(())
+}
+
+/// What the runs taken by an MCP client of `person` say of who took them (`runner_tools`), without the
+/// name: the last that took a run it still has, whatever the person was called then, and one that went
+/// back to the queue since by the name, in the person's organizations.
+pub fn forget_mcp_name(tx: &Tx, person: &User) -> ApiResult<()> {
+    let runner = mcp_runner(person.id);
+    tx.execute("UPDATE agent_run SET runner_name = ?2 WHERE runner_id = ?1", (&runner, MCP_RUNNER))?;
+    tx.execute(
+        &format!(
+            "UPDATE agent_run_event SET text = ?4 WHERE id IN (
+                 SELECT max(e.id) FROM agent_run r JOIN agent_run_event e ON e.run_id = r.id
+                 WHERE r.runner_id = ?2 AND e.kind = 'status' AND e.text LIKE 'Taken by %' GROUP BY r.id
+                 UNION SELECT e.id FROM agent_run_event e JOIN agent_run r ON r.id = e.run_id JOIN project p ON p.id = r.project_id
+                 WHERE e.kind = 'status' AND e.text = ?3 AND p.org_id IN ({THEIR_ORGS}))"
+        ),
+        (person.id, &runner, format!("Taken by {MCP_RUNNER} · {}", person.name), format!("Taken by {MCP_RUNNER}")),
+    )?;
+
+    Ok(())
+}
+
+/// What a run taken by an MCP client names as its runner, before the name of the client's person.
+pub const MCP_RUNNER: &str = "MCP";
+
+/// The runner that an MCP client of `user_id` is.
+pub fn mcp_runner(user_id: Id) -> String {
+    format!("mcp-{user_id}")
 }
 
 /// A person's answer to the run's question.
@@ -619,14 +704,15 @@ pub fn answer(tx: &Tx, user: &AuthUser, id: Id, text: &str) -> ApiResult<AgentRu
 pub fn holder(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<RunRow> {
     let (row, _) = run_access(tx, user, id)?;
 
-    if row.on_server() || row.runner_user_id != Some(user.id) {
+    if !held_by(&row, user) {
         return Err(ApiError::forbidden("Only the runner that claimed this run may write to it"));
     }
 
     Ok(row)
 }
 
-/// The run, for the runner that claimed it; nobody else may write to it.
+/// The run, for the runner that claimed it; nobody else may write to it. A person's runner is known by its
+/// person alone, so a confined session of theirs passes for it, and confines a run of theirs (`git_access`).
 pub fn held(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<RunRow> {
     let row = holder(tx, user, id)?;
 
@@ -634,7 +720,10 @@ pub fn held(tx: &Tx, user: &AuthUser, id: Id) -> ApiResult<RunRow> {
         return Err(ApiError::conflict("The run has already ended"));
     }
 
-    tx.execute("UPDATE agent_run SET runner_seen_at = ?1 WHERE id = ?2", (&tx.now, id))?;
+    tx.execute(
+        "UPDATE agent_run SET runner_seen_at = ?1, confined = confined OR (?3 AND requested_by = ?4) WHERE id = ?2",
+        (&tx.now, id, user.confined, user.id),
+    )?;
 
     Ok(row)
 }
@@ -910,13 +999,26 @@ fn announced_pairs(engines: &[AnnouncedEngine], own_sign_in: bool) -> Vec<String
 pub const MODEL_KEY: &str = AgentProvider::Anthropic.personal_key();
 
 /// Refuses work for a shared runner when the requester has not stored their key for the run's
-/// provider: a shared runner has no model key of its own (docs/runners.md).
-fn require_model_key(connection: &Connection, user_id: Id, provider: AgentProvider) -> ApiResult<()> {
-    if personal_keys::has(connection, user_id, provider.personal_key())? {
+/// provider: a shared runner has no model key of its own (docs/runners.md). Nor when it would not be
+/// given theirs (`refuse_shared_key`).
+fn require_model_key(connection: &Connection, user: &AuthUser, provider: AgentProvider) -> ApiResult<()> {
+    refuse_shared_key(connection, user.confined, user.org, user.id)?;
+
+    if personal_keys::has(connection, user.id, provider.personal_key())? {
         return Ok(());
     }
 
     Err(ApiError::conflict(no_model_key(provider)))
+}
+
+/// A person's model key serves all their organizations, so for a confined run it goes to a shared runner
+/// only while they belong to no other than `org_id`, as they change it then (`orgs::refuse_shared`).
+fn refuse_shared_key(connection: &Connection, confined: bool, org_id: Id, user_id: Id) -> ApiResult<()> {
+    if confined && orgs::belongs_elsewhere(connection, org_id, user_id)? {
+        return Err(ApiError::conflict(KEY_KEPT));
+    }
+
+    Ok(())
 }
 
 /// What a person is told when a shared runner cannot work on their run without their key.
@@ -951,23 +1053,22 @@ fn runner_id(text: &str) -> ApiResult<&str> {
 
 /// A runner saying it is there, and what it can do.
 pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
+    user.require_agent_runs()?;
     let id = runner_id(&beat.runner_id)?;
     let name = optional(Some(&beat.name), "runner name", 120)?.unwrap_or_else(|| id.to_string());
-    // A runner's id is its organization's: another organization's runner of the same id is
-    // another runner.
-    let owner: Option<Id> = query_one(tx, "SELECT user_id FROM agent_runner WHERE id = ?1 AND org_id = ?2", (id, user.org), |row| row.get(0))?;
-
-    if owner.is_some_and(|owner| owner != user.id) {
-        return Err(ApiError::conflict("That runner id belongs to somebody else's runner"));
-    }
+    own_runner(tx, user, id)?;
 
     // A shared runner is handed other people's model keys (`AgentProvider::personal_key`), which
     // they store on their account and not in one organization: whoever runs such a runner, and
     // the address its model calls go to, could read every one. So only the instance's administrator runs one, not an
     // owner of the organization, who could otherwise collect the keys its members keep for runs
-    // anywhere (docs/runners.md).
-    if beat.shared && (beat.interactive || !user.is_operator()) {
+    // anywhere (docs/runners.md); or a runner whose own credential the administrator let take runs.
+    if beat.shared && (beat.interactive || !runs_shared(user)) {
         return Err(ApiError::forbidden("Only an administrator's runner with nobody at it can be shared"));
+    }
+
+    if user.runner.is_some() && !beat.shared {
+        return Err(ApiError::forbidden("A runner that signs in with a credential of its own is a shared one"));
     }
 
     let kinds: Vec<&str> = beat.kinds.iter().map(|kind| kind.as_str()).collect();
@@ -982,7 +1083,7 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
         (
             id,
             name,
-            user.id,
+            user.person(),
             json!(kinds).to_string(),
             beat.projects.as_ref().map(|projects| json!(projects).to_string()),
             beat.version.trim(),
@@ -998,22 +1099,106 @@ pub fn heartbeat(tx: &Tx, user: &AuthUser, beat: &Heartbeat) -> ApiResult<()> {
     Ok(())
 }
 
+/// The project's repository, when exactly one is connected to it: the only one a run that names none
+/// can mean.
+fn only_repository(tx: &Tx, project_id: Id) -> ApiResult<Option<String>> {
+    let connected = tx.app().project_repositories(tx, project_id)?;
+
+    Ok(match connected.as_slice() {
+        [only] => Some(only.full_name.clone()),
+        _ => None,
+    })
+}
+
+/// Sees to it that a run going to a runner nobody sits at names a repository, the only thing such a
+/// runner works in (TEAM-227): one that names none gets the project's only one. An error when there is
+/// none to give it.
+fn name_a_repository(tx: &Tx, id: Id) -> ApiResult<()> {
+    let row = load(tx, id)?;
+
+    if row.run.repo.is_some() {
+        return Ok(());
+    }
+
+    let repo = only_repository(tx, row.project_id)?.ok_or_else(|| ApiError::bad_request(CHOOSE_A_REPOSITORY))?;
+
+    tx.execute("UPDATE agent_run SET repo = ?1 WHERE id = ?2", (&repo, id))?;
+
+    add_event(tx, id, AgentEventKind::Status, &format!("Works in {repo}, the project's only repository"), None, None)?;
+
+    Ok(())
+}
+
+/// Which queued runs without a repository are for a runner nobody sits at, as a condition on
+/// `agent_run r` and its parameters: those of a project with one repository connected, which
+/// `name_a_repository` gives them, and not what the server's own agent takes by itself. The others
+/// wait, for the server or for somebody's computer, which finds the clone by the project.
+fn without_a_repository(tx: &Tx, org_id: Id) -> ApiResult<(String, Vec<SqlValue>)> {
+    let waiting: Vec<Id> = query_all(
+        tx,
+        "SELECT DISTINCT r.project_id FROM agent_run r JOIN project p ON p.id = r.project_id
+         WHERE r.state = 'queued' AND r.repo IS NULL AND r.issue_id IS NOT NULL AND p.org_id = ?1",
+        [org_id],
+        |row| row.get(0),
+    )?;
+    let mut named = Vec::new();
+
+    for project_id in waiting {
+        if only_repository(tx, project_id)?.is_some() {
+            named.push(project_id);
+        }
+    }
+
+    if named.is_empty() {
+        return Ok(("r.repo IS NOT NULL".to_string(), Vec::new()));
+    }
+
+    let settings = settings::load(tx.app(), tx, org_id, false, Utc::now())?;
+    let by_the_server: Vec<AgentRunKind> =
+        settings.server_kinds.iter().copied().filter(|kind| settings::refusal_for(&settings, *kind).is_none()).collect();
+    let mut condition = format!("(r.repo IS NOT NULL OR (r.project_id IN ({})", placeholders(named.len()));
+    let mut params: Vec<SqlValue> = named.into_iter().map(SqlValue::Integer).collect();
+
+    if !by_the_server.is_empty() {
+        condition.push_str(&format!(
+            " AND NOT (r.on_runner IS NULL AND r.engine = 'claude-code' AND r.engine_provider IS NULL AND r.kind IN ({}))",
+            placeholders(by_the_server.len())
+        ));
+        params.extend(by_the_server.into_iter().map(|kind| SqlValue::Text(kind.as_str().to_string())));
+    }
+
+    condition.push_str("))");
+
+    Ok((condition, params))
+}
+
 /// The name of the runner a run of this kind in this project, for this engine and provider, may
-/// be sent to by name. Somebody's computer takes such work from its owner only; a service from
-/// anyone who may start the run.
-fn pinnable(tx: &Tx, user: &AuthUser, runner: &str, kind: AgentRunKind, project_key: &str, wanted: (AgentEngine, AgentProvider)) -> ApiResult<String> {
-    type Found = (Id, String, String, Option<String>, bool, bool, Option<String>);
+/// be sent to by name, and whether it is somebody's computer. That takes such work from its owner
+/// only; a service from anyone who may start the run.
+fn pinnable(
+    tx: &Tx,
+    user: &AuthUser,
+    runner: &str,
+    kind: AgentRunKind,
+    project_key: &str,
+    wanted: (AgentEngine, AgentProvider),
+) -> ApiResult<(String, bool)> {
+    type Found = (Option<Id>, String, String, Option<String>, bool, bool, Option<String>, bool);
     let found: Option<Found> = query_one(
         tx,
-        "SELECT user_id, name, kinds, projects, interactive, shared, engines FROM agent_runner WHERE id = ?1 AND org_id = ?2",
+        &format!("SELECT user_id, name, kinds, projects, interactive, shared, engines, {GONE} FROM agent_runner n WHERE id = ?1 AND org_id = ?2"),
         (runner, user.org),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
     )?;
-    let Some((owner, name, kinds, projects, interactive, shared, engines)) = found else {
+    let Some((owner, name, kinds, projects, interactive, shared, engines, gone)) = found else {
         return Err(ApiError::bad_request("That runner has not connected to this server"));
     };
 
-    if interactive && owner != user.id {
+    if gone {
+        return Err(ApiError::bad_request("The credential of that runner was revoked, so it takes no more work: choose another runner"));
+    }
+
+    if interactive && owner != Some(user.id) {
         return Err(ApiError::forbidden("That runner is somebody's computer; only its owner sends work to it by name"));
     }
 
@@ -1033,10 +1218,10 @@ fn pinnable(tx: &Tx, user: &AuthUser, runner: &str, kind: AgentRunKind, project_
 
     // After the engine: a runner that cannot run the pair at all is no reason to add a key.
     if shared {
-        require_model_key(tx, user.id, wanted.1)?;
+        require_model_key(tx, user, wanted.1)?;
     }
 
-    Ok(name)
+    Ok((name, interactive))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1049,13 +1234,21 @@ pub struct Claim {
     pub run_id: Option<Id>,
 }
 
-/// The name of the caller's runner with this id; none when it has not announced itself.
+/// Whether the caller may run a shared runner for agent runs: the instance's administrator, or a runner
+/// whose own credential they let take such runs (`AuthUser::require_agent_runs`).
+fn runs_shared(user: &AuthUser) -> bool {
+    user.is_operator() || user.runner.as_ref().is_some_and(|runner| runner.agent_runs)
+}
+
+/// The name of the caller's runner with this id; none when it has not announced itself. A runner's id is
+/// its organization's: another organization's runner of the same id is another runner.
 fn own_runner(tx: &Tx, user: &AuthUser, runner: &str) -> ApiResult<Option<String>> {
-    let owner: Option<(Id, String)> =
+    runner_credentials::check_runner_id(tx, user, runner)?;
+    let owner: Option<(Option<Id>, String)> =
         query_one(tx, "SELECT user_id, name FROM agent_runner WHERE id = ?1 AND org_id = ?2", (runner, user.org), |row| Ok((row.get(0)?, row.get(1)?)))?;
 
     match owner {
-        Some((owner, _)) if owner != user.id => Err(ApiError::conflict("That runner id belongs to somebody else's runner")),
+        Some((owner, _)) if owner != user.person() => Err(ApiError::conflict("That runner id belongs to somebody else's runner")),
         other => Ok(other.map(|(_, name)| name)),
     }
 }
@@ -1064,10 +1257,13 @@ fn own_runner(tx: &Tx, user: &AuthUser, runner: &str) -> ApiResult<Option<String
 /// offered to its requester's own runners, or to anyone who can see the project when it is
 /// shared. Transactions are serialised, so two runners never get the same run.
 pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> {
+    user.require_agent_runs()?;
     let runner = runner_id(&wanted.runner_id)?;
     let owner = own_runner(tx, user, runner)?;
 
-    if wanted.kinds.is_empty() {
+    // One with a credential of its own announces itself as shared first (`heartbeat`): it is given
+    // nothing as somebody's own runner.
+    if wanted.kinds.is_empty() || (user.runner.is_some() && owner.is_none()) {
         return Ok(None);
     }
 
@@ -1075,7 +1271,7 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
     // instance: it would be handed other people's keys.
     tx.execute(
         "UPDATE agent_runner SET last_seen_at = ?1, shared = shared AND ?4 WHERE id = ?2 AND org_id = ?3",
-        (&tx.now, runner, user.org, user.is_operator()),
+        (&tx.now, runner, user.org, runs_shared(user)),
     )?;
 
     let (pinned_only, shared, engines, interactive): (bool, bool, Option<String>, bool) = query_one(
@@ -1108,8 +1304,9 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         offered.to_string(),
         format!("r.kind IN ({})", placeholders(wanted.kinds.len())),
         // A run of somebody who has left the organization, or is switched off there, waits for
-        // nobody: no runner works on it in their name, and no shared one with their key.
-        "r.requested_by IN (SELECT m.user_id FROM org_member m WHERE m.org_id = p.org_id AND m.active = 1)".to_string(),
+        // nobody: no runner works on it in their name, and no shared one with their key. Nor on one
+        // of somebody the instance's administrator suspended, until they are restored.
+        "r.requested_by IN (SELECT m.user_id FROM org_member m JOIN user u ON u.id = m.user_id WHERE m.org_id = p.org_id AND m.active = 1 AND u.active = 1)".to_string(),
     ];
     params.push(SqlValue::Text(runner.to_string()));
 
@@ -1137,6 +1334,13 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         conditions.push(format!("r.engine NOT IN {SIGN_IN_ENGINES}"));
     }
 
+    if !interactive {
+        let (condition, projects) = without_a_repository(tx, user.org)?;
+
+        conditions.push(condition);
+        params.extend(projects);
+    }
+
     if let Some(projects) = wanted.projects.as_ref().filter(|projects| !projects.is_empty()) {
         conditions.push(format!("p.key COLLATE NOCASE IN ({})", placeholders(projects.len())));
         params.extend(projects.iter().map(|key| SqlValue::Text(key.trim().to_string())));
@@ -1152,8 +1356,12 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
     };
     let name = owner.unwrap_or_else(|| runner.to_string());
 
-    hold(tx, row.run.id, runner, &name, Some(user.id))?;
+    hold(tx, row.run.id, runner, &name, Some(user))?;
     name_the_model(tx, &row)?;
+
+    if !interactive {
+        name_a_repository(tx, row.run.id)?;
+    }
 
     Ok(Some(row.run.id))
 }
@@ -1210,6 +1418,9 @@ fn holder_of(connection: &Connection, id: Id) -> ApiResult<Option<Holder>> {
 }
 
 const NOT_LINKED: &str = "This run is on your own runner, which works on GitHub as you, but your GitHub account is not linked; link it in Settings → Profile, then start the run again";
+const KEY_KEPT: &str = "You signed in through your organization, and a shared runner does not get your own model key that way; sign in with a password, or use your own computer";
+const CHOOSE_A_REPOSITORY: &str =
+    "That runner works only in a repository the run names, and this project does not have exactly one connected: choose the repository";
 const NO_REPOSITORY: &str =
     "This run names no repository, and only the requester's own runner works without one; nothing can be given to this runner for git";
 
@@ -1240,11 +1451,16 @@ pub fn credentials(app: &App, id: Id) -> ApiResult<Option<Value>> {
 /// `modelKey: { provider, apiKey, baseUrl? }`, `baseUrl` where the run's engine reaches that
 /// provider when it is not the engine's default (`AgentEngine::base_url`). For Anthropic also
 /// `anthropicApiKey`, which runners from before TEAM-34 read. Another provider's key is never
-/// sent. Without the key, an error that says where to set it: the run cannot be worked on.
+/// sent. Without the key, an error that says where to set it: the run cannot be worked on; nor can a
+/// confined one whose requester's key is not this organization's alone (`refuse_shared_key`).
 fn model_key(app: &App, row: &RunRow) -> ApiResult<serde_json::Map<String, Value>> {
     let (engine, provider) = row.engine();
     let value = app
-        .read(|connection| personal_keys::reveal(app, connection, row.run.requested_by, provider.personal_key()))?
+        .read(|connection| {
+            refuse_shared_key(connection, row.confined, orgs::project_org(connection, row.project_id)?, row.run.requested_by)?;
+
+            personal_keys::reveal(app, connection, row.run.requested_by, provider.personal_key())
+        })?
         .ok_or_else(|| ApiError::conflict(no_model_key(provider)))?;
     let mut keys = serde_json::Map::new();
 
@@ -1264,7 +1480,7 @@ fn model_key(app: &App, row: &RunRow) -> ApiResult<serde_json::Map<String, Value
 }
 
 /// A fresh git token for the runner holding a run, for a run that outlasts the one it claimed
-/// with or a runner that restarted (`githubToken`, `githubTokenExpiresAt`, `gitBase`).
+/// with or a runner that restarted (`githubToken`, `githubTokenExpiresAt`, `gitBase`, `commitAuthor`).
 pub fn renewed_git_token(app: &App, id: Id) -> ApiResult<Value> {
     let (row, holder) = app.read(|connection| Ok((load(connection, id)?, holder_of(connection, id)?)))?;
     let Some(holder) = holder.filter(|holder| !holder.interactive) else {
@@ -1276,16 +1492,17 @@ pub fn renewed_git_token(app: &App, id: Id) -> ApiResult<Value> {
     git_access(app, &row, &holder).map(Value::Object)
 }
 
-/// `githubToken` for a run and `gitBase`, where its repository is cloned from. On the
+/// `githubToken` for a run, `gitBase`, where its repository is cloned from, and `commitAuthor`. On the
 /// requester's own runner that is not shared, their own GitHub token (`App::user_token`), so
-/// what the agent pushes is theirs; on any other runner a token that reaches only the run's
-/// repository (`App::repository_token`): the requester's token never reaches somebody else's
-/// machine. Either may expire (`githubTokenExpiresAt`) and is renewed through
+/// what the agent pushes is theirs; on any other runner, and for a confined run, a token that
+/// reaches only the run's repository (`App::repository_token`): the requester's token never reaches
+/// somebody else's machine, nor whoever signs people in to one organization, which their GitHub
+/// account is not limited to. Either may expire (`githubTokenExpiresAt`) and is renewed through
 /// `renewed_git_token`. There is no other key: without one of these the runner gets nothing,
 /// and the error says why.
 fn git_access(app: &App, row: &RunRow, holder: &Holder) -> ApiResult<serde_json::Map<String, Value>> {
     let mut keys = serde_json::Map::new();
-    let (token, expires_at) = if !holder.shared && holder.owner == Some(row.run.requested_by) {
+    let (token, expires_at) = if !holder.shared && holder.owner == Some(row.run.requested_by) && !row.confined {
         let token = app.user_token(row.run.requested_by)?.ok_or_else(|| ApiError::conflict(NOT_LINKED))?;
 
         (token.token, token.expires_at)
@@ -1315,7 +1532,22 @@ fn git_access(app: &App, row: &RunRow, holder: &Holder) -> ApiResult<serde_json:
         Err(error) => tracing::warn!("no git address for run {}: {}", row.run.id, error.message),
     }
 
+    keys.insert("commitAuthor".to_string(), app.read(|connection| commit_author(app, connection, row))?);
+
     Ok(keys)
+}
+
+/// Whose name the run's commits carry: the person who requested it. The address is the one of the
+/// code host account they linked, or else one of this server's that no mail reaches; never the address
+/// of their account here, which the history of a repository would show to everybody who reads it. A
+/// confined run's requester is not named by their GitHub account: it is not that organization's.
+fn commit_author(app: &App, connection: &Connection, row: &RunRow) -> ApiResult<Value> {
+    let person = row.run.requested_by;
+    let name: String = query_one(connection, "SELECT name FROM user WHERE id = ?1", [person], |row| row.get(0))?.unwrap_or_default();
+    let linked = if row.confined { None } else { app.commit_email(connection, person)? };
+    let email = linked.unwrap_or_else(|| format!("{person}@users.noreply.{}", host_of(&app.config.base_url)));
+
+    Ok(json!({ "name": name, "email": email }))
 }
 
 /// Ends a run its runner was just handed and can get nothing to work on with: left claimed it
@@ -1332,10 +1564,10 @@ pub fn refuse(tx: &Tx, id: Id, why: &str) -> ApiResult<()> {
 /// while it is for issue `issue_id` and not over (`Module::run_requester`): what is done for the
 /// run in their name, such as opening its pull request, is done with their own GitHub account.
 /// The same rule as `git_access`: whoever holds somebody else's run (a shared run, or one sent to
-/// their runner) never acts as its requester, and gets `None`.
-pub fn requester(connection: &Connection, caller: &AuthUser, id: Id, issue_id: Id) -> ApiResult<Option<Id>> {
+/// their runner) never acts as its requester, and gets `None`. Confined when the run or the caller is.
+pub fn requester(connection: &Connection, caller: &AuthUser, id: Id, issue_id: Id) -> ApiResult<Option<RunRequester>> {
     let held_for_caller =
-        query_one(connection, "SELECT requested_by, runner_user_id, issue_id, state, runner_id FROM agent_run WHERE id = ?1", [id], |row| {
+        query_one(connection, "SELECT requested_by, runner_user_id, issue_id, state, runner_id, confined FROM agent_run WHERE id = ?1", [id], |row| {
             let (requested_by, runner_user, issue, state, runner): (Id, Option<Id>, Option<Id>, String, Option<String>) =
                 (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?);
             let held = requested_by == caller.id
@@ -1344,17 +1576,28 @@ pub fn requester(connection: &Connection, caller: &AuthUser, id: Id, issue_id: I
                 && runner.as_deref().is_some_and(|runner| runner != SERVER_RUNNER)
                 && AgentRunState::parse(&state).is_some_and(|state| state != AgentRunState::Queued && !state.is_finished());
 
-            Ok(held.then_some(requested_by))
+            Ok(held.then_some(RunRequester { user_id: requested_by, confined: row.get::<_, bool>(5)? || caller.confined }))
         })?;
 
     Ok(held_for_caller.flatten())
 }
 
-/// Marks a queued run as taken by a runner.
-pub fn hold(tx: &Tx, id: Id, runner: &str, name: &str, user_id: Option<Id>) -> ApiResult<()> {
+/// Whether the runner that calls, with a credential of its own, holds run `id`, for issue `issue_id` and
+/// in `repo`, while the run is not over (`Module::holds_run`): what it does for the run it does as the App.
+pub fn holds_for_issue(connection: &Connection, caller: &AuthUser, id: Id, issue_id: Id, repo: &str) -> ApiResult<bool> {
+    let (row, _) = run_access(connection, caller, id)?;
+    let in_repo = row.run.repo.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(repo));
+
+    Ok(caller.runner.is_some() && row.issue_id == Some(issue_id) && in_repo && !row.run.state.is_finished())
+}
+
+/// Marks a queued run as taken by a runner of `user`, none for the server's. A run of their own is
+/// confined with them; a runner with a credential of its own is nobody's.
+pub fn hold(tx: &Tx, id: Id, runner: &str, name: &str, user: Option<&AuthUser>) -> ApiResult<()> {
+    let person = user.and_then(AuthUser::person);
     tx.execute(
-        "UPDATE agent_run SET state = 'claimed', runner_id = ?1, runner_name = ?2, runner_user_id = ?3, runner_seen_at = ?4 WHERE id = ?5",
-        (runner, name, user_id, &tx.now, id),
+        "UPDATE agent_run SET state = 'claimed', runner_id = ?1, runner_name = ?2, runner_user_id = ?3, runner_seen_at = ?4, confined = confined OR (?6 AND requested_by = ?3) WHERE id = ?5",
+        (runner, name, person, &tx.now, id, person.is_some() && user.is_some_and(|user| user.confined)),
     )?;
 
     // A runner asks no provider of the server's (`provider`), and its engine uses the provider the
@@ -1473,10 +1716,40 @@ fn requeue(tx: &Tx, id: Id, why: &str) -> ApiResult<()> {
     announce(tx, id)
 }
 
+/// Settles the runs of runners that are gone for good (`runner_credentials::GONE`, TEAM-230). One sent to
+/// such a runner by name ends with the reason, whether it waits for the runner or for a person's answer,
+/// which would reach nobody: whom to send it to instead is its requester's choice. One the runner took from
+/// the queue goes back there, unless it waits for a person: it does once it has the answer.
+fn settle_gone(tx: &Tx) -> ApiResult<usize> {
+    let left: Vec<(Id, Option<String>, bool)> = query_all(
+        tx,
+        &format!(
+            "SELECT r.id, CASE WHEN r.on_runner IS NOT NULL THEN coalesce(r.on_runner_name, n.name) END, r.cancel_requested
+             FROM agent_run r JOIN project p ON p.id = r.project_id JOIN agent_runner n ON n.org_id = p.org_id AND n.id = coalesce(r.on_runner, r.runner_id)
+             WHERE r.state NOT IN ('succeeded', 'failed', 'cancelled') AND {GONE}
+               AND (r.on_runner IS NOT NULL OR r.state IN ('claimed', 'running') OR r.cancel_requested) ORDER BY r.id"
+        ),
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+
+    for (id, sent_to, cancelled) in &left {
+        match sent_to {
+            Some(name) if !cancelled => {
+                refuse(tx, *id, &format!("The credential of the runner {name} was revoked, so it takes no more work: start the run again on another runner"))?
+            }
+            _ => requeue(tx, *id, "The credential of the runner was revoked; the run is queued again")?,
+        }
+    }
+
+    Ok(left.len())
+}
+
 /// Runs whose runner has not been heard from for ten minutes, neither on the run nor with a
-/// heartbeat, go back to the queue for another runner. `now` is a parameter so that tests
-/// need not wait.
+/// heartbeat, go back to the queue for another runner; so do, at once, those of a runner that will
+/// never be heard from ([`settle_gone`]). `now` is a parameter so that tests need not wait.
 pub fn requeue_stale(tx: &Tx, now: DateTime<Utc>) -> ApiResult<usize> {
+    let gone = settle_gone(tx)?;
     let cutoff = iso(now - Duration::minutes(STALE_AFTER_MINUTES));
     let stale: Vec<Id> = query_all(
         tx,
@@ -1492,7 +1765,7 @@ pub fn requeue_stale(tx: &Tx, now: DateTime<Utc>) -> ApiResult<usize> {
         requeue(tx, *id, "The runner stopped answering; the run is queued again")?;
     }
 
-    Ok(stale.len())
+    Ok(gone + stale.len())
 }
 
 /// Runs the server was carrying out when it stopped start over.
@@ -1507,13 +1780,25 @@ pub fn requeue_interrupted(tx: &Tx) -> ApiResult<usize> {
     Ok(interrupted.len())
 }
 
+/// A run the server was carrying out when its organization became one that can only be read
+/// (`org_deletion::is_frozen`) starts over once the organization works again.
+pub fn requeue_frozen(tx: &Tx, id: Id) -> ApiResult<()> {
+    requeue(tx, id, "The organization can only be read now; the run is queued again")
+}
+
+/// A run the server was carrying out when whoever asked for it was suspended
+/// (`services::accounts`) starts over once they are restored.
+pub fn requeue_suspended(tx: &Tx, id: Id) -> ApiResult<()> {
+    requeue(tx, id, "The account of whoever asked for this run is suspended; the run is queued again")
+}
+
 /// The caller's own runners, and other people's that are online (those can take shared runs):
-/// those working for the caller's organization.
+/// those working for the caller's organization, and none that is gone for good.
 pub fn runners(connection: &Connection, user: &AuthUser, now: DateTime<Utc>) -> ApiResult<Vec<AgentRunner>> {
     let online_since = iso(now - Duration::seconds(ONLINE_FOR_SECONDS));
     let all = query_all(
         connection,
-        "SELECT id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, engines FROM agent_runner WHERE org_id = ?1 ORDER BY last_seen_at DESC",
+        &format!("SELECT id, name, user_id, kinds, projects, version, last_seen_at, interactive, pinned_only, shared, engines FROM agent_runner n WHERE org_id = ?1 AND NOT {GONE} ORDER BY last_seen_at DESC"),
         [user.org],
         |row| {
             let kinds: String = row.get(3)?;
@@ -1537,7 +1822,7 @@ pub fn runners(connection: &Connection, user: &AuthUser, now: DateTime<Utc>) -> 
         },
     )?;
 
-    Ok(all.into_iter().filter(|runner| runner.user_id == user.id || runner.online).collect())
+    Ok(all.into_iter().filter(|runner| runner.user_id == Some(user.id) || runner.online).collect())
 }
 
 #[cfg(test)]

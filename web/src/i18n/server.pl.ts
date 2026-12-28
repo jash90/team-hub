@@ -30,10 +30,16 @@ export const exact: Record<string, string> = {
   'The most steps of a run': 'Najwięcej kroków na zlecenie',
   'The number of mails a second': 'Liczba maili na sekundę',
   'The number of invitations a day': 'Liczba zaproszeń na dzień',
+  'The limit of people': 'Limit osób',
+  'The limit of projects': 'Limit projektów',
+  'The default storage quota in bytes': 'Domyślny limit miejsca na pliki w bajtach',
   // ---- Organizations ----
   'This person is already in this organization': 'Ta osoba już jest w tej organizacji',
+  'Nobody in this organization has that address, and only its owners invite new people': 'Nikt w tej organizacji nie ma tego adresu, a nowe osoby zapraszają tylko jej właściciele',
   'This invitation is for another account': 'To zaproszenie jest dla innego konta',
   'Sign in with the invited account to accept this invitation': 'Zaloguj się na zaproszone konto, aby przyjąć to zaproszenie',
+  'Sign in with the invited account to accept this invitation; if you cannot, ask whoever runs the server for a link to set a password':
+    'Zaloguj się na zaproszone konto, aby przyjąć to zaproszenie; jeśli nie możesz, poproś osobę, która zarządza serwerem, o link do ustawienia hasła',
   'Only the person changes their own name': 'Imię i nazwisko zmienia tylko ta osoba',
   'Another organization on this instance uses this installation; it has to disconnect it first':
     'Tej instalacji używa inna organizacja na tej instancji; najpierw musi ją odłączyć',
@@ -43,6 +49,33 @@ export const exact: Record<string, string> = {
   'That is not a kind of entry of the audit log': 'Nie ma takiego rodzaju wpisu w dzienniku zmian',
   'This organization is to be deleted: until then its data can only be read, and only an owner can take the deletion back':
     'Ta organizacja ma zostać usunięta: do tego czasu jej dane można tylko przeglądać, a usunięcie może wycofać tylko właściciel',
+  'The administrator of this instance suspended this organization: its data can only be read':
+    'Administrator tej instancji zawiesił tę organizację: jej dane można tylko przeglądać',
+  'The first organization of this instance cannot be suspended': 'Pierwszej organizacji tej instancji nie można zawiesić',
+  'A suspension needs a reason of 1 to 500 characters': 'Zawieszenie wymaga podania powodu, od 1 do 500 znaków',
+  'The organization is suspended already': 'Ta organizacja jest już zawieszona',
+  'The organization is not suspended': 'Ta organizacja nie jest zawieszona',
+  'Organizations and accounts are looked up, suspended and restored in the browser, not with an API token':
+    'Organizacje i konta przegląda się, zawiesza i przywraca w przeglądarce, nie tokenem API',
+  'The administrator of this instance suspended this account': 'Administrator tej instancji zawiesił to konto',
+  'The administrator of this instance suspended the account of whoever started this': 'Administrator tej instancji zawiesił konto osoby, która to uruchomiła',
+  'The account of whoever started this has been deleted': 'Konto osoby, która to uruchomiła, zostało usunięte',
+  'You cannot suspend your own account': 'Nie możesz zawiesić własnego konta',
+  'An administrator of this instance is not suspended; take that role away first': 'Administratora tej instancji nie można zawiesić; najpierw odbierz mu tę rolę',
+  'The account is suspended already': 'To konto jest już zawieszone',
+  'The account is not suspended': 'To konto nie jest zawieszone',
+  'This account is suspended: an administrator restores it in Settings → Organizations first':
+    'To konto jest zawieszone: najpierw administrator musi je przywrócić w Ustawienia → Organizacje',
+  // a deleted account (TEAM-184); the first is what it is called where the server names it
+  'Deleted account': 'Usunięte konto',
+  'An account with this address was deleted while it was suspended': 'Konto z tym adresem zostało usunięte, gdy było zawieszone',
+  'The first organization of this instance is never deleted: make somebody else its owner first':
+    'Pierwszej organizacji tej instancji nigdy się nie usuwa: najpierw uczyń kogoś innego jej właścicielem',
+  'Other people are in this organization: make one of them its owner first, or delete the organization':
+    'W tej organizacji są inne osoby: najpierw uczyń którąś z nich właścicielem albo usuń organizację',
+  'This person can sign in: only they delete their account': 'Ta osoba może się zalogować: jej konto usuwa tylko ona sama',
+  'What goes with the account has changed since you looked; read it again': 'Od Twojego ostatniego spojrzenia zmieniło się to, co zniknie razem z kontem; przeczytaj to jeszcze raz',
+  'An account is deleted in the browser, signed in, not with an API token': 'Konto usuwa się w przeglądarce, po zalogowaniu, nie tokenem API',
   'The first organization of this instance cannot be deleted': 'Pierwszej organizacji tej instancji nie można usunąć',
   "Type the organization's name to delete it": 'Wpisz nazwę organizacji, aby ją usunąć',
   'The organization is to be deleted already': 'Ta organizacja już ma zostać usunięta',
@@ -52,6 +85,8 @@ export const exact: Record<string, string> = {
   'A Jira import of this organization is running; wait until it is done or cancel it': 'Trwa import z Jiry do tej organizacji; poczekaj, aż się skończy, albo go anuluj',
   'An archive of this organization is being made; wait until it is ready': 'Archiwum tej organizacji właśnie powstaje; poczekaj, aż będzie gotowe',
   'the organization is to be deleted': 'organizacja ma zostać usunięta',
+  'the organization is suspended': 'organizacja jest zawieszona',
+  'Everybody is asked to reload the page from the browser, not with an API token': 'O odświeżenie strony prosi się wszystkich w przeglądarce, nie tokenem API',
   'Only the administrator of this instance can do that': 'To może zrobić tylko administrator tej instancji',
   'Only an owner of the organization can change roles': 'Role może zmieniać tylko właściciel organizacji',
   'This is the last owner of the organization': 'To ostatni właściciel organizacji',
@@ -124,6 +159,9 @@ export const exact: Record<string, string> = {
   GitHub: 'GitHub',
   'Pull requests, branches and commits on issues; workflow rules driven by code; drift between status and code.':
     'Pull requesty, gałęzie i commity przy zadaniach; reguły workflow sterowane kodem; rozbieżności między statusem a kodem.',
+  GitLab: 'GitLab',
+  "Merge requests, branches and commits from GitLab, linked to issues and shown next to GitHub's.":
+    'Merge requesty, gałęzie i commity z GitLaba, połączone z zadaniami i pokazywane obok tych z GitHuba.',
   'Jira import': 'Import z Jiry',
   'Brings projects over from Jira with their issue keys, history, comments, sprints and versions.': 'Przenosi projekty z Jiry razem z kluczami zadań, historią, komentarzami, sprintami i wersjami.',
   Reports: 'Raporty',
@@ -132,6 +170,12 @@ export const exact: Record<string, string> = {
   Timeline: 'Oś czasu',
   "A project's epics as bars on a time axis, from start date to due date, with sprints and releases behind them.":
     'Epiki projektu jako paski na osi czasu, od daty rozpoczęcia do terminu, na tle sprintów i wydań.',
+  Automation: 'Automatyzacja',
+  'Rules that change an issue by themselves when it is created, moves, changes or gets a comment.':
+    'Reguły, które same zmieniają zadanie, gdy powstanie, zmieni status, zmieni się w nim jakieś pole albo ktoś je skomentuje.',
+  'Custom fields': 'Pola własne',
+  'Fields a project defines for its issues: text, numbers, dates and lists of options, also in searches.':
+    'Pola, które projekt definiuje dla swoich zadań: teksty, liczby, daty i listy opcji, także w wyszukiwaniu.',
   'Knowledge base': 'Baza wiedzy',
   'Spaces of Markdown pages with history and search, linked to the issues they describe.': 'Przestrzenie stron w Markdownie, z historią i wyszukiwaniem, powiązane z zadaniami, które opisują.',
 
@@ -147,6 +191,7 @@ export const exact: Record<string, string> = {
   Link: 'powiązanie',
   'Work log': 'wpis czasu pracy',
   Filter: 'filtr',
+  Rule: 'reguła',
   Status: 'status',
   status: 'status',
   'A status': 'status',
@@ -160,11 +205,16 @@ export const exact: Record<string, string> = {
   User: 'użytkownik',
   Invitation: 'zaproszenie',
   Organization: 'organizacja',
+  Account: 'konto',
   'Join request': 'prośba o dołączenie',
   Token: 'token',
   Version: 'wersja',
   version: 'wersja',
+  Field: 'pole',
+  'A field': 'pole',
+  'An option': 'opcja',
   Someone: 'Ktoś',
+  Domain: 'domena',
 
   // ---- access and accounts ----
   'Sign in to continue': 'Zaloguj się, aby kontynuować',
@@ -180,6 +230,10 @@ export const exact: Record<string, string> = {
   'Somebody else has connected this app already': 'Tę aplikację połączył już ktoś inny',
   'This is not the app that asked to be connected': 'To nie ta aplikacja prosiła o połączenie',
   'This person can sign in already': 'Ta osoba może się już zalogować',
+  'You signed in through your organization, and that lets you into it alone. To do this, sign in with a password; if you have none, “Forgot your password?” sets one':
+    'Zalogowano Cię przez Twoją organizację, a to daje dostęp tylko do niej. Żeby to zrobić, zaloguj się hasłem; jeśli go nie masz, ustawisz je przez „Nie pamiętasz hasła?”',
+  'You signed in through your organization, and a shared runner does not get your own model key that way; sign in with a password, or use your own computer':
+    'Zalogowano Cię przez Twoją organizację, a wtedy wspólny runner nie dostaje Twojego własnego klucza modelu; zaloguj się hasłem albo użyj własnego komputera',
   'No message can reach that address; type the one this person reads': 'Pod ten adres nic nie dojdzie; wpisz ten, który ta osoba czyta',
   'This invitation does not work any more; ask for a new one': 'To zaproszenie już nie działa; poproś o nowe',
   'Invitations are answered in the browser, signed in, not with an API token': 'Na zaproszenia odpowiada się w przeglądarce, po zalogowaniu, a nie tokenem API',
@@ -191,6 +245,38 @@ export const exact: Record<string, string> = {
     'Pod adres tej osoby nic nie dojdzie; może zmienić hasło sama',
   'The sender has to be an address, or a name with an address: TeamHub <hello@example.com>': 'Nadawcą musi być adres albo nazwa z adresem: TeamHub <hello@example.com>',
   'Sending e-mail is not set up; an administrator can do that in Settings → E-mail': 'Wysyłanie e-maili nie jest skonfigurowane; administrator może to zrobić w Ustawienia → E-mail',
+  // The administrator's message to accounts (TEAM-200): why it is refused.
+  'Choose the organization whose owners get the message': 'Wybierz organizację, której właściciele dostaną wiadomość',
+  'A message needs a subject of 1 to 200 characters in both languages': 'Wiadomość musi mieć temat w obu językach, od 1 do 200 znaków',
+  'A message needs a text of 1 to 50,000 characters in both languages': 'Wiadomość musi mieć treść w obu językach, od 1 do 50 000 znaków',
+  'A message needs a key of 1 to 100 characters': 'Wiadomość musi mieć klucz, od 1 do 100 znaków',
+  Message: 'wiadomość',
+  'Nobody would get this message': 'Nikt nie dostałby tej wiadomości',
+  'This message was sent already, with other words or to others; open the form again to send another one':
+    'Ta wiadomość została już wysłana, z inną treścią albo do kogo innego; żeby wysłać następną, otwórz formularz od nowa',
+  // Mail through an SMTP server (TEAM-182): what is not stored, and why mail stands still.
+  'The mail server has to be a name or an IP address alone, without a port or a path: smtp.example.com':
+    'Serwerem poczty musi być sama nazwa albo sam adres IP, bez portu i bez ścieżki: smtp.example.com',
+  "The mail server's port has to be a number from 1 to 65535": 'Port serwera poczty musi być liczbą od 1 do 65535',
+  'The user name and the password cannot have line breaks or other control characters':
+    'Nazwa użytkownika i hasło nie mogą zawierać znaków końca wiersza ani innych znaków sterujących',
+  'A password is never sent without encryption; choose STARTTLS or TLS, or leave the user name empty':
+    'Hasło nigdy nie jest wysyłane bez szyfrowania; wybierz STARTTLS albo TLS lub zostaw nazwę użytkownika pustą',
+  'Enter the user name the password is for': 'Podaj nazwę użytkownika, do której należy to hasło',
+  'Enter the password for this user name': 'Podaj hasło do tej nazwy użytkownika',
+  'The settings point to another mail server or user; enter the password for it':
+    'Ustawienia wskazują inny serwer poczty albo innego użytkownika; podaj hasło do niego',
+  'The mail server of this instance did not take the message; its administrator sees why in Settings → E-mail':
+    'Serwer poczty tej instancji nie przyjął wiadomości; jej administrator widzi powód w Ustawienia → E-mail',
+  'The sender is not written as an address an SMTP server takes': 'Nadawca nie jest zapisany jako adres, który przyjmie serwer SMTP',
+  'The recipient is not written as an address an SMTP server takes': 'Odbiorca nie jest zapisany jako adres, który przyjmie serwer SMTP',
+  'The mail server does not offer to encrypt the connection (STARTTLS), so nothing was sent to it':
+    'Serwer poczty nie oferuje szyfrowania połączenia (STARTTLS), więc nic do niego nie wysłano',
+  'The mail server offers no sign-in with a user name and a password': 'Serwer poczty nie oferuje logowania nazwą użytkownika i hasłem',
+  'The mail server did not answer in time': 'Serwer poczty nie odpowiedział na czas',
+  'The mail server closed the connection without an answer': 'Serwer poczty zamknął połączenie bez odpowiedzi',
+  'the name leads to no address': 'nazwa nie prowadzi do żadnego adresu',
+  'the name lookup took too long': 'wyszukanie nazwy trwało zbyt długo',
   'The language has to be pl or en': 'Język musi być pl albo en',
   'That is not a webhook signing secret: Resend shows one starting with whsec_': 'To nie jest sekret podpisu webhooka: Resend pokazuje taki, który zaczyna się od whsec_',
   'The event is not signed with the webhook secret set in Settings → E-mail': 'Zdarzenie nie jest podpisane sekretem webhooka ustawionym w Ustawienia → E-mail',
@@ -199,6 +285,7 @@ export const exact: Record<string, string> = {
   'Too many attempts; try again in a few minutes': 'Zbyt wiele prób; spróbuj ponownie za kilka minut',
   'Too many accounts were created from here; try again in an hour': 'Z tego adresu założono już zbyt wiele kont; spróbuj ponownie za godzinę',
   'This instance does not take new accounts; ask an administrator for an invitation': 'Ta instancja nie przyjmuje nowych kont; poproś administratora o zaproszenie',
+  'Accept the terms to create an account': 'Zaakceptuj regulamin, aby założyć konto',
   'Missing or stale CSRF token; reload the page': 'Brak tokenu CSRF albo token jest nieaktualny; odśwież stronę',
   'The setup token is not right': 'Token instalacyjny jest nieprawidłowy',
   'This instance is already set up': 'Ta instancja jest już skonfigurowana',
@@ -214,6 +301,8 @@ export const exact: Record<string, string> = {
   'You are not in any organization yet; found one or ask to join one': 'Nie należysz jeszcze do żadnej organizacji; załóż własną albo poproś o dołączenie do istniejącej',
   'Too many organizations were founded from here; try again tomorrow': 'Z tego adresu założono już zbyt wiele organizacji; spróbuj ponownie jutro',
   'Too many links were sent; try again in an hour': 'Wysłano już zbyt wiele linków; spróbuj ponownie za godzinę',
+  'This instance sends no e-mail; ask whoever runs the server for a link to set a new password':
+    'Ta instancja nie wysyła e-maili; poproś osobę, która zarządza serwerem, o link do ustawienia nowego hasła',
   'Too many invitations were sent; try again tomorrow': 'Wysłano już zbyt wiele zaproszeń; spróbuj ponownie jutro',
   'Confirm your e-mail address first: open the link mailed to it': 'Najpierw potwierdź adres e-mail: otwórz wysłany na niego link',
   'The e-mail address was changed too often; try again in an hour': 'Adres e-mail był zmieniany zbyt często; spróbuj ponownie za godzinę',
@@ -372,6 +461,21 @@ export const exact: Record<string, string> = {
   'A runner cannot put a run back in the queue': 'Runner nie może odesłać zlecenia z powrotem do kolejki',
   'A runner id is 1 to 100 characters without spaces': 'Identyfikator runnera to od 1 do 100 znaków bez spacji',
   "That runner id belongs to somebody else's runner": 'Ten identyfikator należy do runnera innej osoby',
+  // what a shared runner signs in with (TEAM-221): a credential is "token runnera", as in `pl.ts`
+  'Runner credential': 'Token runnera',
+  'Runner credentials are managed in the browser, signed in, not with an API token': 'Tokenami runnerów zarządza się w przeglądarce, po zalogowaniu, nie tokenem API',
+  "Only the administrator of this instance decides whether a runner's credential takes agent runs: people's own model keys reach that runner":
+    'Tylko administrator tej instancji decyduje, czy token runnera pozwala na zadania agentów: do takiego runnera trafiają klucze modelu poszczególnych osób',
+  "This runner's credential is for test jobs only; the administrator of this instance decides whether it takes agent runs":
+    'Token tego runnera pozwala tylko na zadania testów; o zadaniach agentów decyduje administrator tej instancji',
+  'This run is not one this runner carries out': 'Tego zlecenia nie wykonuje ten runner',
+  'This run is not one this runner carried out': 'Tego zlecenia nie wykonał ten runner',
+  'A runner that signs in with a credential of its own is a shared one': 'Runner, który loguje się własnym tokenem, jest runnerem wspólnym',
+  "A runner's credential only reads here": 'Tokenem runnera można tu tylko czytać',
+  'A runner sends the report of a job it holds: name the job with ?job=': 'Runner wysyła raport z zadania, które wykonuje: podaj to zadanie w ?job=',
+  "A runner opens a pull request only for a run it holds, in the run's repository: name the run with \"runId\"":
+    'Runner otwiera pull request tylko dla zlecenia, które wykonuje, w repozytorium tego zlecenia: podaj zlecenie w „runId”',
+  'Only a runner that signs in with a credential of its own asks this': 'Pyta o to tylko runner, który loguje się własnym tokenem',
   "No GitHub token can be given for this run: its runner is somebody's computer, which uses their own git sign-in":
     'Dla tego uruchomienia nie można wydać tokenu GitHuba: jego runner to czyjś komputer, który korzysta z własnego logowania do gita',
   'This run is on your own runner, which works on GitHub as you, but your GitHub account is not linked; link it in Settings → Profile, then start the run again':
@@ -387,6 +491,8 @@ export const exact: Record<string, string> = {
   'That runner has not connected to this server': 'Ten runner nie połączył się jeszcze z tym serwerem',
   "That runner is somebody's computer; only its owner sends work to it by name": 'Ten runner to czyjś komputer; pracę może do niego wysłać tylko właściciel',
   'That runner does not take runs of this kind': 'Ten runner nie przyjmuje zadań tego rodzaju',
+  'That runner works only in a repository the run names, and this project does not have exactly one connected: choose the repository':
+    'Ten runner pracuje tylko w repozytorium podanym w zadaniu, a do tego projektu nie jest podłączone dokładnie jedno: wybierz repozytorium',
   'That runner does not work for this project': 'Ten runner nie pracuje dla tego projektu',
   "That runner is from an older desktop app or runner: it cannot find a branch's suites. Update it, or leave the job to any runner that fits":
     'Ten runner to starsza aplikacja desktopowa albo runner: nie umie znaleźć zestawów testów na gałęzi. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
@@ -426,8 +532,13 @@ export const exact: Record<string, string> = {
   'Reading the issue': 'Czytam zadanie',
   Cancelled: 'Anulowano',
   'Asked to stop': 'Poproszono o zatrzymanie',
+  'The credential of the runner was revoked; the run is queued again': 'Token runnera unieważniono; zlecenie wróciło do kolejki',
+  'The credential of that runner was revoked, so it takes no more work: choose another runner':
+    'Token tego runnera unieważniono, więc nie bierze on już pracy: wybierz innego runnera',
   'The runner stopped answering; the run is queued again': 'Runner przestał odpowiadać; zlecenie wróciło do kolejki',
   'The server restarted; the run is queued again': 'Serwer został uruchomiony ponownie; zlecenie wróciło do kolejki',
+  'The organization can only be read now; the run is queued again': 'Dane organizacji można teraz tylko przeglądać; zlecenie wróciło do kolejki',
+  'The account of whoever asked for this run is suspended; the run is queued again': 'Konto osoby, która zleciła tę pracę, jest zawieszone; zlecenie wróciło do kolejki',
   'a comment': 'komentarz',
   'a change of status': 'zmiana statusu',
   "changes to the issue's fields": 'zmiany w polach zadania',
@@ -544,6 +655,10 @@ export const exact: Record<string, string> = {
     'Ten projekt jest właśnie importowany z Jiry; poczekaj na koniec importu albo go anuluj',
   'Whoever switched on sending changes to Jira no longer owns the organization; switch it on again':
     'Osoba, która włączyła wysyłanie zmian do Jiry, nie jest już właścicielem organizacji; włącz je ponownie',
+  'The account of whoever switched on sending changes to Jira is suspended; it goes on once the account is restored, or another owner switches it on again':
+    'Konto osoby, która włączyła wysyłanie zmian do Jiry, jest zawieszone; wysyłanie ruszy dalej, gdy konto zostanie przywrócone albo inny właściciel włączy je ponownie',
+  'The account of the owner this project is read from Jira for is suspended; it is read again once the account is restored, or another owner imports it':
+    'Konto właściciela, w którego imieniu ten projekt jest odczytywany z Jiry, jest zawieszone; projekt będzie znów odczytywany, gdy konto zostanie przywrócone albo zaimportuje go inny właściciel',
   'Nobody who imported this project from Jira or connected the organization to Atlassian owns it any more; import it again':
     'Nikt, kto zaimportował ten projekt z Jiry albo połączył organizację z Atlassianem, nie jest już jej właścicielem; zaimportuj go ponownie',
   'This project came from a file, so it is not read from Jira': 'Ten projekt pochodzi z pliku, więc nie jest odczytywany z Jiry',
@@ -628,6 +743,43 @@ export const exact: Record<string, string> = {
   'The signature does not match': 'Podpis się nie zgadza',
   'The payload is not JSON': 'Treść nie jest poprawnym JSON-em',
 
+  // ---- GitLab ----
+  'That does not look like a GitLab address, e.g. https://gitlab.com': 'To nie wygląda na adres GitLaba, np. https://gitlab.com',
+  'The GitLab address must start with https://': 'Adres GitLaba musi zaczynać się od https://',
+  'There is no GitLab at this address': 'Pod tym adresem nie ma GitLaba',
+  'Enter an access token from GitLab': 'Wpisz token dostępu z GitLaba',
+  'The token needs the scope read_api (or api) to read merge requests': 'Token musi mieć zakres read_api (albo api), aby odczytywać merge requesty',
+  'GitLab is not connected; an owner of the organization connects it in Settings → GitLab':
+    'GitLab nie jest połączony; łączy go właściciel organizacji w Ustawienia → GitLab',
+  'Projects of the GitLab at the current address are connected; disconnect them before you change the address':
+    'Podłączone są projekty z GitLaba pod obecnym adresem; odłącz je, zanim zmienisz adres',
+  'GitLab was connected anew meanwhile; try again': 'W tym czasie połączono GitLaba na nowo; spróbuj ponownie',
+  'The GitHub module shows merge requests too, and it is switched off in this project; switch it on first':
+    'Merge requesty pokazuje moduł GitHub, a jest w tym projekcie wyłączony; najpierw go włącz',
+  'GitLab rejected the token: it is wrong, expired or revoked': 'GitLab odrzucił token: jest błędny, wygasł albo został unieważniony',
+  'GitLab does not let the token read this; it needs the scope read_api and at least the role Reporter in the project':
+    'GitLab nie pozwala tokenowi tego odczytać; potrzebny jest zakres read_api i co najmniej rola Reporter w projekcie',
+  "GitLab does not have this project, or does not show it to the token's account": 'GitLab nie ma tego projektu albo nie pokazuje go kontu, do którego należy token',
+  'GitLab sent the request on to another address, and team-hub does not follow it with the token; check the GitLab address':
+    'GitLab przekierował żądanie pod inny adres, a team-hub nie idzie tam z tokenem; sprawdź adres GitLaba',
+  "GitLab's list goes on at another address, and team-hub does not follow it with the token; check the GitLab address":
+    'Dalszy ciąg listy z GitLaba jest pod innym adresem, a team-hub nie idzie tam z tokenem; sprawdź adres GitLaba',
+  'GitLab sent an answer team-hub cannot read; check the GitLab address': 'GitLab przysłał odpowiedź, której team-hub nie potrafi odczytać; sprawdź adres GitLaba',
+  'GitLab sent more than team-hub reads at once; check the GitLab address':
+    'GitLab przysłał więcej, niż team-hub odczytuje za jednym razem; sprawdź adres GitLaba',
+  'GitLab answers too slowly, so nothing was read; team-hub tries again later':
+    'GitLab odpowiada zbyt wolno, więc nic nie odczytano; team-hub spróbuje ponownie później',
+  'GitLab does not let the token add a webhook; it needs the scope api and at least the role Maintainer in the project':
+    'GitLab nie pozwala tokenowi dodać webhooka; potrzebny jest zakres api i co najmniej rola Maintainer w projekcie',
+  "GitLab does not take the webhook; if it and this instance are in one network, GitLab's administrator allows that in Admin → Settings → Network → Outbound requests":
+    'GitLab nie przyjmuje webhooka; jeśli działa w tej samej sieci co ta instancja, pozwala na to jego administrator w Admin → Settings → Network → Outbound requests',
+  'GitLab tried its webhook and nothing arrived here; check that GitLab can reach the address of this instance':
+    'GitLab wypróbował webhook, ale nic tu nie dotarło; sprawdź, czy GitLab może połączyć się z adresem tej instancji',
+  'GitLab is being read for somebody right now; try again in a moment': 'Ktoś właśnie odczytuje dane z GitLaba; spróbuj za chwilę',
+  'GitLab is asked too often now and wants team-hub to wait; try again later': 'GitLab dostaje teraz za dużo zapytań i każe team-hubowi czekać; spróbuj później',
+  'GitLab was switched off or disconnected meanwhile, so nothing was read': 'W tym czasie GitLab wyłączono albo odłączono, więc nic nie odczytano',
+  'This repository is being read right now; try again in a moment': 'To repozytorium jest właśnie odczytywane; spróbuj za chwilę',
+
   // ---- Atlassian Cloud: the instance's OAuth app and an organization's connection ----
   "That is not a client id: copy it from the app's settings in Atlassian's developer console":
     'To nie jest identyfikator klienta: skopiuj go z ustawień aplikacji w konsoli deweloperskiej Atlassiana',
@@ -659,11 +811,62 @@ export const exact: Record<string, string> = {
     'Połączenie z Atlassianem przestało działać; właściciel organizacji musi połączyć je ponownie',
   'Atlassian did not renew the access; try again later': 'Atlassian nie odnowił dostępu; spróbuj ponownie później',
   'Sign in to TeamHub, then connect to Atlassian again': 'Zaloguj się do TeamHub, a potem połącz z Atlassianem ponownie',
+
+  // ---- Single sign-on: an organization's identity provider and its domains ----
+  'Single sign-on is set up in the browser by an owner who signed in with a password':
+    'Logowanie jednokrotne konfiguruje w przeglądarce właściciel, który zalogował się hasłem',
+  'Enter the issuer as the identity provider gives it: an address that starts with https://, without a query':
+    'Podaj wystawcę (issuer) tak, jak podaje go dostawca tożsamości: adres zaczynający się od https://, bez parametrów po znaku zapytania',
+  'This Microsoft address lets in accounts of any company, or personal ones; enter the issuer of your own tenant, with its ID':
+    'Ten adres Microsoftu wpuszcza konta dowolnej firmy albo konta osobiste; podaj wystawcę własnej dzierżawy, z jej identyfikatorem',
+  'Enter the client ID the identity provider gave the application': 'Podaj identyfikator klienta, który dostawca tożsamości nadał aplikacji',
+  'That is not a client secret: copy it from the identity provider': 'To nie jest tajny klucz klienta: skopiuj go od dostawcy tożsamości',
+  'Enter the client secret as well: a stored one is not sent to another issuer':
+    'Podaj też tajny klucz klienta: zapisany klucz nie jest wysyłany do innego wystawcy',
+  'Enter the identity provider first': 'Najpierw podaj dostawcę tożsamości',
+  'The identity provider was changed meanwhile; try again': 'W tym czasie zmieniono dostawcę tożsamości; spróbuj ponownie',
+  'The identity provider cannot be reached or does not answer in time; check the issuer, or try again later':
+    'Dostawca tożsamości jest nieosiągalny albo nie odpowiada na czas; sprawdź wystawcę albo spróbuj ponownie później',
+  'There is no OpenID Connect provider at this issuer: its settings (/.well-known/openid-configuration) cannot be read there':
+    'Pod adresem tego wystawcy nie ma dostawcy OpenID Connect: nie da się tam odczytać jego ustawień (/.well-known/openid-configuration)',
+  'The identity provider goes by another issuer than the one entered; enter it exactly as the provider gives it, with or without a slash at the end':
+    'Dostawca tożsamości przedstawia się jako inny wystawca niż podany; wpisz go dokładnie tak, jak podaje go dostawca, z ukośnikiem na końcu albo bez',
+  'The identity provider signs its ID tokens in a way TeamHub does not accept; choose RS256 or ES256 there':
+    'Dostawca tożsamości podpisuje tokeny ID w sposób, którego TeamHub nie przyjmuje; wybierz tam RS256 albo ES256',
+  'The identity provider did not let you in: the sign-in was cancelled, or your account there may not use this application':
+    'Dostawca tożsamości nie wpuścił Cię: logowanie anulowano albo Twoje konto nie ma tam dostępu do tej aplikacji',
+  "The identity provider refused the request; check that the application there is a web application with the authorization code flow, and that TeamHub's redirect address is entered there":
+    'Dostawca tożsamości odrzucił żądanie; sprawdź, czy aplikacja jest tam aplikacją internetową z przepływem kodu autoryzacji (authorization code flow) i czy podano tam adres powrotny TeamHub',
+  'The identity provider does not accept the client ID or the client secret; check both, and whether the secret has expired':
+    'Dostawca tożsamości nie przyjmuje identyfikatora klienta albo tajnego klucza klienta; sprawdź jedno i drugie oraz to, czy klucz nie wygasł',
+  'The identity provider let you in, but gave no ID token for it; check the redirect address entered there, then try again':
+    'Dostawca tożsamości wpuścił Cię, ale nie wydał tokenu ID; sprawdź podany tam adres powrotny i spróbuj ponownie',
+  'The ID token is signed with a key the identity provider does not publish; try again in a minute':
+    'Token ID jest podpisany kluczem, którego dostawca tożsamości nie publikuje; spróbuj ponownie za minutę',
+  "The time in the ID token does not match this server's clock; one of the two clocks is wrong":
+    'Czas w tokenie ID nie zgadza się z zegarem tego serwera; jeden z tych dwóch zegarów jest źle ustawiony',
+  'The ID token was not issued by this provider for this application and this sign-in, so TeamHub does not accept it':
+    'Tego tokenu ID nie wydał ten dostawca dla tej aplikacji i tego logowania, więc TeamHub go nie przyjmuje',
+  'The identity provider gives no email address; add the email claim to the ID token there':
+    'Dostawca tożsamości nie podaje adresu e-mail; dodaj tam pole email do tokenu ID',
+  'The identity provider says that your email address is not verified; verify it there':
+    'Według dostawcy tożsamości Twój adres e-mail nie jest zweryfikowany; zweryfikuj go tam',
+  'Your Google account is not in a Google Workspace of a domain this organization has proven; prove the domain first':
+    'Twoje konto Google nie należy do Google Workspace w domenie potwierdzonej przez tę organizację; najpierw potwierdź domenę',
+  'Enter a domain, such as example.com': 'Podaj domenę, na przykład example.com',
+  'An organization enters at most 20 domains': 'Organizacja może podać najwyżej 20 domen',
+  'The TXT record is not there yet; DNS can take a while to show a new one, so try again later':
+    'Rekordu TXT jeszcze nie widać; zanim nowy rekord pojawi się w DNS, może minąć trochę czasu, więc spróbuj ponownie później',
+  'Another organization on this server has proven this domain; it has to remove it first':
+    'Tę domenę potwierdziła już inna organizacja na tym serwerze; najpierw musi ją usunąć',
+  'The DNS resolver of this server does not answer; try again later': 'Serwer DNS, z którego korzysta ten serwer, nie odpowiada; spróbuj ponownie później',
+
   // ---- GitHub: the instance's GitHub App ----
   Installation: 'instalacja',
   'Sign in to TeamHub as an administrator, then try again': 'Zaloguj się do TeamHub jako administrator i spróbuj ponownie',
   'A GitHub organization name has only letters, digits and dashes': 'Nazwa organizacji GitHub składa się tylko z liter, cyfr i myślników',
   'A GitHub App is already registered; remove it before registering another': 'Aplikacja GitHub jest już zarejestrowana; usuń ją, zanim zarejestrujesz kolejną',
+  'The GitHub App is registered in the browser, signed in, not with an API token': 'Aplikację GitHub rejestruje się w przeglądarce, po zalogowaniu, a nie tokenem API',
   'GitHub did not send the app back': 'GitHub nie odesłał aplikacji',
   'This registration did not start here, or took over an hour; start it again': 'Ta rejestracja nie zaczęła się tutaj albo trwała ponad godzinę; zacznij ją od nowa',
   "GitHub did not send the app's id": 'GitHub nie przesłał identyfikatora aplikacji',
@@ -723,6 +926,13 @@ export const exact: Record<string, string> = {
   running: 'trwają',
   'issue gone': 'zadanie już nie istnieje',
 
+  // ---- custom fields ----
+  'Only a field of the type select has options': 'Opcje ma tylko pole typu lista',
+  'That option does not belong to this field': 'Ta opcja nie należy do tego pola',
+  'Only an archived field can be deleted': 'Usunąć można tylko pole zarchiwizowane',
+  'The fields of the project have changed since you looked; load the page again': 'Pola projektu zmieniły się w międzyczasie; wczytaj stronę ponownie',
+  'The fields of an issue are sent as an object: a value for each key': 'Pola zadania wysyła się jako obiekt: wartość dla każdego klucza',
+
   // ---- tests (e2e), reports, timeline ----
   Test: 'test',
   '"key" is required': 'Pole "key" jest wymagane',
@@ -745,14 +955,15 @@ export const exact: Record<string, string> = {
   Job: 'uruchomienie testów',
   Result: 'wynik testu',
   Artifact: 'plik przebiegu',
-  'This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub':
-    'Ten projekt nie ma repozytorium do testowania: administrator projektu ustawia je w Ustawienia projektu → Testy albo podłącza w Ustawienia projektu → GitHub',
+  'This project has no repository to test: a project administrator sets it in Project settings → Tests, or connects one in Project settings → Code':
+    'Ten projekt nie ma repozytorium do testowania: administrator projektu ustawia je w Ustawienia projektu → Testy albo podłącza w Ustawienia projektu → Kod',
   'The filter must be one line: test files, or a --grep pattern': 'Filtr musi mieścić się w jednym wierszu: pliki testów albo wzorzec --grep',
   'Only the runner that claimed this job can write to it': 'Do tego uruchomienia może pisać tylko runner, który je podjął',
   '"runnerId" is required: a name that stays the same for this runner': 'Pole "runnerId" jest wymagane: nazwa, która dla tego runnera się nie zmienia',
   "A runner sets a job's state to running or failed; finish ends it": 'Runner ustawia stan uruchomienia na running albo failed; kończy je finish',
   'That job belongs to another project': 'To uruchomienie należy do innego projektu',
   'Only a runner of an owner of the organization, with nobody at it, can be shared': 'Wspólny może być tylko runner właściciela organizacji, przy którym nikt nie siedzi',
+  'the credential of its runner was revoked: start it again on another runner': 'token jego runnera unieważniono: uruchom je ponownie na innym runnerze',
   'the runner stopped answering': 'runner przestał odpowiadać',
   'the runner finished without sending a report': 'runner zakończył pracę, nie przysyłając raportu',
   'the runner finished without sending the tests it found': 'runner zakończył pracę, nie przysyłając znalezionych testów',
@@ -908,8 +1119,8 @@ export const exact: Record<string, string> = {
     'Ten runner pochodzi ze starszej aplikacji desktopowej albo starszego runnera: nie przetestuje tego projektu bez zestawu e2e w repozytorium. Zaktualizuj go albo zostaw zadanie dowolnemu pasującemu runnerowi',
   "team-hub's own suite goes into the folder its job was handed, and the runner named another":
     'Własny zestaw team-hub trafia do folderu wskazanego w zadaniu, a runner podał inny',
-  "Tests made from an exploration go to the project's repository as a pull request, and this project has none: a project administrator sets it in Project settings → Tests, or connects one in Project settings → GitHub":
-    'Testy z eksploracji trafiają do repozytorium projektu jako pull request, a ten projekt go nie ma: administrator projektu ustawia je w Ustawienia projektu → Testy albo podłącza w Ustawienia projektu → GitHub',
+  "Tests made from an exploration go to the project's repository as a pull request, and this project has none: a project administrator sets it in Project settings → Tests, or connects one in Project settings → Code":
+    'Testy z eksploracji trafiają do repozytorium projektu jako pull request, a ten projekt go nie ma: administrator projektu ustawia je w Ustawienia projektu → Testy albo podłącza w Ustawienia projektu → Kod',
   'This job was made from an exploration that has since been deleted': 'To zadanie powstało z eksploracji, która została już usunięta',
   'Only a job that verifies tests made from an exploration sends their report here': 'Tutaj raport wysyła tylko zadanie, które sprawdza testy z eksploracji',
   'The suite of the tests is a folder of the repository that is not hidden': 'Zestaw testów to folder repozytorium, który nie jest ukryty',
@@ -967,6 +1178,11 @@ export const exact: Record<string, string> = {
   'The address of the app': 'adres aplikacji',
   'The address of the app starts with http:// or https://, for example https://staging.example.com':
     'Adres aplikacji zaczyna się od http:// albo https://, na przykład https://staging.example.com',
+  'The address of the app ends with its path: leave out what starts with ? or #': 'Adres aplikacji kończy się na ścieżce: pomiń część od znaku ? albo #',
+  'A test runner opens http:// only on its own computer (http://localhost): enter the address of the app that starts with https://':
+    'Runner testów otwiera http:// tylko na własnym komputerze (http://localhost): podaj adres aplikacji, który zaczyna się od https://',
+  "A test runner cannot open the address of this project's app: it has to start with https://, or be one of the runner's own computer (http://localhost), without ? or #. A project administrator changes it in Project settings → Tests (App to explore)":
+    'Runner testów nie otworzy adresu aplikacji tego projektu: adres musi zaczynać się od https:// albo wskazywać komputer runnera (http://localhost), bez ? i #. Administrator projektu zmienia go w Ustawieniach projektu → Testy (Aplikacja do eksplorowania)',
   "The address of the app cannot hold a user name or password: keep those in the project's secrets":
     'Adres aplikacji nie może zawierać nazwy użytkownika ani hasła: trzymaj je w sekretach projektu',
   'the runner could not run the suite': 'runnerowi nie udało się uruchomić testów',
@@ -1076,6 +1292,18 @@ export const exact: Record<string, string> = {
   'The exploration found nothing to report': 'Eksploracja nie znalazła niczego do zgłoszenia',
   "The scenario's run was cancelled": 'Uruchomienie scenariusza zostało anulowane',
   "The scenario's run failed": 'Uruchomienie scenariusza nie powiodło się',
+
+  // ---- automation rules ----
+  'The rule needs a name': 'Reguła musi mieć nazwę',
+  'The rule needs a trigger': 'Wybierz, co uruchamia regułę',
+  'The rule needs at least one action': 'Reguła musi mieć co najmniej jedną akcję',
+  'Choose at least one field for the rule to wait for': 'Wybierz co najmniej jedno pole, na którego zmianę czeka reguła',
+  'A rule can set each thing only once': 'Reguła może ustawić każdą rzecz tylko raz',
+  'Name at least one label': 'Podaj co najmniej jedną etykietę',
+  'The server could not finish this run': 'Serwer nie mógł dokończyć tego uruchomienia',
+  'It failed five times in a row': 'Nie udała się pięć razy z rzędu',
+  'Whoever last saved this rule can no longer change issues in this project; save it again to run it with your access':
+    'Osoba, która ostatnio zapisała tę regułę, nie może już zmieniać zadań w tym projekcie; zapisz ją ponownie, aby działała z Twoimi uprawnieniami',
 };
 
 export const patterns: Record<string, string> = {
@@ -1089,6 +1317,10 @@ export const patterns: Record<string, string> = {
     'Pliki tej organizacji wyczerpały jej limit miejsca ({quota}, zajęte: {used}). Usuń pliki, których już nie potrzebuje, albo poproś operatora instancji o więcej miejsca',
   // ---- limits set by the instance's administrator ----
   '{what} is a whole number from {min} to {max}': '{t:what}: liczba całkowita od {min} do {max}',
+  'This organization has reached its limit of people ({limit}), set by the administrator of this instance. Its owner can deactivate somebody who has left, or ask the administrator to raise the limit':
+    'Ta organizacja osiągnęła limit osób ({limit}), ustawiony przez administratora tej instancji. Jej właściciel może dezaktywować osobę, która odeszła, albo poprosić administratora o większy limit',
+  'This organization has reached its limit of projects ({limit}), archived ones included, set by the administrator of this instance. Its owner can delete a project it no longer needs, or ask the administrator to raise the limit':
+    'Ta organizacja osiągnęła limit projektów ({limit}), licząc też zarchiwizowane, ustawiony przez administratora tej instancji. Jej właściciel może usunąć projekt, którego już nie potrzebuje, albo poprosić administratora o większy limit',
   '{id} is not a provider the server can ask': '{id} nie jest dostawcą, o którego serwer może pytać',
   '{model} is not one of the models of {provider}': '{model} nie jest jednym z modeli dostawcy {provider}',
   'The administrator of this instance does not allow {provider} in this organization': 'Administrator tej instancji nie zezwala w tej organizacji na dostawcę {provider}',
@@ -1111,7 +1343,7 @@ export const patterns: Record<string, string> = {
   'This run is for the {engine} engine with {provider}; an MCP client takes only runs for Claude Code with Anthropic':
     'Ten run jest dla silnika {engine} z dostawcą {provider}; klient MCP bierze tylko runy dla Claude Code z Anthropic',
   // ---- requests to join an organization ----
-  '{name} asks to join the organization': '{name} prosi o dołączenie do organizacji',
+  '{name} asks to join the organization': '{t:name} prosi o dołączenie do organizacji',
   'Your request to join {organization} was accepted': 'Twoja prośba o dołączenie do organizacji „{organization}” została przyjęta',
   'Your request to join {organization} was declined': 'Twoja prośba o dołączenie do organizacji „{organization}” została odrzucona',
   'No mail is sent about "{kind}"': 'Nie wysyłamy maili o „{kind}”',
@@ -1167,9 +1399,17 @@ export const patterns: Record<string, string> = {
   'the agent asks: {question}': 'agent pyta: {question}',
   'the agent proposes {what}': 'propozycja agenta: {t:what}',
 
+  // ---- automation rules ----
+  'A project has at most {max} rules': 'Projekt może mieć najwyżej {max} reguł',
+  'The condition cannot be understood at character {position}: {problem}': 'Warunek jest niezrozumiały od znaku {position}: {t:problem}',
+  'The automation rule "{name}" was switched off: {reason}': 'Reguła automatyzacji „{name}” została wyłączona: {t:reason}',
+
   // ---- issues, projects, sprints ----
   'Enable the "{module}" module first': 'Najpierw włącz moduł „{module}”',
   'The "{module}" module depends on this one': 'Od tego modułu zależy moduł „{module}”',
+  'There is no module "{module}"': 'Nie ma modułu „{module}”',
+  'The "{module}" module is switched off in this project': 'Moduł „{module}” jest wyłączony w tym projekcie',
+  'The "{module}" module has nothing to set on an issue': 'Moduł „{module}” nie ma nic do ustawienia w zadaniu',
   '"{text}" is not a date (expected YYYY-MM-DD)': '„{text}” nie jest datą (oczekiwany format: RRRR-MM-DD)',
   'The summary is longer than {max} characters': 'Tytuł ma więcej niż {max} znaków',
   '{key} does not exist': 'Zadanie {key} nie istnieje',
@@ -1177,6 +1417,26 @@ export const patterns: Record<string, string> = {
   'The workflow does not allow moving from "{from}" to "{to}"': 'Workflow nie pozwala na przejście z „{from}” do „{to}”',
   'The key {projectKey} is already taken': 'Klucz {projectKey} jest już zajęty',
   '"{name}" is still running; complete it first': 'Sprint „{name}” jeszcze trwa; najpierw go zakończ',
+
+  // ---- custom fields ----
+  'There is already a field called "{name}"': 'Istnieje już pole o nazwie „{name}”',
+  'There is already a field with the key "{given}"': 'Istnieje już pole o kluczu „{given}”',
+  'A key has lower-case letters and digits, with single dashes between them, up to {max} characters':
+    'Klucz składa się z małych liter i cyfr rozdzielonych pojedynczymi myślnikami i ma najwyżej {max} znaków',
+  'A project has at most {max} fields': 'Projekt może mieć najwyżej tyle pól: {max}',
+  'A field has at most {max} options': 'Pole może mieć najwyżej tyle opcji: {max}',
+  'The option "{name}" is there twice': 'Opcja „{name}” się powtarza',
+  'Issues have the option "{name}", so it can only be archived': 'Opcja „{name}” jest ustawiona w zadaniach, więc można ją tylko zarchiwizować',
+  'The project has no field with the key "{field}"': 'Projekt nie ma pola o kluczu „{field}”',
+  'The field "{name}" is archived': 'Pole „{name}” jest zarchiwizowane',
+  'The option "{option}" of "{name}" is archived': 'Opcja „{option}” pola „{name}” jest zarchiwizowana',
+  '"{name}" has no option "{text}"': 'Pole „{name}” nie ma opcji „{text}”',
+  '"{name}" takes a text': 'Pole „{name}” przyjmuje tekst',
+  '"{name}" takes a number': 'Pole „{name}” przyjmuje liczbę',
+  '"{name}" takes a date (YYYY-MM-DD)': 'Pole „{name}” przyjmuje datę (RRRR-MM-DD)',
+  '"{name}" takes the name of an option': 'Pole „{name}” przyjmuje nazwę opcji',
+  '"{field}" is compared with a number': 'Pole „{field}” porównuje się z liczbą',
+  'There is no option called "{text}"': 'Nie ma opcji o nazwie „{text}”',
 
   // ---- the query language ----
   'Expected an operator after "{field}"': 'Po „{field}” oczekiwano operatora',
@@ -1218,6 +1478,9 @@ export const patterns: Record<string, string> = {
   // ---- AI agents: what a run reports ----
   'Taken by {name}': 'Podjęte przez: {t:name}',
   'Sent to {name}': 'Wysłane do: {name}',
+  'The credential of the runner {name} was revoked, so it takes no more work: start the run again on another runner':
+    'Token runnera {name} unieważniono, więc nie bierze on już pracy: uruchom zlecenie ponownie na innym runnerze',
+  "Works in {repo}, the project's only repository": 'Pracuje w {repo}, jedynym repozytorium projektu',
   'Asking {model}': 'Pytam model {model}',
   'Asking {model} again (step {step})': 'Pytam model {model} ponownie (krok {step})',
   "{provider} has no key any more, so the organization's default model is used": 'Dostawca {provider} nie ma już klucza, więc używam domyślnego modelu organizacji',
@@ -1303,6 +1566,8 @@ export const patterns: Record<string, string> = {
   'Someone is resolving a conflict of a page in the space {space} with Confluence; try again once that is done':
     'Ktoś właśnie rozwiązuje konflikt strony z Confluence w przestrzeni {space}; spróbuj ponownie, gdy to się skończy',
   'No GitHub App installation of this organization reaches {repo}': 'Żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}',
+  'You signed in through your organization, and no GitHub App installation of it reaches {repo}, so comments and reviews there are not sent as you; sign in with a password to send them':
+    'Zalogowano Cię przez Twoją organizację, a żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}, więc komentarze i recenzje nie są tam wysyłane w Twoim imieniu; żeby je wysłać, zaloguj się hasłem',
 
   // ---- Jira: sending changes ----
   "Jira's answer could not be read ({error})": 'Nie udało się odczytać odpowiedzi Jiry ({error})',
@@ -1329,7 +1594,7 @@ export const patterns: Record<string, string> = {
   "Sprint “{name}” differs from Jira's; make them the same on either side": 'Sprint „{name}” różni się od tego w Jirze; zrób je takie same po jednej ze stron',
   "Jira's project has no scrum board that “{name}” could be made on": 'Projekt w Jirze nie ma tablicy scrumowej, na której mógłby powstać „{name}”',
   'Jira has no issue type that stands for “{name}”': 'Jira nie ma typu zadania odpowiadającego „{name}”',
-  '{name} has no account in Jira that is known here': 'Nie znamy konta tej osoby w Jirze: {name}',
+  '{name} has no account in Jira that is known here': 'Nie znamy konta tej osoby w Jirze: {t:name}',
   'The sprint “{name}” is not in Jira': 'Sprintu „{name}” nie ma w Jirze',
   'The version “{name}” is not in Jira': 'Wersji „{name}” nie ma w Jirze',
   'The component “{name}” is not in Jira': 'Komponentu „{name}” nie ma w Jirze',
@@ -1340,12 +1605,28 @@ export const patterns: Record<string, string> = {
   'Could not reach Resend: {error}': 'Nie udało się połączyć z Resend: {error}',
   'Resend did not send the message: HTTP {status}': 'Resend nie wysłał wiadomości: HTTP {status}',
   'Resend did not send the message: {said}': 'Resend nie wysłał wiadomości: {said}',
+  'Could not connect to the mail server: {why}': 'Nie udało się połączyć z serwerem poczty: {t:why}',
+  'The connection to the mail server could not be encrypted: {error}': 'Nie udało się zaszyfrować połączenia z serwerem poczty: {error}',
+  'The connection to the mail server broke: {error}': 'Połączenie z serwerem poczty zostało przerwane: {error}',
+  'The mail server refused the connection: {said}': 'Serwer poczty odrzucił połączenie: {said}',
+  'The mail server did not switch encryption on: {said}': 'Serwer poczty nie włączył szyfrowania: {said}',
+  'The mail server refused the sign-in: {said}': 'Serwer poczty odrzucił logowanie: {said}',
+  'The mail server did not take the sender: {said}': 'Serwer poczty nie przyjął nadawcy: {said}',
+  'The mail server did not take the message: {said}': 'Serwer poczty nie przyjął wiadomości: {said}',
+  // Why mail stands still (Settings → E-mail), when the key was stored under another TEAM_HUB_SECRET_KEY.
+  'the stored secret "{name}" cannot be read with this instance key': 'zapisanego sekretu „{name}” nie da się odczytać kluczem tej instancji',
   'Could not reach Jira: {error}': 'Nie udało się połączyć z Jirą: {error}',
   'The file broke off while it came from Jira: {error}': 'Pobieranie pliku z Jiry zostało przerwane: {error}',
   'Jira sent the file on to another address: {address}': 'Jira przekierowała pobieranie pliku pod inny adres: {address}',
   'Jira sent an answer that is not JSON ({error}); check the address': 'Jira przysłała odpowiedź, która nie jest JSON-em ({error}); sprawdź adres',
   'Jira answered: {message}': 'Jira odpowiedziała: {t:message}',
   'Jira answered with status {status}': 'Jira odpowiedziała kodem {status}',
+  'Could not reach GitLab: {error}': 'Nie udało się połączyć z GitLabem: {error}',
+  'GitLab answered with status {status}': 'GitLab odpowiedział kodem {status}',
+  'GitLab cannot reach {url}: the administrator of this instance sets TEAM_HUB_BASE_URL to its public https address':
+    'GitLab nie może połączyć się z {url}: administrator tej instancji ustawia w TEAM_HUB_BASE_URL jej publiczny adres https',
+  'Not everything could be read; team-hub asks for the rest again: {error}':
+    'Nie wszystko udało się odczytać; o resztę team-hub zapyta ponownie: {t:error}',
   'Jira kept answering with status {status}; try again later': 'Jira wciąż odpowiadała kodem {status}; spróbuj ponownie później',
   '"{projectKey}" cannot be a project key here (2 to 10 letters and digits, starting with a letter), and issue keys must stay as they are':
     '„{projectKey}” nie może być tutaj kluczem projektu (od 2 do 10 liter i cyfr, zaczyna się od litery), a klucze zadań muszą pozostać bez zmian',
@@ -1428,6 +1709,9 @@ export const patterns: Record<string, string> = {
   'GitHub did not accept the authorization: {reason}': 'GitHub nie przyjął autoryzacji: {t:reason}',
   'GitHub did not renew the token: {reason}': 'GitHub nie odnowił tokenu: {t:reason}',
   'GitHub answered {status}': 'GitHub odpowiedział kodem {status}',
+
+  // ---- what a shared runner signs in with ----
+  "Give the runner's credential a name of at most {max} characters": 'Nadaj tokenowi runnera nazwę o długości najwyżej {max} znaków',
 
   // ---- GitHub: the log of webhook deliveries ----
   'ignored: {reason}': 'pominięto: {t:reason}',
@@ -1630,9 +1914,11 @@ export const patterns: Record<string, string> = {
 
   // ---- the schedule ----
   '{name} has been deactivated, and the task runs with their permissions; save the task again to run it as yourself':
-    'Konto „{name}” jest dezaktywowane, a czynność działa z jego uprawnieniami; zapisz czynność ponownie, żeby działała jako Ty',
+    'Konto „{t:name}” jest dezaktywowane, a czynność działa z jego uprawnieniami; zapisz czynność ponownie, żeby działała jako Ty',
+  '{name} saved this task signed in through single sign-on, which is switched off now; save the task again to run it as yourself':
+    'Czynność zapisano w sesji logowania jednokrotnego („{t:name}”), a to logowanie jest teraz wyłączone; zapisz czynność ponownie, żeby działała w Twoim imieniu',
   '{name} can no longer see this project, and the task runs with their permissions; save the task again to run it as yourself':
-    '„{name}” nie ma już dostępu do tego projektu, a czynność działa z uprawnieniami tej osoby; zapisz czynność ponownie, żeby działała jako Ty',
+    '„{t:name}” nie ma już dostępu do tego projektu, a czynność działa z uprawnieniami tej osoby; zapisz czynność ponownie, żeby działała jako Ty',
   'The {which} time has to be written as hours and minutes, like 10:00': 'Godzinę ({t:which}) trzeba zapisać jako godziny i minuty, na przykład 10:00',
   '"{zone}" is not a time zone; write its IANA name, like Europe/Warsaw': '„{zone}” to nie strefa czasowa; podaj jej nazwę IANA, na przykład Europe/Warsaw',
   'The name is longer than {max} characters': 'Nazwa ma więcej niż {max} znaków',

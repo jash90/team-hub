@@ -3,10 +3,13 @@ import { useRef, useState } from 'react';
 import { api } from '../../api.ts';
 import type { Issue } from '../../bindings/Issue.ts';
 import type { Project } from '../../bindings/Project.ts';
+import { GoneNotice } from '../../components/gone-notice.tsx';
 import { Icon } from '../../components/icon.tsx';
 import { IssueKey, IssueLine, TypeIcon, canEdit } from '../../components/issue-bits.tsx';
 import { Markdown, MarkdownEditor } from '../../components/markdown.tsx';
-import { Button, ConfirmDialog, Empty, ErrorNote, InlineEdit, Menu, ProgressBar, attempt, copyText } from '../../components/ui.tsx';
+import { AskButton, Button, ConfirmDialog, Empty, ErrorNote, InlineEdit, Menu, ProgressBar, StandingToast, attempt, copyText } from '../../components/ui.tsx';
+import { keepDraft, useDraft } from '../../drafts.ts';
+import { useHeld } from '../../held.ts';
 import { t } from '../../i18n/index.ts';
 import { withOrg } from '../../links.ts';
 import { useModules } from '../../modules.ts';
@@ -15,6 +18,7 @@ import { useProjectData, useRemote, useSession, type Remote } from '../../sessio
 import { CreateIssueDialog } from '../lazy.ts';
 import { Activity } from './activity.tsx';
 import { AttachmentGrid } from './attachments.tsx';
+import { touchesIssue } from './changes.ts';
 import { LinkDialog, WorkDialog } from './dialogs.tsx';
 import type { Patch } from './patch.ts';
 import { IssueSide } from './side.tsx';
@@ -26,7 +30,7 @@ export function IssueView({ issueKey, mode }: { issueKey: string; mode: 'page' |
   const issue: Remote<Issue> = useRemote(
     () => api.get<Issue>(`/api/issues/${issueKey}`),
     [issueKey],
-    (event) => issue.data !== undefined && (event.issueId === issue.data.id || (event.kind === 'issue.deleted' && event.payload.key === issueKey)),
+    (event) => issue.data !== undefined && touchesIssue(event, issue.data),
   );
 
   if ((issue.error && !issue.data) || (project.error && !project.data)) {
@@ -42,23 +46,49 @@ export function IssueView({ issueKey, mode }: { issueKey: string; mode: 'page' |
     return <IssuePlaceholder />;
   }
 
-  return <IssueBody issue={issue.data} project={project.data} mode={mode} reload={() => void issue.reload()} />;
+  return (
+    <>
+      <GoneNotice name={issueKey} error={issue.error} />
+      <IssueBody issue={issue.data} project={project.data} mode={mode} reload={issue.reload} />
+    </>
+  );
 }
 
-function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Project; mode: 'page' | 'drawer'; reload: () => void }) {
+function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Project; mode: 'page' | 'drawer'; reload: () => Promise<void> }) {
   const { boot, user, userById } = useSession();
   const modules = useModules(project.key);
   const editable = canEdit(project);
   const type = project.types.find((candidate) => candidate.id === issue.typeId);
   const watching = issue.watchers.includes(user.id);
   const [dialog, setDialog] = useState<'link' | 'work' | 'delete' | 'child' | null>(null);
-  const [editingDescription, setEditingDescription] = useState(false);
-  const [description, setDescription] = useState(issue.description);
+  const [draft, setDraft] = useDraft<{ text: string; from: string }>(`description:${issue.id}`);
+  // As with a comment, an editor with a text left here earlier takes no focus.
+  const [editor, setEditor] = useState<'kept' | 'opened' | null>(draft === null ? null : 'kept');
+  // What somebody reads stays as it is when it changes elsewhere, until they ask for the new version.
+  const held = useHeld(issue.id, issue.description, (text) => text, editor !== null, draft?.from);
+  const description = draft?.text ?? held.shown;
   const fileInput = useRef<HTMLInputElement>(null);
 
-  async function update(patch: Patch): Promise<void> {
-    await attempt(() => api.patch(`/api/issues/${issue.key}`, patch));
-    reload();
+  /** Whether the server took it. */
+  async function update(patch: Patch): Promise<boolean> {
+    const saved = await attempt(() => api.patch(`/api/issues/${issue.key}`, patch));
+    void reload();
+
+    return saved !== undefined;
+  }
+
+  function closeEditor(): void {
+    setDraft(null);
+    setEditor(null);
+  }
+
+  /** A description the server refuses stays in the editor, for another try. */
+  async function saveDescription(): Promise<void> {
+    held.writing(description);
+
+    if (await update({ description })) {
+      closeEditor();
+    }
   }
 
   async function upload(files: FileList | null): Promise<void> {
@@ -66,7 +96,7 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
       await attempt(() => api.upload(`/api/issues/${issue.key}/attachments`, file));
     }
 
-    reload();
+    void reload();
   }
 
   const childLevel = type?.level === 'epic' ? 'standard' : 'subtask';
@@ -115,34 +145,54 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
           <section className="issue-section">
             <div className="section-head">
               <h3>{t('Description')}</h3>
-              {editable && !editingDescription && (
+              {editable && !editor && (
                 <Button
                   size="sm"
                   variant="ghost"
                   icon="edit"
                   onClick={() => {
-                    setDescription(issue.description);
-                    setEditingDescription(true);
+                    held.show();
+                    setEditor('opened');
                   }}
                 >
                   {t('Edit')}
                 </Button>
               )}
             </div>
-            {editingDescription ? (
+            {editor ? (
               <>
-                <MarkdownEditor value={description} onChange={setDescription} rows={10} autoFocus onSubmit={() => void update({ description }).then(() => setEditingDescription(false))} />
+                <MarkdownEditor
+                  value={description}
+                  onChange={(text) => setDraft(text === held.shown ? null : { text, from: held.shown })}
+                  rows={10}
+                  autoFocus={editor === 'opened'}
+                  onSubmit={() => void saveDescription()}
+                />
                 <div className="row-end">
-                  <Button onClick={() => setEditingDescription(false)}>{t('Cancel')}</Button>
-                  <Button variant="primary" onClick={() => void update({ description }).then(() => setEditingDescription(false))}>
+                  <Button
+                    onClick={() => {
+                      held.show();
+                      closeEditor();
+                    }}
+                  >
+                    {t('Cancel')}
+                  </Button>
+                  <Button variant="primary" onClick={() => void saveDescription()}>
                     {t('Save')}
                   </Button>
                 </div>
               </>
-            ) : issue.description.trim() ? (
-              <Markdown text={issue.description} />
+            ) : held.shown.trim() ? (
+              <Markdown text={held.shown} />
             ) : (
               <p className="muted">{t('No description yet.')}</p>
+            )}
+            {held.newer && (
+              <StandingToast
+                text={editor ? t('{key}: the description was changed elsewhere while you are editing it.', { key: issue.key }) : t('{key}: the description has a newer version.', { key: issue.key })}
+                action={editor ? undefined : { label: t('Show'), run: held.show }}
+                onClose={held.close}
+              />
             )}
           </section>
 
@@ -185,7 +235,19 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
                   trailing={
                     <>
                       <span className="link-kind">{linkLabel(link.type, link.direction)}</span>
-                      {editable && <Button size="sm" variant="ghost" icon="x" aria-label={t('Remove link')} onClick={() => void attempt(() => api.del(`/api/links/${link.id}`)).then(reload)} />}
+                      {editable && (
+                        <AskButton
+                          size="sm"
+                          variant="ghost"
+                          icon="x"
+                          aria-label={t('Remove link')}
+                          question={{ title: t('Remove the link to {key}?', { key: link.issue.key }), body: t('Both issues stay, only the link between them goes.'), confirm: t('Remove') }}
+                          onConfirm={async () => {
+                            await api.del(`/api/links/${link.id}`);
+                            void reload();
+                          }}
+                        />
+                      )}
                     </>
                   }
                 />
@@ -201,16 +263,25 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
               <AttachmentGrid
                 attachments={issue.attachments}
                 uploaderName={(id) => userById(id)?.name ?? ''}
-                onDelete={editable ? (attachment) => void attempt(() => api.del(`/api/attachments/${attachment.id}`)).then(reload) : undefined}
+                onDelete={
+                  editable
+                    ? async (attachment) => {
+                        await api.del(`/api/attachments/${attachment.id}`);
+                        void reload();
+                      }
+                    : undefined
+                }
               />
             </section>
           )}
 
-          {modules.map((module) => {
-            const Panel = module.issuePanel;
+          <div className="issue-panels">
+            {modules.map((module) => {
+              const Panel = module.issuePanel;
 
-            return Panel && issue.panels[module.id] !== undefined ? <Panel key={module.id} issue={issue} reload={reload} /> : null;
-          })}
+              return Panel && issue.panels[module.id] !== undefined ? <Panel key={module.id} issue={issue} reload={() => void reload()} reloadText={() => void reload().then(held.show)} /> : null;
+            })}
+          </div>
 
           <Activity issue={issue} editable={editable} reload={reload} />
         </div>
@@ -233,6 +304,10 @@ function IssueBody({ issue, project, mode, reload }: { issue: Issue; project: Pr
           onClose={() => setDialog(null)}
           onConfirm={async () => {
             await api.del(`/api/issues/${issue.key}`);
+            // What was being written about it has nowhere to go any more.
+            keepDraft(`description:${issue.id}`, null);
+            keepDraft(`comment-new:${issue.id}`, null);
+            issue.comments.forEach((comment) => keepDraft(`comment:${comment.id}`, null));
 
             if (mode === 'drawer') {
               setParam('issue', null);
