@@ -285,8 +285,8 @@ same result from the runner's probe:
 | `--security-opt` `seccomp=unconfined`, `apparmor=unconfined` and `systempaths=unconfined` | no shell | confined shell | confined shell |
 
 On Ubuntu 24.04 and later it is the host that refuses: AppArmor gives a program a user namespace without the
-rights in it (`kernel.apparmor_restrict_unprivileged_userns`), and no option of the container changes that. So it
-takes two steps there (TEAM-235).
+rights in it (`kernel.apparmor_restrict_unprivileged_userns`), and no option of the container changes that. The
+table is the same for 26.04. So it takes two steps there (TEAM-235).
 
 1. On the host, a profile that allows bubblewrap its namespaces, as the
    [Claude Code documentation](https://code.claude.com/docs/en/sandbox-troubleshooting#add-an-apparmor-profile-for-bubblewrap)
@@ -305,7 +305,16 @@ takes two steps there (TEAM-235).
    sudo apparmor_parser -r /etc/apparmor.d/bwrap
    ```
 
-   It is loaded at every start of the host from then on. `sudo aa-status | grep bwrap` says whether it is loaded.
+   Newer Ubuntu (tried: 26.04) comes with a stricter profile of the same name in
+   `/etc/apparmor.d/bwrap-userns-restrict`, which refuses the second namespace and would take this one's place
+   again at the next start of the host. If that file is there, switch it off as well:
+
+   ```bash
+   sudo ln -s /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/
+   ```
+
+   The profile is loaded at every start of the host from then on. `sudo aa-status | grep bwrap` says whether it
+   is loaded. To go back, remove `/etc/apparmor.d/bwrap` and that link, and restart the host.
 2. The runner's container, made anew with the three options of the last row, which leave it fewer rights than
    `--privileged` does. In `compose.override.yml` beside `compose.yml`, which an upgrade leaves as it is:
 
