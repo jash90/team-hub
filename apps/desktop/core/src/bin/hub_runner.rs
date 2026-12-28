@@ -3,7 +3,7 @@
 
 use std::process::ExitCode;
 
-use hub_desktop_core::headless::{forget_secrets_in_environment, RunnerEnv};
+use hub_desktop_core::headless::{forget_secrets_in_environment, give_git_the_certificates, RunnerEnv};
 use hub_desktop_core::runner;
 
 fn main() -> ExitCode {
@@ -12,6 +12,7 @@ fn main() -> ExitCode {
     let env = RunnerEnv::from_process();
 
     forget_secrets_in_environment();
+    give_git_the_certificates();
 
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,

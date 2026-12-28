@@ -47,7 +47,8 @@ sets. `apps/runner/README.md` points here.
 | `TEAM_HUB_CODEX_CLI` | The Codex CLI the bundled Codex helper runs, when it is not `codex` on PATH. The helper needs the Codex CLI version it pins (below, Updating the Codex CLI): a runner whose CLI says another version, or none, does not offer Codex and says why | `codex` on PATH, the version `ARG CODEX_CLI_VERSION` names |
 | `ANTHROPIC_BASE_URL` | Where Claude Code reaches Anthropic instead of its own address (a proxy); handed to the helper | |
 | `OPENAI_BASE_URL` | Where the Codex helper reaches OpenAI instead of `https://api.openai.com/v1` (a proxy); handed to the helper like `ANTHROPIC_BASE_URL` | |
-| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` (and their lowercase forms), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` | Proxy and certificate settings, handed to the helper as they are | |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` (and their lowercase forms), `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` | Proxy and certificate settings, handed to the helper as they are. The runner's own git goes by `SSL_CERT_FILE` and `SSL_CERT_DIR` too: a file there takes the place of the public authorities, so it holds those as well as your company's | |
+| `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH` | The certificates for the runner's git alone, when they are not to be those of `SSL_CERT_FILE` and `SSL_CERT_DIR` | those |
 | `GITHUB_TOKEN` | Not read any more (below); one that is set is removed from the environment all the same, and the log says to remove it | |
 
 A runner needs only `TEAM_HUB_URL`, `TEAM_HUB_TOKEN` and a volume. It has no GitHub token of

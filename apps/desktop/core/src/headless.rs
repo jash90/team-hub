@@ -459,6 +459,29 @@ pub fn forget_secrets_in_environment() {
     }
 }
 
+/// The certificate settings a runner is given, and the names git reads them under: its libcurl does not
+/// read OpenSSL's own (TEAM-233).
+const GIT_CERTIFICATES: [(&str, &str); 2] = [("SSL_CERT_FILE", "GIT_SSL_CAINFO"), ("SSL_CERT_DIR", "GIT_SSL_CAPATH")];
+
+/// What git has to be told, so that a company's own certificate authority named for the runner counts for
+/// its clones and pushes too: git's variable takes the value of the one the runner has. One that is set for
+/// git by hand stays as it is.
+fn certificates_for_git(get: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    let set = |name: &str| get(name).filter(|value| !value.trim().is_empty());
+
+    GIT_CERTIFICATES.iter().filter(|(_, for_git)| set(for_git).is_none()).filter_map(|(given, for_git)| Some((*for_git, set(given)?))).collect()
+}
+
+/// Gives this process's git, and what else reads git's variables, the runner's certificate settings
+/// (`certificates_for_git`). Call it at the very start, before any other thread runs, as
+/// `forget_secrets_in_environment`.
+pub fn give_git_the_certificates() {
+    for (name, value) in certificates_for_git(|name| std::env::var(name).ok()) {
+        // SAFETY: no other thread exists yet.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -469,6 +492,24 @@ mod tests {
         let map: HashMap<String, String> = pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
 
         RunnerEnv::read(|name| map.get(name).cloned())
+    }
+
+    #[test]
+    fn git_is_told_of_the_companys_certificates_unless_it_was_told_by_hand() {
+        let told = |pairs: &[(&str, &str)]| {
+            let map: HashMap<String, String> = pairs.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+
+            certificates_for_git(|name| map.get(name).cloned())
+        };
+
+        assert_eq!(told(&[]), vec![]);
+        assert_eq!(told(&[("SSL_CERT_FILE", " ")]), vec![]);
+        assert_eq!(told(&[("SSL_CERT_FILE", "/company.pem")]), vec![("GIT_SSL_CAINFO", "/company.pem".to_string())]);
+        assert_eq!(
+            told(&[("SSL_CERT_FILE", "/company.pem"), ("SSL_CERT_DIR", "/certs")]),
+            vec![("GIT_SSL_CAINFO", "/company.pem".to_string()), ("GIT_SSL_CAPATH", "/certs".to_string())]
+        );
+        assert_eq!(told(&[("SSL_CERT_FILE", "/company.pem"), ("GIT_SSL_CAINFO", "/git.pem")]), vec![]);
     }
 
     #[test]

@@ -119,6 +119,9 @@ is told from a server built from source in the middle of December 2026.
 - **A cloud runner no longer fails runs that name no repository.** It works in the project's repository when
   exactly one is connected. With several, or none, the run waits for the server or for somebody's computer, and
   the form that starts it asks for the repository.
+- **A cloud runner's git trusts your company's certificates.** `SSL_CERT_FILE` and `SSL_CERT_DIR` counted for the
+  agents alone, and a clone from a server with such a certificate failed. Update the runner; `GIT_SSL_CAINFO` set
+  for it goes on working.
 - **Credentials for shared runners.** On the Runners page an organization's owner makes a credential that
   signs a shared runner in to that organization alone, in nobody's name and without anybody's API token. The
   administrator of the instance decides whether it takes agent runs as well as test jobs. Runners that sign in
