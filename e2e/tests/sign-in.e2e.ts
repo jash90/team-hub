@@ -23,8 +23,7 @@ describe('Sign-in', () => {
     await screen.getByLabel('Password').fill('not the password');
     await screen.getByRole('button', 'Sign in').tap();
 
-    // Two of the page's live regions say things that happened; this is said in one of them.
-    await expect(screen.getByRole('status').filter({ hasText: 'Wrong e-mail or password' })).toBeVisible();
+    await expect(screen.getByRole('alert')).toContainText('Wrong e-mail or password');
     await expect(screen.getByRole('heading', 'Sign in')).toBeVisible();
   });
 });
