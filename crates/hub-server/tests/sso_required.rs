@@ -495,7 +495,10 @@ async fn somebody_new_who_is_let_in_by_an_owner_signs_in_there_next() {
     let request = hub.olga.get("/api/org/join-requests").await[0]["id"].clone();
     hub.olga.post(&format!("/api/org/join-requests/{request}/approve"), json!({})).await;
 
-    assert!(is_signed_out(&mut nora).await);
+    // She is in, but not with the password she waited with: her session stays in no organization and says why.
+    let boot = nora.get("/api/bootstrap").await;
+    assert!(boot["user"].is_null() && boot["org"].is_null(), "{boot}");
+    assert_eq!(boot["lobby"]["companyOnly"], json!([{ "id": 2, "name": "Other company" }]));
     let (status, answer, _) = login(&hub, "nora@acme.example", PASSWORD).await;
     blocked((status, answer), "nora@acme.example", "once she is in");
     hub.signs_in("nora", "nora@acme.example");

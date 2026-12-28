@@ -1001,10 +1001,10 @@ pub const MODEL_KEY: &str = AgentProvider::Anthropic.personal_key();
 /// Refuses work for a shared runner when the requester has not stored their key for the run's
 /// provider: a shared runner has no model key of its own (docs/runners.md). Nor when it would not be
 /// given theirs (`refuse_shared_key`).
-fn require_model_key(connection: &Connection, user: &AuthUser, provider: AgentProvider) -> ApiResult<()> {
-    refuse_shared_key(connection, user.confined, user.org, user.id)?;
+fn require_model_key(tx: &Tx, user: &AuthUser, provider: AgentProvider) -> ApiResult<()> {
+    refuse_shared_key(tx.app(), tx, user.confined, user.org, user.id)?;
 
-    if personal_keys::has(connection, user.id, provider.personal_key())? {
+    if personal_keys::has(tx, user.id, provider.personal_key())? {
         return Ok(());
     }
 
@@ -1013,12 +1013,15 @@ fn require_model_key(connection: &Connection, user: &AuthUser, provider: AgentPr
 
 /// A person's model key serves all their organizations, so for a confined run it goes to a shared runner
 /// only while they belong to no other than `org_id`, as they change it then (`orgs::refuse_shared`).
-fn refuse_shared_key(connection: &Connection, confined: bool, org_id: Id, user_id: Id) -> ApiResult<()> {
-    if confined && orgs::belongs_elsewhere(connection, org_id, user_id)? {
-        return Err(ApiError::conflict(KEY_KEPT));
+fn refuse_shared_key(app: &App, connection: &Connection, confined: bool, org_id: Id, user_id: Id) -> ApiResult<()> {
+    if !confined || !orgs::belongs_elsewhere(connection, org_id, user_id)? {
+        return Ok(());
     }
 
-    Ok(())
+    // Where a password does not let them in, nobody is told to sign in with one.
+    let closed = !sso::required::closed_to(app, connection, user_id, Some(org_id))?.is_empty();
+
+    Err(ApiError::conflict(if closed { KEY_KEPT_HERE } else { KEY_KEPT }))
 }
 
 /// What a person is told when a shared runner cannot work on their run without their key.
@@ -1421,6 +1424,7 @@ fn holder_of(connection: &Connection, id: Id) -> ApiResult<Option<Holder>> {
 
 const NOT_LINKED: &str = "This run is on your own runner, which works on GitHub as you, but your GitHub account is not linked; link it in Settings → Profile, then start the run again";
 const KEY_KEPT: &str = "You signed in through your organization, and a shared runner does not get your own model key that way; sign in with a password, or use your own computer";
+const KEY_KEPT_HERE: &str = "This organization lets you in only with a company account, and a shared runner does not get your own model key that way, as it serves your other organizations too; use your own computer";
 const CHOOSE_A_REPOSITORY: &str =
     "That runner works only in a repository the run names, and this project does not have exactly one connected: choose the repository";
 const NO_REPOSITORY: &str =
@@ -1459,7 +1463,7 @@ fn model_key(app: &App, row: &RunRow) -> ApiResult<serde_json::Map<String, Value
     let (engine, provider) = row.engine();
     let value = app
         .read(|connection| {
-            refuse_shared_key(connection, row.confined, orgs::project_org(connection, row.project_id)?, row.run.requested_by)?;
+            refuse_shared_key(app, connection, row.confined, orgs::project_org(connection, row.project_id)?, row.run.requested_by)?;
 
             personal_keys::reveal(app, connection, row.run.requested_by, provider.personal_key())
         })?

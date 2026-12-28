@@ -384,8 +384,9 @@ pub fn update_user(tx: &Tx, caller: &AuthUser, id: Id, patch: &UserPatch) -> Api
             caller.refuse_confined()?;
         }
 
-        if patch.name.as_deref().is_some_and(|name| !same_name(name, &current.name)) {
-            orgs::refuse_shared(tx, caller)?;
+        // Their other organizations show the name too. A password changes it, also one that opens none of them.
+        if patch.name.as_deref().is_some_and(|name| !same_name(name, &current.name)) && orgs::belongs_elsewhere(tx, caller.org, id)? {
+            caller.refuse_confined()?;
         }
 
         change_own(tx, id, &current.email, patch)?;
@@ -471,8 +472,8 @@ pub fn changes_email(current: &str, patch: &UserPatch) -> bool {
     patch.email.as_deref().is_some_and(|email| !email.trim().eq_ignore_ascii_case(current))
 }
 
-/// A newcomer in no organization changes their own account (`change_own`): roles and being
-/// active are an organization's, and they are in none.
+/// Somebody whose session acts in no organization changes their own account (`change_own`): roles and being
+/// active are an organization's.
 pub fn change_newcomer(tx: &Tx, id: Id, patch: &UserPatch) -> ApiResult<User> {
     if patch.role.is_some() || patch.org_role.is_some() || patch.active.is_some() {
         return Err(auth::no_organization());
@@ -530,11 +531,13 @@ pub fn end_other_sessions(tx: &Tx, user_id: Id, keep_token: Option<&str>) -> Api
     Ok(())
 }
 
-/// Signs in with a password, in the first organization it lets the person into (`auth::create_session`).
-pub fn login(app: &App, email: &str, password: &str, client: &ClientIp) -> ApiResult<(User, Session)> {
+/// Signs in with a password, in the first organization it lets the person into (`auth::create_session`). Where it opens
+/// none, it opens their own account alone if they asked for that (`own_account`, `auth::create_account_session`).
+pub fn login(app: &App, email: &str, password: &str, own_account: bool, client: &ClientIp) -> ApiResult<(User, Session)> {
     let (id, _) = verified(app, email, password, client)?;
+    let create = if own_account { auth::create_account_session } else { auth::create_session };
 
-    app.db.write(|tx| Ok((get_user(tx, id)?, auth::create_session(app, tx, id)?)))
+    app.db.write(|tx| Ok((get_user(tx, id)?, create(app, tx, id)?)))
 }
 
 /// Whose `email` and `password` these are, with the password as it is stored. Each try counts, and every wrong one

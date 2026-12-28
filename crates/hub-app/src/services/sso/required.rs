@@ -7,11 +7,12 @@
 //! taken out of the organization.
 //!
 //! Somebody whose password is right and opens no session is told so ([`refusal`]) and goes to the provider, which
-//! their account is connected to when they come back ([`start`], [`let_back_in`]).
+//! their account is connected to when they come back ([`start`], [`let_back_in`]). Or they ask for their own account
+//! alone, in a session that acts in no organization (`auth::create_account_session`).
 //!
 //! It holds only while the provider lets people in at all (`enabled`), and while the instance has single sign-on on.
 
-use hub_core::{AuditKind, Id};
+use hub_core::{AuditKind, Id, NamedOrganization};
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -58,7 +59,7 @@ pub(crate) fn password_enough(app: &App, connection: &Connection, user: &AuthUse
 }
 
 /// The first organization of `user_id` that their password lets them into.
-pub(crate) fn open_org(app: &App, connection: &Connection, user_id: Id) -> ApiResult<Option<Id>> {
+pub fn open_org(app: &App, connection: &Connection, user_id: Id) -> ApiResult<Option<Id>> {
     let sql = format!(
         "SELECT m.org_id FROM org_member m JOIN user u ON u.id = m.user_id WHERE m.user_id = ?1 AND m.active = 1 AND {} ORDER BY m.org_id LIMIT 1",
         password_enters(app)
@@ -67,18 +68,28 @@ pub(crate) fn open_org(app: &App, connection: &Connection, user_id: Id) -> ApiRe
     query_one(connection, &sql, [user_id], |row| row.get(0))
 }
 
+/// The organizations of `user_id` that their password does not let them into, or `org_id` alone if it is one.
+pub fn closed_to(app: &App, connection: &Connection, user_id: Id, org_id: Option<Id>) -> ApiResult<Vec<NamedOrganization>> {
+    let sql = format!(
+        "SELECT o.id, o.name FROM org_member m JOIN user u ON u.id = m.user_id JOIN organization o ON o.id = m.org_id
+         WHERE m.user_id = ?1 AND m.active = 1 AND (?2 IS NULL OR m.org_id = ?2) AND NOT {} ORDER BY o.id",
+        password_enters(app)
+    );
+
+    query_all(connection, &sql, (user_id, org_id), |row| Ok(NamedOrganization { id: row.get(0)?, name: row.get(1)? }))
+}
+
 /// The answer to `user_id`, whose password is right but opens no session in `org_id`, or in any organization of
 /// theirs when none is given: which of them ask for their own sign-in, and the account's address, for the page that
 /// leads there. None when the password is enough.
 pub(crate) fn refusal(app: &App, connection: &Connection, user_id: Id, org_id: Option<Id>) -> ApiResult<Option<ApiError>> {
-    let sql = format!(
-        "SELECT o.id, o.name, u.email FROM org_member m JOIN user u ON u.id = m.user_id JOIN organization o ON o.id = m.org_id
-         WHERE m.user_id = ?1 AND m.active = 1 AND (?2 IS NULL OR m.org_id = ?2) AND NOT {} ORDER BY o.id",
-        password_enters(app)
-    );
-    let closed: Vec<(Id, String, String)> = query_all(connection, &sql, (user_id, org_id), |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-    let Some((_, _, email)) = closed.first() else { return Ok(None) };
-    let organizations: Vec<_> = closed.iter().map(|(id, name, _)| json!({ "id": id, "name": name })).collect();
+    let organizations = closed_to(app, connection, user_id, org_id)?;
+
+    if organizations.is_empty() {
+        return Ok(None);
+    }
+
+    let email = users::get_user(connection, user_id)?.email;
     let refusal = ApiError::new(
         axum::http::StatusCode::FORBIDDEN,
         SSO_REQUIRED,

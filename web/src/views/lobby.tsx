@@ -8,6 +8,7 @@ import { Button, ErrorNote, Field, useBusy } from '../components/ui.tsx';
 import { currentLanguage, formatSize, t } from '../i18n/index.ts';
 import { lobbyScreen } from '../signup.ts';
 import { AuthForm, AuthFrame, ForgotLink } from './auth.tsx';
+import { CompanyDoors, OwnAccount, OwnInvitations } from './own-account.tsx';
 
 /** How often a page waiting on a request to join asks whether an owner has answered. */
 const WAITING_POLL_MS = 30_000;
@@ -19,8 +20,11 @@ const WAITING_POLL_MS = 30_000;
  * link to join, that the request goes out once its address is confirmed. Nothing of any
  * organization is shown until it is in one; once an owner lets it in, the next load opens the
  * application there.
+ *
+ * Somebody who is in an organization, and whose password did not open it when they signed in (TEAM-220), finds the
+ * same here beside their own account; `onCompany` leads to the company's page.
  */
-export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => Promise<void> }) {
+export function LobbyView({ lobby, onChange, onCompany }: { lobby: Lobby; onChange: () => Promise<void>; onCompany: () => void }) {
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [asked, setAsked] = useState(false);
@@ -33,6 +37,7 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
   const [busy, run] = useBusy();
   const screen = lobbyScreen(lobby);
   const waiting = screen === 'waiting';
+  const own = lobby.companyOnly.length > 0 || lobby.opens !== undefined;
 
   // An owner's answer moves this session into the organization; the page finds out on its own.
   useEffect(() => {
@@ -88,6 +93,11 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
       : t('Your account does not belong to any organization yet. Ask to join one with the code or link its owners gave you.'),
   }[screen];
 
+  const companies = lobby.companyOnly.map(({ name }) => name).join(', ');
+  const ownLead = companies
+    ? t('This is your own account, and nothing of {organization} is in it: members get in there only with a company account.', { organization: companies })
+    : t('This is your own account.');
+
   const start = waiting ? t('You become its owner, and your requests that wait are withdrawn. It starts empty.') : t('You become its owner. It starts empty.');
   const room = lobby.orgQuotaBytes === undefined ? '' : ` ${t('It has {size} of room for files.', { size: formatSize(lobby.orgQuotaBytes, 2) })}`;
 
@@ -124,7 +134,9 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
   );
 
   return (
-    <AuthFrame title={waiting ? t('Waiting for an answer') : t('Welcome, {name}', { name: lobby.user.name })} lead={lead}>
+    <AuthFrame title={own ? t('Your account') : waiting ? t('Waiting for an answer') : t('Welcome, {name}', { name: lobby.user.name })} lead={own ? ownLead : lead}>
+      <CompanyDoors lobby={lobby} busy={busy} run={run} onCompany={onCompany} />
+      <OwnInvitations lobby={lobby} busy={busy} run={run} onChange={onChange} />
       {lobby.needsConfirmation && (
         <div className="note">
           <p>{t('Confirm your e-mail address first: open the link we mailed to {email}.', { email: lobby.user.email })}</p>
@@ -222,6 +234,7 @@ export function LobbyView({ lobby, onChange }: { lobby: Lobby; onChange: () => P
           ))}
         </div>
       )}
+      {own && <OwnAccount user={lobby.user} busy={busy} run={run} onChange={onChange} />}
       <p className="auth-switch muted">
         <button type="button" className="link-button" disabled={busy} onClick={signOut}>
           {t('Sign out')}

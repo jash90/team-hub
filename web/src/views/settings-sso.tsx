@@ -232,6 +232,7 @@ export function RequiredCard({ data, onChanged }: { data: Settings; onChanged: (
         <p>{required ? t('While this is on:') : t('Once you switch this on:')}</p>
         <ul>
           <li>{t('A member’s password no longer opens this organization, and whoever is signed in here with one is signed out of it. Their other organizations stay as they are.')}</li>
+          <li>{t('Their own account stays theirs. With their password they open it alone, with nothing of this organization, to join another one, change their address and password, or delete it.')}</li>
           <li>{t('Everybody but the owners needs an account at the provider, people from outside your company too. Whoever has not connected it yet does so on the way in, after their password.')}</li>
           <li>{t('Owners and the administrator of this instance keep their passwords, in case the provider stops working. The audit log has each time they come in with one.')}</li>
           <li>{t('API tokens, paired desktop apps and connected apps keep working until the person is removed from the organization. Taking somebody’s access away at the provider does not end them.')}</li>

@@ -63,7 +63,7 @@ async fn save_preferences(State(app): State<App>, EvenFrozen(user): EvenFrozen, 
         app.db.write(|tx| {
             // The web tells the language it shows by itself, whoever is signed in.
             if !patch.kinds.is_empty() {
-                orgs::refuse_shared(tx, &user)?;
+                orgs::refuse_shared(app, tx, &user)?;
             }
 
             outbox::save_preferences(tx, user.id, &patch)

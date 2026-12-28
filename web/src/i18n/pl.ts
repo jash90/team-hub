@@ -777,6 +777,8 @@ export const pl: Record<string, string> = {
   'Once you switch this on:': 'Gdy to włączysz:',
   'A member’s password no longer opens this organization, and whoever is signed in here with one is signed out of it. Their other organizations stay as they are.':
     'Hasło członka nie otwiera już tej organizacji, a kto zalogował się tu hasłem, zostaje z niej wylogowany. W innych organizacjach nic się dla niego nie zmienia.',
+  'Their own account stays theirs. With their password they open it alone, with nothing of this organization, to join another one, change their address and password, or delete it.':
+    'Własne konto członka pozostaje jego. Hasłem otworzy tylko je, bez niczego z tej organizacji: dołączy tam do innej, zmieni adres i hasło albo usunie konto.',
   'Everybody but the owners needs an account at the provider, people from outside your company too. Whoever has not connected it yet does so on the way in, after their password.':
     'Każdy poza właścicielami musi mieć konto u dostawcy, także osoby spoza Twojej firmy. Kto jeszcze go nie połączył, robi to przy wejściu, po podaniu hasła.',
   'Owners and the administrator of this instance keep their passwords, in case the provider stops working. The audit log has each time they come in with one.':
@@ -816,6 +818,13 @@ export const pl: Record<string, string> = {
     'Hasło działa jak dotąd. Ponowne zalogowanie kontem firmowym może je znowu połączyć.',
   // ---- signing in through one's organization ----
   'Sign in with your company': 'Zaloguj się kontem firmowym',
+  'Open only my own account': 'Otwórz tylko moje konto',
+  'For invitations and other organizations, your address and password, or to delete the account. Nothing of the company is there.':
+    'Tam odpowiesz na zaproszenia, dołączysz do innych organizacji, zmienisz adres i hasło albo usuniesz konto. Nie ma tam niczego, co należy do firmy.',
+  'This is your own account, and nothing of {organization} is in it: members get in there only with a company account.':
+    'To Twoje własne konto. Nie ma w nim niczego, co należy do {organization}: członkowie wchodzą tam tylko kontem firmowym.',
+  'This is your own account.': 'To Twoje własne konto.',
+  'Open {organization}': 'Otwórz: {organization}',
   'Type your work e-mail address. You sign in on your company’s page and come back here.': 'Wpisz swój służbowy adres e-mail. Zalogujesz się na stronie swojej firmy i wrócisz tutaj.',
   'Work e-mail address': 'Służbowy adres e-mail',
   Continue: 'Dalej',
@@ -840,6 +849,8 @@ export const pl: Record<string, string> = {
   'The company account you sign in with there is connected to your TeamHub account {email}.': 'Konto firmowe, którym się tam zalogujesz, zostanie połączone z Twoim kontem TeamHub {email}.',
   'You are then in this organization alone. To get back to your others, sign out and sign in with your password.':
     'Będziesz wtedy tylko w tej organizacji. Aby wrócić do pozostałych, wyloguj się i zaloguj hasłem.',
+  'You are then in this organization alone. To get back to your own account, sign out and sign in with your password.':
+    'Będziesz wtedy tylko w tej organizacji. Aby wrócić do swojego konta, wyloguj się i zaloguj hasłem.',
   'Your organization can only be read right now, so nobody new gets in.': 'Twoją organizację można teraz tylko przeglądać, więc nikt nowy do niej nie wejdzie.',
   'Your organization has as many people as it may have here, so nobody new gets in. Tell one of its owners.':
     'Twoja organizacja ma już tyle osób, ile może tu mieć, więc nikt nowy do niej nie wejdzie. Daj znać jej właścicielowi.',

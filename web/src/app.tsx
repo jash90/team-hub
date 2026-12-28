@@ -185,7 +185,7 @@ export function App() {
         <StaleNotice why={stale} />
         <CompanyOnlyView
           asked={company}
-          signedIn={Boolean(boot.user || boot.lobby)}
+          signedIn={boot.user ? 'organization' : boot.lobby ? 'account' : null}
           onBack={() => {
             setCompany(null);
 
@@ -193,6 +193,11 @@ export function App() {
             if (path === '/invite' || new URLSearchParams(window.location.search).has('org')) {
               navigate('/', { replace: true });
             }
+          }}
+          onOwnAccount={async () => {
+            // The page stays, with the session: an invitation or a link to join opened there is theirs to answer now.
+            await enter();
+            setCompany(null);
           }}
         />
         <Toaster />
@@ -255,11 +260,14 @@ export function App() {
     );
   }
 
-  // Signed in to an account in no organization yet (TEAM-64): the way into one, and nothing else.
+  // Signed in, in no organization: to an account that has none yet (TEAM-64), or to one's own alone while a password
+  // opens none of them (TEAM-220). The way into one, the account itself, and nothing else.
   if (boot.lobby) {
+    const { companyOnly, user } = boot.lobby;
+
     return (
       <>
-        <LobbyView lobby={boot.lobby} onChange={enter} />
+        <LobbyView lobby={boot.lobby} onChange={enter} onCompany={() => setCompany({ email: user.email, organizations: companyOnly, password: '' })} />
         <Toaster />
       </>
     );

@@ -152,6 +152,8 @@ Worth knowing before you start:
 - **The provider stops working** while members get in only through it: an owner signs in with their password and lets
   the members' passwords in again. An owner without one asks for a new one on the sign-in page, or you print it
   with `reset-password`, as for [any account](#mail).
+- **A member's own account** stays theirs while they get in only through the provider: with their password they open it
+  alone, to join another organization, change their address or delete it. You delete no such account for them.
 - **Somebody's company account was made anew** at the provider: TeamHub takes it for another person's. They sign in
   with their password and disconnect the old one in Settings → Profile; while members get in only through the
   provider, an owner lets passwords in for that moment.

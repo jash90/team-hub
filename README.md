@@ -510,6 +510,12 @@ here the first time: so do people from outside the company, who need an account 
 instance's administrator keep their passwords, in case the provider stops working, and the audit log has each time
 one of them comes in that way.
 
+The account stays the person's own. Whoever is in such organizations alone chooses "Open only my own account" after
+typing the password: there they answer invitations, join or found another organization, change their name, address and
+password, or delete the account. Nothing of the company is there. Their own keys for AI providers, their GitHub account
+and their choices of mail are the same in all their organizations: somebody in several, each with a company account
+only, changes those once an owner of one of them lets passwords in again.
+
 Two things to know:
 
 - **Taking somebody's access away at the provider is not enough.** They cannot sign in again, but their open

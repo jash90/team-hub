@@ -74,16 +74,21 @@ test('a password that does not let its owner in leads to the company, wherever i
 });
 
 test('the page in between says whose account is connected, and asks only for what is missing', () => {
-  const page = (password: string, names: string[], signedIn = false) =>
-    render(h(CompanyOnlyView, { asked: { email: 'ada@acme.example', password, organizations: names.map((name, index) => ({ id: index + 2, name })) }, signedIn, onBack: () => undefined }));
+  const page = (password: string, names: string[], signedIn: 'organization' | 'account' | null = null) =>
+    render(h(CompanyOnlyView, { asked: { email: 'ada@acme.example', password, organizations: names.map((name, index) => ({ id: index + 2, name })) }, signedIn, onBack: () => undefined, onOwnAccount: async () => undefined }));
   const typed = page('the password', ['Acme']);
 
   assert.match(typed, /Acme lets its members in only with a company account[^]*connected to your TeamHub account ada@acme\.example/);
   assert.doesNotMatch(typed, /<input|<select|the password|this organization alone/);
   // Somebody signed in elsewhere has not typed it, and is told where they will be.
-  const switching = page('', ['Acme'], true);
+  const switching = page('', ['Acme'], 'organization');
   assert.match(switching, /<input[^>]*type="password"[^>]*required=""/);
-  assert.match(switching, /You are then in this organization alone/);
+  assert.match(switching, /You are then in this organization alone. To get back to your others/);
+  assert.match(page('', ['Acme'], 'account'), /You are then in this organization alone. To get back to your own account/);
+  // Their own account is the second choice of whoever has just typed the password, after the company's page.
+  assert.match(typed, /Continue<\/button>[^]*Open only my own account<\/button>[^]*Nothing of the company is there/);
+  assert.doesNotMatch(switching, /own account/);
+  assert.match(page('the password', ['Acme', 'Beta']), /Open only my own account/);
   assert.match(page('the password', ['Acme', 'Beta']), /<select[^]*Acme[^]*Beta[^]*<\/select>/);
 });
 

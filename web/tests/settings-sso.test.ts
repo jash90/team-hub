@@ -122,6 +122,7 @@ test('an owner makes it the only way in for members with their password, once pe
 
   // What it does not end, what it does, and who keeps a password, before and after it is switched on.
   for (const html of [ready, on]) {
+    assert.match(html, /Their own account stays theirs/);
     for (const words of [
       'signed out of it',
       'people from outside your company too',

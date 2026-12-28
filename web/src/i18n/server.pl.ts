@@ -234,6 +234,12 @@ export const exact: Record<string, string> = {
     'Zalogowano Cię przez Twoją organizację, a to daje dostęp tylko do niej. Żeby to zrobić, zaloguj się hasłem; jeśli go nie masz, ustawisz je przez „Nie pamiętasz hasła?”',
   'You signed in through your organization, and a shared runner does not get your own model key that way; sign in with a password, or use your own computer':
     'Zalogowano Cię przez Twoją organizację, a wtedy wspólny runner nie dostaje Twojego własnego klucza modelu; zaloguj się hasłem albo użyj własnego komputera',
+  'This organization lets you in only with a company account, and a shared runner does not get your own model key that way, as it serves your other organizations too; use your own computer':
+    'Do tej organizacji wejdziesz tylko kontem firmowym, a wtedy wspólny runner nie dostaje Twojego własnego klucza modelu, bo służy on też Twoim innym organizacjom; użyj własnego komputera',
+  'This is the same in all your organizations, and each of them lets you in only with a company account. You can change it once an owner of one of them lets its members\' passwords in again':
+    'To ustawienie jest wspólne dla wszystkich Twoich organizacji, a do każdej z nich wejdziesz tylko kontem firmowym. Zmienisz je, gdy właściciel którejś z nich znowu pozwoli członkom logować się hasłem',
+  'Your company account is the only way into this organization. You can change it while an owner lets members\' passwords in':
+    'Konto firmowe to jedyny sposób wejścia do tej organizacji. Zmienisz je wtedy, gdy właściciel pozwoli członkom logować się hasłem',
   'No message can reach that address; type the one this person reads': 'Pod ten adres nic nie dojdzie; wpisz ten, który ta osoba czyta',
   'This invitation does not work any more; ask for a new one': 'To zaproszenie już nie działa; poproś o nowe',
   'Invitations are answered in the browser, signed in, not with an API token': 'Na zaproszenia odpowiada się w przeglądarce, po zalogowaniu, a nie tokenem API',
@@ -1590,6 +1596,8 @@ export const patterns: Record<string, string> = {
   'No GitHub App installation of this organization reaches {repo}': 'Żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}',
   'You signed in through your organization, and no GitHub App installation of it reaches {repo}, so comments and reviews there are not sent as you; sign in with a password to send them':
     'Zalogowano Cię przez Twoją organizację, a żadna instalacja aplikacji GitHub tej organizacji nie sięga do {repo}, więc komentarze i recenzje nie są tam wysyłane w Twoim imieniu; żeby je wysłać, zaloguj się hasłem',
+  'This organization lets you in only with a company account, and no GitHub App installation of it reaches {repo}, so comments and reviews there are not sent as you; write them on GitHub, or ask an owner to install the app there':
+    'Do tej organizacji wejdziesz tylko kontem firmowym, a żadna jej instalacja aplikacji GitHub nie sięga do {repo}, więc komentarze i recenzje nie są tam wysyłane w Twoim imieniu; napisz je na GitHubie albo poproś właściciela o zainstalowanie tam aplikacji',
 
   // ---- Jira: sending changes ----
   "Jira's answer could not be read ({error})": 'Nie udało się odczytać odpowiedzi Jiry ({error})',

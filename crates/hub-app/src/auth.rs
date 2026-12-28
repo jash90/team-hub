@@ -198,7 +198,8 @@ impl AuthUser {
 }
 
 /// Somebody signed in whose browser session acts in no organization (TEAM-64): an account that
-/// has founded none and been let into none yet (`membership::NEWCOMER`). It is never an
+/// has founded none and been let into none yet (`membership::NEWCOMER`), or somebody whose organizations let
+/// their members in only with a company account (TEAM-220, [`create_account_session`]). It is never an
 /// [`AuthUser`], so no route that needs an organization finds a caller in it; only the bootstrap,
 /// signing out, the person's own account and the way into an organization take it ([`Account`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -208,7 +209,7 @@ pub struct Newcomer {
     pub email: String,
 }
 
-/// Whoever is signed in: a member acting in an organization, or a newcomer in none yet. What the
+/// Whoever is signed in: a member acting in an organization, or somebody whose session acts in none. What the
 /// way into an organization (founding one, asking to join one), and the person's own account,
 /// take.
 #[derive(Debug, Clone)]
@@ -401,6 +402,17 @@ pub fn create_session(app: &App, connection: &Connection, user_id: Id) -> ApiRes
     }
 
     Err(ApiError::forbidden("You are not a member of any organization"))
+}
+
+/// [`create_session`] for somebody who asked for their own account when it opens no organization
+/// (`required::refusal`): a session that acts in none ([`Newcomer`]). It reaches their address, their password, the
+/// deletion of the account and the ways into other organizations, and nothing of those they are in. It enters one
+/// only where a password does (`orgs::adopt_newcomer_sessions`, `orgs::switch`).
+pub fn create_account_session(app: &App, connection: &Connection, user_id: Id) -> ApiResult<Session> {
+    match create_session(app, connection, user_id) {
+        Err(refusal) if refusal.code == required::SSO_REQUIRED => insert_session(connection, user_id, None, false),
+        session => session,
+    }
 }
 
 /// A new session of `user_id` acting in `org_id`, which they are an active member of and their password lets them

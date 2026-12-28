@@ -8,6 +8,7 @@
 use axum::extract::{Path, State};
 use axum::Json;
 use hub_app::db::now_iso;
+use hub_app::services::sso::required::closed_to;
 use hub_app::{ApiError, ApiResult, App, AuthUser};
 use hub_core::dev::CodeHost;
 use hub_core::Id;
@@ -32,6 +33,14 @@ const MAX_BODY: usize = 65_536;
 /// asked nothing but, when the token is about to expire, its renewal.
 fn as_person(app: &App, user: &AuthUser, repo: &GithubRepo) -> ApiResult<(GithubClient, String)> {
     if !as_person_fits(app, user.confined, repo)? {
+        // Where a password does not let them in, nobody is told to sign in with one.
+        if !app.read(|connection| closed_to(app, connection, user.id, Some(user.org)))?.is_empty() {
+            return Err(ApiError::forbidden(format!(
+                "This organization lets you in only with a company account, and no GitHub App installation of it reaches {}, so comments and reviews there are not sent as you; write them on GitHub, or ask an owner to install the app there",
+                repo.full_name
+            )));
+        }
+
         return Err(ApiError::forbidden(format!(
             "You signed in through your organization, and no GitHub App installation of it reaches {}, so comments and reviews there are not sent as you; sign in with a password to send them",
             repo.full_name

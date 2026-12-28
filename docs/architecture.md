@@ -491,6 +491,18 @@ marked failed when it starts again, and one still being made after a day by the 
   An owner's or administrator's password that opens such an organization is recorded there (`member.password_used`).
   API tokens, desktop apps, connected apps and runners do not ask the rule. While single sign-on is off on the
   instance, what is stored locks nobody out.
+- Somebody no organization of theirs lets in with a password still has an account of their own. When they ask for it
+  (`POST /api/login` with `ownAccount`; without it the answer stays `403 sso_required`) they get a session that acts
+  in no organization, as a newcomer's does (`auth::create_account_session`, `auth::Newcomer`). It reaches their name,
+  address and password, the deletion of the account, their invitations, and asking to join or founding an
+  organization; every other route answers `no_organization`, and
+  `crates/hub-server/tests/sso_own_account.rs` asks all of them. It goes into an organization only where a password
+  does: by joining one (`orgs::adopt_newcomer_sessions`, `invitations::move_in`), or, when an owner lets passwords in
+  again, once the person says so (`orgs::switch`, `Lobby::opens`). The answer to a request to join is not told in an
+  organization that wants a company account, where whoever runs its provider could read it. A confined session is
+  told to sign in with a password only where that helps: not for the company account itself while it is the only way
+  in (`sso::link`), nor for what serves all organizations of somebody no password lets into any of them
+  (`orgs::refuse_shared`).
 - A trip to GitHub, Atlassian or an identity provider and back is finished only in the browser session it was
   started in, while that acts in the same organization (`auth::session_hash`, `gh_oauth_state`,
   `atlassian_oauth_state`, `sso_state`).

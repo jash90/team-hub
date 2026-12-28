@@ -257,7 +257,7 @@ struct ConnectInput {
 
 async fn connect(State(app): State<App>, client: ClientIp, user: AuthUser, headers: HeaderMap, Json(input): Json<ConnectInput>) -> Reply<Value> {
     app.run(move |app| {
-        link::may_connect(&user)?;
+        app.read(|connection| link::may_connect(app, connection, &user))?;
         let session = session_hash(&headers).ok_or_else(ApiError::unauthorized)?;
 
         link::start(app, &user, &session, &input.current_password, &client)

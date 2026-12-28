@@ -117,9 +117,11 @@ export function SsoView() {
 /**
  * In place of the page whose request was refused: the password was right, but the organization lets its members in only
  * through its provider. Signed in there, they are connected to the account whose password it was. Somebody `signedIn`
- * to another organization has not typed it for this, and is asked for it.
+ * already, to another organization or to their own account alone, has not typed it for this, and is asked for it.
+ * Whoever has just typed it may go to their own account instead (`onOwnAccount`), which holds nothing of the
+ * organization's (`OwnAccount` in the lobby).
  */
-export function CompanyOnlyView({ asked, signedIn, onBack }: { asked: CompanyAsked; signedIn: boolean; onBack: () => void }) {
+export function CompanyOnlyView({ asked, signedIn, onBack, onOwnAccount }: { asked: CompanyAsked; signedIn: 'organization' | 'account' | null; onBack: () => void; onOwnAccount: () => Promise<void> }) {
   const { email, organizations } = asked;
   const [orgId, setOrgId] = useState(organizations[0]?.id);
   const [password, setPassword] = useState(asked.password);
@@ -130,6 +132,11 @@ export function CompanyOnlyView({ asked, signedIn, onBack }: { asked: CompanyAsk
     const { url } = await api.post<{ url: string }>('/api/sso/required', { email, password, orgId });
     keepPage(!signedIn || new URLSearchParams(window.location.search).has('org'));
     window.location.assign(url);
+  }
+
+  async function openOwnAccount(): Promise<void> {
+    await api.post('/api/login', { email, password, ownAccount: true });
+    await onOwnAccount();
   }
 
   return (
@@ -168,9 +175,18 @@ export function CompanyOnlyView({ asked, signedIn, onBack }: { asked: CompanyAsk
         )}
         <p className="note">
           {t('The company account you sign in with there is connected to your TeamHub account {email}.', { email })}{' '}
-          {signedIn && t('You are then in this organization alone. To get back to your others, sign out and sign in with your password.')}
+          {signedIn === 'organization' && t('You are then in this organization alone. To get back to your others, sign out and sign in with your password.')}
+          {signedIn === 'account' && t('You are then in this organization alone. To get back to your own account, sign out and sign in with your password.')}
         </p>
       </AuthForm>
+      {!signedIn && asked.password !== '' && (
+        <>
+          <Button disabled={busy} onClick={() => void run(openOwnAccount)}>
+            {t('Open only my own account')}
+          </Button>
+          <p className="muted">{t('For invitations and other organizations, your address and password, or to delete the account. Nothing of the company is there.')}</p>
+        </>
+      )}
       <p className="auth-switch muted">
         <button type="button" className="link-button" onClick={onBack}>
           {t('Back')}
