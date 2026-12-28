@@ -207,6 +207,30 @@ pub(crate) fn create_account(tx: &Tx, name: &str, email: &str, language: &str) -
     Ok(user_id)
 }
 
+/// An account without a password for somebody an organization's identity provider let in (`sso::sign_in`), who gets
+/// their identity there in the same transaction: until then nobody has claimed it.
+pub(crate) fn create_let_in(tx: &Tx, name: &str, email: &str) -> ApiResult<Id> {
+    insert_account(tx, name, email, None, Role::Member)
+}
+
+/// Confirms that whoever holds the session of `user_id` knows the account's password, for what a session left open
+/// somewhere must not be enough for. Counted like signing in with it.
+pub(crate) fn confirm_password(app: &App, user_id: Id, password: &str, client: &ClientIp) -> ApiResult<()> {
+    let (email, hash): (String, Option<String>) = app.read(|connection| {
+        Ok(connection.query_row("SELECT email, password_hash FROM user WHERE id = ?1", [user_id], |row| Ok((row.get(0)?, row.get(1)?)))?)
+    })?;
+
+    auth::count_login_attempt(&app.sign_in_limits, &email, client)?;
+
+    if !hash.is_some_and(|hash| auth::verify_password(password, &hash)) {
+        return Err(ApiError::forbidden("The current password is not right"));
+    }
+
+    auth::forget_login_attempts(&app.sign_in_limits, &email, client);
+
+    Ok(())
+}
+
 /// An account nobody has claimed: one an invitation made for an address (`create_account`) that
 /// never got a password nor an identity (`membership::CLAIMED`), is in no organization and never was, has
 /// no work and no link still working, and that no invitation still waiting is for (`?2`, now). The invitation that made it is the only reason

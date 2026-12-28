@@ -1,7 +1,7 @@
 //! An account with an identity at an organization's identity provider and no password belongs to
 //! somebody (TEAM-220, `membership::CLAIMED`): no invitation and no reset hands it to anybody else, and
-//! it counts wherever people who sign in are counted. What needs a password still asks for one. Nothing
-//! makes identities yet, so the tests put them in the database.
+//! it counts wherever people who sign in are counted. What needs a password still asks for one. The
+//! tests put the identities in the database; how somebody gets one is `sso_sign_in`'s.
 
 mod common;
 

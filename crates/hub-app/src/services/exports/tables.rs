@@ -161,6 +161,7 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         OrgTable::left("address_link", "links that confirm an address: credentials of an account"),
         OrgTable::left("atlassian_oauth_state", "trips to Atlassian under way: credentials"),
         OrgTable::left("sso_state", "trips to an identity provider under way: credentials"),
+        OrgTable::left("sso_sign_in", "sign-ins through an identity provider under way: credentials"),
         OrgTable::left("oauth_client", "apps that registered to sign in with OAuth, for the whole instance"),
         OrgTable::left("oauth_request", "apps asking a person to say yes: credentials, and gone within minutes"),
         OrgTable::left("oauth_grant", "the tokens of apps a person connected with OAuth: credentials"),

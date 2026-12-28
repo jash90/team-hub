@@ -124,6 +124,33 @@ organization from GitLab, and with an organization that is deleted. When GitLab 
 Deleting a project of TeamHub leaves the webhook in GitLab, so disconnect its projects of GitLab first. What such
 a webhook sends does nothing here; remove it on GitLab, in the project's Settings → Webhooks.
 
+## Single sign-on
+
+People sign in with their company account, at a provider that speaks OpenID Connect:
+[who gets in, and what it reaches](../README.md#signing-in-with-a-company-account). It is off until you switch it
+on, and while it is off the server asks no provider. teamhub.pl does not offer it. It has been tried only against
+a stand-in, never against a real provider.
+
+1. You add `TEAM_HUB_SSO=on` to `.env` ([Settings](#settings)). A provider in your own network has to be named in
+   `TEAM_HUB_ALLOWED_PRIVATE_HOSTS` as well.
+2. At the provider, somebody makes a web application for TeamHub, with the authorization code flow, the redirect
+   address from Settings → Single sign-on and `email` in the ID token.
+3. An owner of the organization, signed in with their password, enters its issuer, client ID and client secret in
+   Settings → Single sign-on, and tests the sign-in.
+4. The owner adds the domains of the company's addresses, each with a TXT record in DNS. Where DNS does not reach,
+   you vouch for a domain on the same page instead, as the instance's administrator and an owner there.
+5. The owner lets the people sign in this way, and says whether whoever comes from the provider may join.
+
+Worth knowing before you start:
+
+- **Somebody leaves the company:** remove them from the organization in TeamHub too. Without access at the provider
+  they do not sign in again, but their API tokens and connected apps keep working.
+- **Another application at the same provider:** Entra ID, for one, then knows everybody by another number. Remove
+  the provider and enter it again instead of changing the client ID, or those who signed in before are turned away.
+- **Without mail** no address gets confirmed. Whoever has a password then connects the company account in
+  Settings → Profile once, and somebody who came from the provider, was removed and is invited again needs
+  [a password link you print](#mail) first.
+
 ## Settings
 
 Most of them are in the app, under Settings, and need nothing here. The rest are
@@ -502,6 +529,7 @@ teamhub.pl. It connects only to what you or the owners of an organization set up
 | `gitlab.com`, or the address of your GitLab | you switch the module on and an organization connects it |
 | `auth.atlassian.com`, `api.atlassian.com`, or the address of your Jira or Confluence | an organization connects them |
 | `api.anthropic.com`, `api.openai.com`, `openrouter.ai`, `api.z.ai`, or an address of your own | an organization sets up a model |
+| the identity provider of an organization, and `dns.google` or the resolver in `TEAM_HUB_DNS_URL` | you switch single sign-on on and an organization enters its provider or a domain |
 | a storage node, over SSH | you add one in Settings → Storage |
 
 An address in your own network is refused until `TEAM_HUB_ALLOWED_PRIVATE_HOSTS` names it, and a certificate
@@ -520,7 +548,8 @@ arrive, and TeamHub asks them instead: GitHub and GitLab every ten minutes, Jira
   on a local disk and not on a network share.
 - **Only HTTP goes out through a proxy.** The server reaches an SMTP server and a storage node directly, also with
   [a proxy on the way out](#a-proxy-on-the-way-out). Where that proxy is the only way out, send mail through Resend.
-- **No single sign-on** yet, and [what else is missing](../README.md#what-it-does-not-do-yet).
+- **Single sign-on works beside passwords**, not in place of them, and
+  [what else is missing](../README.md#what-it-does-not-do-yet).
 
 ## An instance open to strangers
 

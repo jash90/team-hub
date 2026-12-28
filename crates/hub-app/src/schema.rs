@@ -1329,4 +1329,30 @@ CREATE TABLE sso_state (
 -- mark, and after the next update goes with the next organization its owner joins.
 ALTER TABLE secret ADD COLUMN confined_to INTEGER;
 "#,
+    r#"
+-- Signing in through an organization's identity provider (TEAM-220, `services::sso`). `enabled`: its people may
+-- sign in that way. `jit`: whoever the provider lets in with an address in a proven domain gets an account and joins
+-- as a member. `sso_sign_in` is a person's sign-in under way, for whom there is no session yet: bound to the browser
+-- that started it (`browser_hash`), the digest of a cookie of its own. Once they are back and still have something to
+-- say yes to, `subject`, `email` and `name` hold what the provider said of them, and `nonce` and `verifier` are empty.
+-- `sso_state.purpose` tells an owner's test (`test`) from a person connecting their own account (`link`).
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and lets nobody sign in
+-- through a provider; sessions a provider let in go on there until they end, within a day. Another provider entered
+-- there keeps both switches, so before this version is back:
+-- UPDATE org_sso SET enabled = 0, jit = 0 WHERE tested_at IS NULL;
+ALTER TABLE org_sso ADD COLUMN enabled INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE org_sso ADD COLUMN jit INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sso_state ADD COLUMN purpose TEXT NOT NULL DEFAULT 'test';
+CREATE TABLE sso_sign_in (
+    state_hash TEXT PRIMARY KEY,
+    browser_hash TEXT NOT NULL,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    nonce TEXT NOT NULL,
+    verifier TEXT NOT NULL,
+    subject TEXT,
+    email TEXT,
+    name TEXT,
+    created_at TEXT NOT NULL
+);
+"#,
 ];

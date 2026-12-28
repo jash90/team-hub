@@ -1297,7 +1297,7 @@ pub fn accept(
                     // A newcomer signs in without it, so a full organization does not cost them the new
                     // password: its invitation waits.
                     if limits::people_full(tx, org_id, Some(user_id))?.is_none() || !membership::is_newcomer(tx, user_id)? {
-                        join(tx, org_id, user_id, role)?;
+                        join(tx, org_id, user_id, role, AuditKind::InvitationAccepted)?;
 
                         return Ok(Accepted::SignedIn(user_id, auth::create_session_in(tx, user_id, org_id)?));
                     }
@@ -1338,7 +1338,7 @@ pub fn accept(
                     None => return Err(sign_in_to_accept()),
                 }
 
-                join(tx, org_id, user_id, role)?;
+                join(tx, org_id, user_id, role, AuditKind::InvitationAccepted)?;
 
                 if mailed {
                     // The link went to the account's own address.
@@ -1360,7 +1360,7 @@ pub fn accept(
             signup::check_terms(tx.app(), accepts_terms)?;
             set_password(tx, Some(org_id), user_id, &email, password, mailed)?;
             signup::record_terms(tx.app(), tx, user_id)?;
-            join(tx, org_id, user_id, role)?;
+            join(tx, org_id, user_id, role, AuditKind::InvitationAccepted)?;
 
             Ok(Accepted::SignedIn(user_id, auth::create_session_in(tx, user_id, org_id)?))
         }
@@ -1417,8 +1417,9 @@ fn set_password(tx: &Tx, org_id: Option<Id>, user_id: Id, email: &str, password:
 /// switched on again with the role they had when they were. A newcomer's sessions in no
 /// organization act in it from now on. Each active owner of the organization, the person
 /// themselves excepted, is mailed who joined and with what role: the owner who sent the invitation
-/// among them while they still own it.
-fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
+/// among them while they still own it. `how` is the history's word for the way they came in: an
+/// invitation, or the organization's identity provider (`sso::sign_in`).
+pub(crate) fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole, how: AuditKind) -> ApiResult<()> {
     // An organization that is to be deleted takes nobody in (TEAM-63).
     super::org_deletion::refuse_if_frozen(tx, org_id)?;
     orgs::add_member(tx, org_id, user_id, role)?;
@@ -1430,13 +1431,15 @@ fn join(tx: &Tx, org_id: Id, user_id: Id, role: OrgRole) -> ApiResult<()> {
     orgs::adopt_newcomer_sessions(tx, user_id, org_id)?;
     joining::joined_otherwise(tx, org_id, user_id)?;
     // Whoever answers without a session is the person the link was for.
-    audit::record(tx, &Actor::user(user_id), org_id, AuditKind::InvitationAccepted, Target::user(tx, user_id)?, json!({ "role": role }))?;
+    audit::record(tx, &Actor::user(user_id), org_id, how, Target::user(tx, user_id)?, json!({ "role": role }))?;
 
+    // Whoever the provider let in is always a member.
+    let topic = if how == AuditKind::MemberJoinedSso { outbox::THROUGH_PROVIDER } else { role.as_str() };
     let owners: Vec<Id> =
         query_all(tx, "SELECT user_id FROM org_member WHERE org_id = ?1 AND role = 'owner' AND active = 1 ORDER BY user_id", [org_id], |row| row.get(0))?;
 
     for owner in owners {
-        outbox::queue_about_arrival(tx, owner, org_id, user_id, &role)?;
+        outbox::queue_about_arrival(tx, owner, org_id, user_id, topic)?;
     }
 
     Ok(())
@@ -1490,7 +1493,7 @@ pub fn received(connection: &Connection, user_id: Id) -> ApiResult<Vec<ReceivedI
 /// The oldest invitation `user_id` answers without its link (`ANSWERABLE`), into `org_id` when it
 /// is given, and only among those no letter carried when `unmailed` is: the organization and the
 /// role they join as.
-fn waiting(connection: &Connection, user_id: Id, org_id: Option<Id>, unmailed: bool) -> ApiResult<Option<(Id, OrgRole)>> {
+pub(crate) fn waiting(connection: &Connection, user_id: Id, org_id: Option<Id>, unmailed: bool) -> ApiResult<Option<(Id, OrgRole)>> {
     let sql = format!(
         "SELECT i.org_id, i.role FROM invitation i JOIN user u ON u.id = i.user_id
          WHERE i.user_id = ?1 AND {ANSWERABLE} AND {SENDER_ACTS} AND (?3 IS NULL OR i.org_id = ?3) AND (NOT ?4 OR i.mailed = 0) ORDER BY i.sent_at LIMIT 1"
@@ -1531,7 +1534,7 @@ pub fn accept_received(tx: &Tx, caller: &AuthUser, org_id: Id, session_token: Op
     may_answer(caller, org_id)?;
     let (org_id, role) = waiting(tx, caller.id, Some(org_id), false)?.ok_or_else(no_invitation)?;
 
-    join(tx, org_id, caller.id, role)?;
+    join(tx, org_id, caller.id, role, AuditKind::InvitationAccepted)?;
 
     move_session(tx, caller.id, org_id, session_token)
 }

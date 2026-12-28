@@ -36,6 +36,9 @@ pub const JOIN_ANSWER: &str = "join_answer";
 /// organization, so nobody chooses it off or into the daily summary, and it carries no unsubscribe
 /// link.
 pub const MEMBER_JOINED: &str = "member_joined";
+/// The topic of [`MEMBER_JOINED`], where the role stands otherwise, about somebody the organization's
+/// identity provider let in without an invitation (TEAM-220).
+pub const THROUGH_PROVIDER: &str = "sso";
 /// Mail with the reason of a suspension (TEAM-199): to the person of a suspended account, who cannot
 /// sign in to read it, and to each active owner of a suspended organization. It tells of a decision
 /// about them, so nobody chooses it off, and it carries no unsubscribe link.
@@ -169,7 +172,8 @@ pub fn queue_about_request(tx: &Tx, user_id: Id, kind: &str, request_id: Id) -> 
 }
 
 /// Queues a mail for `owner` telling them that `member_id` joined `org_id` by accepting an
-/// invitation, with `role` (`owner` or `member`), in the transaction that let them in. Nothing is
+/// invitation, with `role` (`owner` or `member`), or that the identity provider let them in as a
+/// member ([`THROUGH_PROVIDER`]), in the transaction that let them in. Nothing is
 /// queued while sending is not set up, for somebody who cannot sign in, or for the person who
 /// joined. What it says is written when it goes out, and only if it still holds then
 /// (`about_arrival`); the role is the one they joined with.
@@ -822,7 +826,7 @@ fn about_arrival(app: &App, connection: &Connection, queued: &Queued, org_id: Id
     let language: String = query_one(connection, "SELECT language FROM user WHERE id = ?1", [queued.user_id], |row| row.get(0))?.unwrap_or_default();
     let words = Words::of(&language);
     let base = app.config.base_url.trim_end_matches('/');
-    let (subject, lines, button) = words.joined(&name, &address, &organization, queued.topic == "owner");
+    let (subject, lines, button) = words.joined(&name, &address, &organization, &queued.topic);
     let link = format!("{base}/settings/organization?org={org_id}");
     let footer = words.organization_footer();
     let paragraphs: String = lines.iter().map(|line| format!("<p>{}</p>", escape(line))).collect();
@@ -1166,16 +1170,19 @@ impl Words {
         }
     }
 
-    /// Somebody joined by accepting an invitation: the subject, the lines and the button of the mail
-    /// to an owner. `owner` is the role they joined with.
-    fn joined(&self, name: &str, address: &str, organization: &str, owner: bool) -> (String, Vec<String>, String) {
+    /// Somebody joined by accepting an invitation, or through the organization's identity provider: the
+    /// subject, the lines and the button of the mail to an owner. `topic` is the row's (`queue_about_arrival`).
+    fn joined(&self, name: &str, address: &str, organization: &str, topic: &str) -> (String, Vec<String>, String) {
+        let owner = topic == "owner";
+
         if self.polish {
             let role = if owner { "właściciel" } else { "członek" };
+            let how = if topic == THROUGH_PROVIDER { "loguje się przez dostawcę tożsamości" } else { "przyjmuje zaproszenie" };
 
             (
                 format!("{name} dołącza do organizacji „{organization}”"),
                 vec![
-                    format!("{name} ({address}) przyjmuje zaproszenie i dołącza do organizacji „{organization}” w TeamHub."),
+                    format!("{name} ({address}) {how} i dołącza do organizacji „{organization}” w TeamHub."),
                     format!("Rola: {role}."),
                     "Rolę możesz zmienić, a osobę usunąć z organizacji w ustawieniach, w zakładce Osoby.".to_string(),
                 ],
@@ -1183,11 +1190,12 @@ impl Words {
             )
         } else {
             let role = if owner { "owner" } else { "member" };
+            let how = if topic == THROUGH_PROVIDER { "signed in through the identity provider" } else { "accepted an invitation" };
 
             (
                 format!("{name} joined \u{201c}{organization}\u{201d}"),
                 vec![
-                    format!("{name} ({address}) accepted an invitation and joined the organization \u{201c}{organization}\u{201d} on TeamHub."),
+                    format!("{name} ({address}) {how} and joined the organization \u{201c}{organization}\u{201d} on TeamHub."),
                     format!("Role: {role}."),
                     "Change the role, or remove the person from the organization, in Settings, under People.".to_string(),
                 ],

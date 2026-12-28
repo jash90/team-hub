@@ -37,7 +37,7 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use crate::app::{Actor, App, Tx};
-use crate::auth::{self, Account};
+use crate::auth::Account;
 use crate::client::ClientIp;
 use crate::db::{query_all, query_one};
 use crate::error::{ApiError, ApiResult};
@@ -192,17 +192,7 @@ fn in_person(caller: &Account) -> ApiResult<()> {
 pub fn delete_own(app: &App, caller: &Account, password: &str, confirmed: &[Id], client: &ClientIp) -> ApiResult<()> {
     in_person(caller)?;
     let user_id = caller.id();
-    let (email, hash): (String, Option<String>) = app.read(|connection| {
-        Ok(connection.query_row("SELECT email, password_hash FROM user WHERE id = ?1", [user_id], |row| Ok((row.get(0)?, row.get(1)?)))?)
-    })?;
-
-    auth::count_login_attempt(&app.sign_in_limits, &email, client)?;
-
-    if !hash.is_some_and(|hash| auth::verify_password(password, &hash)) {
-        return Err(ApiError::forbidden("The current password is not right"));
-    }
-
-    auth::forget_login_attempts(&app.sign_in_limits, &email, client);
+    users::confirm_password(app, user_id, password, client)?;
     delete(app, caller.actor(), user_id, confirmed, false)?;
     tracing::info!("user {user_id} deleted their account");
 

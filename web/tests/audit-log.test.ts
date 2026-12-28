@@ -61,6 +61,13 @@ test('what changed reads as before → after, field by field', () => {
     auditDetails({ ...base, kind: 'settings.changed', project: 'WEB', detail: { changes: { env: { added: ['BASE_URL'], removed: ['OLD', 'GONE'] } } } }),
     ['Project: WEB', 'env added: BASE_URL', 'env removed: OLD, GONE'],
   );
+  // The switches of single sign-on in words, whose names in the database say nothing to an owner.
+  const switched = { enabled: { from: false, to: true }, jit: { from: true, to: false } };
+  assert.deepEqual(auditDetails({ ...base, kind: 'org.sso_changed', detail: { changes: { ...switched, issuer: { from: null, to: 'https://login.example' } } } }), [
+    'Sign-in with a company account: no → yes',
+    'Joining from there without an invitation: yes → no',
+    'issuer: — → https://login.example',
+  ]);
   // A storage quota in bytes, or none for the instance's default.
   assert.deepEqual(auditDetails({ ...base, kind: 'org.quota_changed', detail: { quota: { from: null, to: 1610612736 } } }), ['Quota: Default → 1.5\u00a0GB']);
   // A project's limits (its quota, per file and per run) in bytes, or none for the default.

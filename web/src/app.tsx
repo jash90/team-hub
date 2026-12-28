@@ -42,6 +42,7 @@ import {
   SettingsView,
   preloadViews,
 } from './views/lazy.ts';
+import { SsoFinishView, SsoView, toCompanySignIn, wantedPage } from './views/sso.tsx';
 
 export function App() {
   const path = usePath();
@@ -127,12 +128,26 @@ export function App() {
 
   // The front page's "Sign in" leads to /login: an address where the sign-in form shows,
   // and no page of the application; /register is the same for the form that creates an
-  // account. Whoever is signed in on either belongs on the start page.
+  // account. Whoever is signed in on either belongs on the start page, or on the page they wanted
+  // when they left to sign in at their company.
   useLayoutEffect(() => {
-    if ((boot?.user || boot?.lobby) && (window.location.pathname === '/login' || window.location.pathname === '/register')) {
-      navigate('/', { replace: true });
+    const at = window.location.pathname;
+
+    if ((boot?.user || boot?.lobby) && at !== '/sso/finish') {
+      const target = wantedPage() ?? '/';
+
+      if (at === '/login' || at === '/register' || (at === '/' && target !== '/')) {
+        navigate(target, { replace: true });
+      }
     }
   }, [boot?.user?.id, boot?.lobby?.user.id]);
+
+  // Where no organization has its own sign-in, its page is no page either, and nobody is left on it.
+  useLayoutEffect(() => {
+    if (boot && !boot.sso && path === '/sso') {
+      navigate(boot.user || boot.lobby ? '/' : '/login', { replace: true });
+    }
+  }, [boot, path]);
 
   if (error) {
     return (
@@ -193,6 +208,17 @@ export function App() {
     );
   }
 
+  // Signing in through one's organization, whoever is signed in: each organization is gone into on its own that way.
+  if (path === '/sso/finish' || (path === '/sso' && boot.sso)) {
+    return (
+      <>
+        <StaleNotice why={stale} />
+        {path === '/sso' ? <SsoView /> : <SsoFinishView />}
+        <Toaster />
+      </>
+    );
+  }
+
   // The link mailed to confirm an address works whoever is signed in, or nobody.
   if (path === '/confirm') {
     return (
@@ -218,7 +244,7 @@ export function App() {
     return (
       <>
         {/* The sign-up page says so itself when the instance takes no new accounts. */}
-        {path === '/register' ? <RegisterView open={boot.registrationOpen} onDone={enter} /> : <LoginView onDone={enter} registrationOpen={boot.registrationOpen} />}
+        {path === '/register' ? <RegisterView open={boot.registrationOpen} onDone={enter} /> : <LoginView onDone={enter} registrationOpen={boot.registrationOpen} onCompany={boot.sso ? toCompanySignIn : undefined} />}
         <Toaster />
       </>
     );
