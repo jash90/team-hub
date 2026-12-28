@@ -1549,9 +1549,10 @@ fn in_person(via_token: bool) -> ApiResult<()> {
 }
 
 /// Refuses a `caller` who does not answer an invitation into `org_id` in person, or is confined to
-/// another organization (`AuthUser::confined`).
-fn may_answer(caller: &Account, org_id: Id) -> ApiResult<()> {
+/// another organization (`AuthUser::confined`), and a newcomer, who answers with the link.
+fn may_answer(connection: &Connection, caller: &Account, org_id: Id) -> ApiResult<()> {
     in_person(caller.via_token())?;
+    membership::refuse_newcomer(connection, caller)?;
 
     if Some(org_id) != caller.org() {
         caller.refuse_confined()?;
@@ -1564,7 +1565,7 @@ fn may_answer(caller: &Account, org_id: Id) -> ApiResult<()> {
 /// account that has proven its address does (`ANSWERABLE`); see `accept`. The answer inside is for once
 /// the membership is kept.
 pub fn accept_received(tx: &Tx, caller: &Account, org_id: Id, session_token: Option<&str>) -> ApiResult<Result<Option<String>, ApiError>> {
-    may_answer(caller, org_id)?;
+    may_answer(tx, caller, org_id)?;
     let (org_id, role) = waiting(tx, caller.id(), Some(org_id), false)?.ok_or_else(no_invitation)?;
 
     join(tx, org_id, caller.id(), role, AuditKind::InvitationAccepted)?;
@@ -1576,7 +1577,7 @@ pub fn accept_received(tx: &Tx, caller: &Account, org_id: Id, session_token: Opt
 /// (`ANSWERABLE`), or whoever made an account for somebody else's address would kill the link
 /// that went to its real owner.
 pub fn decline_received(connection: &Connection, caller: &Account, org_id: Id) -> ApiResult<()> {
-    may_answer(caller, org_id)?;
+    may_answer(connection, caller, org_id)?;
     let (org_id, _) = waiting(connection, caller.id(), Some(org_id), false)?.ok_or_else(no_invitation)?;
     let sent = sent_to(connection, org_id, caller.id())?;
     connection.execute("DELETE FROM invitation WHERE org_id = ?1 AND user_id = ?2", (org_id, caller.id()))?;

@@ -14,6 +14,7 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use crate::app::Tx;
+use crate::auth::{self, Account};
 use crate::db::query_one;
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
@@ -58,6 +59,17 @@ pub fn is_newcomer(connection: &Connection, user_id: Id) -> ApiResult<bool> {
     let found = query_one(connection, &format!("SELECT {NEWCOMER} FROM user u WHERE u.id = ?1"), [user_id], |row| row.get(0))?;
 
     Ok(found.unwrap_or(false))
+}
+
+/// Refuses a newcomer what a session in no organization does only for somebody who is, or was, in one
+/// (`auth::create_account_session`): they go into their first by founding it, or by the link of an invitation or an
+/// owner's yes.
+pub fn refuse_newcomer(connection: &Connection, caller: &Account) -> ApiResult<()> {
+    if caller.org().is_none() && is_newcomer(connection, caller.id())? {
+        return Err(auth::no_organization());
+    }
+
+    Ok(())
 }
 
 /// How many administrators of the instance there are besides `user_id` who can sign in (`OPERATES`).

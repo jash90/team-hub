@@ -11,7 +11,7 @@ use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::{change, Target};
 use crate::services::limits;
-use crate::services::membership::CLAIMED;
+use crate::services::membership::{self, CLAIMED};
 use crate::services::personal_keys;
 use crate::services::sso::required;
 
@@ -162,6 +162,8 @@ pub fn switch(app: &App, connection: &Connection, caller: &Account, org_id: Id, 
     if caller.via_token() {
         return Err(ApiError::forbidden("An API token acts in its own organization; only a browser session switches"));
     }
+
+    membership::refuse_newcomer(connection, caller)?;
 
     // Before the organization is looked for: which others the person is in is not told either.
     if Some(org_id) != caller.org() {

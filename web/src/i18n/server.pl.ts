@@ -304,7 +304,8 @@ export const exact: Record<string, string> = {
   'The board of this project has no backlog of its own': 'Tablica tego projektu nie ma własnego backlogu',
   'Only a project administrator can do that': 'To może zrobić tylko administrator projektu',
   'You are not a member of any organization': 'Nie należysz do żadnej organizacji',
-  'You are not in any organization yet; found one or ask to join one': 'Nie należysz jeszcze do żadnej organizacji; załóż własną albo poproś o dołączenie do istniejącej',
+  'This session acts in no organization; sign in to one, found one or ask to join one':
+    'Ta sesja nie działa w żadnej organizacji; zaloguj się do jednej, załóż własną albo poproś o dołączenie do istniejącej',
   'Too many organizations were founded from here; try again tomorrow': 'Z tego adresu założono już zbyt wiele organizacji; spróbuj ponownie jutro',
   'Too many links were sent; try again in an hour': 'Wysłano już zbyt wiele linków; spróbuj ponownie za godzinę',
   'This instance sends no e-mail; ask whoever runs the server for a link to set a new password':

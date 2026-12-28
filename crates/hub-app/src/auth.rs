@@ -668,7 +668,7 @@ pub fn no_organization() -> ApiError {
     ApiError::new(
         axum::http::StatusCode::FORBIDDEN,
         NO_ORGANIZATION,
-        "You are not in any organization yet; found one or ask to join one",
+        "This session acts in no organization; sign in to one, found one or ask to join one",
     )
 }
 
