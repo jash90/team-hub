@@ -115,6 +115,7 @@ is told from a server built from source in the middle of December 2026.
 - **Claude Code can commit where its sandbox does not start.** Ubuntu 24.04 refuses it, also in a container, and
   every command of the agent then failed. The runner and the desktop app on Linux now try that sandbox when they
   start; where it does not work Claude Code has no shell and commits through TeamHub, and Codex keeps its own.
+  On Ubuntu 24.04 an AppArmor profile on the host and an option of the container give it a confined one.
   [What gives it a shell](https://github.com/jash90/team-hub/blob/main/docs/cloud-runner.md#a-shell-for-claude-code).
 - **A cloud runner no longer fails runs that name no repository.** It works in the project's repository when
   exactly one is connected. With several, or none, the run waits for the server or for somebody's computer, and
