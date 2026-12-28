@@ -111,6 +111,11 @@ pub enum AgentEvent {
         name: String,
         detail: String,
     },
+    /// Something about the turn itself that a person should know while it goes on, such as a model
+    /// provider that refuses and is asked again. Not the agent's words, and not the turn's end.
+    Notice {
+        text: String,
+    },
     /// The turn is over.
     Result {
         ok: bool,
@@ -171,6 +176,10 @@ mod tests {
             serde_json::from_value(json!({ "type": "event", "event": { "kind": "tool", "name": "Bash", "detail": "cargo test" } })).unwrap();
 
         assert_eq!(event, FromSidecar::Event { event: AgentEvent::Tool { name: "Bash".into(), detail: "cargo test".into() } });
+
+        let notice: FromSidecar = serde_json::from_value(json!({ "type": "event", "event": { "kind": "notice", "text": "Asking again" } })).unwrap();
+
+        assert_eq!(notice, FromSidecar::Event { event: AgentEvent::Notice { text: "Asking again".into() } });
     }
 
     #[test]

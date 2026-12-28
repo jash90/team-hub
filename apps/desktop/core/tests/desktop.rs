@@ -1065,6 +1065,22 @@ async fn an_answer_given_in_the_app_goes_to_the_run_first() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_model_provider_that_refuses_is_named_on_the_run_while_the_turn_goes_on() {
+    let (bench, hub, _repo) = ready("refused").await;
+    let id = start(&bench, "WEB-1", ThreadKind::Custom, "[fake:refused]").await;
+    let failed = bench.until_state(id, ThreadState::Failed).await;
+
+    bench.desktop.tick(true).await.unwrap();
+
+    let run = hub.run(failed.run_id.unwrap());
+    let said: Vec<(&str, &str)> = run["events"].as_array().unwrap().iter().map(|event| (event["kind"].as_str().unwrap(), event["text"].as_str().unwrap())).collect();
+    let refused = said.iter().position(|event| *event == ("status", "The model provider did not accept the key (401). Asking again."));
+    let ended = said.iter().position(|event| *event == ("error", "Invalid API key"));
+
+    assert!(refused.is_some() && refused < ended, "{said:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_request_from_the_web_stops_the_thread() {
     let (bench, hub, _repo) = ready("cancel").await;
     let id = start(&bench, "WEB-1", ThreadKind::Custom, "[fake:slow]").await;

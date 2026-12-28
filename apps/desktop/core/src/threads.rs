@@ -881,6 +881,11 @@ impl Inner {
 
                 false
             }
+            AgentEvent::Notice { text } => {
+                self.say(thread_id, EventKind::Status, &text, Value::Null);
+
+                false
+            }
             AgentEvent::Error { message } => {
                 self.note_usage_limit(thread_id, &message);
                 self.fail(thread_id, [&message; 2]);

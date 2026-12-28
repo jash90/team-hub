@@ -7,7 +7,7 @@
  * and the bridge to the core are engine-neutral (`protocol.ts`, `hub-tools.ts`); another
  * engine is a module like this one beside it (docs/sidecar-protocol.md § Writing a helper).
  */
-import { createSdkMcpServer, type Options, query, tool } from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer, type Options, query, type SDKAPIRetryMessage, tool } from '@anthropic-ai/claude-agent-sdk';
 
 import type { HubTool } from '../../ui/src/bindings/HubTool.ts';
 import { confinement, withoutMentions } from './confine.ts';
@@ -114,14 +114,75 @@ export const optionsFor = (start: Start, turn: Pick<Turn, 'callCore' | 'signal'>
   };
 };
 
+type Refusal = Pick<SDKAPIRetryMessage, 'error' | 'error_status' | 'max_retries'>;
+
+const refusedBecause = ({ error, error_status }: Refusal) => {
+  if (error === 'authentication_failed' || error_status === 401) {
+    return 'The model provider did not accept the key';
+  }
+
+  if (error === 'billing_error' || error_status === 402) {
+    return "The model provider refused the request because of the account's billing";
+  }
+
+  if (error === 'rate_limit' || error_status === 429) {
+    return 'The model provider takes no more requests for now: the rate limit is reached';
+  }
+
+  if (error === 'overloaded' || error_status === 529) {
+    return 'The model provider is overloaded';
+  }
+
+  return error_status === null ? 'The model provider could not be reached' : 'The model provider did not answer the request';
+};
+
+/**
+ * What to say while Claude Code asks a provider that refuses again and again, which takes it minutes
+ * and which it says to nobody (TEAM-231): once for each reason in a row, not at every attempt.
+ */
+export const refusals = () => {
+  let said = '';
+
+  return {
+    /** The words for this attempt, or none when they were said already. */
+    of: (refusal: Refusal): string | undefined => {
+      const why = refusedBecause(refusal);
+
+      if (why === said) {
+        return undefined;
+      }
+
+      said = why;
+
+      return `${why}${refusal.error_status === null ? '' : ` (${refusal.error_status})`}. Claude Code asks again by itself, up to ${refusal.max_retries} times.`;
+    },
+    /** The provider answered: the next refusal is news again. */
+    over: () => {
+      said = '';
+    },
+  };
+};
+
 /** One turn: the SDK's messages as the protocol's events. */
 const run = async (start: Start, turn: Turn) => {
+  const refused = refusals();
+
   for await (const message of query({ prompt: withoutMentions(start.prompt), options: optionsFor(start, turn) })) {
     if (message.type === 'system' && message.subtype === 'init') {
       turn.emit({ kind: 'session', session_id: message.session_id });
     }
 
+    if (message.type === 'system' && message.subtype === 'api_retry') {
+      const text = refused.of(message);
+
+      if (text) {
+        turn.emit({ kind: 'notice', text });
+      }
+    }
+
     if (message.type === 'assistant') {
+      refused.over();
+
       for (const block of message.message.content) {
         if (block.type === 'text' && block.text.trim()) {
           turn.emit({ kind: 'assistant', text: block.text });

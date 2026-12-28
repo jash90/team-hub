@@ -9,7 +9,7 @@
 //! `[fake:hang]` ignores `stop` · `[fake:slow]` works until stopped · `[fake:detach]` leaves a
 //! program running in a session of its own and ends its turn (`[fake:detach-and-wait]`: then
 //! works until stopped) · `[fake:fail]` reports a
-//! failure · `[fake:error]` reports an error · `[fake:write-tool]` tries a tool that changes
+//! failure · `[fake:refused]` says the model provider refuses, then fails · `[fake:error]` reports an error · `[fake:write-tool]` tries a tool that changes
 //! the tracker · `[fake:subtasks]` proposes subtasks and a status · `[fake:risky]` commits a
 //! CI file and something that looks like a token · `[fake:analyse]` changes nothing ·
 //! `[fake:environment]` and `[fake:permissions]` say what the thread was started with ·
@@ -268,6 +268,10 @@ fn work(agent: &mut Agent, start: &StartThread, leaky: bool) -> Option<()> {
             }
 
             result(true, "Left a program running in a session of its own.");
+        }
+        "refused" => {
+            emit(AgentEvent::Notice { text: "The model provider did not accept the key (401). Asking again.".to_string() });
+            result(false, "Invalid API key");
         }
         "fail" => result(false, "The tests of the project do not pass and I could not find out why."),
         "error" => emit(AgentEvent::Error { message: "The model could not be reached.".to_string() }),
