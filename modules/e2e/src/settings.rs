@@ -18,6 +18,7 @@ use hub_core::{AuditKind, Id};
 use rusqlite::Connection;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
+use url::{Host, Url};
 
 use crate::types::{E2eAccount, E2eAccountInput, E2eSettings, E2eTraceMode, E2eVideoMode};
 
@@ -479,9 +480,11 @@ fn checked_value(name: &str, value: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// The address of the app an exploration opens: an `http` or `https` address, without a user name
-/// or password in it (it is shown with the project's settings, kept with each job and written to
-/// the audit log), one line; blank for none.
+/// The address of the app an exploration opens: an `https` address, or an `http` one of the runner's own
+/// computer, without a user name or password in it (it is shown with the project's settings, kept with
+/// each job and written to the audit log), one line; blank for none. What else is refused here the e2e
+/// package would refuse as `INVALID_APP_URL` (`docs/reference/errors.mdx`), once the runner has installed
+/// the suite and fetched a browser (TEAM-232).
 pub fn checked_app_url(text: &str) -> ApiResult<Option<String>> {
     let text = one_line(text, "The address of the app", MAX_APP_URL_CHARS)?;
 
@@ -503,7 +506,48 @@ pub fn checked_app_url(text: &str) -> ApiResult<Option<String>> {
         ));
     }
 
+    let url = Url::parse(&text).map_err(|_| wrong())?;
+
+    if url.query().is_some_and(|query| !query.is_empty()) || url.fragment().is_some_and(|fragment| !fragment.is_empty()) {
+        return Err(ApiError::bad_request("The address of the app ends with its path: leave out what starts with ? or #"));
+    }
+
+    if url.scheme() == "http" && !of_the_runners_computer(&url) {
+        return Err(ApiError::bad_request(
+            "A test runner opens http:// only on its own computer (http://localhost): enter the address of the app that starts with https://",
+        ));
+    }
+
     Ok(Some(text))
+}
+
+/// Whether an address is one of the computer it is opened on, where the e2e package takes plain `http`
+/// (`isLoopbackHost` of `@e2e-dev/core`).
+fn of_the_runners_computer(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.');
+
+            name == "localhost" || name.ends_with(".localhost")
+        }
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
+/// The address of the project's app, for work that opens it: `none` when there is none. One stored before
+/// `checked_app_url` refused it is refused here, when the work is started and not in the middle of it.
+pub fn app_to_open(settings: &E2eSettings, none: &'static str) -> ApiResult<String> {
+    let app_url = settings.app_url.clone().ok_or_else(|| ApiError::conflict(none))?;
+
+    if checked_app_url(&app_url).is_err() {
+        return Err(ApiError::conflict(
+            "A test runner cannot open the address of this project's app: it has to start with https://, or be one of the runner's own computer (http://localhost), without ? or #. A project administrator changes it in Project settings → Tests (App to explore)",
+        ));
+    }
+
+    Ok(app_url)
 }
 
 /// The name of a test account: also the name of its session, so one `e2e explore --session` takes
@@ -1105,6 +1149,33 @@ mod tests {
         assert!(checked_app_url("https://ex ample.com").is_err());
         assert!(checked_app_url("https://ada:pw@example.com").is_err());
         assert!(checked_app_url("javascript:alert(1)").is_err());
+    }
+
+    #[test]
+    fn plain_http_is_for_the_runners_own_computer_and_an_address_ends_with_its_path() {
+        for fine in [
+            "http://localhost:3000",
+            "http://shop.localhost/",
+            "http://localhost.:3000",
+            "http://127.0.0.1",
+            "http://127.1.2.3:8080/shop",
+            "http://[::1]:3000",
+            "https://staging.example.com:8443/shop/",
+            "https://10.0.0.7",
+        ] {
+            assert_eq!(checked_app_url(fine).unwrap().as_deref(), Some(fine));
+        }
+
+        for (refused, why) in [
+            ("http://staging.example.com", "http:// only on its own computer"),
+            ("http://10.0.0.7:3000", "http:// only on its own computer"),
+            ("http://localhost.example.com", "http:// only on its own computer"),
+            ("http://127.0.0.1.example.com", "http:// only on its own computer"),
+            ("https://staging.example.com/?tenant=1", "leave out what starts with ? or #"),
+            ("https://staging.example.com/#/shop", "leave out what starts with ? or #"),
+        ] {
+            assert!(checked_app_url(refused).unwrap_err().message.contains(why), "{refused}");
+        }
     }
 
     #[test]

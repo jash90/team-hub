@@ -1875,6 +1875,7 @@ dependencies = [
  "tracing",
  "ts-rs",
  "unicode-normalization",
+ "url",
  "zip",
 ]
 

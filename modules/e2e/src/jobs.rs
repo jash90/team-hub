@@ -295,7 +295,7 @@ pub fn create(tx: &Tx, user: &AuthUser, project_key: &str, new: &NewJob) -> ApiR
     };
     let (goal, app_url, model, session, max_steps, timeout_ms) = match new.kind {
         E2eJobKind::Explore => {
-            let app_url = settings.app_url.clone().ok_or_else(|| ApiError::conflict(NO_APP_URL))?;
+            let app_url = crate::settings::app_to_open(&settings, NO_APP_URL)?;
             let goal = checked_goal(new.goal.as_deref().unwrap_or(""))?;
             let session = tidy(new.session.as_deref(), 200).map(|session| checked_session(&session)).transpose()?;
             let max_steps = new.max_steps.map(checked_max_steps).transpose()?;

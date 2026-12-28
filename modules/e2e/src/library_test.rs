@@ -458,7 +458,7 @@ pub fn start_scenario_run_downloading(
 ) -> ApiResult<Id> {
     crate::settings::migrate_accounts(tx.app(), tx, project_id)?;
     let settings = crate::settings::load(tx, project_id)?;
-    let app_url = settings.app_url.clone().ok_or_else(|| ApiError::conflict(NO_APP_URL))?;
+    let app_url = crate::settings::app_to_open(&settings, NO_APP_URL)?;
     let org_id = hub_app::services::orgs::project_org(tx, project_id)?;
 
     match tx.app().org_model_for(tx, org_id, crate::jobs::MODEL_ACTIVITY)? {

@@ -132,6 +132,9 @@ is told from a server built from source in the middle of December 2026.
   version need one reload by hand.
 - **Explorations over MCP.** An AI agent connected to TeamHub over MCP reads the history of a project's
   explorations, with their findings, scenarios and files.
+- **The address of the app to explore is checked when it is saved.** A test runner opens plain `http://` only on
+  its own computer, so an exploration of any other such address failed after everything was installed. It is now
+  refused with the reason, in Project settings → Tests and when an exploration or a scenario starts.
 - **Custom fields.** In Project settings → Custom fields a project's administrators add fields of text,
   numbers, dates or a list of options to its issues. They are set on an issue, in the form for a new one
   and in bulk changes, and a search finds issues by them (`cf.severity = High`). The module is on from the
