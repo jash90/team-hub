@@ -517,8 +517,9 @@ and their choices of mail are the same in all their organizations: somebody in s
 only, changes those once an owner of one of them lets passwords in again.
 
 The desktop app connects to such an account with **Sign in with the browser** on its first screen, and its agent
-threads and repositories work. The pages of TeamHub in its window open only with a password: whoever has none, or
-is a member where the company account is the only way in, reads them in the browser.
+threads and repositories work. The pages of TeamHub in its window open only with a password: whoever has none reads
+them in the browser, and so does a member where the company account is the only way in. With a password they still
+open their own account in the window.
 
 Two things to know:
 

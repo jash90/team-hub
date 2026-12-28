@@ -2,13 +2,15 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 
 import { Button, ErrorNote, Field } from '@web/components/ui.tsx';
 import { t } from '@web/i18n/index.ts';
+import { translateServer } from '@web/i18n/server.ts';
 import { core } from '../api.ts';
 import type { ConnectionStatus } from '../bindings/ConnectionStatus.ts';
 import type { PairingView } from '../bindings/PairingView.ts';
 import { openExternal, signIn } from '../bridge.ts';
 
+/** What went wrong, in the language of the interface: most often it is the server's own sentence. */
 function messageOf(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason);
+  return translateServer(reason instanceof Error ? reason.message : String(reason));
 }
 
 /** `ABCD2345` as two groups, the way the server's page shows it. */
