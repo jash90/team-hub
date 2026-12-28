@@ -2364,7 +2364,16 @@ async fn a_scheduled_task_reaches_no_further_than_the_session_that_saved_it() {
 
     // The token her runner gets for the run the task starts on `key`, whoever presses its button.
     let handed = async |key: &str| {
-        assert!(schedule::run_task(&world.app, &mia, id).is_ok(), "{key}: the task ran before");
+        // The run the last attempt started was there before the attempt was over, and a task still running starts nothing.
+        for _ in 0..200 {
+            if world.app.read(|connection| Ok(connection.query_row("SELECT state != 'running' FROM scheduled_task WHERE id = ?1", [id], |row| row.get(0))?)).unwrap() {
+                break;
+            }
+
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        schedule::run_task(&world.app, &mia, id).unwrap_or_else(|error| panic!("{key}: {}", error.message));
 
         for _ in 0..200 {
             let taken = claim(&world, &own, "box", json!(["implement"])).await;
