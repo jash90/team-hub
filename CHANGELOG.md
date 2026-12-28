@@ -109,6 +109,9 @@ is told from a server built from source in the middle of December 2026.
   [Whose the commits are](https://github.com/jash90/team-hub/blob/main/docs/runners.md).
 - **An agent answered at once goes on.** Answering an agent's question within a second or two could end its
   run as failed while the agent worked on. Update the runner, and the desktop app.
+- **A run says when the model provider refuses.** With a wrong key, or over a rate limit, Claude Code asks again
+  by itself for about three minutes, and the run's page showed nothing until it gave up. It now names the reason
+  within seconds. Update the runner, and the desktop app.
 - **Claude Code can commit where its sandbox does not start.** Ubuntu 24.04 refuses it, also in a container, and
   every command of the agent then failed. The runner and the desktop app on Linux now try that sandbox when they
   start; where it does not work Claude Code has no shell and commits through TeamHub, and Codex keeps its own.

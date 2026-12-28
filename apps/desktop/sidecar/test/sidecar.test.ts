@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import type { ToSidecar } from '../../ui/src/bindings/ToSidecar.ts';
-import { hubToolNames } from '../src/claude-code.ts';
+import { hubToolNames, refusals } from '../src/claude-code.ts';
 import { hubTools, PROPOSE_TOOLS, relay, shapeOf } from '../src/hub-tools.ts';
 import { optionsFor } from '../src/main.ts';
 
@@ -138,6 +138,25 @@ const launch = () => {
 
   return { child, firstLine: once(lines, 'line').then(([line]) => JSON.parse(line as string) as unknown) };
 };
+
+test('a provider that refuses is named once for each reason in a row, and again after it answered', () => {
+  const refused = refusals();
+  const key = { error: 'authentication_failed', error_status: 401, max_retries: 10 } as const;
+  const limit = { error: 'rate_limit', error_status: 429, max_retries: 10 } as const;
+
+  assert.equal(refused.of(key), 'The model provider did not accept the key (401). Claude Code asks again by itself, up to 10 times.');
+  assert.equal(refused.of(key), undefined);
+  assert.equal(refused.of(limit), 'The model provider takes no more requests for now: the rate limit is reached (429). Claude Code asks again by itself, up to 10 times.');
+  assert.equal(refused.of(limit), undefined);
+
+  refused.over();
+  assert.match(refused.of(limit) ?? '', /the rate limit is reached \(429\)/);
+  assert.equal(
+    refused.of({ error: 'unknown', error_status: null, max_retries: 10 }),
+    'The model provider could not be reached. Claude Code asks again by itself, up to 10 times.',
+  );
+  assert.match(refused.of({ error: 'server_error', error_status: 502, max_retries: 10 }) ?? '', /^The model provider did not answer the request \(502\)\./);
+});
 
 test('the helper says it is ready and ends when its input closes', async () => {
   const { child, firstLine } = launch();

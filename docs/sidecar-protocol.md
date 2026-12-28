@@ -132,6 +132,7 @@ core   → helper   start
 helper → core     ready                     first line the helper writes
 helper → core     event session             once, as soon as the engine has a session id
 helper → core     event assistant | tool    any number, in the order they happen
+                        | notice
 helper → core     request ─┐                any number, at any time during the turn
 core   → helper   reply   ─┘                one per request, possibly out of order
 helper → core     event result | error      exactly one, last (none after stop)
@@ -208,6 +209,7 @@ helper sends it anyway, because a later core may check the version.
 | `session` | `session_id` (string) | Stores it; the next turn of the thread gets it as `resume`. Send it once, as soon as the engine has one. An engine with no sessions sends an id of its own that lets it rebuild the conversation. |
 | `assistant` | `text` (string) | Shows it as something the agent said. Send only non-blank text. |
 | `tool` | `name` (string), `detail` (string) | Shows it as a tool the agent called. `detail` is the input, cut to a readable length (the `claude-code` helper: the JSON of the input, 400 characters). Tools of the tracker are named as the agent sees them (`mcp__team-hub__propose_push`). |
+| `notice` | `text` (string) | Shows it as a status line of the run: something about the turn that a person should know while it goes on, and that the agent did not say. The `claude-code` helper sends one when the model provider refuses a request and Claude Code asks again by itself, which can take it minutes: once for each reason in a row (TEAM-231). A core from before it skips the line. |
 | `result` | `ok` (bool), `summary` (string), `cost_usd` (any number or null), `turns` (a non-negative whole number or null), `input_tokens`, `output_tokens` (whole numbers or null) | The turn is over. The core records the summary and the usage and moves the thread on: waiting (it asked a question), done, failed (`ok` false: the summary is shown as the error), or queued again (the person said something meanwhile). `cost_usd`, `input_tokens` and `output_tokens` are the running totals of the **session**: the core keeps the larger of the stored and the reported value, and adds the reported one only when it is smaller (a session that started counting again). `input_tokens` counts cached input read and written too. `turns` is the number of model turns taken in **this** turn only: the core adds it up. Null when the engine does not know. |
 | `error` | `message` (string) | The turn failed. The thread fails with this message, written for a person. Use it for anything that keeps the turn from running or finishing: a refused start, a model that cannot be reached, a missing key, a wrong engine. |
 
