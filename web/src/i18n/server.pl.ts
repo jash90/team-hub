@@ -1174,6 +1174,11 @@ export const exact: Record<string, string> = {
   'The address of the app': 'adres aplikacji',
   'The address of the app starts with http:// or https://, for example https://staging.example.com':
     'Adres aplikacji zaczyna się od http:// albo https://, na przykład https://staging.example.com',
+  'The address of the app ends with its path: leave out what starts with ? or #': 'Adres aplikacji kończy się na ścieżce: pomiń część od znaku ? albo #',
+  'A test runner opens http:// only on its own computer (http://localhost): enter the address of the app that starts with https://':
+    'Runner testów otwiera http:// tylko na własnym komputerze (http://localhost): podaj adres aplikacji, który zaczyna się od https://',
+  "A test runner cannot open the address of this project's app: it has to start with https://, or be one of the runner's own computer (http://localhost), without ? or #. A project administrator changes it in Project settings → Tests (App to explore)":
+    'Runner testów nie otworzy adresu aplikacji tego projektu: adres musi zaczynać się od https:// albo wskazywać komputer runnera (http://localhost), bez ? i #. Administrator projektu zmienia go w Ustawieniach projektu → Testy (Aplikacja do eksplorowania)',
   "The address of the app cannot hold a user name or password: keep those in the project's secrets":
     'Adres aplikacji nie może zawierać nazwy użytkownika ani hasła: trzymaj je w sekretach projektu',
   'the runner could not run the suite': 'runnerowi nie udało się uruchomić testów',

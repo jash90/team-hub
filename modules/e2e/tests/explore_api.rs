@@ -130,6 +130,10 @@ async fn the_app_to_explore_is_set_by_a_project_administrator_and_written_to_the
     let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "appUrl": "https://ada:pw@staging.example.com" }))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(message.contains("user name or password"), "{message}");
+    // A test runner opens plain http only on its own computer.
+    let (status, message) = admin.refused(Method::PUT, "/projects/WEB/settings", Some(json!({ "appUrl": "http://staging.example.com" }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(message.contains("http:// only on its own computer"), "{message}");
     assert!(!audited(&app).iter().any(|entry| entry.3.to_string().contains("ada:pw")), "a refused address is written nowhere");
 
     // A save that leaves it out keeps it; null takes it away, and that is written down too.
@@ -512,6 +516,13 @@ async fn an_exploration_needs_an_app_a_goal_and_a_runner_that_explores() {
     let (status, message) = dev.refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": GOAL }))).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(message, "This project has no app to explore: a project administrator sets its address in Project settings → Tests (App to explore)");
+
+    // One stored before such addresses were refused: said at once, not after the runner has installed everything.
+    admin.put_json("/projects/WEB/settings", json!({ "appUrl": APP_URL })).await;
+    app.db.write(|tx| Ok(tx.execute("UPDATE e2e_settings SET app_url = 'http://staging.example.com'", [])?)).unwrap();
+    let (status, message) = dev.refused(Method::POST, "/projects/WEB/jobs", Some(json!({ "kind": "explore", "goal": GOAL }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(message.starts_with("A test runner cannot open the address of this project's app"), "{message}");
     admin.put_json("/projects/WEB/settings", json!({ "appUrl": APP_URL })).await;
 
     // No repository is no reason to refuse: the runner explores in team-hub's own suite (TEAM-24,

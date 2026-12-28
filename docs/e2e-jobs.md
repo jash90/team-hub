@@ -539,9 +539,11 @@ about jobs (claiming, the log, cancelling, the report and its files, a runner go
 for a run. Any project with a repository and an app to explore has it; nothing names a site.
 
 - **The app to explore** is `appUrl` in the project's settings, which project administrators set
-  (`PUT /projects/{key}/settings` `{ appUrl }`; `null` or blank takes it away). An `http://` or
-  `https://` address, one line, at most 2000 characters, never with a user name or password in it
-  (400): it is shown with the settings, kept with each job and written to the audit log, where a
+  (`PUT /projects/{key}/settings` `{ appUrl }`; `null` or blank takes it away). An `https://` address,
+  or an `http://` one of the runner's own computer (`localhost`, `127.0.0.1`, `[::1]`), the only plain
+  http `e2e` opens; without `?` or `#`, one line, at most 2000 characters, never with a user name or
+  password in it (400). One stored before that rule is refused when the work is started (409, TEAM-232).
+  It is shown with the settings, kept with each job and written to the audit log, where a
   change is `settings.changed` on `e2e` like every other test setting. Sign-in data belongs in the
   project's secrets, which the suite reads as for a run. The agent clicks freely and can change data,
   and the video is not masked: point it at a test or staging copy, not production.
