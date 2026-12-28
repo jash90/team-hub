@@ -1069,7 +1069,7 @@ struct Queued {
 /// secrets and the organization's model key for work in their name. So does one asked for in a session of
 /// the organization's identity provider once that is gone (`sso::still_lets_in`).
 fn next_for(tx: &Tx, user: &AuthUser, runner: &Presence) -> ApiResult<Option<(Id, Id)>> {
-    let let_in = sso::still_lets_in(tx.app(), "j");
+    let let_in = sso::still_lets_in(tx.app(), "j", "confined");
     let queued: Vec<Queued> = query_all(
         tx,
         &format!(

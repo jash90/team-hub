@@ -269,7 +269,7 @@ pub fn person(app: &App, connection: &Connection, row: &RunRow) -> ApiResult<Aut
     // there.
     let user = acting_in(connection, row.run.requested_by, orgs::project_org(connection, row.project_id)?)?
         .ok_or_else(|| ApiError::forbidden("The person who asked for this run is no longer active"))?;
-    let let_in = format!("SELECT {} FROM agent_run r JOIN project p ON p.id = r.project_id WHERE r.id = ?1", sso::still_lets_in(app, "r"));
+    let let_in = format!("SELECT {} FROM agent_run r JOIN project p ON p.id = r.project_id WHERE r.id = ?1", sso::still_lets_in(app, "r", "asked_confined"));
 
     if row.confined && !connection.query_row(&let_in, [row.run.id], |row| row.get::<_, bool>(0))? {
         return Err(ApiError::forbidden("This run was asked for by somebody signed in through an identity provider that is no longer in use; start it again"));

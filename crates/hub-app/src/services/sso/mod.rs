@@ -226,17 +226,18 @@ pub fn end_what_it_let_in(tx: &Connection, org_id: Id) -> ApiResult<()> {
     Ok(())
 }
 
-/// Whether the provider still lets in whoever asked for `work`, as SQL: a table with `requested_by` and `confined`,
-/// joined with the project it is of as `p`. What was asked for in a confined session (`AuthUser::confined`) goes no
-/// further once the person has no identity in the organization any more, as nothing does of somebody who left it.
-pub fn still_lets_in(app: &App, work: &str) -> String {
+/// Whether the provider still lets in whoever asked for `work`, as SQL: a table with `requested_by`, joined with the
+/// project it is of as `p`, whose column `asked` says that it was asked for in a confined session
+/// (`AuthUser::confined`). Such work goes no further once the person has no identity in the organization any more, as
+/// nothing does of somebody who left it.
+pub fn still_lets_in(app: &App, work: &str, asked: &str) -> String {
     let let_in = if app.config.sso {
         format!("EXISTS (SELECT 1 FROM user_identity i WHERE i.org_id = p.org_id AND i.user_id = {work}.requested_by)")
     } else {
         "0".to_string()
     };
 
-    format!("({work}.confined = 0 OR {let_in})")
+    format!("({work}.{asked} = 0 OR {let_in})")
 }
 
 // ---- Trying it out ----

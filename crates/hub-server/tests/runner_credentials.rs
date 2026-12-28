@@ -734,7 +734,7 @@ async fn work_of_a_session_whose_provider_is_gone_leaves_its_runner_and_reaches_
     let taken_job = ask_job(&mut inside).await;
     assert_eq!(runner.claim_job().await["job"]["id"], taken_job);
     let waiting_job = ask_job(&mut inside).await;
-    assert_eq!(count(&hub.app, "SELECT (SELECT count(*) FROM agent_run WHERE confined = 1) * 10 + (SELECT count(*) FROM e2e_job WHERE confined = 1)"), 22);
+    assert_eq!(count(&hub.app, "SELECT (SELECT count(*) FROM agent_run WHERE asked_confined = 1) * 10 + (SELECT count(*) FROM e2e_job WHERE confined = 1)"), 22);
     assert_eq!(sweep(&hub.app), 0);
 
     hub.admin.delete("/api/org/sso").await;

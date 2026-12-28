@@ -2491,6 +2491,33 @@ async fn a_confined_run_is_offered_to_no_runner_once_the_identity_provider_is_go
     assert_eq!(claim(&world, &own, "box", json!(["implement"])).await["run"]["id"], waiting);
 }
 
+/// A run the person asked for with a password stays theirs when a runner they connected through the provider takes it:
+/// that runner is given what a confined one gets, but once the provider is gone another runner of theirs goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_asked_for_with_a_password_goes_on_after_a_confined_runner_held_it() {
+    let world = world_configured(vec![Arc::new(CodeHost::default())], |config| Config { sso: true, ..config });
+    let (mia, own) = person(&world.app, "Mia Member", "mia@example.com", Role::Member);
+    let inside = let_in(&world, &mia);
+    for (token, runner) in [(&inside, "desktop"), (&own, "box")] {
+        let beat = json!({ "runnerId": runner, "name": runner, "kinds": ["custom"], "version": "1", "interactive": false });
+        assert_eq!(world.send(token, Method::POST, "/runners/heartbeat", Some(beat)).await.0, StatusCode::OK);
+    }
+    let (status, run) = world.send(&own, Method::POST, "/issues/WEB-1/runs", Some(json!({ "kind": "custom", "repo": "acme/shop" }))).await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(claim(&world, &inside, "desktop", json!(["custom"])).await["run"]["id"], run["id"]);
+
+    provider_gone(&world);
+    let later = Utc::now() + Duration::minutes(11);
+    assert_eq!(world.app.write(Actor::system("test"), |tx| runs::requeue_stale(tx, later)).unwrap(), 1);
+    let taken = claim(&world, &own, "box", json!(["custom"])).await;
+    assert_eq!(taken["run"]["id"], run["id"], "{taken}");
+    // What the confined runner had a hand in is still given no more than such a runner gets.
+    assert_eq!(taken["credentials"]["githubToken"], "ghs_acme/shop");
+    let issue = json!({ "kind": "create_issue", "payload": { "projectKey": "WEB", "summary": "Found it" } });
+    let (status, proposal) = world.send(&own, Method::POST, &format!("/runs/{}/proposals", run["id"]), Some(issue)).await;
+    assert_eq!(status, StatusCode::OK, "{proposal}");
+}
+
 /// The same while the server's switch for single sign-on is off, though the identities are still stored.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_confined_run_waits_while_single_sign_on_is_switched_off() {
@@ -2498,7 +2525,7 @@ async fn a_confined_run_waits_while_single_sign_on_is_switched_off() {
     identify(&world, &world.admin);
     world.post("/runners/heartbeat", json!({ "runnerId": "desk-1", "name": "Desktop", "kinds": ["implement"], "version": "1" })).await;
     let id = world.start("WEB-1", "implement", "").await;
-    let confined = |confined: i64| world.app.db.write(|tx| Ok(tx.execute("UPDATE agent_run SET confined = ?1 WHERE id = ?2", (confined, id))?)).unwrap();
+    let confined = |confined: i64| world.app.db.write(|tx| Ok(tx.execute("UPDATE agent_run SET asked_confined = ?1 WHERE id = ?2", (confined, id))?)).unwrap();
 
     confined(1);
     assert_eq!(claim(&world, &world.token, "desk-1", json!(["implement"])).await, Value::Null);

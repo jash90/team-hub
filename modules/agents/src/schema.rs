@@ -296,4 +296,11 @@ SELECT org_id, id, name, user_id, kinds, projects, version, last_seen_at, intera
 DROP TABLE agent_runner;
 ALTER TABLE agent_runner_next RENAME TO agent_runner;
 "#,
+    r#"
+-- How the requester asked for a run, whoever has held it since (TEAM-220): a confined runner of theirs makes a run
+-- they asked for with a password `confined` as well, for good. Once the identity provider is gone, only what was
+-- asked for in a confined session is offered to no runner (`sso::still_lets_in`). No run is `confined` before this.
+-- Rolling back: the previous version ignores the column.
+ALTER TABLE agent_run ADD COLUMN asked_confined INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
