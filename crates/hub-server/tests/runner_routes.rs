@@ -168,7 +168,7 @@ async fn every_other_route_refuses_it_as_it_refuses_an_unknown_token() {
     let directory = std::env::temp_dir().join(format!("team-hub-runner-routes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
     // Everything the server can serve is switched on.
-    let config = Config { landing: LandingPage::Always, landing_dir: root().join("landing"), ..Config::for_tests(directory) };
+    let config = Config { landing: LandingPage::Always, landing_dir: root().join("landing"), sso: true, ..Config::for_tests(directory) };
     let mut admin = Client::new(build_router(App::new(config, modules()).expect("the test application starts")));
     admin.setup(false).await;
     for module in modules() {

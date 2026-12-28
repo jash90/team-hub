@@ -264,7 +264,8 @@ pub fn revoke(app: &App, caller: &ClientAuth, token: &str) -> OAuthResult<()> {
 
 /// The person an access token acts as, at `resource`: `None` when the token is unknown, expired,
 /// given for another resource, or its person is no longer an active member of its organization, or
-/// administers the instance while the app is confined (`AuthUser::confined`).
+/// administers the instance, or the instance has single sign-on off, while the app is confined
+/// (`AuthUser::confined`).
 pub fn user_for_access_token(app: &App, token: &str, resource: &str) -> ApiResult<Option<AuthUser>> {
     let found = app.read(|connection| {
         query_one(
@@ -285,7 +286,7 @@ pub fn user_for_access_token(app: &App, token: &str, resource: &str) -> ApiResul
     })?;
     let Some((user_id, org_id, grant_id, granted, last_used, confined)) = found else { return Ok(None) };
 
-    if granted != canonical_resource(resource) {
+    if granted != canonical_resource(resource) || (confined && !app.config.sso) {
         return Ok(None);
     }
 

@@ -51,13 +51,13 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use crate::app::{get_setting, set_setting, Actor, App, Tx};
-use crate::auth::{self, AuthUser};
+use crate::auth::AuthUser;
 use crate::db::{now_iso, query_all, query_one};
 use crate::error::{ApiError, ApiResult};
 use crate::services::audit::Target;
 use crate::services::orgs::{self, FIRST_ORG};
 use crate::services::retention::BATCH;
-use crate::services::{exports, membership, projects, users};
+use crate::services::{exports, membership, projects, sso, users};
 
 /// How long an organization waits, frozen, between an owner's request and its deletion.
 pub const GRACE_DAYS: i64 = 7;
@@ -451,15 +451,7 @@ fn begin(tx: &Tx, org_id: Id, now: DateTime<Utc>) -> ApiResult<bool> {
         |row| row.get(0),
     )?;
 
-    // Unclaimed, the account would go to whoever is handed a link for its address, with the person's own
-    // keys and linked GitHub account.
-    tx.execute(
-        "UPDATE user SET password_hash = ?2 WHERE password_hash IS NULL AND id IN (SELECT user_id FROM user_identity WHERE org_id = ?1)
-           AND id NOT IN (SELECT user_id FROM user_identity WHERE org_id != ?1)",
-        (org_id, auth::NO_PASSWORD_FITS),
-    )?;
-    tx.execute("DELETE FROM user_identity WHERE org_id = ?1", [org_id])?;
-    tx.execute("DELETE FROM session WHERE sso_org_id = ?1", [org_id])?;
+    sso::end_what_it_let_in(tx, org_id)?;
     tx.execute("DELETE FROM org_member WHERE org_id = ?1", [org_id])?;
     tx.execute("DELETE FROM org_former_member WHERE org_id = ?1", [org_id])?;
 

@@ -44,7 +44,7 @@ async fn signed_in_runner(State(app): State<App>, RunnerOrMember(caller): Runner
 }
 
 async fn list_credentials(State(app): State<App>, user: AuthUser) -> Reply<Vec<RunnerCredential>> {
-    app.run(move |app| app.read(|connection| runner_credentials::list(connection, &user))).await.map(Json)
+    app.run(move |app| app.read(|connection| runner_credentials::list(connection, &user, app.config.sso))).await.map(Json)
 }
 
 #[derive(Deserialize)]

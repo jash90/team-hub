@@ -676,6 +676,8 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     expected.insert("user_identity_by_user".to_string(), "CREATE INDEX user_identity_by_user ON user_identity (user_id)".to_string());
     // The credentials of shared runners (TEAM-221): found by who made them.
     expected.insert("runner_credential_by_user".to_string(), "CREATE INDEX runner_credential_by_user ON runner_credential (user_id)".to_string());
+    // Of single sign-on (TEAM-220): one organization at a time has proven a domain.
+    expected.insert("org_domain_proven".to_string(), "CREATE UNIQUE INDEX org_domain_proven ON org_domain (domain) WHERE verified_at IS NOT NULL".to_string());
     // An exploration's job found by its run, and the issues findings were filed as (TEAM-28 follow-up).
     expected.insert("e2e_job_by_run".to_string(), "CREATE INDEX e2e_job_by_run ON e2e_job (run_id) WHERE run_id IS NOT NULL".to_string());
     expected.insert("e2e_finding_issue_by_issue".to_string(), "CREATE INDEX e2e_finding_issue_by_issue ON e2e_finding_issue (issue_id)".to_string());

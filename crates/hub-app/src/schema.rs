@@ -1284,4 +1284,39 @@ CREATE TABLE runner_credential (
 );
 CREATE INDEX runner_credential_by_user ON runner_credential (user_id);
 "#,
+    r#"
+-- An organization's identity provider, while the instance offers single sign-on (TEAM-220, `services::sso`): the
+-- issuer and the client id its owner entered; the secret is in `org_secret`, as `sso.client_secret`. `tested_at` is
+-- when a sign-in there last came back as it should, `problem` why the last one did not, `updated_at` when the
+-- provider was last changed. `org_domain` holds the domains an organization says are its own, each with what it
+-- publishes in DNS to prove it: a domain is proven (`verified_at`) for one organization at a time. `sso_state` is a
+-- trip to the provider under way, bound to the browser session that started it and to the organization it acts in.
+-- Rolling back: the previous version starts, warns that the database is newer than itself, and reads none of
+-- this. A deleted organization or account takes its rows along there too.
+CREATE TABLE org_sso (
+    org_id INTEGER PRIMARY KEY REFERENCES organization (id) ON DELETE CASCADE,
+    issuer TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    tested_at TEXT,
+    problem TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE org_domain (
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    domain TEXT NOT NULL,
+    proof_token TEXT NOT NULL,
+    verified_at TEXT,
+    PRIMARY KEY (org_id, domain)
+);
+CREATE UNIQUE INDEX org_domain_proven ON org_domain (domain) WHERE verified_at IS NOT NULL;
+CREATE TABLE sso_state (
+    state_hash TEXT PRIMARY KEY,
+    org_id INTEGER NOT NULL REFERENCES organization (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user (id) ON DELETE CASCADE,
+    session_hash TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    verifier TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+"#,
 ];

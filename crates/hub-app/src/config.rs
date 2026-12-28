@@ -138,6 +138,11 @@ pub enum LandingPage {
     Never,
 }
 
+/// What the switches `TEAM_HUB_REGISTRATION` and `TEAM_HUB_SSO` say, in upper or lower case: off unless on.
+fn switched_on(value: Option<&str>) -> bool {
+    value.is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes"))
+}
+
 /// What `TEAM_HUB_LANDING` says, like `TEAM_HUB_REGISTRATION` in upper or lower case; without it the
 /// page follows registration. An error for any other word: whichever of the three it were taken
 /// for, the page could show or be missing against what the operator meant, and nothing would say so.
@@ -298,6 +303,14 @@ pub struct Config {
     /// Anybody who has the address may create an account of their own (`TEAM_HUB_REGISTRATION`).
     /// Off by default: a signed-in member sees every open project and everybody's address.
     pub registration: bool,
+    /// Organizations may set up single sign-on (`TEAM_HUB_SSO`, TEAM-220). Off by default: it sends what
+    /// signing in takes to a provider each organization chooses, and the names of their domains to
+    /// `dns_url`. While it is off there is nothing about it anywhere, no provider and no resolver is
+    /// asked, whatever was saved while it was on, and what a provider let in is refused (`auth`).
+    pub sso: bool,
+    /// The DNS-over-HTTPS resolver that is asked for the records proving an organization's domains
+    /// (`TEAM_HUB_DNS_URL`), one that answers in JSON as Google's and Cloudflare's do.
+    pub dns_url: String,
     /// What an organization's files may take together (`TEAM_HUB_ORG_QUOTA`), unless the operator
     /// sets another default (`limits::Knob::OrgQuota`) or gives it a quota of its own.
     pub org_quota_bytes: i64,
@@ -419,8 +432,9 @@ impl Config {
             server_agent_runs: server_agent_runs(env(SERVER_AGENT_RUNS_VAR).as_deref()),
             comparisons_at_once: comparisons_at_once(env(COMPARISONS_AT_ONCE_VAR).as_deref()),
             client_ip_header: env("TEAM_HUB_CLIENT_IP_HEADER").map(|name| name.trim().to_ascii_lowercase()).filter(|name| !name.is_empty()),
-            registration: env("TEAM_HUB_REGISTRATION")
-                .is_some_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "on" | "true" | "1" | "yes")),
+            registration: switched_on(env("TEAM_HUB_REGISTRATION").as_deref()),
+            sso: switched_on(env("TEAM_HUB_SSO").as_deref()),
+            dns_url: env("TEAM_HUB_DNS_URL").unwrap_or_else(|| "https://dns.google/resolve".to_string()),
             org_quota_bytes: env("TEAM_HUB_ORG_QUOTA").and_then(|value| parse_size(&value)).filter(|bytes| *bytes > 0).unwrap_or(DEFAULT_ORG_QUOTA_BYTES),
             disk_reserve_bytes: disk_reserve(),
             free_space: FreeSpace::of_disk(),
@@ -459,6 +473,8 @@ impl Config {
             comparisons_at_once: DEFAULT_COMPARISONS_AT_ONCE,
             client_ip_header: None,
             registration: false,
+            sso: false,
+            dns_url: "http://127.0.0.1:9".to_string(),
             org_quota_bytes: DEFAULT_ORG_QUOTA_BYTES,
             disk_reserve_bytes: DEFAULT_DISK_RESERVE_BYTES,
             // The machine the tests run on decides nothing: a test that needs a full disk says so.
@@ -503,6 +519,17 @@ mod tests {
         assert_eq!(comparisons_at_once(Some("-3")), 2);
         assert_eq!(comparisons_at_once(Some("all")), 2);
         assert_eq!(Config::for_tests(PathBuf::from("data")).comparisons_at_once, DEFAULT_COMPARISONS_AT_ONCE);
+    }
+
+    #[test]
+    fn registration_and_single_sign_on_are_off_unless_the_operator_switches_them_on() {
+        for off in [None, Some(""), Some("off"), Some("0"), Some("enabled")] {
+            assert!(!switched_on(off), "{off:?}");
+        }
+
+        for on in ["on", " ON ", "true", "1", "Yes"] {
+            assert!(switched_on(Some(on)), "{on}");
+        }
     }
 
     #[test]

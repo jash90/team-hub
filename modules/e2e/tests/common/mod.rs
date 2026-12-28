@@ -187,7 +187,8 @@ fn application(modules: Vec<Arc<dyn Module>>) -> App {
     let directory = std::env::temp_dir().join(format!("team-hub-e2e-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
 
-    App::new(Config::for_tests(directory), modules).expect("the test application starts")
+    // With single sign-on on, for the tests with a confined token.
+    App::new(Config { sso: true, ..Config::for_tests(directory) }, modules).expect("the test application starts")
 }
 
 /// The module's routes as the server mounts them: each request is marked as the module's, so

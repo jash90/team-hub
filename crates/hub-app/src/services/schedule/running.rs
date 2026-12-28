@@ -98,9 +98,9 @@ fn unavailable() -> ApiError {
 }
 
 /// The person the task runs as, acting through the task's module. A task never runs as
-/// nobody: when that person is gone or can no longer see the project, the attempt fails and
-/// says what to do about it.
-fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str) -> ApiResult<AuthUser> {
+/// nobody: when that person is gone or can no longer see the project, or saved it through single
+/// sign-on and the instance has that off (`sso`, `Config::sso`), the attempt fails and says what to do about it.
+fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str, sso: bool) -> ApiResult<AuthUser> {
     let person = get_user(connection, row.task.run_as)?;
     let name = &person.name;
     let org_id = orgs::project_org(connection, row.project_id)?;
@@ -118,6 +118,12 @@ fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str
     if active == Some(false) {
         return Err(ApiError::forbidden(format!(
             "{name} has been deactivated, and the task runs with their permissions; save the task again to run it as yourself"
+        )));
+    }
+
+    if row.confined && !sso {
+        return Err(ApiError::forbidden(format!(
+            "{name} saved this task signed in through single sign-on, which is switched off now; save the task again to run it as yourself"
         )));
     }
 
@@ -141,7 +147,7 @@ fn acting_person(connection: &Connection, row: &TaskRow, module_id: &'static str
 fn start(app: &App, id: Id) -> ApiResult<TaskStarted> {
     let row = app.read(|connection| load(app, connection, id))?;
     let module = app.enabled_modules().find(|module| row.task.kind_available && owns(module.meta().id, &row.task.kind)).ok_or_else(unavailable)?;
-    let actor = app.read(|connection| acting_person(connection, &row, module.meta().id))?;
+    let actor = app.read(|connection| acting_person(connection, &row, module.meta().id, app.config.sso))?;
 
     match std::panic::catch_unwind(AssertUnwindSafe(|| module.start_task(app, &row.task, &actor))) {
         Ok(Some(answer)) => answer,

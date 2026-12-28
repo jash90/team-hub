@@ -110,7 +110,7 @@ fn fixed_header(name: &'static str, value: &'static str) -> SetResponseHeaderLay
 }
 
 pub fn build_router(app: App) -> Router {
-    let mut api = api::router();
+    let mut api = api::router(app.config.sso);
     let mut hooks: Router<App> = Router::new();
 
     for module in &app.modules {

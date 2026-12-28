@@ -7,9 +7,9 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use common::identity::let_in;
-use common::{join_org, other_org, test_app, Client};
+use common::{join_org, other_org, test_app, test_app_with, Client};
 use http_body_util::BodyExt;
-use hub_app::App;
+use hub_app::{App, Config};
 use hub_server::{build_router, modules};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -90,7 +90,10 @@ async fn mcp_with(router: &Router, token: &str, method: &str, params: Value) -> 
 }
 
 async fn scene() -> (App, Router, Client) {
-    let app = test_app(modules());
+    scene_in(test_app(modules())).await
+}
+
+async fn scene_in(app: App) -> (App, Router, Client) {
     let router = build_router(app.clone());
     let mut admin = Client::new(router.clone());
     admin.setup(false).await;
@@ -391,7 +394,7 @@ async fn an_app_connected_to_a_suspended_organization_reads_and_refreshes_and_wr
 /// `AuthUser::confined`) reaches what that session does, also once its tokens are renewed.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_connected_through_one_organization_stays_in_it() {
-    let (app, router, mut admin) = scene().await;
+    let (app, router, mut admin) = scene_in(test_app_with(modules(), |config| Config { sso: true, ..config })).await;
     let (mut olga, _) = other_org(&app, &mut admin, "Olga Other", "olga@other.example").await;
     olga.post("/api/projects", json!({ "key": "OTH", "name": "Other things" })).await;
     let (mut mia, mia_id) = admin.member("Mia Member", "mia@one.example").await;

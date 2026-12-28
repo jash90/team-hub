@@ -871,11 +871,12 @@ pub fn parameter(location: &str, name: &str) -> Option<String> {
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
-/// An instance at a public address GitHub can reach, with every module.
+/// An instance at a public address GitHub can reach, with every module, and with single sign-on for the
+/// sessions `common::identity::let_in` makes.
 pub fn public_app() -> App {
     let directory = std::env::temp_dir().join(format!("team-hub-github-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
-    let config = Config { base_url: "https://hub.example/".to_string(), ..Config::for_tests(directory) };
+    let config = Config { base_url: "https://hub.example/".to_string(), sso: true, ..Config::for_tests(directory) };
 
     App::new(config, modules()).unwrap()
 }

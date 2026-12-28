@@ -219,6 +219,8 @@ pub struct AppInner {
     pub signup_limits: crate::services::signup::SignupLimits,
     /// Tries at signing in and registering, per account and per address.
     pub sign_in_limits: crate::auth::SignInLimits,
+    /// What organizations' identity providers were asked lately (TEAM-220).
+    pub sso: crate::services::sso::Lately,
 }
 
 #[derive(Clone)]
@@ -260,7 +262,7 @@ impl App {
 
         let (stream, _) = broadcast::channel(256);
 
-        Ok(Self(Arc::new(AppInner { db, config, modules, enabled: RwLock::new(enabled), started: Default::default(), stream, join_limits: Default::default(), invitation_limits: Default::default(), sign_in_limits: Default::default(), signup_limits: Default::default() })))
+        Ok(Self(Arc::new(AppInner { db, config, modules, enabled: RwLock::new(enabled), started: Default::default(), stream, join_limits: Default::default(), invitation_limits: Default::default(), sign_in_limits: Default::default(), signup_limits: Default::default(), sso: Default::default() })))
     }
 
     /// Runs request work off the async runtime, on one of Tokio's blocking threads. A panic

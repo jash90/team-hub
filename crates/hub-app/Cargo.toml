@@ -22,6 +22,9 @@ sha2.workspace = true
 hmac.workspace = true
 hex.workspace = true
 base64 = "0.23"
+# The ID tokens of an organization's identity provider (`services::sso`), checked with the keys it publishes. Only
+# `rust_crypto`: neither a C library nor `use_pem`, as the keys come as JWKs.
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 url = "2"
 argon2 = "0.5"
 chacha20poly1305 = "0.10"

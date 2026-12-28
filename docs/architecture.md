@@ -426,10 +426,24 @@ marked failed when it starts again, and one still being made after a day by the 
   repository an installation of the organization reaches (`client::as_person_fits` of the GitHub module);
   a shared runner gets their model key for a confined run only while they are in no other organization
   (`agent_run.confined`, `e2e_job.confined`). Who runs the instance is not let in this way, nor from the moment
-  they are given the role. Checked with the row `authenticate` reads anyway, so it costs no query. Nothing makes
-  such a session yet.
-- A trip to GitHub or Atlassian and back is finished only in the browser session it was started in, while that
-  acts in the same organization (`auth::session_hash`, `gh_oauth_state`, `atlassian_oauth_state`).
+  they are given the role. Checked with the row `authenticate` reads anyway, so it costs no query. While single
+  sign-on is off, such a session and what was made in it are refused, and a scheduled task last saved in one
+  does not run. Nothing makes such a session yet.
+- An organization's identity provider and its domains (`services::sso`) are set up by an owner who signed in in
+  the browser with a password: not with an API token, and not by somebody the provider let in, who could widen
+  their own limits. All of it is there only with `TEAM_HUB_SSO` on; off, its routes answer 404 and neither a
+  provider nor a resolver is asked, whatever is stored. The provider's addresses, also those it names itself,
+  go through `Outbound::agent`. An ID token counts only signed with RS256 or ES256 by a key the provider
+  publishes for that algorithm, and only for this issuer, client, trip and time (`services::sso::oidc`). Trying
+  the provider out makes no session, account or identity, and what went wrong is said in words of this server's
+  own, never the provider's. Another issuer, or none, ends what the previous one let in: identities, sessions
+  and the tokens, desktop apps, connected apps and runners' credentials made in them; scheduled tasks last
+  saved in them are switched off. A domain is proven by a TXT record, or by the word of the instance's
+  administrator, for one organization at a time (`org_domain_proven`). The resolver (`TEAM_HUB_DNS_URL`) is the
+  operator's choice, so it may be inside the network.
+- A trip to GitHub, Atlassian or an identity provider and back is finished only in the browser session it was
+  started in, while that acts in the same organization (`auth::session_hash`, `gh_oauth_state`,
+  `atlassian_oauth_state`, `sso_state`).
 - Tokens of other systems (GitHub, GitLab, Confluence) are encrypted at rest with the instance key and
   never returned by any route; forms show a hint and treat a blank field as "keep it".
 - Webhooks are only read when signed with the configured secret, and each delivery once.

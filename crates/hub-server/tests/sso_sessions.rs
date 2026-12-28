@@ -40,7 +40,7 @@ fn founding() -> App {
     let directory = std::env::temp_dir().join(format!("team-hub-sso-sessions-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
 
-    App::new(Config { registration: true, ..Config::for_tests(directory) }, modules()).unwrap()
+    App::new(Config { registration: true, sso: true, ..Config::for_tests(directory) }, modules()).unwrap()
 }
 
 async fn scene() -> Scene {

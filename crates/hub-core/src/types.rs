@@ -1391,6 +1391,37 @@ pub struct AtlassianConnection {
     pub problem_at: Option<String>,
 }
 
+/// A domain an organization says is its own (TEAM-220).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SsoDomain {
+    pub domain: String,
+    /// What a TXT record of the domain has to say to prove it.
+    pub record: String,
+    /// When it was proven; none before.
+    pub verified_at: Option<String>,
+}
+
+/// An organization's single sign-on, without the client secret, for its owners (TEAM-220).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SsoSettings {
+    /// What has to be entered at the provider as the address to send people back to.
+    pub callback_url: String,
+    /// The identity provider; none before one is entered.
+    pub issuer: Option<String>,
+    pub client_id: Option<String>,
+    pub client_secret_hint: Option<String>,
+    /// When an owner last signed in at the provider to test it and everything was as it should be. Changing the
+    /// provider clears it.
+    pub tested_at: Option<String>,
+    /// What went wrong with the last test, if it failed.
+    pub problem: Option<String>,
+    pub domains: Vec<SsoDomain>,
+}
+
 string_enum!(
     /// What an entry of an organization's audit log records (TEAM-63). The web gives each one its
     /// words; a module adds none of its own: an organization's settings it keeps are
@@ -1407,6 +1438,14 @@ string_enum!(
         /// switched for the instance is.
         StorageDefaultsChanged => "storage.defaults_changed",
         OrgExported => "org.exported",
+        /// An owner entered or changed the organization's identity provider, removed it, or signed in there to
+        /// test it (TEAM-220). Its client secret is a key like any other: `SecretSet` and the rest.
+        OrgSsoChanged => "org.sso_changed",
+        OrgSsoRemoved => "org.sso_removed",
+        OrgSsoTested => "org.sso_tested",
+        /// The organization proved that a domain is its own, or gave a proven one up.
+        OrgDomainProven => "org.domain_proven",
+        OrgDomainRemoved => "org.domain_removed",
         OrgDeletionRequested => "org.deletion_requested",
         OrgDeletionCancelled => "org.deletion_cancelled",
         /// The instance's administrator suspended the organization, or lifted it (TEAM-178).
@@ -1499,7 +1538,7 @@ pub struct AuditEntry {
     pub kind: AuditKind,
     /// What the target is: `user`, `invitation`, `settings`, `secret`, `token`, `project`,
     /// `status`, `type`, `component`, `module`, `installation`, `site`, `organization`,
-    /// `runner_credential`; empty for none.
+    /// `runner_credential`, `provider`, `domain`; empty for none.
     pub target_type: String,
     pub target_id: Option<Id>,
     /// Its name as it was: a person's name, an address, a setting area, a key's name.

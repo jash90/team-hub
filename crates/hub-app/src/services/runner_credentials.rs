@@ -21,8 +21,9 @@ const LONGEST_NAME: usize = 80;
 
 /// Whether credential `c` lets anybody in now, asked at each request: whoever made it (`u`, `m`) owns the
 /// organization still. One made in a session that was confined (`AuthUser::confined`) does not serve the
-/// instance's administrator, as an API token made in one does not.
-const WORKS: &str = "(u.active = 1 AND coalesce(m.active = 1 AND m.role = 'owner', 0) AND (c.confined = 0 OR u.role != 'admin'))";
+/// instance's administrator, nor anybody while the instance has single sign-on off (`?2`, `Config::sso`),
+/// as an API token made in one does not.
+const WORKS: &str = "(u.active = 1 AND coalesce(m.active = 1 AND m.role = 'owner', 0) AND (c.confined = 0 OR (?2 AND u.role != 'admin')))";
 
 /// Whether credential `c` may take agent runs now: whoever let it (`agent_runs_by`) runs the instance
 /// still, as a shared runner that works with an API token takes them only while its person does.
@@ -31,8 +32,8 @@ const AGENT_RUNS: &str = "EXISTS (SELECT 1 FROM user a WHERE a.id = c.agent_runs
 const JOINED: &str = "runner_credential c JOIN user u ON u.id = c.user_id LEFT JOIN org_member m ON m.org_id = c.org_id AND m.user_id = c.user_id";
 
 /// The credentials of the caller's organization, for its owners, and for the instance's administrator
-/// acting in it, who decides which take agent runs.
-pub fn list(connection: &Connection, caller: &AuthUser) -> ApiResult<Vec<RunnerCredential>> {
+/// acting in it, who decides which take agent runs. `sso`: whether the instance has single sign-on on.
+pub fn list(connection: &Connection, caller: &AuthUser, sso: bool) -> ApiResult<Vec<RunnerCredential>> {
     if !caller.is_operator() {
         caller.require_owner()?;
     }
@@ -40,7 +41,7 @@ pub fn list(connection: &Connection, caller: &AuthUser) -> ApiResult<Vec<RunnerC
     query_all(
         connection,
         &format!("SELECT c.id, c.name, c.hint, {AGENT_RUNS}, c.user_id, {WORKS}, c.created_at, c.last_used_at FROM {JOINED} WHERE c.org_id = ?1 ORDER BY c.id DESC"),
-        [caller.org],
+        (caller.org, sso),
         |row| {
             Ok(RunnerCredential {
                 id: row.get(0)?,
@@ -128,7 +129,7 @@ pub fn caller_for(app: &App, token: &str) -> ApiResult<Option<AuthUser>> {
         query_one(
             connection,
             &format!("SELECT c.org_id, c.name, c.runner_id, {AGENT_RUNS}, c.confined, c.id, c.last_used_at FROM {JOINED} WHERE c.token_hash = ?1 AND {WORKS}"),
-            [&hash],
+            (&hash, app.config.sso),
             |row| {
                 let runner = SignedRunner { id: row.get(2)?, name: row.get(1)?, agent_runs: row.get(3)? };
                 let user = AuthUser {
