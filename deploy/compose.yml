@@ -7,7 +7,7 @@ name: team-hub
 
 services:
   team-hub:
-    image: ghcr.io/jash90/team-hub:${TEAM_HUB_VERSION:-1.0.0}
+    image: ghcr.io/jash90/team-hub:${TEAM_HUB_VERSION:-1.1.0}
     # This name and the volume's are the ones the commands in the README use.
     container_name: team-hub
     restart: unless-stopped
@@ -51,7 +51,7 @@ services:
   # COMPOSE_PROFILES=runner in .env. Its image is published with the server's, under the same version.
   runner:
     profiles: [runner]
-    image: ghcr.io/jash90/team-hub-runner:${TEAM_HUB_VERSION:-1.0.0}
+    image: ghcr.io/jash90/team-hub-runner:${TEAM_HUB_VERSION:-1.1.0}
     restart: unless-stopped
     stop_grace_period: 15s
     depends_on: [caddy]
