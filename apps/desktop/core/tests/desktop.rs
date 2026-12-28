@@ -1843,6 +1843,24 @@ async fn the_agent_reads_through_the_servers_read_only_tools_and_cannot_call_the
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn what_an_agent_commits_is_by_whom_git_names_on_this_computer() {
+    let (bench, _hub, repo) = ready("author").await;
+
+    git(&repo.clone, &["config", "user.name", "Ada Lovelace"]);
+    git(&repo.clone, &["config", "user.email", "ada@example.invalid"]);
+
+    // The agent commits in its own shell, under a name of its own making: Codex, whose sandbox closes the
+    // person's configuration to it, does (TEAM-237).
+    let id = start(&bench, "WEB-1", ThreadKind::Implement, "").await;
+    let done = bench.until_state(id, ThreadState::Done).await;
+
+    assert_eq!(
+        git(&repo.clone, &["log", "-1", "--format=%an <%ae> / %cn <%ce>", done.branch.as_deref().unwrap()]),
+        "Ada Lovelace <ada@example.invalid> / Ada Lovelace <ada@example.invalid>"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_thread_without_a_shell_commits_through_the_app_and_a_reading_thread_cannot() {
     let (bench, _hub, repo) = ready("no-shell").await;
 

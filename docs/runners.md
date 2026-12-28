@@ -347,7 +347,9 @@ committer as that person, both where it commits for the agent (`commit_changes`)
 through `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, which count more than a name the agent makes up. Whom the
 runner's keeper set git up with (`GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` in its environment, or git's global
 configuration) goes before the requester. With a server that does not say, it is `TeamHub
-<team-hub@localhost>`. The desktop app is told nothing: git on somebody's computer knows whose it is.
+<team-hub@localhost>`. The server tells the desktop app nothing, as git on somebody's computer knows whose it is:
+the app asks git for the thread's clone and hands the name to the agent's shell the same way, because Codex's
+sandbox closes the person's `~/.gitconfig` to it (TEAM-237).
 
 **Pull requests** an agent opens through the server (`POST
 /api/m/github/issues/{key}/pull-request` with the run's `runId`) are opened in the name of

@@ -883,7 +883,14 @@ pub fn commit(repo: &Path, worktree: &Path, message: &str, paths: &[String], aut
 /// global configuration. Never what git makes up of the machine's name, nor what a clone's own
 /// configuration holds: a clone is shared by the work of many people, and an agent's shell may write there.
 pub fn own_author() -> Option<CommitAuthor> {
-    let identity = git(Path::new("/"), &["-c", "user.useConfigOnly=true", "var", "GIT_AUTHOR_IDENT"]).ok()?;
+    author_named_in(Path::new("/"))
+}
+
+/// Whom git names for a commit made in `folder`, by the person's configuration and, in a clone, the clone's:
+/// whose the commits of somebody's own computer are (TEAM-237). None where git would make a name up of the
+/// account's and the machine's.
+pub fn author_named_in(folder: &Path) -> Option<CommitAuthor> {
+    let identity = git(folder, &["-c", "user.useConfigOnly=true", "var", "GIT_AUTHOR_IDENT"]).ok()?;
     let (name, rest) = identity.split_once(" <")?;
     let (email, _) = rest.split_once("> ")?;
 
