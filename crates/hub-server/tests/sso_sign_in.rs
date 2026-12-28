@@ -708,6 +708,54 @@ async fn what_is_left_to_say_yes_to_is_that_browsers() {
     }
 }
 
+/// Between the provider's word and the person's yes the rules are asked again: whom they would turn away by now gets
+/// nothing, and is not told which of them it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_changed_while_they_read_the_page_counts() {
+    for case in ["another organization proved the domain", "somebody typed the address into their own account", "the address is the administrator's"] {
+        let mut hub = Hub::start().await;
+        hub.olga.patch(SSO, json!({ "jit": true })).await;
+        hub.signs_in("ada", "ada@acme.example");
+        let mut browser = hub.browser();
+        assert_eq!(hub.arrive(&mut browser).await, ASKED, "{case}");
+
+        match case {
+            "another organization proved the domain" => hub.exec("UPDATE org_domain SET org_id = 1 WHERE domain = 'acme.example'"),
+            "somebody typed the address into their own account" => {
+                hub.member("Bob Mistyped", "ada@acme.example", false).await;
+            }
+            _ => {
+                let id = hub.elsewhere("Ida Instance", "ada@acme.example").await;
+                hub.exec(&format!("UPDATE user SET role = 'admin' WHERE id = {id}"));
+            }
+        }
+
+        let before = hub.text(EVERYTHING);
+        for (method, body) in [(Method::GET, None), (Method::POST, Some(json!({})))] {
+            let (status, words) = browser.message(method, FINISH, body).await;
+            assert!(status == StatusCode::FORBIDDEN && words.starts_with("Your company's sign-in does not let this account in here"), "{case}: {status} {words}");
+        }
+        assert!(!browser.is_signed_in(), "{case}");
+        assert_eq!(hub.text(EVERYTHING), before, "{case}");
+    }
+}
+
+/// Somebody who came back in two browsers and says yes in both gets one account, and is that person in both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_in_two_browsers_makes_one_account() {
+    let mut hub = Hub::start().await;
+    hub.olga.patch(SSO, json!({ "jit": true })).await;
+    hub.signs_in("ada", "ada@acme.example");
+    let (mut first, mut second) = (hub.browser(), hub.browser());
+    assert_eq!((hub.arrive(&mut first).await.as_str(), hub.arrive(&mut second).await.as_str()), (ASKED, ASKED));
+
+    let one = first.ok(Method::POST, FINISH, Some(json!({}))).await;
+    let two = second.ok(Method::POST, FINISH, Some(json!({}))).await;
+    assert_eq!(one["user"]["id"], two["user"]["id"], "{one} {two}");
+    assert_eq!(hub.count("SELECT count(*) FROM user WHERE email = 'ada@acme.example'"), 1);
+    assert_eq!(hub.count("SELECT count(*) FROM user_identity"), 1);
+}
+
 // ---- What the start says ----
 
 #[tokio::test(flavor = "multi_thread")]
