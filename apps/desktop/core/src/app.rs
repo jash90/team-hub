@@ -3493,7 +3493,9 @@ impl Core {
     /// the runner's keeper set up git with, or else the person who asked for the run, as the server
     /// says, or else TeamHub. The desktop app leaves it to git: it is on the person's own computer.
     fn commit_author_of(&self, thread: &Thread) -> Option<CommitAuthor> {
-        let headless = self.headless.as_ref()?;
+        // On somebody's computer git knows whose it is, but the agent's shell may be kept from what says
+        // so: Codex's sandbox closes the person's home, `~/.gitconfig` with it.
+        let Some(headless) = self.headless.as_ref() else { return git::author_named_in(Path::new(&thread.repo_path)) };
         let requester = || {
             let run_id = thread.run_id?;
 

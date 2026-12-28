@@ -43,8 +43,8 @@ pub trait Host: Send + Sync + 'static {
     fn model_key(&self, _thread: &Thread) -> Result<Option<ModelKey>, String> {
         Ok(None)
     }
-    /// Who the commits of this thread are by, on a runner nobody sits at. None on somebody's computer:
-    /// git knows there whose it is.
+    /// Who the commits of this thread are by: on somebody's computer whom git names there for the thread's
+    /// clone. None when nobody is named, and git is left to itself.
     fn commit_author(&self, _thread: &Thread) -> Option<CommitAuthor> {
         None
     }
