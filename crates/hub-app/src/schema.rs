@@ -1399,7 +1399,29 @@ CREATE TABLE initiative_update (
     projects TEXT NOT NULL, health TEXT NOT NULL, summary TEXT NOT NULL,
     created_at TEXT NOT NULL, next_at TEXT NOT NULL, reminded INTEGER NOT NULL DEFAULT 0
 );
+CREATE TRIGGER initiative_project_removed BEFORE DELETE ON project BEGIN
+    DELETE FROM initiative_update WHERE org_id=OLD.org_id AND EXISTS
+        (SELECT 1 FROM json_each(initiative_update.projects) WHERE value=OLD.id);
+END;
 CREATE INDEX initiative_by_owner ON initiative_update(org_id,owner_id,name,id);
 CREATE INDEX initiative_due ON initiative_update(next_at) WHERE reminded=0;
+"#,
+    r#"
+-- Restricted tasks never enter the issue index, feed, exports or module hooks.
+CREATE TABLE restricted_issue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+    owner_id INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    summary TEXT NOT NULL, description TEXT NOT NULL, state TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE INDEX restricted_project ON restricted_issue(project_id, owner_id);
+CREATE TABLE restricted_reader (
+    issue_id INTEGER NOT NULL REFERENCES restricted_issue(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    PRIMARY KEY(issue_id,user_id)
+);
+CREATE TRIGGER restricted_member_removed AFTER DELETE ON org_member BEGIN
+    DELETE FROM restricted_reader WHERE user_id=OLD.user_id AND issue_id IN
+        (SELECT id FROM restricted_issue WHERE project_id IN (SELECT id FROM project WHERE org_id=OLD.org_id));
+END;
 "#,
 ];

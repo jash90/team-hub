@@ -633,6 +633,12 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO comment (issue_id, author_id, body, created_at, updated_at) VALUES ({issue}, {user}, 'c', {at}, {at});
              INSERT OR IGNORE INTO watcher (issue_id, user_id) VALUES ({issue}, {user});
              INSERT INTO change (issue_id, actor_id, field, created_at) VALUES ({issue}, {user}, 'summary', {at});
+             INSERT INTO issue_triage (issue_id, decision, decided_at, decided_by) VALUES ({issue}, 'accepted', {at}, {user});
+             INSERT INTO customer_request (issue_id, customer, source, created_at) VALUES ({issue}, 'Example', 'ticket', {at});
+             INSERT INTO response_pause (issue_id, started_at) VALUES ({issue}, {at});
+             INSERT INTO project_plan (project_id, opens, closes, holidays) VALUES ({project}, 9, 17, '[]');
+             INSERT INTO initiative_update (org_id, owner_id, name, projects, health, summary, created_at, next_at)
+                VALUES ({org}, {user}, 'Launch', '[{project}]', 'green', 'On track', {at}, {at});
              INSERT INTO worklog (issue_id, user_id, minutes, started_at) VALUES ({issue}, {user}, 5, {at});
              INSERT INTO filter (owner_id, name, query, created_at, org_id, shared) VALUES ({user}, 'f', 'q', {at}, {org}, 1);
              INSERT INTO org_audit (org_id, at, kind) VALUES ({org}, {at}, 'test');

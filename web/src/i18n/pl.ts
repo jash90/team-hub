@@ -51,6 +51,11 @@ export const pl: Record<string, string> = {
   'accepted': 'Przyjęte',
   'declined': 'Odrzucone',
   'duplicate': 'Duplikat',
+  'Restricted tasks': 'Zadania poufne',
+  'Back to search': 'Wróć do wyszukiwania',
+  'Only the author and selected readers with project access can see these tasks. They stay out of search, exports and automations.': 'Te zadania widzą tylko autor i wskazani odbiorcy z dostępem do projektu. Są wyłączone z wyszukiwania, eksportu i automatyzacji.',
+  'Readers': 'Odbiorcy',
+  'Create restricted task': 'Utwórz zadanie poufne',
   // navigation and shell
   'My work': 'Moja praca',
   Projects: 'Projekty',

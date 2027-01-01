@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{issues, notifications};
+use super::{issues, notifications, org_deletion::WORKING_ORGS};
 use crate::access::{project_access_by_id, user_sees_project};
 use crate::db::query_all;
 use crate::{Actor, ApiError, ApiResult, App, AuthUser, Tx};
@@ -146,7 +146,9 @@ pub fn details(db: &Connection, user: &AuthUser, keys: &[String]) -> ApiResult<V
             r.get::<_, String>(0)?,
             r.get::<_, Option<String>>(1)?
         )))?);
-        row["work"] = json!(issues::load_worklogs(db, id)?);
+        row["work"] = json!(query_all(db, "SELECT user_id,minutes,started_at FROM worklog WHERE issue_id=?1", [id], |r| {
+            Ok(json!({"userId":r.get::<_,Option<Id>>(0)?, "minutes":r.get::<_,i64>(1)?, "startedAt":r.get::<_,String>(2)?}))
+        })?);
         row["blocks"] = json!(query_all(db, "SELECT target_id FROM issue_link WHERE source_id=?1 AND type='blocks'", [id], |r| r.get::<_, Id>(0))?);
         rows.push(row);
     }
@@ -216,11 +218,11 @@ pub fn updates(db: &Connection, user: &AuthUser) -> ApiResult<Vec<Value>> {
 
 pub fn remind(app: &App, now: DateTime<Utc>) -> ApiResult<()> {
     let now = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let due =
-        app.read(|db| query_all(db, "SELECT id FROM initiative_update WHERE reminded=0 AND next_at<=?1 LIMIT 100", [&now], |r| r.get::<_, Id>(0)))?;
+    let sql = format!("SELECT id FROM initiative_update WHERE reminded=0 AND next_at<=?1 AND org_id IN {WORKING_ORGS} ORDER BY next_at LIMIT 100");
+    let due = app.read(|db| query_all(db, &sql, [&now], |r| r.get::<_, Id>(0)))?;
     for id in due {
         app.write(Actor::system("Schedule"), |tx| {
-            if tx.execute("UPDATE initiative_update SET reminded=1 WHERE id=?1 AND reminded=0", [id])? == 0 {
+            if tx.execute(&format!("UPDATE initiative_update SET reminded=1 WHERE id=?1 AND reminded=0 AND org_id IN {WORKING_ORGS}"), [id])? == 0 {
                 return Ok(());
             }
             let (org, owner, projects) = tx.query_row("SELECT org_id,owner_id,projects FROM initiative_update WHERE id=?1", [id], |r| {

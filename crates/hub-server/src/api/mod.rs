@@ -21,6 +21,7 @@ mod pairing;
 mod planning;
 mod project_config;
 mod projects;
+mod restricted;
 mod runners;
 mod search;
 mod session;
@@ -61,6 +62,7 @@ pub fn router(sso: bool) -> Router<App> {
         .merge(overview::routes())
         .merge(notifications::routes())
         .merge(mail::routes())
+        .merge(restricted::routes())
         .merge(runners::routes())
         .merge(keys::routes())
         .merge(pairing::routes())

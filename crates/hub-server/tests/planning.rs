@@ -47,3 +47,62 @@ async fn planning_is_scoped_and_decisions_are_persistent() {
     }
     assert_eq!(app.read(|db| Ok(db.query_row("SELECT count(*) FROM notification WHERE kind='initiative'", [], |r| r.get::<_, i64>(0))?)).unwrap(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restricted_tasks_are_opt_in_and_never_appear_in_standard_issue_queries() {
+    let app = test_app(Vec::new());
+    let mut admin = Client::new(build_router(app));
+    admin.setup(false).await;
+    let (mut viewer, person) = admin.member("Reader", "reader@example.com").await;
+    let project = admin.post("/api/projects", json!({"key":"APP","name":"App"})).await;
+    let url = format!("/api/restricted/{}", project["id"]);
+    let mut task = json!({"summary":"ConfidentialTitle","description":"ConfidentialBody","state":"todo","readers":[]});
+    let id = admin.post(&url, task.clone()).await;
+    task["id"] = id.clone();
+    assert_eq!(viewer.get(&url).await, json!([]));
+    assert_eq!(viewer.refused(Method::POST, &url, Some(task.clone())).await, StatusCode::NOT_FOUND);
+    task["readers"] = json!([person]);
+    admin.post(&url, task.clone()).await;
+    assert_eq!(viewer.get(&url).await[0]["summary"], "ConfidentialTitle");
+    assert_eq!(viewer.refused(Method::DELETE, &format!("{url}/{id}"), None).await, StatusCode::NOT_FOUND);
+    for path in ["/api/search?q=", "/api/dashboard", "/api/projects/APP/board", "/api/projects/APP/backlog", "/api/activity", "/api/notifications"] {
+        assert!(!viewer.get(path).await.to_string().contains("Confidential"), "{path}");
+    }
+    task["readers"] = json!([]);
+    admin.post(&url, task).await;
+    assert_eq!(viewer.get(&url).await, json!([]));
+    admin.delete(&format!("{url}/{id}")).await;
+    assert_eq!(admin.get(&url).await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn planning_respects_project_rights_and_the_selected_scope() {
+    let app = test_app(Vec::new());
+    let mut admin = Client::new(build_router(app));
+    admin.setup(false).await;
+    let (mut member, _) = admin.member("Reader", "reader@example.com").await;
+    let project = admin.post("/api/projects", json!({"key":"APP","name":"App"})).await;
+    let url = format!("/api/planning/projects/{}", project["id"]);
+    let settings = json!({"opens":9,"closes":17,"holidays":[],"responseMinutes":60});
+    assert_eq!(member.refused(Method::PUT, &url, Some(settings)).await, StatusCode::FORBIDDEN);
+    for title in ["Start", "Finish"] {
+        admin.post("/api/issues", json!({"projectKey":"APP","summary":title})).await;
+    }
+    admin.post("/api/issues/APP-1/links", json!({"type":"blocks","targetKey":"APP-2"})).await;
+    let view = "/api/planning/issues";
+    admin.post("/api/issues/APP-1/comments", json!({"body":"Reporter follow-up"})).await;
+    let first = admin.post(view, json!(["APP-1"])).await;
+    assert_eq!(first["rows"][0]["blocks"], json!([]));
+    assert!(first["rows"][0]["response"].is_null());
+    member.post("/api/issues/APP-1/comments", json!({"body":"Investigating"})).await;
+    let both = admin.post(view, json!(["APP-1", "APP-2"])).await;
+    assert!(both["rows"][0]["response"].is_string());
+    assert_eq!(both["rows"][0]["blocks"][0], both["rows"][1]["id"]);
+    let initiatives = "/api/planning/initiatives";
+    admin
+        .post(initiatives, json!({"name":"Launch","projects":[project["id"]],"health":"green","summary":"Ready","nextAt":"2099-01-01T00:00:00Z"}))
+        .await;
+    admin.delete("/api/projects/APP?confirm=APP").await;
+    admin.post("/api/projects", json!({"key":"NEW","name":"Replacement"})).await;
+    assert_eq!(admin.get(initiatives).await, json!([]));
+}

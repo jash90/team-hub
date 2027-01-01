@@ -12,6 +12,7 @@ import { countOf, t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
 import { navigate, setParam, usePath, useSearchParams } from '../../router.tsx';
 import { ISSUES_PACE, changesIssues, useRemote, useSession } from '../../session.tsx';
+import { Restricted } from '../planning/restricted.tsx';
 import { Planning, views, Widgets } from '../planning/view.tsx';
 import { ResultsBoard } from './board.tsx';
 import { BulkDialog, SaveFilterDialog } from './dialogs.tsx';
@@ -115,6 +116,8 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
     URL.revokeObjectURL(link.href);
   }
 
+  if (requested === 'restricted') return <Restricted scope={scope} />;
+
   const error = result.data?.error ?? null;
 
   return (
@@ -133,6 +136,7 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
               <Icon name="star" /> {t('Saved filters')}
             </Menu>
           )}
+          <Button onClick={() => setParam('view', 'restricted')}>{t('Restricted tasks')}</Button>
           <Button icon="star" onClick={() => setSaving(true)}>
             {t('Save filter')}
           </Button>

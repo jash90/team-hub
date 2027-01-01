@@ -1,12 +1,12 @@
 import type { IssueRow } from '../../bindings/IssueRow.ts';
 import type { Worklog } from '../../bindings/Worklog.ts';
-import { addDays, localDay } from '../../calendar.ts';
+import { addDays } from '../../calendar.ts';
 
 export type Plan = { projectId: number; capacityMinutes: number | null; responseMinutes: number | null; opens: number; closes: number; holidays: string[] };
 export type Detail = {
   key: string; estimate: number | null; decision: string | null; resume: string | null; response: string | null;
   requests: { id: number; customer: string; source: string }[];
-  pauses: [string, string | null][]; blocks: number[]; work: Worklog[];
+  pauses: [string, string | null][]; blocks: number[]; work: Pick<Worklog, 'startedAt' | 'minutes' | 'userId'>[];
 };
 export type Item = IssueRow & Detail;
 export type Data = { rows: Detail[]; plans: Plan[] };
@@ -43,14 +43,23 @@ export function weekOf(date: string) {
   return addDays(date, -((day + 6) % 7));
 }
 
-export function timesheet(items: Item[], monday: string) {
+export function deadlineAxis(items: Pick<Item, 'dueDate'>[]) {
+  const dates = items.flatMap(({ dueDate }) => dueDate && Number.isFinite(Date.parse(dueDate)) ? [dueDate] : []).sort();
+  if (!dates.length) return null;
+  const first = dates[0], last = dates[dates.length - 1];
+  const span = Date.parse(last) - Date.parse(first);
+  return { first, last, position: (day: string) => span ? (Date.parse(day) - Date.parse(first)) / span * 100 : 50 };
+}
+
+export function timesheet(items: Item[], monday: string, timeZone?: string) {
+  const calendar = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const days = Array.from({ length: 7 }, (_, index) => addDays(monday, index));
   const groups = new Map<string, { user: number | null; project: string; minutes: number[] }>();
   for (const item of items) {
     for (const log of item.work) {
       const date = new Date(log.startedAt);
       if (!Number.isFinite(date.getTime())) continue;
-      const index = days.indexOf(log.startedAt.length === 10 ? log.startedAt : localDay(date));
+      const index = days.indexOf(log.startedAt.length === 10 ? log.startedAt : calendar.format(date));
       if (index < 0) continue;
       const key = item.projectKey + '/' + log.userId;
       const row = groups.get(key) ?? { user: log.userId, project: item.projectKey, minutes: Array(7).fill(0) };

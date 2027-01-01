@@ -7153,3 +7153,14 @@ td .inline-field > .input {
 .planning-row .input { max-width: 100%; }
 .planning-row .inline-form > .input { flex: 1 1 130px; }
 .planning-row progress { width: 100%; accent-color: var(--accent); }
+
+.deadline-scale { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+.deadline-track { position: relative; margin: 6px; height: 2px; background: var(--line); }
+.deadline-track span {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translate(-50%, -40%);
+}

@@ -5,7 +5,7 @@ import { IssueKey } from '../../components/issue-bits.tsx';
 import { Button, ErrorNote, useBusy } from '../../components/ui.tsx';
 import { formatDateTime, t } from '../../i18n/index.ts';
 import { useRemote, useSession } from '../../session.tsx';
-import { workload, type Item, type Plan } from './model.ts';
+import { deadlineAxis, workload, type Item, type Plan } from './model.ts';
 
 type Scope = { items: Item[]; projects: Project[]; plans: Plan[]; reload: () => Promise<unknown> };
 
@@ -37,6 +37,7 @@ function Calendar({ project, plan, reload }: { project: Project; plan?: Plan; re
 }
 
 export function Portfolio({ items, projects, plans, reload }: Scope) {
+  const axis = deadlineAxis(items);
   const ordered = [...items].sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999'));
   const keys = new Map(items.map((item) => [item.id, item.key]));
   return <>
@@ -52,8 +53,13 @@ export function Portfolio({ items, projects, plans, reload }: Scope) {
       </section>;
     })}
     <h3>{t('Deadlines and dependencies')}</h3>
-    {ordered.map((item) => <p key={item.id}><time>{item.dueDate ?? '—'}</time> · <IssueKey issue={item} /> {item.summary}
-      {item.blocks.length > 0 && <strong> → {item.blocks.map((id) => keys.get(id)).join(', ')}</strong>}</p>)}
+    {axis && <div className="deadline-scale"><time>{axis.first}</time><time>{axis.last}</time></div>}
+    {ordered.map((item) => <div className="planning-row" key={item.id}>
+      {axis && item.dueDate && <div className="deadline-track" aria-hidden="true">
+        <span style={{ left: axis.position(item.dueDate) + '%' }} />
+      </div>}
+      <div><time>{item.dueDate ?? '—'}</time> · <IssueKey issue={item} /> {item.summary}
+      {item.blocks.length > 0 && <strong> → {item.blocks.map((id) => keys.get(id)).join(', ')}</strong>}</div></div>)}
   </>;
 }
 

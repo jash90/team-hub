@@ -140,6 +140,8 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         OrgTable::of_issues("issue_triage"),
         OrgTable::of_issues("customer_request"),
         OrgTable::of_issues("response_pause"),
+        OrgTable::left("restricted_issue", "only the author and explicit recipients may see the task"),
+        OrgTable::left("restricted_reader", "private access lists of restricted tasks"),
         OrgTable::of_projects("project_plan"),
         OrgTable::of_org("initiative_update"),
         // A filter nobody shared is its owner's alone, as it is on every page.

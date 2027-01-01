@@ -20,6 +20,8 @@
  * This file imports nothing: the build's check loads it as it is.
  */
 export const exact: Record<string, string> = {
+  "Restricted tasks require a browser session": "Zadania poufne wymagają sesji przeglądarkowej.",
+  "Check the restricted task and its readers": "Sprawdź dane zadania poufnego i listę odbiorców.",
   "Check the planning fields and dates": "Sprawdź dane planu i daty.",
   "An initiative update is due": "Czas na aktualizację inicjatywy.",
   'Choose a fix version before entering this status': 'Przed przejściem do tego statusu wybierz wersję naprawy.',

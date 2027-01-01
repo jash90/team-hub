@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { customers, elapsed, queueState, timesheet, weekOf, workload, csv } from '../src/views/planning/model.ts';
+import { deadlineAxis, customers, elapsed, queueState, timesheet, weekOf, workload, csv } from '../src/views/planning/model.ts';
 
 test('a snoozed issue returns at the deadline, other decisions do not expire', () => {
   const resume = '2027-01-01T10:00:00Z';
@@ -32,4 +32,24 @@ test('weeks cross calendar years, group people per project and ignore the follow
 test('workload keeps points separate and a repeat request counts once per customer', () => {
   assert.deepEqual(workload([{estimate:null,points:5},{estimate:120,points:3},{estimate:50,points:9,resolvedAt:'today'}]),{minutes:120,points:8,missing:1});
   assert.equal(customers(['ACME','Acme',' B '].map(customer=>({customer}))),2);
+});
+
+test('all projects use the same deadline scale, including a single due date', () => {
+  assert.equal(deadlineAxis([{ dueDate: null }]), null);
+  const first = '2027-01-01', last = '2027-01-11';
+  assert.equal(deadlineAxis([{ dueDate: first }]).position(first), 50);
+  const axis = deadlineAxis([last, null, first].map(dueDate => ({ dueDate })));
+  assert.deepEqual([first, '2027-01-03', last].map(axis.position), [0, 20, 100]);
+});
+
+test('a time correction moves a weekly total across a local Monday boundary', () => {
+  const log = { startedAt: '2027-01-03T23:30:00Z', userId: 1, minutes: 45 };
+  const items = [{ projectKey: 'WEB', work: [log] }];
+  const minutes = (zone: string) => timesheet(items, '2027-01-04', zone).groups[0]?.minutes[0] ?? 0;
+  assert.equal(minutes('UTC'), 0);
+  assert.equal(minutes('Europe/Warsaw'), 45);
+  log.minutes = 15;
+  assert.equal(minutes('Europe/Warsaw'), 15);
+  log.startedAt = '2027-01-03';
+  assert.equal(minutes('Europe/Warsaw'), 0);
 });
