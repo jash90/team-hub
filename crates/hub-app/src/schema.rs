@@ -1368,4 +1368,7 @@ ALTER TABLE org_sso ADD COLUMN required INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sso_sign_in ADD COLUMN user_id INTEGER REFERENCES user (id) ON DELETE CASCADE;
 ALTER TABLE sso_sign_in ADD COLUMN password_digest TEXT;
 "#,
+    r#"
+ALTER TABLE status ADD COLUMN require_version INTEGER NOT NULL DEFAULT 0;
+"#,
 ];

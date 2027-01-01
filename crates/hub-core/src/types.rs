@@ -113,6 +113,8 @@ pub struct Status {
     /// merged is where it should be, not forgotten (TEAM-23).
     #[serde(default)]
     pub review_after_merge: bool,
+    #[serde(default)]
+    pub require_version: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

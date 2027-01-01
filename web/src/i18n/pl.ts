@@ -1,5 +1,8 @@
 /** Polish for every phrase written in English in the code. */
 export const pl: Record<string, string> = {
+  'Require fix version': 'Wymagaj wersji naprawy',
+  'Unmapped status': 'Nierozpoznany status',
+  'Showing {shown} of {total}': 'Wyświetlono {shown} z {total}',
   // navigation and shell
   'My work': 'Moja praca',
   Projects: 'Projekty',

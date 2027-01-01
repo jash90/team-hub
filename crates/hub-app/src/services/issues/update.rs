@@ -29,6 +29,11 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
     let mut changed: Vec<&'static str> = Vec::new();
     let mut transition = None;
 
+    if let Some(target) = patch.status_id.filter(|id| *id != current.status_id) {
+        status_category(tx, target, project_id)?;
+        crate::services::projects::check_status_version(tx, target, patch.version_id.unwrap_or(current.version_id))?;
+    }
+
     if let Some(summary) = &patch.summary {
         let summary = clean_summary(summary)?;
 

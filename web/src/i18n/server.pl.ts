@@ -20,6 +20,7 @@
  * This file imports nothing: the build's check loads it as it is.
  */
 export const exact: Record<string, string> = {
+  'Choose a fix version before entering this status': 'Przed przejściem do tego statusu wybierz wersję naprawy.',
   // ---- limits set by the instance's administrator ----
   'The administrator of this instance has turned AI off for this organization': 'Administrator tej instancji wyłączył AI w tej organizacji',
   'The monthly ceiling is an amount in US dollars': 'Miesięczny pułap to kwota w dolarach USA',

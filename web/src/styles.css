@@ -7123,3 +7123,20 @@ td .inline-field > .input {
     padding-block: 14px;
   }
 }
+
+.filter-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  align-items: start;
+  gap: 12px;
+}
+.filter-board > section {
+  min-width: 0;
+  background: var(--sunk);
+  padding: 12px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.filter-board h3 { margin: 0; font-size: 14px; }
+.filter-board article { margin-top: 12px; }
+.filter-board article > .card { margin-bottom: 4px; }

@@ -63,7 +63,7 @@ pub fn list_projects(connection: &Connection, user: &AuthUser) -> ApiResult<Vec<
 pub fn load_statuses(connection: &Connection, project_id: Id) -> ApiResult<Vec<Status>> {
     query_all(
         connection,
-        "SELECT id, project_id, name, category, position, on_board, wip_limit, review_after_merge FROM status WHERE project_id = ?1 ORDER BY position, id",
+        "SELECT id, project_id, name, category, position, on_board, wip_limit, review_after_merge, require_version FROM status WHERE project_id = ?1 ORDER BY position, id",
         [project_id],
         |row| {
             let category: String = row.get(3)?;
@@ -77,6 +77,7 @@ pub fn load_statuses(connection: &Connection, project_id: Id) -> ApiResult<Vec<S
                 on_board: row.get(5)?,
                 wip_limit: row.get(6)?,
                 review_after_merge: row.get(7)?,
+                require_version: row.get(8)?,
             })
         },
     )
@@ -511,6 +512,7 @@ pub struct StatusInput {
     pub wip_limit: Option<Option<i64>>,
     /// Merged work waits in it for review or QA; guessed from the name when left out.
     pub review_after_merge: Option<bool>,
+    pub require_version: Option<bool>,
     /// Where to put it among the project's statuses, counted from zero.
     pub position: Option<i64>,
 }
@@ -532,12 +534,20 @@ fn reposition(connection: &Connection, table: &str, project_id: Id, id: Id, posi
     Ok(())
 }
 
+/// An entry rule. Existing issues stay editable when an administrator enables it.
+pub(super) fn check_status_version(db: &Connection, status: Id, version: Option<Id>) -> ApiResult<()> {
+    if version.is_none() && db.query_row("SELECT require_version FROM status WHERE id = ?1", [status], |row| row.get::<_, bool>(0))? {
+        return Err(ApiError::bad_request("Choose a fix version before entering this status"));
+    }
+    Ok(())
+}
+
 pub fn add_status(tx: &Tx, access: &ProjectAccess, input: &StatusInput) -> ApiResult<Id> {
     access.require_admin()?;
     let name = clean_label(input.name.as_deref().unwrap_or(""), "A status")?;
 
     tx.execute(
-        "INSERT INTO status (project_id, name, category, position, on_board, wip_limit, review_after_merge) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO status (project_id, name, category, position, on_board, wip_limit, review_after_merge, require_version) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         (
             access.id,
             &name,
@@ -546,6 +556,7 @@ pub fn add_status(tx: &Tx, access: &ProjectAccess, input: &StatusInput) -> ApiRe
             input.on_board.unwrap_or(true),
             input.wip_limit.flatten(),
             input.review_after_merge.unwrap_or_else(|| looks_like_review(&name)),
+            input.require_version.unwrap_or(false),
         ),
     )?;
     let id = tx.last_insert_rowid();
@@ -561,7 +572,7 @@ pub fn add_status(tx: &Tx, access: &ProjectAccess, input: &StatusInput) -> ApiRe
 
 /// A status, as the audit log shows and compares it.
 const STATUS_FIELDS: &str = "SELECT json_object('name', name, 'category', category, 'onBoard', on_board, 'wipLimit', wip_limit,
-    'reviewAfterMerge', review_after_merge, 'position', position) FROM status WHERE id = ?1";
+    'reviewAfterMerge', review_after_merge, 'requireVersion', require_version, 'position', position) FROM status WHERE id = ?1";
 
 pub fn update_status(tx: &Tx, access: &ProjectAccess, id: Id, input: &StatusInput) -> ApiResult<()> {
     access.require_admin()?;
@@ -590,6 +601,10 @@ pub fn update_status(tx: &Tx, access: &ProjectAccess, id: Id, input: &StatusInpu
         tx.execute("UPDATE status SET wip_limit = ?1 WHERE id = ?2", (limit.filter(|limit| *limit > 0), id))?;
     }
 
+    if let Some(required) = input.require_version {
+        tx.execute("UPDATE status SET require_version = ?1 WHERE id = ?2", (required, id))?;
+    }
+
     if let Some(review) = input.review_after_merge {
         tx.execute("UPDATE status SET review_after_merge = ?1 WHERE id = ?2", (review, id))?;
     }
@@ -615,6 +630,9 @@ pub fn delete_status(tx: &Tx, access: &ProjectAccess, id: Id, move_to: Option<Id
         let target =
             move_to.filter(|target| *target != id).ok_or_else(|| ApiError::conflict("Choose a status for the issues that are in this one"))?;
         owned_by(tx, "status", target, access.id, "Status")?;
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM issue WHERE status_id = ?1 AND version_id IS NULL)", [id], |row| row.get::<_, bool>(0))? {
+            check_status_version(tx, target, None)?;
+        }
         let done: bool = tx.query_row("SELECT category = 'done' FROM status WHERE id = ?1", [target], |row| row.get(0))?;
 
         let (old_name, new_name): (String, String) = (

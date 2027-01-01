@@ -909,3 +909,24 @@ async fn selected_issues_change_labels_and_components_together_and_move_or_go_ea
     assert!(gone["results"][1]["error"].is_string());
     assert_eq!(client.refused(Method::GET, "/api/issues/OPS-2", None).await, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn entering_a_status_can_require_a_fix_version_in_the_same_patch() {
+    let mut client = fresh().await;
+    let project = client.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
+    let done = id_named(&project["statuses"], "Done");
+    let version = client.post("/api/projects/WEB/versions", json!({ "name": "v1" })).await["id"].clone();
+    client.patch(&format!("/api/projects/WEB/statuses/{done}"), json!({ "requireVersion": true })).await;
+    let one = "/api/issues/WEB-1";
+    let two = "/api/issues/WEB-2";
+    client.post("/api/issues", json!({ "projectKey": "WEB", "summary": "First", "versionId": version })).await;
+    client.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Second" })).await;
+    let before = client.get(one).await;
+    let patch = json!({ "statusId": done });
+    assert_eq!(client.refused(Method::POST, "/api/issues/bulk", Some(json!({"keys":["WEB-1","WEB-2"],"patch":patch}))).await, StatusCode::BAD_REQUEST);
+    assert_eq!(client.get(one).await["changes"], before["changes"]);
+    assert_eq!(client.refused(Method::POST, "/api/issues/WEB-2/move", Some(patch)).await, StatusCode::BAD_REQUEST);
+    assert_eq!(client.refused(Method::PATCH, one, Some(json!({"statusId":done,"versionId":null}))).await, StatusCode::BAD_REQUEST);
+    let result = client.patch(two, json!({"statusId":done,"versionId":version})).await;
+    assert_eq!(result["statusId"], done);
+}
