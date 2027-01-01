@@ -1,10 +1,11 @@
 # Planning across projects
 
 Open **Search**, run a query or open a saved filter, then select **View**.
-The board, widgets, queues, deadlines and time totals use the results loaded on
+The board, widgets, queues, deadlines and filtered time totals use the results loaded on
 screen. Search starts with 50 issues. Use **Show more** to load up to 500.
 When the header shows a partial result, narrow the query before reporting
-totals or exporting a timesheet. Project permissions are checked again by the
+totals or exporting a filtered timesheet. **My time** and **Team time**
+cover the full week across accessible projects independently of the filter. Project permissions are checked again by the
 server. A link contains the search text, so share it only with people allowed
 to read that text.
 
@@ -82,29 +83,78 @@ to read that text.
     Calculations use current comments and calendar settings, so removing
     a comment or editing the calendar can change historical results.
 
-## Logging time and checking a weekly total
+## Settings
 
-Open an issue and select **Log work** or the amount already logged in the
-sidebar. Enter a duration such as `1h 17m` and an optional description.
-The original estimate is a separate field. Saving records the time for
-the signed-in user. The form uses the current time. API clients can supply
-`startedAt` on `POST /api/issues/{key}/worklogs`.
+The settings navigation groups personal preferences, current organization,
+integrations and instance administration. It shows only authorized destinations
+and enabled modules. Search accepts fragments of group and page names,
+including Polish terms typed without diacritics. Settings keep their existing
+URLs. Below 881 px of available width, use the current section button to open
+the menu. Escape closes it and returns focus to the button.
 
-Open **Search**, filter by issue key or project, and select **Timesheet**.
-For a single 77-minute entry, the day and the row total both show 77.
-Check the week and time zone before exporting. To correct an entry, open
-**Work log** on the issue, delete your entry and log it again. The API also
-allows a project administrator to delete a worklog. Re-entering time through
-the UI records it today, which can move the total to a different week.
+## Check code before drafting
 
-The default search can restrict results to issues assigned to you. Clear
-that filter to include work you logged on issues assigned to others. For
-Jira write-back, use RFC 3339 timestamps with an offset. An invalid date
-in a legacy or API-created log can count toward the issue total while
-being omitted from the weekly view.
+In **Describe it for the agent**, **Refine** or the acceptance criteria
+action, enable **Check repository files before drafting**. This option uses
+the server model. It requires project edit rights, a linked GitHub user who
+can read the branch, and a GitHub App installation connected to the project.
 
-The weekly view is read-only. There is no timer, approval or period-locking
-workflow, or separate billable duration.
+1. Choose the repository and branch. Use **Find matching files** to rank
+   file paths using the request, issue title and optional keywords. This
+   step searches names locally without sending code to the model. The list
+   contains at most twelve suggestions. You can also enter paths manually.
+2. Select one to six regular text files, up to 64 KiB combined. Selecting
+   suggestions pins the discovered commit. If the branch advances, repeat
+   discovery. Manually entered paths are read at a single commit when the
+   worker runs.
+3. Review the paths and explicitly allow sending the contents to the
+   configured AI provider. Avoid sensitive data. Screening for credentials
+   is heuristic. The provider receives source, so its retention rules apply.
+4. Review the proposal against the commit and paths in the run history.
+   The model is asked to compare existing behavior, related issues, scope
+   and acceptance criteria. The server requires matching commit evidence
+   before accepting a proposal. A missing file, unavailable repository or
+   failed check stops the verified run. No automatic application of trusted
+   field changes takes place in this mode.
+
+Project members with run access may see the paths, commit and conclusions.
+Only the selected files are checked. The model can misunderstand the source
+or repeat details despite safeguards. Verify the proposed scope before approval.
+
+## Logging and reviewing time
+
+Open **Search → My time** for all your entries, including work on issues
+assigned to other people. Switch to **Team time** for accessible projects.
+For a subset, run a search and choose **Timesheet** in the view selector.
+Select the week and time zone before exporting CSV. Totals and billable
+minutes are separate. Older entries start as non-billable.
+
+Use **Log work** in a timesheet or on an issue. Enter a key or find the
+issue by summary, then enter a duration such as `1h 17m`, date and note.
+Set billing to none, all or a number of minutes up to the duration. Edit
+or delete your entries under the weekly table. Project administrators
+may also delete another person's open entry. The issue estimate is separate.
+
+**Start timer**, **Pause timer** and **Resume timer** use local browser
+storage scoped to the current account and organization. The timer survives
+navigation, but it does not sync across devices. **Use tracked time** pauses
+it and fills a draft. Confirm the duration and date before saving. Entries
+are attributed to one day and never automatically split at midnight.
+
+**Show approvals** switches to an unfiltered UTC week. Submit your full
+project week for review or withdraw a pending submission. Another project
+administrator can approve or reject it. Rejection allows corrections and
+resubmission. An administrator other than the author can lock an approved
+week or explicitly reopen it. Each transition records an event. Submitted,
+approved and locked periods reject additions, corrections and deletions,
+including moving work into or out of a protected week. A project with only
+one administrator needs a second administrator to approve the first one's time.
+
+The API accepts an ISO calendar date or RFC 3339 timestamp in `startedAt`.
+A calendar date keeps its day across display zones and is sent to Jira at
+UTC midnight when write-back is enabled. Jira write-back for new logs
+does not synchronize local billing or approval state. Local edits to an
+already exported entry are not pushed back to Jira.
 
 ## Verification
 

@@ -63,3 +63,41 @@ describe('Work logs', { session: 'admin' }, () => {
     await expect(screen.getByText('No time logged this week')).toBeVisible();
   });
 });
+
+describe('Settings and time', { session: 'admin' }, () => {
+  test('the settings search narrows destinations and opens a deep link', async ({ app, screen }) => {
+    await app.open('/settings/profile');
+    const nav = screen.getByRole('navigation', 'Settings sections');
+    await nav.getByRole('searchbox', 'Search settings').fill('API');
+    await expect(nav.getByRole('link', 'Profile')).toBeHidden();
+    await nav.getByRole('link', 'API tokens').tap();
+    await expect(screen.getByRole('button', 'Create token')).toBeVisible();
+    await expect(nav.getByRole('link', 'Profile')).toBeVisible();
+  });
+
+  test('a paused timer survives navigation and its entry can be corrected from My time', async ({ app, screen }) => {
+    const marker = 'Tracked time verification';
+    await app.open('/issue/WEB-14');
+    await screen.getByRole('button', /^(Log work|.+ logged)$/).tap();
+    const dialog = screen.getByRole('dialog', 'Log work on WEB-14');
+    await dialog.getByRole('button', 'Start timer').tap();
+    await dialog.getByRole('button', 'Pause timer').tap();
+    await dialog.getByRole('button', 'Cancel').tap();
+    await app.open('/search?view=my-time');
+    await screen.getByRole('button', 'Resume timer').tap();
+    await screen.getByRole('button', 'Use tracked time').tap();
+    const create = screen.getByRole('dialog', 'Log work');
+    await create.getByRole('textbox', 'Time spent').fill('23m');
+    await create.getByLabel('What was done').fill(marker);
+    await create.getByRole('button', 'Save').tap();
+    const row = screen.getByRole('article').filter({ hasText: marker });
+    await row.getByRole('button', 'Edit').tap();
+    const edit = screen.getByRole('dialog', 'Edit logged time');
+    await edit.getByRole('textbox', 'Time spent').fill('37m');
+    await edit.getByRole('button', 'Save').tap();
+    await expect(row.getByText('37m')).toBeVisible();
+    await row.getByRole('button', 'Delete').tap();
+    await screen.getByRole('dialog', 'Delete the logged time?').getByRole('button', 'Delete').tap();
+    await expect(row).toBeHidden();
+  });
+});
