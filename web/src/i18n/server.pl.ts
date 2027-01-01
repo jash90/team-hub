@@ -20,6 +20,18 @@
  * This file imports nothing: the build's check loads it as it is.
  */
 export const exact: Record<string, string> = {
+  'Select a connected repository, a branch and one to six source files, and allow sharing them with the model': 'Wybierz połączone repozytorium, gałąź i od 1 do 6 plików źródłowych oraz wyraź zgodę na przekazanie ich modelowi',
+  'Repository verification failed. Check access, branch, file paths and the 64 KiB total limit. No draft was made.': 'Weryfikacja repozytorium nie powiodła się. Sprawdź dostęp, gałąź, ścieżki i łączny limit 64 KiB. Propozycja nie powstała.',
+  'Only the server can verify repository files for this run': 'Tylko serwer może sprawdzić pliki repozytorium w tym uruchomieniu',
+  'Cannot list source files. Check your GitHub account, connected repository and branch.': 'Nie można pobrać listy plików. Sprawdź konto GitHub, połączone repozytorium i gałąź.',
+  'The branch changed after file selection. Find the files again and confirm the new commit.': 'Po wybraniu plików gałąź uległa zmianie. Wyszukaj pliki ponownie i potwierdź nowy commit.',
+  'The AI provider changed. Please confirm file sharing again.': 'Dostawca AI się zmienił. Potwierdź ponownie udostępnienie plików.',
+  'The model could not process the repository snapshot': 'Model nie mógł przetworzyć pobranych plików repozytorium',
+  'Repository verification requested': 'Zlecono sprawdzenie repozytorium',
+  'Repository snapshot loaded': 'Pobrano pliki ze wskazanej wersji repozytorium',
+  'The model quoted source or did not confirm the requested commit. Its response was discarded.': 'Model przytoczył kod lub nie potwierdził wybranego commitu. Odpowiedź odrzucono.',
+  'Choose small, non-sensitive text files from the connected branch': 'Wybierz małe pliki tekstowe bez poufnych danych z podłączonej gałęzi.',
+  'Link a GitHub account with read access to this repository': 'Połącz konto GitHub z prawem odczytu tego repozytorium.',
   "Restricted tasks require a browser session": "Zadania poufne wymagają sesji przeglądarkowej.",
   "Check the restricted task and its readers": "Sprawdź dane zadania poufnego i listę odbiorców.",
   "Check the planning fields and dates": "Sprawdź dane planu i daty.",

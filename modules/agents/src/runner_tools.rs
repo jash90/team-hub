@@ -178,7 +178,7 @@ fn list_my_runs(app: &App, user: &AuthUser) -> ApiResult<Value> {
             "(r.state = 'queued' AND (r.requested_by = ? OR r.shared = 1)) OR (r.runner_user_id = ? AND r.state IN ('claimed', 'running', 'waiting'))"
         }
     };
-    let tail = format!("WHERE {visible} AND r.issue_id IS NOT NULL AND ({theirs}) ORDER BY r.id LIMIT 50");
+    let tail = format!("WHERE {visible} AND r.issue_id IS NOT NULL AND {} AND ({theirs}) ORDER BY r.id LIMIT 50", crate::verification::EXTERNAL);
 
     app.read(|connection| {
         Ok(runs::rows(connection, &tail, params)?

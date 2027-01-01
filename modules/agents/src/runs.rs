@@ -354,6 +354,7 @@ pub fn settle(tx: &Tx, id: Id) -> ApiResult<()> {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewRun {
+    pub verification: Option<crate::verification::Verification>,
     pub kind: AgentRunKind,
     #[serde(default)]
     pub instructions: String,
@@ -442,6 +443,7 @@ pub fn create(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> ApiResult<Ag
     )?;
     let id = tx.last_insert_rowid();
 
+    crate::verification::start(tx, access.id, user, id, new)?;
     match (&new.runner_id, &new.on_runner) {
         (Some(_), Some(_)) => {
             return Err(ApiError::bad_request("Give either runnerId (the caller is the runner) or onRunner (send it to one), not both"))
@@ -537,6 +539,7 @@ pub fn create_for_project(tx: &Tx, user: &AuthUser, key: &str, new: &NewRun) -> 
         (access.id, new.kind.as_str(), instructions, user.id, optional(new.model.as_deref(), "model", 80)?, parent_key, &tx.now, user.confined),
     )?;
     let id = tx.last_insert_rowid();
+    crate::verification::start(tx, access.id, user, id, new)?;
     announce(tx, id)?;
 
     Ok(load(tx, id)?.run)
@@ -1304,6 +1307,7 @@ pub fn claim(tx: &Tx, user: &AuthUser, wanted: &Claim) -> ApiResult<Option<Id>> 
         visible,
         "r.state = 'queued'".to_string(),
         "r.issue_id IS NOT NULL".to_string(),
+        crate::verification::EXTERNAL.to_string(),
         offered.to_string(),
         format!("r.kind IN ({})", placeholders(wanted.kinds.len())),
         // A run of somebody who has left the organization, or is switched off there, waits for
@@ -1600,6 +1604,9 @@ pub fn holds_for_issue(connection: &Connection, caller: &AuthUser, id: Id, issue
 /// Marks a queued run as taken by a runner of `user`, none for the server's. A run of their own is
 /// confined with them; a runner with a credential of its own is nobody's.
 pub fn hold(tx: &Tx, id: Id, runner: &str, name: &str, user: Option<&AuthUser>) -> ApiResult<()> {
+    if user.is_some() && crate::verification::request(tx, id)?.is_some() {
+        return Err(ApiError::conflict("Only the server can verify repository files for this run"));
+    }
     let person = user.and_then(AuthUser::person);
     tx.execute(
         "UPDATE agent_run SET state = 'claimed', runner_id = ?1, runner_name = ?2, runner_user_id = ?3, runner_seen_at = ?4, confined = confined OR (?6 AND requested_by = ?3) WHERE id = ?5",

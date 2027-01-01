@@ -45,6 +45,7 @@ pub fn router() -> Router<App> {
         .route("/providers/{id}/models/refresh", post(refresh_provider_models))
         .route("/projects/{key}/trust", get(get_trust).put(put_trust))
         .route("/projects/{key}/runs", post(start_project_run))
+        .route("/projects/{key}/source-paths", post(source_paths))
         .route("/run-defaults", get(get_run_defaults))
         .route("/run-defaults/personal", put(put_personal_run_default))
         .route("/projects/{key}/run-default", put(put_project_run_default))
@@ -59,6 +60,10 @@ fn agent() -> Actor {
 
 async fn start_run(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(new): Json<NewRun>) -> Reply<AgentRun> {
     app.run(move |app| app.write(user.actor(), |tx| runs::create(tx, &user, &key, &new))).await.map(Json)
+}
+
+async fn source_paths(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(input): Json<crate::verification::Discover>) -> Reply<Value> {
+    app.run(move |app| crate::verification::discover(app, &user, &key, input)).await.map(Json)
 }
 
 async fn start_project_run(State(app): State<App>, user: AuthUser, Path(key): Path<String>, Json(new): Json<NewRun>) -> Reply<AgentRun> {

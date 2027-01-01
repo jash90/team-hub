@@ -17,6 +17,7 @@ pub mod replies;
 pub mod routes;
 mod schema;
 mod seed;
+mod snapshot;
 
 use std::time::Duration;
 
@@ -276,6 +277,18 @@ impl Module for GithubModule {
     /// `repository_token` gives a token for, from the stored rows alone.
     fn repository_reachable(&self, connection: &Connection, project_id: Id, repo: &str) -> Option<ApiResult<bool>> {
         Some(app::reaching_installation(connection, project_id, repo).map(|found| found.is_some()))
+    }
+
+    fn repository_source_paths(
+        &self, app: &App, user: &AuthUser, project_id: Id, repo: &str, branch: &str,
+    ) -> ApiResult<Option<(String, Vec<String>)>> {
+        snapshot::source_paths(app, user, project_id, repo, branch)
+    }
+
+    fn repository_snapshot(
+        &self, app: &App, user: &AuthUser, project_id: Id, repo: &str, branch: &str, paths: &[String],
+    ) -> ApiResult<Option<hub_app::module::RepositorySnapshot>> {
+        snapshot::read(app, user, project_id, repo, branch, paths)
     }
 
     fn repository_branches(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<hub_app::RepositoryBranches>> {

@@ -11,6 +11,7 @@ import { epicTypesKey, loadEpics } from '@/epics.ts';
 import { t } from '@/i18n/index.ts';
 import { useRemote, useSession } from '@/session.tsx';
 
+import { incomplete, requestFor, VerificationFields, type Verification } from './verification.tsx';
 import { activityProvider } from './activities.ts';
 import { ModelPicker } from './model-picker.tsx';
 import { BASE, RunCard, useAgentSettings, useProviderModels } from './runs.tsx';
@@ -34,6 +35,7 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
   const loaded = project.data?.key === key ? project.data : null;
   const epics = useRemote<IssueRow[]>(() => (loaded ? loadEpics(loaded, { open: true }) : Promise.resolve([])), [loaded && epicTypesKey(loaded), loaded?.id]);
   const [parentKey, setParentKey] = useState<string | null>(start.parentKey ?? null);
+  const [verification, verify] = useState<Verification | null>(null);
   const [text, setText] = useState(start.instructions ?? '');
   const [model, setModel] = useState<string | null>(null);
   const [started, setStarted] = useState<AgentRun | null>(null);
@@ -55,9 +57,10 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
 
   function submit(event: FormEvent): void {
     event.preventDefault();
+    if (incomplete(verification)) return;
 
     void run(async () => {
-      setStarted(await api.post<AgentRun>(`${BASE}/projects/${key}/runs`, { kind: 'intake', instructions: text, model, parentKey }));
+      setStarted(await api.post<AgentRun>(`${BASE}/projects/${key}/runs`, { kind: 'intake', instructions: text, model, parentKey, verification: requestFor(verification) }));
     }, t('Handed to the agent'));
   }
 
@@ -78,6 +81,7 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
         <div className="agents-intake-actions">
           <Button
             onClick={() => {
+              verify(null);
               setText('');
               setStarted(null);
             }}
@@ -111,6 +115,7 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
             value={key}
             options={projects.map((candidate) => ({ value: candidate.key, label: `${candidate.name} (${candidate.key})` }))}
             onChange={(next) => {
+              verify(null);
               setKey(next);
               setParentKey(null);
             }}
@@ -135,6 +140,7 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
           onChange={(event) => setText(event.target.value)}
         />
       </Field>
+      <VerificationFields projectKey={key} query={text} value={verification} onChange={verify} />
       {server && (
         <Field label={t('Model')} hint={asks && asks.provider.id !== server.provider ? t('{provider}, as set for this activity in Settings → AI agents.', { provider: asks.provider.name }) : undefined}>
           <ModelPicker
@@ -154,7 +160,7 @@ export function IntakeForm({ start, onClose }: { start: IntakeStart; onClose: ()
       )}
       <div className="agents-intake-actions">
         <Button onClick={onClose}>{t('Cancel')}</Button>
-        <Button variant="primary" type="submit" icon="play" disabled={busy || !key || !text.trim() || !server || refusal !== null}>
+        <Button variant="primary" type="submit" icon="play" disabled={busy || incomplete(verification) || !key || !text.trim() || !server || refusal !== null}>
           {t('Hand to the agent')}
         </Button>
       </div>

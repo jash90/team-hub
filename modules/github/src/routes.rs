@@ -707,7 +707,7 @@ struct BranchInput {
     name: Option<String>,
 }
 
-fn valid_branch_name(name: &str) -> bool {
+pub(crate) fn valid_branch_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 200
         && name.chars().all(|character| character.is_ascii_alphanumeric() || "-_./".contains(character))

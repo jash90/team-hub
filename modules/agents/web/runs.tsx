@@ -31,6 +31,7 @@ import { translateServer } from '@/i18n/server.ts';
 import { Link } from '@/router.tsx';
 import { useRemote, useSession, type Remote } from '@/session.tsx';
 
+import { incomplete, requestFor, VerificationFields, type Verification } from './verification.tsx';
 import { activityOfKind, activityProvider } from './activities.ts';
 import { EngineFields, PairReasonNote } from './engine-fields.tsx';
 import { asksEngine, choiceBody, choiceLine, engineLabel, engineLine, engineProvider, enginesText, needsRepository, pairDefaultModel, pairOptions, pickablePairs, retryBody, samePair, seedChoice, showsEngine, skippedPhrase, worksOn } from './engines.ts';
@@ -1038,6 +1039,10 @@ export function RunCard({ run: listed, canDecide, settings, open = false, folded
     (event) => event.kind === 'agent.run' && event.payload.runId === listed.id,
   );
   const run = detail.data?.run ?? listed;
+  const first = detail.data?.events[0];
+  const checked = first && asRecord(first.data).repositoryVerification;
+  const snapshot = checked && detail.data?.events.map((event) => asRecord(event.data).snapshot).filter(Boolean).at(-1);
+  const evidence = snapshot ? asRecord(snapshot) : null;
   // What can be decided here; a push or a pull request waits in the desktop app.
   const pending = detail.data?.proposals.filter((proposal) => proposal.state === 'pending' && !decidedByRunner(proposal.kind)) ?? [];
   const [busy, work] = useBusy();
@@ -1111,7 +1116,7 @@ export function RunCard({ run: listed, canDecide, settings, open = false, folded
             {run.cancelRequested ? t('Stopping…') : t('Cancel')}
           </Button>
         )}
-        {canDecide && isFinished(run.state) && (
+        {canDecide && isFinished(run.state) && (run.kind !== 'refine' && run.kind !== 'intake' || (!!first && !checked)) && (
           <Button
             size="sm"
             variant="ghost"
@@ -1133,6 +1138,11 @@ export function RunCard({ run: listed, canDecide, settings, open = false, folded
               <IssueKey issue={{ key: run.issueKey }} /> {run.issueSummary}
             </p>
           )}
+          {evidence && <div className="agents-instructions">
+            <strong>{t('Files supplied to the model')}</strong>
+            <p>{asText(evidence.repo)} · {asText(evidence.branch)} · <code>{asText(evidence.sha)}</code></p>
+            <ul>{texts(evidence.paths).map((path) => <li key={path}><code>{path}</code></li>)}</ul>
+          </div>}
           {run.instructions && <p className="agents-instructions">{run.instructions}</p>}
           {run.repo && (
             <p className="muted">
@@ -1273,6 +1283,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
   const inCode = preset.kind === 'implement' || preset.kind === 'review';
   const runners = useRemote(() => (inCode ? api.get<AgentRunner[]>(`${BASE}/runners`) : Promise.resolve([] as AgentRunner[])), [inCode], (event) => event.kind === 'agent.run');
   const { user, userById } = useSession();
+  const [verification, verify] = useState<Verification | null>(null);
   const [instructions, setInstructions] = useState(preset.instructions ?? '');
   const [model, setModel] = useState<string | null>(null);
   // The provider and model of this kind of run (TEAM-12): its own, or the organization's default.
@@ -1325,6 +1336,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
         kind: preset.kind,
         instructions,
         model: inCode ? null : model,
+        verification: requestFor(verification),
         repo: byServer ? null : repository,
         shared: inCode && shared && !chosen,
         onRunner: inCode ? (chosen?.id ?? null) : null,
@@ -1342,7 +1354,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
       footer={
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button variant="primary" icon="play" disabled={busy || needsInstructions || blocked || (homeless && !!chosen)} onClick={start}>
+          <Button variant="primary" icon="play" disabled={busy || incomplete(verification) || needsInstructions || blocked || (homeless && !!chosen)} onClick={start}>
             {t('Start')}
           </Button>
         </>
@@ -1353,6 +1365,7 @@ export function StartDialog({ issueKey, projectKey, preset, repo, onClose, onSta
         <Field label={preset.kind === 'custom' ? t('What should the agent do?') : t('Extra instructions (optional)')}>
           <textarea className="input" rows={4} value={instructions} autoFocus onChange={(event) => setInstructions(event.target.value)} />
         </Field>
+        {preset.kind === 'refine' && <VerificationFields projectKey={projectKey} issueKey={issueKey} query={instructions} value={verification} onChange={verify} />}
         {inCode ? (
           <>
             <Field label={t('Repository')} hint={t('The repository to work in. Empty: the runner chooses.')}>
