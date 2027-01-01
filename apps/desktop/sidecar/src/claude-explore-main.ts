@@ -12,11 +12,10 @@
  * Every line it writes is one JSON object (`Said`). An installed app starts it through `launch.mjs`,
  * which calls `main()`, as it does the agent's helper (`main.ts`).
  */
-import { realpathSync } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { pathToFileURL } from 'node:url';
 
 import { bridge, probe, type Said } from './claude-explore.ts';
+import { startedDirectly } from './entry.ts';
 
 const say = (line: Said) => {
   process.stdout.write(`${JSON.stringify(line)}\n`);
@@ -67,15 +66,6 @@ export const main = async () => {
   process.stdin.resume();
 };
 
-/** Whether this file is what Node was started with, and not imported (see `main.ts`). */
-const startedDirectly = () => {
-  try {
-    return process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
-  } catch {
-    return false;
-  }
-};
-
-if (startedDirectly()) {
+if (startedDirectly(import.meta.url)) {
   void main();
 }

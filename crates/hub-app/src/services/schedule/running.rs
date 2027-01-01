@@ -149,7 +149,7 @@ fn start(app: &App, id: Id) -> ApiResult<TaskStarted> {
     let module = app.enabled_modules().find(|module| row.task.kind_available && owns(module.meta().id, &row.task.kind)).ok_or_else(unavailable)?;
     let actor = app.read(|connection| acting_person(connection, &row, module.meta().id, app.config.sso))?;
 
-    match std::panic::catch_unwind(AssertUnwindSafe(|| module.start_task(app, &row.task, &actor))) {
+    match std::panic::catch_unwind(AssertUnwindSafe(|| module.scheduled_tasks().start_task(app, &row.task, &actor))) {
         Ok(Some(answer)) => answer,
         Ok(None) => Err(unavailable()),
         Err(_) => {

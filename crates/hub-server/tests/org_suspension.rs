@@ -388,6 +388,12 @@ impl Module for Suspending {
         ModuleMeta { id: "probe", name: "Probe", description: "Tasks for this test.", version: "0", depends_on: &[], default_enabled: true }
     }
 
+    fn scheduled_tasks(&self) -> &dyn hub_app::module::ScheduledTasks {
+        self
+    }
+}
+
+impl hub_app::module::ScheduledTasks for Suspending {
     fn task_kinds(&self) -> Vec<TaskKind> {
         vec![TaskKind { id: "probe.suspend".to_string(), module: "probe".to_string(), name: "Suspend".to_string(), ..TaskKind::default() }]
     }

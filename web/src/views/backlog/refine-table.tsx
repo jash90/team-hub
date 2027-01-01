@@ -12,27 +12,12 @@ import { IssueKey, PriorityPicker, TypeIcon, UserPicker, openIssue } from '../..
 import { Picker, attempt, toast, type Option } from '../../components/ui.tsx';
 import { t } from '../../i18n/index.ts';
 
-export type Gap = 'estimate' | 'assignee' | 'epic';
-
-const GAPS: Gap[] = ['estimate', 'assignee', 'epic'];
+import { GAPS, gapsOf, isDone, type Gap } from './model.ts';
 
 const POINTS = [1, 2, 3, 5, 8, 13, 21];
 
 /** The estimates a digit key sets at once. */
 const DIGITS = ['1', '2', '3', '5', '8'];
-
-function isDone(project: Project, issue: IssueRow): boolean {
-  return project.statuses.find((status) => status.id === issue.statusId)?.category === 'done';
-}
-
-/** What an unfinished issue still lacks; finished work lacks nothing. */
-export function gapsOf(project: Project, issue: IssueRow, hasEpics: boolean): Gap[] {
-  if (isDone(project, issue)) {
-    return [];
-  }
-
-  return GAPS.filter((gap) => (gap === 'estimate' ? issue.points === null : gap === 'assignee' ? issue.assigneeId === null : hasEpics && issue.parentKey === null));
-}
 
 function gapLabel(gap: Gap, count: number): string {
   return gap === 'estimate' ? t('{count} without estimate', { count }) : gap === 'assignee' ? t('{count} unassigned', { count }) : t('{count} without epic', { count });

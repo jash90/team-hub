@@ -15,10 +15,8 @@
  * engine (`claude-code.ts`). Its name and its `main` stay: the installed app and `launch.mjs`
  * start `main.ts` and call `main()`.
  */
-import { realpathSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-
 import { claudeCode } from './claude-code.ts';
+import { startedDirectly } from './entry.ts';
 import { serve } from './protocol.ts';
 
 export { optionsFor } from './claude-code.ts';
@@ -26,19 +24,6 @@ export { optionsFor } from './claude-code.ts';
 /** The helper's whole life: `ready`, one turn, the end. `launch.mjs` calls it in an installed app. */
 export const main = () => serve(claudeCode);
 
-/**
- * Whether this file is what Node was started with (`node src/main.ts`: development, the tests,
- * `TEAM_HUB_SIDECAR`), and not imported. Compared as addresses: a path with a space in it, or
- * a Windows one, is not its own address with `file://` put in front.
- */
-const startedDirectly = () => {
-  try {
-    return process.argv[1] !== undefined && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
-  } catch {
-    return false;
-  }
-};
-
-if (startedDirectly()) {
+if (startedDirectly(import.meta.url)) {
   void main();
 }

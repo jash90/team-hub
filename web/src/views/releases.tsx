@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api } from '../api.ts';
 import type { IssueRow } from '../bindings/IssueRow.ts';
 import type { Version } from '../bindings/Version.ts';
+import { localDay } from '../calendar.ts';
 import { Icon } from '../components/icon.tsx';
 import { IssueLine, canEdit } from '../components/issue-bits.tsx';
 import { Markdown } from '../components/markdown.tsx';
@@ -39,7 +40,7 @@ export function ReleasesView() {
     await reload();
   }
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDay();
 
   return (
     <div className="view releases-view">

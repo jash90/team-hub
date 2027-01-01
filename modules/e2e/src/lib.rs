@@ -404,34 +404,6 @@ impl Module for E2eModule {
         }
     }
 
-    fn query_fields(&self) -> Vec<QueryFieldInfo> {
-        vec![QueryFieldInfo::new("tests", &[], "module", "tests = failing")]
-    }
-
-    fn compile_field(&self, _connection: &Connection, clause: &Clause, _scope: &QueryScope) -> Option<ApiResult<FieldSql>> {
-        match clause.field.to_lowercase().as_str() {
-            "tests" => Some(tests_condition(clause)),
-            _ => None,
-        }
-    }
-
-    fn decorate_issues(&self, connection: &Connection, rows: &mut [IssueRow]) -> ApiResult<()> {
-        let ids: Vec<Id> = rows.iter().map(|row| row.id).collect();
-        let mut marks = badges(connection, &ids)?;
-
-        for row in rows {
-            if let Some(badge) = marks.remove(&row.id) {
-                row.ext.insert("e2e".to_string(), serde_json::to_value(badge)?);
-            }
-        }
-
-        Ok(())
-    }
-
-    fn issue_panel(&self, _app: &App, connection: &Connection, issue: &IssueRow, viewer: &AuthUser) -> ApiResult<Option<Value>> {
-        Ok(routes::issue_panel(connection, issue, viewer)?.map(serde_json::to_value).transpose()?)
-    }
-
     /// My issues with failing tests.
     fn dashboard(&self, connection: &Connection, viewer: &AuthUser) -> ApiResult<Option<Value>> {
         Ok(routes::dashboard(connection, viewer)?.map(serde_json::to_value).transpose()?)
@@ -517,31 +489,6 @@ impl Module for E2eModule {
         }
     }
 
-    fn task_kinds(&self) -> Vec<hub_core::schedule::TaskKind> {
-        scheduled::kinds()
-    }
-
-    fn start_task(
-        &self,
-        app: &App,
-        task: &hub_core::schedule::ScheduledTask,
-        actor: &AuthUser,
-    ) -> Option<ApiResult<hub_core::schedule::TaskStarted>> {
-        scheduled::start(app, task, actor)
-    }
-
-    fn task_field_options(
-        &self,
-        app: &App,
-        connection: &Connection,
-        viewer: &AuthUser,
-        project: &hub_app::access::ProjectAccess,
-        kind: &str,
-        field: &str,
-    ) -> Option<ApiResult<Vec<hub_core::schedule::TaskOption>>> {
-        scheduled::field_options(app, connection, viewer, project, kind, field)
-    }
-
     fn runners(&self, connection: &Connection, viewer: &AuthUser, now: chrono::DateTime<chrono::Utc>) -> ApiResult<Vec<hub_core::runners::Runner>> {
         runners::known(connection, viewer, now)
     }
@@ -614,5 +561,76 @@ impl Module for E2eModule {
 
     fn seed_demo(&self, app: &App, language: DemoLanguage) -> ApiResult<()> {
         seed::seed_demo(app, language)
+    }
+
+    fn search_fields(&self) -> &dyn hub_app::module::SearchFields {
+        self
+    }
+
+    fn issue_presentation(&self) -> &dyn hub_app::module::IssuePresentation {
+        self
+    }
+
+    fn scheduled_tasks(&self) -> &dyn hub_app::module::ScheduledTasks {
+        self
+    }
+}
+
+impl hub_app::module::SearchFields for E2eModule {
+    fn query_fields(&self) -> Vec<QueryFieldInfo> {
+        vec![QueryFieldInfo::new("tests", &[], "module", "tests = failing")]
+    }
+
+    fn compile_field(&self, _connection: &Connection, clause: &Clause, _scope: &QueryScope) -> Option<ApiResult<FieldSql>> {
+        match clause.field.to_lowercase().as_str() {
+            "tests" => Some(tests_condition(clause)),
+            _ => None,
+        }
+    }
+}
+
+impl hub_app::module::IssuePresentation for E2eModule {
+    fn decorate_issues(&self, connection: &Connection, rows: &mut [IssueRow]) -> ApiResult<()> {
+        let ids: Vec<Id> = rows.iter().map(|row| row.id).collect();
+        let mut marks = badges(connection, &ids)?;
+
+        for row in rows {
+            if let Some(badge) = marks.remove(&row.id) {
+                row.ext.insert("e2e".to_string(), serde_json::to_value(badge)?);
+            }
+        }
+
+        Ok(())
+    }
+
+    fn issue_panel(&self, _app: &App, connection: &Connection, issue: &IssueRow, viewer: &AuthUser) -> ApiResult<Option<Value>> {
+        Ok(routes::issue_panel(connection, issue, viewer)?.map(serde_json::to_value).transpose()?)
+    }
+}
+
+impl hub_app::module::ScheduledTasks for E2eModule {
+    fn task_kinds(&self) -> Vec<hub_core::schedule::TaskKind> {
+        scheduled::kinds()
+    }
+
+    fn start_task(
+        &self,
+        app: &App,
+        task: &hub_core::schedule::ScheduledTask,
+        actor: &AuthUser,
+    ) -> Option<ApiResult<hub_core::schedule::TaskStarted>> {
+        scheduled::start(app, task, actor)
+    }
+
+    fn task_field_options(
+        &self,
+        app: &App,
+        connection: &Connection,
+        viewer: &AuthUser,
+        project: &hub_app::access::ProjectAccess,
+        kind: &str,
+        field: &str,
+    ) -> Option<ApiResult<Vec<hub_core::schedule::TaskOption>>> {
+        scheduled::field_options(app, connection, viewer, project, kind, field)
     }
 }

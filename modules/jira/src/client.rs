@@ -9,10 +9,9 @@ use axum::http::StatusCode;
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use hub_app::app::get_org_setting;
 use hub_app::outbound::{self, Outbound};
-use hub_app::secrets::get_org_secret;
 use hub_app::services::atlassian::{self, CloudAccess};
+pub use hub_app::services::atlassian::{ProductSettings as Settings, Reach};
 use hub_app::{ApiError, ApiResult, App};
 use hub_core::{AtlassianState, Id};
 use rusqlite::Connection;
@@ -105,9 +104,9 @@ fn complaint(answer: &Value) -> Option<String> {
 /// else read against `from`.
 fn redirected(from: &str, location: &str) -> String {
     let location = location.trim();
-    let absolute = location
-        .split_once("://")
-        .is_some_and(|(scheme, _)| !scheme.is_empty() && scheme.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '-' | '.')));
+    let absolute = location.split_once("://").is_some_and(|(scheme, _)| {
+        !scheme.is_empty() && scheme.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '-' | '.'))
+    });
 
     if absolute {
         return location.to_string();
@@ -209,77 +208,18 @@ pub fn webhook_expiry(value: &Value) -> Option<DateTime<Utc>> {
 /// The name of the property an issue created from here carries in Jira.
 pub const REFERENCE: &str = "teamhub.ref";
 
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Settings {
-    pub base_url: String,
-    pub email: String,
-    pub token: Option<String>,
-}
-
-/// The Jira connection of one organization: each brings its own site and token.
 pub fn load_settings(connection: &Connection, key: &[u8; 32], org_id: Id) -> ApiResult<Settings> {
-    Ok(Settings {
-        base_url: get_org_setting::<String>(connection, org_id, BASE_URL_SETTING)?.unwrap_or_default(),
-        email: get_org_setting::<String>(connection, org_id, EMAIL_SETTING)?.unwrap_or_default(),
-        token: get_org_secret(connection, key, org_id, TOKEN_SECRET)?,
-    })
-}
-
-impl Settings {
-    /// An address and a personal access token without an e-mail: Jira Server or Data Center,
-    /// which keeps its own address and token whatever the organization's Atlassian connection.
-    pub fn is_server(&self) -> bool {
-        !self.base_url.trim().is_empty() && self.email.trim().is_empty() && self.token.as_deref().is_some_and(|token| !token.is_empty())
-    }
-
-    fn has_token(&self) -> bool {
-        !self.base_url.trim().is_empty() && self.token.as_deref().is_some_and(|token| !token.is_empty())
-    }
-}
-
-/// How an organization's Jira is reached (TEAM-56).
-#[derive(Debug, Clone, PartialEq)]
-pub enum Reach {
-    /// Jira Server or Data Center: its address and a personal access token.
-    Server(Settings),
-    /// Jira Cloud through the organization's Atlassian connection, whatever its state: one that
-    /// stopped working, or waits for an owner to pick a site, is an error, never the API token.
-    Atlassian(atlassian::Linked),
-    /// Jira Cloud with its address, an e-mail and an API token, as long as the organization is not
-    /// connected to Atlassian, or its connection was granted less of Jira than the app asks for
-    /// now (`missing`, made before a scope was added: Jira would reject what needs it, so an owner
-    /// connects again to grant it); or nothing set up yet.
-    Token { settings: Settings, missing: Vec<&'static str> },
+    Settings::load(connection, key, org_id, [BASE_URL_SETTING, EMAIL_SETTING, TOKEN_SECRET])
 }
 
 pub fn reach(connection: &Connection, key: &[u8; 32], org_id: Id) -> ApiResult<Reach> {
-    let settings = load_settings(connection, key, org_id)?;
-
-    if settings.is_server() {
-        return Ok(Reach::Server(settings));
-    }
-
-    Ok(match atlassian::linked(connection, org_id)? {
-        Some(linked) if linked.grants_jira() => Reach::Atlassian(linked),
-        Some(linked) => Reach::Token { settings, missing: linked.missing("jira") },
-        None => Reach::Token { settings, missing: Vec::new() },
-    })
+    load_settings(connection, key, org_id)?.reach("jira", || atlassian::linked(connection, org_id))
 }
 
 /// What a connection granted less of Jira than the app asks for now answers instead of going
 /// through: the scopes an owner grants by connecting again.
 pub fn reconnect_to_grant(missing: &[&str]) -> ApiError {
     ApiError::conflict(format!("Reconnect to Atlassian to grant what Jira needs now: {}", missing.join(", ")))
-}
-
-impl Reach {
-    /// The address of the site people open, for links; empty when none is known.
-    pub fn site(&self) -> String {
-        match self {
-            Reach::Server(settings) | Reach::Token { settings, .. } => settings.base_url.trim().trim_end_matches('/').to_string(),
-            Reach::Atlassian(linked) => linked.site_url.clone().unwrap_or_default(),
-        }
-    }
 }
 
 /// A client for the organization's Jira. Through its Atlassian connection the access token is

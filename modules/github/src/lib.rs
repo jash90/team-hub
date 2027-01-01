@@ -255,51 +255,9 @@ impl Module for GithubModule {
         Some(routes::routes())
     }
 
-    /// The repositories on GitHub connected in the project's settings, in the order they were,
-    /// with the address the app was made on (as `git_base` gives runners) when there is one.
-    fn project_repositories(&self, connection: &Connection, project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
-        let git_base = hub_app::app::get_setting::<String>(connection, app::WEB_URL_SETTING)?;
-
-        query_all(
-            connection,
-            "SELECT owner || '/' || name, default_branch FROM gh_repo WHERE project_id = ?1 AND host = 'github' ORDER BY id",
-            [project_id],
-            |row| Ok(ProjectRepository { full_name: row.get(0)?, default_branch: row.get(1)?, git_base: git_base.clone() }),
-        )
-    }
-
-    fn repository_token(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<hub_app::RepositoryToken>> {
-        app::repository_token(app, project_id, repo).transpose()
-    }
-
-    /// Connected to the project and reached by an installation of its organization: what
-    /// `repository_token` gives a token for, from the stored rows alone.
-    fn repository_reachable(&self, connection: &Connection, project_id: Id, repo: &str) -> Option<ApiResult<bool>> {
-        Some(app::reaching_installation(connection, project_id, repo).map(|found| found.is_some()))
-    }
-
-    fn repository_branches(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<hub_app::RepositoryBranches>> {
-        branches::list(app, project_id, repo)
-    }
-
-    fn open_files_pull_request(&self, app: &App, project_id: Id, request: &hub_app::FilesPullRequest) -> Option<ApiResult<hub_app::OpenedFilesPullRequest>> {
-        files::open(app, project_id, request)
-    }
-
-    /// The token of the GitHub account the person linked through the app.
-    fn user_token(&self, app: &App, user_id: Id) -> Option<ApiResult<Option<hub_app::UserToken>>> {
-        Some(link::user_token(app, user_id))
-    }
-
     /// GitHub's own noreply address of the account the person linked.
     fn commit_email(&self, connection: &Connection, user_id: Id) -> ApiResult<Option<String>> {
         link::commit_email(connection, user_id)
-    }
-
-    /// Only the address the app was made on: an instance without one says nothing, and the
-    /// runner keeps to the address it was set up with.
-    fn git_base(&self, app: &App, _project_id: Id) -> Option<ApiResult<String>> {
-        app.read(|connection| hub_app::app::get_setting::<String>(connection, app::WEB_URL_SETTING)).transpose()
     }
 
     fn hooks(&self) -> Option<Router<App>> {
@@ -323,97 +281,6 @@ impl Module for GithubModule {
             }
             _ => {}
         }
-    }
-
-    fn query_fields(&self) -> Vec<QueryFieldInfo> {
-        vec![
-            QueryFieldInfo::new("pr", &["pullRequest"], "module", "pr = open"),
-            QueryFieldInfo::new("checks", &[], "module", "checks = failing"),
-            QueryFieldInfo::new("review", &[], "module", "review = changes_requested"),
-            QueryFieldInfo::new("drift", &[], "module", "drift is not empty"),
-        ]
-    }
-
-    fn compile_field(&self, _connection: &Connection, clause: &Clause, _scope: &QueryScope) -> Option<ApiResult<FieldSql>> {
-        match clause.field.to_lowercase().as_str() {
-            "pr" | "pullrequest" => Some((|| {
-                if matches!(clause.op, ClauseOp::IsEmpty | ClauseOp::IsNotEmpty) {
-                    let negation = if clause.op == ClauseOp::IsEmpty { "NOT " } else { "" };
-
-                    return Ok(FieldSql { sql: format!("{negation}EXISTS ({ISSUE_PR})"), params: Vec::new() });
-                }
-
-                let words = clause_texts(clause)?;
-
-                if words.iter().any(|word| word == "none") {
-                    let negation = if clause.op.is_negative() { "" } else { "NOT " };
-
-                    return Ok(FieldSql { sql: format!("{negation}EXISTS ({ISSUE_PR})"), params: Vec::new() });
-                }
-
-                if words.iter().any(|word| word == "draft") {
-                    let negation = if clause.op.is_negative() { "NOT " } else { "" };
-
-                    return Ok(FieldSql { sql: format!("{negation}EXISTS ({ISSUE_PR} AND p.state = 'open' AND p.draft = 1)"), params: Vec::new() });
-                }
-
-                pr_condition(clause, "p.state", &["open", "merged", "closed"], "")
-            })()),
-            "checks" => Some(pr_condition(clause, "p.checks", &["passing", "failing", "running"], " AND p.state = 'open'")),
-            "review" => Some(pr_condition(clause, "p.review", &["approved", "changes_requested", "commented", "pending"], " AND p.state = 'open'")),
-            "drift" => Some((|| {
-                let any = "SELECT 1 FROM gh_drift d WHERE d.issue_id = i.id";
-
-                match clause.op {
-                    ClauseOp::IsEmpty => Ok(FieldSql { sql: format!("NOT EXISTS ({any})"), params: Vec::new() }),
-                    ClauseOp::IsNotEmpty => Ok(FieldSql { sql: format!("EXISTS ({any})"), params: Vec::new() }),
-                    ClauseOp::Eq | ClauseOp::NotEq | ClauseOp::In | ClauseOp::NotIn => {
-                        let words = clause_texts(clause)?;
-
-                        if let Some(unknown) = words.iter().find(|word| DriftKind::parse(word).is_none()) {
-                            let kinds: Vec<&str> = DriftKind::ALL.iter().map(|kind| kind.as_str()).collect();
-
-                            return Err(ApiError::bad_request(format!("\"{unknown}\" is not a kind of drift ({})", kinds.join(", "))));
-                        }
-
-                        let negation = if clause.op.is_negative() { "NOT " } else { "" };
-                        let list = vec!["?"; words.len()].join(", ");
-
-                        Ok(FieldSql {
-                            sql: format!("{negation}EXISTS ({any} AND d.kind IN ({list}))"),
-                            params: words.into_iter().map(SqlValue::Text).collect(),
-                        })
-                    }
-                    _ => Err(ApiError::bad_request("That operator cannot be used with \"drift\"")),
-                }
-            })()),
-            _ => None,
-        }
-    }
-
-    fn decorate_issues(&self, connection: &Connection, rows: &mut [IssueRow]) -> ApiResult<()> {
-        let ids: Vec<Id> = rows.iter().map(|row| row.id).collect();
-        let mut summaries = dev_summaries(connection, &ids)?;
-        let mut drift = stored_drift(connection, &ids)?;
-
-        for row in rows {
-            let summary = summaries.remove(&row.id);
-            let kinds = drift.remove(&row.id);
-
-            if summary.is_none() && kinds.is_none() {
-                continue;
-            }
-
-            let mut summary = summary.unwrap_or_default();
-            summary.drift = kinds.unwrap_or_default();
-            row.ext.insert("github".to_string(), serde_json::to_value(summary)?);
-        }
-
-        Ok(())
-    }
-
-    fn issue_panel(&self, app: &App, connection: &Connection, issue: &IssueRow, _viewer: &AuthUser) -> ApiResult<Option<Value>> {
-        Ok(routes::issue_panel(app, connection, issue)?.map(serde_json::to_value).transpose()?)
     }
 
     /// My open pull requests, and my issues whose status disagrees with their code.
@@ -551,6 +418,157 @@ impl Module for GithubModule {
 
     fn seed_demo(&self, app: &App, language: DemoLanguage) -> ApiResult<()> {
         seed::seed_demo(app, language)
+    }
+
+    fn repositories(&self) -> &dyn hub_app::module::Repositories {
+        self
+    }
+
+    fn search_fields(&self) -> &dyn hub_app::module::SearchFields {
+        self
+    }
+
+    fn issue_presentation(&self) -> &dyn hub_app::module::IssuePresentation {
+        self
+    }
+}
+
+impl hub_app::module::Repositories for GithubModule {
+    /// The repositories on GitHub connected in the project's settings, in the order they were,
+    /// with the address the app was made on (as `git_base` gives runners) when there is one.
+    fn project_repositories(&self, connection: &Connection, project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
+        let git_base = hub_app::app::get_setting::<String>(connection, app::WEB_URL_SETTING)?;
+
+        query_all(
+            connection,
+            "SELECT owner || '/' || name, default_branch FROM gh_repo WHERE project_id = ?1 AND host = 'github' ORDER BY id",
+            [project_id],
+            |row| Ok(ProjectRepository { full_name: row.get(0)?, default_branch: row.get(1)?, git_base: git_base.clone() }),
+        )
+    }
+
+    fn repository_token(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<hub_app::RepositoryToken>> {
+        app::repository_token(app, project_id, repo).transpose()
+    }
+
+    /// Connected to the project and reached by an installation of its organization: what
+    /// `repository_token` gives a token for, from the stored rows alone.
+    fn repository_reachable(&self, connection: &Connection, project_id: Id, repo: &str) -> Option<ApiResult<bool>> {
+        Some(app::reaching_installation(connection, project_id, repo).map(|found| found.is_some()))
+    }
+
+    /// Only the address the app was made on: an instance without one says nothing, and the
+    /// runner keeps to the address it was set up with.
+    fn git_base(&self, app: &App, _project_id: Id) -> Option<ApiResult<String>> {
+        app.read(|connection| hub_app::app::get_setting::<String>(connection, app::WEB_URL_SETTING)).transpose()
+    }
+
+    /// The token of the GitHub account the person linked through the app.
+    fn user_token(&self, app: &App, user_id: Id) -> Option<ApiResult<Option<hub_app::UserToken>>> {
+        Some(link::user_token(app, user_id))
+    }
+
+    fn repository_branches(&self, app: &App, project_id: Id, repo: &str) -> Option<ApiResult<hub_app::RepositoryBranches>> {
+        branches::list(app, project_id, repo)
+    }
+
+    fn open_files_pull_request(&self, app: &App, project_id: Id, request: &hub_app::FilesPullRequest) -> Option<ApiResult<hub_app::OpenedFilesPullRequest>> {
+        files::open(app, project_id, request)
+    }
+}
+
+impl hub_app::module::SearchFields for GithubModule {
+    fn query_fields(&self) -> Vec<QueryFieldInfo> {
+        vec![
+            QueryFieldInfo::new("pr", &["pullRequest"], "module", "pr = open"),
+            QueryFieldInfo::new("checks", &[], "module", "checks = failing"),
+            QueryFieldInfo::new("review", &[], "module", "review = changes_requested"),
+            QueryFieldInfo::new("drift", &[], "module", "drift is not empty"),
+        ]
+    }
+
+    fn compile_field(&self, _connection: &Connection, clause: &Clause, _scope: &QueryScope) -> Option<ApiResult<FieldSql>> {
+        match clause.field.to_lowercase().as_str() {
+            "pr" | "pullrequest" => Some((|| {
+                if matches!(clause.op, ClauseOp::IsEmpty | ClauseOp::IsNotEmpty) {
+                    let negation = if clause.op == ClauseOp::IsEmpty { "NOT " } else { "" };
+
+                    return Ok(FieldSql { sql: format!("{negation}EXISTS ({ISSUE_PR})"), params: Vec::new() });
+                }
+
+                let words = clause_texts(clause)?;
+
+                if words.iter().any(|word| word == "none") {
+                    let negation = if clause.op.is_negative() { "" } else { "NOT " };
+
+                    return Ok(FieldSql { sql: format!("{negation}EXISTS ({ISSUE_PR})"), params: Vec::new() });
+                }
+
+                if words.iter().any(|word| word == "draft") {
+                    let negation = if clause.op.is_negative() { "NOT " } else { "" };
+
+                    return Ok(FieldSql { sql: format!("{negation}EXISTS ({ISSUE_PR} AND p.state = 'open' AND p.draft = 1)"), params: Vec::new() });
+                }
+
+                pr_condition(clause, "p.state", &["open", "merged", "closed"], "")
+            })()),
+            "checks" => Some(pr_condition(clause, "p.checks", &["passing", "failing", "running"], " AND p.state = 'open'")),
+            "review" => Some(pr_condition(clause, "p.review", &["approved", "changes_requested", "commented", "pending"], " AND p.state = 'open'")),
+            "drift" => Some((|| {
+                let any = "SELECT 1 FROM gh_drift d WHERE d.issue_id = i.id";
+
+                match clause.op {
+                    ClauseOp::IsEmpty => Ok(FieldSql { sql: format!("NOT EXISTS ({any})"), params: Vec::new() }),
+                    ClauseOp::IsNotEmpty => Ok(FieldSql { sql: format!("EXISTS ({any})"), params: Vec::new() }),
+                    ClauseOp::Eq | ClauseOp::NotEq | ClauseOp::In | ClauseOp::NotIn => {
+                        let words = clause_texts(clause)?;
+
+                        if let Some(unknown) = words.iter().find(|word| DriftKind::parse(word).is_none()) {
+                            let kinds: Vec<&str> = DriftKind::ALL.iter().map(|kind| kind.as_str()).collect();
+
+                            return Err(ApiError::bad_request(format!("\"{unknown}\" is not a kind of drift ({})", kinds.join(", "))));
+                        }
+
+                        let negation = if clause.op.is_negative() { "NOT " } else { "" };
+                        let list = vec!["?"; words.len()].join(", ");
+
+                        Ok(FieldSql {
+                            sql: format!("{negation}EXISTS ({any} AND d.kind IN ({list}))"),
+                            params: words.into_iter().map(SqlValue::Text).collect(),
+                        })
+                    }
+                    _ => Err(ApiError::bad_request("That operator cannot be used with \"drift\"")),
+                }
+            })()),
+            _ => None,
+        }
+    }
+}
+
+impl hub_app::module::IssuePresentation for GithubModule {
+    fn decorate_issues(&self, connection: &Connection, rows: &mut [IssueRow]) -> ApiResult<()> {
+        let ids: Vec<Id> = rows.iter().map(|row| row.id).collect();
+        let mut summaries = dev_summaries(connection, &ids)?;
+        let mut drift = stored_drift(connection, &ids)?;
+
+        for row in rows {
+            let summary = summaries.remove(&row.id);
+            let kinds = drift.remove(&row.id);
+
+            if summary.is_none() && kinds.is_none() {
+                continue;
+            }
+
+            let mut summary = summary.unwrap_or_default();
+            summary.drift = kinds.unwrap_or_default();
+            row.ext.insert("github".to_string(), serde_json::to_value(summary)?);
+        }
+
+        Ok(())
+    }
+
+    fn issue_panel(&self, app: &App, connection: &Connection, issue: &IssueRow, _viewer: &AuthUser) -> ApiResult<Option<Value>> {
+        Ok(routes::issue_panel(app, connection, issue)?.map(serde_json::to_value).transpose()?)
     }
 }
 

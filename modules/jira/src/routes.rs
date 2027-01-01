@@ -431,21 +431,6 @@ async fn cancel_job(State(app): State<App>, user: AuthUser, Path(id): Path<Id>) 
     .map(Json)
 }
 
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-
-    while index < bytes.len() {
-        let escaped = (bytes[index] == b'%').then(|| text.get(index + 1..index + 3).and_then(|digits| u8::from_str_radix(digits, 16).ok())).flatten();
-
-        decoded.push(escaped.unwrap_or(bytes[index]));
-        index += if escaped.is_some() { 3 } else { 1 };
-    }
-
-    String::from_utf8_lossy(&decoded).into_owned()
-}
-
 /// Reads a stored file with the columns and project the request chooses: the preview, and
 /// the issues an import of it would write.
 /// An uploaded file is its uploader's alone: another administrator who guesses its number gets
@@ -505,7 +490,7 @@ fn read_upload(app: &App, uploader: &AuthUser, upload_id: Id, request: &JiraCsvR
 async fn upload_csv(State(app): State<App>, user: AuthUser, headers: HeaderMap, body: Bytes) -> Reply<JiraCsvPreview> {
     user.require_owner()?;
 
-    let filename = headers.get("x-filename").and_then(|value| value.to_str().ok()).map(percent_decode).unwrap_or_default();
+    let filename = headers.get("x-filename").and_then(|value| value.to_str().ok()).map(hub_core::text::percent_decode).unwrap_or_default();
 
     app.run(move |app| {
         let content = String::from_utf8_lossy(&body).into_owned();

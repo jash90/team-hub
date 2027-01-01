@@ -40,6 +40,12 @@ impl Module for ModelKeeper {
         ModuleMeta { id: "model-keeper", name: "Model keeper", description: "", version: "1", depends_on: &[], default_enabled: true }
     }
 
+    fn ai_models(&self) -> &dyn hub_app::module::AiModels {
+        self
+    }
+}
+
+impl hub_app::module::AiModels for ModelKeeper {
     fn org_model(&self, _app: &App, _connection: &Connection, _org_id: Id) -> Option<ApiResult<OrgModel>> {
         Some(Ok(OrgModel {
             provider: "anthropic".into(),

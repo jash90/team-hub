@@ -4,7 +4,7 @@
 // ticked, and it is one job per suite (`docs/e2e-jobs.md` → "Listing a branch's tests",
 // "Finding the suites").
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useReducer, useRef, useState, type FormEvent } from 'react';
 
 import { api, query } from '@/api.ts';
 import type { E2eBranch } from '@/bindings/E2eBranch.ts';
@@ -29,14 +29,12 @@ import { flowsOf, isSetup } from './flows.ts';
 import { splitTitle } from './grouping.ts';
 import { VIDEO_MODES, RunnerLine, Steps, canEdit, cancel, isActive, useJob, useTestRunners } from './jobs.tsx';
 import { TestPicker, type PickerTest } from './picker.tsx';
+import { initialSelection, selectRun, type Target } from './run-selection.ts';
 import { FILTER_MAX, jobsOf, suitesOf, type PlannedJobs } from './selection.ts';
 import { BASE, jobPath } from './shared.tsx';
 
 /** Lines of the listing's output shown while it works. */
 const TAIL_LINES = 6;
-
-/** What the tests are listed at: a branch picked from the list, or a ref typed by hand. */
-type Target = { ref: string; sha: string | null };
 
 /** A listed test as the picker shows it: its file and title tell it apart. */
 export function listedTest(test: E2eCatalogTest): PickerTest {
@@ -198,20 +196,12 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
   const { user, userById } = useSession();
   const runners = useTestRunners(project);
   const branches = useRemote(() => api.get<E2eBranches>(`${BASE}/projects/${project.key}/branches`), [project.key]);
-  const [branch, setBranch] = useState<E2eBranch | null>(null);
+  const [{ branch, target, chosen, useKnown, onRunner, round }, dispatch] = useReducer(selectRun, null, () => initialSelection(hereRunner()));
   const [typedRef, setTypedRef] = useState('');
-  const [target, setTarget] = useState<Target | null>(null);
-  const [round, setRound] = useState(0);
   const [filter, setFilter] = useState('');
-  // The suite a typed filter is for, when the branch has more than one.
   const [typedSuite, setTypedSuite] = useState<string | null>(null);
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
-  // When the branch's tests cannot be found, the ones the reports know can still be ticked.
-  const [useKnown, setUseKnown] = useState(false);
   const [video, setVideo] = useState<string>(settings.video);
-  // A runner's id when the job is sent to that one; null leaves it to the queue. Inside the
-  // desktop app the computer it runs on comes first, when it tests this project.
-  const [onRunner, setOnRunner] = useState<string | null>(hereRunner);
+  const setChosen = (tests: ReadonlySet<string>) => dispatch({ type: 'choose', tests });
   const [busy, run] = useBusy();
   const fits = runners.data ?? [];
   // Who can be named: one's own (connected or not: the job waits), and services that are there.
@@ -237,23 +227,16 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
   // The first branch's tests are found as soon as the branches are known.
   useEffect(() => {
     if (initial && target === null) {
-      setTarget({ ref: initial.name, sha: initial.sha });
+      dispatch({ type: 'branch', branch: initial });
     }
   }, [initial, target]);
 
   function pickBranch(next: E2eBranch): void {
-    setBranch(next);
-    setChosen(new Set());
-    setUseKnown(false);
-    setTarget({ ref: next.name, sha: next.sha });
+    dispatch({ type: 'branch', branch: next });
   }
 
   function findTyped(): void {
-    const ref = typedRef.trim() || settings.ref;
-
-    setChosen(new Set());
-    setUseKnown(false);
-    setTarget({ ref, sha: null });
+    dispatch({ type: 'ref', ref: typedRef.trim() || settings.ref });
   }
 
   // Setups are not ticked: the runner runs the ones the ticked tests need.
@@ -376,7 +359,7 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
           )}
           {target !== null && cannotList && known.length > 0 && !useKnown && (
             <p className="muted e2e-pick-filter">
-              <Button size="sm" onClick={() => setUseKnown(true)}>
+              <Button size="sm" onClick={() => dispatch({ type: 'known' })}>
                 {t('Tick from the tests the reports know')}
               </Button>
             </p>
@@ -394,7 +377,7 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
               )}
               {waitsForLister && known.length > 0 && !useKnown && (
                 <p className="muted e2e-pick-filter">
-                  <Button size="sm" onClick={() => setUseKnown(true)}>
+                  <Button size="sm" onClick={() => dispatch({ type: 'known' })}>
                     {t('Tick from the tests the reports know')}
                   </Button>
                 </p>
@@ -405,11 +388,11 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
             <>
               <ErrorNote message={listing.error ? translateServer(listing.error) : t('The tests could not be listed.')} />
               <p className="muted e2e-pick-filter">
-                <Button size="sm" onClick={() => setRound((count) => count + 1)}>
+                <Button size="sm" onClick={() => dispatch({ type: 'retry' })}>
                   {t('Try again')}
                 </Button>{' '}
                 {known.length > 0 && !useKnown && (
-                  <Button size="sm" onClick={() => setUseKnown(true)}>
+                  <Button size="sm" onClick={() => dispatch({ type: 'known' })}>
                     {t('Tick from the tests the reports know')}
                   </Button>
                 )}
@@ -423,7 +406,7 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
                 commit: found.commit.slice(0, 7),
                 when: timeAgo(found.listedAt),
               })}{' '}
-              <button type="button" className="link-button" onClick={() => setRound((count) => count + 1)}>
+              <button type="button" className="link-button" onClick={() => dispatch({ type: 'retry' })}>
                 {t('Find again')}
               </button>
             </p>
@@ -486,7 +469,7 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
           <strong>{t('Where it is carried out')}</strong>
           {!runners.data && !runners.error && <SkeletonRows rows={2} />}
           <label className="e2e-where">
-            <input type="radio" name="e2e-where" checked={!pinned} onChange={() => setOnRunner(null)} />
+            <input type="radio" name="e2e-where" checked={!pinned} onChange={() => dispatch({ type: 'runner', id: null })} />
             <span>
               <strong>{t('Any runner that fits')}</strong>
               <span className="muted">{t('The first connected runner that tests this project takes the job.')}</span>
@@ -494,7 +477,7 @@ function RunDialog({ project, settings, known, onClose }: { project: Project; se
           </label>
           {nameable.map((runner) => (
             <label key={runner.id} className="e2e-where">
-              <input type="radio" name="e2e-where" checked={pinned?.id === runner.id} onChange={() => setOnRunner(runner.id)} />
+              <input type="radio" name="e2e-where" checked={pinned?.id === runner.id} onChange={() => dispatch({ type: 'runner', id: runner.id })} />
               <RunnerLine runner={runner} owner={userById(runner.userId)?.name} />
             </label>
           ))}

@@ -49,7 +49,7 @@ if found=$(grep -E 'claude-agent-sdk|@anthropic-ai/claude|(^|/)claude(\.exe)?$|_
   fail 'the image has Claude Code in a layer, or a package cache that may hold it (above)'
 fi
 
-ok "no Claude Code in $(wc -w <<< "$layers") layers with $(wc -l < "$work/paths") paths"
+ok "no Claude Code in $(awk 'END { print NR }' <<< "$layers") layers with $(awk 'END { print NR }' "$work/paths") paths"
 
 # ---- what it starts ----
 inside() {

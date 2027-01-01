@@ -1,4 +1,4 @@
-use chrono::{Duration, Utc};
+use chrono::{Duration, NaiveDate, Utc};
 use hub_core::{Id, Sprint, SprintState};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -69,6 +69,14 @@ pub struct SprintInput {
     pub end_date: Option<String>,
 }
 
+fn check_dates(start: Option<&str>, end: Option<&str>) -> ApiResult<()> {
+    if matches!((start, end), (Some(start), Some(end)) if end < start) {
+        return Err(ApiError::bad_request("The sprint cannot end before it starts"));
+    }
+
+    Ok(())
+}
+
 pub fn create_sprint(tx: &Tx, access: &ProjectAccess, input: &SprintInput) -> ApiResult<Sprint> {
     access.require_edit()?;
 
@@ -82,16 +90,13 @@ pub fn create_sprint(tx: &Tx, access: &ProjectAccess, input: &SprintInput) -> Ap
         .unwrap_or_else(|| format!("{} Sprint {}", access.key, count + 1));
     let position: i64 = tx.query_row("SELECT coalesce(max(position), 0) + 1 FROM sprint WHERE project_id = ?1", [access.id], |row| row.get(0))?;
 
+    let start = clean_date(input.start_date.as_deref())?;
+    let end = clean_date(input.end_date.as_deref())?;
+    check_dates(start.as_deref(), end.as_deref())?;
+
     tx.execute(
         "INSERT INTO sprint (project_id, name, goal, state, start_date, end_date, position) VALUES (?1, ?2, ?3, 'future', ?4, ?5, ?6)",
-        (
-            access.id,
-            &name,
-            input.goal.as_deref().unwrap_or("").trim(),
-            clean_date(input.start_date.as_deref())?,
-            clean_date(input.end_date.as_deref())?,
-            position,
-        ),
+        (access.id, &name, input.goal.as_deref().unwrap_or("").trim(), start, end, position),
     )?;
     let sprint = get_sprint(tx, tx.last_insert_rowid())?;
     tx.emit("sprint.created", Some(access.id), None, json!({ "sprintId": sprint.id, "name": sprint.name }))?;
@@ -100,7 +105,7 @@ pub fn create_sprint(tx: &Tx, access: &ProjectAccess, input: &SprintInput) -> Ap
 }
 
 pub fn update_sprint(tx: &Tx, user: &AuthUser, id: Id, input: &SprintInput) -> ApiResult<Sprint> {
-    let (_, access) = sprint_access(tx, user, id)?;
+    let (sprint, access) = sprint_access(tx, user, id)?;
     access.require_edit()?;
 
     if let Some(name) = input.name.as_deref().map(str::trim) {
@@ -115,12 +120,11 @@ pub fn update_sprint(tx: &Tx, user: &AuthUser, id: Id, input: &SprintInput) -> A
         tx.execute("UPDATE sprint SET goal = ?1 WHERE id = ?2", (goal.trim(), id))?;
     }
 
-    if let Some(date) = &input.start_date {
-        tx.execute("UPDATE sprint SET start_date = ?1 WHERE id = ?2", (clean_date(Some(date))?, id))?;
-    }
-
-    if let Some(date) = &input.end_date {
-        tx.execute("UPDATE sprint SET end_date = ?1 WHERE id = ?2", (clean_date(Some(date))?, id))?;
+    if input.start_date.is_some() || input.end_date.is_some() {
+        let start = clean_date(input.start_date.as_deref().or(sprint.start_date.as_deref()))?;
+        let end = clean_date(input.end_date.as_deref().or(sprint.end_date.as_deref()))?;
+        check_dates(start.as_deref(), end.as_deref())?;
+        tx.execute("UPDATE sprint SET start_date = ?1, end_date = ?2 WHERE id = ?3", (start, end, id))?;
     }
 
     tx.emit("sprint.updated", Some(access.id), None, json!({ "sprintId": id }))?;
@@ -143,13 +147,15 @@ pub fn start_sprint(tx: &Tx, user: &AuthUser, id: Id, input: &SprintInput) -> Ap
 
     let today = Utc::now().date_naive();
     let start = clean_date(input.start_date.as_deref())?.or(sprint.start_date).unwrap_or_else(|| today.format("%Y-%m-%d").to_string());
-    let end = clean_date(input.end_date.as_deref())?
-        .or(sprint.end_date)
-        .unwrap_or_else(|| (today + Duration::days(DEFAULT_SPRINT_DAYS)).format("%Y-%m-%d").to_string());
-
-    if end < start {
-        return Err(ApiError::bad_request("The sprint cannot end before it starts"));
-    }
+    let end = match clean_date(input.end_date.as_deref())?.or(sprint.end_date) {
+        Some(end) => end,
+        None => {
+            let first = NaiveDate::parse_from_str(&start, "%Y-%m-%d")
+                .map_err(|_| ApiError::bad_request(format!("\"{start}\" is not a date (expected YYYY-MM-DD)")))?;
+            (first + Duration::days(DEFAULT_SPRINT_DAYS)).format("%Y-%m-%d").to_string()
+        }
+    };
+    check_dates(Some(&start), Some(&end))?;
 
     tx.execute("UPDATE sprint SET state = 'active', start_date = ?1, end_date = ?2 WHERE id = ?3", (&start, &end, id))?;
 

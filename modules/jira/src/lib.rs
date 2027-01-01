@@ -642,27 +642,6 @@ impl Module for JiraModule {
         Ok(vec![Removed::rows("projects sending changes to Jira", stopped as u64)])
     }
 
-    /// "Imported from Jira", with the way back to the original.
-    fn issue_panel(&self, _app: &App, connection: &Connection, issue: &IssueRow, _viewer: &AuthUser) -> ApiResult<Option<serde_json::Value>> {
-        let panel = query_one(
-            connection,
-            "SELECT remote_key, browse_url, imported_at, remote_updated FROM jira_issue WHERE issue_id = ?1",
-            [issue.id],
-            |row| {
-                let url: String = row.get(1)?;
-
-                Ok(JiraIssuePanel {
-                    key: row.get(0)?,
-                    url: Some(url).filter(|url| !url.is_empty()),
-                    imported_at: row.get(2)?,
-                    remote_updated: row.get(3)?,
-                })
-            },
-        )?;
-
-        Ok(panel.map(serde_json::to_value).transpose()?)
-    }
-
     fn key_source(&self) -> Option<&dyn KeySource> {
         Some(&create::JiraKeys)
     }
@@ -695,5 +674,32 @@ impl Module for JiraModule {
     /// The organization's webhooks go from Jira while the connection still works.
     fn atlassian_disconnecting(&self, app: &App, org_id: Id) -> Option<Box<dyn std::any::Any>> {
         Some(Box::new(registration::disconnecting(app, org_id)))
+    }
+
+    fn issue_presentation(&self) -> &dyn hub_app::module::IssuePresentation {
+        self
+    }
+}
+
+impl hub_app::module::IssuePresentation for JiraModule {
+    /// "Imported from Jira", with the way back to the original.
+    fn issue_panel(&self, _app: &App, connection: &Connection, issue: &IssueRow, _viewer: &AuthUser) -> ApiResult<Option<serde_json::Value>> {
+        let panel = query_one(
+            connection,
+            "SELECT remote_key, browse_url, imported_at, remote_updated FROM jira_issue WHERE issue_id = ?1",
+            [issue.id],
+            |row| {
+                let url: String = row.get(1)?;
+
+                Ok(JiraIssuePanel {
+                    key: row.get(0)?,
+                    url: Some(url).filter(|url| !url.is_empty()),
+                    imported_at: row.get(2)?,
+                    remote_updated: row.get(3)?,
+                })
+            },
+        )?;
+
+        Ok(panel.map(serde_json::to_value).transpose()?)
     }
 }

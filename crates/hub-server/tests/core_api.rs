@@ -909,3 +909,58 @@ async fn selected_issues_change_labels_and_components_together_and_move_or_go_ea
     assert!(gone["results"][1]["error"].is_string());
     assert_eq!(client.refused(Method::GET, "/api/issues/OPS-2", None).await, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sprint_dates_are_checked_together_and_default_to_two_weeks_from_the_planned_start() {
+    let mut client = fresh().await;
+    client.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
+    let path = "/api/projects/WEB/sprints";
+    let reversed = json!({ "startDate": "2028-03-01", "endDate": "2028-02-29" });
+    assert_eq!(client.refused(Method::POST, path, Some(reversed)).await, StatusCode::BAD_REQUEST);
+
+    let sprint = client.post(path, json!({ "startDate": "2028-02-20", "endDate": "2028-02-20" })).await;
+    let url = format!("/api/sprints/{}", sprint["id"]);
+    for change in [json!({ "startDate": "2028-02-21" }), json!({ "endDate": "2028-02-19" })] {
+        assert_eq!(client.refused(Method::PATCH, &url, Some(change)).await, StatusCode::BAD_REQUEST);
+    }
+
+    let cleared = client.patch(&url, json!({ "endDate": "" })).await;
+    assert_eq!(cleared["startDate"], "2028-02-20");
+    assert!(cleared["endDate"].is_null());
+    let active = client.post(&format!("{url}/start"), json!({})).await;
+    assert_eq!(active["endDate"], "2028-03-05");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_and_sprint_changes_commit_with_the_subtask_or_roll_back_together() {
+    let mut client = fresh().await;
+    let project = client.post("/api/projects", json!({ "key": "WEB", "name": "Web" })).await;
+    let done = id_named(&project["statuses"], "Done");
+    let sprint = client.post("/api/projects/WEB/sprints", json!({})).await;
+    client.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Parent" })).await;
+    client.post("/api/issues", json!({ "projectKey": "WEB", "summary": "Part", "parentKey": "WEB-1" })).await;
+    let parent = "/api/issues/WEB-1";
+    let child = "/api/issues/WEB-2";
+    let before = client.get(parent).await;
+    let part = client.get(child).await;
+
+    let invalid = json!({ "statusId": done, "sprintId": sprint["id"], "dueDate": "2027-02-29" });
+    assert_eq!(client.refused(Method::PATCH, parent, Some(invalid)).await, StatusCode::BAD_REQUEST);
+    for (path, original) in [(parent, &before), (child, &part)] {
+        let issue = client.get(path).await;
+        for field in ["statusId", "resolvedAt", "sprintId", "changes"] {
+            assert_eq!(issue[field], original[field], "{path} {field}");
+        }
+    }
+
+    client.patch(parent, json!({ "statusId": done, "sprintId": sprint["id"] })).await;
+    let updated = client.get(parent).await;
+    assert_eq!(updated["statusId"], done);
+    assert!(updated["resolvedAt"].is_string());
+    let moved = client.get(child).await;
+    assert_eq!(moved["statusId"], part["statusId"]);
+    for issue in [&updated, &moved] {
+        assert_eq!(issue["sprintId"], sprint["id"]);
+        assert_eq!(issue["changes"].as_array().unwrap().iter().filter(|change| change["field"] == "sprint").count(), 1);
+    }
+}

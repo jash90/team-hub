@@ -365,14 +365,16 @@ impl Module for CodeHost {
         ModuleMeta { id: "code-host", name: "Code host", description: "", version: "1", depends_on: &[], default_enabled: true }
     }
 
-    fn user_token(&self, _app: &App, user_id: Id) -> Option<ApiResult<Option<UserToken>>> {
-        let linked = !self.unlinked.lock().unwrap().contains(&user_id);
+    fn repositories(&self) -> &dyn hub_app::module::Repositories {
+        self
+    }
+}
 
-        Some(Ok(linked.then(|| UserToken {
-            token: format!("ghu_{user_id}"),
-            expires_at: Some("2030-01-01T08:00:00Z".to_string()),
-            login: format!("person-{user_id}"),
-        })))
+impl hub_app::module::Repositories for CodeHost {
+    fn project_repositories(&self, _connection: &Connection, _project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
+        let named = |name: &&str| ProjectRepository { full_name: name.to_string(), default_branch: "main".to_string(), git_base: None };
+
+        Ok(self.connected.lock().unwrap().iter().map(named).collect())
     }
 
     fn repository_token(&self, _app: &App, _project_id: Id, repo: &str) -> Option<ApiResult<RepositoryToken>> {
@@ -383,10 +385,14 @@ impl Module for CodeHost {
         Some(Ok("https://github.example".to_string()))
     }
 
-    fn project_repositories(&self, _connection: &Connection, _project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
-        let named = |name: &&str| ProjectRepository { full_name: name.to_string(), default_branch: "main".to_string(), git_base: None };
+    fn user_token(&self, _app: &App, user_id: Id) -> Option<ApiResult<Option<UserToken>>> {
+        let linked = !self.unlinked.lock().unwrap().contains(&user_id);
 
-        Ok(self.connected.lock().unwrap().iter().map(named).collect())
+        Some(Ok(linked.then(|| UserToken {
+            token: format!("ghu_{user_id}"),
+            expires_at: Some("2030-01-01T08:00:00Z".to_string()),
+            login: format!("person-{user_id}"),
+        })))
     }
 }
 

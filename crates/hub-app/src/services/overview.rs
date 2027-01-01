@@ -222,7 +222,7 @@ pub fn quick_search(app: &App, connection: &Connection, user: &AuthUser, text: &
     }
 
     for module in app.modules_on_in(connection, user.org)? {
-        hits.extend(module.quick_search(connection, &user.through(module.meta().id), text)?);
+        hits.extend(module.search_fields().quick_search(connection, &user.through(module.meta().id), text)?);
     }
 
     Ok(hits)

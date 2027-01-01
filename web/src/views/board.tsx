@@ -16,6 +16,7 @@ import { ISSUES_PACE, changesIssues, useProject, useRemote, useSession, useStore
 import { Card } from './board-card.tsx';
 import { BOARD_ORDER, isBoardOrder, moveBody, movedRow, placeInColumn, readSort, sortIssues, type BoardSort, type SortKey } from './board-sort.ts';
 import type { CreateDefaults } from './create-issue.tsx';
+import { epicOf, matchesFilter, type IssueFilter } from './issue-filter.ts';
 import { CreateIssueDialog } from './lazy.ts';
 import { BoardPlaceholder } from './placeholders.tsx';
 
@@ -29,25 +30,9 @@ function matchesVersion(issue: IssueRow, filter: VersionFilter): boolean {
 }
 
 
-export type IssueFilter = { text: string; assignees: number[]; unassigned: boolean };
-
 /** The title of an assignee's lane; somebody who has left the organization is marked so. */
 function laneTitle(user: User | undefined): string {
   return user ? personName(user) : '?';
-}
-
-export function matchesFilter(issue: IssueRow, filter: IssueFilter): boolean {
-  const text = filter.text.trim().toLowerCase();
-
-  if (text && !`${issue.key} ${issue.summary} ${issue.labels.join(' ')}`.toLowerCase().includes(text)) {
-    return false;
-  }
-
-  if (filter.assignees.length === 0 && !filter.unassigned) {
-    return true;
-  }
-
-  return issue.assigneeId === null ? filter.unassigned : filter.assignees.includes(issue.assigneeId);
 }
 
 /** Text search plus one avatar per person who has issues in view; clicking narrows to them. */
@@ -379,17 +364,6 @@ export function BoardView() {
       {completing && sprint && <CompleteSprintDialog sprint={sprint} project={project} open={total.length - doneCount} done={doneCount} onClose={() => setCompleting(false)} onDone={() => void board.reload()} />}
     </div>
   );
-}
-
-/** The epic an issue belongs to: its parent, or for a subtask its parent's parent. */
-export function epicOf(issue: IssueRow, all: IssueRow[]): [string | null, string] {
-  const parent = issue.parentKey ? all.find((candidate) => candidate.key === issue.parentKey) : undefined;
-
-  if (parent) {
-    return [parent.parentKey, parent.parentSummary ?? ''];
-  }
-
-  return [issue.parentKey, issue.parentSummary ?? ''];
 }
 
 export function CompleteSprintDialog({ sprint, project, open, done, onClose, onDone }: { sprint: Sprint; project: Project; open: number; done: number; onClose: () => void; onDone: () => void }) {

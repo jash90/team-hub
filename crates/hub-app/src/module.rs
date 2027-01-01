@@ -337,6 +337,174 @@ pub struct ModelPrices {
 /// (`Module::account_deleting`): it logs what fails, since the account is gone by then.
 pub type AfterDeletion = Box<dyn FnOnce(&App)>;
 
+// The unit type supplies the empty implementation for modules without a capability.
+pub trait AiModels: Send + Sync {
+    /// The AI model organization `org_id` set up for its AI work, with its key, when this module
+    /// keeps that setting (the agents module); other modules ask through `App::org_model`.
+    fn org_model(&self, _app: &App, _connection: &Connection, _org_id: Id) -> Option<ApiResult<OrgModel>> {
+        None
+    }
+
+    /// The AI model organization `org_id` set up for one of its activities (TEAM-12), such as
+    /// `explore`: the provider and model an owner assigned it, else the organization's default.
+    /// Other modules ask through `App::org_model_for`; a module that keeps no such assignments
+    /// answers with its `org_model`.
+    fn org_model_for(&self, app: &App, connection: &Connection, org_id: Id, _activity: &str) -> Option<ApiResult<OrgModel>> {
+        self.org_model(app, connection, org_id)
+    }
+
+    /// What model `model` of provider `provider` costs organization `org_id`, when this module
+    /// knows it (a provider whose models are fetched, OpenRouter, is priced from the catalog kept
+    /// for the organization's address, never fetched here); other modules ask through
+    /// `App::model_prices`.
+    fn model_prices(&self, _app: &App, _connection: &Connection, _org_id: Id, _provider: &str, _model: &str) -> ApiResult<Option<ModelPrices>> {
+        Ok(None)
+    }
+
+    /// The providers of AI models this module asks, with their own models, when it keeps the
+    /// organizations' AI (the agents module): what the instance's administrator picks from when
+    /// limiting an organization's AI (`services::limits`). Other modules ask through
+    /// `App::ai_providers`.
+    fn ai_providers(&self) -> Vec<hub_core::AiProviderInfo> {
+        Vec::new()
+    }
+
+    /// Organization `org_id`'s AI as its owners set it up, for the instance's administrator: which
+    /// providers have a key (never the key nor any part of it), the models, the kinds of run, the
+    /// cap, the spending and whether it runs; when this module keeps that setting. Other modules ask
+    /// through `App::org_ai_view`.
+    fn org_ai_view(&self, _app: &App, _connection: &Connection, _org_id: Id) -> Option<ApiResult<hub_core::OrgAiView>> {
+        None
+    }
+}
+
+impl AiModels for () {}
+
+pub trait Repositories: Send + Sync {
+    /// The code repositories this module connects to the project, the main one first; other
+    /// modules ask through `App::project_repositories`.
+    fn project_repositories(&self, _connection: &Connection, _project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
+        Ok(Vec::new())
+    }
+
+    /// A token for `repo` (`owner/name`), when it is one of the repositories this module
+    /// connects to the project and the module can give one; other modules ask through
+    /// `App::repository_token`. It may ask the code host, so it is never called inside a write.
+    fn repository_token(&self, _app: &App, _project_id: Id, _repo: &str) -> Option<ApiResult<RepositoryToken>> {
+        None
+    }
+
+    /// Whether this module could give a token for `repo` (`owner/name`) in the project
+    /// (`repository_token`), decided from what it has stored, without asking the code host:
+    /// `Some(Ok(false))` when it gives tokens but not for that one, `None` when it gives none.
+    /// Other modules ask through `App::repository_reachable`, inside a write too.
+    fn repository_reachable(&self, _connection: &Connection, _project_id: Id, _repo: &str) -> Option<ApiResult<bool>> {
+        None
+    }
+
+    /// Where the repositories this module connects to the project are cloned from as
+    /// `<base>/owner/name.git` (e.g. `https://github.com`), so a runner is told it with its work
+    /// instead of being set up with it; other modules ask through `App::git_base`.
+    fn git_base(&self, _app: &App, _project_id: Id) -> Option<ApiResult<String>> {
+        None
+    }
+
+    /// The token of the code host account `user_id` linked through this module, renewed first
+    /// when it is about to expire; `Some(Ok(None))` when the person has linked none. Other
+    /// modules ask through `App::user_token`. It may ask the code host, so it is never called
+    /// inside a write.
+    fn user_token(&self, _app: &App, _user_id: Id) -> Option<ApiResult<Option<UserToken>>> {
+        None
+    }
+
+    /// The branches of `repo` (`owner/name`), when it is one of the repositories this module
+    /// connects to the project and the module can read them; other modules ask through
+    /// `App::repository_branches`. It asks the code host, so it is never called inside a write.
+    fn repository_branches(&self, _app: &App, _project_id: Id, _repo: &str) -> Option<ApiResult<RepositoryBranches>> {
+        None
+    }
+
+    /// Commits `request.files` on a new branch of `request.repo` and opens a pull request of it,
+    /// when that is one of the repositories this module connects to the project; other modules ask
+    /// through `App::open_files_pull_request`. It asks the code host, so it is never called inside
+    /// a write.
+    fn open_files_pull_request(&self, _app: &App, _project_id: Id, _request: &FilesPullRequest) -> Option<ApiResult<OpenedFilesPullRequest>> {
+        None
+    }
+}
+
+impl Repositories for () {}
+
+pub trait SearchFields: Send + Sync {
+    /// Fields this module adds to the query language.
+    fn query_fields(&self) -> Vec<QueryFieldInfo> {
+        Vec::new()
+    }
+
+    /// The same as `viewer` is offered them, for a module whose fields depend on the projects a
+    /// person sees. `viewer` acts through this module, so the usual access checks leave out a project
+    /// that has switched it off.
+    fn query_fields_for(&self, _connection: &Connection, _viewer: &AuthUser) -> ApiResult<Vec<QueryFieldInfo>> {
+        Ok(self.query_fields())
+    }
+
+    /// SQL for a clause on one of this module's fields; none when the field is not the module's.
+    fn compile_field(&self, _connection: &Connection, _clause: &Clause, _scope: &QueryScope) -> Option<ApiResult<FieldSql>> {
+        None
+    }
+
+    fn quick_search(&self, _connection: &Connection, _viewer: &AuthUser, _text: &str) -> ApiResult<Vec<QuickHit>> {
+        Ok(Vec::new())
+    }
+}
+
+impl SearchFields for () {}
+
+pub trait IssuePresentation: Send + Sync {
+    /// Adds this module's entry to `ext` of each row (badges on cards and lists). The host
+    /// drops the entry again for rows of a project where the module is switched off.
+    fn decorate_issues(&self, _connection: &Connection, _rows: &mut [IssueRow]) -> ApiResult<()> {
+        Ok(())
+    }
+
+    /// Data for the module's panel on an issue's page. Not asked for issues of a project
+    /// where the module is switched off.
+    fn issue_panel(&self, _app: &App, _connection: &Connection, _issue: &IssueRow, _viewer: &AuthUser) -> ApiResult<Option<serde_json::Value>> {
+        Ok(None)
+    }
+}
+
+impl IssuePresentation for () {}
+
+pub trait ScheduledTasks: Send + Sync {
+    /// What this module can run on a schedule (`docs/schedule.md`). The id of a kind is
+    /// "<module id>.<name>", and its `module` the module's id; anything else is left out.
+    fn task_kinds(&self) -> Vec<TaskKind> {
+        Vec::new()
+    }
+
+    /// Starts a task of one of this module's kinds; none when the kind is not the module's.
+    /// `actor` is the person the task runs as, acting through this module, so the usual
+    /// access checks apply. Called outside any transaction, and never while the module is
+    /// off for the instance or for the task's project. Starting is quick: work that takes
+    /// long is handed on, the answer is `TaskStarted::Running`, and the module reports the
+    /// end with `services::schedule::finish`.
+    fn start_task(&self, _app: &App, _task: &ScheduledTask, _actor: &AuthUser) -> Option<ApiResult<TaskStarted>> {
+        None
+    }
+
+    /// The options of field `field` (of type `choice`) of one of this module's kinds, `kind`, in
+    /// `project`, as `viewer` may see them: what the form offers, and what a saved value must be
+    /// one of. None when the field is not the module's. The core has checked that `viewer` reads
+    /// the project, that the module is on for it, and that the kind has such a field. An option
+    /// whose value is empty is not listed: the field's `empty_label` names that one.
+    fn task_field_options(&self, _app: &App, _connection: &Connection, _viewer: &AuthUser, _project: &ProjectAccess, _kind: &str, _field: &str) -> Option<ApiResult<Vec<TaskOption>>> {
+        None
+    }
+}
+
+impl ScheduledTasks for () {}
+
 pub trait Module: Send + Sync + 'static {
     fn meta(&self) -> ModuleMeta;
 
@@ -501,42 +669,6 @@ pub trait Module: Send + Sync + 'static {
     /// Called after the transaction that produced the event has committed.
     fn on_event(&self, _app: &App, _event: &Event) {}
 
-    /// The code repositories this module connects to the project, the main one first; other
-    /// modules ask through `App::project_repositories`.
-    fn project_repositories(&self, _connection: &Connection, _project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
-        Ok(Vec::new())
-    }
-
-    /// A token for `repo` (`owner/name`), when it is one of the repositories this module
-    /// connects to the project and the module can give one; other modules ask through
-    /// `App::repository_token`. It may ask the code host, so it is never called inside a write.
-    fn repository_token(&self, _app: &App, _project_id: Id, _repo: &str) -> Option<ApiResult<RepositoryToken>> {
-        None
-    }
-
-    /// Whether this module could give a token for `repo` (`owner/name`) in the project
-    /// (`repository_token`), decided from what it has stored, without asking the code host:
-    /// `Some(Ok(false))` when it gives tokens but not for that one, `None` when it gives none.
-    /// Other modules ask through `App::repository_reachable`, inside a write too.
-    fn repository_reachable(&self, _connection: &Connection, _project_id: Id, _repo: &str) -> Option<ApiResult<bool>> {
-        None
-    }
-
-    /// Where the repositories this module connects to the project are cloned from as
-    /// `<base>/owner/name.git` (e.g. `https://github.com`), so a runner is told it with its work
-    /// instead of being set up with it; other modules ask through `App::git_base`.
-    fn git_base(&self, _app: &App, _project_id: Id) -> Option<ApiResult<String>> {
-        None
-    }
-
-    /// The token of the code host account `user_id` linked through this module, renewed first
-    /// when it is about to expire; `Some(Ok(None))` when the person has linked none. Other
-    /// modules ask through `App::user_token`. It may ask the code host, so it is never called
-    /// inside a write.
-    fn user_token(&self, _app: &App, _user_id: Id) -> Option<ApiResult<Option<UserToken>>> {
-        None
-    }
-
     /// The address commits made for person `user_id` carry, of the code host account they linked
     /// through this module: one the code host counts as theirs, and no mailbox of theirs. `None` when
     /// they linked none. Other modules ask through `App::commit_email`.
@@ -562,87 +694,11 @@ pub trait Module: Send + Sync + 'static {
         None
     }
 
-    /// The branches of `repo` (`owner/name`), when it is one of the repositories this module
-    /// connects to the project and the module can read them; other modules ask through
-    /// `App::repository_branches`. It asks the code host, so it is never called inside a write.
-    fn repository_branches(&self, _app: &App, _project_id: Id, _repo: &str) -> Option<ApiResult<RepositoryBranches>> {
-        None
-    }
-
-    /// Commits `request.files` on a new branch of `request.repo` and opens a pull request of it,
-    /// when that is one of the repositories this module connects to the project; other modules ask
-    /// through `App::open_files_pull_request`. It asks the code host, so it is never called inside
-    /// a write.
-    fn open_files_pull_request(&self, _app: &App, _project_id: Id, _request: &FilesPullRequest) -> Option<ApiResult<OpenedFilesPullRequest>> {
-        None
-    }
-
-    /// The AI model organization `org_id` set up for its AI work, with its key, when this module
-    /// keeps that setting (the agents module); other modules ask through `App::org_model`.
-    fn org_model(&self, _app: &App, _connection: &Connection, _org_id: Id) -> Option<ApiResult<OrgModel>> {
-        None
-    }
-
-    /// The AI model organization `org_id` set up for one of its activities (TEAM-12), such as
-    /// `explore`: the provider and model an owner assigned it, else the organization's default.
-    /// Other modules ask through `App::org_model_for`; a module that keeps no such assignments
-    /// answers with its `org_model`.
-    fn org_model_for(&self, app: &App, connection: &Connection, org_id: Id, _activity: &str) -> Option<ApiResult<OrgModel>> {
-        self.org_model(app, connection, org_id)
-    }
-
-    /// What model `model` of provider `provider` costs organization `org_id`, when this module
-    /// knows it (a provider whose models are fetched, OpenRouter, is priced from the catalog kept
-    /// for the organization's address, never fetched here); other modules ask through
-    /// `App::model_prices`.
-    fn model_prices(&self, _app: &App, _connection: &Connection, _org_id: Id, _provider: &str, _model: &str) -> ApiResult<Option<ModelPrices>> {
-        Ok(None)
-    }
-
-    /// The providers of AI models this module asks, with their own models, when it keeps the
-    /// organizations' AI (the agents module): what the instance's administrator picks from when
-    /// limiting an organization's AI (`services::limits`). Other modules ask through
-    /// `App::ai_providers`.
-    fn ai_providers(&self) -> Vec<hub_core::AiProviderInfo> {
-        Vec::new()
-    }
-
-    /// Organization `org_id`'s AI as its owners set it up, for the instance's administrator: which
-    /// providers have a key (never the key nor any part of it), the models, the kinds of run, the
-    /// cap, the spending and whether it runs; when this module keeps that setting. Other modules ask
-    /// through `App::org_ai_view`.
-    fn org_ai_view(&self, _app: &App, _connection: &Connection, _org_id: Id) -> Option<ApiResult<hub_core::OrgAiView>> {
-        None
-    }
-
     /// What this module's work spent of organization `org_id`'s model key (`org_model`) since
     /// `since` (RFC 3339), in US dollars: it counts toward the organization's monthly cap, which
     /// the module that keeps the setting adds up through `App::model_spend`.
     fn model_spend(&self, _connection: &Connection, _org_id: Id, _since: &str) -> ApiResult<f64> {
         Ok(0.0)
-    }
-
-    /// Fields this module adds to the query language.
-    fn query_fields(&self) -> Vec<QueryFieldInfo> {
-        Vec::new()
-    }
-
-    /// The same as `viewer` is offered them, for a module whose fields depend on the projects a
-    /// person sees. `viewer` acts through this module, so the usual access checks leave out a project
-    /// that has switched it off.
-    fn query_fields_for(&self, _connection: &Connection, _viewer: &AuthUser) -> ApiResult<Vec<QueryFieldInfo>> {
-        Ok(self.query_fields())
-    }
-
-    /// SQL for a clause on one of this module's fields; none when the field is not the module's.
-    fn compile_field(&self, _connection: &Connection, _clause: &Clause, _scope: &QueryScope) -> Option<ApiResult<FieldSql>> {
-        None
-    }
-
-    /// Adds this module's entry to `ext` of each row (badges on cards and lists). The host
-    /// drops the entry again for rows of a project where the module is switched off.
-    fn decorate_issues(&self, _connection: &Connection, _rows: &mut [IssueRow]) -> ApiResult<()> {
-        Ok(())
     }
 
     /// Writes what a request sent for this module with an issue (`IssuePatch::ext`, under the module's
@@ -655,16 +711,6 @@ pub trait Module: Send + Sync + 'static {
     /// (`App::write_creating`).
     fn write_issue(&self, _tx: &Tx, _project_id: Id, _issue_id: Id, _value: &serde_json::Value) -> ApiResult<Vec<ModuleChange>> {
         Err(ApiError::bad_request(format!("The \"{}\" module has nothing to set on an issue", self.meta().id)))
-    }
-
-    /// Data for the module's panel on an issue's page. Not asked for issues of a project
-    /// where the module is switched off.
-    fn issue_panel(&self, _app: &App, _connection: &Connection, _issue: &IssueRow, _viewer: &AuthUser) -> ApiResult<Option<serde_json::Value>> {
-        Ok(None)
-    }
-
-    fn quick_search(&self, _connection: &Connection, _viewer: &AuthUser, _text: &str) -> ApiResult<Vec<QuickHit>> {
-        Ok(Vec::new())
     }
 
     /// Whether the knowledge base space `space_id` mirrors a system this module sends the wiki's
@@ -686,31 +732,6 @@ pub trait Module: Send + Sync + 'static {
 
     /// Runs one of this module's tools as `user`; none when the tool is not the module's.
     fn call_tool(&self, _app: &App, _user: &AuthUser, _name: &str, _arguments: &serde_json::Value) -> Option<ApiResult<serde_json::Value>> {
-        None
-    }
-
-    /// What this module can run on a schedule (`docs/schedule.md`). The id of a kind is
-    /// "<module id>.<name>", and its `module` the module's id; anything else is left out.
-    fn task_kinds(&self) -> Vec<TaskKind> {
-        Vec::new()
-    }
-
-    /// Starts a task of one of this module's kinds; none when the kind is not the module's.
-    /// `actor` is the person the task runs as, acting through this module, so the usual
-    /// access checks apply. Called outside any transaction, and never while the module is
-    /// off for the instance or for the task's project. Starting is quick: work that takes
-    /// long is handed on, the answer is `TaskStarted::Running`, and the module reports the
-    /// end with `services::schedule::finish`.
-    fn start_task(&self, _app: &App, _task: &ScheduledTask, _actor: &AuthUser) -> Option<ApiResult<TaskStarted>> {
-        None
-    }
-
-    /// The options of field `field` (of type `choice`) of one of this module's kinds, `kind`, in
-    /// `project`, as `viewer` may see them: what the form offers, and what a saved value must be
-    /// one of. None when the field is not the module's. The core has checked that `viewer` reads
-    /// the project, that the module is on for it, and that the kind has such a field. An option
-    /// whose value is empty is not listed: the field's `empty_label` names that one.
-    fn task_field_options(&self, _app: &App, _connection: &Connection, _viewer: &AuthUser, _project: &ProjectAccess, _kind: &str, _field: &str) -> Option<ApiResult<Vec<TaskOption>>> {
         None
     }
 
@@ -745,5 +766,25 @@ pub trait Module: Send + Sync + 'static {
     /// language, only the texts a person reads differ.
     fn seed_demo(&self, _app: &App, _language: DemoLanguage) -> ApiResult<()> {
         Ok(())
+    }
+
+    fn ai_models(&self) -> &dyn AiModels {
+        &()
+    }
+
+    fn repositories(&self) -> &dyn Repositories {
+        &()
+    }
+
+    fn search_fields(&self) -> &dyn SearchFields {
+        &()
+    }
+
+    fn issue_presentation(&self) -> &dyn IssuePresentation {
+        &()
+    }
+
+    fn scheduled_tasks(&self) -> &dyn ScheduledTasks {
+        &()
     }
 }

@@ -261,6 +261,34 @@ impl Module for WikiModule {
         }
     }
 
+    fn tools(&self) -> Vec<ToolSpec> {
+        tools::specs()
+    }
+
+    fn call_tool(&self, app: &App, user: &AuthUser, name: &str, arguments: &serde_json::Value) -> Option<ApiResult<serde_json::Value>> {
+        tools::call(app, user, name, arguments)
+    }
+
+    fn seed_demo(&self, app: &App, language: DemoLanguage) -> ApiResult<()> {
+        seed::seed_demo(app, language)
+    }
+
+    fn search_fields(&self) -> &dyn hub_app::module::SearchFields {
+        self
+    }
+
+    fn issue_presentation(&self) -> &dyn hub_app::module::IssuePresentation {
+        self
+    }
+}
+
+impl hub_app::module::SearchFields for WikiModule {
+    fn quick_search(&self, connection: &Connection, viewer: &AuthUser, text: &str) -> ApiResult<Vec<QuickHit>> {
+        search::quick_hits(connection, viewer, text)
+    }
+}
+
+impl hub_app::module::IssuePresentation for WikiModule {
     /// The pages that mention or document the issue, newest first.
     fn issue_panel(&self, _app: &App, connection: &Connection, issue: &IssueRow, viewer: &AuthUser) -> ApiResult<Option<serde_json::Value>> {
         let (visible, mut params) = visible_spaces(viewer, "s");
@@ -291,21 +319,5 @@ impl Module for WikiModule {
         }
 
         Ok(Some(serde_json::to_value(WikiIssuePanel { pages })?))
-    }
-
-    fn quick_search(&self, connection: &Connection, viewer: &AuthUser, text: &str) -> ApiResult<Vec<QuickHit>> {
-        search::quick_hits(connection, viewer, text)
-    }
-
-    fn tools(&self) -> Vec<ToolSpec> {
-        tools::specs()
-    }
-
-    fn call_tool(&self, app: &App, user: &AuthUser, name: &str, arguments: &serde_json::Value) -> Option<ApiResult<serde_json::Value>> {
-        tools::call(app, user, name, arguments)
-    }
-
-    fn seed_demo(&self, app: &App, language: DemoLanguage) -> ApiResult<()> {
-        seed::seed_demo(app, language)
     }
 }

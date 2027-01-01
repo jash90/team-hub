@@ -9,6 +9,7 @@ import type { ReportCycleTime } from '@/bindings/ReportCycleTime.ts';
 import type { ReportUnit } from '@/bindings/ReportUnit.ts';
 import type { ReportVelocity } from '@/bindings/ReportVelocity.ts';
 import type { ReportWorkload } from '@/bindings/ReportWorkload.ts';
+import { addDays } from '@/calendar.ts';
 import { IssueKey, categoryLabel, openIssue, sprintLabel } from '@/components/issue-bits.tsx';
 import { Avatar, Empty, ErrorNote, Picker, Skeleton, SkeletonGroup } from '@/components/ui.tsx';
 import { formatDate, formatShortDate, t } from '@/i18n/index.ts';
@@ -115,13 +116,6 @@ function Report<T>({ title, reading, controls, report, children }: ReportProps<T
       </section>
     </>
   );
-}
-
-function addDays(date: string, count: number): string {
-  const moved = new Date(`${date}T00:00:00Z`);
-  moved.setUTCDate(moved.getUTCDate() + count);
-
-  return moved.toISOString().slice(0, 10);
 }
 
 function daysBetween(from: string, to: string): number {

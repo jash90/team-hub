@@ -77,29 +77,6 @@ impl Module for AgentsModule {
         schema::MIGRATIONS
     }
 
-    /// The model and key an owner set for the organization's AI work, for an exploration's runner (TEAM-27).
-    fn org_model(&self, app: &App, connection: &Connection, org_id: Id) -> Option<ApiResult<hub_app::OrgModel>> {
-        Some(settings::org_model(app, connection, org_id, None))
-    }
-
-    /// An activity this module does not know (another module's, or a typo) gets the default.
-    fn org_model_for(&self, app: &App, connection: &Connection, org_id: Id, activity: &str) -> Option<ApiResult<hub_app::OrgModel>> {
-        Some(settings::org_model(app, connection, org_id, types::AgentActivity::parse(activity)))
-    }
-
-    fn ai_providers(&self) -> Vec<hub_core::AiProviderInfo> {
-        settings::ai_providers()
-    }
-
-    /// For the instance's administrator: no key, no hint of one, no address.
-    fn org_ai_view(&self, app: &App, connection: &Connection, org_id: Id) -> Option<ApiResult<hub_core::OrgAiView>> {
-        Some(settings::org_ai_view(app, connection, org_id))
-    }
-
-    fn model_prices(&self, app: &App, connection: &Connection, org_id: Id, provider: &str, model: &str) -> ApiResult<Option<hub_app::ModelPrices>> {
-        settings::model_prices(app, connection, org_id, provider, model)
-    }
-
     fn org_tables(&self) -> Vec<OrgTable> {
         let runs = format!("SELECT id FROM agent_run WHERE project_id IN ({ORG_PROJECTS})");
 
@@ -114,30 +91,6 @@ impl Module for AgentsModule {
 
     fn routes(&self) -> Option<Router<App>> {
         Some(Router::new().route("/mcp", post(mcp)).route("/tools", get(tools)).route("/info", get(info)).merge(routes::router()))
-    }
-
-    /// Marks issues an agent is working on, or where an agent waits for a person.
-    fn decorate_issues(&self, connection: &Connection, rows: &mut [IssueRow]) -> ApiResult<()> {
-        let ids: Vec<SqlValue> = rows.iter().map(|row| SqlValue::Integer(row.id)).collect();
-        let busy = query_all(
-            connection,
-            &format!(
-                "SELECT r.issue_id, sum(r.state IN ('queued', 'claimed', 'running')),
-                        sum(r.state = 'waiting' OR EXISTS (SELECT 1 FROM agent_proposal a WHERE a.run_id = r.id AND a.state = 'pending'))
-                 FROM agent_run r WHERE r.issue_id IN ({}) AND r.state != 'cancelled' GROUP BY r.issue_id",
-                placeholders(ids.len())
-            ),
-            rusqlite::params_from_iter(ids),
-            |row| Ok((row.get::<_, Id>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
-        )?;
-
-        for (issue_id, working, waiting) in busy.into_iter().filter(|(_, working, waiting)| working + waiting > 0) {
-            if let Some(row) = rows.iter_mut().find(|row| row.id == issue_id) {
-                row.ext.insert(catalog::OWN_MODULE.to_string(), json!({ "working": working, "waiting": waiting }));
-            }
-        }
-
-        Ok(())
     }
 
     /// What the project lets agents do by themselves is kept under its id.
@@ -214,16 +167,6 @@ impl Module for AgentsModule {
         Ok(vec![Removed::rows("agent run events", rows)])
     }
 
-    /// The issue's runs, newest first.
-    fn issue_panel(&self, _app: &App, connection: &Connection, issue: &IssueRow, _viewer: &AuthUser) -> ApiResult<Option<Value>> {
-        let runs: Vec<_> = runs::rows(connection, "WHERE r.issue_id = ? ORDER BY r.id DESC LIMIT 30", vec![SqlValue::Integer(issue.id)])?
-            .into_iter()
-            .map(|row| row.run)
-            .collect();
-
-        Ok(Some(json!({ "runs": runs })))
-    }
-
     /// Runs the viewer asked for that wait for a person: a question, or proposals to decide.
     fn dashboard(&self, connection: &Connection, viewer: &AuthUser) -> ApiResult<Option<Value>> {
         let (visible, mut params) = visible_projects(viewer, "r.project_id");
@@ -285,14 +228,6 @@ impl Module for AgentsModule {
         runs::known(connection, viewer, now)
     }
 
-    fn task_kinds(&self) -> Vec<TaskKind> {
-        scheduled::kinds()
-    }
-
-    fn start_task(&self, app: &App, task: &ScheduledTask, actor: &AuthUser) -> Option<ApiResult<TaskStarted>> {
-        (task.kind == scheduled::RUN_KIND).then(|| scheduled::start(app, task, actor))
-    }
-
     fn start(&self, app: &App) {
         worker::start(app);
     }
@@ -307,6 +242,89 @@ impl Module for AgentsModule {
 
     fn seed_demo(&self, app: &App, language: DemoLanguage) -> ApiResult<()> {
         scheduled::seed_demo(app, language)
+    }
+
+    fn ai_models(&self) -> &dyn hub_app::module::AiModels {
+        self
+    }
+
+    fn issue_presentation(&self) -> &dyn hub_app::module::IssuePresentation {
+        self
+    }
+
+    fn scheduled_tasks(&self) -> &dyn hub_app::module::ScheduledTasks {
+        self
+    }
+}
+
+impl hub_app::module::AiModels for AgentsModule {
+    /// The model and key an owner set for the organization's AI work, for an exploration's runner (TEAM-27).
+    fn org_model(&self, app: &App, connection: &Connection, org_id: Id) -> Option<ApiResult<hub_app::OrgModel>> {
+        Some(settings::org_model(app, connection, org_id, None))
+    }
+
+    /// An activity this module does not know (another module's, or a typo) gets the default.
+    fn org_model_for(&self, app: &App, connection: &Connection, org_id: Id, activity: &str) -> Option<ApiResult<hub_app::OrgModel>> {
+        Some(settings::org_model(app, connection, org_id, types::AgentActivity::parse(activity)))
+    }
+
+    fn model_prices(&self, app: &App, connection: &Connection, org_id: Id, provider: &str, model: &str) -> ApiResult<Option<hub_app::ModelPrices>> {
+        settings::model_prices(app, connection, org_id, provider, model)
+    }
+
+    fn ai_providers(&self) -> Vec<hub_core::AiProviderInfo> {
+        settings::ai_providers()
+    }
+
+    /// For the instance's administrator: no key, no hint of one, no address.
+    fn org_ai_view(&self, app: &App, connection: &Connection, org_id: Id) -> Option<ApiResult<hub_core::OrgAiView>> {
+        Some(settings::org_ai_view(app, connection, org_id))
+    }
+}
+
+impl hub_app::module::IssuePresentation for AgentsModule {
+    /// Marks issues an agent is working on, or where an agent waits for a person.
+    fn decorate_issues(&self, connection: &Connection, rows: &mut [IssueRow]) -> ApiResult<()> {
+        let ids: Vec<SqlValue> = rows.iter().map(|row| SqlValue::Integer(row.id)).collect();
+        let busy = query_all(
+            connection,
+            &format!(
+                "SELECT r.issue_id, sum(r.state IN ('queued', 'claimed', 'running')),
+                        sum(r.state = 'waiting' OR EXISTS (SELECT 1 FROM agent_proposal a WHERE a.run_id = r.id AND a.state = 'pending'))
+                 FROM agent_run r WHERE r.issue_id IN ({}) AND r.state != 'cancelled' GROUP BY r.issue_id",
+                placeholders(ids.len())
+            ),
+            rusqlite::params_from_iter(ids),
+            |row| Ok((row.get::<_, Id>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?)),
+        )?;
+
+        for (issue_id, working, waiting) in busy.into_iter().filter(|(_, working, waiting)| working + waiting > 0) {
+            if let Some(row) = rows.iter_mut().find(|row| row.id == issue_id) {
+                row.ext.insert(catalog::OWN_MODULE.to_string(), json!({ "working": working, "waiting": waiting }));
+            }
+        }
+
+        Ok(())
+    }
+
+    /// The issue's runs, newest first.
+    fn issue_panel(&self, _app: &App, connection: &Connection, issue: &IssueRow, _viewer: &AuthUser) -> ApiResult<Option<Value>> {
+        let runs: Vec<_> = runs::rows(connection, "WHERE r.issue_id = ? ORDER BY r.id DESC LIMIT 30", vec![SqlValue::Integer(issue.id)])?
+            .into_iter()
+            .map(|row| row.run)
+            .collect();
+
+        Ok(Some(json!({ "runs": runs })))
+    }
+}
+
+impl hub_app::module::ScheduledTasks for AgentsModule {
+    fn task_kinds(&self) -> Vec<TaskKind> {
+        scheduled::kinds()
+    }
+
+    fn start_task(&self, app: &App, task: &ScheduledTask, actor: &AuthUser) -> Option<ApiResult<TaskStarted>> {
+        (task.kind == scheduled::RUN_KIND).then(|| scheduled::start(app, task, actor))
     }
 }
 

@@ -105,45 +105,7 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
     }
 
     if let Some(status_id) = patch.status_id.filter(|status_id| *status_id != current.status_id) {
-        let category = status_category(tx, status_id, project_id)?;
-        let old_category = status_category(tx, current.status_id, project_id)?;
-
-        if !can_transition(strict_workflow(tx, project_id)?, &load_transitions(tx, project_id)?, current.status_id, status_id) {
-            let from = name_in(tx, "status", Some(current.status_id))?.map(|(_, name)| name).unwrap_or_default();
-            let to = name_in(tx, "status", Some(status_id))?.map(|(_, name)| name).unwrap_or_default();
-
-            return Err(ApiError::conflict(format!("The workflow does not allow moving from \"{from}\" to \"{to}\"")));
-        }
-
-        let resolved = (category == StatusCategory::Done).then(|| tx.now.clone());
-        let old = name_in(tx, "status", Some(current.status_id))?;
-        let new = name_in(tx, "status", Some(status_id))?;
-
-        tx.execute("UPDATE issue SET status_id = ?1, status_since = ?2, resolved_at = ?3 WHERE id = ?4", (status_id, &tx.now, resolved, id))?;
-        transition = Some(json!({
-            "key": current.key,
-            "from": old.as_ref().map(|(_, name)| name),
-            "to": new.as_ref().map(|(_, name)| name),
-            "fromCategory": old_category.as_str(),
-            "toCategory": category.as_str(),
-            "toId": status_id,
-        }));
-        let moved = format!("{} moved to {}: {}", current.key, new.as_ref().map(|(_, name)| name.as_str()).unwrap_or("?"), current.summary);
-        let news = News { topic: "status", excerpt: new.as_ref().map(|(_, name)| name.as_str()).unwrap_or("?") };
-
-        notify_watchers(tx, "status", id, &moved, &[], news)?;
-
-        // Whoever reported the issue hears where it went, even after they stopped watching it.
-        if let Some(reporter_id) = current.reporter_id {
-            let watching: bool =
-                tx.query_row("SELECT EXISTS (SELECT 1 FROM watcher WHERE issue_id = ?1 AND user_id = ?2)", (id, reporter_id), |row| row.get(0))?;
-
-            if !watching {
-                notify(tx, reporter_id, "status", id, &moved)?;
-                outbox::queue(tx, reporter_id, "watching", id, news)?;
-            }
-        }
-        record_change(tx, id, &FieldChange::reference("status", old, new))?;
+        transition = Some(change_status(tx, &current, status_id)?);
         changed.push("status");
     }
 
@@ -184,33 +146,7 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
     }
 
     if let Some(sprint_id) = patch.sprint_id.filter(|sprint_id| *sprint_id != current.sprint_id) {
-        if let Some(sprint_id) = sprint_id {
-            require_sprint(tx, sprint_id, project_id)?;
-        }
-
-        tx.execute("UPDATE issue SET sprint_id = ?1 WHERE id = ?2", (sprint_id, id))?;
-        record_change(tx, id, &FieldChange::reference("sprint", name_in(tx, "sprint", current.sprint_id)?, name_in(tx, "sprint", sprint_id)?))?;
-
-        // Subtasks travel with their parent, and their history says so.
-        let subtasks: Vec<(Id, Option<Id>)> = query_all(
-            tx,
-            "SELECT id, sprint_id FROM issue WHERE parent_id = ?1 AND type_id IN (SELECT id FROM issue_type WHERE level = 'subtask')",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-
-        for (subtask_id, subtask_sprint) in subtasks {
-            if subtask_sprint == sprint_id {
-                continue;
-            }
-
-            tx.execute("UPDATE issue SET sprint_id = ?1, updated_at = ?2 WHERE id = ?3", (sprint_id, &tx.now, subtask_id))?;
-            record_change(
-                tx,
-                subtask_id,
-                &FieldChange::reference("sprint", name_in(tx, "sprint", subtask_sprint)?, name_in(tx, "sprint", sprint_id)?),
-            )?;
-        }
+        move_sprint(tx, &current, sprint_id)?;
         changed.push("sprint");
     }
 
@@ -303,4 +239,80 @@ pub fn update_issue(tx: &Tx, id: Id, patch: &IssuePatch) -> ApiResult<Vec<&'stat
     }
 
     Ok(changed)
+}
+
+fn change_status(tx: &Tx, current: &super::current::Current, status_id: Id) -> ApiResult<serde_json::Value> {
+    let id = current.id;
+    let project_id = current.project_id;
+    let category = status_category(tx, status_id, project_id)?;
+    let old_category = status_category(tx, current.status_id, project_id)?;
+
+    if !can_transition(strict_workflow(tx, project_id)?, &load_transitions(tx, project_id)?, current.status_id, status_id) {
+        let from = name_in(tx, "status", Some(current.status_id))?.map(|(_, name)| name).unwrap_or_default();
+        let to = name_in(tx, "status", Some(status_id))?.map(|(_, name)| name).unwrap_or_default();
+
+        return Err(ApiError::conflict(format!("The workflow does not allow moving from \"{from}\" to \"{to}\"")));
+    }
+
+    let resolved = (category == StatusCategory::Done).then(|| tx.now.clone());
+    let old = name_in(tx, "status", Some(current.status_id))?;
+    let new = name_in(tx, "status", Some(status_id))?;
+
+    tx.execute("UPDATE issue SET status_id = ?1, status_since = ?2, resolved_at = ?3 WHERE id = ?4", (status_id, &tx.now, resolved, id))?;
+    let transition = json!({
+        "key": current.key,
+        "from": old.as_ref().map(|(_, name)| name),
+        "to": new.as_ref().map(|(_, name)| name),
+        "fromCategory": old_category.as_str(),
+        "toCategory": category.as_str(),
+        "toId": status_id,
+    });
+    let moved = format!("{} moved to {}: {}", current.key, new.as_ref().map(|(_, name)| name.as_str()).unwrap_or("?"), current.summary);
+    let news = News { topic: "status", excerpt: new.as_ref().map(|(_, name)| name.as_str()).unwrap_or("?") };
+
+    notify_watchers(tx, "status", id, &moved, &[], news)?;
+
+    // Whoever reported the issue hears where it went, even after they stopped watching it.
+    if let Some(reporter_id) = current.reporter_id {
+        let watching: bool =
+            tx.query_row("SELECT EXISTS (SELECT 1 FROM watcher WHERE issue_id = ?1 AND user_id = ?2)", (id, reporter_id), |row| row.get(0))?;
+
+        if !watching {
+            notify(tx, reporter_id, "status", id, &moved)?;
+            outbox::queue(tx, reporter_id, "watching", id, news)?;
+        }
+    }
+    record_change(tx, id, &FieldChange::reference("status", old, new))?;
+
+    Ok(transition)
+}
+
+fn move_sprint(tx: &Tx, current: &super::current::Current, sprint_id: Option<Id>) -> ApiResult<()> {
+    let id = current.id;
+    let project_id = current.project_id;
+    if let Some(sprint_id) = sprint_id {
+        require_sprint(tx, sprint_id, project_id)?;
+    }
+
+    tx.execute("UPDATE issue SET sprint_id = ?1 WHERE id = ?2", (sprint_id, id))?;
+    record_change(tx, id, &FieldChange::reference("sprint", name_in(tx, "sprint", current.sprint_id)?, name_in(tx, "sprint", sprint_id)?))?;
+
+    // Subtasks travel with their parent, and their history says so.
+    let subtasks: Vec<(Id, Option<Id>)> = query_all(
+        tx,
+        "SELECT id, sprint_id FROM issue WHERE parent_id = ?1 AND type_id IN (SELECT id FROM issue_type WHERE level = 'subtask')",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+
+    for (subtask_id, subtask_sprint) in subtasks {
+        if subtask_sprint == sprint_id {
+            continue;
+        }
+
+        tx.execute("UPDATE issue SET sprint_id = ?1, updated_at = ?2 WHERE id = ?3", (sprint_id, &tx.now, subtask_id))?;
+        record_change(tx, subtask_id, &FieldChange::reference("sprint", name_in(tx, "sprint", subtask_sprint)?, name_in(tx, "sprint", sprint_id)?))?;
+    }
+
+    Ok(())
 }

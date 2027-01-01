@@ -246,7 +246,7 @@ async fn an_exploration_is_listed_with_the_runs_but_is_never_the_latest_run_of_t
             let (issue_id, _) = issue_id_by_key(connection, hub_app::services::orgs::FIRST_ORG, key)?.expect("the issue");
             let row = row_by_id(&app, connection, issue_id)?;
 
-            module.issue_panel(&app, connection, &row, &viewer.user)
+            module.issue_presentation().issue_panel(&app, connection, &row, &viewer.user)
         })
         .expect("a panel")
     };

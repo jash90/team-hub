@@ -240,8 +240,8 @@ async function refusal(response: Response): Promise<string> {
  * it did not go anywhere. It never throws and never prints the token.
  */
 export async function postRun(run: FinishedRun, signal: AbortSignal, options: TeamHubOptions, deps: ReporterDeps): Promise<ReporterSummary> {
-  const row = (text: string): ReporterSummary => [{ label: SUMMARY_LABEL, text }];
   const token = options.token?.trim() || value(deps.env, 'TEAM_HUB_TOKEN');
+  const row = (text: string): ReporterSummary => [{ label: SUMMARY_LABEL, text: withoutToken(text, token ?? '') }];
   const base = (options.url?.trim() || value(deps.env, 'TEAM_HUB_URL'))?.replace(/\/+$/, '');
   const project = options.project?.trim() || value(deps.env, 'TEAM_HUB_PROJECT');
 
@@ -275,7 +275,7 @@ export async function postRun(run: FinishedRun, signal: AbortSignal, options: Te
     });
 
     if (!response.ok) {
-      return row(withoutToken(`not posted: ${await refusal(response)}`, token));
+      return row(`not posted: ${await refusal(response)}`);
     }
 
     const result = (await response.json()) as { url?: unknown; created?: unknown; linkedIssues?: unknown };
@@ -287,6 +287,6 @@ export async function postRun(run: FinishedRun, signal: AbortSignal, options: Te
   } catch (error) {
     const reason = error instanceof Error ? (error.cause instanceof Error ? `${error.message}: ${error.cause.message}` : error.message) : String(error);
 
-    return row(withoutToken(`not posted: ${reason}`, token));
+    return row(`not posted: ${reason}`);
   }
 }

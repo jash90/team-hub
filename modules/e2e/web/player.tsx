@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 
 import type { E2eSessionArtifact } from '@/bindings/E2eSessionArtifact.ts';
 import type { E2eSessionAttempt } from '@/bindings/E2eSessionAttempt.ts';
@@ -7,6 +7,7 @@ import { Icon } from '@/components/icon.tsx';
 import { t } from '@/i18n/index.ts';
 import { translateServer } from '@/i18n/server.ts';
 
+import { seekWhenReady } from './seek.ts';
 import { ExpandIcon, PauseIcon } from './icons.tsx';
 import { localRecording, originalOnComputer } from './recordings.ts';
 import { artifactUrl } from './shared.tsx';
@@ -60,6 +61,38 @@ export function recordingFor(step: E2eSessionStep, recordings: Recording[], curr
   const last = recordings.findLastIndex((recording) => began(recording));
 
   return last === -1 ? current : last;
+}
+
+/** Wait for the chosen recording to mount before seeking its video element. */
+export function useRecordingSeek(recordings: Recording[], playable: number) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [recordingIndex, changeIndex] = useState(Math.max(0, playable));
+  const [seconds, setSeconds] = useState(0);
+  const [pending, setPending] = useState<{ offset: number } | null>(null);
+
+  const setRecordingIndex = useCallback((index: number) => {
+    setPending(null);
+    changeIndex(index);
+  }, []);
+
+  const seek = useCallback((step: E2eSessionStep) => {
+    const index = recordingFor(step, recordings, recordingIndex);
+    const offset = recordings[index] ? offsetIn(step, recordings[index]) : null;
+
+    if (offset !== null) {
+      changeIndex(index);
+      setSeconds(offset);
+      setPending({ offset });
+    }
+  }, [recordings, recordingIndex]);
+
+  useLayoutEffect(() => {
+    if (pending && videoRef.current) {
+      return seekWhenReady(videoRef.current, pending.offset);
+    }
+  }, [pending]);
+
+  return { videoRef, recordingIndex, setRecordingIndex, seconds, setSeconds, seek };
 }
 
 /** The step a recording shows at `seconds`: the last one that had started by then. */

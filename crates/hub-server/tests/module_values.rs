@@ -52,6 +52,12 @@ impl Module for Notes {
         Ok(if old == new { Vec::new() } else { vec![ModuleChange { name: "status".into(), old, new }] })
     }
 
+    fn search_fields(&self) -> &dyn hub_app::module::SearchFields {
+        self
+    }
+}
+
+impl hub_app::module::SearchFields for Notes {
     /// One field for each project the viewer sees.
     fn query_fields_for(&self, connection: &Connection, viewer: &AuthUser) -> ApiResult<Vec<QueryFieldInfo>> {
         let (visible, params) = visible_projects(viewer, "id");

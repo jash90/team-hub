@@ -96,18 +96,6 @@ impl Module for TimelineModule {
         Some(routes::routes())
     }
 
-    fn query_fields(&self) -> Vec<QueryFieldInfo> {
-        vec![QueryFieldInfo::new("start", &["startDate"], "date", "start >= 2026-01-01")]
-    }
-
-    fn compile_field(&self, _connection: &Connection, clause: &Clause, scope: &QueryScope) -> Option<ApiResult<FieldSql>> {
-        field::is_start(&clause.field).then(|| field::start_condition(clause, scope.now))
-    }
-
-    fn issue_panel(&self, _app: &App, connection: &Connection, issue: &IssueRow, _viewer: &AuthUser) -> ApiResult<Option<Value>> {
-        issue_panel(connection, issue)
-    }
-
     fn tools(&self) -> Vec<ToolSpec> {
         vec![ToolSpec {
             name: "get_timeline",
@@ -128,5 +116,29 @@ impl Module for TimelineModule {
     /// The demo's dates are the same in every language.
     fn seed_demo(&self, app: &App, _language: DemoLanguage) -> ApiResult<()> {
         seed::seed_demo(app)
+    }
+
+    fn search_fields(&self) -> &dyn hub_app::module::SearchFields {
+        self
+    }
+
+    fn issue_presentation(&self) -> &dyn hub_app::module::IssuePresentation {
+        self
+    }
+}
+
+impl hub_app::module::SearchFields for TimelineModule {
+    fn query_fields(&self) -> Vec<QueryFieldInfo> {
+        vec![QueryFieldInfo::new("start", &["startDate"], "date", "start >= 2026-01-01")]
+    }
+
+    fn compile_field(&self, _connection: &Connection, clause: &Clause, scope: &QueryScope) -> Option<ApiResult<FieldSql>> {
+        field::is_start(&clause.field).then(|| field::start_condition(clause, scope.now))
+    }
+}
+
+impl hub_app::module::IssuePresentation for TimelineModule {
+    fn issue_panel(&self, _app: &App, connection: &Connection, issue: &IssueRow, _viewer: &AuthUser) -> ApiResult<Option<Value>> {
+        issue_panel(connection, issue)
     }
 }

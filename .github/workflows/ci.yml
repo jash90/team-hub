@@ -82,7 +82,7 @@ jobs:
         run: find ${{ matrix.types }} -name '*.ts' -delete
 
       - name: Tests
-        run: cargo test ${{ matrix.packages }} --all-features --locked --no-fail-fast
+        run: scripts/test-rust.sh ${{ matrix.packages }} --all-features --locked --no-fail-fast
 
       # The tests write the TypeScript types the interfaces are built with, new ones included. The
       # comparison is with HEAD, because `git add` takes a missing file out of the index.
@@ -107,6 +107,14 @@ jobs:
           cache-dependency-path: |
             web/package-lock.json
             apps/desktop/ui/package-lock.json
+            apps/desktop/sidecar/package-lock.json
+            integrations/e2e-reporter/package-lock.json
+            e2e/package-lock.json
+
+      - name: Check duplicate code and test isolation
+        run: |
+          node --test scripts/architecture.test.mjs scripts/test-rust.test.mjs
+          node scripts/architecture.mjs
 
       # What the release of the server would refuse, while the version is still easy to change.
       - name: The server's version is the same everywhere, and the scripts of its release work
@@ -137,6 +145,20 @@ jobs:
 
       - name: The interface's tests
         run: npm test --prefix web
+
+      - name: The E2E reporter and the suite that imports it
+        run: |
+          npm ci --prefix integrations/e2e-reporter
+          npm run typecheck --prefix integrations/e2e-reporter
+          npm test --prefix integrations/e2e-reporter
+          npm ci --prefix e2e
+          npm run typecheck --prefix e2e
+
+      - name: The desktop helper's types and tests
+        run: |
+          npm ci --prefix apps/desktop/sidecar
+          npm run check --prefix apps/desktop/sidecar
+          npm test --prefix apps/desktop/sidecar
 
       - name: The desktop interface's types
         run: |

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 
+import { suggestKey } from '@/suggest-key.ts';
 import { api } from '@/api.ts';
 import type { Project } from '@/bindings/Project.ts';
 import type { QuickHit } from '@/bindings/QuickHit.ts';
@@ -17,22 +18,6 @@ import { useRemote, useSession } from '@/session.tsx';
 
 import { BASE, openTasks, pagePath, useProjects } from './lib.ts';
 import { templateBody } from './templates.ts';
-
-function suggestKey(name: string): string {
-  const words = name
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .replace(/ł/gi, 'l')
-    .toUpperCase()
-    .split(/[^A-Z0-9]+/)
-    .filter(Boolean);
-
-  if (words.length === 0) {
-    return '';
-  }
-
-  return (words.length === 1 ? words[0].slice(0, 5) : words.map((word) => word[0]).join('')).replace(/^[0-9]+/, '').slice(0, 8);
-}
 
 function ProjectField({ value, onChange, disabled }: { value: string | null; onChange: (value: string | null) => void; disabled?: boolean }) {
   const { boot } = useSession();
@@ -179,7 +164,7 @@ export function NewSpaceDialog({ forProject, onClose }: { forProject?: { key: st
       <form id="wiki-new-space" className="form" onSubmit={submit}>
         {choices}
         <Field label={t('Name')}>
-          <input className="input" autoFocus required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value, key: keyTouched ? form.key : suggestKey(event.target.value) })} />
+          <input className="input" autoFocus required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value, key: keyTouched ? form.key : suggestKey(event.target.value, 'space') })} />
         </Field>
         <Field label={t('Key')} hint={t('Short and unique, e.g. DOCS. It appears in addresses and in links like [[DOCS:Page title]].')}>
           <input
