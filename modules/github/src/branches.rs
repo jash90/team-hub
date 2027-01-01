@@ -1,5 +1,5 @@
 //! The branches of a repository connected to a project, for other modules
-//! (`Module::repository_branches`): a test job picks the ref it runs from them. GitHub is asked
+//! (`Repositories::repository_branches`): a test job picks the ref it runs from them. GitHub is asked
 //! with the token of an installation of the GitHub App that reaches the repository.
 
 use hub_app::{ApiResult, App, RepositoryBranch, RepositoryBranches};

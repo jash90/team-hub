@@ -15,9 +15,7 @@ import { t } from '../../i18n/index.ts';
 import { Link } from '../../router.tsx';
 import { ISSUES_PACE, changesIssues, useRemote } from '../../session.tsx';
 import { CreateIssueDialog } from '../lazy.ts';
-
-/** The choice that keeps the issues without an epic; `null` keeps every issue. */
-export const NO_EPIC = '';
+import { NO_EPIC } from './model.ts';
 
 /** The drop zones of the panel are named `epic:<key>`, and `epic:` for "no epic". */
 export const EPIC_ZONE = 'epic:';

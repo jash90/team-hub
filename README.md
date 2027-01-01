@@ -870,8 +870,12 @@ back to.
 ## Development
 
 ```bash
-cargo test --workspace
+scripts/test-rust.sh --workspace
 ```
+
+The script forwards its arguments to `cargo test`. It keeps each run's temporary databases,
+uploads and repositories in a separate directory and removes it even when a test fails.
+The build cache stays in place. On systems without Bash, use `cargo test --workspace`.
 
 ```bash
 (cd web && npm run dev)

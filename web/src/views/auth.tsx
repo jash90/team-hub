@@ -762,23 +762,7 @@ export function JoinView({
     return (
       <AuthFrame title={t('Join an organization')} lead={t('Sign in to ask to join. An owner of the organization then accepts or declines your request.')}>
         {!registrationOpen && <p className="note">{t('This instance does not take new accounts. Without one, ask an owner of the organization for an invitation.')}</p>}
-        <AuthForm
-          run={run}
-          onSubmit={signIn}
-          button={
-            <Button variant="primary" type="submit" disabled={busy}>
-              {t('Sign in')}
-            </Button>
-          }
-        >
-          <Field label={t('E-mail')}>
-            <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="username" />
-          </Field>
-          <Field label={t('Password')}>
-            <input className="input" type="password" required value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="current-password" />
-          </Field>
-        </AuthForm>
-        <ForgotLink />
+        <SignInForm run={run} onSubmit={signIn} busy={busy} form={form} setForm={setForm} />
         {registrationOpen && (
           <p className="auth-switch muted">
             {t('No account yet?')}{' '}
@@ -820,5 +804,37 @@ export function JoinView({
       {unconfirmed && <ConfirmAddressNote email={signedIn.email} />}
       <a href="/">{t('Go to TeamHub')}</a>
     </AuthFrame>
+  );
+}
+
+type Credentials = { email: string; password: string };
+
+export function SignInForm({ run, onSubmit, busy, form, setForm }: {
+  run: typeof attempt;
+  onSubmit: () => Promise<void>;
+  busy: boolean;
+  form: Credentials;
+  setForm: (next: Credentials) => void;
+}) {
+  return (
+    <>
+      <AuthForm
+        run={run}
+        onSubmit={onSubmit}
+        button={
+          <Button variant="primary" type="submit" disabled={busy}>
+            {t('Sign in')}
+          </Button>
+        }
+      >
+        <Field label={t('E-mail')}>
+          <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="username" />
+        </Field>
+        <Field label={t('Password')}>
+          <input className="input" type="password" required value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="current-password" />
+        </Field>
+      </AuthForm>
+      <ForgotLink />
+    </>
   );
 }

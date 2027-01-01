@@ -1,5 +1,5 @@
 import { t } from '../../i18n/index.ts';
-import { toast } from './toast.tsx';
+import { toast } from './toast-store.ts';
 
 export async function copyText(text: string): Promise<void> {
   try {

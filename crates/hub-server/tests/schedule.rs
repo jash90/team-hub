@@ -61,6 +61,12 @@ impl Module for ProbeModule {
         }
     }
 
+    fn scheduled_tasks(&self) -> &dyn hub_app::module::ScheduledTasks {
+        self
+    }
+}
+
+impl hub_app::module::ScheduledTasks for ProbeModule {
     fn task_kinds(&self) -> Vec<TaskKind> {
         let options = vec![
             TaskOption { value: "fast".to_string(), label: "Fast".to_string() },

@@ -11,10 +11,9 @@
 use std::time::Duration;
 
 use base64::Engine;
-use hub_app::app::get_org_setting;
 use hub_app::outbound::{self, Outbound};
-use hub_app::secrets::get_org_secret;
 use hub_app::services::atlassian::{self, CloudAccess};
+pub use hub_app::services::atlassian::{ProductSettings as Settings, Reach};
 use hub_app::{ApiError, ApiResult, App};
 use hub_core::Id;
 use rusqlite::Connection;
@@ -60,61 +59,12 @@ pub const NOT_SET_UP: &str = "Connect the organization to Atlassian Cloud, or se
 /// old one was at work.
 const OTHER_SITE_NOW: &str = "The organization's Atlassian connection now reaches another site; start again";
 
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Settings {
-    pub base_url: String,
-    pub email: String,
-    pub token: Option<String>,
-}
-
-/// The Confluence connection of one organization: each brings its own site and token.
 pub fn load_settings(connection: &Connection, key: &[u8; 32], org_id: Id) -> ApiResult<Settings> {
-    Ok(Settings {
-        base_url: get_org_setting::<String>(connection, org_id, BASE_URL_SETTING)?.unwrap_or_default(),
-        email: get_org_setting::<String>(connection, org_id, EMAIL_SETTING)?.unwrap_or_default(),
-        token: get_org_secret(connection, key, org_id, TOKEN_SECRET)?,
-    })
-}
-
-impl Settings {
-    /// An address and a personal access token without an e-mail: Confluence Server or Data
-    /// Center, which keeps its own address and token whatever the organization's Atlassian
-    /// connection.
-    pub fn is_server(&self) -> bool {
-        !self.base_url.trim().is_empty() && self.email.trim().is_empty() && self.token.as_deref().is_some_and(|token| !token.is_empty())
-    }
-
-    fn has_token(&self) -> bool {
-        !self.base_url.trim().is_empty() && self.token.as_deref().is_some_and(|token| !token.is_empty())
-    }
-}
-
-/// How an organization's Confluence is reached (TEAM-56).
-#[derive(Debug, Clone, PartialEq)]
-pub enum Reach {
-    /// Confluence Server or Data Center: its address and a personal access token.
-    Server(Settings),
-    /// Confluence Cloud through the organization's Atlassian connection, whatever its state: one
-    /// that stopped working, or waits for an owner to pick a site, is an error, never the token.
-    Atlassian(atlassian::Linked),
-    /// Confluence Cloud with its address, an e-mail and an API token, as long as the organization
-    /// is not connected to Atlassian, or its connection was granted less of Confluence than the
-    /// app asks for now (`missing`: an owner connects again to grant it); or nothing set up yet.
-    Token { settings: Settings, missing: Vec<&'static str> },
+    Settings::load(connection, key, org_id, [BASE_URL_SETTING, EMAIL_SETTING, TOKEN_SECRET])
 }
 
 pub fn reach(connection: &Connection, key: &[u8; 32], org_id: Id) -> ApiResult<Reach> {
-    let settings = load_settings(connection, key, org_id)?;
-
-    if settings.is_server() {
-        return Ok(Reach::Server(settings));
-    }
-
-    Ok(match atlassian::linked(connection, org_id)? {
-        Some(linked) if linked.grants_confluence() => Reach::Atlassian(linked),
-        Some(linked) => Reach::Token { settings, missing: linked.missing("confluence") },
-        None => Reach::Token { settings, missing: Vec::new() },
-    })
+    load_settings(connection, key, org_id)?.reach("confluence", || atlassian::linked(connection, org_id))
 }
 
 /// What a connection granted less of Confluence than the app asks for now answers instead of

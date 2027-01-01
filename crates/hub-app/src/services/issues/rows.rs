@@ -68,7 +68,7 @@ pub fn decorate(app: &App, connection: &Connection, rows: &mut [IssueRow]) -> Ap
     }
 
     for module in app.enabled_modules() {
-        module.decorate_issues(connection, rows)?;
+        module.issue_presentation().decorate_issues(connection, rows)?;
     }
 
     crate::services::project_modules::drop_disabled(connection, rows)

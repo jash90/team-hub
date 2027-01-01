@@ -7,7 +7,7 @@ import { DeleteAccountDialog } from '../components/delete-account.tsx';
 import { Button, ErrorNote, Field, useBusy } from '../components/ui.tsx';
 import { currentLanguage, formatSize, t } from '../i18n/index.ts';
 import { lobbyScreen } from '../signup.ts';
-import { AuthForm, AuthFrame, ForgotLink } from './auth.tsx';
+import { AuthForm, AuthFrame, SignInForm } from './auth.tsx';
 import { CompanyDoors, OwnAccount, OwnInvitations } from './own-account.tsx';
 
 /** How often a page waiting on a request to join asks whether an owner has answered. */
@@ -284,23 +284,7 @@ export function ConfirmView({ signedIn, onSignedIn }: { signedIn: User | null; o
   if (!signedIn) {
     return (
       <AuthFrame title={t('Confirm your address')} lead={t('Sign in to confirm your address.')}>
-        <AuthForm
-          run={run}
-          onSubmit={signIn}
-          button={
-            <Button variant="primary" type="submit" disabled={busy}>
-              {t('Sign in')}
-            </Button>
-          }
-        >
-          <Field label={t('E-mail')}>
-            <input className="input" type="email" required value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} autoComplete="username" />
-          </Field>
-          <Field label={t('Password')}>
-            <input className="input" type="password" required value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} autoComplete="current-password" />
-          </Field>
-        </AuthForm>
-        <ForgotLink />
+        <SignInForm run={run} onSubmit={signIn} busy={busy} form={form} setForm={setForm} />
       </AuthFrame>
     );
   }

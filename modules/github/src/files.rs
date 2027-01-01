@@ -1,5 +1,5 @@
 //! Files team-hub wrote itself, committed on a new branch of a connected repository and opened as a
-//! pull request (`Module::open_files_pull_request`): the e2e tests made from an exploration
+//! pull request (`Repositories::open_files_pull_request`): the e2e tests made from an exploration
 //! (TEAM-30). Through GitHub's Git database, with nothing cloned: a tree on top of the parent's, a
 //! commit of it, a branch at that commit, and the pull request. In the person's name with the
 //! account they linked, else with the GitHub App's installation that reaches the repository; for a

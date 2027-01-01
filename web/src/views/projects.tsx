@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 
+import { suggestKey } from '../suggest-key.ts';
 import { api } from '../api.ts';
 import type { Project } from '../bindings/Project.ts';
 import type { ProjectTemplateSummary } from '../bindings/ProjectTemplateSummary.ts';
@@ -10,22 +11,6 @@ import { useModules } from '../modules.ts';
 import { Link, navigate, setParam, useSearchParams } from '../router.tsx';
 import { useRemote, useSession } from '../session.tsx';
 import { newProjectBody, newProjectPath } from './new-project.ts';
-
-function suggestKey(name: string): string {
-  const words = name
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .replace(/ł/gi, 'l')
-    .toUpperCase()
-    .split(/[^A-Z0-9]+/)
-    .filter(Boolean);
-
-  if (words.length === 0) {
-    return '';
-  }
-
-  return (words.length === 1 ? words[0].slice(0, 4) : words.map((word) => word[0]).join('')).replace(/^[0-9]+/, '').slice(0, 6);
-}
 
 export function ProjectsView() {
   const { boot, userById } = useSession();
@@ -214,7 +199,7 @@ function NewProjectDialog({ onClose }: { onClose: () => void }) {
       <form id="new-project" className="form" onSubmit={submit}>
         {sources.length > 0 && choices}
         <Field label={t('Name')}>
-          <input className="input" autoFocus required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value, key: keyTouched ? form.key : suggestKey(event.target.value) })} />
+          <input className="input" autoFocus required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value, key: keyTouched ? form.key : suggestKey(event.target.value, 'project') })} />
         </Field>
         <Field label={t('Key')} hint={t('The prefix of issue keys, e.g. WEB-12. It cannot be changed later.')}>
           <input

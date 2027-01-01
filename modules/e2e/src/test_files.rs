@@ -125,29 +125,6 @@ fn checked_mime(raw: Option<&str>) -> String {
     }
 }
 
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-
-    while index < bytes.len() {
-        let escaped = (bytes[index] == b'%').then(|| text.get(index + 1..index + 3).and_then(|hex| u8::from_str_radix(hex, 16).ok())).flatten();
-
-        match escaped {
-            Some(byte) => {
-                decoded.push(byte);
-                index += 3;
-            }
-            None => {
-                decoded.push(bytes[index]);
-                index += 1;
-            }
-        }
-    }
-
-    String::from_utf8_lossy(&decoded).into_owned()
-}
-
 // ---------- the rows ----------
 
 const FILE_COLUMNS: &str = "f.id, f.name, f.mime, f.size, f.sha256, u.name, f.created_at,
@@ -319,7 +296,7 @@ async fn receive(body: Body, file: &FilePath, caps: &[limits::Cap]) -> ApiResult
 /// as they arrive.
 async fn upload(State(app): State<App>, user: AuthUser, Path(key): Path<String>, headers: HeaderMap, body: Body) -> ApiResult<(StatusCode, Json<E2eTestFile>)> {
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).map(str::to_string);
-    let name = checked_name(&percent_decode(&header("x-filename").unwrap_or_default()))?;
+    let name = checked_name(&hub_core::text::percent_decode(&header("x-filename").unwrap_or_default()))?;
     let mime = checked_mime(header(CONTENT_TYPE.as_str()).as_deref());
     let declared = headers.get(CONTENT_LENGTH).and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<u64>().ok());
 

@@ -645,6 +645,86 @@ pub struct Linked {
     pub scopes: String,
 }
 
+/// Product-specific settings stay in each integration's namespace.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProductSettings {
+    pub base_url: String,
+    pub email: String,
+    pub token: Option<String>,
+}
+
+impl ProductSettings {
+    pub fn load(connection: &Connection, key: &[u8; 32], org_id: Id, [url, email, token]: [&str; 3]) -> ApiResult<Self> {
+        Ok(Self {
+            base_url: crate::app::get_org_setting::<String>(connection, org_id, url)?.unwrap_or_default(),
+            email: crate::app::get_org_setting::<String>(connection, org_id, email)?.unwrap_or_default(),
+            token: get_org_secret(connection, key, org_id, token)?,
+        })
+    }
+
+    pub fn has_token(&self) -> bool {
+        !self.base_url.trim().is_empty() && self.token.as_deref().is_some_and(|token| !token.is_empty())
+    }
+
+    pub fn is_server(&self) -> bool {
+        self.email.trim().is_empty() && self.has_token()
+    }
+
+    /// A local server never depends on the organization's cloud connection.
+    /// A broken cloud link with sufficient grants must still report its own error.
+    pub fn reach(self, product: &str, link: impl FnOnce() -> ApiResult<Option<Linked>>) -> ApiResult<Reach> {
+        if self.is_server() {
+            return Ok(Reach::Server(self));
+        }
+        let missing = match link()? {
+            Some(linked) => {
+                let missing = linked.missing(product);
+                if missing.is_empty() {
+                    return Ok(Reach::Atlassian(linked));
+                }
+                missing
+            }
+            None => Vec::new(),
+        };
+        Ok(Reach::Token { settings: self, missing })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reach {
+    Server(ProductSettings),
+    Atlassian(Linked),
+    Token { settings: ProductSettings, missing: Vec<&'static str> },
+}
+
+impl Reach {
+    /// The address of the site people open, for links; empty when none is known.
+    pub fn site(&self) -> String {
+        match self {
+            Reach::Server(settings) | Reach::Token { settings, .. } => settings.base_url.trim().trim_end_matches('/').to_string(),
+            Reach::Atlassian(linked) => linked.site_url.clone().unwrap_or_default(),
+        }
+    }
+}
+
+#[test]
+fn product_connections_keep_server_cloud_and_missing_grants_distinct() {
+    for product in ["jira", "confluence"] {
+        let local = ProductSettings { base_url: "https://local/".into(), email: String::new(), token: Some("test".into()) };
+        assert_eq!(local.reach(product, || panic!("local connection")).unwrap().site(), "https://local");
+        let reach = |scopes: Option<&str>| {
+            ProductSettings::default()
+                .reach(product, || {
+                    Ok(scopes.map(|value| Linked { scopes: value.into(), state: AtlassianState::Broken, site_url: None, cloud_id: None }))
+                })
+                .unwrap()
+        };
+        assert!(matches!(reach(None), Reach::Token { missing, .. } if missing.is_empty()));
+        assert!(matches!(reach(Some("other")), Reach::Token { missing, .. } if !missing.is_empty()));
+        assert!(matches!(reach(Some("")), Reach::Atlassian(_)));
+    }
+}
+
 impl Linked {
     /// The scopes of `product` (`jira`, `confluence`) the app asks for now that the connection was
     /// not granted, in the order the app asks for them. One made before a scope was added lacks it

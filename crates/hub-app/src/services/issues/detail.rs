@@ -53,7 +53,7 @@ pub fn issue_detail(app: &App, user: &AuthUser, key: &str) -> ApiResult<Issue> {
                                 let off = crate::services::project_modules::disabled_modules(connection, row.project_id)?;
 
                                 for module in app.enabled_modules().filter(|module| !off.iter().any(|id| id == module.meta().id)) {
-                                    if let Some(panel) = module.issue_panel(app, connection, &row, user)? {
+                                    if let Some(panel) = module.issue_presentation().issue_panel(app, connection, &row, user)? {
                                         panels.insert(module.meta().id.to_string(), panel);
                                     }
                                 }

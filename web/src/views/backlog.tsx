@@ -12,10 +12,12 @@ import { Button, ConfirmDialog, Empty, ErrorNote, Menu, Skeleton, SkeletonGroup,
 import { epicTypesKey, loadEpics } from '../epics.ts';
 import { countOf, formatDate, t } from '../i18n/index.ts';
 import { ISSUES_PACE, changesIssues, useProject, useRemote, useStored } from '../session.tsx';
-import { EPIC_ZONE, EpicsPanel, NO_EPIC } from './backlog/epics-panel.tsx';
-import { ReadinessBar, RefineKeys, RefineTable, gapsOf, type Gap } from './backlog/refine-table.tsx';
+import { EPIC_ZONE, EpicsPanel } from './backlog/epics-panel.tsx';
+import { backlogRows, planMove, NO_EPIC, type Gap } from './backlog/model.ts';
+import type { IssueFilter } from './issue-filter.ts';
+import { ReadinessBar, RefineKeys, RefineTable } from './backlog/refine-table.tsx';
 import { SprintDialog } from './backlog/sprint-dialog.tsx';
-import { CompleteSprintDialog, FilterBar, epicOf, matchesFilter, type IssueFilter } from './board.tsx';
+import { CompleteSprintDialog, FilterBar } from './board.tsx';
 import { BulkDialog } from './search/dialogs.tsx';
 
 
@@ -182,37 +184,9 @@ export function BacklogView() {
       return;
     }
 
-    // A kanban board has no sprints to plan: what is moved there keeps the one it may have.
-    const sprintId = current.board ? moved.sprintId : spot.zone === 'backlog' ? null : Number(spot.zone);
-    const wasOnBoard = current.board?.some((issue) => issue.key === key);
-    const onBoard = current.board ? spot.zone === 'board' : undefined;
-    const place = (issues: IssueRow[], here: boolean) => {
-      const without = issues.filter((issue) => issue.key !== key);
-
-      if (!here) {
-        return without;
-      }
-
-      const index = spot.beforeKey ? without.findIndex((issue) => issue.key === spot.beforeKey) : -1;
-      const at = index === -1 ? without.length : index;
-
-      return [...without.slice(0, at), { ...moved, sprintId }, ...without.slice(at)];
-    };
-
-    backlog.set({
-      sprints: current.sprints.map((entry) => ({ ...entry, issues: place(entry.issues, entry.sprint.id === sprintId) })),
-      board: current.board && place(current.board, onBoard === true),
-      backlog: place(current.backlog, spot.zone === 'backlog'),
-    });
-
-    await attempt(() =>
-      api.post(`/api/issues/${key}/move`, {
-        sprintId: sprintId === moved.sprintId ? undefined : sprintId,
-        onBoard: onBoard === wasOnBoard ? undefined : onBoard,
-        afterKey: spot.afterKey,
-        beforeKey: spot.beforeKey,
-      }),
-    );
+    const { next, request } = planMove(current, moved, spot);
+    backlog.set(next);
+    await attempt(() => api.post(`/api/issues/${key}/move`, request));
     await backlog.reload();
   }
 
@@ -250,9 +224,7 @@ export function BacklogView() {
   const activeExists = data.sprints.some((entry) => entry.sprint.state === 'active');
 
   // What the filter bar and the chosen epic leave; the rows, the section boxes and "Select all" go by it.
-  const inEpic = (issue: IssueRow) => !panelOn || epicChoice === null || (epicOf(issue, all)[0] ?? NO_EPIC) === epicChoice;
-  const lacks = (issue: IssueRow) => !table || gap === null || gapsOf(project, issue, hasEpics).includes(gap);
-  const shows = (issue: IssueRow) => matchesFilter(issue, filter) && inEpic(issue) && lacks(issue);
+  const { scope, shows } = backlogRows(project, all, filter, panelOn ? epicChoice : null, table ? gap : null, hasEpics);
   const visibleKeys = (issues: IssueRow[]) => issues.filter(shows).map((issue) => issue.key);
   const addInto = panelOn && epicChoice ? epicChoice : undefined;
   const toggle = (key: string) => setSelected(chosen.includes(key) ? chosen.filter((other) => other !== key) : [...chosen, key]);
@@ -328,7 +300,7 @@ export function BacklogView() {
       </header>
 
       <FilterBar issues={all} filter={filter} onChange={setFilter} />
-      {table && <ReadinessBar project={project} issues={all.filter((issue) => matchesFilter(issue, filter) && inEpic(issue))} hasEpics={hasEpics} gap={gap} onGap={setGap} />}
+      {table && <ReadinessBar project={project} issues={scope} hasEpics={hasEpics} gap={gap} onGap={setGap} />}
 
       {chosen.length > 0 && (
         <div className="selection-bar" role="region" aria-label={t('Selected issues')}>

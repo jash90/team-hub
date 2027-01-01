@@ -1,12 +1,26 @@
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 
 import { t } from '../../i18n/index.ts';
+import { useBusy } from './attempt.ts';
 import { Button } from './button.tsx';
 import { Dialog } from './dialog.tsx';
-import { useBusy } from './toast.tsx';
 
 export function ConfirmDialog({ title, body, confirm, danger, onConfirm, onClose }: { title: string; body: ReactNode; confirm: string; danger?: boolean; onConfirm: () => void | Promise<void>; onClose: () => void }) {
   const [busy, run] = useBusy();
+  const pending = useRef(false);
+
+  async function submit() {
+    if (pending.current) return;
+    pending.current = true;
+    try {
+      await run(async () => {
+        await onConfirm();
+        onClose();
+      });
+    } finally {
+      pending.current = false;
+    }
+  }
 
   return (
     <Dialog
@@ -15,16 +29,7 @@ export function ConfirmDialog({ title, body, confirm, danger, onConfirm, onClose
       footer={
         <>
           <Button onClick={onClose}>{t('Cancel')}</Button>
-          <Button
-            variant={danger ? 'danger' : 'primary'}
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                await onConfirm();
-                onClose();
-              })
-            }
-          >
+          <Button variant={danger ? 'danger' : 'primary'} disabled={busy} onClick={submit}>
             {confirm}
           </Button>
         </>

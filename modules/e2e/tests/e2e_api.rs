@@ -360,7 +360,7 @@ async fn issues_show_their_tests_on_the_panel_the_card_and_in_queries() {
             let (issue_id, _) = issue_id_by_key(connection, hub_app::services::orgs::FIRST_ORG, key)?.expect("the issue");
             let row = hub_app::services::issues::row_by_id(&app, connection, issue_id)?;
 
-            Ok((module.issue_panel(&app, connection, &row, &ci.user)?, row))
+            Ok((module.issue_presentation().issue_panel(&app, connection, &row, &ci.user)?, row))
         })
         .expect("a panel")
     };
@@ -422,7 +422,7 @@ async fn issues_show_their_tests_on_the_panel_the_card_and_in_queries() {
     assert!(bad.error.unwrap().message.contains("not one of: passing, failing, flaky, skipped, none"));
     let bad = hub_app::services::search::search(&app, &ci.user, "tests > failing", 10, 0).unwrap();
     assert!(bad.error.unwrap().message.contains("operator"));
-    assert_eq!(module.query_fields()[0].name, "tests");
+    assert_eq!(module.search_fields().query_fields()[0].name, "tests");
 
     // "My issues with failing tests": the administrator is assigned every issue, the CI user none.
     let mine = app.read(|connection| module.dashboard(connection, &admin.user)).unwrap().expect("a section");

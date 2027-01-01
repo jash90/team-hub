@@ -1,5 +1,28 @@
 //! Text helpers shared by search, keys and time tracking.
 
+/// Decode an X-Filename header. A plus is literal and malformed escapes survive.
+pub fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+
+    while index < bytes.len() {
+        let escaped = (bytes[index] == b'%').then(|| text.get(index + 1..index + 3).and_then(|digits| u8::from_str_radix(digits, 16).ok())).flatten();
+
+        decoded.push(escaped.unwrap_or(bytes[index]));
+        index += if escaped.is_some() { 3 } else { 1 };
+    }
+
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+#[test]
+fn filename_escapes_are_not_form_encoding() {
+    for (raw, expected) in [("", ""), ("a+b%20%C5%82", "a+b ł"), ("ę%2", "ę%2"), ("%zz%", "%zz%"), ("%FF", "�"), ("%2520", "%20")] {
+        assert_eq!(percent_decode(raw), expected);
+    }
+}
+
 /// Lower-cased text without diacritics, for search indexes and comparisons.
 pub fn fold(text: &str) -> String {
     let mut folded = String::with_capacity(text.len());

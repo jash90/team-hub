@@ -1,37 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 
-import { ApiError, SSO_REQUIRED, errorMessage } from '../../api.ts';
 import { t } from '../../i18n/index.ts';
 import { Icon } from '../icon.tsx';
 import { noticeLift, whileMoving } from './place.ts';
+import { runAction, snapshot, standing as showStanding, subscribe, type Toast, type ToastAction } from './toast-store.ts';
 
-/** A way back from what the toast reports, e.g. "Undo". */
-type ToastAction = { label: string; run: () => void };
-/** One with `onClose` stays until it is closed; the others go by themselves. */
-type Toast = { id: number; text: string; kind: 'info' | 'error'; action?: ToastAction; onClose?: () => void };
-
-let toasts: Toast[] = [];
-let nextToast = 1;
-const toastListeners = new Set<() => void>();
-
-function publishToasts(next: Toast[]): void {
-  toasts = next;
-
-  for (const listener of toastListeners) {
-    listener();
-  }
-}
-
-function dismiss(id: number): void {
-  publishToasts(toasts.filter((item) => item.id !== id));
-}
-
-export function toast(text: string, kind: Toast['kind'] = 'info', action?: ToastAction): void {
-  const id = nextToast++;
-  publishToasts([...toasts, { id, text, kind, action }]);
-  // A toast with something to click stays long enough to reach it.
-  window.setTimeout(() => dismiss(id), kind === 'error' || action ? 7000 : 3500);
-}
+export { toast } from './toast-store.ts';
 
 /**
  * A notification that stays while this is mounted: something the person should know of, without
@@ -43,16 +17,10 @@ export function StandingToast({ text, action, onClose }: { text: string; action?
   latest.current = { action, onClose };
   const label = action?.label;
 
-  useEffect(() => {
-    const id = nextToast++;
-
-    publishToasts([
-      ...toasts,
-      { id, text, kind: 'info', action: label === undefined ? undefined : { label, run: () => latest.current.action?.run() }, onClose: () => latest.current.onClose() },
-    ]);
-
-    return () => dismiss(id);
-  }, [text, label]);
+  useEffect(
+    () => showStanding(text, label === undefined ? undefined : { label, run: () => latest.current.action?.run() }, () => latest.current.onClose()),
+    [text, label],
+  );
 
   return null;
 }
@@ -62,15 +30,7 @@ const BUTTONS = '.selection-bar, .dialog-body .button-primary, .dialog-foot';
 
 export function Toaster() {
   const box = useRef<HTMLDivElement>(null);
-  const items = useSyncExternalStore(
-    (listener) => {
-      toastListeners.add(listener);
-
-      return () => toastListeners.delete(listener);
-    },
-    () => toasts,
-  );
-
+  const items = useSyncExternalStore(subscribe, snapshot);
   const standing = items.filter((item) => item.onClose);
   const shown = items.length > 0;
 
@@ -120,18 +80,7 @@ function ToastBox({ item }: { item: Toast }) {
       <Icon name={item.kind === 'error' ? 'alert' : item.onClose ? 'info' : 'check'} />
       <span>{item.text}</span>
       {item.action && (
-        <button
-          type="button"
-          className="toast-action"
-          onClick={() => {
-            // A standing one goes when whoever shows it has done what was asked.
-            if (!item.onClose) {
-              dismiss(item.id);
-            }
-
-            item.action?.run();
-          }}
-        >
+        <button type="button" className="toast-action" onClick={() => runAction(item)}>
           {item.action.label}
         </button>
       )}
@@ -142,40 +91,4 @@ function ToastBox({ item }: { item: Toast }) {
       )}
     </div>
   );
-}
-
-/** Runs something that talks to the server; a failure becomes a toast, or goes to `failed`, instead of an unhandled rejection. */
-export async function attempt<T>(work: () => Promise<T>, done?: string, failed: (message: string) => void = (message) => toast(message, 'error')): Promise<T | undefined> {
-  try {
-    const result = await work();
-
-    if (done) {
-      toast(done);
-    }
-
-    return result;
-  } catch (error) {
-    // The page that leads to the company's says it.
-    if (!(error instanceof ApiError && error.code === SSO_REQUIRED)) {
-      failed(errorMessage(error));
-    }
-
-    return undefined;
-  }
-}
-
-/** `[busy, run]`: `run` wraps `attempt` and tells whether it is still going. */
-export function useBusy(): [boolean, typeof attempt] {
-  const [busy, setBusy] = useState(false);
-  const run = useCallback(async <T,>(work: () => Promise<T>, done?: string, failed?: (message: string) => void) => {
-    setBusy(true);
-
-    try {
-      return await attempt(work, done, failed);
-    } finally {
-      setBusy(false);
-    }
-  }, []);
-
-  return [busy, run];
 }

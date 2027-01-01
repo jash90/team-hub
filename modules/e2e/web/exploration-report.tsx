@@ -46,7 +46,7 @@ import {
 } from './exploration.ts';
 import { librarySources, stepsToSave } from './library.ts';
 import { SaveToLibraryDialog } from './library.tsx';
-import { Player, offsetIn, recordingFor, recordingsOf, stepAt, type Recording } from './player.tsx';
+import { Player, offsetIn, useRecordingSeek, recordingsOf, stepAt, type Recording } from './player.tsx';
 import { localRecording, partsToWatch } from './recordings.ts';
 import { ScenariosPanel } from './scenarios.tsx';
 import { BASE, RunStatusTag, Stat, artifactUrl, duration, isOurs, runPath } from './shared.tsx';
@@ -330,10 +330,8 @@ export function ExplorationReportView({
   const [forLibrary, setForLibrary] = useState<ReadonlySet<string>>(() => new Set());
   // The steps the save dialog was opened with: they stay as they were while it is open.
   const [saving, setSaving] = useState<ExploreStep[] | null>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
   const playable = recordings.findIndex((recording) => recording.url !== null);
-  const [recordingIndex, setRecordingIndex] = useState(Math.max(0, playable));
-  const [seconds, setSeconds] = useState(0);
+  const { videoRef, recordingIndex, setRecordingIndex, seconds, setSeconds, seek } = useRecordingSeek(recordings, playable);
   const recording = playable === -1 ? null : (recordings[recordingIndex] ?? null);
   const current: E2eSessionStep | null = recording && recording.url !== null ? stepAt(playerSteps, recording, seconds) : null;
   const issues = report.findings.filter((finding) => finding.kind === 'issue').length;
@@ -355,43 +353,7 @@ export function ExplorationReportView({
   // The recordings arrive after the report: the first that can play is shown once they do.
   useEffect(() => {
     setRecordingIndex(Math.max(0, playable));
-  }, [playable]);
-
-  /** Shows a step in the recording: the one it is best watched in, at its moment. */
-  const seek = useCallback(
-    (step: E2eSessionStep) => {
-      const wanted = recordingFor(step, recordings, recordingIndex);
-      const offset = recordings[wanted] ? offsetIn(step, recordings[wanted]) : null;
-
-      if (offset === null) {
-        return;
-      }
-
-      setRecordingIndex(wanted);
-      setSeconds(offset);
-      // Another recording loads first; the seek waits for its metadata.
-      requestAnimationFrame(() => {
-        const video = videoRef.current;
-
-        if (!video) {
-          return;
-        }
-
-        video.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-
-        const go = () => {
-          video.currentTime = offset;
-        };
-
-        if (video.readyState >= 1) {
-          go();
-        } else {
-          video.addEventListener('loadedmetadata', go, { once: true });
-        }
-      });
-    },
-    [recordings, recordingIndex],
-  );
+  }, [playable, setRecordingIndex]);
 
   /** A step can be found in the recording when one can play and the step says when it started. */
   const seekerOf = (step: ExploreStep): (() => void) | null => {

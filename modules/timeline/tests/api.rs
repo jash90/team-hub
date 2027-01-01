@@ -342,7 +342,7 @@ async fn the_query_language_finds_issues_by_their_start() {
     let refused = hub_app::services::search::search(&app, &admin.user, "start > someday", 10, 0).expect("an answer").error.expect("an error");
     assert_eq!(refused.message, "\"start\" needs a date such as 2026-11-30, -7d or startOfWeek()");
 
-    let fields = TimelineModule.query_fields();
+    let fields = TimelineModule.search_fields().query_fields();
     assert_eq!((fields.len(), fields[0].name.as_str(), fields[0].kind.as_str()), (1, "start", "date"));
 }
 

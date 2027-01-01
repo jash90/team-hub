@@ -478,6 +478,12 @@ impl Module for Fragile {
         ModuleMeta { id: "fragile", name: "Fragile", description: "", version: "0", depends_on: &[], default_enabled: true }
     }
 
+    fn search_fields(&self) -> &dyn hub_app::module::SearchFields {
+        self
+    }
+}
+
+impl hub_app::module::SearchFields for Fragile {
     fn compile_field(&self, connection: &Connection, clause: &Clause, _scope: &QueryScope) -> Option<ApiResult<FieldSql>> {
         assert!(clause.field == "brittle" && connection.is_autocommit(), "the field {} panics", clause.field);
 

@@ -68,6 +68,12 @@ impl Module for WikiModule {
         }
     }
 
+    fn issue_presentation(&self) -> &dyn hub_app::module::IssuePresentation {
+        self
+    }
+}
+
+impl hub_app::module::IssuePresentation for WikiModule {
     fn issue_panel(&self, _app: &App, _connection: &Connection, issue: &IssueRow, _viewer: &AuthUser) -> ApiResult<Option<Value>> {
         Ok(Some(json!({ "pagesAbout": issue.key })))
     }

@@ -22,7 +22,7 @@ import { FlowParts } from './flow.tsx';
 import { flowsOf } from './flows.ts';
 import { splitTitle } from './grouping.ts';
 import { BackIcon, CameraIcon, VideoIcon } from './icons.tsx';
-import { Player, clock, offsetIn, recordingFor, recordingsOf, stepAt } from './player.tsx';
+import { Player, clock, offsetIn, useRecordingSeek, recordingsOf, stepAt } from './player.tsx';
 import { localRecording, nextPlayable } from './recordings.ts';
 import { FlowStrip, useSetups, type SetupPart, type Stage } from './session-flow.tsx';
 import { BASE, IssueChips, Origin, StatusMark, artifactUrl, duration, jobPath, runPath, sessionPath } from './shared.tsx';
@@ -580,11 +580,9 @@ function AttemptPanel({ attempt, active, before, test }: { attempt: E2eSessionAt
   const parts = useMemo(() => [...setupParts, ...recordings], [setupParts, recordings]);
   const [partIndex, setPartIndex] = useState(() => nextPlayable(parts, -1) ?? 0);
   const shots = useMemo(() => shotsOf(attempt), [attempt]);
-  const videoRef = useRef<HTMLVideoElement>(null);
   const list = useRef<HTMLOListElement>(null);
   const playable = recordings.findIndex((recording) => recording.url !== null);
-  const [recordingIndex, setRecordingIndex] = useState(Math.max(0, playable));
-  const [seconds, setSeconds] = useState(0);
+  const { videoRef, recordingIndex, setRecordingIndex, seconds, setSeconds, seek } = useRecordingSeek(recordings, playable);
   // The step picked by hand: what is highlighted when there is no recording to follow.
   const [picked, setPicked] = useState<number | null>(null);
   const [shotRef, setShotRef] = useState<string | null>(null);
@@ -640,37 +638,9 @@ function AttemptPanel({ attempt, active, before, test }: { attempt: E2eSessionAt
         return;
       }
 
-      const wanted = recordingFor(step, recordings, recordingIndex);
-      const offset = recordings[wanted] ? offsetIn(step, recordings[wanted]) : null;
-
-      if (offset === null) {
-        return;
-      }
-
-      setRecordingIndex(wanted);
-      setSeconds(offset);
-      // Another recording loads first; the seek waits for its metadata.
-      requestAnimationFrame(() => {
-        const video = videoRef.current;
-
-        if (!video) {
-          return;
-        }
-
-        video.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-
-        const go = () => {
-          video.currentTime = offset;
-        };
-
-        if (video.readyState >= 1) {
-          go();
-        } else {
-          video.addEventListener('loadedmetadata', go, { once: true });
-        }
-      });
+      seek(step);
     },
-    [shots, playable, recordings, recordingIndex],
+    [shots, playable, seek],
   );
 
   // The step being shown stays in view in the list, without moving the page.

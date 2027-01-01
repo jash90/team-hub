@@ -876,13 +876,30 @@ mod tests {
     }
 
     async fn gone_within(pid: u32, limit: Duration) -> bool {
-        let until = Instant::now() + limit;
+        wait_for_exit(|| running(pid), limit).await
+    }
 
-        while running(pid) && Instant::now() < until {
+    async fn wait_for_exit(mut alive: impl FnMut() -> bool, limit: Duration) -> bool {
+        let until = Instant::now() + limit;
+        // A transient /proc read failure can look like an exit. If the confirmation
+        // still sees the process, keep waiting within the original deadline.
+        loop {
+            if !alive() && !alive() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
 
-        !running(pid)
+    #[tokio::test]
+    async fn an_inconclusive_exit_check_retries_without_ignoring_the_deadline() {
+        let mut observations = [false, true, true, false, false].into_iter();
+        assert!(wait_for_exit(|| observations.next().unwrap(), Duration::from_secs(2)).await);
+        assert!(observations.next().is_none());
+        assert!(!wait_for_exit(|| true, Duration::ZERO).await);
     }
 
     struct Started {

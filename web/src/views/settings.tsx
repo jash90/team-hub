@@ -9,7 +9,8 @@ import type { Runner } from '../bindings/Runner.ts';
 import { DeleteAccountCard } from '../components/delete-account.tsx';
 import { LegalLinks } from '../components/legal.tsx';
 import { ServerVersion } from '../components/server-version.tsx';
-import { AskButton, Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
+import { SecretDialog } from '../components/secret-dialog.tsx';
+import { AskButton, Button, Field, Picker, SettingsCard, Tabs, Tag, attempt, toast, useBusy } from '../components/ui.tsx';
 import { changeSession } from '../drafts.ts';
 import { currentLanguage, formatDate, setLanguage, t, timeAgo } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
@@ -442,25 +443,7 @@ function Tokens() {
         </Button>
       </form>
       {fresh && (
-        <Dialog
-          title={t('Your new token')}
-          onClose={() => setFresh(null)}
-          footer={
-            <>
-              <Button icon="copy" onClick={() => void copyText(fresh)}>
-                {t('Copy')}
-              </Button>
-              <Button variant="primary" onClick={() => setFresh(null)}>
-                {t('Done')}
-              </Button>
-            </>
-          }
-        >
-          <div className="form">
-            <p>{t('Copy it now. It is shown only this once; afterwards only its last characters are visible.')}</p>
-            <code className="code-block">{fresh}</code>
-          </div>
-        </Dialog>
+        <SecretDialog title={t('Your new token')} value={fresh} onClose={() => setFresh(null)} />
       )}
     </SettingsCard>
   );

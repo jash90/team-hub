@@ -55,6 +55,17 @@ interface fetches the screens of those only, so one built `web/dist` serves any 
   (`depends_on: &["wiki"]`): the boundary test reads it from the source, so that it can check
   a module the build leaves out.
 
+## Optional capabilities
+
+When migrating a module, move its optional methods from the Module implementation
+to the corresponding trait and return self from the matching Module accessor.
+The pairs are AiModels / ai_models, Repositories / repositories, SearchFields /
+search_fields, IssuePresentation / issue_presentation and ScheduledTasks /
+scheduled_tasks. The default accessor returns an empty implementation. Implementing
+the trait alone does not register it. The host still decides which modules are
+available in each organization or instance. See crates/hub-app/tests/capabilities.rs
+for the difference between an unsupported operation, an empty result and an error.
+
 ## What the host gives a module
 
 | Need | Use |
@@ -335,6 +346,10 @@ every page waits for: keep a heavy part that only one page needs behind `lazyVie
   both themes and both languages.
 
 ## Boundaries
+
+Shared web controls in web/src/components/ui receive view and session state through
+props. The build checks their direct imports. CI also checks for copied blocks of
+15 significant lines across production files with node scripts/architecture.mjs.
 
 The rules about who may depend on whom are checked, not just written down:
 

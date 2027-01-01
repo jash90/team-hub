@@ -104,20 +104,6 @@ impl Module for FieldsModule {
         values::write(tx, project_id, issue_id, value)
     }
 
-    fn query_fields_for(&self, connection: &Connection, viewer: &AuthUser) -> ApiResult<Vec<QueryFieldInfo>> {
-        query::offered(connection, viewer)
-    }
-
-    fn compile_field(&self, connection: &Connection, clause: &Clause, scope: &QueryScope) -> Option<ApiResult<FieldSql>> {
-        query::key_of(&clause.field).map(|key| query::condition(connection, clause, &key, scope))
-    }
-
-    fn issue_panel(&self, _app: &App, connection: &Connection, issue: &IssueRow, _viewer: &AuthUser) -> ApiResult<Option<Value>> {
-        let fields = values::on_issue(connection, issue.project_id, issue.id)?;
-
-        Ok(if fields.is_empty() { None } else { Some(serde_json::to_value(fields)?) })
-    }
-
     fn tools(&self) -> Vec<ToolSpec> {
         vec![
             ToolSpec {
@@ -153,5 +139,31 @@ impl Module for FieldsModule {
             "set_fields" => Some(set_fields(app, user, arguments)),
             _ => None,
         }
+    }
+
+    fn search_fields(&self) -> &dyn hub_app::module::SearchFields {
+        self
+    }
+
+    fn issue_presentation(&self) -> &dyn hub_app::module::IssuePresentation {
+        self
+    }
+}
+
+impl hub_app::module::SearchFields for FieldsModule {
+    fn query_fields_for(&self, connection: &Connection, viewer: &AuthUser) -> ApiResult<Vec<QueryFieldInfo>> {
+        query::offered(connection, viewer)
+    }
+
+    fn compile_field(&self, connection: &Connection, clause: &Clause, scope: &QueryScope) -> Option<ApiResult<FieldSql>> {
+        query::key_of(&clause.field).map(|key| query::condition(connection, clause, &key, scope))
+    }
+}
+
+impl hub_app::module::IssuePresentation for FieldsModule {
+    fn issue_panel(&self, _app: &App, connection: &Connection, issue: &IssueRow, _viewer: &AuthUser) -> ApiResult<Option<Value>> {
+        let fields = values::on_issue(connection, issue.project_id, issue.id)?;
+
+        Ok(if fields.is_empty() { None } else { Some(serde_json::to_value(fields)?) })
     }
 }

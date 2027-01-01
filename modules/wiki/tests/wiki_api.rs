@@ -178,7 +178,7 @@ async fn a_bound_space_follows_the_access_of_its_project() {
     );
     assert_eq!(outsider.get("/search?q=sejfu").await, json!([]));
     assert_eq!(viewer.get("/search?q=sejfu").await.as_array().unwrap().len(), 1);
-    assert_eq!(app.read(|connection| WikiModule.quick_search(connection, &outsider.user, "klucze")).unwrap(), Vec::new());
+    assert_eq!(app.read(|connection| WikiModule.search_fields().quick_search(connection, &outsider.user, "klucze")).unwrap(), Vec::new());
 
     // Unbinding makes the space visible to everyone, so it takes an instance administrator.
     assert_eq!(lead.refused(Method::PATCH, "/spaces/SEC", Some(json!({ "projectKey": null }))).await.0, StatusCode::FORBIDDEN);
@@ -572,7 +572,7 @@ async fn issue_keys_in_the_body_become_links_and_show_on_the_issue() {
             let (issue_id, _) = issues::issue_id_by_key(connection, hub_app::services::orgs::FIRST_ORG, key)?.expect("the issue exists");
             let row = issues::row_by_id(&app, connection, issue_id)?;
 
-            Ok(WikiModule.issue_panel(&app, connection, &row, &viewer.user)?.expect("a panel"))
+            Ok(WikiModule.issue_presentation().issue_panel(&app, connection, &row, &viewer.user)?.expect("a panel"))
         })
         .unwrap()
     };
@@ -676,7 +676,7 @@ async fn search_ignores_diacritics_and_shows_where_the_words_are() {
     assert_eq!(titles(&admin.get("/search?q=przelewach").await), ["BLIK — kanał powiadomień"]);
     assert_eq!(titles(&admin.get("/search?q=osobnego").await), Vec::<String>::new());
 
-    let quick = app.read(|connection| WikiModule.quick_search(connection, &admin.user, "kanal")).unwrap();
+    let quick = app.read(|connection| WikiModule.search_fields().quick_search(connection, &admin.user, "kanal")).unwrap();
     assert_eq!(quick.len(), 1);
     assert_eq!((quick[0].kind.as_str(), quick[0].url.clone(), quick[0].subtitle.as_str()), ("page", format!("/wiki/DOCS/{blik}"), "Space DOCS"));
 }
@@ -943,7 +943,7 @@ async fn the_demo_has_a_knowledge_base_tied_to_its_issues() {
         .read(|connection| {
             let (issue_id, _) = issues::issue_id_by_key(connection, hub_app::services::orgs::FIRST_ORG, "WEB-9")?.expect("the issue exists");
 
-            WikiModule.issue_panel(&app, connection, &issues::row_by_id(&app, connection, issue_id)?, &admin.user)
+            WikiModule.issue_presentation().issue_panel(&app, connection, &issues::row_by_id(&app, connection, issue_id)?, &admin.user)
         })
         .unwrap()
         .expect("a panel");

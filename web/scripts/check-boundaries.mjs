@@ -130,6 +130,10 @@ for (const path of sources(src)) {
   for (const { specifier, line } of imports(path)) {
     const to = specifier === null ? null : target(specifier, path);
 
+    if (to && inside(path, join(src, 'components', 'ui')) && (inside(to, join(src, 'views')) || to === registry || to === join(src, 'session.tsx'))) {
+      report(path, line, 'Shared controls must receive view and session data through props.');
+    }
+
     if (to && inside(to, modules)) {
       report(path, line, `"${specifier}" names a module's folder; only src/modules.ts lists modules, everything else goes through useModules()`);
     }

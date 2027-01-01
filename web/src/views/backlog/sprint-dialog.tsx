@@ -4,30 +4,29 @@ import { useState, type FormEvent } from 'react';
 
 import { api } from '../../api.ts';
 import type { Sprint } from '../../bindings/Sprint.ts';
+import { addDays, localDay } from '../../calendar.ts';
 import { Button, Dialog, Field, toast, useBusy } from '../../components/ui.tsx';
 import { t } from '../../i18n/index.ts';
 
-function isoDay(offset: number): string {
-  return new Date(Date.now() + offset * 24 * 3600 * 1000).toISOString().slice(0, 10);
-}
-
 export function SprintDialog({ sprint, start, onClose, onDone }: { sprint: Sprint; start: boolean; onClose: () => void; onDone: () => void }) {
-  const [form, setForm] = useState({
+  const [form, setForm] = useState(() => ({
     name: sprint.name,
     goal: sprint.goal,
-    startDate: sprint.startDate ?? (start ? isoDay(0) : ''),
-    endDate: sprint.endDate ?? (start ? isoDay(14) : ''),
-  });
+    startDate: sprint.startDate ?? (start ? localDay() : ''),
+    endDate: sprint.endDate,
+  }));
+  // Follow changes to the start only until someone chooses an end.
+  const endDate = form.endDate ?? (start && form.startDate ? addDays(form.startDate, 14) : '');
   const [busy, run] = useBusy();
 
   function submit(event: FormEvent): void {
     event.preventDefault();
 
     void run(async () => {
-      await api.patch(`/api/sprints/${sprint.id}`, form);
+      await api.patch(`/api/sprints/${sprint.id}`, { ...form, endDate });
 
       if (start) {
-        await api.post(`/api/sprints/${sprint.id}/start`, { startDate: form.startDate, endDate: form.endDate });
+        await api.post(`/api/sprints/${sprint.id}/start`, { startDate: form.startDate, endDate });
         toast(t('Sprint started'));
       }
 
@@ -61,7 +60,7 @@ export function SprintDialog({ sprint, start, onClose, onDone }: { sprint: Sprin
             <input className="input" type="date" required={start} value={form.startDate} onChange={(event) => setForm({ ...form, startDate: event.target.value })} />
           </Field>
           <Field label={t('Ends')}>
-            <input className="input" type="date" required={start} value={form.endDate} onChange={(event) => setForm({ ...form, endDate: event.target.value })} />
+            <input className="input" type="date" required={start} min={form.startDate || undefined} value={endDate} onChange={(event) => setForm({ ...form, endDate: event.target.value })} />
           </Field>
         </div>
       </form>

@@ -131,3 +131,18 @@ test('constructing the reporter reads nothing', () => {
   assert.equal(reporter.name, 'team-hub');
   assert.equal(typeof reporter.onRunFinished, 'function');
 });
+
+test('redacts the token from configuration feedback and successful run links', async () => {
+  const never = deps({}, () => assert.fail('invalid address'));
+  const invalid = await postRun(finished(), signal, { ...options, url: TOKEN }, never);
+  assert.equal(never.calls.length, 0);
+  assert.equal(invalid[0]?.text, 'not posted: *** is not an http(s) address');
+
+  const saved = deps({}, () => Response.json({ url: `https://hub.example.com/run?token=${TOKEN}` }));
+  const posted = await postRun(finished(), signal, options, saved);
+  assert.equal(posted[0]?.text, 'https://hub.example.com/run?token=***');
+
+  const fallback = deps({}, () => Response.json({ created: false }));
+  const duplicate = await postRun(finished(), signal, { ...options, project: TOKEN }, fallback);
+  assert.equal(duplicate[0]?.text, 'https://hub.example.com/p/***/tests (already there)');
+});

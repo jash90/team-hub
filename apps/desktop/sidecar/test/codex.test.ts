@@ -3,7 +3,7 @@
 // tools, and the whole process against a stand-in for the CLI (fixtures/fake-codex.mjs).
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -351,7 +351,7 @@ test('a turn runs codex exec in its own Codex home with the key, and relays a to
     // Codex got the key in its environment, and nowhere on disk.
     assert.equal(record.key, KEY);
     assert.equal(record.home, codexHome(7, home));
-    assert.equal(record.cwd, cwd);
+    assert.equal(realpathSync(record.cwd), realpathSync(cwd));
     assert.ok(!record.config.includes(KEY));
     // The prompt came on standard input, with its @mention broken.
     assert.ok(record.prompt.startsWith('Issue WEB-1') && !record.prompt.includes('@notes.md'), record.prompt);

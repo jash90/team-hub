@@ -74,7 +74,7 @@ pub fn task_kinds(app: &App) -> Vec<TaskKind> {
         .flat_map(|module| {
             let id = module.meta().id;
 
-            module.task_kinds().into_iter().filter(move |kind| kind.module == id && owns(id, &kind.id))
+            module.scheduled_tasks().task_kinds().into_iter().filter(move |kind| kind.module == id && owns(id, &kind.id))
         })
         .collect()
 }
@@ -142,13 +142,13 @@ fn clean_name(name: &str) -> ApiResult<&str> {
 }
 
 /// The options of field `field` of `kind` in the project, as `user` may see them: what its
-/// module lists (`Module::task_field_options`), nothing when no module that is on owns the kind.
+/// module lists (`ScheduledTasks::task_field_options`), nothing when no module that is on owns the kind.
 fn choice_options(app: &App, connection: &Connection, user: &AuthUser, project: &ProjectAccess, kind: &TaskKind, field: &TaskField) -> ApiResult<Vec<TaskOption>> {
     let Some(module) = app.enabled_modules().find(|module| module.meta().id == kind.module && owns(module.meta().id, &kind.id)) else {
         return Ok(Vec::new());
     };
 
-    module.task_field_options(app, connection, user, project, &kind.id, &field.name).unwrap_or_else(|| Ok(Vec::new()))
+    module.scheduled_tasks().task_field_options(app, connection, user, project, &kind.id, &field.name).unwrap_or_else(|| Ok(Vec::new()))
 }
 
 /// The options of field `field` (a `choice`) of kind `kind` in project `key`, for the form:

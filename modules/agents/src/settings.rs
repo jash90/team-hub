@@ -760,9 +760,9 @@ pub fn server_setup(app: &App, org_id: Id, now: DateTime<Utc>) -> ApiResult<OrgS
 }
 
 /// The model the organization chose for its AI work, as another module hands it on
-/// (`Module::org_model`, TEAM-27): the chosen provider, its address, models and default model, and
+/// (`AiModels::org_model`, TEAM-27): the chosen provider, its address, models and default model, and
 /// its key when one is set and an owner lets explorations' runners have it. With an `activity`
-/// (`Module::org_model_for`, TEAM-12), the provider and model of that activity instead: the one
+/// (`AiModels::org_model_for`, TEAM-12), the provider and model of that activity instead: the one
 /// assigned while it has a key, else the organization's default.
 ///
 /// While the instance's administrator has turned the organization's AI off, or does not allow the
@@ -845,7 +845,7 @@ fn org_models(app: &App, provider: &ProviderInfo, api_url: &str) -> Vec<KnownMod
 }
 
 /// Every provider the server can ask, with its own models, for the instance's administrator to
-/// pick what an organization may use (`Module::ai_providers`).
+/// pick what an organization may use (`AiModels::ai_providers`).
 pub fn ai_providers() -> Vec<AiProviderInfo> {
     PROVIDERS
         .iter()
@@ -858,7 +858,7 @@ pub fn ai_providers() -> Vec<AiProviderInfo> {
         .collect()
 }
 
-/// Organization `org_id`'s AI for the instance's administrator (`Module::org_ai_view`): copied out
+/// Organization `org_id`'s AI for the instance's administrator (`AiModels::org_ai_view`): copied out
 /// of its settings field by field, never the key, its hint or the address it goes to.
 pub fn org_ai_view(app: &App, connection: &Connection, org_id: Id) -> ApiResult<OrgAiView> {
     let settings = load(app, connection, org_id, false, Utc::now())?;

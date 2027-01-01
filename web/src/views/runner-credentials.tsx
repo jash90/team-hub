@@ -2,7 +2,8 @@ import { useState } from 'react';
 
 import { api } from '../api.ts';
 import type { RunnerCredential } from '../bindings/RunnerCredential.ts';
-import { AskButton, Button, Dialog, ErrorNote, Field, SkeletonRows, Tag, copyText, toast, useBusy } from '../components/ui.tsx';
+import { SecretDialog } from '../components/secret-dialog.tsx';
+import { AskButton, Button, ErrorNote, Field, SkeletonRows, Tag, toast, useBusy } from '../components/ui.tsx';
 import { formatDate, t, timeAgo } from '../i18n/index.ts';
 import { useRemote, useSession } from '../session.tsx';
 
@@ -149,28 +150,11 @@ function NewCredential({ operator, onMade }: { operator: boolean; onMade: () => 
         </div>
       </form>
       {fresh && (
-        <Dialog
-          title={t('The new runner credential')}
-          onClose={() => setFresh(null)}
-          footer={
-            <>
-              <Button icon="copy" onClick={() => void copyText(fresh)}>
-                {t('Copy')}
-              </Button>
-              <Button variant="primary" onClick={() => setFresh(null)}>
-                {t('Done')}
-              </Button>
-            </>
-          }
-        >
-          <div className="form">
-            <p>{t('Copy it now. It is shown only this once; afterwards only its last characters are visible.')}</p>
-            <code className="code-block">{fresh}</code>
-            <p>
-              {t('Give it to the runner as TEAM_HUB_TOKEN. Update a runner that signs in with an API token today before you give it this one, and switch it while it does nothing: it becomes a new runner, so what was sent to the old one by name has to be sent again.')}
-            </p>
-          </div>
-        </Dialog>
+        <SecretDialog title={t('The new runner credential')} value={fresh} onClose={() => setFresh(null)}>
+          <p>
+            {t('Give it to the runner as TEAM_HUB_TOKEN. Update a runner that signs in with an API token today before you give it this one, and switch it while it does nothing: it becomes a new runner, so what was sent to the old one by name has to be sent again.')}
+          </p>
+        </SecretDialog>
       )}
     </>
   );

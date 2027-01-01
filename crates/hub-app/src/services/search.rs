@@ -567,7 +567,7 @@ impl Compiler<'_> {
             "due" => self.date_condition(clause, "i.due_date", true),
             _ => {
                 for module in self.app.enabled_modules() {
-                    if let Some(compiled) = module.compile_field(self.connection, clause, &self.scope) {
+                    if let Some(compiled) = module.search_fields().compile_field(self.connection, clause, &self.scope) {
                         let compiled = compiled.map_err(|error| QueryError::new(error.message, clause.position))?;
                         self.params.extend(compiled.params);
 
@@ -726,7 +726,7 @@ pub fn query_fields(app: &App, connection: &Connection, viewer: &AuthUser) -> Ap
     ];
 
     for module in app.enabled_modules() {
-        fields.extend(module.query_fields_for(connection, &viewer.through(module.meta().id))?);
+        fields.extend(module.search_fields().query_fields_for(connection, &viewer.through(module.meta().id))?);
     }
 
     Ok(fields)

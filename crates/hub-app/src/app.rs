@@ -496,7 +496,7 @@ impl App {
         let mut repositories: Vec<crate::module::ProjectRepository> = Vec::new();
 
         for module in self.enabled_modules().filter(|module| !disabled.iter().any(|id| id == module.meta().id)) {
-            for repository in module.project_repositories(connection, project_id)? {
+            for repository in module.repositories().project_repositories(connection, project_id)? {
                 if !repositories.iter().any(|known| known.full_name.eq_ignore_ascii_case(&repository.full_name)) {
                     repositories.push(repository);
                 }
@@ -507,12 +507,12 @@ impl App {
     }
 
     /// A token for one repository connected to the project, from the first module switched on
-    /// for it that can give one (`Module::repository_token`); `None` when none can.
+    /// for it that can give one (`Repositories::repository_token`); `None` when none can.
     pub fn repository_token(&self, project_id: Id, repo: &str) -> ApiResult<Option<crate::module::RepositoryToken>> {
         let disabled = self.read(|connection| crate::services::project_modules::disabled_modules(connection, project_id))?;
 
         for module in self.enabled_modules().filter(|module| !disabled.iter().any(|id| id == module.meta().id)) {
-            if let Some(token) = module.repository_token(self, project_id, repo) {
+            if let Some(token) = module.repositories().repository_token(self, project_id, repo) {
                 return token.map(Some);
             }
         }
@@ -521,14 +521,14 @@ impl App {
     }
 
     /// Whether a module switched on for the project could give a token for `repo` there
-    /// (`Module::repository_reachable`), so that a runner without a person's own git access can
+    /// (`Repositories::repository_reachable`), so that a runner without a person's own git access can
     /// clone it: false when none could, as `repository_token` then gives none. Never asks the
     /// code host.
     pub fn repository_reachable(&self, connection: &Connection, project_id: Id, repo: &str) -> ApiResult<bool> {
         let disabled = crate::services::project_modules::disabled_modules(connection, project_id)?;
 
         for module in self.enabled_modules().filter(|module| !disabled.iter().any(|id| id == module.meta().id)) {
-            if module.repository_reachable(connection, project_id, repo).transpose()? == Some(true) {
+            if module.repositories().repository_reachable(connection, project_id, repo).transpose()? == Some(true) {
                 return Ok(true);
             }
         }
@@ -537,12 +537,12 @@ impl App {
     }
 
     /// Where the project's repositories are cloned from, from the first module switched on for
-    /// it that says (`Module::git_base`); `None` when none does.
+    /// it that says (`Repositories::git_base`); `None` when none does.
     pub fn git_base(&self, project_id: Id) -> ApiResult<Option<String>> {
         let disabled = self.read(|connection| crate::services::project_modules::disabled_modules(connection, project_id))?;
 
         for module in self.enabled_modules().filter(|module| !disabled.iter().any(|id| id == module.meta().id)) {
-            if let Some(base) = module.git_base(self, project_id) {
+            if let Some(base) = module.repositories().git_base(self, project_id) {
                 return base.map(Some);
             }
         }
@@ -559,16 +559,16 @@ impl App {
     }
 
     /// The providers of AI models the first module switched on that keeps the AI asks
-    /// (`Module::ai_providers`); empty when none does.
+    /// (`AiModels::ai_providers`); empty when none does.
     pub fn ai_providers(&self) -> Vec<hub_core::AiProviderInfo> {
-        self.enabled_modules().map(|module| module.ai_providers()).find(|providers| !providers.is_empty()).unwrap_or_default()
+        self.enabled_modules().map(|module| module.ai_models().ai_providers()).find(|providers| !providers.is_empty()).unwrap_or_default()
     }
 
     /// Organization `org_id`'s AI without its keys, for the instance's administrator, from the
-    /// first module switched on that keeps it (`Module::org_ai_view`); `None` when none does.
+    /// first module switched on that keeps it (`AiModels::org_ai_view`); `None` when none does.
     pub fn org_ai_view(&self, connection: &Connection, org_id: Id) -> ApiResult<Option<hub_core::OrgAiView>> {
         for module in self.enabled_modules() {
-            if let Some(view) = module.org_ai_view(self, connection, org_id) {
+            if let Some(view) = module.ai_models().org_ai_view(self, connection, org_id) {
                 return view.map(Some);
             }
         }
@@ -577,11 +577,11 @@ impl App {
     }
 
     /// The AI model the organization set up, with its key, from the first module switched on that
-    /// keeps it (`Module::org_model`); `None` when none does, or when that module is switched off
+    /// keeps it (`AiModels::org_model`); `None` when none does, or when that module is switched off
     /// for the organization.
     pub fn org_model(&self, connection: &Connection, org_id: Id) -> ApiResult<Option<crate::module::OrgModel>> {
         for module in self.modules_on_in(connection, org_id)? {
-            if let Some(model) = module.org_model(self, connection, org_id) {
+            if let Some(model) = module.ai_models().org_model(self, connection, org_id) {
                 return model.map(Some);
             }
         }
@@ -590,11 +590,11 @@ impl App {
     }
 
     /// The AI model the organization set up for `activity` (TEAM-12), with its key, from the first
-    /// module switched on that keeps it (`Module::org_model_for`); `None` when none does, or when
+    /// module switched on that keeps it (`AiModels::org_model_for`); `None` when none does, or when
     /// that module is switched off for the organization.
     pub fn org_model_for(&self, connection: &Connection, org_id: Id, activity: &str) -> ApiResult<Option<crate::module::OrgModel>> {
         for module in self.modules_on_in(connection, org_id)? {
-            if let Some(model) = module.org_model_for(self, connection, org_id, activity) {
+            if let Some(model) = module.ai_models().org_model_for(self, connection, org_id, activity) {
                 return model.map(Some);
             }
         }
@@ -602,10 +602,10 @@ impl App {
         Ok(None)
     }
 
-    /// What a model costs organization `org_id`, from the first module that knows (`Module::model_prices`).
+    /// What a model costs organization `org_id`, from the first module that knows (`AiModels::model_prices`).
     pub fn model_prices(&self, connection: &Connection, org_id: Id, provider: &str, model: &str) -> ApiResult<Option<crate::module::ModelPrices>> {
         for module in &self.modules {
-            if let Some(prices) = module.model_prices(self, connection, org_id, provider, model)? {
+            if let Some(prices) = module.ai_models().model_prices(self, connection, org_id, provider, model)? {
                 return Ok(Some(prices));
             }
         }
@@ -638,7 +638,7 @@ impl App {
     }
 
     /// A person's own token for the code host, from the first module switched on that has an
-    /// account of theirs linked (`Module::user_token`); `None` when none has. `None` too while the
+    /// account of theirs linked (`Repositories::user_token`); `None` when none has. `None` too while the
     /// person's account here is suspended: what a colleague or a runner still finishes of their work
     /// is not done there in their name.
     pub fn user_token(&self, user_id: Id) -> ApiResult<Option<crate::module::UserToken>> {
@@ -647,7 +647,7 @@ impl App {
         }
 
         for module in self.enabled_modules() {
-            match module.user_token(self, user_id) {
+            match module.repositories().user_token(self, user_id) {
                 Some(Ok(Some(token))) => return Ok(Some(token)),
                 Some(Err(error)) => return Err(error),
                 _ => {}
@@ -676,12 +676,12 @@ impl App {
     }
 
     /// The branches of one repository connected to the project, from the first module switched
-    /// on for it that can list them (`Module::repository_branches`); `None` when none can.
+    /// on for it that can list them (`Repositories::repository_branches`); `None` when none can.
     pub fn repository_branches(&self, project_id: Id, repo: &str) -> ApiResult<Option<crate::module::RepositoryBranches>> {
         let disabled = self.read(|connection| crate::services::project_modules::disabled_modules(connection, project_id))?;
 
         for module in self.enabled_modules().filter(|module| !disabled.iter().any(|id| id == module.meta().id)) {
-            if let Some(branches) = module.repository_branches(self, project_id, repo) {
+            if let Some(branches) = module.repositories().repository_branches(self, project_id, repo) {
                 return branches.map(Some);
             }
         }
@@ -691,12 +691,12 @@ impl App {
 
     /// Commits files on a new branch of one repository connected to the project and opens a pull
     /// request of it, through the first module switched on for it that can
-    /// (`Module::open_files_pull_request`); `None` when none can.
+    /// (`Repositories::open_files_pull_request`); `None` when none can.
     pub fn open_files_pull_request(&self, project_id: Id, request: &crate::module::FilesPullRequest) -> ApiResult<Option<crate::module::OpenedFilesPullRequest>> {
         let disabled = self.read(|connection| crate::services::project_modules::disabled_modules(connection, project_id))?;
 
         for module in self.enabled_modules().filter(|module| !disabled.iter().any(|id| id == module.meta().id)) {
-            if let Some(opened) = module.open_files_pull_request(self, project_id, request) {
+            if let Some(opened) = module.repositories().open_files_pull_request(self, project_id, request) {
                 return opened.map(Some);
             }
         }

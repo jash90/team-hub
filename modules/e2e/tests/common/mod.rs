@@ -66,16 +66,12 @@ impl Module for CodeHost {
         &["CREATE TABLE code_host_repo (project_id INTEGER NOT NULL, full_name TEXT NOT NULL COLLATE NOCASE UNIQUE)"]
     }
 
-    fn user_token(&self, _app: &App, user_id: Id) -> Option<ApiResult<Option<UserToken>>> {
-        let linked = !self.unlinked.lock().unwrap().contains(&user_id);
-
-        Some(Ok(linked.then(|| UserToken {
-            token: format!("ghu_{user_id}"),
-            expires_at: Some("2030-01-01T08:00:00Z".to_string()),
-            login: format!("person-{user_id}"),
-        })))
+    fn repositories(&self) -> &dyn hub_app::module::Repositories {
+        self
     }
+}
 
+impl hub_app::module::Repositories for CodeHost {
     /// The project's connected repositories (`connect_repo`), the first connected first, each with
     /// `main` as its default branch.
     fn project_repositories(&self, connection: &Connection, project_id: Id) -> ApiResult<Vec<ProjectRepository>> {
@@ -97,6 +93,26 @@ impl Module for CodeHost {
     /// GitHub's names are (TEAM-103: being reached by the App alone is not enough).
     fn repository_reachable(&self, connection: &Connection, project_id: Id, repo: &str) -> Option<ApiResult<bool>> {
         Some(reached(connection, project_id, repo))
+    }
+
+    fn user_token(&self, _app: &App, user_id: Id) -> Option<ApiResult<Option<UserToken>>> {
+        let linked = !self.unlinked.lock().unwrap().contains(&user_id);
+
+        Some(Ok(linked.then(|| UserToken {
+            token: format!("ghu_{user_id}"),
+            expires_at: Some("2030-01-01T08:00:00Z".to_string()),
+            login: format!("person-{user_id}"),
+        })))
+    }
+
+    fn repository_branches(&self, _app: &App, _project_id: Id, repo: &str) -> Option<ApiResult<RepositoryBranches>> {
+        (repo == "acme/shop").then(|| {
+            let branch = |name: &str| RepositoryBranch { name: name.to_string(), sha: format!("sha-of-{name}") };
+            let mut branches: Vec<RepositoryBranch> = (0..100).map(|n| branch(&format!("feature/{n:03}"))).collect();
+            branches.extend([branch("main"), branch("fix/a")]);
+
+            Ok(RepositoryBranches { default_branch: Some("main".to_string()), branches, truncated: false })
+        })
     }
 
     fn open_files_pull_request(&self, _app: &App, project_id: Id, request: &FilesPullRequest) -> Option<ApiResult<OpenedFilesPullRequest>> {
@@ -123,16 +139,6 @@ impl Module for CodeHost {
         let as_user = request.as_user.is_some_and(|user_id| !self.unlinked.lock().unwrap().contains(&user_id));
 
         Some(Ok(OpenedFilesPullRequest { number, url: format!("https://github.com/{}/pull/{number}", request.repo), branch: request.branch.clone(), as_user }))
-    }
-
-    fn repository_branches(&self, _app: &App, _project_id: Id, repo: &str) -> Option<ApiResult<RepositoryBranches>> {
-        (repo == "acme/shop").then(|| {
-            let branch = |name: &str| RepositoryBranch { name: name.to_string(), sha: format!("sha-of-{name}") };
-            let mut branches: Vec<RepositoryBranch> = (0..100).map(|n| branch(&format!("feature/{n:03}"))).collect();
-            branches.extend([branch("main"), branch("fix/a")]);
-
-            Ok(RepositoryBranches { default_branch: Some("main".to_string()), branches, truncated: false })
-        })
     }
 }
 
