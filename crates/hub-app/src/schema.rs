@@ -1424,4 +1424,15 @@ CREATE TRIGGER restricted_member_removed AFTER DELETE ON org_member BEGIN
         (SELECT id FROM restricted_issue WHERE project_id IN (SELECT id FROM project WHERE org_id=OLD.org_id));
 END;
 "#,
+    r#"
+ALTER TABLE worklog ADD COLUMN billable_minutes INTEGER NOT NULL DEFAULT 0 CHECK(billable_minutes BETWEEN 0 AND minutes);
+CREATE INDEX worklog_by_start ON worklog(started_at);
+CREATE TABLE time_period (
+    project_id INTEGER NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES user(id) ON DELETE CASCADE,
+    week TEXT NOT NULL, state TEXT NOT NULL, changed_at TEXT NOT NULL,
+    changed_by INTEGER REFERENCES user(id) ON DELETE SET NULL,
+    PRIMARY KEY(project_id,user_id,week)
+);
+"#,
 ];

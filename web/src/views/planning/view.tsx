@@ -11,7 +11,6 @@ import { groupResults } from '../search/columns.ts';
 import { queueState, type Data } from './model.ts';
 import { Initiatives, Portfolio } from './portfolio.tsx';
 import { QueueRow } from './queue.tsx';
-import { TimeSheet } from './time.tsx';
 
 export const views = { table: 'Table', board: 'Board', widgets: 'Dashboard', triage: 'Triage', portfolio: 'Portfolio', initiatives: 'Initiatives', time: 'Timesheet', customers: 'Customers', sla: 'SLA' };
 type Props = { issues: IssueRow[]; projects: Map<number, Project>; mode: string };
@@ -63,7 +62,6 @@ export function Planning({ issues, projects, mode }: Props) {
     return detail ? [{ ...issue, ...detail }] : [];
   });
   const selected = [...new Set(items.map((issue) => issue.projectId))].flatMap((id) => projects.get(id) ?? []);
-  if (mode === 'time') return <TimeSheet items={items} />;
   if (mode === 'portfolio') return <Portfolio items={items} projects={selected} plans={plans} reload={result.reload} />;
   if (mode === 'initiatives') return <Initiatives projects={selected} />;
   const shown = items.filter((item) => mode !== 'triage' || all || queueState(item, now) === 'open');

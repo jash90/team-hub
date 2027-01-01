@@ -1,0 +1,9 @@
+.time-sheet { display: grid; gap: 12px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.time-sheet h3 { margin: 8px 0 0; }
+.time-sheet caption { text-align: left; padding-block: 8px; }
+.time-actions, .time-entry { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.time-actions label { display: grid; gap: 4px; max-width: 100%; }
+.time-actions .input { min-width: 0; max-width: 100%; }
+.time-actions [role=timer], .time-sheet table { font-variant-numeric: tabular-nums; }
+.time-entry { justify-content: space-between; border-top: 1px solid var(--line); padding-top: 12px; overflow-wrap: anywhere; }
+.time-entry > :first-child { flex: 1 1 280px; min-width: 0; }

@@ -3432,7 +3432,7 @@ impl Importer {
                 continue;
             }
 
-            // Edited in Jira since: a work log cannot be edited here.
+            // A remote change must respect local timesheet approval.
             if let Some(local_id) = before.filter(|local_id| self.merging && *local_id > 0) {
                 let digest: Option<String> = tx.query_row(
                     "SELECT body_digest FROM jira_item WHERE issue_id = ?1 AND kind = 'worklog' AND remote_id = ?2",
@@ -3445,8 +3445,9 @@ impl Importer {
                 }
 
                 if !is_it(local_id)? {
+                    hub_app::services::timesheets::ensure_change(tx, local_id, Some(&worklog.started))?;
                     tx.execute(
-                        "UPDATE worklog SET minutes = ?1, started_at = ?2, note = ?3 WHERE id = ?4",
+                        "UPDATE worklog SET minutes = ?1, started_at = ?2, note = ?3, billable_minutes=min(billable_minutes,?1) WHERE id = ?4",
                         (((worklog.seconds + 30) / 60).max(1), &worklog.started, note.trim(), local_id),
                     )?;
                 }
@@ -3503,6 +3504,9 @@ impl Importer {
                 continue;
             }
 
+            if kind == "worklog" {
+                hub_app::services::timesheets::ensure_change(tx, local_id, None)?;
+            }
             tx.execute(&format!("DELETE FROM {kind} WHERE id = ?1 AND issue_id = ?2"), (local_id, id))?;
             tx.execute("DELETE FROM jira_conflict WHERE issue_id = ?1 AND field = ?2", (id, format!("comment:{local_id}")))?;
             dropped = true;

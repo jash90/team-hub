@@ -131,3 +131,67 @@ async fn worklogs_reconcile_with_the_timesheet_and_only_the_author_or_admin_can_
     admin.delete(&format!("/api/worklogs/{}", replacement["id"])).await;
     assert_eq!(admin.post(view, json!(["APP-1"])).await["rows"][0]["work"], json!([]));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn weekly_approval_freezes_all_entries_and_respects_both_sides_of_an_edit() {
+    let mut admin = Client::new(build_router(test_app(Vec::new())));
+    admin.setup(false).await;
+    let project = admin.post("/api/projects", json!({"key":"APP","name":"App"})).await;
+    let (mut owner, id) = admin.member("Author", "author@example.com").await;
+    let (mut peer, _) = admin.member("Peer", "peer@example.com").await;
+    admin.post("/api/issues", json!({"projectKey":"APP","summary":"Unassigned"})).await;
+    let url = "/api/issues/APP-1/worklogs";
+    let view = "/api/timesheets?week=2027-01-04&mine=true";
+    let entry = json!({"minutes":90,"billableMinutes":30,"startedAt":"2027-01-03T23:30:00-02:00","note":"Research"});
+    let log = owner.post(url, entry.clone()).await;
+    let work = format!("/api/worklogs/{}", log["id"]);
+    assert_eq!(log["billableMinutes"], 30);
+    assert_eq!(owner.get(view).await["logs"][0]["key"], "APP-1");
+    assert_eq!(peer.get(view).await["logs"], json!([]));
+    assert_eq!(peer.refused(Method::PUT, &work, Some(entry.clone())).await, StatusCode::FORBIDDEN);
+    let corrected = json!({"spent":"1h","startedAt":"2027-01-04","billable":true,"note":"Updated"});
+    assert_eq!(owner.put(&work, corrected.clone()).await["billableMinutes"], 60);
+    for invalid in
+        [json!({"minutes":5,"billableMinutes":6}), json!({"minutes":5,"startedAt":"2027-02-29"}), json!({"minutes":5,"startedAt":"not a date"})]
+    {
+        assert_eq!(owner.refused(Method::POST, url, Some(invalid)).await, StatusCode::BAD_REQUEST);
+    }
+    let review = "/api/timesheets";
+    let act = |action: &str| json!({"week":"2027-01-04","projectId":project["id"],"userId":id,"action":action});
+    assert_eq!(peer.refused(Method::POST, review, Some(act("submit"))).await, StatusCode::FORBIDDEN);
+    owner.post(review, act("submit")).await;
+    assert_eq!(peer.refused(Method::POST, review, Some(act("approve"))).await, StatusCode::FORBIDDEN);
+    assert_eq!(admin.refused(Method::POST, review, Some(act("lock"))).await, StatusCode::CONFLICT);
+    owner.post(review, act("withdraw")).await;
+    owner.post(review, act("submit")).await;
+    admin.post(review, act("reject")).await;
+    owner.put(&work, corrected.clone()).await;
+    owner.post(review, act("submit")).await;
+    admin.post(review, act("approve")).await;
+    admin.post(review, act("lock")).await;
+    assert_eq!(owner.get(view).await["periods"][0]["state"], "locked");
+    assert_eq!(owner.refused(Method::POST, url, Some(entry.clone())).await, StatusCode::CONFLICT);
+    assert_eq!(admin.refused(Method::DELETE, &work, None).await, StatusCode::CONFLICT);
+    assert_eq!(admin.refused(Method::DELETE, "/api/issues/APP-1", None).await, StatusCode::CONFLICT);
+    let next = json!({"minutes":15,"billableMinutes":0,"startedAt":"2027-01-11"});
+    let outside = owner.post(url, next.clone()).await;
+    assert_eq!(owner.refused(Method::PUT, &work, Some(next)).await, StatusCode::CONFLICT);
+    assert_eq!(owner.refused(Method::PUT, &format!("/api/worklogs/{}", outside["id"]), Some(entry)).await, StatusCode::CONFLICT);
+    admin.post(review, act("reopen")).await;
+    owner.delete(&work).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_timesheet_is_not_readable_or_reviewable_outside_the_project() {
+    let mut admin = Client::new(build_router(test_app(Vec::new())));
+    admin.setup(false).await;
+    let (mut peer, _) = admin.member("Peer", "peer@example.com").await;
+    let p = admin.post("/api/projects", json!({"key":"HID","name":"Private","isPrivate":true})).await;
+    admin.post("/api/issues", json!({"projectKey":"HID","summary":"Restricted"})).await;
+    let log = admin.post("/api/issues/HID-1/worklogs", json!({"spent":"45m","startedAt":"2027-01-05"})).await;
+    let act = |action: &str| json!({"projectId":p["id"],"week":"2027-01-04","userId":log["userId"],"action":action});
+    admin.post("/api/timesheets", act("submit")).await;
+    assert_eq!(admin.refused(Method::POST, "/api/timesheets", Some(act("approve"))).await, StatusCode::FORBIDDEN);
+    assert_eq!(peer.get("/api/timesheets?week=2027-01-04&mine=false").await, json!({"logs":[],"periods":[]}));
+    assert_eq!(peer.refused(Method::POST, "/api/timesheets", Some(act("reject"))).await, StatusCode::NOT_FOUND);
+}

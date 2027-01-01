@@ -12,6 +12,7 @@ import { countOf, t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
 import { navigate, setParam, usePath, useSearchParams } from '../../router.tsx';
 import { ISSUES_PACE, changesIssues, useRemote, useSession } from '../../session.tsx';
+import { TimeSheet } from '../planning/time.tsx';
 import { Restricted } from '../planning/restricted.tsx';
 import { Planning, views, Widgets } from '../planning/view.tsx';
 import { ResultsBoard } from './board.tsx';
@@ -26,6 +27,19 @@ const PAGE = 50;
 let shown = { query: '', limit: PAGE };
 
 export function SearchView({ scoped }: { scoped?: boolean }) {
+  const params = useSearchParams();
+  if (params.get('view') === 'my-time') {
+    return <div className="view">
+      <header className="view-head"><h1>{t('Timesheet')}</h1>
+        <Button onClick={() => setParam('view', null)}>{t('Back to search')}</Button>
+      </header>
+      <TimeSheet />
+    </div>;
+  }
+  return <SearchResults scoped={scoped} />;
+}
+
+function SearchResults({ scoped }: { scoped?: boolean }) {
   const { boot, user, userById } = useSession();
   const path = usePath();
   const params = useSearchParams();
@@ -136,6 +150,7 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
               <Icon name="star" /> {t('Saved filters')}
             </Menu>
           )}
+          <Button icon="clock" onClick={() => setParam('view', 'my-time')}>{t('My time')}</Button>
           <Button onClick={() => setParam('view', 'restricted')}>{t('Restricted tasks')}</Button>
           <Button icon="star" onClick={() => setSaving(true)}>
             {t('Save filter')}
@@ -180,6 +195,7 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
           {issues.length === 0 && boot.projects.length > 0 && <Empty icon="search" title={t('No issues match')} />}
           {issues.length > 0 && (mode === 'widgets' ? <Widgets issues={issues} projects={projects} query={ran} /> :
             mode === 'board' ? <ResultsBoard issues={issues} projects={projects} reload={result.reload} /> :
+            mode === 'time' ? <TimeSheet items={issues} /> :
             mode !== 'table' ? <Planning key={mode} mode={mode} issues={issues} projects={projects} /> :
             <ResultsTable issues={issues} projects={projects} selected={selected} setSelected={setSelected} />
           )}

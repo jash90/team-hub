@@ -114,6 +114,9 @@ const RESHAPED_LATER: [&str; 2] = ["invitation", "password_link"];
 /// the page's version for a mirrored page (every page the filler writes has a source id), and
 /// `wiki_page.locked_reason`, empty.
 fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeMap<String, Vec<Vec<String>>> {
+    for row in dump.get_mut("worklog").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("0"), "historical time is non-billable by default");
+    }
     // Existing workflows keep accepting issues without a fix version.
     for row in dump.get_mut("status").into_iter().flatten() {
         assert_eq!(row.pop().as_deref(), Some("0"), "status: require_version is off: {row:?}");
@@ -814,6 +817,7 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     }
     // Planning, reminders and restricted tasks. A project can be deleted and its id reused.
     for (name, sql) in [
+        ("worklog_by_start", "CREATE INDEX worklog_by_start ON worklog(started_at)"),
         ("one_response_pause", "CREATE UNIQUE INDEX one_response_pause ON response_pause(issue_id) WHERE ended_at IS NULL"),
         ("pauses_by_issue", "CREATE INDEX pauses_by_issue ON response_pause(issue_id)"),
         ("initiative_by_owner", "CREATE INDEX initiative_by_owner ON initiative_update(org_id,owner_id,name,id)"),

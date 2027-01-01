@@ -584,6 +584,20 @@ async fn what_was_sent_without_an_answer_is_not_sent_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_calendar_day_worklog_is_sent_once_at_utc_midnight() {
+    let setup = on().await;
+    let app = &setup.app;
+    let id = id_of(app, "WEB-7");
+    change(&setup, |tx| add_worklog(tx, id, 45, Some("2024-04-02"), "Reading"));
+    sent(app).await;
+    in_step(&setup).await;
+    there(&setup, "WEB-7", |issue| {
+        assert_eq!(issue.worklogs.len(), 1);
+        assert_eq!(issue.worklogs[0].started, "2024-04-02T00:00:00.000+0000");
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn work_files_and_links_go_to_jira() {
     let setup = on().await;
     let app = &setup.app;

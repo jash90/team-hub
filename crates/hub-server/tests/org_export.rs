@@ -639,6 +639,7 @@ fn fill(app: &App, org: i64, user: i64, tag: &str, n: i64) {
              INSERT INTO project_plan (project_id, opens, closes, holidays) VALUES ({project}, 9, 17, '[]');
              INSERT INTO initiative_update (org_id, owner_id, name, projects, health, summary, created_at, next_at)
                 VALUES ({org}, {user}, 'Launch', '[{project}]', 'green', 'On track', {at}, {at});
+             INSERT INTO time_period (project_id,user_id,week,state,changed_at,changed_by) VALUES ({project},{user},'2027-01-04','submitted',{at},{user});
              INSERT INTO worklog (issue_id, user_id, minutes, started_at) VALUES ({issue}, {user}, 5, {at});
              INSERT INTO filter (owner_id, name, query, created_at, org_id, shared) VALUES ({user}, 'f', 'q', {at}, {org}, 1);
              INSERT INTO org_audit (org_id, at, kind) VALUES ({org}, {at}, 'test');

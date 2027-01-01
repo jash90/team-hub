@@ -38,4 +38,5 @@ pub mod users;
 pub mod versions;
 
 pub mod planning;
+pub mod timesheets;
 pub mod restricted;

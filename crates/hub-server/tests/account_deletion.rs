@@ -212,7 +212,7 @@ async fn an_organization_that_would_go_only_since_the_person_looked_is_asked_abo
 ///   which goes off;
 /// - `invitation`, `password_link`, `org_join_request`, `mail_outbox` and `notification` are other
 ///   people's, about something she did, and so is `instance_message`, which an administrator wrote.
-const KEPT: [(&str, &str); 47] = [
+const KEPT: [(&str, &str); 49] = [
     ("agent_proposal", "decided_by"),
     ("agent_run", "requested_by"),
     ("agent_run", "runner_user_id"),
@@ -255,6 +255,8 @@ const KEPT: [(&str, &str); 47] = [
     ("password_link", "sent_by"),
     ("project", "lead_id"),
     ("scheduled_task", "run_as"),
+    ("time_period", "changed_by"),
+    ("time_period", "user_id"),
     ("wiki_deleted", "by_user"),
     ("wiki_page", "author_id"),
     ("wiki_page", "updated_by"),

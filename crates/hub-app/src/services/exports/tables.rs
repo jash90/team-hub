@@ -137,6 +137,7 @@ pub fn core_tables(link_ends: &[(&'static str, String)]) -> Vec<OrgTable> {
         OrgTable::of_issues("watcher"),
         OrgTable::of_issues("change"),
         OrgTable::of_issues("worklog"),
+        OrgTable::of_projects("time_period"),
         OrgTable::of_issues("issue_triage"),
         OrgTable::of_issues("customer_request"),
         OrgTable::of_issues("response_pause"),

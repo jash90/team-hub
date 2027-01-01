@@ -1,5 +1,8 @@
+import { timePl } from './time.pl.ts';
+
 /** Polish for every phrase written in English in the code. */
 export const pl: Record<string, string> = {
+  ...timePl,
   'Require fix version': 'Wymagaj wersji naprawy',
   'Unmapped status': 'Nierozpoznany status',
   'Showing {shown} of {total}': 'Wyświetlono {shown} z {total}',

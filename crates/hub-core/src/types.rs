@@ -348,6 +348,8 @@ pub struct Attachment {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub struct Worklog {
+    #[serde(default)]
+    pub billable_minutes: i64,
     pub id: Id,
     pub issue_id: Id,
     pub user_id: Option<Id>,

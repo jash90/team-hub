@@ -23,8 +23,9 @@ test('weeks cross calendar years, group people per project and ignore the follow
   const week = weekOf('2027-01-03');
   assert.equal(week,'2026-12-28');
   const work=['2026-12-28','2027-01-03','2027-01-04'].map(startedAt=>({startedAt,userId:2,minutes:20}));
-  const sheet = timesheet(['A','B'].map(projectKey=>({projectKey,work})),week);
+  const sheet = timesheet(['A','B'].flatMap(projectKey=>work.map(log=>({...log,projectKey,billableMinutes:10}))),week);
   assert.equal(sheet.groups.length,2);
+  assert.equal(sheet.groups[0].billable,20);
   assert.deepEqual(sheet.groups[0].minutes,[20,0,0,0,0,0,20]);
   assert.equal(csv([['=X','a"b',12]]), '"\'=X","a""b","12"');
 });
@@ -44,7 +45,7 @@ test('all projects use the same deadline scale, including a single due date', ()
 
 test('a time correction moves a weekly total across a local Monday boundary', () => {
   const log = { startedAt: '2027-01-03T23:30:00Z', userId: 1, minutes: 45 };
-  const items = [{ projectKey: 'WEB', work: [log] }];
+  const items = [Object.assign(log, { projectKey: 'WEB', billableMinutes: 0 })];
   const minutes = (zone: string) => timesheet(items, '2027-01-04', zone).groups[0]?.minutes[0] ?? 0;
   assert.equal(minutes('UTC'), 0);
   assert.equal(minutes('Europe/Warsaw'), 45);

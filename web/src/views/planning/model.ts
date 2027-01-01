@@ -1,3 +1,4 @@
+import { logDay, type TimeEntry } from './time-model.ts';
 import type { IssueRow } from '../../bindings/IssueRow.ts';
 import type { Worklog } from '../../bindings/Worklog.ts';
 import { addDays } from '../../calendar.ts';
@@ -51,23 +52,22 @@ export function deadlineAxis(items: Pick<Item, 'dueDate'>[]) {
   return { first, last, position: (day: string) => span ? (Date.parse(day) - Date.parse(first)) / span * 100 : 50 };
 }
 
-export function timesheet(items: Item[], monday: string, timeZone?: string) {
-  const calendar = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+export function timesheet(logs: TimeEntry[], monday: string, timeZone?: string) {
   const days = Array.from({ length: 7 }, (_, index) => addDays(monday, index));
-  const groups = new Map<string, { user: number | null; project: string; minutes: number[] }>();
-  for (const item of items) {
-    for (const log of item.work) {
-      const date = new Date(log.startedAt);
-      if (!Number.isFinite(date.getTime())) continue;
-      const index = days.indexOf(log.startedAt.length === 10 ? log.startedAt : calendar.format(date));
-      if (index < 0) continue;
-      const key = item.projectKey + '/' + log.userId;
-      const row = groups.get(key) ?? { user: log.userId, project: item.projectKey, minutes: Array(7).fill(0) };
-      row.minutes[index] += log.minutes;
-      groups.set(key, row);
-    }
+  const groups = new Map<string, { user: number | null; project: string; projectId: number; minutes: number[]; billable: number }>();
+  const entries = [];
+  for (const log of logs) {
+    const day = logDay(log.startedAt, timeZone);
+    const index = days.indexOf(day);
+    if (!day || index < 0) continue;
+    const key = log.projectKey + '/' + log.userId;
+    const row = groups.get(key) ?? { user: log.userId, project: log.projectKey, projectId: log.projectId, minutes: Array(7).fill(0), billable: 0 };
+    row.minutes[index] += log.minutes;
+    row.billable += log.billableMinutes;
+    groups.set(key, row);
+    entries.push({ log, day });
   }
-  return { days, groups: [...groups.values()] };
+  return { days, groups: [...groups.values()], entries };
 }
 
 export function csv(rows: (string | number)[][]) {

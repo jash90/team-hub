@@ -37,4 +37,4 @@ pub use moving::{move_issue, MoveRequest};
 pub use rows::{decorate, issue_access, issue_id_by_key, load_rows, row_by_id, rows_by_ids, ISSUE_ID_BY_KEY, ISSUE_SELECT};
 pub use update::update_issue;
 pub use watchers::set_watching;
-pub use worklogs::{add_worklog, delete_worklog, load_worklogs};
+pub use worklogs::{add_worklog, save_worklog, delete_worklog, load_worklogs};

@@ -12,6 +12,9 @@ use crate::error::ApiResult;
 /// the transaction has committed.
 pub fn delete_issue(tx: &Tx, id: Id) -> ApiResult<Vec<String>> {
     let current = load_current(tx, id)?;
+    for log in query_all(tx, "SELECT id FROM worklog WHERE issue_id=?1", [id], |r| r.get::<_,Id>(0))? {
+        crate::services::timesheets::ensure_change(tx, log, None)?;
+    }
     let files: Vec<String> = query_all(tx, "SELECT path FROM attachment WHERE issue_id = ?1", [id], |row| row.get(0))?;
 
     tx.execute("DELETE FROM issue_fts WHERE rowid = ?1", [id])?;
