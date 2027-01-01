@@ -81,6 +81,7 @@ pub enum AutomationAction {
     AddLabels { labels: Vec<String> },
     RemoveLabels { labels: Vec<String> },
     AddComment { body: String },
+    Webhook,
 }
 
 /// A rule of a project.
@@ -123,6 +124,7 @@ pub struct AutomationRuleInput {
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
 pub enum AutomationRunState {
+    Pending,
     Done,
     Failed,
 }

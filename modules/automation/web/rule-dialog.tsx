@@ -194,6 +194,9 @@ export function RuleFields({ project, draft, refusal, onChange }: RuleFieldsProp
             ))}
           </datalist>
         </div>
+        <label className="check"><input type="checkbox" checked={draft.webhook} onChange={(event) => onChange({ webhook: event.target.checked })} />
+          {t('Send issue key, status and priority to the approved project endpoint')}
+        </label>
         <Part {...part('rule_comment')}>
           <Field label={t('Add a comment')}>
             <textarea {...input('rule_comment')} rows={3} value={draft.comment} onChange={(event) => onChange({ comment: event.target.value })} />

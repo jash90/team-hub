@@ -48,6 +48,7 @@ export type Draft = {
   addLabels: string;
   removeLabels: string;
   comment: string;
+  webhook: boolean;
 };
 
 export function draftOf(rule: AutomationRule | null): Draft {
@@ -63,6 +64,7 @@ export function draftOf(rule: AutomationRule | null): Draft {
     addLabels: '',
     removeLabels: '',
     comment: '',
+    webhook: false,
   };
 
   for (const action of rule?.actions ?? []) {
@@ -80,6 +82,8 @@ export function draftOf(rule: AutomationRule | null): Draft {
       draft.addLabels = action.labels.join(', ');
     } else if (action.kind === 'removeLabels') {
       draft.removeLabels = action.labels.join(', ');
+    } else if (action.kind === 'webhook') {
+      draft.webhook = true;
     } else {
       draft.comment = action.body;
     }
@@ -120,6 +124,7 @@ export function inputOf(draft: Draft): AutomationRuleInput {
     actions.push({ kind: 'removeLabels', labels: removeLabels });
   }
 
+  if (draft.webhook) actions.push({ kind: 'webhook' });
   if (draft.comment.trim()) {
     actions.push({ kind: 'addComment', body: draft.comment });
   }
@@ -165,6 +170,8 @@ export function actionText(action: AutomationAction, project: Project, personNam
         return [t('Add labels'), action.labels.join(', ')];
       case 'removeLabels':
         return [t('Remove labels'), action.labels.join(', ')];
+      case 'webhook':
+        return [t('Webhook'), t('Approved project endpoint')];
       case 'addComment':
         return [t('Add a comment'), action.body];
     }

@@ -1,5 +1,14 @@
 /** Polish for the phrases of the "Automation" module; the key is the English text. */
 export const polish: Record<string, string> = {
+  'Awaiting delivery': 'Oczekuje na wysyłkę',
+  'Webhook not configured': 'Nie skonfigurowano odbiorcy',
+  'Webhook cancelled': 'Wysyłka anulowana',
+  'Invalid webhook payload': 'Nieprawidłowa treść powiadomienia',
+  'Webhook delivery failed': 'Nie udało się dostarczyć powiadomienia',
+  'Webhook destination refused': 'Niedozwolony odbiorca powiadomienia',
+  Webhook: 'Webhook',
+  'Approved project endpoint': 'Zatwierdzony odbiorca projektu',
+  'Send issue key, status and priority to the approved project endpoint': 'Wyślij klucz, status i priorytet zadania do zatwierdzonego odbiorcy projektu',
   Automation: 'Automatyzacja',
   'Rules change an issue by themselves when something happens to it. A rule never sets off another rule, and what comes from Jira sets off none.':
     'Reguły same zmieniają zadanie, gdy coś się z nim dzieje. Reguła nigdy nie uruchamia innej reguły, a zmiany z Jiry nie uruchamiają żadnej.',

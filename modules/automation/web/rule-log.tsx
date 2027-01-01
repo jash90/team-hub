@@ -33,7 +33,7 @@ export function RunList({ runs, onClose }: { runs: AutomationRun[]; onClose: () 
           <span className="automation-run-issue">
             {run.issueKey ? <RunIssue issueKey={run.issueKey} onClose={onClose} /> : <span className="muted">{t('an issue no longer in this project')}</span>}
           </span>
-          <span className="automation-run-text">{run.state === 'done' ? t('Done') : t('Failed: {reason}', { reason: translateServer(run.message ?? '') })}</span>
+          <span className="automation-run-text">{run.state === 'pending' ? t('Awaiting delivery') : run.state === 'done' ? t('Done') : t('Failed: {reason}', { reason: t(translateServer(run.message ?? '')) })}</span>
           <time className="muted" dateTime={run.at}>
             {formatDateTime(run.at)}
           </time>

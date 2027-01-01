@@ -665,3 +665,56 @@ async fn a_bulk_change_is_many_short_transactions() {
     assert_eq!(runs_of(&app, rule), (300, 0));
     assert_eq!(*heard.lock().expect("a lock"), (1..=300).collect::<Vec<i64>>());
 }
+
+#[tokio::test]
+async fn an_unconfigured_webhook_fails_once_and_never_exposes_the_issue_body() {
+    let (app, ada, _) = scene();
+    let rule = ada.rule("WEB", created(), "", json!([{"kind":"webhook"}])).await;
+    issue(&app, &ada, "WEB", summary("Private title"));
+    run(&app);
+    run(&app);
+    assert_eq!(runs_of(&app, rule), (0, 1));
+    let reason = app.read(|db| Ok(db.query_row("SELECT message FROM automation_run WHERE rule_id=?1", [rule], |r| r.get::<_, String>(0))?)).unwrap();
+    assert_eq!(reason, "Webhook not configured");
+}
+
+#[tokio::test]
+async fn a_rule_cannot_skip_the_required_fix_version_or_leave_a_partial_change() {
+    let (app, ada, web) = scene();
+    let done = status(&app, web, "Done");
+    execute(&app, "UPDATE status SET require_version=1 WHERE id=?1", [done]);
+    let actions = json!([{"kind":"setStatus","statusId":done},{"kind":"addComment","body":"Closed"}]);
+    let rule = ada.rule("WEB", created(), "", actions).await;
+    let id = issue(&app, &ada, "WEB", summary("Needs a release"));
+    let initial: Id = scalar(&app, "SELECT status_id FROM issue WHERE id=?1", [id]);
+    run(&app);
+    assert_eq!(runs_of(&app, rule), (0, 1));
+    assert_eq!(scalar::<Id>(&app, "SELECT status_id FROM issue WHERE id=?1", [id]), initial);
+    assert_eq!(scalar::<Id>(&app, "SELECT count(*) FROM comment WHERE issue_id=?1", [id]), 0);
+}
+
+#[tokio::test]
+async fn a_pending_delivery_keeps_only_the_snapshot_and_rechecks_the_rule_before_sending() {
+    let (app, ada, _) = scene();
+    let rule = ada.rule("WEB", created(), "", json!([{"kind":"webhook"}])).await;
+    let id = issue(&app, &ada, "WEB", summary("Sensitive title"));
+    let pending = || scalar::<bool>(&app, "SELECT EXISTS(SELECT 1 FROM automation_run WHERE rule_id=?1 AND state='pending')", [rule]);
+    let snapshot = || scalar::<String>(&app, "SELECT delivery FROM automation_run WHERE rule_id=?1", [rule]);
+    hub_mod_automation::engine::run_until(&app, &pending).unwrap();
+    let original = snapshot();
+    let payload: Value = serde_json::from_str(&original).unwrap();
+    assert_eq!(payload.as_object().unwrap().len(), 6);
+    assert_eq!(payload["issue"], "WEB-1");
+    assert_eq!(payload["ruleId"], rule);
+    assert_eq!(payload["deliveryId"].as_str().unwrap().len(), 32);
+    assert!(!original.contains("Sensitive title"));
+    execute(&app, "UPDATE automation_run SET lease_until=unixepoch()+60 WHERE rule_id=?1", [rule]);
+    change(&app, &ada, id, priority(1));
+    run(&app);
+    assert_eq!(snapshot(), original);
+    execute(&app, "UPDATE automation_rule SET enabled=0 WHERE id=?1", [rule]);
+    execute(&app, "UPDATE automation_run SET lease_until=0 WHERE rule_id=?1", [rule]);
+    run(&app);
+    assert_eq!(scalar::<String>(&app, "SELECT message FROM automation_run WHERE rule_id=?1", [rule]), "Webhook cancelled");
+    assert_eq!(runs_of(&app, rule), (0, 1));
+}

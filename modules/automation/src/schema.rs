@@ -85,4 +85,8 @@ CREATE TRIGGER automation_newest_event_gone AFTER DELETE ON event WHEN OLD.id > 
     UPDATE automation_rule SET seen_event = (SELECT coalesce(max(id), 0) FROM event)
     WHERE seen_event > (SELECT coalesce(max(id), 0) FROM event);
 END;
+"#, r#"
+ALTER TABLE automation_run ADD COLUMN delivery TEXT;
+ALTER TABLE automation_run ADD COLUMN lease_until INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX automation_pending ON automation_run(lease_until) WHERE delivery IS NOT NULL;
 "#];

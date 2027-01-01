@@ -11,6 +11,8 @@
 //! each other off. Nor does any look at what comes from Jira: it is read in without these events
 //! (`services::issues::import`).
 
+mod delivery;
+
 use std::panic::AssertUnwindSafe;
 
 use hub_app::access::{project_access_by_id, visible_projects};
@@ -102,7 +104,7 @@ pub fn run_until(app: &App, stop: &dyn Fn() -> bool) -> ApiResult<()> {
         }
     }
 
-    Ok(())
+    delivery::flush(app, stop)
 }
 
 fn run_rule(app: &App, rule_id: Id, newest: Id, stop: &dyn Fn() -> bool) -> ApiResult<()> {
@@ -247,6 +249,9 @@ fn act(app: &App, rule_id: Id, event: &Happened) -> ApiResult<()> {
 
             perform(tx, &rule, event.issue_id)?;
             note(tx, &rule, event, None)?;
+            if rule.actions.contains(&AutomationAction::Webhook) {
+                delivery::enqueue(tx, &rule, event)?;
+            }
             tx.execute("UPDATE automation_rule SET failures = 0 WHERE id = ?1 AND failures > 0", [rule.id])?;
 
             Ok(())
@@ -289,6 +294,7 @@ fn perform(tx: &Tx, rule: &AutomationRule, issue_id: Id) -> ApiResult<()> {
             AutomationAction::AddLabels { labels } => sets.add_labels.clone_from(labels),
             AutomationAction::RemoveLabels { labels } => sets.remove_labels.clone_from(labels),
             AutomationAction::AddComment { body } => comment = Some(body),
+            AutomationAction::Webhook => {}
         }
     }
 
