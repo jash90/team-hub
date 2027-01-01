@@ -114,6 +114,11 @@ const RESHAPED_LATER: [&str; 2] = ["invitation", "password_link"];
 /// the page's version for a mirrored page (every page the filler writes has a source id), and
 /// `wiki_page.locked_reason`, empty.
 fn without_added_columns(mut dump: BTreeMap<String, Vec<Vec<String>>>) -> BTreeMap<String, Vec<Vec<String>>> {
+    // Existing workflows keep accepting issues without a fix version.
+    for row in dump.get_mut("status").into_iter().flatten() {
+        assert_eq!(row.pop().as_deref(), Some("0"), "status: require_version is off: {row:?}");
+    }
+
     for row in dump.get_mut("user").into_iter().flatten() {
         // Suspending an account (TEAM-181), since when and why, and deleting one (TEAM-184), since when and
         // which address stays closed: for nobody.
@@ -573,10 +578,10 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
     // The agents module's rebuild of `agent_run` that never gives a run's id again (TEAM-125), and
     // what comes after it, runs too: it copies every run as it was. And the github module's of
     // `gh_repo`, which makes room for the repositories of a second host (TEAM-219).
-    // The automation module's first migration (TEAM-218) runs whole.
+    // The automation rules (TEAM-218) and their delivery queue are both installed.
     let expected: Vec<String> = (agents_rebuild()..=agents_migrations())
         .map(|version| format!("agents {version}"))
-        .chain(["automation 1".to_string()])
+        .chain(["automation 1".to_string(), "automation 2".to_string()])
         .chain((core_rebuild() + 1..=MIGRATIONS.len()).map(|version| format!("core {version}")))
         .chain((e2e_counting()..=e2e_migrations()).map(|version| format!("e2e {version}")))
         .chain((github_rebuild()..=github_migrations()).map(|version| format!("github {version}")))
@@ -790,6 +795,7 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         ("automation_rule_by_project", "CREATE INDEX automation_rule_by_project ON automation_rule (project_id, id)"),
         ("automation_run_by_rule", "CREATE INDEX automation_run_by_rule ON automation_run (rule_id, at)"),
         ("automation_run_by_issue", "CREATE INDEX automation_run_by_issue ON automation_run (issue_id)"),
+        ("automation_pending", "CREATE INDEX automation_pending ON automation_run(lease_until) WHERE delivery IS NOT NULL"),
     ] {
         expected.insert(name.to_string(), sql.to_string());
     }
@@ -805,6 +811,30 @@ fn every_row_index_and_trigger_survives_the_rebuild() {
         let sql = attached(&connection).remove(name).unwrap_or_else(|| panic!("the trigger {name}"));
         assert!(sql.starts_with(&format!("CREATE TRIGGER {name} AFTER ")) && sql.contains("UPDATE automation_rule SET seen_event"), "{sql}");
         expected.insert(name.to_string(), sql);
+    }
+    // Planning, reminders and restricted tasks. A project can be deleted and its id reused.
+    for (name, sql) in [
+        ("one_response_pause", "CREATE UNIQUE INDEX one_response_pause ON response_pause(issue_id) WHERE ended_at IS NULL"),
+        ("pauses_by_issue", "CREATE INDEX pauses_by_issue ON response_pause(issue_id)"),
+        ("initiative_by_owner", "CREATE INDEX initiative_by_owner ON initiative_update(org_id,owner_id,name,id)"),
+        ("initiative_due", "CREATE INDEX initiative_due ON initiative_update(next_at) WHERE reminded=0"),
+        ("restricted_project", "CREATE INDEX restricted_project ON restricted_issue(project_id, owner_id)"),
+        (
+            "initiative_project_removed",
+            "CREATE TRIGGER initiative_project_removed BEFORE DELETE ON project BEGIN
+    DELETE FROM initiative_update WHERE org_id=OLD.org_id AND EXISTS
+        (SELECT 1 FROM json_each(initiative_update.projects) WHERE value=OLD.id);
+END",
+        ),
+        (
+            "restricted_member_removed",
+            "CREATE TRIGGER restricted_member_removed AFTER DELETE ON org_member BEGIN
+    DELETE FROM restricted_reader WHERE user_id=OLD.user_id AND issue_id IN
+        (SELECT id FROM restricted_issue WHERE project_id IN (SELECT id FROM project WHERE org_id=OLD.org_id));
+END",
+        ),
+    ] {
+        expected.insert(name.to_string(), sql.to_string());
     }
     assert_eq!(attached(&connection), expected, "the same indexes and triggers, word for word, but for the intended changes");
 

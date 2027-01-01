@@ -34,7 +34,8 @@ to read that text.
    change or delete a task. Named readers need continuing project access and
    a browser session. This route has no attachments, regular issue links,
    history feed, agents, public search, automation or organization export.
-   There is no conversion of existing issues. Protect database backups as
+   There is no conversion of existing issues. Deleting an account removes its restricted tasks and reader grants.
+   Protect database backups as
    they still contain these rows.
 6. In **Automation**, enable delivery to the approved project endpoint.
    The operator obtains the environment variable prefix for the intended
@@ -81,6 +82,30 @@ to read that text.
     Calculations use current comments and calendar settings, so removing
     a comment or editing the calendar can change historical results.
 
+## Logging time and checking a weekly total
+
+Open an issue and select **Log work** or the amount already logged in the
+sidebar. Enter a duration such as `1h 17m` and an optional description.
+The original estimate is a separate field. Saving records the time for
+the signed-in user. The form uses the current time. API clients can supply
+`startedAt` on `POST /api/issues/{key}/worklogs`.
+
+Open **Search**, filter by issue key or project, and select **Timesheet**.
+For a single 77-minute entry, the day and the row total both show 77.
+Check the week and time zone before exporting. To correct an entry, open
+**Work log** on the issue, delete your entry and log it again. The API also
+allows a project administrator to delete a worklog. Re-entering time through
+the UI records it today, which can move the total to a different week.
+
+The default search can restrict results to issues assigned to you. Clear
+that filter to include work you logged on issues assigned to others. For
+Jira write-back, use RFC 3339 timestamps with an offset. An invalid date
+in a legacy or API-created log can count toward the issue total while
+being omitted from the weekly view.
+
+The weekly view is read-only. There is no timer, approval or period-locking
+workflow, or separate billable duration.
+
 ## Verification
 
 Run the following from the repository root with dependencies installed.
@@ -88,10 +113,10 @@ Run the following from the repository root with dependencies installed.
 ```sh
 npm run build --prefix web
 npm test --prefix web
-node scripts/architecture.mjs
-scripts/test-rust.sh --locked -p hub-server -p hub-mod-automation --all-features \
+cargo test --locked -p hub-server -p hub-mod-automation --all-features \
   --lib --test planning --test boundaries --test org_export --test project_deletion \
-  --test org_deletion --test schedule --test engine --test core_api --no-fail-fast
+  --test org_deletion --test schedule --test engine --test core_api \
+  --test account_deletion --test org_isolation --test membership --test keys_migration --no-fail-fast
 ```
 
 The board and planning model tests cover workflow choices, time boundaries,
@@ -103,12 +128,3 @@ The Chromium suite includes `e2e/tests/planning.e2e.ts`. Run it against a
 fresh demo instance with `npm test --prefix e2e`. No live third-party endpoint
 is required. Before enabling production delivery, verify a successful run
 and duplicate suppression with the intended receiver.
-
-### Local verification on 2027-01-01
-
-The web production build, architecture check and 720 web tests passed.
-The targeted Rust suites passed 149 tests. A repeat of the automation
-engine suite passed 23 tests including one additional case for queued
-deliveries, for 150 distinct Rust tests in these suites. Chromium passed
-18 scenarios on a new demo instance. The optional agent example was
-skipped because no model was configured. Live HTTPS delivery was not tested.

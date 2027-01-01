@@ -38,3 +38,28 @@ describe('Planning', { session: 'admin' }, () => {
     await expect(task).toBeHidden();
   });
 });
+
+describe('Work logs', { session: 'admin' }, () => {
+  test('logging and removing work changes the weekly total for the filtered issue', async ({ app, screen }) => {
+    const issue = '/issue/WEB-15';
+    const week = '/search?q=key%20%3D%20WEB-15&view=time';
+    const note = 'Timesheet verification';
+    await app.open(issue);
+    await screen.getByRole('button', 'Log work').tap();
+    const form = screen.getByRole('dialog', 'Log work on WEB-15');
+    await form.getByRole('textbox', /^Time spent/).fill('1h 17m');
+    await form.getByLabel('What was done').fill(note);
+    await form.getByRole('button', 'Save').tap();
+    await expect(form).toBeHidden();
+    await app.open(week);
+    await expect(screen.getByRole('cell', '77')).toHaveCount(2);
+    await app.open(issue);
+    await screen.getByRole('tab', /Work log/).tap();
+    await expect(screen.getByText(/Timesheet verification/)).toBeVisible();
+    await screen.getByRole('button', 'Delete').tap();
+    await screen.getByRole('dialog', 'Delete the logged time?').getByRole('button', 'Delete').tap();
+    await expect(screen.getByText(/Timesheet verification/)).toBeHidden();
+    await app.open(week);
+    await expect(screen.getByText('No time logged this week')).toBeVisible();
+  });
+});

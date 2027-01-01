@@ -305,6 +305,12 @@ fn forget_own(tx: &Tx, user_id: Id) -> ApiResult<()> {
         tx.execute(&format!("DELETE FROM {table} WHERE user_id = ?1"), [user_id])?;
     }
 
+    // Deletion anonymizes the account in place, so foreign key actions do not run.
+    tx.execute("DELETE FROM restricted_reader WHERE user_id = ?1", [user_id])?;
+    tx.execute("DELETE FROM restricted_issue WHERE owner_id = ?1", [user_id])?;
+    tx.execute("UPDATE issue_triage SET decided_by = NULL WHERE decided_by = ?1", [user_id])?;
+    tx.execute("UPDATE initiative_update SET owner_id = NULL, reminded = 1 WHERE owner_id = ?1", [user_id])?;
+
     // A credential of somebody else's that they let take agent runs, which no longer does.
     tx.execute("UPDATE runner_credential SET agent_runs_by = NULL WHERE agent_runs_by = ?1", [user_id])?;
     tx.execute("DELETE FROM filter WHERE owner_id = ?1 AND shared = 0", [user_id])?;

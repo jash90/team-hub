@@ -106,3 +106,28 @@ async fn planning_respects_project_rights_and_the_selected_scope() {
     admin.post("/api/projects", json!({"key":"NEW","name":"Replacement"})).await;
     assert_eq!(admin.get(initiatives).await, json!([]));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn worklogs_reconcile_with_the_timesheet_and_only_the_author_or_admin_can_remove_them() {
+    let mut admin = Client::new(build_router(test_app(Vec::new())));
+    admin.setup(false).await;
+    admin.post("/api/projects", json!({"key":"APP","name":"App"})).await;
+    let (mut author, _) = admin.member("Author", "author@example.com").await;
+    let (mut colleague, _) = admin.member("Colleague", "colleague@example.com").await;
+    admin.post("/api/issues", json!({"projectKey":"APP","summary":"Verify time"})).await;
+    let work = "/api/issues/APP-1/worklogs";
+    let view = "/api/planning/issues";
+    let start = "2027-01-03T23:30:00Z";
+    let entry = author.post(work, json!({"spent":"1h 17m","startedAt":start,"note":"Verification"})).await;
+    let url = format!("/api/worklogs/{}", entry["id"]);
+    assert_eq!(colleague.refused(Method::DELETE, &url, None).await, StatusCode::FORBIDDEN);
+    assert_eq!(author.refused(Method::POST, work, Some(json!({"minutes":0}))).await, StatusCode::BAD_REQUEST);
+    let logged = admin.post(view, json!(["APP-1"])).await;
+    assert_eq!(logged["rows"][0]["work"], json!([{"minutes":77,"startedAt":start,"userId":entry["userId"]}]));
+    assert_eq!(admin.get("/api/issues/APP-1").await["spentMinutes"], 77);
+    author.delete(&url).await;
+    let replacement = author.post(work, json!({"minutes":30,"startedAt":"2027-01-04"})).await;
+    assert_eq!(admin.get("/api/issues/APP-1").await["spentMinutes"], 30);
+    admin.delete(&format!("/api/worklogs/{}", replacement["id"])).await;
+    assert_eq!(admin.post(view, json!(["APP-1"])).await["rows"][0]["work"], json!([]));
+}
