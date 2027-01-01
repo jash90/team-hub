@@ -20,6 +20,8 @@
  * This file imports nothing: the build's check loads it as it is.
  */
 export const exact: Record<string, string> = {
+  "Check the planning fields and dates": "Sprawdź dane planu i daty.",
+  "An initiative update is due": "Czas na aktualizację inicjatywy.",
   'Choose a fix version before entering this status': 'Przed przejściem do tego statusu wybierz wersję naprawy.',
   // ---- limits set by the instance's administrator ----
   'The administrator of this instance has turned AI off for this organization': 'Administrator tej instancji wyłączył AI w tej organizacji',

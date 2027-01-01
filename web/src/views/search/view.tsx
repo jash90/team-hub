@@ -12,6 +12,7 @@ import { countOf, t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
 import { navigate, setParam, usePath, useSearchParams } from '../../router.tsx';
 import { ISSUES_PACE, changesIssues, useRemote, useSession } from '../../session.tsx';
+import { Planning, views, Widgets } from '../planning/view.tsx';
 import { ResultsBoard } from './board.tsx';
 import { BulkDialog, SaveFilterDialog } from './dialogs.tsx';
 import { QueryBar } from './query-bar.tsx';
@@ -27,7 +28,8 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
   const { boot, user, userById } = useSession();
   const path = usePath();
   const params = useSearchParams();
-  const board = params.get('view') === 'board';
+  const requested = params.get('view') ?? 'table';
+  const mode = Object.hasOwn(views, requested) ? requested : 'table';
   const scope = scoped ? (path.split('/')[2]?.toUpperCase() ?? null) : null;
   const startChips: Chips = { status: '', assignee: scoped ? '' : 'me', type: '', priority: '' };
   const initial = params.get('q') ?? chipsQuery(scope, startChips, '');
@@ -126,7 +128,7 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
             <Menu
               label={t('Saved filters')}
               align="end"
-              items={(filters.data ?? []).map((filter) => ({ label: filter.ownerId === user.id ? filter.name : `${filter.name} · ${userById(filter.ownerId)?.name ?? ''}`, icon: 'star' as const, onSelect: () => navigate(`/search${toQuery({ q: filter.query, view: board ? 'board' : undefined })}`) }))}
+              items={(filters.data ?? []).map((filter) => ({ label: filter.ownerId === user.id ? filter.name : `${filter.name} · ${userById(filter.ownerId)?.name ?? ''}`, icon: 'star' as const, onSelect: () => navigate(`/search${toQuery({ q: filter.query, view: mode, widgets: params.get('widgets') })}`) }))}
             >
               <Icon name="star" /> {t('Saved filters')}
             </Menu>
@@ -151,8 +153,12 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
           <div className="result-bar">
             <span className="muted">{issues.length < result.data.total ? t('Showing {shown} of {total}', { shown: issues.length, total: result.data.total }) : countOf(result.data.total, 'issue', 'issues')}</span>
             <div className="inline-form">
-              <Button size="sm" aria-pressed={!board} onClick={() => setParam('view', null)}>{t('Table')}</Button>
-              <Button size="sm" aria-pressed={board} onClick={() => setParam('view', 'board')}>{t('Board')}</Button>
+              <select className="input" aria-label={t('View')} value={mode} onChange={(event) => {
+                setSelected([]);
+                setParam('view', event.target.value);
+              }}>
+                {Object.entries(views).map(([id, title]) => <option key={id} value={id}>{t(title)}</option>)}
+              </select>
             </div>
           </div>
           {selected.length > 0 && (
@@ -168,10 +174,12 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
           )}
           {issues.length === 0 && boot.projects.length === 0 && <NoProjects />}
           {issues.length === 0 && boot.projects.length > 0 && <Empty icon="search" title={t('No issues match')} />}
-          {issues.length > 0 && (board ? <ResultsBoard issues={issues} projects={projects} reload={result.reload} /> :
+          {issues.length > 0 && (mode === 'widgets' ? <Widgets issues={issues} projects={projects} query={ran} /> :
+            mode === 'board' ? <ResultsBoard issues={issues} projects={projects} reload={result.reload} /> :
+            mode !== 'table' ? <Planning key={mode} mode={mode} issues={issues} projects={projects} /> :
             <ResultsTable issues={issues} projects={projects} selected={selected} setSelected={setSelected} />
           )}
-          {issues.length < result.data.total && (
+          {issues.length < result.data.total && issues.length < 500 && (
             <div className="row-center">
               <Button onClick={() => setLimit(limit + PAGE * 2)}>{t('Show more')}</Button>
             </div>

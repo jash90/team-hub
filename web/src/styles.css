@@ -7140,3 +7140,16 @@ td .inline-field > .input {
 .filter-board h3 { margin: 0; font-size: 14px; }
 .filter-board article { margin-top: 12px; }
 .filter-board article > .card { margin-bottom: 4px; }
+.planning-row {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.planning-row .inline-form { flex-wrap: wrap; border: 0; padding: 0; min-width: 0; }
+.planning-row .input { max-width: 100%; }
+.planning-row .inline-form > .input { flex: 1 1 130px; }
+.planning-row progress { width: 100%; accent-color: var(--accent); }

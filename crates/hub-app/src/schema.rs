@@ -1371,4 +1371,35 @@ ALTER TABLE sso_sign_in ADD COLUMN password_digest TEXT;
     r#"
 ALTER TABLE status ADD COLUMN require_version INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+CREATE TABLE issue_triage (
+    issue_id INTEGER PRIMARY KEY REFERENCES issue(id) ON DELETE CASCADE,
+    decision TEXT NOT NULL, resume_at TEXT, decided_at TEXT NOT NULL,
+    decided_by INTEGER REFERENCES user(id) ON DELETE SET NULL
+);
+CREATE TABLE customer_request (
+    id INTEGER PRIMARY KEY, issue_id INTEGER NOT NULL REFERENCES issue(id) ON DELETE CASCADE,
+    customer TEXT NOT NULL, source TEXT NOT NULL, created_at TEXT NOT NULL,
+    UNIQUE(issue_id, customer, source)
+);
+CREATE TABLE response_pause (
+    id INTEGER PRIMARY KEY, issue_id INTEGER NOT NULL REFERENCES issue(id) ON DELETE CASCADE,
+    started_at TEXT NOT NULL, ended_at TEXT
+);
+CREATE UNIQUE INDEX one_response_pause ON response_pause(issue_id) WHERE ended_at IS NULL;
+CREATE INDEX pauses_by_issue ON response_pause(issue_id);
+CREATE TABLE project_plan (
+    project_id INTEGER PRIMARY KEY REFERENCES project(id) ON DELETE CASCADE,
+    capacity_minutes INTEGER, response_minutes INTEGER, opens INTEGER NOT NULL, closes INTEGER NOT NULL,
+    holidays TEXT NOT NULL
+);
+CREATE TABLE initiative_update (
+    id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL REFERENCES organization(id) ON DELETE CASCADE,
+    owner_id INTEGER REFERENCES user(id) ON DELETE SET NULL, name TEXT NOT NULL,
+    projects TEXT NOT NULL, health TEXT NOT NULL, summary TEXT NOT NULL,
+    created_at TEXT NOT NULL, next_at TEXT NOT NULL, reminded INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX initiative_by_owner ON initiative_update(org_id,owner_id,name,id);
+CREATE INDEX initiative_due ON initiative_update(next_at) WHERE reminded=0;
+"#,
 ];

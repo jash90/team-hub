@@ -99,6 +99,7 @@ impl Ticker {
     pub fn tick(&self) -> ApiResult<Vec<(String, TaskSlot)>> {
         let now = (self.clock)();
         give_up_on_stuck(&self.app, now)?;
+        crate::services::planning::remind(&self.app, now)?;
 
         let mut ran = Vec::new();
         let mut in_force = Schedules::default();

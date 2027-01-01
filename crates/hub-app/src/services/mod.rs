@@ -36,3 +36,5 @@ pub mod suspension;
 pub mod templates;
 pub mod users;
 pub mod versions;
+
+pub mod planning;
