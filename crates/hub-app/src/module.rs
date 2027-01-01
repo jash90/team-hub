@@ -146,6 +146,9 @@ pub struct UserToken {
     pub login: String,
 }
 
+/// Immutable commit SHA and selected path/text pairs. Never contains a repository credential.
+pub type RepositorySnapshot = (String, Vec<(String, String)>);
+
 /// One branch of a repository and the commit it points at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepositoryBranch {
@@ -567,6 +570,20 @@ pub trait Module: Send + Sync + 'static {
     /// `App::repository_branches`. It asks the code host, so it is never called inside a write.
     fn repository_branches(&self, _app: &App, _project_id: Id, _repo: &str) -> Option<ApiResult<RepositoryBranches>> {
         None
+    }
+
+    /// Discover eligible filenames without reading file contents, under the same authorization as a snapshot.
+    fn repository_source_paths(
+        &self, _app: &App, _user: &AuthUser, _project_id: Id, _repo: &str, _branch: &str,
+    ) -> ApiResult<Option<(String, Vec<String>)>> {
+        Ok(None)
+    }
+
+    /// Return a snapshot only when the caller can read the connected repository on its host.
+    fn repository_snapshot(
+        &self, _app: &App, _user: &AuthUser, _project_id: Id, _repo: &str, _branch: &str, _paths: &[String],
+    ) -> ApiResult<Option<RepositorySnapshot>> {
+        Ok(None)
     }
 
     /// Commits `request.files` on a new branch of `request.repo` and opens a pull request of it,

@@ -496,8 +496,14 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
     })?;
 
     let requester = app.read(|connection| proposals::person(app, connection, row))?;
-    let data = context(app, row, &requester)?;
-    let system = model::system_prompt(kind);
+    let mut data = context(app, row, &requester)?;
+    let checked = crate::verification::prepare(app, row, &requester, setup.provider.id, &mut data)?;
+    let mut system = model::system_prompt(kind);
+    let mut tools = model::tools(kind);
+    if checked.is_some() {
+        system.push_str(crate::verification::PROMPT);
+        crate::verification::require_evidence(&mut tools);
+    }
     let mut messages = vec![model::first_message(kind, &row.run.instructions, &data, row.run.parent_key.as_deref())];
     let mut usage = Usage { input: 0, output: 0, cost: 0.0 };
     let mut summary = String::new();
@@ -506,7 +512,6 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
     let mut reported = false;
     // Whether the model stopped on its own, rather than because its steps ran out.
     let mut ended = false;
-    let tools = model::tools(kind);
 
     for step in 1..=max_steps {
         let last_step = step == max_steps;
@@ -526,7 +531,14 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
             providers::note(&mut messages, &model::last_step_note(kind));
         }
 
-        let reply = client.send(&chosen, &system, &tools, &messages, model::max_output_tokens(kind, &run_limits))?;
+        let reply = client.send(&chosen, &system, &tools, &messages, model::max_output_tokens(kind, &run_limits)).map_err(|error| {
+            // A provider error may echo part of the prompt. Never record it with source attached.
+            if checked.is_some() {
+                ApiError::upstream("The model could not process the repository snapshot")
+            } else {
+                error
+            }
+        })?;
 
         usage.input += reply.input_tokens;
         usage.output += reply.output_tokens;
@@ -556,6 +568,9 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
             return Err(ApiError::upstream("The model declined to work on this request"));
         }
 
+        if let Some(sha) = &checked {
+            crate::verification::check_output(&data, &reply.parts, sha)?;
+        }
         let cut_off = reply.stop == Stop::MaxTokens;
         let mut results = Vec::new();
         let mut said = Vec::new();
@@ -579,7 +594,16 @@ fn carry_out(app: &App, row: &RunRow, setup: &ServerSetup) -> ApiResult<()> {
                     // Existing issues that cover the request and new ones for it exclude each other:
                     // whichever the model gives first stands, and the other is refused.
                     let unreadable = Value::Null;
-                    let arguments = input.as_ref().unwrap_or(&unreadable);
+                    let mut cleaned;
+                    let arguments = if checked.is_some() && (proposal.is_some() || reporting) {
+                        cleaned = input.clone().unwrap_or(Value::Null);
+                        if let Some(object) = cleaned.as_object_mut() {
+                            object.remove("reviewedCommit");
+                        }
+                        &cleaned
+                    } else {
+                        input.as_ref().unwrap_or(&unreadable)
+                    };
                     let outcome = match (read, proposal) {
                         _ if input.is_none() => Err(ApiError::bad_request("The arguments of this call are not valid JSON; make the call again")),
                         _ if reporting && proposals_made(app, id)? > 0 => {

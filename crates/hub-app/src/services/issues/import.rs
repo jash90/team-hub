@@ -182,6 +182,8 @@ pub fn import_change(tx: &Tx, issue_id: Id, actor: &crate::app::Actor, change: &
 
 /// Logs time `user_id` spent, starting at `started_at`, without touching the issue or emitting an event.
 pub fn import_worklog(tx: &Tx, issue_id: Id, user_id: Option<Id>, minutes: i64, started_at: &str, note: &str) -> ApiResult<Id> {
+    let project = tx.query_row("SELECT project_id FROM issue WHERE id=?1", [issue_id], |r|r.get::<_,Id>(0))?;
+    crate::services::timesheets::ensure_open(tx, project, user_id, started_at)?;
     if minutes < 1 {
         return Err(ApiError::bad_request("Time spent must be at least a minute"));
     }

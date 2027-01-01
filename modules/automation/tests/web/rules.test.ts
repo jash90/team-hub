@@ -184,7 +184,8 @@ test('the form says what a rule does not see and what a change of many issues br
   assert.match(html, /id="automation-bulk-moves"[^>]*>Sprint and Fix version: the rule does not see/);
   // The note belongs to the two fields it is about.
   assert.equal(html.split('aria-describedby="automation-bulk-moves"').length, 3);
-  assert.equal(html.split('type="checkbox"').length - 1, Object.keys(FIELDS).length);
+  const choices = html.split('class="automation-fields"')[1].split('</div>')[0];
+  assert.equal(choices.split('type="checkbox"').length - 1, Object.keys(FIELDS).length);
   assert.doesNotMatch(fields(draftOf(null)), /automation-bulk-moves/);
 });
 
@@ -199,4 +200,12 @@ test('the log says what happened without the issue being opened, also when the i
   assert.match(html, /href="\/issue\/WEB-4"[^>]*>WEB-4<.*Done.*WEB-3.*Failed: That status does not belong to this project.*an issue no longer in this project/);
 
   inPolish(() => assert.match(show(h(RunList, { runs, onClose: () => undefined })), /Gotowe.*Nie udało się: Ten status nie należy do tego projektu.*zadanie, którego nie ma już w tym projekcie/));
+});
+
+test('the approved endpoint is a switch, never an address or secret in a rule', () => {
+  const draft = draftOf(null);
+  draft.webhook = true;
+  const input = inputOf(draft);
+  assert.deepEqual(input.actions, [{ kind: 'webhook' }]);
+  assert.equal(draftOf({ ...input, actions: input.actions }).webhook, true);
 });

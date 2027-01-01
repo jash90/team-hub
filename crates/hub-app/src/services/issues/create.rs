@@ -92,6 +92,7 @@ pub fn create_issue(tx: &Tx, org_id: Id, new: &NewIssue) -> ApiResult<Id> {
         _ => None,
     };
     let version_id = fields.version_id.flatten();
+    crate::services::projects::check_status_version(tx, status_id, version_id)?;
 
     if let Some(assignee_id) = assignee_id {
         require_user(tx, assignee_id, project_id)?;

@@ -689,6 +689,35 @@ impl App {
         Ok(None)
     }
 
+    /// Read selected text at one commit. No database lock is held during host calls.
+    pub fn repository_snapshot(
+        &self, user: &crate::auth::AuthUser, project_id: Id, repo: &str, branch: &str, paths: &[String],
+    ) -> ApiResult<Option<crate::module::RepositorySnapshot>> {
+        self.read_repository(user, project_id, |module| module.repository_snapshot(self, user, project_id, repo, branch, paths))
+    }
+
+    /// The commit and bounded candidate paths available to the same reader as a snapshot.
+    pub fn repository_source_paths(
+        &self, user: &crate::auth::AuthUser, project_id: Id, repo: &str, branch: &str,
+    ) -> ApiResult<Option<(String, Vec<String>)>> {
+        self.read_repository(user, project_id, |module| module.repository_source_paths(self, user, project_id, repo, branch))
+    }
+
+    fn read_repository<T>(
+        &self, user: &crate::auth::AuthUser, project_id: Id, read: impl Fn(&dyn Module) -> ApiResult<Option<T>>,
+    ) -> ApiResult<Option<T>> {
+        let disabled = self.read(|connection| {
+            crate::access::project_access_by_id(connection, user, project_id)?;
+            crate::services::project_modules::disabled_modules(connection, project_id)
+        })?;
+        for module in self.enabled_modules().filter(|module| !disabled.iter().any(|id| id == module.meta().id)) {
+            if let Some(snapshot) = read(module.as_ref())? {
+                return Ok(Some(snapshot));
+            }
+        }
+        Ok(None)
+    }
+
     /// Commits files on a new branch of one repository connected to the project and opens a pull
     /// request of it, through the first module switched on for it that can
     /// (`Module::open_files_pull_request`); `None` when none can.

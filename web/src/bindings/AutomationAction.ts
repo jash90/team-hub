@@ -4,4 +4,4 @@
  * One thing a rule does to the issue. What already is as the action would have it stays, and
  * says nothing in the issue's history.
  */
-export type AutomationAction = { "kind": "setStatus", statusId: number, } | { "kind": "assign", userId: number, } | { "kind": "assignReporter" } | { "kind": "unassign" } | { "kind": "setPriority", priority: number, } | { "kind": "addLabels", labels: Array<string>, } | { "kind": "removeLabels", labels: Array<string>, } | { "kind": "addComment", body: string, };
+export type AutomationAction = { "kind": "setStatus", statusId: number, } | { "kind": "assign", userId: number, } | { "kind": "assignReporter" } | { "kind": "unassign" } | { "kind": "setPriority", priority: number, } | { "kind": "addLabels", labels: Array<string>, } | { "kind": "removeLabels", labels: Array<string>, } | { "kind": "addComment", body: string, } | { "kind": "webhook" };

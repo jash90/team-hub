@@ -101,3 +101,18 @@ test('the Polish messages name the settings page by the name the link is found b
   assert.match(shown(h(SettingsMessage, { text: polish['no model key is set (Settings → AI agents)'] })), new RegExp(`<a href="/settings/agents">${name}</a>`));
   setLanguage('en');
 });
+
+test('checking source is optional, requires consent, a branch and distinct paths, and trims the request', async () => {
+  const { incomplete, requestFor, VerificationFields } = await import('../../web/verification.tsx');
+  assert.equal(requestFor(null), undefined);
+  assert.equal(incomplete(null), false);
+  const check = { repo: 'org/repo', branch: ' main ', paths: ['src/a.ts', ' ', ' b.md '], shareWithModel: true };
+  assert.deepEqual(requestFor(check), { ...check, branch: 'main', paths: ['src/a.ts', 'b.md'] });
+  assert.equal(incomplete(check), false);
+  for (const patch of [{ repo: '' }, { branch: ' ' }, { paths: [''] }, { paths: ['a', ' a '] }, { paths: ['1','2','3','4','5','6','7'] }, { shareWithModel: false }]) {
+    assert.equal(incomplete({ ...check, ...patch }), true);
+  }
+  const html = shown(h(VerificationFields, { projectKey: 'WEB', value: check, onChange: () => undefined }));
+  assert.match(html, /64 KiB/);
+  assert.match(html, /Send these files to the configured AI provider/);
+});

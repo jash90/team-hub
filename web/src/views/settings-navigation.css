@@ -1,0 +1,91 @@
+.view.settings-view {
+  max-width: 1180px;
+  container: settings-view / inline-size;
+}
+
+.settings-layout {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  align-items: start;
+  gap: 28px;
+}
+
+.settings-nav {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.settings-links {
+  display: grid;
+  gap: 18px;
+}
+
+.settings-links > .input {
+  width: 100%;
+  min-width: 0;
+}
+
+.settings-links h2 {
+  margin: 0 0 6px 12px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.settings-links a,
+.settings-toggle {
+  display: flex;
+  align-items: center;
+  min-height: 38px;
+  padding: 8px 12px;
+  border-radius: 7px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.settings-links a:hover {
+  background: var(--sunk);
+  text-decoration: none;
+}
+
+.settings-links a[aria-current] {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 var(--accent);
+  font-weight: 600;
+}
+
+.settings-toggle {
+  display: none;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  text-align: start;
+  font-weight: 600;
+}
+
+@container settings-view (max-width: 880px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .settings-toggle {
+    display: flex;
+  }
+
+  .settings-toggle,
+  .settings-links a,
+  .settings-links > .input {
+    min-height: 44px;
+  }
+
+  .settings-toggle[aria-expanded="false"] + .settings-links {
+    display: none;
+  }
+
+  .settings-links {
+    margin-top: 12px;
+  }
+}

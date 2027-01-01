@@ -9,12 +9,12 @@ import type { Runner } from '../bindings/Runner.ts';
 import { DeleteAccountCard } from '../components/delete-account.tsx';
 import { LegalLinks } from '../components/legal.tsx';
 import { ServerVersion } from '../components/server-version.tsx';
-import { AskButton, Button, Dialog, Field, Picker, SettingsCard, Tabs, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
+import { AskButton, Button, Dialog, Field, Picker, SettingsCard, Tag, attempt, copyText, toast, useBusy } from '../components/ui.tsx';
 import { changeSession } from '../drafts.ts';
 import { currentLanguage, formatDate, setLanguage, t, timeAgo } from '../i18n/index.ts';
 import { translateServer } from '../i18n/server.ts';
 import { useModules } from '../modules.ts';
-import { navigate } from '../router.tsx';
+import { SettingsNavigation, settingsGroups } from './settings-navigation.tsx';
 import { sharesAgentRuns } from '../runner-guide.ts';
 import { useRemote, useSession } from '../session.tsx';
 import { ConnectedAppsCard } from './settings-apps.tsx';
@@ -38,77 +38,57 @@ export function SettingsView({ tab }: { tab?: string }) {
   // organization's at once (TEAM-62).
   const owner = user.orgRole === 'owner';
   const operator = user.role === 'admin';
-  const moduleTabs = modules.flatMap((module) => module.settings ?? []).filter((entry) => owner || !entry.adminOnly || (operator && entry.operator));
-  const tabs = [
-    { id: 'profile', label: t('Profile') },
-    { id: 'notifications', label: t('Notifications') },
-    { id: 'tokens', label: t('API tokens') },
-    { id: 'keys', label: t('My keys') },
-    { id: 'organization', label: t('Organization') },
-    // Who changed what in the organization (TEAM-63): its owners', and the operator's.
-    ...(owner || operator ? [{ id: 'audit', label: t('Audit log') }] : []),
-    ...(operator
-      ? [
-          { id: 'organizations', label: t('Organizations') },
-          { id: 'mail', label: t('E-mail') },
-          { id: 'modules', label: t('Modules') },
-          { id: 'storage', label: t('Storage') },
-          // What costs: the instance's limits and each organization's (its AI, its modules).
-          { id: 'limits', label: t('Limits') },
-        ]
-      : []),
-    ...(owner && boot.sso ? [{ id: 'sso', label: t('Single sign-on') }] : []),
-    // The organization's connection is its owners'; the app it goes through, the operator's.
-    ...(owner || operator ? [{ id: 'atlassian', label: 'Atlassian' }] : []),
-    ...moduleTabs.map((entry) => ({ id: entry.id, label: entry.label() })),
-  ];
+  const { groups, moduleTabs } = settingsGroups(owner, operator, !!boot.sso, modules.flatMap((module) => module.settings ?? []));
   // The organization's page was its owners' "People" tab before it was everybody's: the links
   // sent in mail until then still lead to it.
   const wanted = tab === 'users' ? 'organization' : tab;
-  const active = tabs.some((candidate) => candidate.id === wanted) ? (wanted as string) : 'profile';
+  const current = groups.flatMap((group) => group.links).find((link) => link.id === wanted) ?? groups[0].links[0];
+  const active = current.id;
 
   return (
-    <div className="view view-narrow">
+    <div className="view settings-view">
       <header className="view-head">
         <div>
           <h1>{t('Settings')}</h1>
         </div>
       </header>
-      <Tabs tabs={tabs} active={active} onChange={(id) => navigate(`/settings/${id}`)} />
-      <div className="settings-body">
-        {active === 'profile' &&
-          (wanted === 'sso' && boot.sso ? (
-            <SsoReturn>
+      <div className="settings-layout">
+        <SettingsNavigation groups={groups} current={current} />
+        <div className="settings-body">
+          {active === 'profile' &&
+            (wanted === 'sso' && boot.sso ? (
+              <SsoReturn>
+                <Profile />
+              </SsoReturn>
+            ) : (
               <Profile />
-            </SsoReturn>
-          ) : (
-            <Profile />
-          ))}
-        {active === 'notifications' && <NotificationsCard />}
-        {active === 'tokens' && (
-          <>
-            <Tokens />
-            <ConnectedAppsCard />
-          </>
-        )}
-        {active === 'keys' && <Keys />}
-        {active === 'organization' && <OrganizationSettings />}
-        {active === 'audit' && (owner || operator) && <AuditLog />}
-        {active === 'organizations' && operator && (
-          <>
-            <InstanceOrganizationsTab />
-            <FoundForOthersCard />
-            <InstanceAccountsCard />
-            <MessagesCard />
-          </>
-        )}
-        {active === 'mail' && operator && <MailCard />}
-        {active === 'modules' && operator && <Modules />}
-        {active === 'storage' && operator && <InstanceStorageTab />}
-        {active === 'limits' && operator && <LimitsSettings />}
-        {active === 'sso' && <SsoSettings />}
-        {active === 'atlassian' && (owner || operator) && <AtlassianSettings />}
-        {moduleTabs.find((entry) => entry.id === active)?.render()}
+            ))}
+          {active === 'notifications' && <NotificationsCard />}
+          {active === 'tokens' && (
+            <>
+              <Tokens />
+              <ConnectedAppsCard />
+            </>
+          )}
+          {active === 'keys' && <Keys />}
+          {active === 'organization' && <OrganizationSettings />}
+          {active === 'audit' && (owner || operator) && <AuditLog />}
+          {active === 'organizations' && operator && (
+            <>
+              <InstanceOrganizationsTab />
+              <FoundForOthersCard />
+              <InstanceAccountsCard />
+              <MessagesCard />
+            </>
+          )}
+          {active === 'mail' && operator && <MailCard />}
+          {active === 'modules' && operator && <Modules />}
+          {active === 'storage' && operator && <InstanceStorageTab />}
+          {active === 'limits' && operator && <LimitsSettings />}
+          {active === 'sso' && <SsoSettings />}
+          {active === 'atlassian' && (owner || operator) && <AtlassianSettings />}
+          {moduleTabs.find((entry) => entry.id === active)?.render()}
+        </div>
       </div>
       <LegalLinks />
       <ServerVersion />

@@ -42,6 +42,7 @@ export function Workflow({ project }: { project: Project }) {
               <th>{t('Status')}</th>
               <th>{t('Category')}</th>
               <th>{t('On the board')}</th>
+              <th>{t('Require fix version')}</th>
               <th>{t('WIP limit')}</th>
               <th title={t('Merged work waits here for review or QA, so the Code view does not call its issues merged but not done.')}>{t('Review after merge')}</th>
               <th />
@@ -59,6 +60,12 @@ export function Workflow({ project }: { project: Project }) {
                 <td data-label={t('On the board')}>
                   <label className="check-target">
                     <input type="checkbox" checked={status.onBoard} aria-label={t('On the board')} onChange={(event) => void change(() => api.patch(`${base}/statuses/${status.id}`, { onBoard: event.target.checked }))} />
+                  </label>
+                </td>
+                <td data-label={t('Require fix version')}>
+                  <label className="check-target">
+                    <input type="checkbox" checked={!!status.requireVersion} aria-label={t('Require fix version') + ' · ' + status.name}
+                      onChange={(event) => void change(() => api.patch(`${base}/statuses/${status.id}`, { requireVersion: event.target.checked }))} />
                   </label>
                 </td>
                 <td data-label={t('WIP limit')}>

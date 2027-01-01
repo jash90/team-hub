@@ -236,6 +236,7 @@ fn project() -> Project {
         on_board: true,
         wip_limit: None,
         review_after_merge: false,
+        require_version: false,
     };
     let kind = |id, name: &str, level, position| IssueType { id, project_id: 1, name: name.into(), level, icon: name.to_lowercase(), position };
 

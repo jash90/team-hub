@@ -679,9 +679,9 @@ impl Session {
 
         for worklog in app.read(|connection| unsent_worklogs(connection, issue.id))? {
             let text = if self.is_own(app, worklog.user_id)? { worklog.note.clone() } else { signed(&worklog.author, &worklog.note) };
-            let started = chrono::DateTime::parse_from_rfc3339(&worklog.started)
+            let started = crate::remote::moment(&worklog.started)
                 .map(|at| at.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%S%.3f+0000").to_string())
-                .map_err(|_| ApiError::internal("a work log without a start"))?;
+                .ok_or_else(|| ApiError::internal("a work log without a start"))?;
             let mut body = json!({ "timeSpentSeconds": worklog.minutes * 60, "started": started });
 
             if !text.trim().is_empty() {

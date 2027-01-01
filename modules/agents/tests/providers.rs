@@ -61,6 +61,16 @@ fn script(messages: &[Value], offered: &[String]) -> (Vec<Value>, &'static str) 
         )
     };
 
+    if first.contains("[verify-code]") && results.is_empty() {
+        let (tool, mut args) = if offered.iter().any(|name| name == "propose_issues") {
+            ("propose_issues", json!({"issues":[{"summary":"Check the login form","description":"Fix the Safari sign-in flow."}]}))
+        } else {
+            ("propose_update_fields", json!({"description": NEW_DESCRIPTION}))
+        };
+        args["reviewedCommit"] = json!(SNAPSHOT_SHA);
+        return (vec![tool_use("toolu_verify",tool,args)],"tool_use");
+    }
+
     if first.contains("[search-forever]") {
         return if last_step(messages) {
             (vec![text("I looked long enough.")], "end_turn")
@@ -611,10 +621,15 @@ fn world() -> World {
 
 /// The same, reached by people at `base_url`.
 fn world_at(base_url: &str) -> World {
+    world_with(base_url, vec![])
+}
+
+fn world_with(base_url: &str, mut modules: Vec<Arc<dyn Module>>) -> World {
     let directory = std::env::temp_dir().join(format!("team-hub-providers-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&directory);
     let config = Config { base_url: base_url.to_string(), ..Config::for_tests(directory) };
-    let app = App::new(config, vec![Arc::new(AgentsModule) as Arc<dyn Module>]).expect("the test application starts");
+    modules.push(Arc::new(AgentsModule));
+    let app = App::new(config, modules).expect("the test application starts");
     let token = user(&app, FIRST_ORG, "Bartek Admin", "admin@example.com", OrgRole::Owner);
     let router = Router::new().nest("/api/m/agents", AgentsModule.routes().unwrap()).with_state(app.clone());
     let admin = owner_of(&app, FIRST_ORG, "admin@example.com");
@@ -2090,4 +2105,108 @@ async fn refreshing_prices_says_whether_they_were_fetched_throttled_unreachable_
     // A provider without a catalog lists its own models.
     let (status, zai) = world.send(&member, Method::POST, "/providers/zai/models/refresh", None).await;
     assert_eq!((status, &zai["outcome"], zai["models"].as_array().map(Vec::len)), (StatusCode::OK, &json!("listed"), Some(3)));
+}
+
+const SNAPSHOT_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const SOURCE: &str = "fn private_login_implementation() {}";
+struct SourceHost;
+
+impl Module for SourceHost {
+    fn meta(&self) -> hub_app::ModuleMeta {
+        hub_app::ModuleMeta { id: "code-host", name: "Code host", description: "", version: "1", depends_on: &[], default_enabled: true }
+    }
+
+    fn repository_reachable(&self, _db: &rusqlite::Connection, _project: Id, repo: &str) -> Option<hub_app::ApiResult<bool>> {
+        Some(Ok(repo == "acme/shop"))
+    }
+
+    fn repository_source_paths(
+        &self, _app: &App, _user: &AuthUser, _project: Id, _repo: &str, _branch: &str,
+    ) -> hub_app::ApiResult<Option<(String, Vec<String>)>> {
+        Ok(Some((SNAPSHOT_SHA.to_string(), vec!["src/login.rs".to_string(), "src/cart.rs".to_string()])))
+    }
+
+    fn repository_snapshot(
+        &self, _app: &App, user: &AuthUser, _project: Id, repo: &str, branch: &str, paths: &[String],
+    ) -> hub_app::ApiResult<Option<hub_app::module::RepositorySnapshot>> {
+        assert_eq!(user.email, "admin@example.com");
+        assert_eq!(repo, "acme/shop");
+        assert_eq!(paths, ["src/login.rs"]);
+        Ok((branch == "main").then(|| (SNAPSHOT_SHA.to_string(), vec![(paths[0].clone(), SOURCE.to_string())])))
+    }
+}
+
+fn verification() -> Value {
+    json!({"repo":"acme/shop","branch":"main","paths":["src/login.rs"],"shareWithModel":true})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn verified_drafts_require_manual_approval_even_for_trusted_field_changes() {
+    let world = world_with("http://localhost", vec![Arc::new(SourceHost)]);
+    let (fake, address) = fake_model().await;
+    world.ok(Method::PUT, "/settings", Some(json!({"apiKey":ANTHROPIC_KEY,"apiUrl":address}))).await;
+    world.ok(Method::PUT, "/projects/WEB/trust", Some(json!({"kinds":["update_fields"]}))).await;
+
+    let search = json!({"issueKey":"WEB-1","repo":"acme/shop","branch":"main","query":"fix"});
+    let found = world.ok(Method::POST, "/projects/WEB/source-paths", Some(search)).await;
+    assert_eq!(found, json!({"sha":SNAPSHOT_SHA,"paths":["src/login.rs"]}));
+    assert!(fake.requests().is_empty());
+
+    for (path, kind) in [("/issues/WEB-1/runs","refine"), ("/projects/WEB/runs","intake")] {
+        fake.requests.lock().unwrap().clear();
+        let mut check = verification();
+        check["expectedSha"] = found["sha"].clone();
+        let body = json!({"kind":kind,"instructions":"[verify-code] Login fails on Safari","verification":check});
+        let run = world.ok(Method::POST, path, Some(body)).await;
+        assert!(world.work().await);
+        let detail = world.run(&world.token, run["id"].as_i64().unwrap()).await;
+        assert_eq!(detail["run"]["state"],"waiting","{detail}");
+        assert_eq!(detail["proposals"][0]["state"],"pending");
+        assert!(detail["proposals"][0]["payload"]["reviewedCommit"].is_null());
+        assert!(!detail.to_string().contains(SOURCE));
+        let snapshot = detail["events"].as_array().unwrap().iter().find_map(|e|e["data"].get("snapshot")).unwrap();
+        assert_eq!(snapshot["sha"], SNAPSHOT_SHA);
+        assert_eq!(snapshot["paths"], json!(["src/login.rs"]));
+        let sent = fake.requests()[0].to_string();
+        for marker in [SOURCE, SNAPSHOT_SHA, "candidates", "reviewedCommit"] {
+            assert!(sent.contains(marker), "missing {marker}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn verification_never_silently_continues_without_access_or_commit_confirmation() {
+    let world = world_with("http://localhost", vec![Arc::new(SourceHost)]);
+    let (fake, address) = fake_model().await;
+    world.ok(Method::PUT, "/settings", Some(json!({"apiKey":ANTHROPIC_KEY,"apiUrl":address}))).await;
+    let path = "/issues/WEB-1/runs";
+    for (key, value, status) in [
+        ("shareWithModel", json!(false), StatusCode::BAD_REQUEST),
+        ("paths", json!(["../x"]), StatusCode::BAD_REQUEST),
+        ("paths", json!([]), StatusCode::BAD_REQUEST),
+        ("repo", json!("other/shop"), StatusCode::CONFLICT),
+    ] {
+        let mut check = verification();
+        check[key] = value;
+        let body = json!({"kind":"refine","verification":check});
+        assert_eq!(world.send(&world.token,Method::POST,path,Some(body)).await.0,status);
+    }
+    let mut stale = verification();
+    stale["expectedSha"] = json!("f".repeat(40));
+    let run = world.ok(Method::POST, path, Some(json!({"kind":"refine","verification":stale}))).await;
+    assert!(world.work().await);
+    let detail = world.run(&world.token,run["id"].as_i64().unwrap()).await;
+    assert_eq!(detail["run"]["state"],"failed","{detail}");
+    assert!(fake.requests().is_empty());
+
+    for branch in ["missing","main"] {
+        let mut check = verification();
+        check["branch"] = json!(branch);
+        let run = world.ok(Method::POST, path, Some(json!({"kind":"refine","verification":check}))).await;
+        assert!(world.work().await);
+        let detail = world.run(&world.token,run["id"].as_i64().unwrap()).await;
+        assert_eq!(detail["run"]["state"],"failed","{detail}");
+        assert_eq!(detail["proposals"],json!([]));
+        assert_eq!(fake.requests().is_empty(), branch=="missing");
+    }
 }

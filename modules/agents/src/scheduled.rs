@@ -148,6 +148,7 @@ fn wanted(config: &Map<String, Value>) -> ApiResult<Wanted> {
         query,
         limit,
         run: NewRun {
+            verification: None,
             kind,
             instructions: text(config, "instructions"),
             model: None,

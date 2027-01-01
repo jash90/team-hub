@@ -23,6 +23,7 @@ mod scheduled;
 mod schema;
 pub mod settings;
 pub mod types;
+mod verification;
 pub mod worker;
 
 use axum::body::Bytes;

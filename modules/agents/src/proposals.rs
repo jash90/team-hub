@@ -915,7 +915,10 @@ pub fn submit(app: &App, actor: Actor, run_id: Id, kind: AgentProposalKind, payl
         let row = runs::load(tx, run_id)?;
         let id = add(tx, &row, kind, payload)?;
         let org_id: Id = tx.query_row("SELECT org_id FROM project WHERE id = ?1", [row.project_id], |row| row.get(0))?;
-        let trusted = kind.trustable() && trust(tx, row.project_id)?.kinds.contains(&kind) && !org_deletion::is_frozen(tx, org_id)?;
+        let trusted = kind.trustable()
+            && trust(tx, row.project_id)?.kinds.contains(&kind)
+            && crate::verification::request(tx, run_id)?.is_none()
+            && !org_deletion::is_frozen(tx, org_id)?;
 
         Ok((id, row, trusted))
     })?;

@@ -94,7 +94,11 @@ pub fn runs(connection: &Connection, rule: &AutomationRule) -> ApiResult<Vec<Aut
                 id: row.get(0)?,
                 at: row.get(1)?,
                 issue_key: row.get(2)?,
-                state: if row.get::<_, String>(3)? == "done" { AutomationRunState::Done } else { AutomationRunState::Failed },
+                state: match row.get::<_, String>(3)?.as_str() {
+                    "pending" => AutomationRunState::Pending,
+                    "done" => AutomationRunState::Done,
+                    _ => AutomationRunState::Failed,
+                },
                 message: row.get(4)?,
             })
         },
@@ -154,6 +158,7 @@ fn target(action: &AutomationAction) -> &'static str {
         AutomationAction::AddLabels { .. } => "rule_add_labels",
         AutomationAction::RemoveLabels { .. } => "rule_remove_labels",
         AutomationAction::AddComment { .. } => "rule_comment",
+        AutomationAction::Webhook => "rule_webhook",
     }
 }
 
@@ -177,7 +182,7 @@ fn clean_action(tx: &Tx, project_id: Id, action: &AutomationAction) -> ApiResult
         AutomationAction::AddLabels { labels } => AutomationAction::AddLabels { labels: some_labels(labels)? },
         AutomationAction::RemoveLabels { labels } => AutomationAction::RemoveLabels { labels: some_labels(labels)? },
         AutomationAction::AddComment { body } if body.trim().is_empty() => return Err(ApiError::bad_request("The comment is empty")),
-        AutomationAction::AddComment { .. } | AutomationAction::AssignReporter | AutomationAction::Unassign => action.clone(),
+        AutomationAction::Webhook | AutomationAction::AddComment { .. } | AutomationAction::AssignReporter | AutomationAction::Unassign => action.clone(),
     })
 }
 

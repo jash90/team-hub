@@ -12,6 +12,10 @@ import { countOf, t } from '../../i18n/index.ts';
 import { translateServer } from '../../i18n/server.ts';
 import { navigate, setParam, usePath, useSearchParams } from '../../router.tsx';
 import { ISSUES_PACE, changesIssues, useRemote, useSession } from '../../session.tsx';
+import { TimeSheet } from '../planning/time.tsx';
+import { Restricted } from '../planning/restricted.tsx';
+import { Planning, views, Widgets } from '../planning/view.tsx';
+import { ResultsBoard } from './board.tsx';
 import { BulkDialog, SaveFilterDialog } from './dialogs.tsx';
 import { QueryBar } from './query-bar.tsx';
 import { chipsQuery, type Chips } from './query.ts';
@@ -23,9 +27,24 @@ const PAGE = 50;
 let shown = { query: '', limit: PAGE };
 
 export function SearchView({ scoped }: { scoped?: boolean }) {
+  const params = useSearchParams();
+  if (params.get('view') === 'my-time') {
+    return <div className="view">
+      <header className="view-head"><h1>{t('Timesheet')}</h1>
+        <Button onClick={() => setParam('view', null)}>{t('Back to search')}</Button>
+      </header>
+      <TimeSheet />
+    </div>;
+  }
+  return <SearchResults scoped={scoped} />;
+}
+
+function SearchResults({ scoped }: { scoped?: boolean }) {
   const { boot, user, userById } = useSession();
   const path = usePath();
   const params = useSearchParams();
+  const requested = params.get('view') ?? 'table';
+  const mode = Object.hasOwn(views, requested) ? requested : 'table';
   const scope = scoped ? (path.split('/')[2]?.toUpperCase() ?? null) : null;
   const startChips: Chips = { status: '', assignee: scoped ? '' : 'me', type: '', priority: '' };
   const initial = params.get('q') ?? chipsQuery(scope, startChips, '');
@@ -111,6 +130,8 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
     URL.revokeObjectURL(link.href);
   }
 
+  if (requested === 'restricted') return <Restricted scope={scope} />;
+
   const error = result.data?.error ?? null;
 
   return (
@@ -124,11 +145,13 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
             <Menu
               label={t('Saved filters')}
               align="end"
-              items={(filters.data ?? []).map((filter) => ({ label: filter.ownerId === user.id ? filter.name : `${filter.name} · ${userById(filter.ownerId)?.name ?? ''}`, icon: 'star' as const, onSelect: () => navigate(`/search${toQuery({ q: filter.query })}`) }))}
+              items={(filters.data ?? []).map((filter) => ({ label: filter.ownerId === user.id ? filter.name : `${filter.name} · ${userById(filter.ownerId)?.name ?? ''}`, icon: 'star' as const, onSelect: () => navigate(`/search${toQuery({ q: filter.query, view: mode, widgets: params.get('widgets') })}`) }))}
             >
               <Icon name="star" /> {t('Saved filters')}
             </Menu>
           )}
+          <Button icon="clock" onClick={() => setParam('view', 'my-time')}>{t('My time')}</Button>
+          <Button onClick={() => setParam('view', 'restricted')}>{t('Restricted tasks')}</Button>
           <Button icon="star" onClick={() => setSaving(true)}>
             {t('Save filter')}
           </Button>
@@ -147,7 +170,15 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
       {result.data && !error && (
         <>
           <div className="result-bar">
-            <span className="muted">{countOf(result.data.total, 'issue', 'issues')}</span>
+            <span className="muted">{issues.length < result.data.total ? t('Showing {shown} of {total}', { shown: issues.length, total: result.data.total }) : countOf(result.data.total, 'issue', 'issues')}</span>
+            <div className="inline-form">
+              <select className="input" aria-label={t('View')} value={mode} onChange={(event) => {
+                setSelected([]);
+                setParam('view', event.target.value);
+              }}>
+                {Object.entries(views).map(([id, title]) => <option key={id} value={id}>{t(title)}</option>)}
+              </select>
+            </div>
           </div>
           {selected.length > 0 && (
             <div className="selection-bar" role="region" aria-label={t('Selected issues')}>
@@ -162,10 +193,13 @@ export function SearchView({ scoped }: { scoped?: boolean }) {
           )}
           {issues.length === 0 && boot.projects.length === 0 && <NoProjects />}
           {issues.length === 0 && boot.projects.length > 0 && <Empty icon="search" title={t('No issues match')} />}
-          {issues.length > 0 && (
+          {issues.length > 0 && (mode === 'widgets' ? <Widgets issues={issues} projects={projects} query={ran} /> :
+            mode === 'board' ? <ResultsBoard issues={issues} projects={projects} reload={result.reload} /> :
+            mode === 'time' ? <TimeSheet items={issues} /> :
+            mode !== 'table' ? <Planning key={mode} mode={mode} issues={issues} projects={projects} /> :
             <ResultsTable issues={issues} projects={projects} selected={selected} setSelected={setSelected} />
           )}
-          {issues.length < result.data.total && (
+          {issues.length < result.data.total && issues.length < 500 && (
             <div className="row-center">
               <Button onClick={() => setLimit(limit + PAGE * 2)}>{t('Show more')}</Button>
             </div>

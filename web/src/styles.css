@@ -7123,3 +7123,44 @@ td .inline-field > .input {
     padding-block: 14px;
   }
 }
+
+.filter-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  align-items: start;
+  gap: 12px;
+}
+.filter-board > section {
+  min-width: 0;
+  background: var(--sunk);
+  padding: 12px;
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.filter-board h3 { margin: 0; font-size: 14px; }
+.filter-board article { margin-top: 12px; }
+.filter-board article > .card { margin-bottom: 4px; }
+.planning-row {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+.planning-row .inline-form { flex-wrap: wrap; border: 0; padding: 0; min-width: 0; }
+.planning-row .input { max-width: 100%; }
+.planning-row .inline-form > .input { flex: 1 1 130px; }
+.planning-row progress { width: 100%; accent-color: var(--accent); }
+
+.deadline-scale { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+.deadline-track { position: relative; margin: 6px; height: 2px; background: var(--line); }
+.deadline-track span {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translate(-50%, -40%);
+}

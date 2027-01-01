@@ -18,8 +18,10 @@ mod oauth;
 mod orgs;
 mod overview;
 mod pairing;
+mod planning;
 mod project_config;
 mod projects;
+mod restricted;
 mod runners;
 mod search;
 mod session;
@@ -60,9 +62,11 @@ pub fn router(sso: bool) -> Router<App> {
         .merge(overview::routes())
         .merge(notifications::routes())
         .merge(mail::routes())
+        .merge(restricted::routes())
         .merge(runners::routes())
         .merge(keys::routes())
         .merge(pairing::routes())
+        .merge(planning::routes())
         .merge(oauth::routes())
         .merge(tasks::routes())
         .merge(stream::routes())

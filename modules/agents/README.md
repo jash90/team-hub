@@ -123,8 +123,9 @@ Types are the contract's with an `Agent` prefix in `web/src/bindings/` (`AgentRu
 
 | Request | Answer |
 |---|---|
-| `POST /issues/{key}/runs` `{ kind, instructions?, model?, repo?, shared?, engine?, provider?, onRunner? }` | `AgentRun`; needs edit access; 400 for an engine and provider that do not work together, or an `onRunner` that does not announce them (docs/agent-runs.md → "Engines") |
-| `POST /projects/{key}/runs` `{ kind: 'intake', instructions, model?, parentKey? }` | `AgentRun`; needs edit access; 409 when the server would not carry it out |
+| `POST /issues/{key}/runs` `{ kind, instructions?, model?, repo?, shared?, engine?, provider?, onRunner?, verification? }` | `AgentRun`; needs edit access; 400 for an engine and provider that do not work together, or an `onRunner` that does not announce them (docs/agent-runs.md → "Engines") |
+| `POST /projects/{key}/runs` `{ kind: 'intake', instructions, model?, parentKey?, verification? }` | `AgentRun`; needs edit access; 409 when the server would not carry it out |
+| `POST /projects/{key}/source-paths` `{ repo, branch, issueKey?, query? }` | `{ sha, paths }` with up to 12 matching paths. Requires edit access and linked GitHub access. |
 | `GET /issues/{key}/runs` | `AgentRun[]`, newest first |
 | `GET /runs?state=a,b&mine=true&project=KEY&limit=` | `AgentRun[]` in projects the caller sees |
 | `GET /runs/{id}` | `AgentRunDetail` |
@@ -318,6 +319,26 @@ stored here, and a second approval would create them there again.
 An `intake` run is given the project, the 15 issues most like the description
 (`search::similar`, as the requester) and, when the requester chose an epic, that epic with
 the issues under it.
+
+### Checking source before drafting
+
+**Check repository files before drafting** is optional on intake, refinement and the
+acceptance criteria preset. Without it these operations read tracker data only.
+Choose a GitHub repository connected to the project and a branch. **Find matching
+files** ranks available paths locally by the request, issue title and optional keywords.
+It sends no file contents to the model. Select the relevant files, or enter paths
+manually. Review them before consenting to share source with the configured AI provider.
+
+The request includes `verification` with `repo`, `branch`, `paths`, `shareWithModel: true`
+and optionally `expectedSha` from the path search. Select one to six regular source
+files, at most 64 KiB total. The server verifies project permissions and GitHub access,
+reads at one commit, and stops if a supplied SHA changed or any file is unavailable.
+The run records file paths and commit, and the proposal must acknowledge that commit.
+The check covers only those files. People who can view the run can read the conclusions.
+Every proposal from such a run requires a person's approval, even in a project that
+normally applies field changes automatically. A runner cannot claim this work.
+
+### Measuring intake quality
 
 How well a real model does is measured by `tests/intake_eval.rs` (ignored by default; it needs
 `INTAKE_EVAL_API_KEY` and costs about a dollar): 10 descriptions of work the tracker already has

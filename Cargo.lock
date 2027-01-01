@@ -1821,6 +1821,7 @@ dependencies = [
  "tower",
  "tracing",
  "ts-rs",
+ "ureq",
 ]
 
 [[package]]

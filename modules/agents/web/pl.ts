@@ -1,5 +1,18 @@
 /** Polish for the agents module's phrases. */
 export const polish: Record<string, string> = {
+  'Check repository files before drafting': 'Sprawdź pliki repozytorium przed przygotowaniem propozycji',
+  'Requires your linked GitHub account and a connected repository. The agent checks only the selected files. If verification fails, no draft is made. You approve each proposal.': 'Wymaga połączonego konta GitHub i repozytorium projektu. Agent sprawdzi tylko wybrane pliki. Jeśli weryfikacja się nie powiedzie, propozycja nie powstanie. Każda propozycja wymaga zatwierdzenia.',
+  'No connected repositories': 'Brak połączonych repozytoriów',
+  'Select a repository': 'Wybierz repozytorium',
+  'Branch': 'Gałąź',
+  'Find matching files': 'Znajdź pasujące pliki',
+  'File name or keywords (optional)': 'Nazwa pliku lub słowa kluczowe (opcjonalnie)',
+  'Matches use the issue title, request and keywords. Select files to include.': 'Dopasowanie uwzględnia tytuł zadania, opis i słowa kluczowe. Zaznacz pliki do analizy.',
+  'No matching paths. Try a file name or enter paths below.': 'Brak pasujących ścieżek. Wpisz nazwę pliku lub podaj ścieżki poniżej.',
+  'Source files': 'Pliki źródłowe',
+  'Enter one to six repository-relative paths, one per line. Maximum 64 KiB in total. Do not select secrets.': 'Wpisz od 1 do 6 ścieżek względem katalogu repozytorium, po jednej w wierszu. Limit łączny to 64 KiB. Pomiń pliki z sekretami.',
+  'Send these files to the configured AI provider. The project can see the file paths, commit and conclusions.': 'Zgadzam się na wysłanie tych plików do skonfigurowanego dostawcy AI. Osoby z dostępem do projektu zobaczą ścieżki, commit i wnioski.',
+  'Files supplied to the model': 'Pliki przekazane modelowi',
   'AI agents': 'Agenci AI',
   'Connect an AI agent': 'Podłącz agenta AI',
   'TeamHub speaks MCP (Model Context Protocol), the standard way for coding agents such as Claude Code to use the tools of other systems. A connected agent can read, create and update issues from inside a repository, as you and with your permissions.':

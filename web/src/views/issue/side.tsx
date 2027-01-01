@@ -1,3 +1,4 @@
+import { transitionTargets } from '../search/columns.ts';
 import { useState, type ReactNode } from 'react';
 
 import type { Issue } from '../../bindings/Issue.ts';
@@ -14,9 +15,7 @@ export function IssueSide({ issue, project, editable, update, onLogWork }: { iss
   const { user } = useSession();
   const type = project.types.find((candidate) => candidate.id === issue.typeId);
   const status = project.statuses.find((candidate) => candidate.id === issue.statusId);
-  const allowed = project.strictWorkflow
-    ? project.transitions.filter((transition) => transition.fromStatusId === null || transition.fromStatusId === issue.statusId).map((transition) => transition.toStatusId)
-    : undefined;
+  const allowed = transitionTargets(project, issue.statusId);
 
   return (
     <aside className="issue-side">

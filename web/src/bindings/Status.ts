@@ -6,4 +6,4 @@ export type Status = { id: number, projectId: number, name: string, category: St
  * Merged work waits here for review or QA: an issue in it whose pull requests are all
  * merged is where it should be, not forgotten (TEAM-23).
  */
-reviewAfterMerge: boolean, };
+reviewAfterMerge: boolean, requireVersion: boolean, };
