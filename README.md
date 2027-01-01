@@ -4,6 +4,8 @@ An issue tracker for software teams: the core of Jira, tied to the code and to t
 base instead of bolted onto them. Use it at [teamhub.pl](https://www.teamhub.pl), or run the
 same program on your own server.
 
+- **[Cross-project planning](docs/planning.md)** includes filter boards, triage, dashboards,
+  portfolio capacity, initiatives, weekly timesheets, customer feedback and response targets.
 - **The tracker**: projects, issue types, epics and subtasks, configurable workflows, scrum
   and kanban boards with drag and drop, a backlog with sprint planning, releases with
   release notes, comments with mentions, attachments, links, time tracking, watchers,
